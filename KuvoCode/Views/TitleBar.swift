@@ -146,7 +146,7 @@ struct TabStrip: View {
                 let isActive = tab.id == selection
                 tabView(tab, isActive: isActive)
                     .id(tab.id)
-                // Hairlines between inactive neighbours, like Rex; none next to the pill. They
+                // Hairlines between inactive neighbours; none next to the pill. They
                 // fade out at both ends, so they read as a crease in the glass, not a drawn line.
                 if index < tabs.count - 1, !isActive, tabs[index + 1].id != selection {
                     Rectangle()
@@ -238,7 +238,7 @@ struct TabStrip: View {
     }
 }
 
-/// Rex's raised pill: white (a lighter glass in dark mode) with a lit edge, held off the
+/// the raised pill: white (a lighter glass in dark mode) with a lit edge, held off the
 /// track by a tight contact shadow and a soft one under it.
 struct ActivePill: View {
     @Environment(\.colorScheme) private var scheme
@@ -327,7 +327,7 @@ private struct TabButton: View {
     }
 }
 
-/// An app-icon tile, like Rex's full-color tab badges: the model maker's logo large, in
+/// An app-icon tile, with full-color tab badges: the model maker's logo large, in
 /// the maker's own color on a tile washed with it, wrapped tightly in a white rim. How
 /// the session is doing shows as a colored badge in its corner, with the sidebar's
 /// marks: a spinner while the agent works, a hand while it waits for you, a red mark
@@ -467,7 +467,7 @@ private struct FrontTile: View {
 }
 
 /// The project the active tab belongs to, and its git branch, at the left of
-/// the title bar (where Rex shows the session and its host).
+/// the title bar (where the session and its host show).
 struct ProjectIdentity: View {
     let name: String?
     let branch: String?

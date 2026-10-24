@@ -165,7 +165,9 @@ relay other than one on this Mac (`ws://127.0.0.1:8790`).
 ### Debug launch variables
 
 Debug builds read these environment variables to open the app in a given state
-without clicking, for trying a change or taking screenshots:
+without clicking, for trying a change or taking screenshots. What the window does
+for them (tabs, the panel, prompts, bots, Settings) is in `KuvoCode/App/Demo`, and
+the `KUVO_PERF_*` runs are in `DemoPerf` there:
 
 | Variable | Effect |
 | --- | --- |
@@ -285,7 +287,7 @@ and `--web` it also writes the iPhone app's copy and the website's `icon.png`,
 ### The coding agents
 
 Claude Code, Codex, Cursor, Grok and Antigravity run beside the engine, the way
-[T3 Code](https://github.com/pingdotgg/t3code) runs them: each as its maker built it, signed in
+maker built it, signed in
 as you. `Agents/src` is a small server, the agents bridge, that `OutsideAgents` starts with the
 engine's Bun as it starts the engine (it prints `{"url": …}`, takes the password in
 `OPENCODE_PASSWORD` and stops when its stdin closes). It answers the app in the engine's own API

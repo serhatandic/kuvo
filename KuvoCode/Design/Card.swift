@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The window's building block: a rounded pane floating on the window's glass,
-/// with a header (icon, title, actions) and content. Like Rex, the focused card is
+/// with a header (icon, title, actions) and content. the focused card is
 /// crisp (white in light mode) and the others a warm ivory, all of them opaque so
 /// they read over any wallpaper. Edges are lit rather than outlined in gray, and a
 /// soft shadow lifts the cards off the glass.

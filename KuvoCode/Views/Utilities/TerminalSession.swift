@@ -176,7 +176,7 @@ extension TerminalSession: @preconcurrency LocalProcessTerminalViewDelegate {
     }
 }
 
-/// Puts a session's terminal in the panel, on the card itself as in Rex: the card's color
+/// Puts a session's terminal in the panel, on the card itself as here: the card's color
 /// edge to edge, with the text inset like the rest of the card. The view outlives the tab
 /// being shown, so the shell keeps its state while you look at something else.
 struct TerminalHost: View {

@@ -1,4 +1,4 @@
-// Agents that speak ACP, the Agent Client Protocol (Grok's CLI, Antigravity), as T3 Code drives
+// Agents that speak ACP, the Agent Client Protocol (Grok's CLI, Antigravity), as its bridge drives
 // them: one agent process per session, `initialize`, a session it can load again later, a prompt
 // per turn, and what it does told in `session/update`s. Each agent says how it starts, signs in,
 // picks a model, and anything of its own.
