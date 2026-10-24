@@ -47,7 +47,7 @@ nonisolated struct DiffLine: Hashable, Sendable {
     var gapBefore = false
 }
 
-/// What's changed in a project, as Codex shows it: the working tree against git, new
+/// What's changed in a project: the working tree against git, new
 /// files included. Outside a repository, it falls back to the engine's record of the
 /// session's edits.
 @Observable

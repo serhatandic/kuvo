@@ -6,7 +6,7 @@ extension View {
     /// A behind-window material alone is so thin that another app's window behind
     /// this one shows through as shapes and even text (a dark app under a light
     /// window looked like a smudge). A tint matched to the appearance on top keeps
-    /// the see-through feel, like Rex: what's behind comes through as colour only.
+    /// the see-through feel, : what's behind comes through as colour only.
     ///
     /// Glass over flat grey reads as muddy grey, though, so the tint is kept light
     /// and carries a faint warm-to-cool light: the frame picks up colour from the

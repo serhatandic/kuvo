@@ -1,4 +1,4 @@
-// Grok's CLI, as T3 Code runs it: your own `grok`, signed in with `grok login` (SuperGrok, or an
+// Grok's CLI, as its bridge runs it: your own `grok`, signed in with `grok login` (SuperGrok, or an
 // xAI key in XAI_API_KEY), each session one `grok agent stdio` speaking ACP.
 
 import { homedir } from "node:os"

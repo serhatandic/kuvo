@@ -1,4 +1,4 @@
-// Codex, as T3 Code runs it: your own `codex`, signed in with ChatGPT or an API key (what
+// Codex, as its bridge runs it: your own `codex`, signed in with ChatGPT or an API key (what
 // `codex login` keeps), driven through its app-server (JSON-RPC over stdio). One app-server
 // serves every Codex session; each session is one of its threads.
 
@@ -1603,7 +1603,7 @@ export function agentTitle(path: unknown): string {
 
 /**
  * An added account's Codex folder: your own Codex's settings, instructions, skills and history in
- * it as links (as T3 Code makes one), but its own sign-in and its own list of models.
+ * it as links (as the app makes one), but its own sign-in and its own list of models.
  */
 function shadowHome(home: string) {
   const own = join(homedir(), ".codex")
