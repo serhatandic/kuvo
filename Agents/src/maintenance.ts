@@ -1,4 +1,4 @@
-// Keeping an agent's own program current, as T3 Code does: which version you have, the newest
+// Keeping an agent's own program current, as it does: which version you have, the newest
 // one, and the way to update it, through the installer that owns it. The agent's models come
 // from its program (an old Claude Code lists old Claude models), so an old one is worth knowing
 // about.

@@ -285,7 +285,7 @@ and `--web` it also writes the iPhone app's copy and the website's `icon.png`,
 ### The coding agents
 
 Claude Code, Codex, Cursor, Grok and Antigravity run beside the engine, the way
-[T3 Code](https://github.com/pingdotgg/t3code) runs them: each as its maker built it, signed in
+maker built it, signed in
 as you. `Agents/src` is a small server, the agents bridge, that `OutsideAgents` starts with the
 engine's Bun as it starts the engine (it prints `{"url": …}`, takes the password in
 `OPENCODE_PASSWORD` and stops when its stdin closes). It answers the app in the engine's own API
