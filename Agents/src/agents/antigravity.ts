@@ -1,4 +1,4 @@
-// Antigravity, as T3 Code runs it: Google's own Antigravity agent (`agy_acp_server`), downloaded
+// Antigravity, as its bridge runs it: Google's own Antigravity agent (`agy_acp_server`), downloaded
 // from Google the first time you sign in, signed in with your Google account, speaking ACP. All of
 // it (the agent, your sign-in, its conversations) stays in the bridge's `antigravity` folder.
 

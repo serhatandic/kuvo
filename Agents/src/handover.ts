@@ -1,4 +1,4 @@
-// A conversation carried to another agent, as T3 Code carries a thread to another provider: what
+// A conversation carried to another agent, when a thread moves to another provider: what
 // the agent hasn't seen yet (or all of it, the first time it's here), as text before your
 // message. Whole items or none, about 16,000 bytes at most (a byte counted as a token, to be
 // safe): your last message and the last reply first, then your first message, then the rest

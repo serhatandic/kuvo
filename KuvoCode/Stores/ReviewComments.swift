@@ -1,7 +1,7 @@
 import Foundation
 
 /// A comment on one line of the changes, kept until the next message carries it to the
-/// agent (like Codex's local comments).
+/// agent.
 nonisolated struct ReviewComment: Identifiable, Hashable, Sendable, Codable {
     enum Side: String, Sendable, Codable { case new, old }
 

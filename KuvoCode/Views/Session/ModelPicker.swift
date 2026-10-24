@@ -13,9 +13,9 @@ enum EffortLevel {
     }
 }
 
-/// The model's effort, and the model, in one card that stays open, as Codex does: it opens on the
+/// The model's effort, and the model, in one card that stays open: it opens on the
 /// effort, a slider, under the level and the model, which open the model list. The list is by
-/// provider, as T3 Code's is: a rail of providers down its side (your starred models first, then
+/// provider, as the app's is: a rail of providers down its side (your starred models first, then
 /// Auto, your coding agents' accounts, each its own, and the engine's providers), and the chosen
 /// one's models, newest of each kind first with older ones folded away. Typing searches every
 /// model; ⌘1–⌘9 pick the rows in view. Picking a model turns back to its effort (a model without

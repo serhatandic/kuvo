@@ -47,7 +47,7 @@ struct BotRecipe: Codable, Equatable {
     static func cantOpen() {
         let alert = NSAlert()
         alert.messageText = "This isn’t a bot Kuvo Code can open"
-        alert.informativeText = "Choose a file exported from Edit Bot."
+        alert.informativeText = "Choose a file excarried over from Edit Bot."
         alert.runModal()
     }
 

@@ -5,7 +5,7 @@ import os
 private let log = Logger(subsystem: "run.kuvo.code", category: "agents")
 
 /// The coding agents you already have, beside the engine: Claude Code, Codex, Cursor, Grok and
-/// Antigravity, each signed in as you (your plan or key with its maker), as T3 Code runs them.
+/// Antigravity, each signed in as you (your plan or key with its maker), as its bridge runs them.
 ///
 /// A small server of Kuvo Code's own, the agents bridge (`kuvo-agents.js`, run by the engine's
 /// Bun), drives each agent through its maker's SDK or CLI and answers in the engine's own API, so
