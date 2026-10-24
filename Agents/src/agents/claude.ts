@@ -1,4 +1,4 @@
-// Claude Code, with the Claude Agent SDK, as T3 Code runs it: your own `claude`, signed in with
+// Claude Code, with the Claude Agent SDK, as its bridge runs it: your own `claude`, signed in with
 // your own plan or key (`claude auth login`), one long-lived Claude Code per session fed message
 // by message, its replies streamed into the session as the engine's own would be.
 
