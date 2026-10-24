@@ -1,7 +1,7 @@
 // Your accounts with each coding agent. The first is the agent's own sign-in, where it always
 // keeps it (`~/.claude`, `~/.codex`, `~/.grok`; Cursor's and Antigravity's in the bridge's
 // folder); each one you add gets a folder of its own in the bridge's (`<agent>/accounts/<id>`),
-// which the agent is pointed at (CLAUDE_CONFIG_DIR, CODEX_HOME, GROK_HOME…), as T3 Code runs a
+// which the agent is pointed at (CLAUDE_CONFIG_DIR, CODEX_HOME, GROK_HOME…), as the app runs a
 // second instance. An added account's models and sessions are its own: its provider is
 // `<agent's provider>@<id>`. On a machine, the agent's own sign-in is in the bridge's folder too
 // (`<agent>/home`): nothing goes in the machine's home.

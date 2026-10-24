@@ -2,7 +2,7 @@ import OpenCodeKit
 import os
 import SwiftUI
 
-/// The workspace, laid out like Rex: open sessions as tabs in the title bar, and
+/// The workspace, laid out : open sessions as tabs in the title bar, and
 /// cards floating on the window's glass (sessions, the conversation, changes).
 struct MainView: View {
     @Environment(AppModel.self) private var app

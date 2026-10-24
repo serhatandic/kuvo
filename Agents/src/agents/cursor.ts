@@ -1,4 +1,4 @@
-// Cursor, with Cursor's own agent SDK (`@cursor/sdk`), as T3 Code runs it: signed in with your
+// Cursor, with Cursor's own agent SDK (`@cursor/sdk`), as its bridge runs it: signed in with your
 // Cursor account in the browser (the SDK makes an API key for Kuvo Code) or with a Cursor API key.
 // The SDK is downloaded the first time it's needed; its sign-in and its agents' conversations stay
 // in the bridge's folder.
@@ -17,7 +17,7 @@ import { skillsFolder, skillsFor, turnedOff, upward } from "../skills"
 import type { Turn } from "../turn"
 import type { Model, OAuthStatus, Session } from "../wire"
 
-// T3 Code's tested version; newer ones resolve differently under Bun.
+// the app's tested version; newer ones resolve differently under Bun.
 /** What Cursor calls a model's effort setting, by model. */
 const effortParameters = ["effort", "reasoning", "reasoning_effort"]
 
