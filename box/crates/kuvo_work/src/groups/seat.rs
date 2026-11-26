@@ -187,6 +187,24 @@ impl Seats {
                 .and_then(|fields| fields.get("model").cloned())
                 .ok_or_else(|| error("Choose a model for this bot."))?,
         };
+        if let Some(provider) = model["providerID"].as_str()
+            && let Some(name) = self
+                .engine
+                .work_engine()
+                .await
+                .signed_out_agent(provider)
+                .await
+        {
+            let place = if self.memory_key == "kuvo.groups.machine" {
+                " on this machine"
+            } else {
+                ""
+            };
+            return Err(error(format!(
+                "{} needs a sign-in{place}: sign in to {name} in Settings › Accounts, or choose another model.",
+                model["id"].as_str().unwrap_or_default()
+            )));
+        }
         if let Some(id) = previous
             && self.owns(id, &group.id, bot_id).await?
             && let Some(fields) = self.source.session(id).await?
