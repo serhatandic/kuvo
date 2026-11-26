@@ -1,0 +1,299 @@
+// The same group record and two labelled agent fixtures through both residents.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { boxBinary, openLine, readJSON, request, until, write } from "./adapter.mjs";
+import { scriptedClaude, provider, headers } from "./claude.mjs";
+
+const skip = boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
+
+test("group chats are made, discussed in separate read-only seats, retracted and deleted", { timeout: 120000, skip }, async () => {
+  const harness = await scriptedClaude({});
+  try {
+    write(path.join(harness.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/src/shared/bot-words.json",import.meta.url)));
+    const bots=["bot_ada","bot_ben"];
+    const model={providerID:provider,id:"opus"};
+    for (const [i,id] of bots.entries()) {
+      const folder=path.join(harness.home,"bots",id);
+      const directory=path.join(folder,"workspace");
+      fs.mkdirSync(directory,{recursive:true});
+      harness.seed("ses_"+id,{directory,model:"opus"});
+      write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id,name:i===0?"Ada":"Ben",model,created:`2026-10-22T08:0${i}:00Z`}));
+      write(path.join(folder,"session"),"ses_"+id);
+      write(path.join(folder,"via"),"bridge");
+      write(path.join(folder,"directory"),directory);
+      write(path.join(folder,"MEMORY.md"),"");
+    }
+    harness.script('Everything said in "Team" so far, from the start:',[
+      {type:"assistant",parent_tool_use_id:null,session_id:"$SESSION",message:{id:"group-pass",role:"assistant",model:"opus",content:[{type:"text",text:"PASS"}]}},
+      {type:"result",subtype:"success",is_error:false,result:"",session_id:"$SESSION",user_message_uuids:["$UUID"]}
+    ]);
+    const listener=await harness.start();
+    const ask=(method,route,body)=>request(listener,method,route,body,headers,30000);
+    const joined=await ask("GET","kuvo/groups/joinable");
+    assert.equal(joined.status,200,joined.text);
+    assert.deepEqual(joined.json.bots.map(bot=>bot.id),bots);
+    const made=await ask("POST","kuvo/groups",{name:"  Team  ",members:[...bots,bots[0]],purpose:"  Plan  "});
+    assert.equal(made.status,201,made.text);
+    const group=made.json.group;
+    assert.equal(group.name,"Team");
+    assert.equal(group.purpose,"Plan");
+    assert.deepEqual(group.members.map(bot=>bot.id),bots);
+    const route=`kuvo/groups/${group.id}`;
+    assert.equal((await ask("PATCH",route,{members:[bots[0]]})).status,400);
+    const mentions=await ask("GET",route+"/mentions?q=");
+    assert.equal(mentions.status,200,mentions.text);
+    assert.deepEqual(mentions.json.mentions.slice(0,2).map(row=>row.title),["Ada","Ben"]);
+    const line=await openLine(listener,"","kuvo/groups/events",headers,30000);
+    const frames=line.frames();
+    try {
+      assert.equal(line.status,200);
+      const first=(await frames.next()).value;
+      assert.equal(first.groups[0].id,group.id);
+      assert.equal(first.groups[0].discussing,false);
+      assert.equal((await ask("PATCH",route,{purpose:"Discuss the plan"})).status,200);
+      for(;;){const {done,value}=await frames.next();assert.ok(!done,"Group follow closed before the edit");if(value.groups?.some(each=>each.id===group.id&&each.purpose==="Discuss the plan"))break;}
+    } finally {await frames.return();line.close();}
+    const following=await openLine(listener,"",route+"/events",headers,30000);
+    const conversation=following.frames();
+    try {
+      assert.deepEqual((await conversation.next()).value.messages,[]);
+      const sent=await ask("POST",route,{text:"/compact is plain text"});
+      assert.equal(sent.status,200,sent.text);
+      for(;;){const {done,value}=await conversation.next();assert.ok(!done,"Group follow ended before the message");if(value.messages?.some(message=>message.text==="/compact is plain text"))break;}
+    } finally {await conversation.return();following.close();}
+    const file=path.join(harness.home,"groups",group.id,"group.json");
+    await until(async()=>{
+      const state=(await ask("GET",route)).json;
+      return state?.discussing===false && Object.keys(readJSON(file).group.seats).length===2;
+    },()=> "Two seats never completed their turns. "+harness.log(),45000,200);
+    const chat=(await ask("GET",route)).json;
+    assert.deepEqual(chat.messages.map(message=>message.text),["/compact is plain text"]);
+    const kept=readJSON(file).group;
+    for (const bot of bots) {
+      assert.notEqual(kept.seats[bot],"ses_"+bot);
+      const seat=readJSON(path.join(harness.home,"agents","sessions",kept.seats[bot],"session.json"));
+      assert.equal(seat.metadata.kuvo.seat.group,group.id);
+      assert.equal(seat.metadata.kuvo.seat.bot,bot);
+      for (const action of ["edit","write","patch","shell","subagent","kuvo-browser_start_session"]) {
+        assert.ok(seat.permissions.some(rule=>rule.action===action&&rule.effect==="deny"),action);
+      }
+    }
+    for (const name of ["send_message","start_session"]) {
+      const refused=await ask("POST","kuvo/agent-tools",{session:kept.seats[bots[0]],name,arguments:{to:"Ada",text:"Hi.",task:"Hi."}});
+      assert.equal(refused.status,200,refused.text);
+      assert.deepEqual(refused.json,{text:"Not from a group chat: talk it through here; the work is handed out after the wrap-up.",isError:true});
+    }
+    const undone=await ask("POST",route+"/undo",{message:chat.messages[0].id});
+    assert.deepEqual(undone.json,{text:"/compact is plain text"});
+    assert.deepEqual((await ask("GET",route)).json.messages,[]);
+    assert.equal((await ask("DELETE",route)).status,200);
+    assert.equal((await ask("DELETE",route)).status,200);
+    assert.deepEqual((await ask("GET","kuvo/groups")).json.groups,[]);
+    assert.ok(!fs.existsSync(file));
+  } finally { await harness.close(); }
+});
+
+// A real peer setup with one bot at each of two residences, no desktop in
+// the middle. Both residents use the same selected implementation.
+test("a group takes its remote bot's seat on that bot's own computer", {timeout:180000,skip},async t=>{
+  const {bench}=await import("./bench.mjs");
+  const {providers}=await import("./acp.mjs");
+  const {computer,leases}=await bench(t,{agents:true,presenceEvents:true});
+  const host=await computer("Host"),remote=await computer("Remote");
+  function seed(here,id,name){
+    const folder=path.join(here.home,"bots",id),dir=path.join(folder,"workspace"),session="ses_"+id.slice(4);
+    fs.mkdirSync(dir,{recursive:true});
+    here.agents.seed(session,{directory:dir,title:name});
+    write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/src/shared/bot-words.json",import.meta.url)));
+    write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id,name,model:{providerID:providers.grok,id:"acp-test"},created:"2026-10-22T08:00:00Z"}));
+    for(const [file,text] of [["session",session],["via","bridge"],["directory",dir],["MEMORY.md",""]])write(path.join(folder,file),text);
+    here.agents.script("Everything said in",[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"PASS"}}}]);
+  }
+  seed(host,"bot_ada","Ada");
+  const hostResident=host.start(),hostRecord=await hostResident.ready();
+  const ask=(method,route,body)=>request(hostRecord,method,route,body,headers,30000);
+  const setup=await ask("GET","kuvo/setup");assert.equal(setup.status,200,setup.text);
+  const invite=await ask("POST","kuvo/computers/add/code",{});assert.equal(invite.status,201,invite.text);
+  await until(()=>leases.leaseFor(setup.json.setup),"Host never claimed its relay lease.");
+  const joined=await remote.join(invite.json.code);assert.equal(joined.code,0,joined.log);
+  seed(remote,"bot_ben","Ben");
+  const other=remote.start();await other.ready();
+  await until(async()=>{
+    const response=await ask("GET","kuvo/groups/joinable");
+    return response.json?.bots?.some(bot=>bot.id==="bot_ben");
+  },()=>"Remote bot was not joinable. "+hostResident.log()+other.log(),90000,500);
+  const made=await ask("POST","kuvo/groups",{name:"Team",members:["bot_ada","bot_ben"]});assert.equal(made.status,201,made.text);
+  const group=made.json.group.id,route=`kuvo/groups/${group}`;
+  const sent=await ask("POST",route,{text:"Please PASS."});assert.equal(sent.status,200,sent.text);
+  const file=path.join(host.home,"groups",group,"group.json");
+  let seat;
+  await until(async()=>{
+    const row=readJSON(file);seat=row.group.seats.bot_ben;
+    const chat=(await ask("GET",route)).json;
+    if(chat?.discussing===false&&!seat)assert.fail(JSON.stringify(chat.messages));
+    return seat&&chat?.discussing===false&&fs.existsSync(path.join(remote.home,"agents/sessions",seat,"session.json"));
+  },()=>"Remote seat never finished. "+hostResident.log()+other.log(),90000,300);
+  const saved=readJSON(path.join(remote.home,"agents/sessions",seat,"session.json"));
+  assert.equal(saved.metadata.kuvo.seat.group,group);assert.equal(saved.metadata.kuvo.seat.bot,"bot_ben");
+  assert.ok(!fs.existsSync(path.join(host.home,"agents/sessions",seat,"session.json")));
+  const memories=path.join(remote.home,"bots/bot_ben/groups");
+  let memory;
+  await until(()=>{
+    if(!fs.existsSync(memories))return false;
+    const file=fs.readdirSync(memories).find(file=>file.endsWith("-"+group+".md"));
+    if(!file)return false;memory=path.join(memories,file);
+    return fs.readFileSync(memory,"utf8").includes("Please PASS.");
+  },"The remote bot never remembered the group transcript.",30000,300);
+  assert.equal((await ask("DELETE",route)).status,200);
+  await until(()=>!fs.existsSync(path.join(remote.home,"agents/sessions",seat,"session.json")),"Remote seat was not dropped.",30000,300);
+  await until(()=>!fs.existsSync(memory),"Remote bot did not forget the deleted group.",30000,300);
+});
+
+test("a seat can add to its group's Work Queue but cannot mark its work started", {timeout:90000,skip},async t=>{
+  const {bench}=await import("./bench.mjs");
+  const {providers}=await import("./acp.mjs");
+  const {computer}=await bench(t,{agents:true});
+  const here=await computer("Queue");
+  const arguments_={title:"Read the notes",working:true};
+  for(const [id,name] of [["bot_ada","Ada"],["bot_ben","Ben"]]){
+    const folder=path.join(here.home,"bots",id),dir=path.join(folder,"workspace"),session="ses_"+id.slice(4);
+    fs.mkdirSync(dir,{recursive:true});here.agents.seed(session,{directory:dir,title:name});
+    write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id,name,model:{providerID:providers.grok,id:"acp-test"},created:"2026-10-22T08:00:00Z"}));
+    for(const [file,text] of [["session",session],["via","bridge"],["directory",dir],["MEMORY.md",""]])write(path.join(folder,file),text);
+  }
+  write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/src/shared/bot-words.json",import.meta.url)));
+  here.agents.script("Everything said in",[
+    {update:{sessionUpdate:"tool_call",toolCallId:"queue-call",kind:"other",title:"mcp__kuvo-browser__queue_add",status:"in_progress",rawInput:arguments_}},
+    {until:"queue-done"},
+    {update:{sessionUpdate:"tool_call_update",toolCallId:"queue-call",status:"completed",rawOutput:{text:"Added"}}},
+    {update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"PASS"}}},
+  ]);
+  const resident=here.start(),record=await resident.ready();
+  const ask=(method,route,body)=>request(record,method,route,body,headers,30000);
+  const made=await ask("POST","kuvo/groups",{name:"Team",members:["bot_ada","bot_ben"]});assert.equal(made.status,201,made.text);
+  const group=made.json.group.id,route=`kuvo/groups/${group}`;
+  assert.equal((await ask("POST",route,{text:"Add the task to our queue, don't start it."})).status,200);
+  let seat;await until(async()=>{
+    seat=readJSON(path.join(here.home,"groups",group,"group.json")).group.seats.bot_ada;
+    if(!seat)return false;
+    const rows=await here.agents.rows(record,seat);
+    return rows.some(row=>row.content?.some(block=>block.type==="tool"&&block.name==="kuvo-browser_queue_add"&&block.state?.status==="running"));
+  },()=>"The running queue tool never appeared: "+resident.log(),30000,200);
+  let answer;await until(async()=>{
+    answer=await ask("POST","kuvo/work-queue/tools",{session:seat,name:"queue_add",arguments:arguments_});
+    return answer.status===200&&answer.json?.isError===false;
+  },()=>"The group seat's queue call was refused: "+answer?.text,15000,300);
+  const saved=readJSON(path.join(here.home,"run/work-queue/queues",group+".json"));
+  const item=saved.items.find(row=>row.title===arguments_.title);assert.ok(item);
+  assert.equal(item.owner,group);assert.equal(item.status,"todo");assert.equal(item.working,undefined);
+  here.agents.go("queue-done");
+  assert.equal((await ask("POST",route+"/stop",{})).status,200);
+  assert.equal((await ask("DELETE",route)).status,200);
+});
+
+test("a moved group stays held until activation, preserves its transcript and leaves its seats on release",{timeout:120000,skip},async()=>{
+  const harness=await scriptedClaude({});
+  try{
+    const id="grp_movefixture",seat="ses_keptseat",at="2026-10-22T08:00:00Z";
+    harness.seed(seat,{directory:harness.home});
+    const seatFile=path.join(harness.home,"agents/sessions",seat,"session.json");
+    write(seatFile,JSON.stringify({...readJSON(seatFile),metadata:{kuvo:{seat:{group:id,bot:"bot_ada"}}}}));
+    const group={id,name:"Moving team",members:["bot_ada","bot_ben"],seats:{bot_ada:seat},agentSeats:[seat],heard:{},created:at};
+    const messages=[{id:"gm_kept",kind:"message",text:"Keep this conversation.",time:at}];
+    let resident=await harness.start();
+    const call=(method,part,body)=>request(harness.binary.typescript?readJSON(path.join(harness.home,"run/bridge.json")):resident,method,`api/kuvo/groups/${id}${part?"/"+part:""}`,body,{"x-kuvo-internal":"1"},30000);
+    const app=(method,part,body)=>request(resident,method,`kuvo/groups${part}`,body,headers,30000);
+    const incoming={group,messages,status:"held",moveImport:"move-fixture"};
+    let reply=await call("PUT","",incoming);assert.equal(reply.status,200,reply.text);assert.equal(reply.json.data.status,"held");
+    assert.deepEqual(reply.json.data.messages,messages);
+    assert.equal((await call("PUT","",incoming)).status,409);
+    assert.equal((await app("GET","/"+id)).status,404);
+    assert.ok(!(await app("GET","")).json.groups.some(each=>each.id===id));
+    assert.equal((await app("DELETE","/"+id)).status,409);
+    assert.equal((await app("POST","/"+id,{text:"Don't take a turn while held"})).status,409);
+    reply=await call("POST","activate",{});assert.equal(reply.status,200,reply.text);assert.equal(reply.json.data.status,"active");
+    assert.equal((await app("GET","/"+id)).json.messages[0].text,messages[0].text);
+    reply=await call("POST","hold",{});assert.equal(reply.status,200,reply.text);assert.deepEqual(reply.json.data.messages,messages);
+    const saved=path.join(harness.home,"groups",id,"group.json"),transcript=path.join(harness.home,"groups",id,"messages.json");
+    assert.equal(readJSON(saved).status,"held");
+    const before=fs.readFileSync(saved);const original=fs.readFileSync(transcript);
+    await harness.stop();write(transcript,"not a readable transcript");resident=await harness.start();
+    reply=await call("POST","hold",{});assert.equal(reply.status,503,reply.text);assert.ok(fs.readFileSync(saved).equals(before));
+    await harness.stop();write(transcript,original);resident=await harness.start();
+    assert.equal((await call("POST","hold",{})).status,200);
+    assert.equal((await call("POST","release",{moveImport:"different-move"})).status,404);
+    assert.ok(fs.existsSync(saved));
+    reply=await call("POST","release",{moveImport:incoming.moveImport});assert.equal(reply.status,200,reply.text);
+    assert.ok(!fs.existsSync(saved));assert.ok(fs.existsSync(seatFile),"A move releases the group without deleting a seat on its bot's computer");
+    assert.equal((await call("GET","",undefined)).status,404);
+  }finally{await harness.close();}
+});
+
+test("a migrated bot forgets deleted chats once known, and still remembers the current chat",{timeout:60000,skip},async()=>{
+  const harness=await scriptedClaude({});
+  try{
+    const bot="bot_ada",session="ses_ada",group="grp_current",gone="grp_gone",folder=path.join(harness.home,"bots",bot),at="2026-10-22T08:00:00Z";
+    const directory=path.join(folder,"workspace");fs.mkdirSync(directory,{recursive:true});harness.seed(session,{directory});
+    write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id:bot,name:"Ada",created:at,model:{providerID:provider,id:"opus"}}));
+    for(const [file,text] of [["session",session],["via","bridge"],["directory",directory],["MEMORY.md",""]])write(path.join(folder,file),text);
+    write(path.join(folder,"groups",gone+".md"),"# Gone");
+    write(path.join(harness.home,"groups",group,"group.json"),JSON.stringify({kuvo:1,status:"active",group:{id:group,name:"Current",members:[bot,"bot_other"],seats:{},heard:{},created:at}}));
+    write(path.join(harness.home,"groups",group,"messages.json"),JSON.stringify([{kind:"message",id:"gm_hello",text:"Hello",time:at}]));
+    const pending=path.join(harness.home,"groups/pending-memory.json");
+    write(pending,JSON.stringify({[bot]:[gone],bot_far:["grp_far"]}));
+    await harness.start();
+    const transcript=path.join(folder,"groups",group+".md"),instructions=path.join(harness.home,"agents/sessions",session,"agent.json");
+    await until(()=>{
+      if(fs.existsSync(path.join(folder,"groups",gone+".md"))||!fs.existsSync(transcript)||!fs.existsSync(instructions))return false;
+      return Object.values(readJSON(instructions).kuvoInstructions??{}).some(text=>typeof text==="string"&&text.includes("Current")&&text.includes("Hello"));
+    },()=>"The bot did not catch up with its migrated group memory: "+harness.log(),30000,300);
+    assert.deepEqual(readJSON(pending),{bot_far:["grp_far"]});
+    assert.match(fs.readFileSync(transcript,"utf8"),/Hello/);
+  }finally{await harness.close();}
+});
+
+test("agreed work goes to a remote bot's own conversation and its report returns to the group",{timeout:150000,skip},async t=>{
+  const {bench}=await import("./bench.mjs"),{providers}=await import("./acp.mjs");
+  const {computer,leases}=await bench(t,{agents:true,presenceEvents:true});
+  const host=await computer("Work Host"),remote=await computer("Work Remote");
+  function bot(here,id,name){
+    const folder=path.join(here.home,"bots",id),dir=path.join(folder,"workspace"),session="ses_"+id.slice(4);
+    fs.mkdirSync(dir,{recursive:true});here.agents.seed(session,{directory:dir,title:name});
+    write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id,name,model:{providerID:providers.grok,id:"acp-test"},created:"2026-10-22T08:00:00Z"}));
+    for(const [file,text] of [["session",session],["via","bridge"],["directory",dir],["MEMORY.md",""]])write(path.join(folder,file),text);
+    write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/src/shared/bot-words.json",import.meta.url)));
+  }
+  const said=text=>[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}}];
+  bot(host,"bot_ada","Ada");
+  host.agents.script("For the app, not the chat",said("&Ben: Read the notes\nGO"));
+  host.agents.script("Read the notes and do the work",said("Ben will read the notes."));
+  const hostRun=host.start(),record=await hostRun.ready();
+  const ask=(method,route,body)=>request(record,method,route,body,headers,30000);
+  const setup=await ask("GET","kuvo/setup");assert.equal(setup.status,200,setup.text);
+  const invite=await ask("POST","kuvo/computers/add/code",{});assert.equal(invite.status,201,invite.text);
+  await until(()=>leases.leaseFor(setup.json.setup),"Work host never claimed its setup lease.");
+  const joined=await remote.join(invite.json.code);assert.equal(joined.code,0,joined.log);
+  bot(remote,"bot_ben","Ben");
+  remote.agents.script("[Work from Team",said("Notes read."));
+  remote.agents.script("Read the notes and do the work",said("PASS"));
+  remote.agents.script("Your turn",said("PASS"));
+  const remoteRun=remote.start(),remoteRecord=await remoteRun.ready();
+  await until(async()=> (await ask("GET","kuvo/groups/joinable")).json?.bots?.some(bot=>bot.id==="bot_ben"),"Work bot not announced",90000,500);
+  const made=await ask("POST","kuvo/groups",{name:"Team",members:["bot_ada","bot_ben"]});assert.equal(made.status,201,made.text);
+  const group=made.json.group.id,route=`kuvo/groups/${group}`;
+  assert.equal((await ask("POST",route,{text:"Read the notes and do the work. Go ahead."})).status,200);
+  let chat;
+  await until(async()=>{
+    chat=(await ask("GET",route)).json;
+    return chat?.messages?.some(message=>message.author==="bot_ben"&&message.report&&message.text==="Notes read.");
+  },()=>`No remote work report: ${JSON.stringify(chat)}\n${hostRun.log()}\n${remoteRun.log()}`,85000,400);
+  const parts=chat.messages.flatMap(message=>message.tasks??[]);
+  assert.ok(parts.some(task=>task.bot==="bot_ben"&&task.state==="done"),JSON.stringify(parts));
+  const own=await remote.agents.rows(remoteRecord,"ses_ben");
+  assert.ok(own.some(message=>message.type==="user"&&message.text?.includes("[Work from Team")&&message.text.includes("Read the notes")),JSON.stringify(own));
+  const work=readJSON(path.join(remote.home,"groups/peer-work.json"));
+  assert.ok(Object.values(work).some(part=>part.chat===group&&part.bot==="bot_ben"&&part.done===true));
+  assert.equal((await ask("DELETE",route)).status,200);
+});

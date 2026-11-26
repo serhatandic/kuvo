@@ -6,8 +6,8 @@ pub mod calls;
 pub mod conversation;
 pub mod devices;
 pub mod directory;
-mod kept;
 mod helper_menu;
+mod kept;
 mod letters;
 pub mod lists;
 pub mod manage;
@@ -28,5 +28,5 @@ pub mod session_follow;
 pub mod setup_lists;
 pub mod work_rows;
 
-pub use parts::{work_queue_mails, SeatParts, usage_seat_mails};
+pub use parts::{SeatParts, seat_mails, usage_seat_mails, work_queue_mails};
 pub const WORK_QUEUE_SNAPSHOTS: &str = "work-queue.elsewhere";

@@ -1,0 +1,317 @@
+//! Client projections of a group and its transcript. Dates are seconds on the wire;
+//! the on-disk transcript keeps its original dates and private naming context.
+use super::store::{Kept, Kind, Meeting, Message, Task, TaskState};
+use crate::bots::here::BotHere;
+use jiff::Timestamp;
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::path::Path;
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Member {
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look: Option<Value>,
+    pub session: String,
+    pub directory: String,
+    pub agents: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
+}
+
+impl Member {
+    pub fn here(bot: &BotHere) -> Self {
+        let path = kuvo_store::files::text_of(&bot.folder.join("directory"))
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| bot.folder.join("workspace").to_string_lossy().into_owned());
+        Self {
+            id: bot.id.clone(),
+            name: bot.name().to_owned(),
+            look: bot
+                .described
+                .get("look")
+                .filter(|look| !look.is_null())
+                .cloned(),
+            session: bot.session.clone(),
+            directory: path,
+            agents: bot.agents,
+            computer: None,
+        }
+    }
+}
+
+pub fn members(home: &Path, network: Option<&super::peer::Network>) -> Vec<Member> {
+    let mut members = local_members(home);
+    if let Some(network) = network {
+        let ids: std::collections::HashSet<_> =
+            members.iter().map(|member| member.id.clone()).collect();
+        members.extend(
+            network
+                .bots()
+                .into_iter()
+                .filter(|bot| !ids.contains(&bot.id))
+                .map(|bot| Member {
+                    id: bot.id,
+                    name: bot.name,
+                    session: bot.session,
+                    directory: String::new(),
+                    agents: false,
+                    computer: Some(bot.computer),
+                    look: Some(bot.look.unwrap_or_else(
+                        || json!({"color":"graphite","shape":"round","face":"calm"}),
+                    )),
+                }),
+        );
+    }
+    members
+}
+
+pub fn local_members(home: &Path) -> Vec<Member> {
+    let root = home.join("bots");
+    let mut bots: Vec<_> = kuvo_store::files::list_of(&root)
+        .into_iter()
+        .filter_map(|id| BotHere::read(&root, &id.to_string_lossy()))
+        .collect();
+    bots.sort_by(|a, b| {
+        a.field("created")
+            .unwrap_or_default()
+            .cmp(b.field("created").unwrap_or_default())
+            .then_with(|| a.name().cmp(b.name()))
+    });
+    bots.iter().map(Member::here).collect()
+}
+
+fn seconds(date: &str) -> Option<f64> {
+    let t = date.parse::<Timestamp>().ok()?;
+    Some(t.as_second() as f64 + f64::from(t.subsec_nanosecond()) / 1e9)
+}
+
+fn date_field(value: &mut Value, field: &str, date: &str) {
+    if let Some(seconds) = seconds(date) {
+        value[field] = json!(seconds);
+    } else if let Some(fields) = value.as_object_mut() {
+        fields.remove(field);
+    }
+}
+
+pub fn task_title(state: TaskState) -> &'static str {
+    match state {
+        TaskState::Proposed => "Not started",
+        TaskState::Waiting => "Waiting",
+        TaskState::Working => "Working",
+        TaskState::Done => "Done",
+        TaskState::Failed => "Didn’t finish",
+    }
+}
+
+fn task(task: &Task, stopped: &[String], name: &impl Fn(&str) -> String) -> Value {
+    let mut value = json!({"id":task.id,"bot":task.bot,"task":task.task,"state":task.state,
+        "title":if task.state == TaskState::Working && stopped.contains(&task.bot) {
+            format!("Waiting: {}’s conversation is stopped",name(&task.bot))
+        } else { task_title(task.state).into() }});
+    if let Some(prompt) = &task.prompt {
+        value["prompt"] = json!(prompt);
+    }
+    if let Some(started) = &task.started {
+        date_field(&mut value, "started", started);
+    }
+    if let Some(finished) = &task.finished {
+        date_field(&mut value, "finished", finished);
+    }
+    if let Some(after) = &task.after {
+        value["after"] = json!(after);
+    }
+    value
+}
+
+pub fn message(
+    message: &Message,
+    with_steps: bool,
+    stopped: &[String],
+    name: &impl Fn(&str) -> String,
+) -> Value {
+    let mut value = json!({"id": message.id, "text":message.text,"kind":message.kind});
+    date_field(&mut value, "time", &message.time);
+    if let Some(author) = &message.author {
+        value["author"] = json!(author);
+    }
+    if let Some(report) = &message.report {
+        value["report"] = json!(report);
+    }
+    if with_steps && let Some(steps) = &message.steps {
+        value["steps"] = json!(steps);
+    }
+    if let Some(tasks) = &message.tasks {
+        value["tasks"] = Value::Array(tasks.iter().map(|each| task(each, stopped, name)).collect());
+    }
+    value
+}
+
+fn meeting(meeting: &Meeting) -> Value {
+    let mut value = json!({"topic":meeting.topic});
+    date_field(&mut value, "next", &meeting.next);
+    if let Some(every) = &meeting.every {
+        value["every"] = json!(every);
+    }
+    if let Some(at) = meeting.at {
+        value["at"] = json!(at);
+    }
+    if let Some(weekday) = meeting.weekday {
+        value["weekday"] = json!(weekday);
+    }
+    value
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct State {
+    pub speaking: Option<String>,
+    pub discussing: bool,
+    pub paused: bool,
+    pub activity: Vec<Value>,
+    pub stopped: Vec<String>,
+}
+
+fn name_of(members: &[Member], id: &str) -> String {
+    members
+        .iter()
+        .find(|member| member.id == id)
+        .map(|member| member.name.clone())
+        .unwrap_or_else(|| "A bot".into())
+}
+
+pub fn listed(kept: &Kept, bots: &[Member], state: &State) -> Option<Value> {
+    if !kept.record.visible() {
+        return None;
+    }
+    let group = &kept.record.group;
+    let members: Vec<_> = group
+        .members
+        .iter()
+        .filter_map(|id| bots.iter().find(|bot| &bot.id == id))
+        .collect();
+    let last = kept
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.kind != Kind::Note);
+    let from_bot = kept
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.author.is_some() && message.kind != Kind::Note);
+    let unread = from_bot.is_some_and(|message| {
+        group
+            .viewed
+            .as_deref()
+            .is_none_or(|viewed| seconds(&message.time) > seconds(viewed))
+    });
+    let mut value = json!({"id":group.id,"name":group.name,"members":members,"discussing":state.discussing,
+        "paused":state.paused || kept.record.restore_review,"unread":unread});
+    if let Some(purpose) = group
+        .purpose
+        .as_deref()
+        .filter(|purpose| !purpose.is_empty())
+    {
+        value["purpose"] = json!(purpose);
+    }
+    if let Some(speaking) = &state.speaking {
+        value["speaking"] = json!(speaking);
+    }
+    if kept.record.restore_review {
+        value["restoreReview"] = json!(true);
+    }
+    if let Some(last) = last {
+        value["last"] = message(last, false, &state.stopped, &|id| name_of(bots, id));
+    }
+    if let Some(when) = &group.meeting {
+        value["meeting"] = meeting(when);
+    }
+    Some(value)
+}
+
+pub fn chat(kept: &Kept, bots: &[Member], state: &State, with_messages: bool) -> Option<Value> {
+    if !kept.record.visible() {
+        return None;
+    }
+    let mut value =
+        json!({"discussing":state.discussing,"paused":state.paused || kept.record.restore_review});
+    if with_messages {
+        let recent = &kept.messages[kept.messages.len().saturating_sub(300)..];
+        value["messages"] = Value::Array(
+            recent
+                .iter()
+                .map(|each| message(each, true, &state.stopped, &|id| name_of(bots, id)))
+                .collect(),
+        );
+    }
+    if let Some(speaking) = &state.speaking {
+        value["speaking"] = json!(speaking);
+    }
+    if kept.record.restore_review {
+        value["restoreReview"] = json!(true);
+    }
+    if !state.activity.is_empty() {
+        value["activity"] = json!(state.activity);
+    }
+    if !state.stopped.is_empty() {
+        value["stopped"] = json!(state.stopped);
+    }
+    Some(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::groups::store::{Record, Status};
+
+    #[test]
+    fn a_chat_as_clients_read_it() {
+        let group = serde_json::from_value(json!({"id":"grp_a","name":"Chat","members":[], "seats":{},"heard":{},
+            "created":"2026-10-22T08:00:00Z","viewed":"2026-10-22T08:00:00Z","purpose":null,
+            "meeting":{"next":"2030-10-23T06:00:00Z","every":null,"topic":"Plan","at":null,"weekday":null}})).unwrap();
+        let messages = serde_json::from_value(json!([
+            {"id":"gm_a","text":"Hello","time":"2026-10-22T08:00:00Z","kind":"message","named":"private context","author":null},
+            {"id":"gm_b","text":"Hi","time":"2026-10-22T08:01:00Z","kind":"message","author":"bot_a","steps":[{"id":"step"}],
+             "tasks":[{"id":"gt_a","bot":"bot_a","task":"Draft","state":"working","started":"2026-10-22T08:01:00Z","lost":true}]},
+            {"id":"gm_n","text":"A note","time":"2026-10-22T08:02:00Z","kind":"note"}])).unwrap();
+        let mut kept = Kept {
+            record: Record::new(group),
+            messages,
+        };
+        let state = State {
+            stopped: vec!["bot_a".into()],
+            ..State::default()
+        };
+        let listed = listed(&kept, &[], &state).unwrap();
+        assert_eq!(listed["last"]["id"], "gm_b");
+        assert_eq!(listed["unread"], true);
+        assert_eq!(
+            listed["meeting"],
+            json!({"next":seconds("2030-10-23T06:00:00Z"),"topic":"Plan"})
+        );
+        assert!(listed.get("purpose").is_none());
+        assert!(listed["last"].get("steps").is_none());
+        assert!(listed["last"]["tasks"][0].get("lost").is_none());
+        assert_eq!(
+            listed["last"]["tasks"][0]["title"],
+            "Waiting: A bot’s conversation is stopped"
+        );
+        let shown = chat(&kept, &[], &state, true).unwrap();
+        assert_eq!(shown["messages"].as_array().unwrap().len(), 3);
+        assert!(shown["messages"][0].get("named").is_none());
+        assert!(shown["messages"][0].get("author").is_none());
+        assert_eq!(shown["messages"][1]["steps"][0]["id"], "step");
+        assert!(
+            chat(&kept, &[], &state, false)
+                .unwrap()
+                .get("messages")
+                .is_none()
+        );
+        kept.record.status = Status::Held;
+        assert!(chat(&kept, &[], &state, true).is_none());
+        kept.record.restore_review = true;
+        assert_eq!(chat(&kept, &[], &state, true).unwrap()["paused"], true);
+    }
+}
