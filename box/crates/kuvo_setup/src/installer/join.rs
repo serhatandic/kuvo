@@ -245,13 +245,7 @@ fn read_join_code(input: &str) -> Result<(Code, Host), Error> {
             "kuvo-add format version {shown} is unsupported (this build writes 1)."
         )));
     }
-    let (code, primary) = Code::read(text).ok_or_else(|| refused(NO_CODE))?;
-    if code.merge.is_some() {
-        return Err(refused(
-            "Use Merge Setups on the setup this code was made for.",
-        ));
-    }
-    Ok((code, primary))
+    Code::read(text).ok_or_else(|| refused(NO_CODE))
 }
 
 async fn join_at(
