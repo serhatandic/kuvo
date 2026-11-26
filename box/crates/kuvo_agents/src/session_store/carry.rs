@@ -2,9 +2,7 @@
 //! the peer journal and the activation decision. This service knows only
 //! the local coding agents' records and their native conversation files.
 
-use super::{
-    FORMAT, SessionStore, TRANSCRIPT, open_transcript, read_agent, read_header, slots, valid_id,
-};
+use super::{FORMAT, SessionStore, TRANSCRIPT, read_agent, read_header, slots, valid_id};
 use crate::{
     accounts::Provider,
     native_carry::{self, Inventory},
@@ -13,7 +11,7 @@ use crate::{
     session_runs::SessionRuns,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use kuvo_store::files;
+use kuvo_store::{files, sqlite};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha1::{Digest as _, Sha1};
@@ -24,6 +22,7 @@ use std::{
     io::{self, ErrorKind, Read, Write},
     path::{Component, Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 use tokio::sync::Mutex;
 
@@ -815,7 +814,7 @@ fn transcript(
     let mut out = Measure::new(target, most)?;
     let db = folder.join(TRANSCRIPT);
     if db.exists() {
-        let db = open_transcript(&db)?;
+        let db = sqlite::open_agent_index(&db, Duration::from_secs(1)).map_err(io::Error::other)?;
         let mut rows = db
             .prepare("SELECT body FROM message ORDER BY position")
             .map_err(io::Error::other)?;
@@ -1428,7 +1427,7 @@ fn undo_now(store: &SessionStore, keep: &Path) -> io::Result<()> {
     let mut placed: Placed = serde_json::from_slice(&bytes)?;
     while let Some(id) = placed.sessions.last() {
         let folder = store.folder(id).ok_or(ErrorKind::InvalidData)?;
-        files::remove_tree_synced(&folder)?;
+        sqlite::retire_agent_session(&folder)?;
         placed.sessions.pop();
         placed.save(keep)?;
     }
