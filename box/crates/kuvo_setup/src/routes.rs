@@ -402,12 +402,30 @@ impl SetupHandle {
     }
 
     pub(crate) async fn request_command(&self, command: Command) -> Result<Response, Error> {
+        self.ask(command, || Error::SetupUnavailable).await
+    }
+
+    /// Asks the setup's owner. An answer lost to the owner's restart says to try again;
+    /// otherwise the owner is gone and `gone` says why.
+    pub(crate) async fn ask(
+        &self,
+        command: Command,
+        gone: impl Fn() -> Error,
+    ) -> Result<Response, Error> {
+        let before = self.restarts.count();
+        let lost = || {
+            if self.restarts.since(before) {
+                Error::Restarted
+            } else {
+                gone()
+            }
+        };
         let (reply, result) = oneshot::channel();
         self.inbox
             .send(Request { command, reply })
             .await
-            .map_err(|_| Error::SetupUnavailable)?;
-        result.await.map_err(|_| Error::SetupUnavailable)?
+            .map_err(|_| lost())?;
+        result.await.map_err(|_| lost())?
     }
 
     fn register_personalities(&self, routes: &mut Registry) {
@@ -670,7 +688,7 @@ fn refusal(error: Error) -> Refusal {
             StatusCode::CONFLICT,
             "The setup changed before this could be saved.".into(),
         ),
-        Error::Fenced => (StatusCode::SERVICE_UNAVAILABLE, error.to_string()),
+        Error::Fenced | Error::Restarted => (StatusCode::SERVICE_UNAVAILABLE, error.to_string()),
         Error::Invalid("time zone") => (
             StatusCode::BAD_REQUEST,
             "This computer doesn't know that time zone.".into(),

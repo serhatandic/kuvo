@@ -80,6 +80,8 @@ pub struct SetupHandle {
     pub(crate) legacy: Option<kuvo_peers::devices::Devices>,
     /// What this computer hears of the others, to choose who takes over from a main unlinked.
     pub(crate) peers: Option<kuvo_peers::setup_lists::Reader>,
+    /// The owner's restarts after a panic: a request whose answer was lost then says to try again.
+    pub(crate) restarts: kuvo_server::supervised::Restarts,
 }
 
 impl SetupHandle {
@@ -423,6 +425,9 @@ pub(crate) struct Request {
 }
 
 pub(crate) enum Command {
+    /// A step that panics, for the owner's restart to be proven.
+    #[cfg(test)]
+    Panic,
     MaySwitchFleet,
     Welcome(bool),
     ComputerViaMain(computer_requests::ComputerRequest, edits::Submitter),
@@ -650,6 +655,7 @@ impl PreparedSetup {
             files: files.clone(),
             legacy: None,
             peers: None,
+            restarts: Default::default(),
         };
         let actor = Owner {
             handle: handle.clone(),
@@ -1266,6 +1272,15 @@ fn make_view(
     })
 }
 
+/// What the owner watches between its turns.
+struct Watching {
+    files: kuvo_os::watch::FileSet,
+    lease_files: kuvo_os::watch::FileSet,
+    clock_offset: Option<i64>,
+    number_files: kuvo_os::watch::FileSet,
+    maintenance: Option<Instant>,
+}
+
 struct Owner {
     handle: SetupHandle,
     files: Files,
@@ -1332,7 +1347,60 @@ impl Owner {
             || self.forwarding.has_pending()
     }
 
+    /// Serves requests and keeps the setup current until every handle is gone. A step that
+    /// panics leaves what's in memory half changed, so the owner starts again from what it saved.
     async fn run(mut self) {
+        let mut watching = self.watching();
+        loop {
+            match kuvo_server::supervised::guard("This computer's setup", self.step(&mut watching)).await {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(_) => {
+                    self.handle.restarts.note();
+                    if let Err(error) = self.reload().await {
+                        eprintln!("This computer's setup couldn't start again: {error}");
+                        return;
+                    }
+                    watching.maintenance = Some(Instant::now());
+                }
+            }
+        }
+    }
+
+    /// Starts again from what's saved, as a new start of the box reads it.
+    async fn reload(&mut self) -> Result<(), Error> {
+        let relay = self.link.relay.clone();
+        let overlay = if self.kind == ComputerKind::Mac {
+            mac_host::read(&self.files, &self.name, relay.clone()).await?
+        } else {
+            None
+        };
+        let (mut link, identity) =
+            open(self.files.root(), &self.files, &self.name, self.kind, relay, overlay)?;
+        for field in ["sharedPending", "sharedInterrupted", "sharedReceipts"] {
+            link.extra.shift_remove(field);
+        }
+        self.link = link;
+        self.identity = identity;
+        self.exports.clear();
+        self.parts = Parts::default();
+        self.manifests.clear();
+        self.pending_tips.clear();
+        self.pending_handover = None;
+        self.unlink_challenge = None;
+        self.pending_devices.clear();
+        self.pending_queue_labels.clear();
+        self.pending_stars.clear();
+        self.forwarded_handover = None;
+        self.next = Some(Instant::now());
+        self.next_edits = Some(Instant::now());
+        self.next_stars_offer = Instant::now();
+        self.write_card()?;
+        self.refresh();
+        Ok(())
+    }
+
+    fn watching(&self) -> Watching {
         let hub = kuvo_os::watch::WatchHub::default();
         let mut files = kuvo_os::watch::FileSet::new(hub.clone());
         files.set_targets(
@@ -1349,91 +1417,108 @@ impl Owner {
             vec![(self.files.path("run/owned-data/edit-outbox"), false)],
         );
         let mut lease_files = kuvo_os::watch::FileSet::new(hub.clone());
-        let mut clock_offset = self.lease.test_clock_offset();
+        let clock_offset = self.lease.test_clock_offset();
         if clock_offset.is_some() {
             lease_files.set_files(vec![self.files.path("run/test-setup-clock.json")]);
         }
         let mut number_files = kuvo_os::watch::FileSet::new(hub);
         number_files.set_files(vec![self.files.path("run/work-queue/numbers.json")]);
-        let mut maintenance = Some(Instant::now());
-        loop {
-            let until = [self.next, self.next_edits, maintenance]
-                .into_iter()
-                .flatten()
-                .min();
-            let event = self.network.as_mut().map(|relay| &mut relay.events);
-            let adding = !self.forwarding.jobs.is_empty();
-            tokio::select! {
-                command = self.rx.recv() => {
-                    let Some(request) = command else { return; };
-                    self.request(request).await;
-                }
-                finished = self.forwarding.jobs.join_next(), if adding => {
-                    if let Some(Ok(finished)) = finished { self.finish_add_request(finished).await; }
-                }
-                incoming = async { match event { Some(events) => events.recv().await, None => std::future::pending().await } } => match incoming {
-                    Ok(event) => {
-                        if let Err(error) = self.receive(&event).await { eprintln!("setup relay message: {error}"); }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        self.next = Some(Instant::now());
-                        self.next_edits = Some(Instant::now());
-                        maintenance = Some(Instant::now());
-                    }
-                    Err(broadcast::error::RecvError::Closed) => self.network = None,
-                },
-                _ = files.changed() => {
-                    self.next_edits = Some(Instant::now());
-                    self.next_stars_offer = Instant::now();
-                    maintenance = Some(Instant::now());
-                    self.refresh();
-                },
-                _ = lease_files.changed() => {
-                    let offset = self.lease.test_clock_offset();
-                    if offset != clock_offset {
-                        clock_offset = offset;
-                        if self.lease_needed() { self.next = Some(Instant::now()); }
-                    }
-                },
-                _ = number_files.changed() => {
-                    if self.lease_needed() && self.lease.needs_number_reserve(&self.files, &self.link) { self.next = Some(Instant::now()); }
-                },
-                () = async { match until { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {
-                    timer_fires::fired(Timer::SetupDeadline);
-                    if self.next.is_some_and(|at| at <= Instant::now()) {
-                        self.next = Some(Instant::now() + Duration::from_secs(2));
-                        if let Err(error) = self.tick().await && !matches!(error, Error::Relay(_) | Error::Conflict) { eprintln!("setup heartbeat: {error}"); }
-                    }
-                    if self.next_edits.is_some_and(|at| at <= Instant::now()) {
-                        if let Err(error) = self.flush_edits().await { eprintln!("setup edit delivery: {error}"); }
-                        self.next_edits = edits::rows(&self.files).ok().filter(|rows| rows.iter().any(|row| row.queued_edit.is_some())).map(|_| Instant::now() + Duration::from_secs(5));
-                    }
-                    if maintenance.is_some_and(|at| at <= Instant::now()) {
-                        self.prepare_wipe().await;
-                        if let Err(error) = self.resume_local_unlink().await { eprintln!("setup unlink cleanup: {error}"); }
-                        if let Err(error) = self.offer_unlinks().await { eprintln!("setup removal delivery: {error}"); }
-                        self.expire_handover().await;
-                        self.expire_device_changes();
-                        self.expire_model_stars();
-                        if let Err(error) = self.offer_model_stars().await && !matches!(error, Error::Fenced | Error::Conflict) { eprintln!("checking existing model stars: {error}"); }
-                        self.retry_computer_requests().await;
-                        maintenance = if self.pending_maintenance() { Some(Instant::now() + Duration::from_secs(2)) }
-                            else if self.model_stars_pending() { Some(self.next_stars_offer) } else { None };
-                    }
-                    self.refresh();
-                }
+        Watching {
+            files,
+            lease_files,
+            clock_offset,
+            number_files,
+            maintenance: Some(Instant::now()),
+        }
+    }
+
+    /// One turn of the owner: one request, relay message, file change or deadline. False once
+    /// every handle is gone.
+    async fn step(&mut self, watching: &mut Watching) -> bool {
+        let Watching {
+            files,
+            lease_files,
+            clock_offset,
+            number_files,
+            maintenance,
+        } = watching;
+        let until = [self.next, self.next_edits, *maintenance]
+            .into_iter()
+            .flatten()
+            .min();
+        let event = self.network.as_mut().map(|relay| &mut relay.events);
+        let adding = !self.forwarding.jobs.is_empty();
+        tokio::select! {
+            command = self.rx.recv() => {
+                let Some(request) = command else { return false; };
+                self.request(request).await;
             }
-            if self.pending_maintenance() && maintenance.is_none() {
-                maintenance = Some(Instant::now() + Duration::from_secs(2));
+            finished = self.forwarding.jobs.join_next(), if adding => {
+                if let Some(Ok(finished)) = finished { self.finish_add_request(finished).await; }
             }
-            if self.lease_needed() {
-                if self.next.is_none() {
+            incoming = async { match event { Some(events) => events.recv().await, None => std::future::pending().await } } => match incoming {
+                Ok(event) => {
+                    if let Err(error) = self.receive(&event).await { eprintln!("setup relay message: {error}"); }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {
                     self.next = Some(Instant::now());
+                    self.next_edits = Some(Instant::now());
+                    *maintenance = Some(Instant::now());
                 }
-            } else {
-                self.next = None;
+                Err(broadcast::error::RecvError::Closed) => self.network = None,
+            },
+            _ = files.changed() => {
+                self.next_edits = Some(Instant::now());
+                self.next_stars_offer = Instant::now();
+                *maintenance = Some(Instant::now());
+                self.refresh();
+            },
+            _ = lease_files.changed() => {
+                let offset = self.lease.test_clock_offset();
+                if offset != *clock_offset {
+                    *clock_offset = offset;
+                    if self.lease_needed() { self.next = Some(Instant::now()); }
+                }
+            },
+            _ = number_files.changed() => {
+                if self.lease_needed() && self.lease.needs_number_reserve(&self.files, &self.link) { self.next = Some(Instant::now()); }
+            },
+            () = async { match until { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {
+                timer_fires::fired(Timer::SetupDeadline);
+                if self.next.is_some_and(|at| at <= Instant::now()) {
+                    self.next = Some(Instant::now() + Duration::from_secs(2));
+                    if let Err(error) = self.tick().await && !matches!(error, Error::Relay(_) | Error::Conflict) { eprintln!("setup heartbeat: {error}"); }
+                }
+                if self.next_edits.is_some_and(|at| at <= Instant::now()) {
+                    if let Err(error) = self.flush_edits().await { eprintln!("setup edit delivery: {error}"); }
+                    self.next_edits = edits::rows(&self.files).ok().filter(|rows| rows.iter().any(|row| row.queued_edit.is_some())).map(|_| Instant::now() + Duration::from_secs(5));
+                }
+                if maintenance.is_some_and(|at| at <= Instant::now()) {
+                    self.prepare_wipe().await;
+                    if let Err(error) = self.resume_local_unlink().await { eprintln!("setup unlink cleanup: {error}"); }
+                    if let Err(error) = self.offer_unlinks().await { eprintln!("setup removal delivery: {error}"); }
+                    self.expire_handover().await;
+                    self.expire_device_changes();
+                    self.expire_model_stars();
+                    if let Err(error) = self.offer_model_stars().await && !matches!(error, Error::Fenced | Error::Conflict) { eprintln!("checking existing model stars: {error}"); }
+                    self.retry_computer_requests().await;
+                    *maintenance = if self.pending_maintenance() { Some(Instant::now() + Duration::from_secs(2)) }
+                        else if self.model_stars_pending() { Some(self.next_stars_offer) } else { None };
+                }
+                self.refresh();
             }
         }
+        if self.pending_maintenance() && maintenance.is_none() {
+            *maintenance = Some(Instant::now() + Duration::from_secs(2));
+        }
+        if self.lease_needed() {
+            if self.next.is_none() {
+                self.next = Some(Instant::now());
+            }
+        } else {
+            self.next = None;
+        }
+        true
     }
 
     fn refresh(&self) {
@@ -1669,6 +1754,8 @@ impl Owner {
 
     async fn execute(&mut self, command: Command) -> Result<Response, Error> {
         match command {
+            #[cfg(test)]
+            Command::Panic => panic!("a test's broken step"),
             Command::MaySwitchFleet => {
                 self.can_write()?;
                 Ok(Response::ok(Value::Null))
@@ -2109,3 +2196,7 @@ fn with_receipt(mut value: Value, receipt: crate::Receipt) -> Value {
     }
     value
 }
+
+#[cfg(test)]
+#[path = "actor/supervision_tests.rs"]
+mod supervision_tests;

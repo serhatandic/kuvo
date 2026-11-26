@@ -26,6 +26,8 @@ use serde_json::Value;
 pub enum Error {
     #[error("This computer couldn't read its setup.")]
     SetupUnavailable,
+    #[error("This computer's setup stopped on an error and started again. Try again.")]
+    Restarted,
     #[error("{0}")]
     Installer(String),
     #[error(transparent)]

@@ -7,6 +7,7 @@ mod path;
 mod resident;
 pub mod socket;
 pub mod ssh;
+pub mod supervised;
 
 pub use dispatch::{
     Access, Body, Caller, DispatchRequest, Dispatcher, JsonLine, LocalOrigin, Pairing, Refusal,
