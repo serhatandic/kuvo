@@ -14,7 +14,7 @@ use crate::{
     turn_projection::{Projection, now, user},
     turn_runtime::TurnWriter,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use std::io::{self, ErrorKind};
@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, oneshot};
 
 /// How a user can write to the child. The parent adapter supplies this when
 /// it knows how its maker accepts messages for a spawned agent.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "via", rename_all = "lowercase")]
 pub enum Messages {
     None { note: String },
@@ -83,17 +83,35 @@ impl ChildTurn {
         &self.id
     }
 
+    pub(crate) async fn save_parent_state(
+        &self,
+        parent: &str,
+        provider: &str,
+        state: crate::session::VendorState,
+    ) -> io::Result<()> {
+        self.store.save_state(parent, provider, state).await?;
+        Ok(())
+    }
+
     pub(crate) fn in_background(&self, background: bool) {
-        self.store.background().set_child_background(&self.id, background);
+        self.store
+            .background()
+            .set_child_background(&self.id, background);
     }
 
     pub(crate) async fn messages(&self, messages: Messages) -> io::Result<()> {
         let messages = serde_json::to_value(messages)?;
-        self.store.change_header(&self.id, move |header| {
-            if let Some(kuvo) = header.get_mut("metadata").and_then(|meta| meta.get_mut("kuvo")).and_then(Value::as_object_mut) {
-                kuvo.insert("messages".into(), messages);
-            }
-        }).await?;
+        self.store
+            .change_header(&self.id, move |header| {
+                if let Some(kuvo) = header
+                    .get_mut("metadata")
+                    .and_then(|meta| meta.get_mut("kuvo"))
+                    .and_then(Value::as_object_mut)
+                {
+                    kuvo.insert("messages".into(), messages);
+                }
+            })
+            .await?;
         Ok(())
     }
 
@@ -152,7 +170,11 @@ impl ChildTurn {
                 ));
             }
             if saved.outcome().is_some() {
-                return Ok(Self { id, store, writes: None });
+                return Ok(Self {
+                    id,
+                    store,
+                    writes: None,
+                });
             }
         }
         if previous.is_none() {
@@ -232,7 +254,30 @@ impl ChildTurn {
             auto: false,
             start_cancel: Default::default(),
         };
-        let activity = store.background().begin_child(parent, &id, task.background);
+        Self::writer(
+            store,
+            feed,
+            id,
+            parent,
+            directory,
+            agent,
+            input,
+            task.background,
+        )
+        .await
+    }
+
+    async fn writer(
+        store: SessionStore,
+        feed: Option<Feed>,
+        id: String,
+        parent: &str,
+        directory: String,
+        agent: String,
+        input: TurnInput,
+        background: bool,
+    ) -> io::Result<Self> {
+        let activity = store.background().begin_child(parent, &id, background);
         let mut writer = Projection::start(store.clone(), id.clone(), agent, &input, None, None)
             .await?
             .for_child();
@@ -287,6 +332,84 @@ impl ChildTurn {
         })
     }
 }
+
+/// A child retains its conversation when its native agent takes another message.
+#[derive(Clone)]
+pub struct ResumeChild {
+    pub(crate) store: SessionStore,
+    pub(crate) feed: Feed,
+    pub(crate) id: String,
+}
+impl ResumeChild {
+    pub(crate) async fn start(&self, turn: String) -> io::Result<ChildTurn> {
+        let header = self
+            .store
+            .read(&self.id)
+            .await?
+            .ok_or(ErrorKind::NotFound)?;
+        let parent = header.parent().ok_or(ErrorKind::InvalidData)?.to_owned();
+        let directory = header.directory().ok_or(ErrorKind::InvalidData)?.to_owned();
+        let fields = header.into_fields();
+        let agent = fields["agent"].as_str().unwrap_or("build").into();
+        let model = ModelRef {
+            provider: fields["model"]["providerID"]
+                .as_str()
+                .ok_or(ErrorKind::InvalidData)?
+                .into(),
+            id: fields["model"]["id"]
+                .as_str()
+                .ok_or(ErrorKind::InvalidData)?
+                .into(),
+            variant: fields["model"]["variant"].as_str().map(str::to_owned),
+        };
+        let input = TurnInput {
+            id: turn,
+            kind: TurnKind::AgentStarted,
+            model,
+            instructions: String::new(),
+            permissions: PermissionMode::AskFirst,
+            plan: false,
+            auto: false,
+            start_cancel: Default::default(),
+        };
+        ChildTurn::writer(
+            self.store.clone(),
+            Some(self.feed.clone()),
+            self.id.clone(),
+            &parent,
+            directory,
+            agent,
+            input,
+            true,
+        )
+        .await
+    }
+    pub(crate) async fn notice(&self, text: String) -> io::Result<()> {
+        let id = SessionStore::make_id("msg")?;
+        let data = json!({"type":"synthetic","id":id,"time":{"created":now()},"text":text,"metadata":{"kuvo":{"notice":true}}});
+        let directory = self
+            .store
+            .read(&self.id)
+            .await?
+            .and_then(|h| h.directory().map(str::to_owned));
+        if self
+            .store
+            .write_messages(&self.id, vec![data.clone()])
+            .await?
+        {
+            self.feed.emit_from(
+                "session.synthetic",
+                json!({"sessionID":self.id,"text":data["text"],"metadata":data["metadata"]}),
+                directory,
+            );
+        }
+        Ok(())
+    }
+}
+pub type ChildSender = Box<
+    dyn FnOnce(Prompt, ResumeChild) -> futures_util::future::BoxFuture<'static, io::Result<bool>>
+        + Send,
+>;
 
 fn ended(outcome: Outcome) -> TurnEvent {
     TurnEvent::Finished(TurnResult {

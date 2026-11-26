@@ -1,6 +1,7 @@
 //! Per-session Cursor actor owning its held Bun worker process and active turn.
 
 use std::{
+    collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
     sync::{
@@ -26,8 +27,8 @@ use crate::{
     runtime::AdapterCall,
     session::{
         ActiveTurn, Delivery, EventEnvelope, ModelRef, Outcome, PermissionMode, Position, Prompt,
-        SessionContext, Thread, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult, TurnSink,
-        VendorState,
+        SessionContext, Thread, ToolState, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult,
+        TurnSink, VendorState,
     },
     tool_relay::{AgentTools, Holder, TOOL_SERVER_NAME},
 };
@@ -166,12 +167,114 @@ struct Worker {
 struct LiveTurn {
     run: u64,
     request_id: Option<u64>,
-    model_id: String,
+    model: ModelRef,
     sink: Arc<dyn TurnSink>,
     projection: Projection,
+    children: HashMap<String, CursorChild>,
     aborted: Arc<AtomicBool>,
     pending_instructions: Option<String>,
     from_seq: u64,
+}
+
+struct CursorChild {
+    handle: crate::subagent::ChildTurn,
+    projection: Projection,
+}
+impl LiveTurn {
+    async fn child(&mut self, call: &str, tool: &Value) {
+        if self.children.contains_key(call) {
+            return;
+        }
+        let args = &tool["args"];
+        let mut model = self.model.clone();
+        if let Some(id) = args["model"].as_str() {
+            model.id = id.into();
+        }
+        match self
+            .sink
+            .subagent(crate::subagent::Task {
+                call: call.into(),
+                title: args["description"]
+                    .as_str()
+                    .unwrap_or("A subagent's task")
+                    .into(),
+                prompt: args["prompt"].as_str().map(str::to_owned),
+                agent: args["subagentType"]["kind"].as_str().map(str::to_owned),
+                messages: crate::subagent::Messages::unavailable(&model.provider),
+                model,
+                background: false,
+            })
+            .await
+        {
+            Ok(handle) => {
+                self.children.insert(
+                    call.into(),
+                    CursorChild {
+                        handle,
+                        projection: Projection::default(),
+                    },
+                );
+            }
+            Err(error) => eprintln!("Kuvo could not record Cursor's subagent: {error}"),
+        }
+    }
+    async fn update(&mut self, update: &Value) -> Vec<TurnEvent> {
+        let call = update["callId"].as_str();
+        if update["type"] == "tool-call-delta"
+            && let Some(call) = call
+            && update["taskUpdate"].is_object()
+        {
+            self.child(call, &update["toolCall"]).await;
+            if let Some(child) = self.children.get_mut(call) {
+                for event in child.projection.update(&update["taskUpdate"]) {
+                    if let Err(error) = child.handle.event(event).await {
+                        eprintln!("Kuvo could not record Cursor's subagent step: {error}");
+                        break;
+                    }
+                }
+            }
+            return vec![];
+        }
+        if update["toolCall"]["type"] == "task"
+            && let Some(call) = call
+        {
+            self.child(call, &update["toolCall"]).await;
+        }
+        let mut events = self.projection.update(update);
+        for event in &mut events {
+            if let TurnEvent::Tool {
+                id,
+                name,
+                state,
+                metadata,
+            } = event
+                && name == "subagent"
+                && let Some(child) = self.children.get(id)
+            {
+                metadata.insert("sessionID".into(), json!(child.handle.id()));
+                let outcome = match state {
+                    ToolState::Completed { .. } => Some(Outcome::Succeeded),
+                    ToolState::Failed { error, .. } => Some(Outcome::Failed(error.clone())),
+                    _ => None,
+                };
+                if let Some(outcome) = outcome
+                    && let Some(child) = self.children.remove(id)
+                {
+                    if let Err(error) = child.handle.finish(outcome).await {
+                        eprintln!("Kuvo could not end Cursor's subagent: {error}");
+                    }
+                }
+            }
+        }
+        events
+    }
+    async fn finish_children(&mut self) {
+        for (_, child) in self.children.drain() {
+            if let Err(error) = child.handle.finish(Outcome::Interrupted).await {
+                eprintln!("Kuvo could not end Cursor's subagent: {error}");
+            }
+        }
+    }
 }
 
 struct Actor {
@@ -292,7 +395,7 @@ impl Actor {
             ..
         } = input;
         match kind {
-            TurnKind::Recover { note } => self.recover_turn(note, model.id, sink).await,
+            TurnKind::Recover { note } => self.recover_turn(note, model, sink).await,
             TurnKind::Compact => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "Cursor can't summarize on request: it does so by itself when the conversation fills up.",
@@ -311,7 +414,7 @@ impl Actor {
     async fn recover_turn(
         &mut self,
         note: TurnNote,
-        model_id: String,
+        model: ModelRef,
         sink: Arc<dyn TurnSink>,
     ) -> io::Result<Arc<dyn ActiveTurn>> {
         let w = self.worker.as_mut().ok_or_else(|| {
@@ -333,9 +436,10 @@ impl Actor {
         self.live = Some(LiveTurn {
             run,
             request_id,
-            model_id,
+            model,
             sink: sink.clone(),
             projection,
+            children: HashMap::new(),
             aborted: Arc::new(AtomicBool::new(false)),
             pending_instructions: None,
             from_seq: note.from,
@@ -352,7 +456,7 @@ impl Actor {
 
     async fn prompt_turn(
         &mut self,
-        prompt: Prompt,
+        mut prompt: Prompt,
         model: ModelRef,
         instructions: String,
         permissions: PermissionMode,
@@ -389,9 +493,14 @@ impl Actor {
         let (resolved_bun, runtime_dir) = tokio::select! { res = self.shared.ensure_runtime() => res?, _ = cancel.cancelled() => return Err(stopped()) };
 
         let approving = permissions == PermissionMode::ApproveAll;
-        let (mcp, tools_hash) = self.build_mcp_servers().await?;
+        let (mcp, mut tools_hash) = self.build_mcp_servers().await?;
+        let agents = sink.custom_subagents().await?.cursor();
         let selection = self.shared.effort_selection(&model);
-        let options = self.agent_options(&api_key, &selection, approving, &mcp);
+        let mut options = self.agent_options(&api_key, &selection, approving, &mcp);
+        if !agents.is_empty() {
+            tools_hash = hex::encode(Sha256::digest(serde_json::to_vec(&(&tools_hash, &agents))?));
+            options["agents"] = Value::Object(agents);
+        }
         let restart = self.worker.as_ref().is_none_or(|w| {
             w.rpc.is_closed()
                 || w.outdated
@@ -418,6 +527,11 @@ impl Actor {
             return Err(stopped());
         }
 
+        let previous = self
+            .state
+            .get("cursorAgent")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         let agent_id = self
             .ensure_agent(
                 &options,
@@ -432,6 +546,12 @@ impl Actor {
             emit_batch(&sink, vec![TurnEvent::Notice("Cursor can't stop to ask you before it acts here: it runs what its sandbox allows and declines the rest.".into())], None, Delivery::Live).await;
             self.state.insert("cursorAskNoted".into(), json!(true));
             let _ = sink.save_state(self.state.clone()).await;
+        }
+        if let Some(history) = sink
+            .handover(&prompt.id, previous.as_deref() != Some(agent_id.as_str()))
+            .await?
+        {
+            prompt.text = format!("{history}\n\nUser message:\n{}", prompt.text);
         }
         let (message, pending_instructions) = self.prepare_message(&prompt, &instructions);
         if cancel.is_cancelled() {
@@ -453,9 +573,10 @@ impl Actor {
                 self.live = Some(LiveTurn {
                     run,
                     request_id: None,
-                    model_id: model.id,
+                    model,
                     sink: sink.clone(),
                     projection,
+                    children: HashMap::new(),
                     aborted: Arc::new(AtomicBool::new(false)),
                     pending_instructions,
                     from_seq,
@@ -820,8 +941,8 @@ impl Actor {
                 match method.as_str() {
                     "delta" => {
                         let live = self.live.as_mut().expect("live");
-                        let (events, sink) =
-                            (live.projection.update(&params["update"]), live.sink.clone());
+                        let events = live.update(&params["update"]).await;
+                        let sink = live.sink.clone();
                         emit_batch(&sink, events, Some(sequence), delivery).await;
                     }
                     "ended" => {
@@ -833,16 +954,17 @@ impl Actor {
                                 err,
                                 aborted,
                                 false,
-                                &live.model_id,
+                                &live.model.id,
                                 now_ms(),
                             ),
                             None => live.projection.finish_result(
                                 &params["result"],
                                 aborted,
-                                &live.model_id,
+                                &live.model.id,
                                 now_ms(),
                             ),
                         };
+                        live.finish_children().await;
                         self.commit_instructions(&mut live, took).await;
                         emit_batch(&live.sink, events, Some(sequence), delivery).await;
                         self.after_turn_ended().await;
@@ -867,9 +989,10 @@ impl Actor {
                     &err_val,
                     live.aborted.load(Ordering::SeqCst),
                     false,
-                    &live.model_id,
+                    &live.model.id,
                     now_ms(),
                 );
+                live.finish_children().await;
                 emit_batch(&live.sink, events, None, Delivery::Live).await;
                 self.after_turn_ended().await;
             }
@@ -903,9 +1026,10 @@ impl Actor {
             &json!({ "message": msg }),
             live.aborted.load(Ordering::SeqCst),
             true,
-            &live.model_id,
+            &live.model.id,
             now_ms(),
         );
+        live.finish_children().await;
         self.commit_instructions(&mut live, took).await;
         emit_batch(&live.sink, events, None, Delivery::Live).await;
     }
