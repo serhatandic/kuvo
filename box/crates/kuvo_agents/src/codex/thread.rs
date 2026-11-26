@@ -138,6 +138,7 @@ impl Conversation {
                 current,
                 handed,
                 active: None,
+                children: HashMap::new(),
                 asks: HashMap::new(),
                 replies: JoinSet::new(),
                 cards: HashMap::new(),
@@ -245,6 +246,7 @@ struct Loaded {
     tools: Option<String>,
     servers: String,
     compaction: String,
+    subagents: Map<String, Value>,
 }
 
 /// A turn under way: one of yours, and the native turns it takes (your answers to its questions
@@ -253,6 +255,7 @@ struct Active {
     id: String,
     sink: Arc<dyn TurnSink>,
     lane: Lane,
+    spawning: Vec<String>,
     input: TurnStart,
     /// Codex's turn, once it says.
     turn: Option<String>,
@@ -273,12 +276,31 @@ struct Active {
 /// What a turn starts with, for the native turns your answers start too.
 #[derive(Clone)]
 struct TurnStart {
+    provider: String,
     model: String,
     effort: Option<String>,
     plan: bool,
     auto: bool,
     approve_all: bool,
     compact: bool,
+}
+
+struct ChildLane {
+    call: String,
+    parent_turn: String,
+    handle: crate::subagent::ChildTurn,
+    lane: Lane,
+}
+
+fn child_messages(direct: Option<bool>, heard: bool) -> crate::subagent::Messages {
+    // Direct input is not yet routed through the owning native thread.
+    // Until that path is available, a child never creates a separate native thread.
+    let note = match (direct, heard) {
+        (Some(false), _) => "Codex agents of this kind take messages only from the agent that started them.",
+        (_, false) => "Codex hasn't said yet whether this agent takes messages.",
+        _ => "This Codex doesn't say whether its agents take messages: write to the conversation that started it.",
+    };
+    crate::subagent::Messages::None { note: note.into() }
 }
 
 struct Ask {
@@ -349,6 +371,7 @@ struct Actor {
     current: Arc<Plain<Option<(String, String)>>>,
     handed: Arc<Plain<Vec<Arc<dyn TurnSink>>>>,
     active: Option<Active>,
+    children: HashMap<String, ChildLane>,
     /// Codex's asks under way, by app-server and ID.
     asks: HashMap<(u64, String), Ask>,
     replies: JoinSet<Settled>,
@@ -555,7 +578,10 @@ impl Actor {
             .collect::<Vec<_>>()
             .join("\n\n");
         let compaction = Compaction::read(self.shared.program.home.root());
-        let mut config = Map::new();
+        let subagents = sink.custom_subagents().await?;
+        let home = self.shared.program.home.root().to_owned();
+        let subagents = tokio::task::spawn_blocking(move || subagents.codex(&home)).await?.unwrap_or_default();
+        let mut config = subagents.clone();
         // Codex caps this at 90% of the model window. Without it, Codex chooses its limit.
         if let Compaction::At(tokens) = compaction {
             config.insert("model_auto_compact_token_limit".into(), json!(tokens));
@@ -629,6 +655,7 @@ impl Actor {
             tools: tools_key,
             servers: servers_key,
             compaction: compaction.id(),
+            subagents,
         };
         if self.native.is_some() && self.loaded && self.loaded_with.as_ref() == Some(&loaded) {
             return Ok(server);
@@ -705,6 +732,7 @@ impl Actor {
             ));
         }
         let start = TurnStart {
+            provider: input.model.provider.clone(),
             model: input.model.id.clone(),
             effort: input.model.variant.clone(),
             plan: input.plan,
@@ -769,6 +797,7 @@ impl Actor {
             id: id.clone(),
             sink,
             lane: Lane::new(&id, &start.model, start.compact),
+            spawning: Vec::new(),
             input: start,
             turn: None,
             from: None,
@@ -960,6 +989,7 @@ impl Actor {
             id,
             sink,
             lane,
+            spawning: Vec::new(),
             input: start,
             turn,
             from: Some(note.from),
@@ -1035,6 +1065,9 @@ impl Actor {
                 self.loaded = false;
                 self.server = None;
                 self.terminals.reset();
+                for (_, child) in self.children.drain() {
+                    child.handle.finish(Outcome::Interrupted).await?;
+                }
                 self.route();
                 if self.active.as_ref().is_some_and(|active| active.stopping) {
                     return self.finish(Outcome::Interrupted).await;
@@ -1462,13 +1495,111 @@ impl Actor {
         self.native_turn(Some((text, files, message))).await
     }
 
+    async fn spawn_item(&mut self, method: &str, params: &Value) -> io::Result<()> {
+        let item = &params["item"];
+        let Some(id) = item["id"].as_str() else { return Ok(()) };
+        let Some(active) = &mut self.active else { return Ok(()) };
+        if item["type"] == "collabAgentToolCall" && item["tool"] == "spawnAgent" {
+            if !active.lane.has_tool(id) {
+                active.lane.notification("item/started", params);
+            }
+            if !active.spawning.iter().any(|call| call == id)
+                && !self.children.values().any(|child| child.call == id && child.parent_turn == active.id)
+            {
+                active.spawning.push(id.into());
+            }
+            if let Some(native) = item["receiverThreadIds"].as_array().and_then(|list| list.first()).and_then(Value::as_str) {
+                self.link_spawned(native, Some(id)).await?;
+            }
+        } else if item["type"] == "subAgentActivity" {
+            let Some(native) = item["agentThreadId"].as_str() else { return Ok(()) };
+            match item["kind"].as_str() {
+                Some("started") => {
+                    if !active.lane.has_tool(id) {
+                        active.lane.tool_start(id, "subagent", json!({"description":"A spawned agent's task","background":true}));
+                    }
+                    self.link_spawned(native, Some(id)).await?;
+                    if let Some(active) = &mut self.active {
+                        active.lane.tool_succeeded(id, vec![crate::session::ToolOutput::Text("Started.".into())], None);
+                    }
+                }
+                Some("completed" | "interrupted") => {
+                    if let Some(child) = self.children.remove(native) {
+                        child.handle.finish(if item["kind"] == "completed" { Outcome::Succeeded } else { Outcome::Interrupted }).await?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let _ = method;
+        Ok(())
+    }
+
+    async fn link_spawned(&mut self, native: &str, call: Option<&str>) -> io::Result<()> {
+        if self.children.contains_key(native) { return Ok(()) }
+        let Some(active) = &mut self.active else { return Ok(()) };
+        let Some(call) = call.map(str::to_owned).or_else(|| active.spawning.first().cloned()) else { return Ok(()) };
+        let Some(input) = active.lane.tool_input(&call).cloned() else { return Ok(()) };
+        let model = crate::session::ModelRef { provider: active.input.provider.clone(), id: active.input.model.clone(), variant: active.input.effort.clone() };
+        let handle = active.sink.subagent(crate::subagent::Task {
+            call: call.clone(),
+            title: input["description"].as_str().unwrap_or("A spawned agent's task").into(),
+            prompt: input["prompt"].as_str().map(str::to_owned),
+            agent: None,
+            model,
+            background: true,
+            messages: child_messages(None, false),
+        }).await?;
+        active.spawning.retain(|waiting| waiting != &call);
+        active.lane.child_link(&call, handle.id());
+        let lane = Lane::new(handle.id(), &active.input.model, false);
+        self.children.insert(native.into(), ChildLane { call, parent_turn: active.id.clone(), handle, lane });
+        self.set_busy();
+        Ok(())
+    }
+
+    async fn child_notification(&mut self, native: &str, method: &str, params: &Value) -> io::Result<()> {
+        let Some(child) = self.children.get_mut(native) else { return Ok(()) };
+        if method == "turn/started" { child.lane.start_step(); }
+        else { child.lane.notification(method, params); }
+        for event in child.lane.take() {
+            child.handle.event(event).await?;
+        }
+        if method == "turn/completed" {
+            let outcome = match params["turn"]["status"].as_str() {
+                Some("failed") => Outcome::Failed(failure(params["turn"]["error"]["message"].as_str().unwrap_or("The agent stopped with an error."))),
+                Some("interrupted") => Outcome::Interrupted,
+                _ => Outcome::Succeeded,
+            };
+            if let Some(child) = self.children.remove(native) {
+                child.handle.finish(outcome).await?;
+            }
+            self.set_busy();
+        }
+        Ok(())
+    }
+
     async fn notification(
         &mut self,
         method: &str,
         params: &Value,
         sequence: u64,
     ) -> io::Result<()> {
+        if method == "thread/started" {
+            if let Some(native) = params["thread"]["id"].as_str() {
+                if !self.children.contains_key(native) {
+                    self.link_spawned(native, None).await?;
+                }
+                if let Some(child) = self.children.get(native) {
+                    child.handle.messages(child_messages(params["thread"]["canAcceptDirectInput"].as_bool(), true)).await?;
+                }
+            }
+            return self.flush().await;
+        }
         let thread = params["threadId"].as_str();
+        if let Some(native) = thread.filter(|native| self.native.as_deref() != Some(*native)) {
+            return self.child_notification(native, method, params).await;
+        }
         if thread.is_none_or(|thread| self.native.as_deref() == Some(thread)) {
             self.terminals.heard(method, params, sequence);
         }
@@ -1544,6 +1675,7 @@ impl Actor {
             }
         }
         if matches!(method, "item/started" | "item/completed") {
+            self.spawn_item(method, params).await?;
             self.answers_on_item(method, &params["item"]).await?;
         }
         let Some(active) = self.active.as_mut() else {
@@ -1716,6 +1848,12 @@ impl Actor {
             self.set_busy();
             return Ok(());
         };
+        if !matches!(outcome, Outcome::Succeeded) {
+            let interrupted: Vec<_> = self.children.iter().filter(|(_, child)| child.parent_turn == active.id).map(|(native, _)| native.clone()).collect();
+            for native in interrupted {
+                if let Some(child) = self.children.remove(&native) { child.handle.finish(Outcome::Interrupted).await?; }
+            }
+        }
         if let (Some(server), Some(native)) = (&self.server, &self.native)
             && !server.closed()
         {
@@ -1993,7 +2131,7 @@ impl Actor {
     /// Its app-server is kept on for its turn, and for what it left running.
     fn set_busy(&self) {
         let open = self.server.as_ref().is_some_and(|server| !server.closed());
-        let working = self.active.is_some() || open && self.terminals.keeps_working();
+        let working = self.active.is_some() || open && (self.terminals.keeps_working() || !self.children.is_empty());
         if self.busy.swap(working, Ordering::Relaxed) != working { self.shared.note_activity(); }
     }
 

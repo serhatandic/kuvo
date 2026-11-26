@@ -70,6 +70,7 @@ struct Pipe {
     sign_in: Option<String>,
     /// The update of Claude Code it started after (one taken up: none known).
     program: Option<u64>,
+    subagents: crate::custom_subagents::ClaudeSettings,
 }
 
 impl Pipe {
@@ -114,6 +115,8 @@ impl Pipe {
                 .and_then(Value::as_str)
                 .map(str::to_owned),
             program: None,
+            subagents: controller.welcome.meta.get("claudeSubagents")
+                .cloned().and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default(),
         }
     }
 
@@ -344,6 +347,8 @@ impl Conversation {
                 pipe,
                 recovery,
                 running: None,
+                children: HashMap::new(),
+                child_tasks: HashMap::new(),
                 replay_sink: None,
                 asks: HashMap::new(),
                 answered: HashSet::new(),
@@ -466,6 +471,8 @@ struct Actor {
     pipe: Option<Pipe>,
     recovery: Option<TurnNote>,
     running: Option<Running>,
+    children: HashMap<String, ChildLane>,
+    child_tasks: HashMap<String, (String, bool)>,
     replay_sink: Option<Arc<dyn TurnSink>>,
     asks: HashMap<String, Ask>,
     answered: HashSet<String>,
@@ -497,7 +504,6 @@ struct Running {
     plan: bool,
     sink: Arc<dyn TurnSink>,
     projection: Projection,
-    children: HashMap<String, ChildLane>,
     note: TurnNote,
     steered: Vec<Steered>,
     explicit_compaction: bool,
@@ -508,6 +514,9 @@ struct Running {
 }
 
 struct ChildLane {
+    parent_turn: String,
+    model: ModelRef,
+    background: bool,
     handle: crate::subagent::ChildTurn,
     projection: Projection,
     state: VendorState,
@@ -523,7 +532,7 @@ struct Steered {
 impl Actor {
     async fn run(mut self, mut commands: mpsc::Receiver<Command>) {
         if self.recovery.is_none()
-            && self.tasks.keeps_working()
+            && self.keeps_working()
             && let Some(pipe) = &mut self.pipe
             && pipe.needs_initialize
             && let Err(error) =
@@ -615,7 +624,7 @@ impl Actor {
                 let _ = reply.send(Ok(()));
             }
             Command::Prepare(reply) => {
-                if self.tasks.keeps_working()
+                if self.keeps_working()
                     && let Some(pipe) = &mut self.pipe
                 {
                     pipe.input
@@ -732,7 +741,6 @@ impl Actor {
                 plan,
                 sink,
                 projection,
-                children: HashMap::new(),
                 note: saved,
                 steered,
                 explicit_compaction,
@@ -780,12 +788,14 @@ impl Actor {
         // hears of the plan's limits would count for the wrong account (or none), so it starts
         // again, going on with its conversation.
         let sign_in = self.program.sign_in_mark().await;
+        let subagents = sink.custom_subagents().await?.claude();
         if self.pipe.as_ref().is_some_and(|pipe| {
             pipe.compact_at != compact_at
                 || instructions_changed
+                || pipe.subagents != subagents
                 || pipe.sign_in != sign_in
                 || pipe.program != Some(self.program.updates())
-        }) && !self.tasks.keeps_working()
+        }) && !self.keeps_working()
             && let Some(pipe) = self.pipe.take()
         {
             let _ = pipe.stop().await;
@@ -793,7 +803,7 @@ impl Actor {
         }
         if self.pipe.is_none() {
             self.pipe = Some(
-                self.launch(&input.instructions, compact_at, plan, &input.start_cancel, &mut stop)
+                self.launch(&input.instructions, compact_at, plan, subagents, &input.start_cancel, &mut stop)
                     .await?,
             );
             self.instructions = Some(input.instructions.clone());
@@ -801,7 +811,7 @@ impl Actor {
         }
         let pipe = self.pipe.as_mut().expect("Claude process created above");
         if pipe.needs_initialize {
-            let answer = pipe.call(initialize(&input.instructions)).await?;
+            let answer = pipe.call(initialize(&input.instructions, &pipe.subagents)).await?;
             if !matches!(answer, wire::ReplyBody::Success { .. }) {
                 return Err(io::Error::other("Claude Code didn't reconnect."));
             }
@@ -867,7 +877,6 @@ impl Actor {
             plan,
             sink,
             projection,
-            children: HashMap::new(),
             note,
             steered: Vec::new(),
             explicit_compaction,
@@ -921,6 +930,7 @@ impl Actor {
         instructions: &str,
         compact_at: Option<u64>,
         plan: bool,
+        subagents: crate::custom_subagents::ClaudeSettings,
         cancel: &CancellationToken,
         stop: &mut watch::Receiver<()>,
     ) -> io::Result<Pipe> {
@@ -947,7 +957,7 @@ impl Actor {
         let sign_in = self.program.sign_in_mark().await;
         let (start, _staged) = tokio::task::spawn_blocking(move || {
             turn_launch(
-                program, session, directory, provider, native, resume, compact_at, plan,
+                program, session, directory, provider, native, resume, compact_at, plan, subagents,
             )
         })
         .await??;
@@ -957,7 +967,7 @@ impl Actor {
         let mut pipe = Pipe::new(controller, false);
         pipe.sign_in = sign_in;
         pipe.program = Some(updates);
-        match pipe.call(initialize(instructions)).await {
+        match pipe.call(initialize(instructions, &pipe.subagents)).await {
             Ok(wire::ReplyBody::Success {
                 pending_permission_requests,
                 ..
@@ -1218,7 +1228,64 @@ impl Actor {
         Ok(())
     }
 
+    async fn child_message(&mut self, message: &Value) -> io::Result<bool> {
+        if let Some(call) = message["parent_tool_use_id"].as_str() {
+            if let Some(child) = self.children.get_mut(call) {
+                let mut frame = message.clone();
+                frame["parent_tool_use_id"] = Value::Null;
+                for event in child.projection.frame(&frame, &child.model, &mut child.state, &mut child.noticed) {
+                    child.handle.event(event).await?;
+                }
+            }
+            return Ok(true);
+        }
+        if message["type"] != "system" { return Ok(false); }
+        let task = message["task_id"].as_str();
+        match message["subtype"].as_str() {
+            Some("task_started") if message["task_type"] == "local_agent" => {
+                if let (Some(task), Some(call)) = (task, message["tool_use_id"].as_str()) {
+                    let background = message["is_backgrounded"].as_bool().unwrap_or_else(|| self.children.get(call).is_some_and(|child| child.background));
+                    self.child_tasks.insert(task.into(), (call.into(), background));
+                    if let Some(child) = self.children.get_mut(call) {
+                        child.background = background;
+                        child.handle.in_background(background);
+                    }
+                }
+            }
+            Some("task_updated") if message["patch"]["is_backgrounded"] == true => {
+                if let Some((call, background)) = task.and_then(|task| self.child_tasks.get_mut(task)) {
+                    *background = true;
+                    if let Some(child) = self.children.get_mut(call) {
+                        child.background = true;
+                        child.handle.in_background(true);
+                    }
+                }
+            }
+            Some("task_notification") => {
+                let call = task.and_then(|task| self.child_tasks.remove(task)).map(|(call, _)| call)
+                    .or_else(|| message["tool_use_id"].as_str().map(str::to_owned));
+                if let Some(call) = call && self.children.get(&call).is_some_and(|child| child.background) {
+                    let outcome = match message["status"].as_str() {
+                        Some("completed") => Outcome::Succeeded,
+                        Some("failed") => Outcome::Failed(TurnError {
+                            kind: "agent".into(), message: message["summary"].as_str().unwrap_or("The subagent failed.").into(), status: None, limit: None,
+                        }),
+                        _ => Outcome::Interrupted,
+                    };
+                    if let Some(child) = self.children.remove(&call) { child.handle.finish(outcome).await?; }
+                }
+            }
+            _ => {}
+        }
+        Ok(false)
+    }
+
+    fn keeps_working(&self) -> bool {
+        self.tasks.keeps_working() || self.children.values().any(|child| child.background)
+    }
+
     async fn message(&mut self, sequence: u64, replay: bool, message: &Value) -> io::Result<()> {
+        if self.child_message(message).await? { return Ok(()); }
         // Where the plan's limits stand counts for the sign-in this Claude Code started under, while
         // it's still the one signed in (one from before a sign-in changed counts for no one).
         let heard_under = if message["type"] == "rate_limit_event" && self.running.is_some() {
@@ -1231,16 +1298,6 @@ impl Actor {
         let Some(turn) = &mut self.running else {
             return Ok(());
         };
-        if let Some(call) = message["parent_tool_use_id"].as_str() {
-            if let Some(child) = turn.children.get_mut(call) {
-                let mut frame = message.clone();
-                frame["parent_tool_use_id"] = Value::Null;
-                for event in child.projection.frame(&frame, &turn.model, &mut child.state, &mut child.noticed) {
-                    child.handle.event(event).await?;
-                }
-            }
-            return Ok(());
-        }
         let delivery = if replay {
             Delivery::Replay
         } else {
@@ -1305,26 +1362,34 @@ impl Actor {
                 && name == "subagent"
             {
                 if let ToolState::Running { input } = state
-                    && !turn.children.contains_key(id)
-                    && !turn.projection.child_is_background(id)
+                    && !self.children.contains_key(id)
                 {
+                    let background = self.child_tasks.values().find(|(call, _)| call == id).map(|(_, background)| *background)
+                        .unwrap_or_else(|| turn.projection.child_is_background(id));
+                    let messages = match input["agent"].as_str() {
+                        Some(kind @ ("Explore" | "Plan")) => crate::subagent::Messages::None { note: format!("Claude Code's {kind} agents can't take messages.") },
+                        _ => crate::subagent::Messages::unavailable(&turn.model.provider),
+                    };
                     let handle = turn.sink.subagent(crate::subagent::Task {
                         call: id.clone(),
                         title: input["description"].as_str().unwrap_or("A subagent's task").into(),
                         prompt: input["prompt"].as_str().map(str::to_owned),
                         agent: input["agent"].as_str().map(str::to_owned),
                         model: turn.model.clone(),
-                        background: false,
-                        messages: crate::subagent::Messages::unavailable(&turn.model.provider),
+                        background,
+                        messages,
                     }).await?;
-                    turn.children.insert(id.clone(), ChildLane { handle, projection: Projection::new(false, false), state: Default::default(), noticed: Default::default() });
+                    self.children.insert(id.clone(), ChildLane { parent_turn: turn.id.clone(), model: turn.model.clone(), background, handle, projection: Projection::new(false, false), state: Default::default(), noticed: Default::default() });
                 }
-                if let Some(child) = turn.children.get(id) {
+                if let Some(child) = self.children.get(id) {
                     metadata.insert("sessionID".into(), json!(child.handle.id()));
-                    match state {
-                        ToolState::Completed { .. } => child.handle.finish(Outcome::Succeeded).await?,
-                        ToolState::Failed { error, .. } => child.handle.finish(Outcome::Failed(error.clone())).await?,
-                        _ => {}
+                    let outcome = match state {
+                        ToolState::Completed { .. } if !child.background => Some(Outcome::Succeeded),
+                        ToolState::Failed { error, .. } => Some(Outcome::Failed(error.clone())),
+                        _ => None,
+                    };
+                    if let Some(outcome) = outcome && let Some(child) = self.children.remove(id) {
+                        child.handle.finish(outcome).await?;
                     }
                 }
             }
@@ -1454,8 +1519,9 @@ impl Actor {
         let Some(turn) = self.running.take() else {
             return Ok(());
         };
-        for child in turn.children.values() {
-            child.handle.finish(Outcome::Interrupted).await?;
+        let ended: Vec<_> = self.children.iter().filter(|(_, child)| child.parent_turn == turn.id && (!child.background || !matches!(outcome, Outcome::Succeeded))).map(|(call, _)| call.clone()).collect();
+        for call in ended {
+            if let Some(child) = self.children.remove(&call) { child.handle.finish(Outcome::Interrupted).await?; }
         }
         let missed: Vec<_> = turn.steered.into_iter().map(|sent| sent.kuvo).collect();
         // Claude turned its sign-in away: the next message starts a Claude Code that reads the
@@ -1492,6 +1558,7 @@ impl Actor {
         if !keep && let Some(pipe) = self.pipe.take() {
             let _ = pipe.stop().await;
             self.tasks.gone();
+            for (_, child) in self.children.drain() { child.handle.finish(Outcome::Interrupted).await?; }
         }
         self.retire_if_quiet().await;
         Ok(())
@@ -1507,7 +1574,7 @@ impl Actor {
         if outdated
             && self.running.is_none()
             && self.recovery.is_none()
-            && !self.tasks.keeps_working()
+            && !self.keeps_working()
             && let Some(pipe) = self.pipe.take()
         {
             let _ = pipe.stop().await;
@@ -1518,6 +1585,8 @@ impl Actor {
     async fn ended(&mut self) -> io::Result<()> {
         // What it left running went with it.
         self.tasks.gone();
+        self.child_tasks.clear();
+        for (_, child) in self.children.drain() { child.handle.finish(Outcome::Interrupted).await?; }
         self.pending.clear();
         self.replay_caught_up().await?;
         let last = self.pipe.take().and_then(|pipe| pipe.said.last());
@@ -1542,6 +1611,8 @@ impl Actor {
         if stopped && let Some(pipe) = self.pipe.take() {
             let _ = pipe.stop().await;
             self.tasks.gone();
+            self.child_tasks.clear();
+            for (_, child) in self.children.drain() { child.handle.finish(Outcome::Interrupted).await?; }
         }
         self.finish(
             if stopped {
@@ -1604,6 +1675,7 @@ fn turn_launch(
     resume: bool,
     compact_at: Option<u64>,
     plan: bool,
+    subagents: crate::custom_subagents::ClaudeSettings,
 ) -> io::Result<(Start, crate::program_updates::store::Staged)> {
     let mut env = program.environment(true);
     let platform = Platform::current();
@@ -1651,7 +1723,10 @@ fn turn_launch(
         .into_iter()
         .map(PathBuf::from),
     );
-    env.retain(|name, _| !name.eq_ignore_ascii_case("NODE_OPTIONS"));
+    env.retain(|name, _| !name.eq_ignore_ascii_case("NODE_OPTIONS") && !name.eq_ignore_ascii_case("CLAUDE_CODE_SUBAGENT_MODEL"));
+    if let Some(model) = &subagents.model {
+        env.insert("CLAUDE_CODE_SUBAGENT_MODEL".into(), model.into());
+    }
     env.entry("CLAUDE_CODE_ENTRYPOINT".into())
         .or_insert_with(|| "sdk-ts".into());
     env.insert("CLAUDE_CODE_SDK_READS_SESSION_STATE".into(), "1".into());
@@ -1671,7 +1746,10 @@ fn turn_launch(
         "DISABLE_AUTO_COMPACT".into(),
         if compact.is_some() { "0" } else { "1" }.into(),
     );
-    let meta = json!({ "provider": provider, "session": session, "claudeAdapter":1, "claudeCompactAt":compact_at });
+    let mut meta = json!({ "provider": provider, "session": session, "claudeAdapter":1, "claudeCompactAt":compact_at });
+    if subagents != Default::default() {
+        meta["claudeSubagents"] = serde_json::to_value(&subagents)?;
+    }
     Ok((
         Start {
             command,
@@ -1686,16 +1764,18 @@ fn turn_launch(
     ))
 }
 
-fn initialize(instructions: &str) -> Value {
-    json!({
+fn initialize(instructions: &str, subagents: &crate::custom_subagents::ClaudeSettings) -> Value {
+    let mut request = json!({
         "subtype":"initialize",
         "appendSystemPrompt":instructions,
         "hooks": {"PreToolUse":[{"hookCallbackIds":["kuvo-pre-tool-use"]}]},
-    })
+    });
+    if !subagents.agents.is_empty() { request["agents"] = json!(subagents.agents); }
+    request
 }
 
 async fn reinitialize(pipe: &mut Pipe, instructions: &str) -> io::Result<()> {
-    pipe.reconnect = Some(pipe.send(initialize(instructions)).await?);
+    pipe.reconnect = Some(pipe.send(initialize(instructions, &pipe.subagents)).await?);
     Ok(())
 }
 

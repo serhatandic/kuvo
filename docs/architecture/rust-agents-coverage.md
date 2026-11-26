@@ -1801,10 +1801,10 @@ prefix in `agents/handover.ts` is a different feature and remains.
 | `sessions.test.ts`: a conversation from the engine carries on with all its history | C (old engine place) | OpenCode's import path in `acp/opencode_history.rs` keeps the native ID and records its imported history as already seen. `agents-opencode-history` exercises listing, reading and continuing it. |
 | `transcript-storage.test.ts`: opening legacy chat retains its pictures; save only new or changed messages; usage and artifact projection survives migration | A, partial | `saved_sessions` covers legacy/SQLite pagination and incremental message updates; `library` proves backfill reads the current artifacts projection even with an old rollback JSON copy beside it. Picture retention and the complete end-to-end map remain. |
 | `transcript-memory.test.ts`: listing doesn't parse pictures; Insights doesn't decode huge tool bodies | A, partial | Header-only inventory and SQLite projections are already present; bounded legacy pagination now deserializes one row at a time and skips rows beyond an oldest-first page. `saved_sessions` exercises the narrow legacy Insights reader on a 48 MiB tool output, including a stopped streaming input and a completed skill with escaped Unicode. The full inventory memory measurement remains. |
-| `subagents.test.ts` (all 5); adapter tests' "Your subagents" sections (Claude, Codex, Cursor, ACP) | A, remaining | Custom definitions, model selection, account-specific rules and adapter-native configuration still to port. |
+| `subagents.test.ts` (5); adapter tests' "Your subagents" sections (Claude, Codex, Cursor, ACP) | A, partial | `agents-custom-subagents` checks the native definitions and model IDs for Claude, Codex role files (including a denied shell), Grok plugin, and Antigravity profiles (including removing a custom role). These cases pass on both boxes; the first three failed on the earlier Rust binary. The OpenCode layer and Cursor configuration are prepared; adapter-specific scenario coverage and account-specific execution rules remain. |
 | `sessions.test.ts` subagents: a child's task, own steps and finish, parent linkage and deletion; Stop | A, partial | `agents-subagents` exercises an ACP Grok child with its own text, tool call, active row, disabled messages, parent linkage, eventual finish and deletion; a second case stops the child without ending the parent, and discards late frames. A Claude foreground Task has its own transcript, and completion keeps the link. All three failed with the earlier Rust binary and pass with the reference and Rust. |
-| Claude's background and message forwarding cases; Codex spawned-agent cases; concurrent ACP/Antigravity and Cursor child cases | A, remaining | Background and resumed child lanes, permissions and native message routing, nested children, native Stop where supported, and holder recovery still need porting. An unknown ACP child is associated only with a single unambiguous active parent, never guessed among concurrent parents. |
-| `keywords.test.ts` side questions, follow-ups, threads/events, attachments, restart, conversation deletion | A, remaining | One-off generation, side-question routes and durable side threads are absent. |
+| Claude's background and message forwarding cases; Codex spawned-agent cases; concurrent ACP/Antigravity and Cursor child cases | A, partial | `agents-subagents` now also proves a spawned Codex thread and a Claude background Agent continue writing their own transcript after the parent ends, remain active while doing so, and finish independently. Both new scenarios failed on the earlier Rust binary and pass on both boxes. Resumed child lanes, permissions and native message routing, nested children, native Stop where supported, and holder recovery remain. An unknown ACP child is associated only with a single unambiguous active parent, never guessed among concurrent parents. |
+| `keywords.test.ts` side questions, follow-ups, threads/events, attachments, restart, conversation deletion | A, partial | `agents-side-questions` proves a Codex one-off read-only answer, text attachment, follow-up containing an earlier answer, live thread frames, restart, explicit thread deletion and parent deletion; the parent transcript remains unchanged. It failed on the earlier Rust binary (no route) and passes on both boxes. Claude one-off and fallback model/account selection still need scenario proof, as do failed and restarted in-flight answers and limit cases. |
 | `sessions.test.ts`: repository snapshots, staged Undo, Redo, and a new message making the Undo final | A, partial | `agents-undo` runs an actual Git repository and a scripted Claude turn on both boxes. It checks a changed file and new file restored, unrelated edits and the real Git index unchanged, Redo, then a new message removing the undone transcript and starting a fresh native conversation. A second case covers a session working in a subfolder, changed ignore rules, and a nested repository. |
 | `sessions.test.ts`: Undo/Stop/file-keeping races, steering marks, cut-short turn recovery, legacy notes | A, remaining | A file operation holds only its conversation's admission and the resident waits for it before replacement; full scenario coverage, steered-message snapshots and interrupted snapshot recovery remain. |
 | `carry-agents.test.ts` (both tests); `moves-lanes.test.js` and `moves-lanes-races.test.js`; Claude native conversation and memory move cases | A, remaining | Native lane manifest, packing, placement, verification, rollback and retained copies still to port. |
@@ -1840,7 +1840,9 @@ child ID from the parent, turn and native call. The adapter projects a child's
 frames separately rather than mixing its text into the parent's answer.
 The activity handle owns cancellation and removal from the active list; a
 completed child discards late writes. The parent tool retains its task and
-child ID as it completes. This adds no native process for a spawned child.
+child ID as it completes. This adds no native process for a spawned child. The Codex and Claude actors
+keep their background children past the parent turn's end, routing the native
+frames to the child writer rather than retaining a completed parent turn.
 
 
 Repository snapshots keep a Git object store and index apart from the real
@@ -1857,3 +1859,10 @@ prompt. It exposed a previously short interval where a queued input was
 removed before that row existed. The selected input now remains in the saved
 line until the writer has confirmed it; the five resulting queue confirmation
 failures in the engine-sessions guard disappeared on rerun.
+
+Custom subagent definitions are gathered on demand from the already-running
+model service or the saved global configuration, without waking OpenCode.
+The adapters publish native settings only when their definitions change. The
+side-chat service has its own bounded, typed records and a change stream, with
+one-off native generation for Claude and Codex; the parent session's turn
+and transcript are not opened for writing.
