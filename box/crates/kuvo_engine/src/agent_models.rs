@@ -11,6 +11,10 @@ pub type CatalogRead<'a, T> = Pin<Box<dyn Future<Output = io::Result<T>> + Send 
 
 pub trait AgentModelSource: Send + Sync {
     fn catalog(&self, refresh: bool) -> CatalogRead<'_, AgentCatalog>;
+    /// Read only this provider's account, without a model listing or token refresh.
+    fn signed_out_name<'a>(&'a self, _provider: &'a str) -> CatalogRead<'a, Option<String>> {
+        Box::pin(async { Ok(None) })
+    }
     fn session_folder<'a>(&'a self, session: &'a str) -> CatalogRead<'a, Option<String>>;
 }
 

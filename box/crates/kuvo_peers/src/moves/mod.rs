@@ -8,6 +8,8 @@ mod attachment_paths;
 mod background;
 mod driver;
 mod forward_evidence;
+mod group_moves;
+pub use group_moves::{GroupCall, GroupMove, GroupMovePort};
 mod handoff;
 mod left;
 mod listing;
