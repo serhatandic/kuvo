@@ -1872,11 +1872,16 @@ the older Bun and the old directory retires when its last lease drops.
 
 | Platform | `kuvo_agents` `cursor::` unit | `cursor_threads` holder | `agents-cursor` | `agents-steering` | Real Bun 1.4.5 download + turn |
 |---|---:|---:|---:|---:|---|
-| macOS (Rust) | 6/6 | 1/1 | 11/11 | 12/12 | Passed (`1.4.5`, 84.55 MiB extracted, 8.0 s) |
+| macOS (Rust, at the final tip) | 6/6 | 1/1 | 11/11 | 12/12 | Passed (`1.4.5`, 84.55 MiB extracted, 8.0 s) |
 | macOS (TS reference) | — | — | 8/8 (3 Rust-only skipped) | — | — |
 | Linux x86-64, lokum (musl, 1 CPU / 1 GB) | 6/6 | 1/1 | 10/10 (1 skipped: no preinstalled bun) | 12/12 | Passed (`1.4.5`, 102.42 MiB extracted, 9.4 s) |
-| WSL2, Ubuntu 24.04 (musl) | pending | pending | pending | pending | pending |
-| Native Windows x64 (`gnullvm` + `libunwind.dll`) | pending | pending | pending | pending | pending |
+| WSL2, Ubuntu 24.04 (musl) | 6/6 | 1/1 | 11/11 | 12/12 | Passed (`1.4.5`, 102.42 MiB extracted, 12.2 s) |
+| Native Windows x64 (`gnullvm` + `libunwind.dll`) | 6/6 | 1/1 | 11/11 | 12/12 | Passed (`1.4.5`, 110.03 MiB extracted, 10.1 s) |
+
+The WSL and Windows runs used cross builds of the tree just before the last merge of `main`, which
+changed nothing in Cursor's files; the macOS runs, `engine-sessions` (54/54) and the compile checks
+are at the final tip. Seen once: after the WSL `cursor_threads` test a `kuvo-box hold` process was
+left running (it ignored SIGTERM); it was stopped by PID and didn't reappear on Windows or macOS.
 
 ## 4.6 — Conversation continuity (in progress)
 
