@@ -27,11 +27,14 @@ export async function loadWire(home, env) {
 
 /** Pairs a desktop with `computer` (its local `ask`) under `secret`, and opens a session `session`
  * to it through `relay`: `ask(method, route, body, headers)` answers `{ status, json }`. */
-export async function relayDesktop(t, relay, computer, ask, secret, session, name, { relaySecret } = {}) {
+export async function relayDesktop(t, relay, computer, ask, secret, session, name, { relaySecret, pairOn } = {}) {
   const wire = await loadWire(computer.home, computer.env);
   const key = wire.publicOf(secret).toString("base64url");
-  const paired = await ask("POST", "kuvo/devices/pair", { key, kind: "desktop", name }, { "x-kuvo-from": "app" });
+  // (Paired on another computer of the setup, `pairOn`, it reaches this one once this one hears of it.)
+  const paired = await (pairOn ?? ask)("POST", "kuvo/devices/pair", { key, kind: "desktop", name }, { "x-kuvo-from": "app" });
   assert.equal(paired.status, 200, paired.text);
+  if (pairOn) await until(async () => (await ask("GET", "kuvo/phones")).json.phones?.some(phone => phone.key === key && phone.pairing === paired.json.pairing),
+    `${name} was not heard of where it connects.`, 30000);
   const link = readJSON(path.join(computer.home, "run", "link.json"));
   const address = relayAddress(relaySecret ?? Buffer.from(link.secret, "base64url"));
   if (relaySecret) await until(() => relay.has(address), "The Mac did not connect to the fixture relay", 20000);

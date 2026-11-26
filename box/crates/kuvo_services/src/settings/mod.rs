@@ -536,7 +536,7 @@ pub trait ArchiveForward: Send + Sync {
         session: &'a str,
         action: &'a str,
         revision: &'a str,
-        caller: &'a kuvo_server::Caller,
+        request: &'a kuvo_server::DispatchRequest,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Refusal>> + Send + 'a>>;
 }
 

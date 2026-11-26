@@ -209,22 +209,21 @@ impl Writer {
         Ok(result)
     }
 
-    /// A paired device's change to one of this computer's items, sent on by `peer` with the
-    /// device's grant (TypeScript `takeScopedAct`). Decided once for its operation and kept, so a
-    /// retry is answered the same. None: it isn't admitted here (the item isn't here, or the
-    /// device's access is being checked), so nothing is answered and nothing kept.
+    /// A paired device's change to one of this computer's items or conversations, sent on by
+    /// `peer` with the device's grant (TypeScript `takeScopedAct`). Decided once for its operation
+    /// and kept, so a retry is answered the same. None: it isn't admitted here (the record isn't
+    /// here, or the device's access is being checked), so nothing is answered and nothing kept.
     pub(super) async fn respond_to_scoped(
         &self,
         peer: &str,
         given: scoped::Given,
         now: i64,
     ) -> Result<Option<forward_core::Reply>, Error> {
+        use kuvo_peers::forward_ledger::{EXPIRED, Earlier, REVOKED, Reference};
         let here = self.peers.view().roster.here.map(|key| kuvo_wire::keys::encode(&key));
         let setup = self.setup.queue_setup().map(|setup| setup.id);
         if setup.as_deref() != Some(given.grant.setup.as_str())
             || here.as_deref() != Some(given.owner.as_str())
-            || given.act.area.is_some()
-            || !store::item_id(&given.act.item)
         {
             return Ok(None);
         }
@@ -233,37 +232,61 @@ impl Writer {
         ) -> Result<T, Error> {
             tokio::task::spawn_blocking(work).await.map_err(io::Error::other)?
         }
-        let store = self.store.clone();
-        let id = given.act.item.clone();
-        let item = off(move || Ok(store.items()?.into_iter().find(|item| item.id == id))).await?;
-        let Some(item) = item.filter(|item| !item.saved.contains_key("handing")) else {
-            return Ok(None);
+        // The record it changes, and whether it takes a change now (TypeScript `acceptsMutation`).
+        let (reference, admitted) = match given.act.kind() {
+            Some(forward_core::RequestKind::Archive { session, .. }) => {
+                let held = self.owners.scope(session, None).is_ok_and(|scope| scope.held);
+                let reference = Reference {
+                    kind: "conversations".into(),
+                    id: Some(session.into()),
+                    queue: None,
+                };
+                (Some(reference), !held)
+            }
+            _ if given.act.area.is_none() && store::item_id(&given.act.item) => {
+                let store = self.store.clone();
+                let id = given.act.item.clone();
+                let item =
+                    off(move || Ok(store.items()?.into_iter().find(|item| item.id == id))).await?;
+                match item {
+                    Some(item) => {
+                        let admitted =
+                            !item.saved.contains_key("handing") && self.admit(&item.owner).is_ok();
+                        let reference = Reference {
+                            kind: "queueItems".into(),
+                            id: Some(item.id),
+                            queue: Some(item.owner),
+                        };
+                        (Some(reference), admitted)
+                    }
+                    None => (None, false),
+                }
+            }
+            _ => return Ok(None),
         };
         let run = self.store.root.parent().expect("Work Queue under run").to_owned();
-        let ledger = std::sync::Arc::new(scoped::Ledger::new(&run, &given, &item.id, &item.owner));
+        let ledger = std::sync::Arc::new(given.ledger(&run, reference));
         let kept = ledger.clone();
-        if let scoped::Earlier::Answer(answer) = off(move || Ok(kept.earlier()?)).await? {
+        if let Earlier::Answer(answer) = off(move || Ok(kept.earlier()?)).await? {
             return Ok(Some(answer));
         }
         let (key, pairing) = given.grant.device().expect("a read grant names its device");
-        let veto = match self.forward.pairing_state(&key, pairing) {
-            _ if given.replay_only => Some(scoped::refused(scoped::REVOKED)),
-            ownership::PairingState::Revoked => Some(scoped::refused(scoped::REVOKED)),
-            ownership::PairingState::Checking => return Ok(None),
-            ownership::PairingState::Allowed => None,
-        };
-        if veto.is_none() && self.admit(&item.owner).is_err() {
+        let pairing = self.forward.pairing_state(&key, pairing);
+        let veto = if given.replay_only || matches!(pairing, ownership::PairingState::Revoked) {
+            Some(forward_core::Reply::refused(REVOKED))
+        } else if !admitted || matches!(pairing, ownership::PairingState::Checking) {
             return Ok(None);
-        }
-        if let Some(veto) = veto.or_else(|| given.expired(now).then(scoped::expired)) {
-            let kept = ledger.clone();
-            let answer = veto.clone();
-            off(move || Ok(kept.decide(&answer, now)?)).await?;
-            return Ok(Some(veto));
-        }
-        let kept = ledger.clone();
-        off(move || Ok(kept.claim()?)).await?;
-        let answer = self.respond_to_act(peer, given.act, now).await?;
+        } else {
+            given.expired(now).then(|| forward_core::Reply::refused(EXPIRED))
+        };
+        let answer = match veto {
+            Some(veto) => veto,
+            None => {
+                let kept = ledger.clone();
+                off(move || Ok(kept.claim()?)).await?;
+                self.respond_to_act(peer, given.act, now).await?
+            }
+        };
         let decided = answer.clone();
         off(move || Ok(ledger.decide(&decided, now)?)).await?;
         Ok(Some(answer))

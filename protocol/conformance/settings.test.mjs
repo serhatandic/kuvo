@@ -8,6 +8,7 @@ import { bench } from "./bench.mjs";
 import { write, openLine, boxBinary, until } from "./adapter.mjs";
 
 import { sessionOf } from "./engine.mjs";
+import { hasWire, relayDesktop } from "./paired.mjs";
 
 const row = (page, id) => page.groups.flatMap(g => g.rows).find(r => r.id === id);
 const rev = fields => createHash("sha256").update(JSON.stringify(fields)).digest("base64url").slice(0,16);
@@ -470,6 +471,44 @@ test("Archived Sessions publishes owner menus and checks a remote change again o
     let next;
     do { next=await frames.next(); assert.equal(next.done,false); } while(item(next.value,remoteId));
   } finally {followed.close();}
+});
+
+test("a paired device's change to an archived conversation on another computer is decided there once", {
+  timeout:120000, skip:!hasWire()&&"Build the reference Noise fixture",
+}, async t => {
+  const {computer,leases,relay}=await bench(t);
+  const main=await computer("Studio");
+  const other=await computer("Lab");
+  const near=main.connect(await main.start().ready());
+  const setup=(await near("GET","kuvo/setup")).json.setup;
+  const invite=await near("POST","kuvo/computers/add/code",{},{"x-kuvo-from":"mac"});
+  assert.equal(invite.status,201,invite.text);
+  await until(()=>leases.leaseFor(setup),"The main computer did not claim a relay lease.");
+  const joined=await other.join(invite.json.code);
+  assert.equal(joined.code,0,joined.log);
+  const session=sessionOf({id:"ses_archive_paired",title:"Archived on Lab"});
+  session.metadata={"kuvo.archived":true};
+  other.engine.sessions.push(session);
+  const far=other.connect(await other.start().ready());
+  const peer=(await far("GET","kuvo/setup")).json.you.key;
+  await until(async()=>(await near("GET","kuvo/computers")).json.computers.find(each=>each.key===peer)?.features?.includes("data.scoped-forward"),
+    "Studio did not hear that Lab takes a paired device's changes.",30000);
+  // The app on another computer reaches Studio as a paired device; Lab checks the device itself.
+  const laptop=await relayDesktop(t,relay,main,near,Buffer.alloc(32,94),417,"Laptop");
+  await until(async()=>(await far("GET","kuvo/phones")).json.phones?.some(phone=>phone.key===laptop.key),"Lab did not hear of the paired desktop.",30000);
+  const remoteId=`session-${peer}:${session.id}`;
+  const copied=await until(async()=>item((await laptop.ask("GET","kuvo/settings/archived")).json,remoteId),"The paired desktop did not see Lab's archived conversation.",20000);
+  const operation={"x-kuvo-operation":"laptop-unarchive"};
+  const restored=await perform(laptop.ask,"archived",copied,"unarchive",undefined,operation);
+  assert.equal(restored.status,200,JSON.stringify(restored.json));
+  await until(()=>!other.engine.sessions.find(each=>each.id===session.id).metadata?.["kuvo.archived"],"Lab did not unarchive its conversation.");
+  // Lab keeps its decision where a move carries it.
+  const file=createHash("sha256").update(JSON.stringify(["scoped-forward",setup,"laptop-unarchive"])).digest("base64url")+".json";
+  const decision=JSON.parse(readFileSync(path.join(other.home,"run","owned-data","mutations",file),"utf8"));
+  assert.equal(decision.forward.kind,"forwardedSessionDecisions");
+  assert.deepEqual(decision.forward.ref,{kind:"conversations",id:session.id});
+  assert.deepEqual(decision.forward.submitter,{kind:"paired",key:laptop.key,pairing:laptop.pairing});
+  assert.equal(decision.answer.status,200);
 });
 
 test("Agents and MCP read the running engine's catalog rather than inventing unavailable state", async t => {
