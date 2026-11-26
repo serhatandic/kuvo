@@ -1177,6 +1177,14 @@ test("linked worktrees and their subfolders are filed under their project", { ti
   const linked = path.join(here.home, "linked-tree");
   const nested = path.join(linked, "nested");
   const env = isolatedEnv(path.dirname(here.home));
+  if (process.platform === "win32") {
+    // The agent fixture keeps only System32 and its stand-in on PATH. Git for
+    // Windows isn't in System32 (unlike /usr/bin/git on Unix). Let the resident
+    // find the same Git that creates this repository, not other real agents.
+    const { execFileSync } = await import("node:child_process");
+    const gitWindows = execFileSync("where.exe", ["git.exe"], { env, encoding: "utf8" }).trim().split(/\r?\n/)[0];
+    here.env.PATH = [here.env.PATH, path.dirname(gitWindows)].join(path.delimiter);
+  }
   write(path.join(project, "nested", "note.txt"), "Tracked.");
   git(env, project, "init", "-q");
   git(env, project, "add", "nested/note.txt");
