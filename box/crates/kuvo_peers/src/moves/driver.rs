@@ -393,6 +393,7 @@ impl Driver {
             model,
             project_refusal,
             group_members,
+            folder_refusal,
         } = subject;
         if let Some(reason) = project_refusal {
             return Err(Refusal::new(StatusCode::CONFLICT, reason));
@@ -454,6 +455,9 @@ impl Driver {
             && let Some(reason) = background::refusal(self.run_dir(), [root.as_str()], &name, now)
         {
             return Err(Refusal::new(StatusCode::CONFLICT, reason));
+        }
+        if let Some(odd) = folder_refusal {
+            return Err(Refusal::new(StatusCode::CONFLICT, odd.why(&name)));
         }
         let mut random = [0; 12];
         getrandom::fill(&mut random).map_err(|_| unavailable())?;
@@ -974,7 +978,8 @@ impl Driver {
         }
         if op == "check" {
             let answer = match self.check_destination(view, given).await {
-                Ok(()) => json!({"ok":true}),
+                Ok(Some(note)) => json!({"ok":true,"note":note}),
+                Ok(None) => json!({"ok":true}),
                 Err(message) => json!({"ok":false,"message":message}),
             };
             self.wire(view, key, id, &Bundle::default(), "checked", answer)
@@ -1334,6 +1339,7 @@ impl Driver {
             .expect("resident has a home")
             .to_owned();
         let id = row.id.clone();
+        let move_name = row.display_name().to_owned();
         let sessions = row.sessions.clone();
         let owners = queue_owners(row);
         let work_queue = self.work_queue.clone();
@@ -1388,6 +1394,11 @@ impl Driver {
                     archive::write_chat(&path, &manifest, Some(&stage), wake.as_deref(), staged, carried.as_deref())
                         .map_err(|error| match error {
                             archive::Error::TooLarge => io::ErrorKind::FileTooLarge.into(),
+                            archive::Error::Archive(error) => {
+                                if let Some(odd)=error.get_ref().and_then(|source|source.downcast_ref::<super::wake_archive::Odd>()) {
+                                    io::Error::new(io::ErrorKind::InvalidData,odd.why(&move_name))
+                                } else {io::Error::other(archive::Error::Archive(error))}
+                            }
                             other => io::Error::other(other),
                         })?;
                     Ok::<_, io::Error>(queue)
@@ -3144,31 +3155,64 @@ impl Driver {
         format!("It couldn’t be set up on {}.", view.roster.name)
     }
 
-    async fn check_destination(&self, view: &View, given: &Value) -> Result<(), String> {
+    async fn check_destination(
+        &self,
+        view: &View,
+        given: &Value,
+    ) -> Result<Option<String>, String> {
+        use kuvo_agents::session_store::carry::DestinationAccount;
+        if serde_json::from_value::<Kind>(given["kind"].clone()).ok() == Some(Kind::Group) {
+            return Ok(None);
+        }
         let place = local_place(self.run_dir(), view);
         let deadline = Instant::now() + Duration::from_secs(20);
+        let lane = given["lane"] == true;
+        let unavailable = || {
+            if lane {
+                format!("The coding agents on {place} aren’t running. Try again once they are.")
+            } else {
+                self.no_engine(view)
+            }
+        };
         let engine = tokio::time::timeout_at(deadline, async {
-            let engine = self.target(given["lane"] == true).await?;
+            let engine = self.target(lane).await?;
             engine.ready().await?;
             Ok::<_, kuvo_engine::MoveEngineError>(engine)
         })
         .await
         .ok()
         .and_then(Result::ok)
-        .ok_or_else(|| self.no_engine(view))?;
-        if given["kind"].as_str() != Some("group")
-            && let Some(model) = model(given)
-            && matches!(
-                tokio::time::timeout_at(deadline, engine.sign_in_needed(&model.provider)).await,
-                Ok(Ok(true))
-            )
-        {
-            let name = given["name"].as_str().unwrap_or("It");
-            return Err(format!(
+        .ok_or_else(unavailable)?;
+        let Some(model) = model(given) else {
+            return Ok(None);
+        };
+        let name = given["name"].as_str().unwrap_or("It");
+        let checked =
+            tokio::time::timeout_at(deadline, engine.destination_account(&model.provider)).await;
+        match checked {
+            Ok(Ok(DestinationAccount::Ready)) => Ok(None),
+            Ok(Ok(DestinationAccount::Other { agent, label })) => {
+                let who = label
+                    .filter(|label| !label.is_empty())
+                    .map(|label| format!(" ({label})"))
+                    .unwrap_or_default();
+                Ok(Some(format!(
+                    "On {place}, {name} uses the {agent} account signed in there{who}."
+                )))
+            }
+            Ok(Ok(DestinationAccount::NotInstalled { agent })) => Err(format!(
+                "{name} talks with {agent}, which isn’t installed on {place}. Install it in Settings › Accounts there, then move {name}."
+            )),
+            Ok(Ok(DestinationAccount::SignedOut { agent })) => Err(format!(
+                "{name} talks with {agent}, which isn’t signed in on {place}. Sign in to it in Settings › Accounts there, then move {name}."
+            )),
+            Ok(Ok(DestinationAccount::NeedsModelSignIn)) => Err(format!(
                 "{name}’s model needs a sign-in on {place}. Sign in to it in Settings › Accounts there, or choose another model, then move {name}."
-            ));
+            )),
+            // The old engine's sign-in probe has always been advisory.
+            _ if !lane => Ok(None),
+            _ => Err(unavailable()),
         }
-        Ok(())
     }
 
     fn no_engine(&self, view: &View) -> String {
@@ -3897,6 +3941,7 @@ pub(super) struct Subject {
     pub model: Option<Model>,
     pub project_refusal: Option<String>,
     pub group_members: Option<Vec<String>>,
+    pub folder_refusal: Option<super::wake_archive::Odd>,
 }
 async fn subject(
     engine: &Engine,
@@ -3931,6 +3976,7 @@ async fn subject(
             model: None,
             project_refusal: reason,
             group_members: Some(group.members),
+            folder_refusal: None,
         });
     }
     let bot = if kind == Kind::Bot {
@@ -3979,6 +4025,15 @@ async fn subject(
         .as_ref()
         .map(|bot| bot.name.clone())
         .unwrap_or_else(|| chat_name(&header));
+    let folder_refusal = if bot.is_some() && project_refusal.is_none() {
+        let folder = wake_folder::at(run, kind, id).map_err(|_| unavailable())?;
+        tokio::task::spawn_blocking(move || super::wake_archive::first_odd(&folder))
+            .await
+            .map_err(|_| unavailable())?
+            .map_err(|_| unavailable())?
+    } else {
+        None
+    };
     let model = bot.and_then(|bot| bot.model).or_else(|| model(&header));
     Ok(Subject {
         root,
@@ -3987,5 +4042,6 @@ async fn subject(
         model,
         project_refusal,
         group_members: None,
+        folder_refusal,
     })
 }

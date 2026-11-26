@@ -1,7 +1,7 @@
 //! The move's local conversation port. Legacy imports remain separate from the
 //! native agents' file inventory and do not start a model engine for a native lane.
 
-use kuvo_agents::session_store::carry::Carrying;
+use kuvo_agents::session_store::carry::{Carrying, DestinationAccount};
 use kuvo_engine::{AgentMove, MoveEngineError, SessionMove};
 use serde_json::Value;
 use std::{collections::BTreeMap, io, path::Path, sync::Arc};
@@ -86,10 +86,19 @@ impl Session {
             Self::Legacy(port) => port.ready().await,
         }
     }
-    pub(super) async fn sign_in_needed(&self, provider: &str) -> Result<bool, MoveEngineError> {
+    pub(super) async fn destination_account(
+        &self,
+        provider: &str,
+    ) -> Result<DestinationAccount, MoveEngineError> {
         match self {
-            Self::Agent(port) => Ok(!port.carrying.signed_in(provider).await),
-            Self::Legacy(port) => port.sign_in_needed(provider).await,
+            Self::Agent(port) => Ok(port.carrying.destination_account(provider).await),
+            Self::Legacy(port) => port.sign_in_needed(provider).await.map(|needed| {
+                if needed {
+                    DestinationAccount::NeedsModelSignIn
+                } else {
+                    DestinationAccount::Ready
+                }
+            }),
         }
     }
     pub(super) async fn export_tree(&self, root: &str) -> Result<Vec<Value>, MoveEngineError> {
