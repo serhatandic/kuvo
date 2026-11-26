@@ -228,7 +228,41 @@ pub fn private_folder(path: &Path) -> io::Result<()> {
     if security.closed_to_others(&sid) {
         return Ok(());
     }
-    let descriptor = SecurityDescriptor::parse(&format!("D:P(A;OICI;FA;;;{sid})"))?;
+    set_folder_acl(&folder, &format!("D:P(A;OICI;FA;;;{sid})"))
+}
+
+// Chrome's documented install-file capabilities. Only the verified, public
+// executable tree receives read/execute; its profile and downloads stay private.
+const CHROME_FILES: &str = "S-1-15-3-1024-3424233489-972189580-2057154623-747635277-1604371224-316187997-3786583170-1043257646";
+const LPAC_CHROME_FILES: &str = "S-1-15-3-1024-2302894289-466761758-1166120688-1039016420-2430351297-4240214049-4028510897-3317428798";
+
+/// Prepare a freshly created Chrome for Testing extraction or build folder.
+pub fn chrome_build_folder(path: &Path) -> io::Result<()> {
+    let folder = OpenOptions::new()
+        .access_mode(READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let metadata = folder.metadata()?;
+    let sid = user_sid()?;
+    if !metadata.is_dir()
+        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || !Security::of(&folder)?.owned_here(&sid)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "not an owned Chrome build folder",
+        ));
+    }
+    set_folder_acl(
+        &folder,
+        &format!(
+            "D:P(A;OICI;FA;;;{sid})(A;OICI;FRFX;;;{CHROME_FILES})(A;OICI;FRFX;;;{LPAC_CHROME_FILES})"
+        ),
+    )
+}
+
+fn set_folder_acl(folder: &File, sddl: &str) -> io::Result<()> {
+    let descriptor = SecurityDescriptor::parse(sddl)?;
     let (mut present, mut acl, mut defaulted) = (0, null_mut(), 0);
     // SAFETY: the descriptor is live and every output is writable.
     if unsafe {

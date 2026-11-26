@@ -373,7 +373,11 @@ async fn serve(
     let mut actions = JoinSet::new();
     let mut captures = JoinSet::new();
     loop {
+        // A screenshot and isolated-world capture can span a document change.
+        // Finish that short capture before sending input or navigation; in
+        // particular, don't queue a new capture behind a modal page dialog.
         if actions.is_empty()
+            && captures.is_empty()
             && let Some(message) = queue.pop_front()
         {
             let live = live.clone();
@@ -425,13 +429,17 @@ async fn serve(
             said=events.recv()=>match said{Ok(value)=>{
                 if value["method"]!="Kuvo.external" || view.as_ref().is_some_and(|v|value["params"]["targetId"]==v.key.target) {send(&socket,value).await?;}
             },Err(broadcast::error::RecvError::Lagged(_))=>send(&socket,event("Kuvo.pages",live.page_facts().await)).await?,Err(_)=>break Ok(())},
-            ()=async{match next{Some(at)=>tokio::time::sleep_until(at).await,None=>std::future::pending().await}},if captures.is_empty()=>{
+            ()=async{match next{Some(at)=>tokio::time::sleep_until(at).await,None=>std::future::pending().await}},if captures.is_empty()&&actions.is_empty()&&queue.is_empty()=>{
                 let Some(viewing)=view.as_ref()else{next=None;continue;};
                 if viewing.inflight.len()>=2{next=None;continue;}
                 if let Some(last)=viewing.last_sent{let due=last+Duration::from_secs_f64(1.0/viewing.fps);if due>Instant::now(){next=Some(due);continue;}}
                 let live=live.clone();
                 let viewing=viewing.clone();
-                captures.spawn(async move{(revision,live.capture(&viewing).await)});
+                captures.spawn(async move{
+                    let result=tokio::time::timeout(Duration::from_secs(2),live.capture(&viewing)).await
+                        .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut,"Browser capture timed out.")));
+                    (revision,result)
+                });
                 next=None;
             },
             captured=captures.join_next(),if !captures.is_empty()=>{

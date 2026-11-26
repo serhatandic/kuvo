@@ -114,6 +114,14 @@ pub struct Input {
 }
 
 impl Input {
+    /// The selected/handed-over message goes first on the next resident.
+    pub fn keep_for_next(&mut self) -> bool {
+        let changed = !self.held || self.delivery != Delivery::Steer;
+        self.held = true;
+        self.delivery = Delivery::Steer;
+        changed
+    }
+
     pub fn new(id: String, text: String, files: Vec<Value>, delivery: Delivery) -> Self {
         Self {
             id,

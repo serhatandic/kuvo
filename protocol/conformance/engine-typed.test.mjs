@@ -155,7 +155,16 @@ test("a scoped draft keeps its receipt and preserves the earlier send across res
   const { submission: _, ...unscoped } = draft;
   const old = await request(again, "POST", base + "/draft", unscoped, desktop);
   assert.equal(old.status, 409, old.text);
-  assert.deepEqual(await here.agents.users(again, conversation), [id]);
+  // A restart can answer the durable receipt before the recovered queue has
+  // appended its user row (especially after the native Windows process exit).
+  let users = [];
+  let queue;
+  const kept = await until(async () => {
+    users = await here.agents.users(again, conversation);
+    if (!users.length) queue = (await request(again, "GET", base + "/queue", undefined, desktop)).json;
+    return users.length && users;
+  }, () => "The recovered submission did not reach its conversation: " + JSON.stringify({ users, queue }), 10000);
+  assert.deepEqual(kept, [id]);
 });
 
 // (Autopilot is gone from the app: a conversation it marked is an ordinary one.)
