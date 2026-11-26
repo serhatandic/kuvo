@@ -123,6 +123,10 @@ impl SignIn {
         registry.register::<get_kuvo_sign_in_methods::Spec, _, _>(Access::Any, move |call| {
             let service = service.clone();
             async move {
+                // (One of OpenCode's providers: on its server, started for it.)
+                if let Some((provider, engine)) = service.provider_sign_in(&call.request.path) {
+                    return typed(super::providers::methods(engine, &provider).await?);
+                }
                 require_integration(&call.request.path)?;
                 if service.integration().await.is_null() {
                     return Err(Refusal::new(StatusCode::NOT_FOUND, "Install GitHub CLI on this computer to sign in for Work Queue."));
@@ -135,9 +139,13 @@ impl SignIn {
         registry.register::<post_kuvo_sign_in_start::Spec, _, _>(Access::Any, move |call| {
             let service = service.clone();
             async move {
+                let body: Value = serde_json::from_slice(&call.request.body).unwrap_or_default();
+                if let Some((provider, engine)) = service.provider_sign_in(&call.request.path) {
+                    let local = local_work_queue_app(&call.request.caller);
+                    return typed(super::providers::start(engine, &provider, &body, local).await?);
+                }
                 require_integration(&call.request.path)?;
                 let owner = asking(&call.request.caller, &call.request.headers)?;
-                let body: Value = serde_json::from_slice(&call.request.body).unwrap_or_default();
                 if body["methodID"] != "device" {
                     return Err(Refusal::new(
                         StatusCode::BAD_REQUEST,
@@ -156,13 +164,23 @@ impl SignIn {
         registry.register::<get_kuvo_sign_in_status::Spec, _, _>(Access::Any, move |call| {
             let service = service.clone();
             async move {
-                require_integration(&call.request.path)?;
-                let owner = asking(&call.request.caller, &call.request.headers)?;
-                let attempt = attempt_id(query(&call.request.path, "attempt").as_deref())?;
                 let wait = query(&call.request.path, "wait")
                     .and_then(|seconds| seconds.parse::<u64>().ok())
                     .unwrap_or(0)
                     .min(25);
+                if let Some((provider, engine)) = service.provider_sign_in(&call.request.path) {
+                    let attempt = query(&call.request.path, "attempt")
+                        .filter(|attempt| !attempt.trim().is_empty())
+                        .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Say which sign-in (integration, attempt)."))?;
+                    let local = local_work_queue_app(&call.request.caller);
+                    let wait = Duration::from_secs(wait);
+                    return typed(
+                        super::providers::status(engine, &provider, attempt.trim(), wait, local, &call.cancel).await?,
+                    );
+                }
+                require_integration(&call.request.path)?;
+                let owner = asking(&call.request.caller, &call.request.headers)?;
+                let attempt = attempt_id(query(&call.request.path, "attempt").as_deref())?;
                 let mut progress = service.status(&attempt, &owner).await;
                 let first = progress.clone();
                 let expires = Instant::now() + Duration::from_secs(wait);
@@ -192,9 +210,7 @@ impl SignIn {
             async move {
                 let body: Value = serde_json::from_slice(&call.request.body).unwrap_or_default();
                 // (One of OpenCode's providers: on its server, started for it.)
-                if let Some(provider) = provider(&call.request.path)
-                    && let Some(engine) = &service.engine
-                {
+                if let Some((provider, engine)) = service.provider_sign_in(&call.request.path) {
                     let action = Action::parse(&body).ok_or_else(|| {
                         Refusal::new(StatusCode::BAD_REQUEST, "Name the sign-in action and what it needs.")
                     })?;
@@ -237,6 +253,14 @@ impl SignIn {
     pub fn with_engine(mut self, engine: kuvo_engine::Engine) -> Self {
         self.engine = Some(engine);
         self
+    }
+
+    /// The provider of OpenCode's `path` asks to sign in to (not GitHub for Work Queue, nor a coding
+    /// agent's account), with where that goes.
+    fn provider_sign_in(&self, path: &str) -> Option<(String, &kuvo_engine::Engine)> {
+        let engine = self.engine.as_ref()?;
+        (query(path, "agents").as_deref() != Some("1")).then_some(())?;
+        Some((provider(path)?, engine))
     }
 
     pub fn located(&self, data: Value) -> Value {
