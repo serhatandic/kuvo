@@ -2016,3 +2016,63 @@ consumed rather than cloned. A later improvement is the older transfer driver's
 string-valued step field (`kuvo_peers/src/moves/driver.rs`, `waiting_basis` and
 `source_step`): it is shared with the legacy transfer protocol, so making it a
 version-compatible enum belongs with the broader transfer state cleanup.
+
+## Native Windows machine proof (8.2)
+
+The Rust-only native runner uses disposable homes, the real native process
+owner and labelled stand-in agents. No installed account or real model is
+used. The first full Windows run, before the Cursor merge and the follow-up
+fixture corrections, passed the following agent areas:
+
+| Area | Native Windows applicable cases |
+| --- | --- |
+| Holder | 12/12 |
+| Claude Code | 20/20 routes, 59/59 turns (one platform-specific skip) |
+| Codex | 97/97 |
+| Grok | 10/10 |
+| Antigravity | 15/15 |
+| OpenCode's pinned 2.2.6 ACP executable | 16/16, stand-in model |
+| Cursor | 11/11 |
+| Shared steering, updates, session reads | 12/12, 12/12, 10/10 |
+| Shared subagents, custom definitions, side questions, Undo | 5/5, 4/4, 1/1, 2/2 |
+
+Cursor's own pinned Bun and its Windows holder and turn proof are in 4.5
+above and the final 8.2 rerun. OpenCode's model catalog was 0/8 on both native Windows and a fresh
+build of local main on macOS; the catalog and provider refresh belong to
+4.7's remaining work. The current-beta history generator needs the frozen
+Unix TypeScript reference and cannot create a native Windows home (its
+directory fsync fails); it remains exercised under WSL.
+
+The public CLI installers were also checked in the PC's disposable account,
+with all configuration and installation folders pointed at a scratch home:
+
+| Program | Real installed version and location | Kuvo's discovery and update information |
+| --- | --- | --- |
+| Claude Code | 2.1.332, npm `%APPDATA%\npm\claude.cmd` | Installed, version and current latest read; `claude update` |
+| Codex | 0.172.0, npm `%APPDATA%\npm\codex.cmd` | Installed, version and current latest read; `codex update` |
+| Grok | 1.0.92, `%USERPROFILE%\.grok\bin\grok.exe` | Installed, version and current latest read; `grok update` |
+| Antigravity | 1.5.18, `%LOCALAPPDATA%\agy\bin\agy.exe` | Installed, version and current latest read; `agy update` |
+| OpenCode | 2.2.6, public native npm package's `opencode.exe` | Kuvo uses its own pinned package, not a PATH install or a separate updater |
+| Cursor | 2026.11.22-e9042b2, `%LOCALAPPDATA%\cursor-agent\cursor-agent.cmd` | Public CLI version read; Kuvo's installed row uses its own pinned Bun/SDK and has no separate CLI updater |
+
+The four independently updateable programs were current; none required an
+update. Installers, their caches and temporary configuration were removed,
+and the disposable account's original PATH was restored. The separate
+real CLI check did not sign in or execute a turn.
+Cursor's installer reported that its private worker needs Git Bash. Its
+public Windows command still returned the version successfully; the worker
+was not started. Kuvo's separate Cursor runtime and holder passed their
+11 deterministic conformance cases on both Windows platforms.
+
+The restart scenario in `engine-typed` previously accepted a scoped draft
+but could leave the original message waiting if the resident exited before
+the agent wrote its user row. Mac happened to finish this step sooner. The
+selected message now keeps the existing handover marker in the durable
+line; the next resident selects it again, and the marker is removed only
+once the user row is saved. Explicitly held or unselected messages are not
+started by this change. The seven typed-message cases and all 54 session
+cases pass on Mac, native Windows and WSL, alongside holder (12/12),
+delivery (5/5, four applicable on native), Cursor (11/11) and steering
+(12/12). The native ask cards (6/6) and worktree cases (9/9) also pass:
+ask-card subjects use native path components and stable wire separators,
+and the stand-in's private PATH includes the Windows Git directory.
