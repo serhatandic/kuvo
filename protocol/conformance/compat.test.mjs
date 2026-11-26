@@ -1,6 +1,7 @@
 // Tagged SSH transcripts and golden homes opened by the selected box binary.
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
@@ -366,6 +367,39 @@ test("the beta.1 Mac reads, adopts and changes machine settings over SSH", { tim
   } finally {
     await proc?.stop();
     await relay.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// A Mac's settings seed in a format this build doesn't know is refused before anything is written;
+// the earlier seed (no format) and the current one are both taken.
+test("a machine refuses a settings seed in a format it doesn't know before writing", { timeout: 60000 }, async () => {
+  const root = scratch();
+  try {
+    const binary = boxBinary(), env = isolatedEnv(root);
+    const run = (home, input) => spawnSync(binary.typescript ? typescriptRuntime() : binary.file,
+      binary.typescript ? ["--no-env-file", binary.file, "box", "adopt"] : ["box", "adopt"],
+      { env: { ...env, KUVO_HOME: home, BUN_BE_BUN: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" }, cwd: home, input, encoding: "utf8", timeout: 30000 });
+    const target = path.join(root, "refused");
+    privateHome(target);
+    const entries = () => readdirSync(target, { recursive: true }).sort();
+    const before = entries();
+    const changes = { settings: {}, keys: { KUVO_KEY_NOTION_TOKEN: "test-key" } };
+    for (const formatVersion of [2, 77, null, "1"]) {
+      const refused = run(target, JSON.stringify({ ...changes, formatVersion }));
+      assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+      assert.match(refused.stderr, /Box settings seed format version .* is unsupported/);
+      assert.deepEqual(entries(), before);
+    }
+    for (const [name, marker] of [["earlier", {}], ["current", { formatVersion: 1 }]]) {
+      const home = path.join(root, name);
+      privateHome(home);
+      const taken = run(home, JSON.stringify({ ...marker, settings: {}, keys: { KUVO_KEY_NOTION_TOKEN: "seed-value" } }));
+      assert.equal(taken.status, 0, taken.stdout + taken.stderr);
+      assert.equal(JSON.parse(taken.stdout).seeded, true);
+      assert.equal(readFileSync(path.join(home, "box", "keys", "KUVO_KEY_NOTION_TOKEN"), "utf8").trim(), "seed-value");
+    }
+  } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
