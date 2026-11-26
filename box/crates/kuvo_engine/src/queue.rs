@@ -1380,7 +1380,7 @@ struct CarriedWaiting {
 
 pub(crate) async fn pack_move(
     engine: &Engine,
-    lease: &Lease,
+    target: Target<'_>,
     sessions: &[String],
 ) -> Result<BTreeMap<String, Value>, MoveEngineError> {
     let mut packed = BTreeMap::new();
@@ -1390,7 +1390,7 @@ pub(crate) async fn pack_move(
             .get(session)
             .await
             .map_err(MoveEngineError::Storage)?;
-        let entries = inbox(engine, Target::Engine(lease), session).await?;
+        let entries = inbox(engine, target, session).await?;
         if !state.paused && !entries.is_empty() {
             return Err(MoveEngineError::WaitingQueue);
         }

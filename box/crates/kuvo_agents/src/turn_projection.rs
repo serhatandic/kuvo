@@ -48,11 +48,20 @@ pub(crate) struct Projection {
     summary: bool,
     own: bool,
     summary_started: Option<u64>,
+    snapshots: Option<crate::session_store::TurnSnapshots>,
     limits: Arc<dyn PlanLimits>,
 }
 
 impl Projection {
-    pub(crate) fn for_child(mut self) -> Self { self.own = true; self }
+    pub(crate) fn for_child(mut self) -> Self {
+        self.own = true;
+        self
+    }
+
+    pub(crate) fn with_snapshots(mut self, snapshots: crate::session_store::TurnSnapshots) -> Self {
+        self.snapshots = Some(snapshots);
+        self
+    }
 
     /// The plan limits its turn hears go to `limits` (the limits ring, 5.4).
     #[cfg_attr(not(test), allow(dead_code))]
@@ -67,7 +76,7 @@ impl Projection {
         agent: String,
         input: &TurnInput,
         shown: Option<&Prompt>,
-        note: Option<Map<String, Value>>,
+        note: Option<crate::inbox::RowDetails>,
     ) -> io::Result<Self> {
         let prior = if matches!(input.kind, TurnKind::Recover { .. }) {
             store
@@ -97,6 +106,7 @@ impl Projection {
             summary: false,
             own: matches!(input.kind, TurnKind::AgentStarted),
             summary_started: None,
+            snapshots: None,
             limits: Arc::new(Unheard),
         };
         let mut projection = projection;
@@ -124,7 +134,7 @@ impl Projection {
         if let TurnKind::Prompt(prompt) = &input.kind {
             let mut row = user(shown.unwrap_or(prompt));
             if let Some(note) = note {
-                row["metadata"] = Value::Object(note);
+                note.apply(&mut row);
             }
             projection.write(vec![row]).await?;
         }
@@ -451,7 +461,7 @@ pub(crate) async fn record_failed_start(
     agent: String,
     input: &TurnInput,
     shown: Option<&Prompt>,
-    note: Option<Map<String, Value>>,
+    note: Option<crate::inbox::RowDetails>,
     error: &io::Error,
 ) -> io::Result<()> {
     let mut projection = Projection::start(store, session, agent, input, shown, note).await?;
@@ -465,7 +475,7 @@ pub(crate) async fn record_turned_away(
     agent: String,
     input: &TurnInput,
     shown: Option<&Prompt>,
-    note: Option<Map<String, Value>>,
+    note: Option<crate::inbox::RowDetails>,
     error: TurnError,
 ) -> io::Result<()> {
     let mut projection = Projection::start(store, session, agent, input, shown, note).await?;
@@ -520,6 +530,11 @@ impl TurnWriter for Projection {
         Box::pin(async move {
             if matches!(event.event, TurnEvent::Finished(_)) {
                 self.drop_unreplayed().await?;
+                if let Some(snapshots) = self.snapshots.take() {
+                    if let Err(error) = snapshots.finish(&self.store, &self.session).await {
+                        eprintln!("Kuvo could not finish the repository snapshot: {error}");
+                    }
+                }
             }
             let rows = self.rows(&event.event);
             if let TurnEvent::Finished(result) = &event.event
@@ -530,7 +545,13 @@ impl TurnWriter for Projection {
                 // Keep native progress before the idle row becomes visible. A crash between
                 // these writes leaves an absent cursor, which safely hands the history again.
                 self.store
-                    .note_seen(&self.session, &self.model.provider, &self.turn, last, result)
+                    .note_seen(
+                        &self.session,
+                        &self.model.provider,
+                        &self.turn,
+                        last,
+                        result,
+                    )
                     .await?;
             }
             self.write(rows).await?;
@@ -643,7 +664,10 @@ impl Projection {
                     header.remove("context");
                 }
                 TurnEvent::Titled(title) => {
-                    let untitled = header.get("title").and_then(Value::as_str).is_none_or(str::is_empty);
+                    let untitled = header
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .is_none_or(str::is_empty);
                     if untitled {
                         header.insert("title".into(), json!(title));
                     }

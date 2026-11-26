@@ -540,6 +540,7 @@ impl Actor {
         Mode {
             approve_all: input.permissions == PermissionMode::ApproveAll,
             read_only: false,
+            custom: Default::default(),
         }
     }
 
@@ -777,7 +778,10 @@ impl Actor {
             TurnKind::Prompt(_) | TurnKind::Compact => {}
         }
         self.own = None;
-        let mode = Self::mode(&input);
+        let mut mode = Self::mode(&input);
+        let custom = sink.custom_subagents().await?;
+        let flavour = self.shared.flavour.clone();
+        mode.custom = tokio::task::spawn_blocking(move || flavour.custom_subagents(&custom)).await?.unwrap_or_default();
         let model = (self.shared.flavour).model_value(&input.model.provider, &input.model.id);
         let previous = self.native.clone();
         if let Err(error) = self.ensure_open(&model, &mode, &input.start_cancel).await {
@@ -841,6 +845,7 @@ impl Actor {
         self.active = Some(Active {
             compact,
             instructed,
+            mode,
             ..Active::new(&input, sink, process, Projection::new(now(), compact))
         });
         self.set_busy();

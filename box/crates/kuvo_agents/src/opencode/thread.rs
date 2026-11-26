@@ -103,7 +103,10 @@ impl Inner {
                 "OpenCode's turns aren't carried from one box to the next.",
             ));
         }
-        let used = self.server.use_it().await?;
+        // (Its subagents as the project's settings have them: in the server's own settings.)
+        let custom = sink.custom_subagents().await?;
+        let agents = custom.opencode().get("agents").cloned();
+        let used = self.server.use_with(agents).await?;
         // (Heard from before it's asked, so nothing it says is missed.)
         let events = self.server.events();
         let (native, fresh) = self.native(&used, &input.model, &sink).await?;

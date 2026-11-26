@@ -32,6 +32,14 @@ use super::{
 pub(crate) struct Mode {
     pub approve_all: bool,
     pub read_only: bool,
+    pub custom: CustomLaunch,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct CustomLaunch {
+    pub key: String,
+    pub plugin: Option<std::path::PathBuf>,
+    pub config: Option<Value>,
 }
 
 /// A process ready for its holder to start, and what tells it apart.
@@ -131,6 +139,10 @@ pub(crate) trait Flavour: Send + Sync + 'static {
     /// What a process for `directory`'s conversations with this mode is started with, without
     /// starting it: conversations whose keys match share one process. Read again before each
     /// turn: a new program, sign-in, mode or skills starts another.
+    fn custom_subagents(&self, _subagents: &crate::custom_subagents::Subagents) -> io::Result<CustomLaunch> {
+        Ok(CustomLaunch::default())
+    }
+
     fn launch_key(&self, mode: &Mode, directory: &Path, model: &str) -> io::Result<String>;
     /// The process for that key, for its holder to start.
     fn launch(&self, mode: &Mode, directory: &Path, model: &str) -> io::Result<Launch>;

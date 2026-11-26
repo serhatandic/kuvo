@@ -137,6 +137,10 @@ export function twoReleases(binary, home, env, relay) {
     fs.mkdirSync(path.dirname(installed), { recursive: true });
     try { fs.linkSync(binary.file, installed); }
     catch { fs.copyFileSync(binary.file, installed); }
+    if (process.platform === "win32") {
+      const dll = path.join(path.dirname(binary.file), "libunwind.dll");
+      if (fs.existsSync(dll)) fs.copyFileSync(dll, path.join(path.dirname(installed), "libunwind.dll"));
+    }
   }
   const control = async args => {
     const command = boxCommand(binary, home, env, relay, ["keep", ...args]);
@@ -153,11 +157,17 @@ export function twoReleases(binary, home, env, relay) {
 export async function settingsEngine(home) {
   const server = http.createServer((incoming, reply) => {
     const url = new URL(incoming.url, "http://engine");
-    if (incoming.method === "GET" && url.pathname === "/api/config") {
+    if (incoming.method === "GET" && ["/api/config", "/api/agent"].includes(url.pathname)) {
       let settings = {};
       try { settings = readJSON(path.join(home, "box", "opencode.json")); } catch {}
+      const listed = Object.entries(settings.agents ?? {}).map(([id, entry]) => {
+        const model = typeof entry.model === "string" && entry.model.includes("/") ? {
+          providerID: entry.model.slice(0, entry.model.indexOf("/")), id: entry.model.slice(entry.model.indexOf("/") + 1),
+        } : entry.model;
+        return { ...entry, id, ...(model ? { model } : {}) };
+      });
       reply.writeHead(200, { "content-type": "application/json" });
-      reply.end(JSON.stringify({ data: settings }));
+      reply.end(JSON.stringify({ data: url.pathname === "/api/agent" ? listed : settings }));
       return;
     }
     reply.writeHead(404, { "content-type": "application/json" });

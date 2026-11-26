@@ -5,7 +5,7 @@
 
 use std::{
     collections::HashMap,
-    io,
+    io::{self, Write},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -15,6 +15,7 @@ use std::{
 
 use base64::Engine as _;
 use bytes::Bytes;
+use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
 use futures_util::StreamExt;
 use http::{HeaderValue, Method, StatusCode, header::CONTENT_TYPE};
 use http_body_util::BodyExt;
@@ -43,6 +44,8 @@ const LEASE: Duration = Duration::from_secs(35);
 const RENEW: Duration = Duration::from_secs(10);
 const MAX_STREAMS: usize = 128;
 const CHUNK: usize = 32_000;
+// Compress a bounded block of the unmodified response; older peers still get raw chunks.
+const COMPRESSED_BLOCK: usize = 256 * 1024;
 const MAX_BUFFER: usize = 4 * 1024 * 1024;
 /// A newest page carried larger than this isn't kept.
 const MOST_KEPT_PAGE: usize = 16 * 1024 * 1024;
@@ -91,7 +94,9 @@ impl Resource {
     }
 
     fn parse(path: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|resource| resource.path() == path)
+        Self::ALL
+            .into_iter()
+            .find(|resource| resource.path() == path)
     }
 }
 
@@ -114,6 +119,10 @@ struct Part {
     body: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     end: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    failed: bool,
+    #[serde(rename = "rawBytes", skip_serializing_if = "Option::is_none")]
+    raw_bytes: Option<usize>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     beat: bool,
 }
@@ -138,7 +147,8 @@ fn follow_of(event: &RelayEvent) -> Option<(&ComputerKey, &serde_json::Map<Strin
     };
     let follow = envelope.0.get("sessionFollow")?.as_object()?;
     let id = follow.get("id")?.as_str()?;
-    (id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')).then_some((key, follow))
+    (id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+        .then_some((key, follow))
 }
 
 fn subscription_id() -> io::Result<String> {
@@ -198,7 +208,8 @@ pub async fn own_conversation(
     }
     let view = reader.view();
     let with_tools = query_value(query, "tools").as_deref() == Some("1");
-    let place = match crate::routes::location(&view, &reader.run, session, with_tools, reader.now()) {
+    let place = match crate::routes::location(&view, &reader.run, session, with_tools, reader.now())
+    {
         Ok(found) => match serde_json::to_value(&found) {
             Ok(value) if value.get("place").is_some() => value,
             Ok(_) => return refused(StatusCode::CONFLICT, ELSEWHERE),
@@ -214,9 +225,15 @@ pub async fn own_conversation(
             read(format!("kuvo/sessions/{session}/{}", resource.path())).await
         }
         Resource::Session | Resource::Messages | Resource::Events => {
-            let prefix = if place["place"] == "agents" { "kuvo/agents/" } else { "" };
+            let prefix = if place["place"] == "agents" {
+                "kuvo/agents/"
+            } else {
+                ""
+            };
             match resource {
-                Resource::Events => scoped_events(read(format!("{prefix}api/event")).await, session),
+                Resource::Events => {
+                    scoped_events(read(format!("{prefix}api/event")).await, session)
+                }
                 Resource::Session => read(format!("{prefix}api/session/{session}")).await,
                 _ => read(format!("{prefix}api/session/{session}/message?{query}")).await,
             }
@@ -260,8 +277,16 @@ fn scoped_events(reply: Reply, session: &str) -> Reply {
                     }
                     match body.next().await {
                         Some(Ok(chunk)) => rest.extend_from_slice(&chunk),
-                        Some(Err(error)) => return Some((Err(io::Error::other(error)), (body, rest, true))),
-                        None => return None,
+                        Some(Err(error)) => {
+                            return Some((Err(io::Error::other(error)), (body, rest, true)));
+                        }
+                        None if rest.is_empty() => return None,
+                        None => {
+                            return Some((
+                                Err(io::Error::other("Incomplete conversation event.")),
+                                (body, Vec::new(), true),
+                            ));
+                        }
                     }
                     if rest.len() > MAX_BUFFER {
                         return Some((
@@ -280,8 +305,14 @@ fn scoped_events(reply: Reply, session: &str) -> Reply {
 
 /// Where the next whole event block ends, and where the one after it starts.
 fn next_block(bytes: &[u8]) -> Option<(usize, usize)> {
-    let lf = bytes.windows(2).position(|pair| pair == b"\n\n").map(|at| (at, at + 2));
-    let crlf = bytes.windows(4).position(|four| four == b"\r\n\r\n").map(|at| (at, at + 4));
+    let lf = bytes
+        .windows(2)
+        .position(|pair| pair == b"\n\n")
+        .map(|at| (at, at + 2));
+    let crlf = bytes
+        .windows(4)
+        .position(|four| four == b"\r\n\r\n")
+        .map(|at| (at, at + 4));
     match (lf, crlf) {
         (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
         (found, None) | (None, found) => found,
@@ -290,7 +321,10 @@ fn next_block(bytes: &[u8]) -> Option<(usize, usize)> {
 
 fn event_for(block: &[u8], session: &str) -> bool {
     let text = String::from_utf8_lossy(block);
-    let lines: Vec<&str> = text.split('\n').map(|line| line.trim_end_matches('\r')).collect();
+    let lines: Vec<&str> = text
+        .split('\n')
+        .map(|line| line.trim_end_matches('\r'))
+        .collect();
     let body = lines
         .iter()
         .filter_map(|line| line.strip_prefix("data:"))
@@ -372,7 +406,12 @@ impl Follows {
                 origin: LocalOrigin::App | LocalOrigin::Mac,
                 ..
             }) => Client::Computer,
-            _ => return refused(StatusCode::FORBIDDEN, "Open the conversation from Kuvo Code."),
+            _ => {
+                return refused(
+                    StatusCode::FORBIDDEN,
+                    "Open the conversation from Kuvo Code.",
+                );
+            }
         };
         let Some(peer) = view
             .roster
@@ -431,10 +470,18 @@ impl Follows {
         let resource_path = format!(
             "kuvo/session-read/{session}/{}{}",
             resource.path(),
-            if query.is_empty() { String::new() } else { format!("?{query}") }
+            if query.is_empty() {
+                String::new()
+            } else {
+                format!("?{query}")
+            }
         );
-        let open = json!({"open": {"resource": resource_path, "client": client}});
-        let sent = relay.sender.mail(opened.host.clone(), mail(&opened.id, open)).await;
+        let open =
+            json!({"open": {"resource": resource_path, "client": client, "compressed": true}});
+        let sent = relay
+            .sender
+            .mail(opened.host.clone(), mail(&opened.id, open))
+            .await;
         let unanswered = if sent.is_ok() {
             match opened.head(events, newest).await {
                 Ok(answer) => return answer,
@@ -493,6 +540,12 @@ struct Opened {
     id: String,
 }
 
+impl Drop for Opened {
+    fn drop(&mut self) {
+        self.follows.open.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 enum Heard {
     Part(Part),
     Over,
@@ -511,7 +564,6 @@ impl Opened {
             .sender
             .mail(self.host.clone(), mail(&self.id, json!({"stop": true})))
             .await;
-        self.follows.open.fetch_sub(1, Ordering::SeqCst);
     }
 
     /// What came next from the owner for this follow, keeping it while it waits.
@@ -520,32 +572,31 @@ impl Opened {
         events: &mut broadcast::Receiver<Arc<RelayEvent>>,
         heard: &mut Instant,
         renew: &mut tokio::time::Interval,
-        received: bool,
     ) -> Heard {
         loop {
             tokio::select! {
                 _ = renew.tick() => {
-                    let kept = self.relay.sender.mail(self.host.clone(), mail(&self.id, json!({"keep": true}))).await;
-                    if !self.still_allowed() || heard.elapsed() >= LEASE || kept.is_err() {
+                    if !self.still_allowed() || heard.elapsed() >= LEASE {
+                        return Heard::Over;
+                    }
+                    if self.relay.sender.mail(self.host.clone(), mail(&self.id, json!({"keep": true}))).await.is_err() {
                         return Heard::Over;
                     }
                 }
                 event = events.recv() => match event {
                     Ok(event) => {
-                        if let RelayEvent::Unreachable(address) = event.as_ref() {
-                            // The relay found nothing there: what's kept is answered now.
-                            if *address == self.host.address && !received {
-                                return Heard::Over;
-                            }
-                            continue;
+                        match event.as_ref() {
+                            RelayEvent::Unreachable(address) | RelayEvent::Gone { address, .. }
+                                if *address == self.host.address => return Heard::Over,
+                            RelayEvent::Disconnected(_) => return Heard::Over,
+                            _ => {}
                         }
                         let Some((key, follow)) = follow_of(&event) else { continue };
                         if *key != self.peer.key || follow.get("id").and_then(Value::as_str) != Some(&self.id) {
                             continue;
                         }
-                        let Some(part) = follow.get("part").and_then(|part| serde_json::from_value::<Part>(part.clone()).ok()) else {
-                            continue;
-                        };
+                        let Some(part) = follow.get("part") else { continue };
+                        let Ok(part) = serde_json::from_value::<Part>(part.clone()) else { return Heard::Over };
                         *heard = Instant::now();
                         return Heard::Part(part);
                     }
@@ -566,29 +617,32 @@ impl Opened {
         let mut heard = Instant::now();
         let mut renew = tokio::time::interval_at(Instant::now() + RENEW, RENEW);
         let mut sequence = 0;
-        let (status, kind) = loop {
-            let Heard::Part(part) = self.hear(&mut events, &mut heard, &mut renew, false).await else {
+        let (status, kind, first) = loop {
+            let Heard::Part(part) = self.hear(&mut events, &mut heard, &mut renew).await else {
                 return Err(Box::new(self));
             };
             if part.sequence != sequence {
                 return Err(Box::new(self));
             }
             sequence += 1;
+            if part.failed {
+                return Err(Box::new(self));
+            }
             if part.beat {
                 continue;
             }
-            let (Some(status), Some(kind)) = (part.status, part.kind) else {
+            let (Some(status), Some(kind)) = (part.status, part.kind.clone()) else {
                 return Err(Box::new(self));
             };
             if newest && status >= 500 {
                 return Err(Box::new(self));
             }
-            break (status, kind);
+            break (status, kind, part);
         };
         let (tx, rx) = mpsc::channel::<io::Result<Bytes>>(64);
         let queued = Arc::new(AtomicUsize::new(0));
         let keep = (newest && status == 200).then(Vec::new);
-        tokio::spawn(self.carry(events, heard, renew, sequence, tx, queued.clone(), keep));
+        tokio::spawn(self.carry(events, heard, renew, first, tx, queued.clone(), keep));
         let body = futures_util::stream::unfold((rx, queued), |(mut rx, queued)| async move {
             let piece = rx.recv().await?;
             if let Ok(bytes) = &piece {
@@ -613,24 +667,32 @@ impl Opened {
         mut events: broadcast::Receiver<Arc<RelayEvent>>,
         mut heard: Instant,
         mut renew: tokio::time::Interval,
-        mut sequence: u64,
+        first: Part,
         tx: mpsc::Sender<io::Result<Bytes>>,
         queued: Arc<AtomicUsize>,
         mut copy: Option<Vec<u8>>,
     ) {
+        let mut sequence = first.sequence;
+        let mut first = Some(first);
         let mut whole = false;
         loop {
-            let part = tokio::select! {
-                () = tx.closed() => break,
-                heard = self.hear(&mut events, &mut heard, &mut renew, true) => heard,
+            let part = match first.take() {
+                Some(part) => Heard::Part(part),
+                None => tokio::select! {
+                    () = tx.closed() => break,
+                    heard = self.hear(&mut events, &mut heard, &mut renew) => heard,
+                },
             };
             let Heard::Part(part) = part else { break };
-            if part.sequence != sequence {
+            if part.sequence != sequence
+                || part.failed
+                || (part.raw_bytes.is_some() && part.body.is_none())
+            {
                 break;
             }
             sequence += 1;
             if let Some(body) = part.body.as_deref() {
-                let Ok(body) = base64::engine::general_purpose::STANDARD.decode(body) else {
+                let Ok(body) = decode_body(body, part.raw_bytes) else {
                     break;
                 };
                 if queued.fetch_add(body.len(), Ordering::SeqCst) + body.len() > MAX_BUFFER {
@@ -653,8 +715,14 @@ impl Opened {
             }
         }
         // Kept before the answer ends, so the next read finds it.
-        if let Some(page) = copy.filter(|_| whole) {
-            self.keep(page).await;
+        if whole {
+            if let Some(page) = copy {
+                self.keep(page).await;
+            }
+        } else {
+            // Dropping the channel alone would turn the prefix into a successful HTTP body.
+            // There is no replay of a follow's parts, so its client must open a fresh read.
+            let _ = tx.send(Err(io::Error::other(UNAVAILABLE))).await;
         }
         drop(tx);
         self.stop().await;
@@ -694,16 +762,23 @@ pub fn serve(
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => return,
             };
-            let Some((key, follow)) = follow_of(&event) else { continue };
+            let Some((key, follow)) = follow_of(&event) else {
+                continue;
+            };
             if follow.contains_key("part") {
                 continue;
             }
             let view = reader.view();
-            let Some(peer) = view.roster.member(key).cloned() else { continue };
+            let Some(peer) = view.roster.member(key).cloned() else {
+                continue;
+            };
             let Some(host) = peer.host() else { continue };
             let id = follow["id"].as_str().unwrap_or_default().to_owned();
             let slot = (peer.key, id.clone());
-            let existing = serving.lock().map(|map| map.get(&slot).cloned()).unwrap_or_default();
+            let existing = serving
+                .lock()
+                .map(|map| map.get(&slot).cloned())
+                .unwrap_or_default();
             if follow.get("stop") == Some(&Value::Bool(true)) {
                 if let Some(existing) = existing {
                     existing.end.cancel();
@@ -726,8 +801,11 @@ pub fn serve(
             };
             let allowed = match &client {
                 Client::Computer => true,
-                Client::Paired { key, pairing } => kuvo_wire::keys::decode_exact(key)
-                    .is_some_and(|key| owners.current_pairing(&key, pairing) == PairingState::Allowed),
+                Client::Paired { key, pairing } => {
+                    kuvo_wire::keys::decode_exact(key).is_some_and(|key| {
+                        owners.current_pairing(&key, pairing) == PairingState::Allowed
+                    })
+                }
             };
             let full = serving.lock().map_or(true, |map| map.len() >= MAX_STREAMS);
             let Some(dispatcher) = dispatcher.upgrade().filter(|_| allowed && !full) else {
@@ -752,6 +830,8 @@ pub fn serve(
                 peer: peer.key,
                 id,
                 sequence: 0,
+                compressed: resource == Resource::Messages
+                    && follow["open"]["compressed"].as_bool() == Some(true),
                 state,
             };
             let serving = serving.clone();
@@ -773,7 +853,10 @@ struct Serving {
 
 fn read_of(open: Option<&Value>) -> Option<(String, Resource, String, Client)> {
     let open = open?.as_object()?;
-    let resource = open.get("resource")?.as_str().filter(|text| text.len() <= 2048)?;
+    let resource = open
+        .get("resource")?
+        .as_str()
+        .filter(|text| text.len() <= 2048)?;
     let (path, query) = resource.split_once('?').unwrap_or((resource, ""));
     let rest = path.strip_prefix("kuvo/session-read/")?;
     let (session, what) = rest.split_once('/')?;
@@ -781,7 +864,12 @@ fn read_of(open: Option<&Value>) -> Option<(String, Resource, String, Client)> {
         return None;
     }
     let client = serde_json::from_value::<Client>(open.get("client")?.clone()).ok()?;
-    Some((session.to_owned(), Resource::parse(what)?, query.to_owned(), client))
+    Some((
+        session.to_owned(),
+        Resource::parse(what)?,
+        query.to_owned(),
+        client,
+    ))
 }
 
 /// One answer on its way to the follower, in parts, while it's kept.
@@ -792,6 +880,7 @@ struct Answer {
     peer: ComputerKey,
     id: String,
     sequence: u64,
+    compressed: bool,
     state: Serving,
 }
 
@@ -801,6 +890,11 @@ impl Answer {
         !self.state.end.is_cancelled()
             && view.relay_connected
             && view.roster.member(&self.peer).is_some()
+            && self
+                .state
+                .renewed
+                .lock()
+                .is_ok_and(|at| at.elapsed() < LEASE)
     }
 
     async fn send(&mut self, part: Part) -> bool {
@@ -819,7 +913,13 @@ impl Answer {
         sent
     }
 
-    async fn run(mut self, dispatcher: Dispatcher, session: String, resource: Resource, query: String) {
+    async fn run(
+        mut self,
+        dispatcher: Dispatcher,
+        session: String,
+        resource: Resource,
+        query: String,
+    ) {
         let end = self.state.end.clone();
         let reply = tokio::select! {
             () = end.cancelled() => return,
@@ -833,6 +933,7 @@ impl Answer {
             .to_owned();
         let mut body = reply.body.into_data_stream();
         let mut beat = tokio::time::interval_at(Instant::now() + RENEW, RENEW);
+        let mut whole = false;
         if self
             .send(Part {
                 status: Some(reply.status.as_u16()),
@@ -845,33 +946,119 @@ impl Answer {
                 tokio::select! {
                     () = end.cancelled() => break,
                     _ = beat.tick() => {
-                        let renewed = self.state.renewed.lock().map(|at| at.elapsed()).unwrap_or(LEASE);
-                        if !self.live() || renewed >= LEASE || !self.send(Part { beat: true, ..Part::default() }).await {
+                        if !self.live() || !self.send(Part { beat: true, ..Part::default() }).await {
                             break;
                         }
                     }
                     piece = body.next() => match piece {
                         Some(Ok(bytes)) => {
-                            let mut sent = true;
-                            for chunk in bytes.chunks(CHUNK) {
-                                let body = base64::engine::general_purpose::STANDARD.encode(chunk);
-                                sent = self.live() && self.send(Part { body: Some(body), ..Part::default() }).await;
-                                if !sent {
-                                    break;
-                                }
-                            }
-                            if !sent {
+                            if !self.send_bytes(&bytes).await {
                                 break;
                             }
                         }
-                        // A bad source ends this opening: the line reopens it.
-                        Some(Err(_)) | None => break,
+                        Some(Err(_)) => break,
+                        None => {
+                            whole = self.live();
+                            break;
+                        }
                     },
                 }
             }
         }
         if self.reader.view().relay_connected {
-            self.send(Part { end: true, ..Part::default() }).await;
+            self.send(Part {
+                end: whole,
+                failed: !whole,
+                ..Part::default()
+            })
+            .await;
         }
+    }
+}
+
+// A compressed block is independent of the preceding one. Decode at most its advertised
+// (bounded) size and never allocate from an unbounded size supplied by a peer.
+fn decode_body(body: &str, raw_bytes: Option<usize>) -> io::Result<Vec<u8>> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(body)
+        .map_err(io::Error::other)?;
+    if bytes.len() > CHUNK {
+        return Err(io::Error::other("Conversation part is too large."));
+    }
+    let Some(size) = raw_bytes else {
+        return Ok(bytes);
+    };
+    if size > COMPRESSED_BLOCK {
+        return Err(io::Error::other("Conversation block is too large."));
+    }
+    let mut decoded = Vec::with_capacity(size + 1);
+    let mut decoder = Decompress::new(true);
+    let status = decoder
+        .decompress_vec(&bytes, &mut decoded, FlushDecompress::Finish)
+        .map_err(io::Error::other)?;
+    if status != Status::StreamEnd
+        || decoder.total_in() != bytes.len() as u64
+        || decoded.len() != size
+    {
+        return Err(io::Error::other("Incomplete conversation block."));
+    }
+    Ok(decoded)
+}
+
+fn compressed_body(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.len() < 1024 {
+        return None;
+    }
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+    let compressed = encoder
+        .write_all(bytes)
+        .and_then(|_| encoder.finish())
+        .ok()?;
+    (compressed.len() <= CHUNK && compressed.len() < bytes.len()).then_some(compressed)
+}
+
+impl Answer {
+    async fn send_bytes(&mut self, bytes: &[u8]) -> bool {
+        let block = if self.compressed {
+            COMPRESSED_BLOCK
+        } else {
+            CHUNK
+        };
+        for bytes in bytes.chunks(block) {
+            if self.compressed
+                && bytes.len() > CHUNK
+                && let Some(compressed) = compressed_body(bytes)
+            {
+                if !self.send_body(&compressed, Some(bytes.len())).await {
+                    return false;
+                }
+                continue;
+            }
+            // Less compressible blocks still benefit from compressing each smaller part.
+            for chunk in bytes.chunks(CHUNK) {
+                let sent = if self.compressed
+                    && let Some(compressed) = compressed_body(chunk)
+                {
+                    self.send_body(&compressed, Some(chunk.len())).await
+                } else {
+                    self.send_body(chunk, None).await
+                };
+                if !sent {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    async fn send_body(&mut self, bytes: &[u8], raw_bytes: Option<usize>) -> bool {
+        self.live()
+            && self
+                .send(Part {
+                    body: Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
+                    raw_bytes,
+                    ..Part::default()
+                })
+                .await
     }
 }

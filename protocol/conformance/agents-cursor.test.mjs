@@ -1,0 +1,540 @@
+// Cursor conformance suite against both the TypeScript reference and Rust boxes.
+// Covers: lazy startup (no download/start), catalog without start, sign-in (browser & API key)
+// and sign-out (including usage withdrawal), new conversation, streaming turn & tools, Stop,
+// model switch with effort parameter, steer & next-step, asks target, and usage counted once.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { after, before, describe, test } from "node:test";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { crc32 } from "node:zlib";
+import { boxBinary, openLine, request, scratch, until, write } from "./adapter.mjs";
+import { askFirst, assertMatch, headers, idles, sessionAsks, texts, toolCalls } from "./claude.mjs";
+import { CURSOR_PROVIDER, resolveCursorBun, scriptedCursor } from "./cursor.mjs";
+
+function storedZip(entryName, data) {
+  const name = Buffer.from(entryName, "utf8");
+  const crc = crc32(data) >>> 0;
+  const size = data.length;
+  const local = Buffer.alloc(30 + name.length);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(20, 4);
+  local.writeUInt32LE(crc, 14);
+  local.writeUInt32LE(size, 18);
+  local.writeUInt32LE(size, 22);
+  local.writeUInt16LE(name.length, 26);
+  name.copy(local, 30);
+  const cdOffset = local.length + size;
+  const cd = Buffer.alloc(46 + name.length);
+  cd.writeUInt32LE(0x02014b50, 0);
+  cd.writeUInt16LE(20, 4);
+  cd.writeUInt16LE(20, 6);
+  cd.writeUInt32LE(crc, 16);
+  cd.writeUInt32LE(size, 20);
+  cd.writeUInt32LE(size, 24);
+  cd.writeUInt16LE(name.length, 28);
+  name.copy(cd, 46);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(cd.length, 12);
+  eocd.writeUInt32LE(cdOffset, 16);
+  return Buffer.concat([local, data, cd, eocd]);
+}
+
+const typescript = boxBinary().typescript;
+const skip = typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
+
+describe("Cursor (not set up)", { skip }, () => {
+  test("opening the app with Cursor not set up starts nothing and downloads nothing", { timeout: 60000 }, async (t) => {
+    const cur = await scriptedCursor({ signedIn: false, installSdk: false });
+    t.after(() => cur.close());
+    await cur.start();
+
+    const accounts = await request(cur.listener, "GET", "kuvo/agents/api/integration", undefined, headers);
+    assert.equal(accounts.status, 200, accounts.text);
+    const row = accounts.json.data.find((each) => each.id === CURSOR_PROVIDER);
+    assert.ok(row, "Cursor account row missing");
+    assert.equal(row.connections.length, 0);
+    assert.equal(row.metadata.installed, true);
+    assert.match(row.metadata.message, /Sign in with your Cursor account/);
+
+    const offered = await request(cur.listener, "GET", "kuvo/models/offered?refresh=1", undefined, headers, 30000);
+    assert.equal(offered.status, 200, offered.text);
+    assert.equal(offered.json.models.some((m) => m.providerID === CURSOR_PROVIDER), false);
+
+    // Nothing was downloaded or started for Cursor.
+    assert.equal(fs.existsSync(path.join(cur.home, "run", "agents", "programs", "bun")), false);
+    assert.equal(fs.existsSync(path.join(cur.home, "agents", "runtime", "cursor", "node_modules")), false);
+    assert.equal(cur.heard().length, 0);
+  });
+
+  test("pinned Bun downloads only on first Cursor setup, verifies SHA-256, stages side by side, and runs real Bun", {
+    timeout: 90000,
+    skip: typescript && "Pinned Bun runtime download is Rust-only.",
+  }, async (t) => {
+    const probeDir = scratch();
+    t.after(() => fs.rmSync(probeDir, { recursive: true, force: true }));
+    const bunBin = resolveCursorBun(probeDir);
+    const isRealBun = /^bun(\.exe)?$/i.test(path.basename(bunBin));
+    if (!isRealBun) t.skip("No real bun binary installed on this host.");
+
+    const binaryName = process.platform === "win32" ? "bun.exe" : "bun";
+    const archive = storedZip(`bun-pinned/${binaryName}`, fs.readFileSync(bunBin));
+    const sha256 = createHash("sha256").update(archive).digest("hex");
+    let downloads = 0;
+    const server = http.createServer((_req, res) => {
+      downloads += 1;
+      res.writeHead(200, { "content-type": "application/zip", "content-length": String(archive.length) });
+      res.end(archive);
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${server.address().port}/bun.zip`;
+    t.after(() => new Promise((resolve) => server.close(resolve)));
+
+    const cur = await scriptedCursor({
+      signedIn: false,
+      extraEnv: {
+        KUVO_CURSOR_BUN: "",
+        KUVO_CURSOR_BUN_VERSION: "1.4.5-conformance",
+        KUVO_CURSOR_BUN_URL: url,
+        KUVO_CURSOR_BUN_SHA256: sha256,
+      },
+    });
+    t.after(() => cur.close());
+    await cur.start();
+
+    // Opening the app and listing accounts + models downloads nothing.
+    const accounts = await request(cur.listener, "GET", "kuvo/agents/api/integration", undefined, headers);
+    assert.equal(accounts.status, 200, accounts.text);
+    const offered = await request(cur.listener, "GET", "kuvo/models/offered?refresh=1", undefined, headers, 30000);
+    assert.equal(offered.status, 200, offered.text);
+    assert.equal(downloads, 0, "Bun was downloaded before Cursor was set up");
+    assert.equal(fs.existsSync(path.join(cur.home, "run", "agents", "programs", "bun")), false);
+
+    // First Cursor setup (API key sign-in) downloads once, verifies SHA-256, stages under run/agents/programs/bun/, and runs real Bun.
+    const connect = await request(
+      cur.listener,
+      "POST",
+      `kuvo/agents/api/integration/${CURSOR_PROVIDER}/connect/key`,
+      { key: "key-pinned-bun" },
+      headers,
+      45000,
+    );
+    assert.equal(connect.status, 200, connect.text);
+    assert.equal(downloads, 1, "Expected exactly one Bun download");
+    const stagedExe = path.join(cur.home, "run", "agents", "programs", "bun", "v_1.4.5-conformance", binaryName);
+    assert.equal(fs.existsSync(stagedExe), true, `Missing staged Bun at ${stagedExe}`);
+    assert.equal(
+      fs.readFileSync(path.join(cur.home, "run", "agents", "programs", "bun", "current"), "utf8").trim(),
+      "v_1.4.5-conformance",
+    );
+
+    // Subsequent setup reuses the staged Bun without downloading again.
+    const connect2 = await request(
+      cur.listener,
+      "POST",
+      `kuvo/agents/api/integration/${CURSOR_PROVIDER}/connect/key`,
+      { key: "key-pinned-bun-2" },
+      headers,
+      30000,
+    );
+    assert.equal(connect2.status, 200, connect2.text);
+    assert.equal(downloads, 1, "Staged Bun was not reused");
+  });
+});
+
+describe("Cursor (sign-in, sign-out and lazy catalog)", { skip }, () => {
+  test("browser OAuth sign-in, cancel, API key sign-in, lazy catalog without start, and sign-out", { timeout: 90000 }, async (t) => {
+    const cur = await scriptedCursor({ signedIn: false });
+    t.after(() => cur.close());
+    await cur.start();
+
+    // Invalid API key is rejected and doesn't write auth.json.
+    const bad = await request(cur.listener, "POST", `kuvo/agents/api/integration/${CURSOR_PROVIDER}/connect/key`, { key: "bad-key" }, headers, 25000);
+    assert.ok(bad.status >= 400, `Expected rejection for bad key, got ${bad.status}: ${bad.text}`);
+    assert.equal(fs.existsSync(path.join(cur.home, "agents", "cursor", "auth.json")), false);
+
+    // Browser OAuth sign-in returns a URL (openBrowser=false) and cancels cleanly.
+    const started = await request(cur.listener, "POST", `kuvo/agents/api/integration/${CURSOR_PROVIDER}/connect/oauth`, { methodID: "browser" }, headers, 25000);
+    assert.equal(started.status, 200, started.text);
+    const attempt1 = started.json.data.attemptID;
+    assert.equal(started.json.data.url, "https://cursor.example.test/login?kuvo=1");
+    assert.equal(started.json.data.mode, "auto");
+    const cancelled = await request(cur.listener, "DELETE", `kuvo/agents/api/integration/${CURSOR_PROVIDER}/connect/oauth/${attempt1}`, undefined, headers);
+    assert.equal(cancelled.status, 200, cancelled.text);
+    assert.ok(cur.heard().some((e) => e.op === "login" && e.openBrowser === false));
+
+    // Browser OAuth sign-in completes when Cursor approves, writes auth.json, and caches models.
+    const started2 = await request(cur.listener, "POST", `kuvo/agents/api/integration/${CURSOR_PROVIDER}/connect/oauth`, { methodID: "browser" }, headers, 25000);
+    assert.equal(started2.status, 200, started2.text);
+    const attempt2 = started2.json.data.attemptID;
+    cur.go("login-complete");
+    await until(async () => {
+      const poll = await request(cur.listener, "GET", `kuvo/agents/api/integration/${CURSOR_PROVIDER}/connect/oauth/${attempt2}`, undefined, headers);
+      return poll.status === 200 && poll.json.data.status === "complete";
+    }, () => "Browser login did not complete: " + cur.log(), 25000);
+
+    assert.equal(fs.existsSync(path.join(cur.home, "agents", "cursor", "auth.json")), true);
+
+    // Listing accounts and models now returns the cached catalog WITHOUT starting Cursor again (Rust lazy catalog).
+    const heardBeforeList = cur.heard().length;
+    const row = await request(cur.listener, "GET", `kuvo/agents/api/integration/${CURSOR_PROVIDER}`, undefined, headers);
+    assert.equal(row.status, 200, row.text);
+    assert.equal(row.json.data.connections.length, 1);
+    assert.equal(row.json.data.metadata.account, "browser@cursor.test");
+
+    const offered = await request(cur.listener, "GET", "kuvo/models/offered", undefined, headers, 30000);
+    assert.equal(offered.status, 200, offered.text);
+    const cursorModels = offered.json.models.filter((m) => m.providerID === CURSOR_PROVIDER);
+    assert.ok(cursorModels.some((m) => m.id === "composer-2"), JSON.stringify(cursorModels));
+    if (!typescript) {
+      assert.equal(cur.heard().length, heardBeforeList, "Listing accounts and models started Cursor");
+    }
+
+    // Sign out removes auth.json and clears connections.
+    const out = await request(cur.listener, "POST", `kuvo/agents/api/integration/${CURSOR_PROVIDER}/disconnect`, {}, headers);
+    assert.equal(out.status, 200, out.text);
+    assert.equal(fs.existsSync(path.join(cur.home, "agents", "cursor", "auth.json")), false);
+    const afterOut = await request(cur.listener, "GET", `kuvo/agents/api/integration/${CURSOR_PROVIDER}`, undefined, headers);
+    assert.equal(afterOut.status, 200, afterOut.text);
+    assert.equal(afterOut.json.data.connections.length, 0);
+
+    // Sign in with valid API key works and populates account + models.
+    const goodKey = await request(cur.listener, "POST", `kuvo/agents/api/integration/${CURSOR_PROVIDER}/connect/key`, { key: "key-valid-2" }, headers, 25000);
+    assert.equal(goodKey.status, 200, goodKey.text);
+    const afterKey = await request(cur.listener, "GET", `kuvo/agents/api/integration/${CURSOR_PROVIDER}`, undefined, headers);
+    assert.equal(afterKey.status, 200, afterKey.text);
+    assert.equal(afterKey.json.data.connections.length, 1);
+    assert.equal(afterKey.json.data.metadata.account, "fixture@cursor.test");
+  });
+
+  test("Accounts disconnect withdraws Cursor's live usage limits rows", {
+    timeout: 60000,
+    skip: typescript && "Standalone Cursor limits reader is Rust-only in this fixture.",
+  }, async (t) => {
+    const now = Date.now();
+    const payload = Buffer.from(JSON.stringify({ sub: "workos|user_cursor_disconnect", exp: Math.floor(now / 1000) + 3600 })).toString("base64url");
+    const jwt = `eyJhbGciOiJub25lIn0.${payload}.sig`;
+    const usageApi = http.createServer((req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      if (req.url === "/cursor/exchange") return res.end(JSON.stringify({ accessToken: jwt }));
+      if (req.url === "/cursor/GetPlanInfo") return res.end(JSON.stringify({ planInfo: { planName: "pro" } }));
+      if (req.url === "/cursor/GetCurrentPeriodUsage") {
+        return res.end(JSON.stringify({
+          enabled: true,
+          billingCycleStart: now - 86_400_000,
+          billingCycleEnd: now + 86_400_000,
+          planUsage: { limit: 10000, totalSpend: 2500, totalPercentUsed: 25 },
+        }));
+      }
+      if (req.url === "/cursor/GetCreditGrantsBalance") return res.end(JSON.stringify({ hasCreditGrants: false }));
+      if (req.url === "/cursor/auth/stripe") return res.end(JSON.stringify({ customerBalance: 0 }));
+      res.end("{}");
+    });
+    await new Promise((resolve) => usageApi.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${usageApi.address().port}/`;
+    t.after(() => new Promise((resolve) => usageApi.close(resolve)));
+
+    const cur = await scriptedCursor({
+      signedIn: true,
+      extraEnv: { KUVO_TEST_USAGE_BASE: base },
+    });
+    t.after(() => cur.close());
+    await cur.start();
+
+    // Trigger refresh and confirm Cursor appears in live limits.
+    const refreshed = await request(cur.listener, "POST", "kuvo/agents/api/kuvo/limits/refresh", {}, headers, 20000);
+    assert.equal(refreshed.status, 200, refreshed.text);
+    await until(async () => {
+      const limits = await request(cur.listener, "GET", "kuvo/agents/api/kuvo/limits", undefined, headers);
+      return limits.status === 200 && limits.json.data?.accounts?.some((a) => a.provider === CURSOR_PROVIDER);
+    }, () => "Cursor live limits row never appeared: " + cur.log(), 15000);
+
+    // Sign out through Settings › Accounts disconnect -> live limits row withdraws.
+    const out = await request(cur.listener, "POST", `kuvo/agents/api/integration/${CURSOR_PROVIDER}/disconnect`, {}, headers);
+    assert.equal(out.status, 200, out.text);
+    await until(async () => {
+      const limits = await request(cur.listener, "GET", "kuvo/agents/api/kuvo/limits", undefined, headers);
+      return limits.status === 200 && !limits.json.data?.accounts?.some((a) => a.provider === CURSOR_PROVIDER);
+    }, () => "Cursor live limits row was not withdrawn after sign-out: " + cur.log(), 15000);
+  });
+});
+
+describe("Cursor (conversations, turns, Stop, model switch, asks and usage)", { skip }, () => {
+  let cur;
+  const pool = { plain: [], ask: [] };
+
+  before(async () => {
+    if (skip) return;
+    cur = await scriptedCursor({ signedIn: true });
+    for (const [kind, permissions] of [["plain"], ["ask", askFirst]]) {
+      for (let i = 1; i <= 8; i++) {
+        const id = `ses_cursor_${kind}_${i}`;
+        const directory = path.join(cur.home, "projects", id);
+        write(path.join(directory, ".keep"), "");
+        cur.seed(id, { directory, permissions });
+        pool[kind].push(id);
+      }
+    }
+    await cur.start();
+  });
+  after(async () => cur?.close());
+
+  function nextSession(ask = false) {
+    const id = pool[ask ? "ask" : "plain"].shift();
+    assert.ok(id, "Seed more Cursor sessions");
+    return id;
+  }
+
+  test("new conversation via POST kuvo/sessions starts on Cursor and streams a turn", { timeout: 60000 }, async () => {
+    const dir = path.join(cur.home, "projects", "new-cursor-chat");
+    write(path.join(dir, ".keep"), "");
+    // Register project so POST kuvo/sessions accepts its folder.
+    write(
+      path.join(cur.home, "box", "projects.json"),
+      JSON.stringify({ projects: [{ id: "proj_cur", name: "CursorProj", directory: dir }] }),
+    );
+    cur.script("hello new cursor", {
+      steps: [{ type: "text-delta", text: "Hello from Cursor!" }],
+      result: { status: "finished" },
+    });
+    const created = await request(
+      cur.listener,
+      "POST",
+      "kuvo/sessions",
+      {
+        folder: dir,
+        title: "Fresh Cursor",
+        model: { providerID: CURSOR_PROVIDER, id: "composer-2" },
+        task: "hello new cursor",
+      },
+      headers,
+      30000,
+    );
+    assert.equal(created.status, 200, created.text);
+    const id = created.json.session ?? created.json.info?.id;
+    assert.match(id ?? "", /^ses_/, created.text);
+    const rows = await cur.idles(id);
+    assert.ok(texts(rows).join("").includes("Hello from Cursor!"), JSON.stringify(texts(rows)));
+    assert.equal(idles(rows).at(-1).outcome, "succeeded");
+  });
+
+  test("streaming turn: thinking, tools, shell output, edit diff, step split, and usage counted once", { timeout: 60000 }, async () => {
+    const id = nextSession();
+    cur.script("run suite", {
+      steps: [
+        { type: "thinking-delta", text: "Checking tests." },
+        { type: "thinking-completed" },
+        { type: "text-delta", text: "Running now." },
+        { type: "tool-call-started", callId: "c1", toolCall: { type: "shell", args: { command: "bun test" } } },
+        { type: "shell-output-delta", event: { case: "stdout", value: { data: "3 pass\n" } } },
+        {
+          type: "tool-call-completed",
+          callId: "c1",
+          toolCall: {
+            type: "shell",
+            args: { command: "bun test" },
+            result: { status: "success", value: { exitCode: 0, stdout: "3 pass\n", stderr: "" } },
+          },
+        },
+        { type: "tool-call-started", callId: "c2", toolCall: { type: "edit", args: { path: "/p/a.ts" } } },
+        {
+          type: "tool-call-completed",
+          callId: "c2",
+          toolCall: {
+            type: "edit",
+            args: { path: "/p/a.ts" },
+            result: { status: "success", value: { diffString: "@@ -1 +1 @@\n-old\n+new" } },
+          },
+        },
+        { type: "tool-call-started", callId: "c3", toolCall: { type: "read", args: { path: "/p/missing.ts" } } },
+        {
+          type: "tool-call-completed",
+          callId: "c3",
+          toolCall: {
+            type: "read",
+            args: { path: "/p/missing.ts" },
+            result: { status: "error", error: { message: "No such file." } },
+          },
+        },
+        { type: "step-completed" },
+        { type: "text-delta", text: "All 3 pass." },
+        {
+          type: "turn-ended",
+          usage: { inputTokens: 1500, outputTokens: 200, reasoningTokens: 40, cacheReadTokens: 23000, cacheWriteTokens: 0 },
+        },
+      ],
+      result: {
+        status: "finished",
+        usage: { inputTokens: 9999, outputTokens: 999, reasoningTokens: 100, cacheReadTokens: 40000, cacheWriteTokens: 0 },
+      },
+    });
+    await cur.prompt(id, "run suite");
+    const rows = await cur.idles(id);
+    const assistantSteps = rows.filter((r) => r.type === "assistant");
+    assert.equal(assistantSteps.length, 2, JSON.stringify(assistantSteps));
+    assert.ok(texts(rows).join("").includes("Running now."));
+    assert.ok(texts(rows).join("").includes("All 3 pass."));
+
+    const calls = toolCalls(rows);
+    assertMatch(calls.find((c) => (c.name ?? c.tool) === "shell"), {
+      state: { status: "completed", input: { command: "bun test" }, metadata: { output: "3 pass\n", exit: 0 } },
+    });
+    assertMatch(calls.find((c) => (c.name ?? c.tool) === "edit"), {
+      state: { status: "completed", metadata: { files: [{ file: "/p/a.ts", additions: 1, deletions: 1 }] } },
+    });
+    assertMatch(calls.find((c) => (c.name ?? c.tool) === "read"), {
+      state: { status: "error", error: { message: "No such file." } },
+    });
+
+    // Thinking counted once; last turn's usage wins over run cumulative total.
+    assert.deepEqual(assistantSteps.at(-1).tokens, {
+      input: 1500,
+      output: 160,
+      reasoning: 40,
+      cache: { read: 23000, write: 0 },
+    });
+    assert.equal(idles(rows).at(-1).outcome, "succeeded");
+  });
+
+  test("Stop mid-turn cancels Cursor's run, keeps streamed output, and marks tool aborted", { timeout: 60000 }, async () => {
+    const id = nextSession();
+    cur.script("long work", {
+      steps: [
+        { type: "text-delta", text: "Starting long command." },
+        { type: "tool-call-started", callId: "s1", toolCall: { type: "shell", args: { command: "sleep 60" } } },
+        { type: "shell-output-delta", event: { case: "stdout", value: { data: "partial\n" } } },
+        "hang",
+      ],
+    });
+    await cur.prompt(id, "long work");
+    await until(async () => {
+      const calls = toolCalls(await cur.rows(id));
+      return calls[0]?.state?.metadata?.output === "partial\n";
+    }, () => "Shell output never streamed: " + cur.log(), 20000);
+
+    await cur.interrupt(id);
+    const rows = await cur.idles(id);
+    assert.equal(idles(rows).at(-1).outcome, "interrupted");
+    assert.ok(cur.cancels().length >= 1, "Cancel was never sent to Cursor SDK");
+    assert.ok(texts(rows).join("").includes("Starting long command."));
+    assertMatch(toolCalls(rows)[0], { state: { status: "error", error: { type: "aborted", message: "Stopped." } } });
+  });
+
+  test("model switch sends the newly selected model and its effort parameter on the next turn", { timeout: 60000 }, async () => {
+    const id = nextSession();
+    // Seed catalog via API key sign-in or warm first turn so effort parameters are known.
+    cur.script("turn one model", { steps: [{ type: "text-delta", text: "One." }] });
+    cur.script("turn two model", { steps: [{ type: "text-delta", text: "Two." }] });
+
+    await cur.prompt(id, "turn one model");
+    await cur.idles(id, 1);
+
+    const switched = await request(
+      cur.listener,
+      "POST",
+      `${cur.route(id)}/model`,
+      { model: { providerID: CURSOR_PROVIDER, id: "cursor-fast", variant: "medium" } },
+      headers,
+    );
+    assert.equal(switched.status, 200, switched.text);
+
+    await cur.prompt(id, "turn two model");
+    await cur.idles(id, 2);
+
+    const sent = cur.sent().filter((e) => e.text.includes("turn two model")).at(-1);
+    assert.ok(sent, "Second turn was not sent");
+    assert.equal(sent.model?.id, "cursor-fast");
+    assert.equal(sent.model?.params?.[0]?.value, "medium");
+  });
+
+  test("asks: kuvo/sessions/:id/asks routes through Agents without starting OpenCode, and Ask First enables sandbox + one-time notice", { timeout: 60000 }, async () => {
+    const id = nextSession(true);
+    // Querying asks and opening the asks event stream on a Cursor session succeeds without OpenCode.
+    const asks = await sessionAsks(cur.listener, id);
+    assert.deepEqual(asks, []);
+    const line = await openLine(cur.listener, "", `kuvo/sessions/${id}/asks/events`, headers, 20000);
+    assert.equal(line.status, 200);
+    const firstFrame = (await line.frames().next()).value;
+    assert.deepEqual(firstFrame.asks, []);
+    line.close();
+
+    // Two turns in Ask First emit the notice once and pass autoReview=true, sandbox=true, mode="agent".
+    cur.script("ask first 1", { steps: [{ type: "text-delta", text: "First." }] });
+    cur.script("ask first 2", { steps: [{ type: "text-delta", text: "Second." }] });
+    await cur.prompt(id, "ask first 1");
+    await cur.idles(id, 1);
+    await cur.prompt(id, "ask first 2");
+    const rows = await cur.idles(id, 2);
+
+    const notices = rows.filter((r) => r.type === "synthetic").map((r) => r.text);
+    assert.equal(notices.length, 1, JSON.stringify(notices));
+    assert.match(notices[0], /^Cursor can't stop to ask you before it acts here/);
+    const sent = cur.sent().filter((e) => e.text.includes("ask first 1")).at(-1);
+    assert.equal(sent.mode, "agent");
+    assert.equal(sent.autoReview, true);
+    assert.equal(sent.sandbox, true);
+  });
+
+  test("compact is refused and usage limit preserves resetsAt", { timeout: 60000 }, async () => {
+    const id = nextSession();
+    cur.script("limit check", {
+      steps: [],
+      result: { status: "error", error: { code: "resource_exhausted", message: "Usage limit reached. Try again in 2 hours." } },
+    });
+    await cur.prompt(id, "limit check");
+    const rows = await cur.idles(id, 1);
+    const idle = idles(rows).at(-1);
+    assert.equal(idle.outcome, "failed");
+    assert.equal(idle.error.type, "limit");
+    assert.equal(idle.error.limit.scope, "provider");
+    assert.ok(idle.error.limit.resetsAt > Date.now() + 6_000_000);
+
+    const compact = await request(cur.listener, "POST", `${cur.route(id)}/compact`, {}, headers);
+    assert.equal(compact.status, 400, compact.text);
+    assert.match(compact.text, /Cursor can't summarize on request/);
+  });
+
+  test("usage is counted once in Insights for a Cursor turn", {
+    timeout: 60000,
+    skip: typescript && "Insights index comparison is verified in Rust.",
+  }, async () => {
+    const id = nextSession();
+    const beforeSum = await request(cur.listener, "GET", "kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC&refresh=1", undefined, headers);
+    assert.equal(beforeSum.status, 200, beforeSum.text);
+    const before = await request(cur.listener, "GET", "kuvo/agents/api/kuvo/insights?period=7&zone=UTC", undefined, headers);
+    assert.equal(before.status, 200, before.text);
+    const beforeCalls = before.json.data?.totals?.calls ?? 0;
+    const beforeSessions = before.json.data?.totals?.sessions ?? 0;
+
+    cur.script("usage counted once", {
+      steps: [
+        { type: "text-delta", text: "Counted once." },
+        { type: "turn-ended", usage: { inputTokens: 100, outputTokens: 20, reasoningTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 } },
+      ],
+      result: { status: "finished" },
+    });
+    await cur.prompt(id, "usage counted once");
+    await cur.idles(id, 1);
+
+    // Insights records the Cursor turn once without double-counting transcript tokens (Cursor API history owns billing tokens).
+    await until(async () => {
+      const sum = await request(cur.listener, "GET", "kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC&refresh=1", undefined, headers);
+      if (sum.status !== 200) return false;
+      const full = await request(cur.listener, "GET", "kuvo/agents/api/kuvo/insights?period=7&zone=UTC", undefined, headers);
+      return full.status === 200 && (full.json.data?.totals?.calls ?? 0) >= beforeCalls + 1;
+    }, () => "Cursor turn did not appear in Insights", 20000);
+    const full = await request(cur.listener, "GET", "kuvo/agents/api/kuvo/insights?period=7&zone=UTC", undefined, headers);
+    assert.equal(full.status, 200, full.text);
+    assert.equal(full.json.data.totals.calls, beforeCalls + 1, JSON.stringify(full.json.data.totals));
+    assert.equal(full.json.data.totals.sessions, beforeSessions + 1, JSON.stringify(full.json.data.totals));
+    assert.equal(full.json.data.totals.tokens, null, "Cursor transcript tokens should not be double-counted");
+    const cursorRow = full.json.data.providers.find((p) => p.provider === CURSOR_PROVIDER);
+    assert.ok(cursorRow, JSON.stringify(full.json.data.providers));
+    assert.equal(cursorRow.calls, beforeCalls + 1);
+    assert.equal(cursorRow.tokens, null);
+  });
+});

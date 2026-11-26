@@ -91,6 +91,7 @@ pub struct View {
     update: Arc<UpdatePublication>,
     work_calls: bool,
     transfers: bool,
+    agent_moves: bool,
     submission_recovery: bool,
     conversation_search: bool,
     backup_receiver: bool,
@@ -367,7 +368,7 @@ impl View {
         let mut features = crate::routes::FEATURES.to_vec();
         features.push("box.atWork");
         // (Edits held for a bot here are taken, its effort and its job's two fields too.)
-        features.extend(["bots.held", "bots.effort", "bots.job-fields"]);
+        features.extend(["bots.held", "bots.effort", "bots.job-fields", "groups.seats"]);
         features.push("data.queued-device-authority");
         // A paired device's change for another computer's record is taken here for queue items
         // only so far, so it's said once every area takes it; a test says it before then.
@@ -398,6 +399,7 @@ impl View {
                 "data.forward-evidence",
             ]);
         }
+        if self.agent_moves { features.push("moves.agents"); }
         if self.submission_recovery {
             features.push("typed.submission-recovery");
         }
@@ -668,6 +670,7 @@ enum Change {
     Dispatch(kuvo_server::Dispatcher),
     WorkCalls,
     TransferWorker,
+    AgentMoves,
     SubmissionRecovery,
     ConversationSearch,
     BackupReceiver,
@@ -900,6 +903,14 @@ impl ResidentPeers {
         Ok(())
     }
 
+    pub async fn bind_agent_moves(&self, agents:crate::moves::AgentMoves)->io::Result<()> {
+        if let Some((moves,_))=&self.transfers {
+            moves.bind_agents(agents);
+            self.changes.send(Change::AgentMoves).await.map_err(|_|io::Error::new(io::ErrorKind::BrokenPipe,"Peer resident stopped"))?;
+        }
+        Ok(())
+    }
+
     pub fn register_moves(
         &self,
         registry: &mut kuvo_server::Registry,
@@ -1012,6 +1023,7 @@ impl Resident {
             update: Arc::default(),
             work_calls: false,
             transfers: false,
+            agent_moves: false,
             submission_recovery: false,
             conversation_search: false,
             backup_receiver: false,
@@ -1153,6 +1165,10 @@ impl Resident {
                             publisher.request(self.view.clone(), clock(), Refresh::All);
                         }
                     },
+                    Some(Change::AgentMoves) => {
+                        self.view.agent_moves = true;
+                        if let Some(publisher) = &mut publisher { publisher.request(self.view.clone(), clock(), Refresh::All); }
+                    }
                     Some(Change::SubmissionRecovery) => {
                         self.view.submission_recovery = true;
                         if let Some(publisher) = &mut publisher {

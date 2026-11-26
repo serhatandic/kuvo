@@ -1,0 +1,744 @@
+//! Cursor coding agent (`@cursor/sdk`) running in its own small pinned Bun sidecar.
+//! Nothing downloads or starts until Cursor is set up or used.
+
+pub mod bun;
+mod projection;
+mod thread;
+mod worker;
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fs, io,
+    path::PathBuf,
+    sync::{Arc, Mutex as Plain},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use futures_util::future::{BoxFuture, join_all};
+use kuvo_os::platform::{Environment, Platform, env_value};
+use kuvo_store::{files, home::Home};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+
+use crate::{
+    account_check::{AccountStatus, CheckFailure},
+    accounts::Account,
+    catalog::{Model, Models},
+    codex::fingerprint,
+    hold::{Controller, Directory, HoldKind, Record, TurnNote},
+    program_updates::store,
+    roster::{Agent, Factory},
+    rpc::Rpc,
+    runtime::{AdapterCall, Adoption},
+    runtime_packages::{Installer, Package, RuntimePackages},
+    session::{ModelRef, SessionContext, Thread},
+    sign_in::{Attempt, Request},
+    tool_relay::ToolRelay,
+};
+
+use worker::CURSOR_SDK;
+
+const EFFORT_PARAMS: [&str; 3] = ["effort", "reasoning", "reasoning_effort"];
+const SIDECAR_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Clone)]
+pub struct CursorFactory {
+    home: Home,
+    holder_binary: PathBuf,
+    relay: Option<ToolRelay>,
+    feed: Option<crate::feed::Feed>,
+}
+
+impl CursorFactory {
+    pub fn new(home: Home, holder_binary: PathBuf, relay: Option<ToolRelay>) -> Self {
+        Self {
+            home,
+            holder_binary,
+            relay,
+            feed: None,
+        }
+    }
+    pub fn with_feed(mut self, feed: crate::feed::Feed) -> Self {
+        self.feed = Some(feed);
+        self
+    }
+}
+
+impl Factory for CursorFactory {
+    fn create(&self, account: &Account, home: Option<PathBuf>) -> io::Result<Arc<dyn Agent>> {
+        let shared = Arc::new(Shared {
+            home: self.home.clone(),
+            holders: Directory::for_home(&self.home),
+            holder_binary: self.holder_binary.clone(),
+            provider: account.provider().to_string(),
+            managed: home.is_some(),
+            account_folder: home.unwrap_or_else(|| self.home.root().join("agents/cursor")),
+            relay: self.relay.clone(),
+            feed: self.feed.clone(),
+            efforts: Plain::default(),
+            warming: Plain::default(),
+        });
+        Ok(Arc::new(Cursor {
+            shared,
+            threads: Mutex::default(),
+        }))
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+struct CachedCatalog {
+    credential: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    email: Option<String>,
+    models: Vec<CachedModel>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct CachedModel {
+    id: String,
+    name: String,
+    #[serde(default)]
+    efforts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effort_param: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AuthFile {
+    api_key: Option<String>,
+    api_key_expires_at_ms: Option<u64>,
+}
+
+pub(crate) struct Shared {
+    pub home: Home,
+    pub holders: Directory,
+    pub holder_binary: PathBuf,
+    pub provider: String,
+    pub account_folder: PathBuf,
+    pub managed: bool,
+    pub relay: Option<ToolRelay>,
+    pub feed: Option<crate::feed::Feed>,
+    efforts: Plain<HashMap<String, String>>,
+    warming: Plain<HashSet<String>>,
+}
+
+impl Shared {
+    pub fn environment(&self) -> Environment {
+        let mut env: Environment = std::env::vars_os().collect();
+        worker::apply_cursor_dirs(&mut env, self.home.root());
+        env
+    }
+
+    fn auth_file(&self) -> PathBuf {
+        self.account_folder.join("auth.json")
+    }
+    fn catalog_file(&self) -> PathBuf {
+        self.home
+            .run()
+            .join("agents/cursor/catalogs")
+            .join(format!("{}.json", self.provider))
+    }
+
+    fn env_api_key(&self) -> Option<String> {
+        if self.managed {
+            return None;
+        }
+        let env: Environment = std::env::vars_os().collect();
+        env_value(Platform::current(), &env, "CURSOR_API_KEY")
+            .map(|v| v.to_string_lossy().trim().to_owned())
+            .filter(|v| !v.is_empty())
+    }
+
+    pub fn api_key(&self) -> Option<(String, String)> {
+        if let Some(key) = self.env_api_key() {
+            return Some((key.clone(), fingerprint(&key)));
+        }
+        let saved: AuthFile = serde_json::from_slice(&fs::read(self.auth_file()).ok()?).ok()?;
+        let key = saved.api_key?.trim().to_owned();
+        if key.is_empty()
+            || saved
+                .api_key_expires_at_ms
+                .is_some_and(|exp| exp < now_ms())
+        {
+            return None;
+        }
+        Some((key.clone(), fingerprint(&key)))
+    }
+
+    fn read_catalog(&self, credential: &str) -> Option<CachedCatalog> {
+        let cat: CachedCatalog =
+            serde_json::from_slice(&fs::read(self.catalog_file()).ok()?).ok()?;
+        if cat.credential != credential {
+            return None;
+        }
+        self.remember_efforts(&cat);
+        Some(cat)
+    }
+
+    fn write_catalog(&self, cat: &CachedCatalog) {
+        self.remember_efforts(cat);
+        let path = self.catalog_file();
+        if let Some(parent) = path.parent() {
+            let _ = files::private_folder(parent);
+        }
+        if let Ok(bytes) = serde_json::to_vec(cat) {
+            let _ = files::write_atomic(&path, &bytes);
+        }
+    }
+
+    fn remember_efforts(&self, cat: &CachedCatalog) {
+        if let Ok(mut efforts) = self.efforts.lock() {
+            for m in &cat.models {
+                if let Some(p) = &m.effort_param {
+                    efforts.insert(m.id.clone(), p.clone());
+                }
+            }
+        }
+    }
+
+    pub async fn ensure_runtime(&self) -> io::Result<(bun::Resolved, PathBuf)> {
+        let env = self.environment();
+        let resolved_bun = bun::ensure(self.home.root(), &env).await?;
+        let packages = RuntimePackages::new(
+            self.home.root().join("agents/runtime"),
+            self.home.root().join("agents/cache/bun"),
+            Installer {
+                program: resolved_bun.executable().to_owned(),
+                leading: Vec::new(),
+                env,
+            },
+        );
+        let dir = packages
+            .ensure(
+                "cursor",
+                &[Package {
+                    name: "@cursor/sdk".into(),
+                    version: CURSOR_SDK.into(),
+                }],
+                true,
+            )
+            .await?;
+        Ok((resolved_bun, dir))
+    }
+
+    pub fn effort_selection(&self, model: &ModelRef) -> Value {
+        let Some(variant) = model.variant.as_deref().filter(|v| !v.is_empty()) else {
+            return json!({ "id": model.id });
+        };
+        let param = self
+            .efforts
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&model.id).cloned())
+            .unwrap_or_else(|| "effort".into());
+        json!({ "id": model.id, "params": [{ "id": param, "value": variant }] })
+    }
+
+    fn save_and_cache(
+        &self,
+        creds: &Value,
+        email: Option<String>,
+        models: Option<&[Value]>,
+    ) -> io::Result<()> {
+        files::private_folder(&self.account_folder)?;
+        files::write_atomic(&self.auth_file(), &serde_json::to_vec_pretty(creds)?)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(self.auth_file(), fs::Permissions::from_mode(0o600));
+        }
+        if let Some(key) = creds["apiKey"]
+            .as_str()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+        {
+            let fp = fingerprint(key);
+            if let Some(list) = models {
+                self.write_catalog(&build_cached_catalog(&fp, email, list));
+            } else if email.is_some() {
+                self.write_catalog(&CachedCatalog {
+                    credential: fp,
+                    email,
+                    models: Vec::new(),
+                });
+            }
+        }
+        self.notify("integration.updated");
+        self.notify("model.updated");
+        Ok(())
+    }
+
+    fn notify(&self, kind: &str) {
+        if let Some(feed) = &self.feed {
+            feed.emit(
+                kind,
+                json!({ "integrationID": self.provider, "program": "cursor" }),
+            );
+        }
+    }
+
+    /// Warm the account email and model catalog through the session's already-running worker
+    /// instead of starting a separate Bun process.
+    pub fn warm_on_rpc(self: &Arc<Self>, rpc: Rpc, api_key: String, credential: String) {
+        if self.read_catalog(&credential).is_some() {
+            return;
+        }
+        if !self
+            .warming
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(credential.clone())
+        {
+            return;
+        }
+        let shared = self.clone();
+        tokio::spawn(async move {
+            if let Ok(raw) = rpc
+                .request(
+                    "inspect",
+                    Some(json!({ "apiKey": api_key })),
+                    Some(SIDECAR_TIMEOUT),
+                )
+                .await
+            {
+                let email = raw["userEmail"].as_str().map(str::to_owned);
+                let list = raw["models"].as_array().cloned().unwrap_or_default();
+                if email.is_some() || !list.is_empty() {
+                    shared.write_catalog(&build_cached_catalog(&credential, email, &list));
+                    shared.notify("integration.updated");
+                    shared.notify("model.updated");
+                }
+            }
+            shared
+                .warming
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&credential);
+        });
+    }
+}
+
+#[derive(Default)]
+struct Threads {
+    open: HashMap<String, Arc<thread::Conversation>>,
+    held: HashMap<String, thread::Recovery>,
+}
+
+struct Cursor {
+    shared: Arc<Shared>,
+    threads: Mutex<Threads>,
+}
+
+impl Cursor {
+    async fn stop_all(&self) -> io::Result<()> {
+        let (open, held) = {
+            let mut t = self.threads.lock().await;
+            (
+                t.open.drain().map(|(_, v)| v).collect::<Vec<_>>(),
+                t.held.drain().map(|(_, v)| v).collect::<Vec<_>>(),
+            )
+        };
+        let a = join_all(open.iter().map(|t| t.stop()))
+            .await
+            .into_iter()
+            .filter_map(Result::err);
+        let b = join_all(held.into_iter().map(thread::Recovery::stop))
+            .await
+            .into_iter()
+            .filter_map(Result::err);
+        a.chain(b).next().map_or(Ok(()), Err)
+    }
+}
+
+impl Agent for Cursor {
+    fn probe_account(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>> {
+        Box::pin(async move {
+            let from_env = self.shared.env_api_key().is_some();
+            let Some((_, cred)) = self.shared.api_key() else {
+                let msg = if self.shared.auth_file().is_file() {
+                    "Your Cursor sign-in expired. Sign in again."
+                } else {
+                    "Sign in with your Cursor account. Kuvo Code downloads Cursor's agent the first time."
+                };
+                return Ok(AccountStatus {
+                    installed: true,
+                    signed_in: false,
+                    label: None,
+                    identity: None,
+                    label_describes_method: false,
+                    message: Some(msg.into()),
+                    ended: false,
+                    unchecked: false,
+                });
+            };
+            let email = self.shared.read_catalog(&cred).and_then(|c| c.email);
+            let label = email.clone().unwrap_or_else(|| {
+                if from_env {
+                    "Cursor API key"
+                } else {
+                    "Cursor account"
+                }
+                .into()
+            });
+            Ok(AccountStatus {
+                installed: true,
+                signed_in: true,
+                label: Some(label),
+                identity: Some(cred),
+                label_describes_method: email.is_none(),
+                message: None,
+                ended: false,
+                unchecked: false,
+            })
+        })
+    }
+
+    fn models(&self, _refresh: bool) -> AdapterCall<'_, Models> {
+        Box::pin(async move {
+            let Some((_, cred)) = self.shared.api_key() else {
+                return Ok(Models::default());
+            };
+            let shared = self.shared.clone();
+            let cached = tokio::task::spawn_blocking(move || shared.read_catalog(&cred))
+                .await
+                .map_err(io::Error::other)?;
+            Ok(cached
+                .as_ref()
+                .map(to_models)
+                .unwrap_or_else(provisional_models))
+        })
+    }
+
+    fn open_thread(&self, context: SessionContext) -> AdapterCall<'_, Arc<dyn Thread>> {
+        Box::pin(async move {
+            let mut t = self.threads.lock().await;
+            if let Some(existing) = t.open.get(&context.session_id) {
+                return Ok(existing.clone() as Arc<dyn Thread>);
+            }
+            let session = context.session_id.clone();
+            let recovery = t.held.remove(&session);
+            let conv = Arc::new(thread::Conversation::spawn(
+                self.shared.clone(),
+                context,
+                recovery,
+            ));
+            t.open.insert(session, conv.clone());
+            Ok(conv as Arc<dyn Thread>)
+        })
+    }
+
+    fn close_thread(&self, session: &str) -> AdapterCall<'_, ()> {
+        let session = session.to_owned();
+        Box::pin(async move {
+            let (open, held) = {
+                let mut t = self.threads.lock().await;
+                (t.open.remove(&session), t.held.remove(&session))
+            };
+            if let Some(h) = held {
+                h.stop().await?;
+            }
+            if let Some(o) = open {
+                o.stop().await?;
+            }
+            Ok(())
+        })
+    }
+
+    fn compacts(&self) -> bool {
+        false
+    }
+    fn keep_account(&self) -> Duration {
+        Duration::from_secs(60)
+    }
+    fn remote_sign_in(&self) -> bool {
+        true
+    }
+
+    fn sign_in(&self, _request: Request) -> AdapterCall<'_, Arc<dyn Attempt>> {
+        Box::pin(async move {
+            if self.shared.env_api_key().is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "CURSOR_API_KEY is set in your environment: Kuvo Code uses that key.",
+                ));
+            }
+            let (bun, dir) = self.shared.ensure_runtime().await?;
+            let shared = self.shared.clone();
+            worker::start_login(
+                bun.executable().to_owned(),
+                dir,
+                self.shared.environment(),
+                Box::new(move |c, e, m| shared.save_and_cache(&c, e, m.as_deref())),
+            )
+            .await
+        })
+    }
+
+    fn sign_in_with_key(&self, key: String) -> AdapterCall<'_, ()> {
+        Box::pin(async move {
+            let key = key.trim().to_owned();
+            if key.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Enter a Cursor API key.",
+                ));
+            }
+            let (bun, dir) = self.shared.ensure_runtime().await?;
+            let info = worker::call_oneshot(
+                bun.executable().to_owned(),
+                dir,
+                self.shared.environment(),
+                "inspect",
+                json!({ "apiKey": key }),
+                SIDECAR_TIMEOUT,
+            )
+            .await?
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.message))?;
+            let creds = json!({ "version": 1, "backendUrl": "https://api2.cursor.sh", "apiKey": key, "createdAtMs": now_ms() });
+            self.shared.save_and_cache(
+                &creds,
+                info["userEmail"].as_str().map(str::to_owned),
+                info["models"].as_array().map(Vec::as_slice),
+            )
+        })
+    }
+
+    fn sign_out(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async move {
+            let _ = fs::remove_file(self.shared.auth_file());
+            let _ = fs::remove_file(self.shared.catalog_file());
+            let _ = self.stop_all().await;
+            self.shared.notify("integration.updated");
+            self.shared.notify("model.updated");
+            if self.shared.env_api_key().is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Cursor stays signed in with CURSOR_API_KEY from your shell’s environment. Remove it there to sign out.",
+                ));
+            }
+            Ok(())
+        })
+    }
+
+    fn remove_credentials(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async move {
+            if self.shared.managed {
+                let _ = fs::remove_file(self.shared.auth_file());
+                let _ = fs::remove_file(self.shared.catalog_file());
+            }
+            Ok(())
+        })
+    }
+
+    fn prepare_replacement(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async move {
+            let open: Vec<_> = self.threads.lock().await.open.values().cloned().collect();
+            join_all(open.iter().map(|t| t.prepare()))
+                .await
+                .into_iter()
+                .find_map(Result::err)
+                .map_or(Ok(()), Err)
+        })
+    }
+
+    fn shutdown(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async move { self.stop_all().await })
+    }
+}
+
+impl Adoption for Cursor {
+    fn accepts(&self, record: &Record, turns: &BTreeMap<String, TurnNote>) -> bool {
+        record.kind == HoldKind::JsonRpc
+            && record.meta.get("kind").and_then(Value::as_str) == Some("cursor")
+            && record.meta.get("sdk").and_then(Value::as_str) == Some(CURSOR_SDK)
+            && record.meta.get("provider").and_then(Value::as_str) == Some(&self.shared.provider)
+            && holder_session(record).is_some_and(|s| {
+                (turns.is_empty() && record.exited.is_none())
+                    || (turns.len() == 1 && turns.values().all(|n| n.session == s))
+            })
+    }
+
+    fn attach<'a>(
+        &'a self,
+        _: &'a Account,
+        record: Record,
+        mut turns: BTreeMap<String, TurnNote>,
+        controller: Controller,
+    ) -> AdapterCall<'a, ()> {
+        Box::pin(async move {
+            let session = holder_session(&record)
+                .ok_or_else(|| io::Error::other("Cursor holder has no saved session."))?;
+            let note = turns.pop_first().map(|(_, n)| n);
+            let mut t = self.threads.lock().await;
+            if t.open.contains_key(session) || t.held.contains_key(session) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "This conversation already has a Cursor holder.",
+                ));
+            }
+            let outdated =
+                store::is_outdated_executable(self.shared.home.root(), "bun", &record.program);
+            t.held.insert(
+                session.into(),
+                thread::Recovery::new(controller, note, record.meta, outdated),
+            );
+            Ok(())
+        })
+    }
+
+    fn let_go<'a>(&'a self, turn: &'a TurnNote) -> AdapterCall<'a, ()> {
+        Box::pin(async move {
+            let (held, open) = {
+                let mut t = self.threads.lock().await;
+                let h = t
+                    .held
+                    .get(&turn.session)
+                    .is_some_and(|r| r.holds(turn))
+                    .then(|| t.held.remove(&turn.session))
+                    .flatten();
+                (h, t.open.get(&turn.session).cloned())
+            };
+            if let Some(h) = held {
+                return h.stop().await;
+            }
+            if let Some(o) = open {
+                o.let_go(turn.clone()).await?;
+            }
+            Ok(())
+        })
+    }
+}
+
+fn holder_session(record: &Record) -> Option<&str> {
+    let id = record.meta.get("session")?.as_str()?;
+    (id.starts_with("ses_")
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
+    .then_some(id)
+}
+
+fn build_cached_catalog(credential: &str, email: Option<String>, list: &[Value]) -> CachedCatalog {
+    let (mut seen, mut models) = (HashSet::new(), Vec::new());
+    for info in list {
+        let Some(id) = info["id"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if !seen.insert(id.to_owned()) {
+            continue;
+        }
+        let effort = info["parameters"].as_array().and_then(|ps| {
+            ps.iter()
+                .find(|p| p["id"].as_str().is_some_and(|i| EFFORT_PARAMS.contains(&i)))
+        });
+        let efforts = effort
+            .and_then(|e| e["values"].as_array())
+            .map(|vs| {
+                vs.iter()
+                    .filter_map(|v| {
+                        v["value"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .or_else(|| v["value"].as_i64().map(|n| n.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        models.push(CachedModel {
+            id: id.to_owned(),
+            name: if id == "default" {
+                "Auto".into()
+            } else {
+                info["displayName"].as_str().unwrap_or(id).to_owned()
+            },
+            efforts,
+            effort_param: effort.and_then(|e| e["id"].as_str().map(str::to_owned)),
+        });
+    }
+    if let Some(pos) = models.iter().position(|m| m.id == "default")
+        && pos > 0
+    {
+        let default = models.remove(pos);
+        models.insert(0, default);
+    }
+    CachedCatalog {
+        credential: credential.to_owned(),
+        email,
+        models,
+    }
+}
+
+fn to_models(cat: &CachedCatalog) -> Models {
+    if cat.models.is_empty() {
+        return provisional_models();
+    }
+    Models {
+        generation: None,
+        complete: true,
+        models: cat
+            .models
+            .iter()
+            .map(|m| Model {
+                id: m.id.clone(),
+                name: m.name.clone(),
+                efforts: m.efforts.clone(),
+                context: Some(0),
+                ..Model::default()
+            })
+            .collect(),
+    }
+}
+
+fn provisional_models() -> Models {
+    Models {
+        generation: None,
+        complete: false,
+        models: vec![Model {
+            id: "default".into(),
+            name: "Cursor (its default model)".into(),
+            provisional: true,
+            ..Model::default()
+        }],
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_catalog_with_default_first_and_effort_parameters() {
+        let raw = vec![
+            json!({ "id": "composer-2", "displayName": "Composer 2", "parameters": [{ "id": "reasoning_effort", "values": [{ "value": "low" }, { "value": "high" }] }] }),
+            json!({ "id": "default", "displayName": "Default" }),
+            json!({ "id": "composer-2", "displayName": "Duplicate" }),
+        ];
+        let cat = build_cached_catalog("fp1", Some("user@example.com".into()), &raw);
+        assert_eq!(
+            (
+                cat.models.len(),
+                cat.models[0].id.as_str(),
+                cat.models[0].name.as_str()
+            ),
+            (2, "default", "Auto")
+        );
+        assert_eq!(
+            (
+                cat.models[1].efforts.as_slice(),
+                cat.models[1].effort_param.as_deref()
+            ),
+            (&["low".into(), "high".into()][..], Some("reasoning_effort"))
+        );
+        let models = to_models(&cat);
+        assert!(models.complete && models.models[1].efforts == vec!["low", "high"]);
+    }
+}

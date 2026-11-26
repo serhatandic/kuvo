@@ -94,7 +94,7 @@ pub use search::{
 };
 pub use session_list::{Activity, ActivityState, ArchiveRevision, LocalSessions};
 pub use session_move::{
-    LetterDelivery, LetterPrompt, LetterText, LetterTiming, MoveEngineError, SessionMove,
+    AgentMove, LetterDelivery, LetterPrompt, LetterText, LetterTiming, MoveEngineError, SessionMove,
 };
 pub use start_session::{
     ParentLead, Permission as SessionPermission, RemoteLead, StartSteps, session_note,

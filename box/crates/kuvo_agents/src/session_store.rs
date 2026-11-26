@@ -10,12 +10,16 @@ use std::{
     time::Duration,
 };
 
+mod activity;
+pub mod carry;
 mod handover;
 mod line;
 mod metadata;
 mod pictures;
 mod projection;
 mod repair;
+mod snapshot_notes;
+pub(crate) use snapshot_notes::TurnSnapshots;
 
 pub use line::Line;
 pub use projection::legacy_insight;
@@ -70,6 +74,7 @@ impl SessionHeader {
 #[derive(Clone)]
 pub struct SessionStore {
     root: PathBuf,
+    snapshots: crate::snapshots::Snapshots,
     /// What the agents keep going besides each conversation's turn, given to each thread.
     background: crate::background::Background,
     /// Where agents offer turns they began on its own, given to each thread.
@@ -81,8 +86,14 @@ pub struct SessionStore {
 
 impl SessionStore {
     pub fn new(root: PathBuf) -> Self {
+        let snapshot_root = if root.ends_with("agents/sessions") {
+            root.parent().expect("agents folder").join("snapshots")
+        } else {
+            root.join(".snapshots")
+        };
         Self {
             root,
+            snapshots: crate::snapshots::Snapshots::new(snapshot_root),
             background: crate::background::Background::default(),
             own_turns: Default::default(),
             unrepaired: Default::default(),
@@ -138,7 +149,11 @@ impl SessionStore {
             return Ok(None);
         };
         let id = id.to_owned();
-        tokio::task::spawn_blocking(move || read_header(&folder, &id)).await?
+        tokio::task::spawn_blocking(move || {
+            read_header(&folder, &id)
+                .map(|header| header.map(|header| activity::fill(&folder, header)))
+        })
+        .await?
     }
 
     pub async fn headers(&self) -> io::Result<Vec<SessionHeader>> {
@@ -158,7 +173,7 @@ impl SessionStore {
                 if valid_id(&id)
                     && let Ok(Some(header)) = read_header(&entry.path(), &id)
                 {
-                    headers.push(header);
+                    headers.push(activity::fill(&entry.path(), header));
                 }
             }
             headers.sort_by(|left, right| left.id().cmp(right.id()));

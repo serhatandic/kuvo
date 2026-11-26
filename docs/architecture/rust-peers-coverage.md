@@ -140,3 +140,29 @@ in `box/src/link/work/elsewhere.ts` and can accept that older snapshot afterward
 list/no-address portion of 22 and 24–25. Enroller online-time expiry (3–4),
 legacy signed roster replacement and the explicit no-address reply check remain
 open. No unsigned list is forwarded as a signed document.
+
+## Conversation stream completeness
+
+The two-computer conformance cases in `two-boxes.test.mjs` cover the ordinary owner read and
+kept offline copy, multi-megabyte command outputs in saved Codex and engine conversations (the same JSON as the local
+route), a missing
+body part (the request fails and the earlier copy is unchanged), and an owner whose event source
+fails (the terminal mail reports failure, not completion). The frozen reference skips the two
+failure cases because it ends interrupted streams normally. The local message routes supply the
+full saved output, so peers negotiate bounded, lossless compressed blocks for message pages;
+older receivers still receive raw chunks. There is no sequence replay in the follow protocol;
+when a part is lost, the read fails and can be opened again from the owner.
+On macOS the 3,900,177-byte engine page uses 37,132 bytes of peer mail; the
+2,999,316-byte Codex page (including distinct output lines) uses 103,644 bytes. Both
+parse to the same JSON as the local route. The corresponding reference pages
+arrive whole in the loopback fixture but carry the original uncompressed output. All eight
+two-computer cases also pass on the static Linux musl build in the capped test container,
+with the same peer-mail byte counts.
+
+A quiet connection sends self-echoes every ten seconds, well inside the relay's thirty-second
+activity window even when a WebSocket pong is delayed. The loopback relay test advances the
+clock and requires each probe without sending WebSocket pings. Reconnection backoff and the
+ninety-second silence limit are unchanged. The real resident also sends its first self-echo
+within fifteen seconds on macOS and Linux. The relay's own clock-driven WebSocket scenarios
+prove that both heartbeat cadences survive a missed pong and that a dead connection still
+expires; both real resident implementations stay connected to the changed relay.

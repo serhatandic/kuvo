@@ -1,0 +1,1122 @@
+//! Per-session Cursor actor owning its held Bun worker process and active turn.
+
+use std::{
+    collections::HashMap,
+    fs, io,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use base64::Engine as _;
+use kuvo_os::timer_fires::{self, Timer};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use tokio::{
+    sync::{mpsc, oneshot},
+    time::Instant,
+};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    hold::{Controller, HoldKind, Limits, Metadata, RequestId, Start, TurnNote},
+    rpc::{Failure, Framing, Incoming, Options as RpcOptions, Rpc, RpcError},
+    runtime::AdapterCall,
+    session::{
+        ActiveTurn, Delivery, EventEnvelope, ModelRef, Outcome, PermissionMode, Position, Prompt,
+        SessionContext, Thread, ToolState, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult,
+        TurnSink, VendorState,
+    },
+    tool_relay::{AgentTools, Holder, TOOL_SERVER_NAME},
+};
+
+use super::{
+    Shared,
+    projection::Projection,
+    worker::{self, CURSOR_SDK, SidecarError},
+};
+
+const WORKER_IDLE: Duration = Duration::from_secs(15 * 60);
+const RPC_TIMEOUT: Duration = Duration::from_secs(60);
+static RELAY_HOLDERS: AtomicU64 = AtomicU64::new(1);
+
+pub struct Recovery {
+    controller: Controller,
+    note: Option<TurnNote>,
+    meta: Metadata,
+    outdated: bool,
+}
+
+impl Recovery {
+    pub fn new(
+        controller: Controller,
+        note: Option<TurnNote>,
+        meta: Metadata,
+        outdated: bool,
+    ) -> Self {
+        Self {
+            controller,
+            note,
+            meta,
+            outdated,
+        }
+    }
+    pub fn holds(&self, turn: &TurnNote) -> bool {
+        self.note
+            .as_ref()
+            .is_some_and(|n| n.session == turn.session && n.turn == turn.turn)
+    }
+    pub async fn stop(mut self) -> io::Result<()> {
+        let _ = self.controller.input.signal("SIGTERM").await;
+        let _ = self.controller.input.bye().await;
+        Ok(())
+    }
+}
+
+enum Command {
+    Start(
+        TurnInput,
+        Arc<dyn TurnSink>,
+        oneshot::Sender<io::Result<Arc<dyn ActiveTurn>>>,
+    ),
+    Interrupt(u64, oneshot::Sender<io::Result<()>>),
+    Prepare(oneshot::Sender<io::Result<()>>),
+    LetGo(TurnNote, oneshot::Sender<io::Result<()>>),
+    Stop(oneshot::Sender<io::Result<()>>),
+}
+
+pub struct Conversation {
+    commands: mpsc::Sender<Command>,
+}
+
+impl Conversation {
+    pub fn spawn(shared: Arc<Shared>, context: SessionContext, recovery: Option<Recovery>) -> Self {
+        let (commands, rx) = mpsc::channel(32);
+        let holder_id = RELAY_HOLDERS.fetch_add(1, Ordering::Relaxed);
+        tokio::spawn(Actor::new(shared, context, holder_id, commands.clone(), recovery).run(rx));
+        Self { commands }
+    }
+    pub async fn prepare(&self) -> io::Result<()> {
+        self.ask(Command::Prepare).await
+    }
+    pub async fn let_go(&self, note: TurnNote) -> io::Result<()> {
+        self.ask(|r| Command::LetGo(note, r)).await
+    }
+    pub async fn stop(&self) -> io::Result<()> {
+        self.ask(Command::Stop).await
+    }
+    async fn ask<T>(
+        &self,
+        make: impl FnOnce(oneshot::Sender<io::Result<T>>) -> Command,
+    ) -> io::Result<T> {
+        let (tx, rx) = oneshot::channel();
+        let closed = || io::Error::new(io::ErrorKind::BrokenPipe, "Cursor conversation closed.");
+        self.commands.send(make(tx)).await.map_err(|_| closed())?;
+        rx.await.map_err(|_| closed())?
+    }
+}
+
+impl Thread for Conversation {
+    fn takes_steers(&self) -> bool {
+        false
+    }
+    fn start(
+        &self,
+        input: TurnInput,
+        sink: Arc<dyn TurnSink>,
+    ) -> AdapterCall<'_, Arc<dyn ActiveTurn>> {
+        Box::pin(self.ask(|r| Command::Start(input, sink, r)))
+    }
+}
+
+struct TurnHandle {
+    run: u64,
+    commands: mpsc::Sender<Command>,
+}
+
+impl ActiveTurn for TurnHandle {
+    fn interrupt(&self) -> AdapterCall<'_, ()> {
+        let (run, commands) = (self.run, self.commands.clone());
+        Box::pin(async move {
+            let (tx, rx) = oneshot::channel();
+            if commands.send(Command::Interrupt(run, tx)).await.is_ok() {
+                let _ = rx.await;
+            }
+            Ok(())
+        })
+    }
+}
+
+struct Worker {
+    rpc: Rpc,
+    incoming: mpsc::Receiver<Incoming>,
+    next_run: u64,
+    agent_id: Option<String>,
+    approving: Option<bool>,
+    tools_hash: Option<String>,
+    credential: Option<String>,
+    outdated: bool,
+    replay_through: u64,
+    recovered_note: Option<TurnNote>,
+    buffered: Vec<Incoming>,
+}
+
+struct LiveTurn {
+    run: u64,
+    request_id: Option<u64>,
+    model: ModelRef,
+    sink: Arc<dyn TurnSink>,
+    projection: Projection,
+    children: HashMap<String, CursorChild>,
+    aborted: Arc<AtomicBool>,
+    pending_instructions: Option<String>,
+    from_seq: u64,
+}
+
+struct CursorChild {
+    handle: crate::subagent::ChildTurn,
+    projection: Projection,
+}
+impl LiveTurn {
+    async fn child(&mut self, call: &str, tool: &Value) {
+        if self.children.contains_key(call) {
+            return;
+        }
+        let args = &tool["args"];
+        let mut model = self.model.clone();
+        if let Some(id) = args["model"].as_str() {
+            model.id = id.into();
+        }
+        match self
+            .sink
+            .subagent(crate::subagent::Task {
+                call: call.into(),
+                title: args["description"]
+                    .as_str()
+                    .unwrap_or("A subagent's task")
+                    .into(),
+                prompt: args["prompt"].as_str().map(str::to_owned),
+                agent: args["subagentType"]["kind"].as_str().map(str::to_owned),
+                messages: crate::subagent::Messages::unavailable(&model.provider),
+                model,
+                background: false,
+            })
+            .await
+        {
+            Ok(handle) => {
+                self.children.insert(
+                    call.into(),
+                    CursorChild {
+                        handle,
+                        projection: Projection::default(),
+                    },
+                );
+            }
+            Err(error) => eprintln!("Kuvo could not record Cursor's subagent: {error}"),
+        }
+    }
+    async fn update(&mut self, update: &Value) -> Vec<TurnEvent> {
+        let call = update["callId"].as_str();
+        if update["type"] == "tool-call-delta"
+            && let Some(call) = call
+            && update["taskUpdate"].is_object()
+        {
+            self.child(call, &update["toolCall"]).await;
+            if let Some(child) = self.children.get_mut(call) {
+                for event in child.projection.update(&update["taskUpdate"]) {
+                    if let Err(error) = child.handle.event(event).await {
+                        eprintln!("Kuvo could not record Cursor's subagent step: {error}");
+                        break;
+                    }
+                }
+            }
+            return vec![];
+        }
+        if update["toolCall"]["type"] == "task"
+            && let Some(call) = call
+        {
+            self.child(call, &update["toolCall"]).await;
+        }
+        let mut events = self.projection.update(update);
+        for event in &mut events {
+            if let TurnEvent::Tool {
+                id,
+                name,
+                state,
+                metadata,
+            } = event
+                && name == "subagent"
+                && let Some(child) = self.children.get(id)
+            {
+                metadata.insert("sessionID".into(), json!(child.handle.id()));
+                let outcome = match state {
+                    ToolState::Completed { .. } => Some(Outcome::Succeeded),
+                    ToolState::Failed { error, .. } => Some(Outcome::Failed(error.clone())),
+                    _ => None,
+                };
+                if let Some(outcome) = outcome
+                    && let Some(child) = self.children.remove(id)
+                {
+                    if let Err(error) = child.handle.finish(outcome).await {
+                        eprintln!("Kuvo could not end Cursor's subagent: {error}");
+                    }
+                }
+            }
+        }
+        events
+    }
+    async fn finish_children(&mut self) {
+        for (_, child) in self.children.drain() {
+            if let Err(error) = child.handle.finish(Outcome::Interrupted).await {
+                eprintln!("Kuvo could not end Cursor's subagent: {error}");
+            }
+        }
+    }
+}
+
+struct Actor {
+    shared: Arc<Shared>,
+    session_id: String,
+    directory: PathBuf,
+    state: VendorState,
+    holder_id: Holder,
+    commands: mpsc::Sender<Command>,
+    worker: Option<Worker>,
+    live: Option<LiveTurn>,
+    idle_at: Option<Instant>,
+    handed_over: Vec<Arc<dyn TurnSink>>,
+}
+
+impl Actor {
+    fn new(
+        shared: Arc<Shared>,
+        context: SessionContext,
+        holder_id: Holder,
+        commands: mpsc::Sender<Command>,
+        recovery: Option<Recovery>,
+    ) -> Self {
+        Self {
+            shared,
+            session_id: context.session_id,
+            directory: context.directory,
+            state: context.state,
+            holder_id,
+            commands,
+            worker: recovery.map(Self::adopt_worker),
+            live: None,
+            idle_at: None,
+            handed_over: Vec::new(),
+        }
+    }
+
+    fn adopt_worker(r: Recovery) -> Worker {
+        let first_id = r
+            .controller
+            .welcome
+            .generation
+            .saturating_mul(1_000_000)
+            .saturating_add(1);
+        let replay_through = r.controller.welcome.seq;
+        let (rpc, incoming) = Rpc::over(
+            r.controller,
+            RpcOptions {
+                framing: Framing::Bare,
+                first_id,
+                filter: None,
+            },
+        );
+        let s = r.meta.get("started");
+        Worker {
+            rpc,
+            incoming,
+            next_run: first_id,
+            agent_id: r
+                .meta
+                .get("agent")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            approving: s.and_then(|v| v["approving"].as_bool()),
+            tools_hash: s.and_then(|v| v["tools"].as_str()).map(str::to_owned),
+            credential: s.and_then(|v| v["credential"].as_str()).map(str::to_owned),
+            outdated: r.outdated,
+            replay_through,
+            recovered_note: r.note,
+            buffered: Vec::new(),
+        }
+    }
+
+    async fn run(mut self, mut commands: mpsc::Receiver<Command>) {
+        loop {
+            let idle = self
+                .idle_at
+                .filter(|_| self.live.is_none() && self.worker.is_some());
+            tokio::select! {
+                cmd = commands.recv() => {
+                    let Some(cmd) = cmd else { break };
+                    match cmd {
+                        Command::Start(i, s, r) => { let _ = r.send(self.start_turn(i, s).await); }
+                        Command::Interrupt(run, r) => { let _ = r.send(self.interrupt(run).await); }
+                        Command::Prepare(r) => { let _ = r.send(self.prepare_replacement().await); }
+                        Command::LetGo(n, r) => { let _ = r.send(self.let_go(n).await); }
+                        Command::Stop(r) => {
+                            self.stop_worker().await;
+                            if let Some(relay) = &self.shared.relay { relay.drop_relayed(&self.session_id, self.holder_id); }
+                            let _ = r.send(Ok(()));
+                            break;
+                        }
+                    }
+                }
+                msg = async { match self.worker.as_mut() { Some(w) => w.incoming.recv().await, None => std::future::pending().await } } => {
+                    match msg { Some(f) => self.on_incoming(f).await, None => self.on_worker_gone(-1).await }
+                }
+                _ = async { match idle { Some(at) => timer_fires::sleep_until(Timer::CursorWorkerExpiry, at).await, None => std::future::pending().await } } => {
+                    self.idle_at = None;
+                    if self.live.is_none() { self.stop_worker().await; }
+                }
+            }
+        }
+    }
+
+    async fn start_turn(
+        &mut self,
+        input: TurnInput,
+        sink: Arc<dyn TurnSink>,
+    ) -> io::Result<Arc<dyn ActiveTurn>> {
+        self.idle_at = None;
+        let TurnInput {
+            kind,
+            model,
+            instructions,
+            permissions,
+            start_cancel,
+            ..
+        } = input;
+        match kind {
+            TurnKind::Recover { note } => self.recover_turn(note, model, sink).await,
+            TurnKind::Compact => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Cursor can't summarize on request: it does so by itself when the conversation fills up.",
+            )),
+            TurnKind::AgentStarted => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Cursor doesn't start turns on its own.",
+            )),
+            TurnKind::Prompt(prompt) => {
+                self.prompt_turn(prompt, model, instructions, permissions, start_cancel, sink)
+                    .await
+            }
+        }
+    }
+
+    async fn recover_turn(
+        &mut self,
+        note: TurnNote,
+        model: ModelRef,
+        sink: Arc<dyn TurnSink>,
+    ) -> io::Result<Arc<dyn ActiveTurn>> {
+        let w = self.worker.as_mut().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "No recovered Cursor holder.")
+        })?;
+        let run = note
+            .turn
+            .as_deref()
+            .and_then(|s| s.parse::<u64>().ok())
+            .ok_or_else(|| io::Error::other("Recovered Cursor turn has no run ID."))?;
+        let request_id = match note.request {
+            Some(RequestId::Number(n)) => u64::try_from(n).ok(),
+            _ => None,
+        };
+        w.recovered_note = None;
+        let buffered = std::mem::take(&mut w.buffered);
+        let projection = Projection::default();
+        let started = projection.started();
+        self.live = Some(LiveTurn {
+            run,
+            request_id,
+            model,
+            sink: sink.clone(),
+            projection,
+            children: HashMap::new(),
+            aborted: Arc::new(AtomicBool::new(false)),
+            pending_instructions: None,
+            from_seq: note.from,
+        });
+        emit_batch(&sink, started, None, Delivery::Replay).await;
+        for frame in buffered {
+            self.on_incoming(frame).await;
+        }
+        Ok(Arc::new(TurnHandle {
+            run,
+            commands: self.commands.clone(),
+        }))
+    }
+
+    async fn prompt_turn(
+        &mut self,
+        mut prompt: Prompt,
+        model: ModelRef,
+        instructions: String,
+        permissions: PermissionMode,
+        cancel: CancellationToken,
+        sink: Arc<dyn TurnSink>,
+    ) -> io::Result<Arc<dyn ActiveTurn>> {
+        let Some((api_key, credential)) = self.shared.api_key() else {
+            let err = TurnError {
+                kind: "auth".into(),
+                message: "Sign in to Cursor in Settings › Accounts.".into(),
+                status: Some(401),
+                limit: None,
+            };
+            emit_batch(
+                &sink,
+                vec![TurnEvent::Finished(TurnResult {
+                    outcome: Outcome::Failed(err),
+                    took_prompt: false,
+                    missed: Vec::new(),
+                })],
+                None,
+                Delivery::Live,
+            )
+            .await;
+            return Ok(Arc::new(TurnHandle {
+                run: 0,
+                commands: self.commands.clone(),
+            }));
+        };
+        let stopped = || io::Error::new(io::ErrorKind::Interrupted, "Stopped.");
+        if cancel.is_cancelled() {
+            return Err(stopped());
+        }
+        let (resolved_bun, runtime_dir) = tokio::select! { res = self.shared.ensure_runtime() => res?, _ = cancel.cancelled() => return Err(stopped()) };
+
+        let approving = permissions == PermissionMode::ApproveAll;
+        let (mcp, mut tools_hash) = self.build_mcp_servers().await?;
+        let agents = sink.custom_subagents().await?.cursor();
+        let selection = self.shared.effort_selection(&model);
+        let mut options = self.agent_options(&api_key, &selection, approving, &mcp);
+        if !agents.is_empty() {
+            tools_hash = hex::encode(Sha256::digest(serde_json::to_vec(&(&tools_hash, &agents))?));
+            options["agents"] = Value::Object(agents);
+        }
+        let restart = self.worker.as_ref().is_none_or(|w| {
+            w.rpc.is_closed()
+                || w.outdated
+                || w.approving != Some(approving)
+                || w.tools_hash.as_deref() != Some(tools_hash.as_str())
+                || w.credential.as_deref() != Some(credential.as_str())
+        });
+        if restart {
+            self.stop_worker().await;
+            self.worker = Some(
+                self.spawn_worker(
+                    resolved_bun.executable(),
+                    &runtime_dir,
+                    approving,
+                    tools_hash.clone(),
+                    credential.clone(),
+                    &cancel,
+                )
+                .await?,
+            );
+        }
+        drop(resolved_bun);
+        if cancel.is_cancelled() {
+            return Err(stopped());
+        }
+
+        let previous = self
+            .state
+            .get("cursorAgent")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let agent_id = self
+            .ensure_agent(
+                &options,
+                approving,
+                &tools_hash,
+                &credential,
+                &sink,
+                &cancel,
+            )
+            .await?;
+        if !approving && self.state.get("cursorAskNoted") != Some(&Value::Bool(true)) {
+            emit_batch(&sink, vec![TurnEvent::Notice("Cursor can't stop to ask you before it acts here: it runs what its sandbox allows and declines the rest.".into())], None, Delivery::Live).await;
+            self.state.insert("cursorAskNoted".into(), json!(true));
+            let _ = sink.save_state(self.state.clone()).await;
+        }
+        if let Some(history) = sink
+            .handover(&prompt.id, previous.as_deref() != Some(agent_id.as_str()))
+            .await?
+        {
+            prompt.text = format!("{history}\n\nUser message:\n{}", prompt.text);
+        }
+        let (message, pending_instructions) = self.prepare_message(&prompt, &instructions);
+        if cancel.is_cancelled() {
+            return Err(stopped());
+        }
+
+        let w = self.worker.as_mut().expect("worker");
+        let (run, from_seq, projection) = (w.next_run, w.rpc.seen(), Projection::default());
+        w.next_run = run.saturating_add(1);
+        let started = projection.started();
+        let mut note = Metadata::new();
+        note.insert("turns".into(), json!({ &agent_id: { "session": self.session_id, "turn": run.to_string(), "from": from_seq } }));
+        w.rpc.note(note).await;
+
+        let params = json!({ "agent": agent_id, "run": run, "message": message, "options": { "model": selection, "mode": "agent" } });
+        match w.rpc.request("send", Some(params), Some(RPC_TIMEOUT)).await {
+            Ok(_) => {
+                self.shared.warm_on_rpc(w.rpc.clone(), api_key, credential);
+                self.live = Some(LiveTurn {
+                    run,
+                    request_id: None,
+                    model,
+                    sink: sink.clone(),
+                    projection,
+                    children: HashMap::new(),
+                    aborted: Arc::new(AtomicBool::new(false)),
+                    pending_instructions,
+                    from_seq,
+                });
+                emit_batch(&sink, started, None, Delivery::Live).await;
+            }
+            Err(failure) => {
+                self.clear_holder_turns().await;
+                let (err_val, exited) = failure_to_value(&failure);
+                if exited {
+                    self.worker = None;
+                }
+                let (events, _) = Projection::default().finish_error(
+                    &err_val,
+                    cancel.is_cancelled(),
+                    exited,
+                    &model.id,
+                    now_ms(),
+                );
+                emit_batch(&sink, events, None, Delivery::Live).await;
+            }
+        }
+        Ok(Arc::new(TurnHandle {
+            run,
+            commands: self.commands.clone(),
+        }))
+    }
+
+    async fn spawn_worker(
+        &self,
+        bun: &Path,
+        runtime_dir: &Path,
+        approving: bool,
+        tools_hash: String,
+        credential: String,
+        cancel: &CancellationToken,
+    ) -> io::Result<Worker> {
+        let (script, config) = worker::ensure_script(runtime_dir)?;
+        let mut env = self.shared.environment();
+        env.insert("OPENCODE_SESSION_ID".into(), self.session_id.clone().into());
+        let mut command = vec![bun.to_owned()];
+        command.extend(
+            worker::launch_args(&script, &config)
+                .into_iter()
+                .map(PathBuf::from),
+        );
+        let meta: Metadata = serde_json::from_value(json!({
+            "provider": self.shared.provider, "kind": "cursor", "session": self.session_id, "sdk": CURSOR_SDK, "cursorAdapter": 1, "turns": {}
+        })).unwrap_or_default();
+        let start = Start {
+            command,
+            cwd: Some(self.directory.clone()),
+            env,
+            kind: HoldKind::JsonRpc,
+            meta,
+            limits: Limits::default(),
+            portable_requests: None,
+        };
+        let controller = self
+            .shared
+            .holders
+            .start_cancellable(&self.shared.holder_binary, start, cancel.cancelled())
+            .await?;
+        let first_id = controller
+            .welcome
+            .generation
+            .saturating_mul(1_000_000)
+            .saturating_add(1);
+        let (rpc, incoming) = Rpc::over(
+            controller,
+            RpcOptions {
+                framing: Framing::Bare,
+                first_id,
+                filter: None,
+            },
+        );
+        Ok(Worker {
+            rpc,
+            incoming,
+            next_run: first_id,
+            agent_id: None,
+            approving: Some(approving),
+            tools_hash: Some(tools_hash),
+            credential: Some(credential),
+            outdated: false,
+            replay_through: 0,
+            recovered_note: None,
+            buffered: Vec::new(),
+        })
+    }
+
+    async fn ensure_agent(
+        &mut self,
+        options: &Value,
+        approving: bool,
+        tools_hash: &str,
+        credential: &str,
+        sink: &Arc<dyn TurnSink>,
+        cancel: &CancellationToken,
+    ) -> io::Result<String> {
+        if let Some(id) = self.worker.as_ref().and_then(|w| w.agent_id.clone()) {
+            return Ok(id);
+        }
+        let saved = self
+            .state
+            .get("cursorAgent")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let mut agent_id = None;
+        let mut resumed = false;
+        for resume in [saved.as_deref(), None] {
+            if resume.is_none() && agent_id.is_some() {
+                break;
+            }
+            if resume.is_some() && saved.is_none() {
+                continue;
+            }
+            let rpc = self.worker.as_ref().expect("worker").rpc.clone();
+            let params = match resume {
+                Some(id) => json!({ "options": options, "resume": id }),
+                None => json!({ "options": options }),
+            };
+            let reply = tokio::select! {
+                res = rpc.request("create", Some(params), Some(RPC_TIMEOUT)) => res,
+                _ = cancel.cancelled() => { self.stop_worker().await; return Err(io::Error::new(io::ErrorKind::Interrupted, "Stopped.")); }
+            };
+            match reply {
+                Ok(v) => {
+                    if let Some(id) = v["agentId"].as_str().filter(|s| !s.is_empty()) {
+                        agent_id = Some(id.to_owned());
+                        resumed = resume.is_some();
+                    }
+                }
+                Err(Failure::Closed(why)) => {
+                    self.stop_worker().await;
+                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, why));
+                }
+                Err(_) if resume.is_some() => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        let agent_id =
+            agent_id.ok_or_else(|| io::Error::other("Cursor didn't create an agent."))?;
+        if saved.is_some() && !resumed {
+            self.state.remove("cursorInstructions");
+            self.state.remove("cursorInstructed");
+        }
+        if self.state.get("cursorAgent").and_then(Value::as_str) != Some(agent_id.as_str()) {
+            self.state.insert("cursorAgent".into(), json!(agent_id));
+            let _ = sink.save_state(self.state.clone()).await;
+        }
+        if let Some(w) = self.worker.as_mut() {
+            w.agent_id = Some(agent_id.clone());
+            let mut meta = Metadata::new();
+            meta.insert("agent".into(), json!(agent_id));
+            meta.insert(
+                "started".into(),
+                json!({ "approving": approving, "tools": tools_hash, "credential": credential }),
+            );
+            w.rpc.note(meta).await;
+        }
+        Ok(agent_id)
+    }
+
+    async fn build_mcp_servers(&self) -> io::Result<(Map<String, Value>, String)> {
+        let (mut mcp, mut entries) = (Map::new(), Vec::new());
+        let Some(relay) = &self.shared.relay else {
+            return Ok((mcp, String::new()));
+        };
+        let found = relay.computer_servers(&self.directory).await;
+        let _ = relay.servers_key(&self.session_id, &found).await;
+        for s in relay
+            .relayed_servers(
+                &self.session_id,
+                self.holder_id,
+                &self.directory,
+                &found,
+                false,
+            )
+            .await?
+        {
+            entries.push((s.name.clone(), s.url.clone()));
+            mcp.insert(s.name, json!({ "type": "http", "url": s.url, "headers": { "Authorization": s.authorization } }));
+        }
+        let mut tool_key = String::new();
+        if let Some(AgentTools::Http {
+            key, url, headers, ..
+        }) = relay.http_tools(&self.session_id, self.holder_id).await?
+        {
+            tool_key = key;
+            entries.push((TOOL_SERVER_NAME.into(), url.clone()));
+            let h: Map<String, Value> = headers
+                .into_iter()
+                .map(|(k, v)| (k, Value::String(v)))
+                .collect();
+            mcp.insert(
+                TOOL_SERVER_NAME.into(),
+                json!({ "type": "http", "url": url, "headers": h }),
+            );
+        }
+        entries.sort();
+        Ok((
+            mcp,
+            hex::encode(Sha256::digest(
+                serde_json::to_vec(&(tool_key, entries)).unwrap_or_default(),
+            )),
+        ))
+    }
+
+    fn agent_options(
+        &self,
+        api_key: &str,
+        selection: &Value,
+        approving: bool,
+        mcp: &Map<String, Value>,
+    ) -> Value {
+        let store_root = self.shared.account_folder.join("agents");
+        let _ = fs::create_dir_all(&store_root);
+        let mut obj = json!({
+            "model": selection, "name": "Kuvo Code: session", "mode": "agent", "apiKey": api_key,
+            "local": {
+                "cwd": self.directory.to_string_lossy(), "autoReview": !approving,
+                "settingSources": ["project", "user", "team", "mdm", "plugins"],
+                "sandboxOptions": { "enabled": !approving }, "enableAgentRetries": true,
+                "store": { "root": store_root.to_string_lossy() },
+            }
+        });
+        if approving {
+            obj["workerPrewarm"] = json!(true);
+        }
+        if !mcp.is_empty() {
+            obj["mcpServers"] = Value::Object(mcp.clone());
+        }
+        obj
+    }
+
+    fn prepare_message(&self, prompt: &Prompt, instructions: &str) -> (Value, Option<String>) {
+        let (mut images, mut by_path) = (Vec::new(), Vec::new());
+        for f in &prompt.files {
+            if f.mime.starts_with("image/")
+                && let Some(data) = f.data.clone().or_else(|| {
+                    f.path
+                        .as_ref()
+                        .and_then(|p| fs::read(p).ok())
+                        .map(|b| base64::engine::general_purpose::STANDARD.encode(b))
+                })
+            {
+                images.push(json!({ "data": data, "mimeType": f.mime }));
+                continue;
+            }
+            if let Some(p) = &f.path {
+                by_path.push(p.to_string_lossy().into_owned());
+            }
+        }
+        let mut text = prompt.text.clone();
+        if !by_path.is_empty() {
+            text.push_str("\n\nAttached files:\n");
+            text.push_str(
+                &by_path
+                    .iter()
+                    .map(|p| format!("- {p}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+        }
+        let sent = match self.state.get("cursorInstructions").and_then(Value::as_str) {
+            Some(s) => Some(s),
+            None if self.state.get("cursorInstructed") == Some(&Value::Bool(true)) => None,
+            None => Some(""),
+        };
+        let mut pending = None;
+        if sent != Some(instructions)
+            && (!instructions.is_empty() || sent.is_some_and(|s| !s.is_empty()))
+        {
+            if !instructions.is_empty() {
+                let prefix = if sent.is_some_and(|s| !s.is_empty()) {
+                    "Your instructions from Kuvo Code changed. They're now:\n\n"
+                } else {
+                    ""
+                };
+                text = format!("{prefix}{instructions}\n\n{text}");
+            }
+            pending = Some(instructions.to_owned());
+        }
+        (
+            if images.is_empty() {
+                Value::String(text)
+            } else {
+                json!({ "text": text, "images": images })
+            },
+            pending,
+        )
+    }
+
+    async fn interrupt(&mut self, run: u64) -> io::Result<()> {
+        if let Some(live) = self.live.as_mut().filter(|l| l.run == run) {
+            live.aborted.store(true, Ordering::SeqCst);
+            if let Some(w) = self.worker.as_ref() {
+                let _ = w
+                    .rpc
+                    .request(
+                        "cancel",
+                        Some(json!({ "run": run })),
+                        Some(Duration::from_secs(10)),
+                    )
+                    .await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn prepare_replacement(&mut self) -> io::Result<()> {
+        if let (Some(w), Some(live)) = (self.worker.as_ref(), self.live.as_ref()) {
+            let _ = w.rpc.prepare(live.from_seq).await;
+            self.handed_over.push(live.sink.clone());
+        }
+        Ok(())
+    }
+
+    async fn let_go(&mut self, note: TurnNote) -> io::Result<()> {
+        if self.live.is_none()
+            && self
+                .worker
+                .as_ref()
+                .and_then(|w| w.recovered_note.as_ref())
+                .is_some_and(|h| h.session == note.session && h.turn == note.turn)
+        {
+            self.stop_worker().await;
+        }
+        Ok(())
+    }
+
+    async fn on_incoming(&mut self, frame: Incoming) {
+        if self.live.is_none() {
+            if let Some(w) = self.worker.as_mut()
+                && w.recovered_note.is_some()
+            {
+                w.buffered.push(frame);
+                return;
+            }
+            if let Incoming::Exited { code, .. } = frame {
+                self.on_worker_gone(code).await;
+            }
+            return;
+        }
+        let replay_through = self.worker.as_ref().map_or(0, |w| w.replay_through);
+        match frame {
+            Incoming::Notification {
+                method,
+                params,
+                sequence,
+            } if self
+                .live
+                .as_ref()
+                .is_some_and(|l| Some(l.run) == params["run"].as_u64()) =>
+            {
+                let delivery = if sequence <= replay_through {
+                    Delivery::Replay
+                } else {
+                    Delivery::Live
+                };
+                match method.as_str() {
+                    "delta" => {
+                        let live = self.live.as_mut().expect("live");
+                        let events = live.update(&params["update"]).await;
+                        let sink = live.sink.clone();
+                        emit_batch(&sink, events, Some(sequence), delivery).await;
+                    }
+                    "ended" => {
+                        let mut live = self.live.take().expect("live");
+                        self.clear_holder_turns().await;
+                        let aborted = live.aborted.load(Ordering::SeqCst);
+                        let (events, took) = match params.get("error").filter(|v| !v.is_null()) {
+                            Some(err) => live.projection.finish_error(
+                                err,
+                                aborted,
+                                false,
+                                &live.model.id,
+                                now_ms(),
+                            ),
+                            None => live.projection.finish_result(
+                                &params["result"],
+                                aborted,
+                                &live.model.id,
+                                now_ms(),
+                            ),
+                        };
+                        live.finish_children().await;
+                        self.commit_instructions(&mut live, took).await;
+                        emit_batch(&live.sink, events, Some(sequence), delivery).await;
+                        self.after_turn_ended().await;
+                    }
+                    _ => {}
+                }
+            }
+            Incoming::Stray {
+                id,
+                answer: Err(err),
+            } if self
+                .live
+                .as_ref()
+                .is_some_and(|l| l.request_id.is_some() && l.request_id == id.as_u64()) =>
+            {
+                let mut live = self.live.take().expect("live");
+                self.clear_holder_turns().await;
+                let err_val = err
+                    .data
+                    .unwrap_or_else(|| json!({ "message": err.message }));
+                let (events, _) = live.projection.finish_error(
+                    &err_val,
+                    live.aborted.load(Ordering::SeqCst),
+                    false,
+                    &live.model.id,
+                    now_ms(),
+                );
+                live.finish_children().await;
+                emit_batch(&live.sink, events, None, Delivery::Live).await;
+                self.after_turn_ended().await;
+            }
+            Incoming::Exited { code, .. } => self.on_worker_gone(code).await,
+            Incoming::Request { id, method, .. } => {
+                if let Some(w) = self.worker.as_ref() {
+                    w.rpc.respond(id, Err(RpcError::not_found(&method))).await;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    async fn on_worker_gone(&mut self, code: i32) {
+        let stderr = self
+            .worker
+            .as_ref()
+            .map(|w| w.rpc.stderr())
+            .unwrap_or_default();
+        self.worker = None;
+        self.idle_at = None;
+        let Some(mut live) = self.live.take() else {
+            return;
+        };
+        if code == -1 {
+            self.handed_over.push(live.sink);
+            return;
+        }
+        let msg = worker::stderr_tail(&stderr, "Cursor stopped.");
+        let (events, took) = live.projection.finish_error(
+            &json!({ "message": msg }),
+            live.aborted.load(Ordering::SeqCst),
+            true,
+            &live.model.id,
+            now_ms(),
+        );
+        live.finish_children().await;
+        self.commit_instructions(&mut live, took).await;
+        emit_batch(&live.sink, events, None, Delivery::Live).await;
+    }
+
+    async fn commit_instructions(&mut self, live: &mut LiveTurn, took: bool) {
+        if took && let Some(instr) = live.pending_instructions.take() {
+            self.state.insert("cursorInstructions".into(), json!(instr));
+            self.state.remove("cursorInstructed");
+            let _ = live.sink.save_state(self.state.clone()).await;
+        }
+    }
+
+    async fn after_turn_ended(&mut self) {
+        if self.worker.as_ref().is_some_and(|w| w.outdated) {
+            self.stop_worker().await;
+        } else if self.worker.is_some() {
+            self.idle_at = Some(Instant::now() + WORKER_IDLE);
+        }
+    }
+
+    async fn clear_holder_turns(&self) {
+        if let Some(w) = self.worker.as_ref() {
+            let mut meta = Metadata::new();
+            meta.insert("turns".into(), json!({}));
+            w.rpc.note(meta).await;
+        }
+    }
+
+    async fn stop_worker(&mut self) {
+        self.idle_at = None;
+        if let Some(w) = self.worker.take() {
+            if let Some(id) = &w.agent_id {
+                let _ = w
+                    .rpc
+                    .request(
+                        "close",
+                        Some(json!({ "agent": id })),
+                        Some(Duration::from_secs(2)),
+                    )
+                    .await;
+            }
+            w.rpc.stop().await;
+            let _ = w.rpc.ended(Duration::from_secs(5)).await;
+        }
+    }
+}
+
+async fn emit_batch(
+    sink: &Arc<dyn TurnSink>,
+    events: Vec<TurnEvent>,
+    seq: Option<u64>,
+    delivery: Delivery,
+) {
+    for (ordinal, event) in events.into_iter().enumerate() {
+        let _ = sink
+            .event(EventEnvelope {
+                position: seq.map(|sequence| Position {
+                    sequence,
+                    ordinal: ordinal as u32,
+                }),
+                delivery,
+                event,
+            })
+            .await;
+    }
+}
+
+fn failure_to_value(failure: &Failure) -> (Value, bool) {
+    match failure {
+        Failure::Closed(why) => (json!({ "message": why }), true),
+        Failure::TookTooLong(what) => (
+            json!({ "message": format!("{what} took too long.") }),
+            false,
+        ),
+        Failure::Refused(err) => {
+            let s = SidecarError::from_rpc(&json!({ "message": err.message, "data": err.data }));
+            (
+                json!({ "message": s.message, "code": s.code, "name": s.name, "status": s.status, "auth": s.auth }),
+                false,
+            )
+        }
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
