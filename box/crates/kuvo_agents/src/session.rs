@@ -538,6 +538,15 @@ pub trait TurnSink: Send + Sync {
     /// native conversation.
     fn save_state(&self, state: VendorState) -> AdapterCall<'_, ()>;
 
+    /// The prior conversation this agent hasn't seen; a fresh native thread sees none of it yet.
+    fn handover<'a>(&'a self, _prompt: &'a str, _fresh: bool) -> AdapterCall<'a, Option<String>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn subagent(&self, _task: crate::subagent::Task) -> AdapterCall<'_, crate::subagent::ChildTurn> {
+        Box::pin(async { Err(std::io::ErrorKind::Unsupported.into()) })
+    }
+
     /// Apply resident policy before the adapter applies its native policy.
     /// This never creates an interactive ask. Set `native_plan` if the
     /// adapter enforces plan mode on its own.
@@ -552,4 +561,10 @@ pub trait TurnSink: Send + Sync {
     /// Withdraw an ask the vendor cancelled. The matching future resolves as
     /// a rejection or dismissal. Calling again after resolution is harmless.
     fn cancel_ask<'a>(&'a self, id: &'a str) -> AdapterCall<'a, ()>;
+
+    /// Withdraw every ask still waiting as the turn stops: each resolves as a rejection or
+    /// dismissal, as `cancel_ask`'s.
+    fn cancel_asks(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
 }
