@@ -150,3 +150,34 @@ test("Undo in a repository subfolder leaves ignored files, the rest of the repos
     await claude.close();
   }
 });
+
+test("Undo from a steered message restores the repository as it was before that message", {skip,timeout:120000},async()=>{
+  const {scriptedCodex}=await import("./codex.mjs");
+  const codex=await scriptedCodex();gitOnFixture(codex);
+  const id="ses_steeredUndo", first="msg_beforeSteer", steer="msg_steeredUndo";
+  try{
+    const folder=path.join(codex.home,"projects",id);fs.mkdirSync(folder,{recursive:true});
+    const git=(...args)=>execFileSync("git",["-C",folder,...args],{env:codex.env,encoding:"utf8"});
+    const write=(name,text)=>fs.writeFileSync(path.join(folder,name),text);
+    const read=name=>fs.readFileSync(path.join(folder,name),"utf8");
+    git("init","-q");write("a.txt","before\n");write("other.txt","unrelated\n");git("add","a.txt","other.txt");const index=git("ls-files","--stage");
+    codex.seed(id,{directory:folder});
+    codex.script("First edits",[["item/completed",{item:{type:"agentMessage",id:"first",text:"Working."}}],{until:"finish-edits"},["item/completed",{item:{type:"agentMessage",id:"final",text:"Done."}}]]);
+    await codex.start();
+    const ask=(method,route,body)=>request(codex.listener,method,codex.route(id)+route,body,headers,45000);
+    assert.equal((await ask("POST","/prompt",{id:first,text:"First edits"})).status,200);
+    await until(async()=>texts(await codex.rows(id)).join("").includes("Working."),"The first turn didn't start.");
+    write("a.txt","middle\n");
+    const sent=await ask("POST","/prompt",{id:steer,text:"Second edits",delivery:"steer"});assert.equal(sent.status,200,sent.text);
+    await until(()=>codex.sent("turn/steer").some(row=>JSON.stringify(row.params).includes("Second edits")),"Codex never received the steer.");
+    await until(async()=> (await codex.rows(id)).some(row=>row.id===steer),"The steered message wasn't recorded.");
+    write("a.txt","after\n");write("made.txt","new\n");codex.go("finish-edits");await codex.idles(id);
+    const file=path.join(codex.home,"agents/sessions",id,"agent.json");
+    await until(()=>{try{return Array.isArray(JSON.parse(fs.readFileSync(file,"utf8")).snapshots?.[steer]?.files)}catch{return false}},"The steered snapshot wasn't finalized.",10000);
+    write("other.txt","unrelated change\n");
+    const undo=await ask("POST","/revert/stage",{messageID:steer});assert.equal(undo.status,200,undo.text);
+    assert.equal(read("a.txt"),"middle\n");assert.equal(fs.existsSync(path.join(folder,"made.txt")),false);assert.equal(read("other.txt"),"unrelated change\n");assert.equal(git("ls-files","--stage"),index);
+    const redo=await ask("DELETE","/revert");assert.equal(redo.status,200,redo.text);assert.equal(read("a.txt"),"after\n");assert.equal(read("made.txt"),"new\n");
+  }catch(error){throw new Error([error.message,codex.log(),JSON.stringify(codex.heard().slice(-8))].join("\n"),{cause:error});
+  }finally{await codex.close();}
+});

@@ -265,3 +265,18 @@ for (const [name, make, seed, prompts] of [
     }
   });
 }
+
+test("a legacy transcript supplies its last conversation activity, not a later model choice", { skip, timeout: 60000 }, () =>
+  withCodex(codex => {
+    codex.seed("ses_legacy_activity");
+    write(path.join(codex.home, "agents/sessions/ses_legacy_activity/messages.json"), JSON.stringify([
+      { type: "user", id: "msg_legacy_old", time: { created: 2 }, text: "Check the parser" },
+      { type: "assistant", id: "msg_legacy_answer", time: { created: 3, completed: 4 }, agent: "build", model: { providerID: provider, id: "gpt-test" }, content: [{ type: "text", id: "part_legacy", text: 'A quoted \\"} {\\\\" note. ' + 'x'.repeat(70000) }] },
+      { type: "idle", id: "msg_legacy_idle", time: { created: 5 }, outcome: "succeeded" },
+      { type: "model-switched", id: "msg_legacy_model", time: { created: 90 }, model: { providerID: provider, id: "gpt-mini" }, previous: { providerID: provider, id: "gpt-test" } },
+    ]));
+  }, async (_codex, ask) => {
+    const response = await ask("GET", "kuvo/agents/api/session/ses_legacy_activity?context=0");
+    assert.equal(response.status, 200, response.text);
+    assert.equal(response.json.data.time.activity, 5);
+  }));

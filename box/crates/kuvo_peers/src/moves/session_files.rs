@@ -135,7 +135,7 @@ pub(super) fn stage(
     let mut seen = HashSet::new();
     for session in sessions {
         for root in &roots {
-            let folder = checked_path(root, Path::new(session))?;
+            let folder = checked_path(root, session)?;
             walk(root, &folder, session, &mut seen, &mut inventory)?;
         }
     }
@@ -168,7 +168,7 @@ pub(super) fn stage(
         let from = source.to_str().ok_or_else(invalid)?;
         let relative = format!("{session}/move-{id}/{}/{}", slot(from), leaf(from));
         let input = source.strip_prefix(&root).map_err(|_| invalid())?;
-        let staged = checked_path(stage, Path::new(&relative))?;
+        let staged = checked_path(stage, &relative)?;
         let proof = measure(&root, input, Some(&staged), limit, None).map_err(|error| {
             io::Error::other(format!(
                 "Session attachments are missing, expired or unreadable: {}. {error}",
@@ -284,7 +284,7 @@ pub(super) fn verify(home: &Path, payloads: &[SessionFile]) -> io::Result<()> {
 pub(super) fn install(home: &Path, staged: &Path, payloads: &[SessionFile]) -> io::Result<()> {
     for file in payloads {
         let relative = Path::new(&file.relative);
-        let destination = checked_path(&home.join("attachments"), relative)?;
+        let destination = checked_path(&home.join("attachments"), &file.relative)?;
         measure(
             staged,
             relative,
@@ -299,7 +299,7 @@ pub(super) fn install(home: &Path, staged: &Path, payloads: &[SessionFile]) -> i
 pub(super) fn require_unused_paths(home: &Path, payloads: &[SessionFile]) -> io::Result<()> {
     let root = home.join("attachments");
     for file in payloads {
-        let destination = checked_path(&root, Path::new(&file.relative))?;
+        let destination = checked_path(&root, &file.relative)?;
         match fs::symlink_metadata(destination) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
@@ -346,28 +346,28 @@ pub(super) fn rewrite(
         let relative = targets.get(&portable_source(from)).filter(|_| !stayed).ok_or_else(|| io::Error::other(
             "A promised attachment has no file in the move. Update both computers and review the source files."
         ))?;
-        Ok(Some(checked_path(&root, Path::new(relative))?))
+        Ok(Some(checked_path(&root, relative)?))
     })
 }
 
 pub(super) fn discard(home: &Path, payloads: &[SessionFile]) -> io::Result<()> {
     let root = home.join("attachments");
     for file in payloads {
-        let destination = checked_path(&root, Path::new(&file.relative))?;
+        let destination = checked_path(&root, &file.relative)?;
         files::remove_file_synced(&destination)?;
     }
     Ok(())
 }
 
-pub(super) fn checked_path(root: &Path, relative: &Path) -> io::Result<PathBuf> {
+/// A slash-delimited archive member, not a native filesystem path. The result is native.
+pub(super) fn checked_path(root: &Path, relative: &str) -> io::Result<PathBuf> {
     let mut target = root.to_owned();
-    let names = relative.to_str().ok_or_else(invalid)?;
     if let Ok(meta) = fs::symlink_metadata(root)
         && !meta.is_dir()
     {
         return Err(invalid());
     }
-    for name in names.split('/') {
+    for name in relative.split('/') {
         if !safe_component(name) {
             return Err(invalid());
         }
@@ -390,7 +390,7 @@ fn checked_source_path(root: &Path, relative: &Path) -> io::Result<PathBuf> {
         .map(|part| part.to_str().ok_or_else(invalid))
         .collect::<io::Result<Vec<_>>>()?
         .join("/");
-    checked_path(root, Path::new(&portable))
+    checked_path(root, &portable)
 }
 
 fn measure(

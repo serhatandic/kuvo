@@ -84,6 +84,8 @@ pub(super) enum Stopping {
     Turn(RunningTurn),
     /// Its agent was getting ready: the turn stops as soon as it can.
     Starting,
+    /// The child had work of its own; requested Stop on its native task if supported.
+    Child,
     Nothing,
 }
 
@@ -361,7 +363,11 @@ impl Service {
             ));
         }
         // Its native state alone doesn't say whether it has seen this conversation.
-        let started = self.store.has_seen(session, provider).await.unwrap_or(false);
+        let started = self
+            .store
+            .has_seen(session, provider)
+            .await
+            .unwrap_or(false);
         if !working && !started {
             return Some(format!(
                 "There's nothing to summarize yet: {name} hasn't started on this conversation."
@@ -390,10 +396,10 @@ impl Service {
             return Err(missing(session));
         }
         if let Some(header) = self.store.read(session).await? {
-            if header.parent().is_some() {
-                let fields = header.into_fields();
-                let route = &fields["metadata"]["kuvo"]["messages"];
-                return Err(refused(route["note"].as_str().unwrap_or("This agent can't take messages for its subagents.")));
+            if let Some(parent) = header.parent().map(str::to_owned) {
+                return self
+                    .enqueue_child(state, session, &parent, header.into_fields(), input)
+                    .await;
             }
         }
         let id = input.id.clone();
@@ -492,6 +498,115 @@ impl Service {
         Ok(())
     }
 
+    async fn enqueue_child(
+        &self,
+        state: &mut State,
+        session: &str,
+        parent: &str,
+        fields: serde_json::Map<String, Value>,
+        mut input: Input,
+    ) -> io::Result<()> {
+        use crate::subagent::Messages;
+        let route =
+            serde_json::from_value::<Messages>(fields["metadata"]["kuvo"]["messages"].clone())
+                .unwrap_or_else(|_| Messages::None {
+                    note: "This agent can't take messages for its subagents.".into(),
+                });
+        match route {
+            Messages::None { note } => return Err(refused(&note)),
+            Messages::Direct | Messages::Parent => {}
+        }
+        if self.store.has_message(session, &input.id).await? {
+            return Ok(());
+        }
+        let provider = fields["model"]["providerID"].as_str().ok_or_else(|| {
+            refused(
+                "This subagent's agent isn't connected: write to the conversation that started it.",
+            )
+        })?;
+        let name = crate::accounts::Provider::of_model(provider)
+            .map(|provider| provider.kind.display_name())
+            .unwrap_or("Its agent");
+        let parent_header = self.store.read(parent).await?.ok_or_else(|| {
+            refused(
+                "This subagent's agent isn't connected: write to the conversation that started it.",
+            )
+        })?;
+        if matches!(route, Messages::Direct) {
+            let thread=self.thread(parent,provider).await.map_err(|_|refused("This subagent's agent isn't connected: write to the conversation that started it."))?;
+            let send=thread.child_input(session).await?.ok_or_else(||refused(&format!("{name} has let this subagent go: write to the conversation that started it, which can pick it up again.")))?;
+            input.delivery = Delivery::Steer;
+            let _ = self.events.send(InboxEvent::Enqueued {
+                session: session.into(),
+                input: Box::new(input.clone()),
+            });
+            self.record(session, &input).await?;
+            let resume = crate::subagent::ResumeChild {
+                store: self.store.clone(),
+                feed: self.agents.feed().clone(),
+                id: session.into(),
+            };
+            let name = name.to_owned();
+            tokio::spawn(async move {
+                if !send(input.prompt(), resume.clone()).await.unwrap_or(false) {
+                    let _=resume.notice(format!("{name} didn't take that message: write to the conversation that started it.")).await;
+                }
+            });
+            return Ok(());
+        }
+        if parent_header.into_fields()["model"]["providerID"].as_str() != Some(provider) {
+            return Err(refused(&format!(
+                "{name} no longer runs the conversation that started this subagent: write to it there."
+            )));
+        }
+        if state.conversation(parent).retired {
+            return Err(missing(parent));
+        }
+        let prompt = input.prompt();
+        let paths = prompt
+            .files
+            .iter()
+            .filter_map(|file| file.path.as_ref())
+            .map(|path| format!("- {}", path.display()))
+            .collect::<Vec<_>>();
+        let text = if paths.is_empty() {
+            prompt.text
+        } else {
+            format!("{}\n\nAttached files:\n{}", prompt.text, paths.join("\n"))
+        };
+        let running = state
+            .conversation(parent)
+            .doing
+            .live()
+            .is_some_and(|live| !live.turn.is_done());
+        let thread = self.thread(parent, provider).await.map_err(|_| {
+            refused(
+                "This subagent's agent isn't connected: write to the conversation that started it.",
+            )
+        })?;
+        let note=thread.relay_note(session,text,running).await?.ok_or_else(||refused(&format!("{name} doesn't know this subagent any more: write to the conversation that started it.")))?;
+        input.delivery = Delivery::Steer;
+        let _ = self.events.send(InboxEvent::Enqueued {
+            session: session.into(),
+            input: Box::new(input.clone()),
+        });
+        self.record(session, &input).await?;
+        let title = fields["title"].as_str().unwrap_or("its subagent");
+        let mut relay = Input::new(
+            crate::session_store::SessionStore::make_id("msg")?,
+            note,
+            vec![],
+            Delivery::Steer,
+        );
+        relay.synthetic = Some(crate::inbox::Synthetic {
+            description: Some(format!("Your message for “{title}”")),
+            metadata: serde_json::json!({"kuvo":{"relayedTo":session}})
+                .as_object()
+                .cloned(),
+        });
+        Box::pin(self.enqueue(state, parent, relay, None)).await
+    }
+
     /// Hand a message to the turn under way, at its next step. One the agent
     /// takes is sent even if its turn ends then or you cancel it meanwhile.
     fn steer_now(&self, state: &mut State, session: &str, live: Live, input: Input) {
@@ -504,6 +619,11 @@ impl Service {
         let commands = self.commands.clone();
         let session = session.to_owned();
         tokio::spawn(async move {
+            let note = if input.synthetic.is_none() {
+                store.snapshot_before(&live.directory).await
+            } else {
+                None
+            };
             let prompt = input.prompt();
             let mut receipt = None;
             let mut handed = !cancelled.load(Ordering::SeqCst);
@@ -537,6 +657,17 @@ impl Service {
             } else {
                 Steer::Declined
             };
+            if matches!(answer, Steer::Accepted)
+                && let Some(note) = note
+            {
+                if let Err(error) = live
+                    .snapshots
+                    .accepted(&store, &session, &input.id, note)
+                    .await
+                {
+                    eprintln!("Kuvo could not note the repository snapshot: {error}");
+                }
+            }
             if let Some(commands) = commands.upgrade() {
                 let _ = commands
                     .send(Command::Steered(Box::new(Steered {
@@ -654,7 +785,10 @@ impl Service {
         }
         // In the conversation first: a crash before it leaves the line can't
         // send it again (what's in the transcript doesn't go).
-        self.record(&session, &input).await;
+        if self.record(&session, &input).await.is_err() {
+            self.check_steers_soon(state, &session);
+            return;
+        }
         let noted = receipt.map(|saved| saved.provider);
         let taken_id = id.clone();
         let _ = self
@@ -673,28 +807,21 @@ impl Service {
     }
 
     /// The row clients see as soon as the message leaves the line.
-    async fn record(&self, session: &str, input: &Input) {
-        let mut row = user(&input.prompt_as_sent());
-        if let Some(metadata) = &input.metadata {
-            row["metadata"] = Value::Object(metadata.clone());
-        }
-        if let Some(synthetic) = &input.synthetic {
-            if let Some(description) = &synthetic.description {
-                row["description"] = Value::String(description.clone());
-            }
-            if let Some(metadata) = &synthetic.metadata {
-                row["metadata"] = Value::Object(metadata.clone());
-            }
-        }
-        if matches!(
-            self.store.write_messages(session, vec![row.clone()]).await,
-            Ok(true)
-        ) {
+    async fn record(&self, session: &str, input: &Input) -> io::Result<()> {
+        let row = input.row();
+        if self
+            .store
+            .write_messages(session, vec![row.clone()])
+            .await?
+        {
             let _ = self.events.send(InboxEvent::Delivered {
                 session: session.to_owned(),
                 id: input.id.clone(),
                 row,
             });
+            Ok(())
+        } else {
+            Err(missing(session))
         }
     }
 
@@ -756,8 +883,8 @@ impl Service {
                 }
             };
             let Some(delivered) = delivered else { continue };
-            if delivered && !recorded {
-                self.record(session, &input).await;
+            if delivered && !recorded && self.record(session, &input).await.is_err() {
+                continue;
             }
             let id = input.id.clone();
             let provider = saved.provider.clone();
@@ -852,8 +979,12 @@ impl Service {
         into: bool,
         now: bool,
     ) -> io::Result<()> {
-        if matches!(&state.conversation(session).doing, Doing::Starting { id: starting, .. } if starting == id) {
-            return Err(io::Error::new(ErrorKind::NotFound, "That message was sent already."));
+        if matches!(&state.conversation(session).doing, Doing::Starting { id: starting, .. } if starting == id)
+        {
+            return Err(io::Error::new(
+                ErrorKind::NotFound,
+                "That message was sent already.",
+            ));
         }
         if into
             && delivery == Delivery::Steer
@@ -940,7 +1071,8 @@ impl Service {
         id: &str,
         defer: bool,
     ) -> io::Result<Cancelled> {
-        if matches!(&state.conversation(session).doing, Doing::Starting { id: starting, .. } if starting == id) {
+        if matches!(&state.conversation(session).doing, Doing::Starting { id: starting, .. } if starting == id)
+        {
             return Ok(Cancelled::Busy);
         }
         // Being handed to the agent: cancelled if it doesn't take it.
@@ -1078,6 +1210,21 @@ impl Service {
     }
 
     async fn interrupt(&self, state: &mut State, session: &str, resume: bool) -> Stopping {
+        if self.store.background().has_child(session) {
+            if let Ok(Some(header)) = self.store.read(session).await {
+                let parent = header.parent().map(str::to_owned);
+                let fields = header.into_fields();
+                if let (Some(parent), Some(provider)) =
+                    (parent, fields["model"]["providerID"].as_str())
+                    && let Ok(thread) = self.thread(&parent, provider).await
+                    && let Err(error) = thread.stop_child(session).await
+                {
+                    eprintln!("Kuvo could not stop the native subagent: {error}");
+                }
+            }
+            self.store.background().stop_child(session);
+            return Stopping::Child;
+        }
         let conversation = state.conversation(session);
         if !resume {
             conversation.immediate.clear();
@@ -1097,7 +1244,7 @@ impl Service {
             Doing::Files => {
                 conversation.go |= resume;
                 Stopping::Nothing
-            },
+            }
             Doing::Idle => {
                 if resume {
                     self.wake(state, session).await;
@@ -1137,7 +1284,10 @@ impl Service {
         let Ok(Some((line, held, in_turn))) = self
             .store
             .edit_line(session, |line| {
-                ((line.inputs.clone(), line.held.clone(), line.in_turn), false)
+                (
+                    (line.inputs.clone(), line.held.clone(), line.in_turn),
+                    false,
+                )
             })
             .await
         else {
@@ -1145,9 +1295,8 @@ impl Service {
         };
         let conversation = state.conversation(session);
         // (One the box holds isn't started: it waits until it's steered.)
-        let handing = |id: &str| {
-            conversation.handing.contains_key(id) || held.iter().any(|kept| kept == id)
-        };
+        let handing =
+            |id: &str| conversation.handing.contains_key(id) || held.iter().any(|kept| kept == id);
         let index = if conversation.continue_after_exit {
             // An uncertain handoff is settled before the next in line goes.
             if line
@@ -1173,10 +1322,13 @@ impl Service {
         if sent {
             // Already in the conversation (it left the line as a crash cut
             // in): it isn't sent again, and the next goes.
-            let taken = self.store.edit_line(session, move |line| {
-                let changed = line.take(&id).is_some();
-                (changed, changed)
-            }).await;
+            let taken = self
+                .store
+                .edit_line(session, move |line| {
+                    let changed = line.take(&id).is_some();
+                    (changed, changed)
+                })
+                .await;
             if matches!(taken, Ok(Some(true))) {
                 Box::pin(self.advance(state, session, ended)).await;
             }
@@ -1190,10 +1342,16 @@ impl Service {
         let mut input = line[index].clone();
         if !input.is_compaction() && input.keep_for_next() {
             let id = input.id.clone();
-            match self.store.edit_line(session, move |line| {
-                let Some(selected) = line.find_mut(&id) else { return (false, false) };
-                (true, selected.keep_for_next())
-            }).await {
+            match self
+                .store
+                .edit_line(session, move |line| {
+                    let Some(selected) = line.find_mut(&id) else {
+                        return (false, false);
+                    };
+                    (true, selected.keep_for_next())
+                })
+                .await
+            {
                 Ok(Some(true)) => {}
                 Ok(_) => return,
                 Err(error) => {
@@ -1218,7 +1376,7 @@ impl Service {
                 .start_compaction(state, session, folder, header.into_fields(), input)
                 .await;
         }
-        let note = input.metadata.clone();
+        let note = input.row_details();
         let setup = turn_setup(
             &self.settings.home,
             folder,
@@ -1237,7 +1395,7 @@ impl Service {
         let _ = self.events.send(InboxEvent::Delivered {
             session: session.to_owned(),
             id: input.id.clone(),
-            row: user(&input.prompt_as_sent()),
+            row: input.row(),
         });
         state.conversation(session).doing = Doing::Starting {
             stop: false,
@@ -1297,13 +1455,18 @@ impl Service {
                 None,
                 None,
                 &error,
-            ).await.is_ok();
+            )
+            .await
+            .is_ok();
             if written {
                 let id = input.id;
-                let _ = self.store.edit_line(session, move |line| {
-                    let removed = line.take(&id).is_some();
-                    ((), removed)
-                }).await;
+                let _ = self
+                    .store
+                    .edit_line(session, move |line| {
+                        let removed = line.take(&id).is_some();
+                        ((), removed)
+                    })
+                    .await;
             }
             return;
         }
@@ -1353,16 +1516,20 @@ impl Service {
                 Doing::Starting { id, .. } => Some(id.clone()),
                 _ => None,
             };
-            if let Err(error) = self.store.edit_line(&session, move |line| {
-                let mut changed = false;
-                for input in &mut line.inputs {
-                    if input.held && starting.as_deref() != Some(input.id.as_str()) {
-                        input.held = false;
-                        changed = true;
+            if let Err(error) = self
+                .store
+                .edit_line(&session, move |line| {
+                    let mut changed = false;
+                    for input in &mut line.inputs {
+                        if input.held && starting.as_deref() != Some(input.id.as_str()) {
+                            input.held = false;
+                            changed = true;
+                        }
                     }
-                }
-                ((), changed)
-            }).await {
+                    ((), changed)
+                })
+                .await
+            {
                 eprintln!("Kuvo could not release the kept messages in {session}: {error}");
             }
         }
