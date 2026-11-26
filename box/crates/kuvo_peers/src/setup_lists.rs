@@ -903,6 +903,12 @@ impl ResidentPeers {
         Ok(())
     }
 
+    pub fn bind_group_moves(&self, groups: Arc<dyn crate::moves::GroupMovePort>) {
+        if let Some((moves, _)) = &self.transfers {
+            moves.bind_groups(groups);
+        }
+    }
+
     pub async fn bind_agent_moves(&self, agents:crate::moves::AgentMoves)->io::Result<()> {
         if let Some((moves,_))=&self.transfers {
             moves.bind_agents(agents);

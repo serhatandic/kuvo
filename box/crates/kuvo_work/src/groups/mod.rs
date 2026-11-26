@@ -3,6 +3,7 @@ pub mod changes;
 pub mod clock;
 pub mod discussion;
 pub mod memory;
+mod move_port;
 pub mod named;
 pub mod news;
 pub mod peer;

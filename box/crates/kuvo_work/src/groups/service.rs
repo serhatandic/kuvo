@@ -111,6 +111,10 @@ impl Groups {
         self.0.changed.send_modify(|version| *version += 1);
     }
 
+    pub(super) fn local_bot_exists(&self, id: &str) -> bool {
+        crate::bots::here::BotHere::read(&self.0.home.join("bots"), id).is_some()
+    }
+
     pub fn members(&self) -> Vec<Member> {
         view::members(&self.0.home, self.0.network.as_ref())
     }
@@ -336,7 +340,9 @@ impl Groups {
                 && let Some(peer) = network.bot(&member.id)
             {
                 for chat in chats.iter().filter(|chat| {
-                    chat.record.group.members.contains(&member.id) && !chat.messages.is_empty()
+                    chat.record.status == super::store::Status::Active
+                        && chat.record.group.members.contains(&member.id)
+                        && !chat.messages.is_empty()
                 }) {
                     let group = &chat.record.group;
                     let memory = super::peer::MemoryGiven {
@@ -357,7 +363,15 @@ impl Groups {
                         transcript: Some(super::memory::transcript(chat, &names, &zone)),
                         time: chat.messages.last().map(|m| m.time.clone()),
                     };
-                    let _ = network.remember(peer.key, memory);
+                    // Don't send an older snapshot after source retirement
+                    // has removed its remote recap. The retired-source
+                    // operation holds this same lock while journaling forgets.
+                    let current = self.0.chats.read().await;
+                    if current.get(&group.id).is_some_and(|chat| {
+                        chat.snapshot().kept.record.status == super::store::Status::Active
+                    }) {
+                        let _ = network.remember(peer.key, memory);
+                    }
                 }
                 continue;
             }
@@ -499,6 +513,32 @@ impl Groups {
         self.changed();
         Ok(())
     }
+    /// Only the move driver's retired source calls this. A remote bot's
+    /// old-host recap is no longer authoritative; its seat is not touched.
+    /// Keep the held source available if the forget could not be journaled.
+    pub(super) async fn forget_old_peer_recaps(&self, id: &str) -> Result<(), changes::Error> {
+        let chats = self.0.chats.write().await;
+        let current = chats.get(id).ok_or_else(missing)?.snapshot();
+        if current.kept.record.status != super::store::Status::Held
+            || current.kept.record.restore_review
+        {
+            return Err(changes::Error {
+                status: http::StatusCode::CONFLICT,
+                message: "That chat is not held for its move.".into(),
+            });
+        }
+        if let Some(network) = &self.0.network {
+            for bot in &current.kept.record.group.members {
+                if let Some(peer) = network.bot(bot) {
+                    network
+                        .forget_memory(peer.key, bot, id)
+                        .map_err(unavailable)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub async fn release(&self, id: &str, operation: Option<String>) -> Result<(), changes::Error> {
         let chat = self.get(id).await?;
         let members = chat.snapshot().kept.record.group.members.clone();
@@ -529,6 +569,23 @@ impl Groups {
                 status: http::StatusCode::CONFLICT,
                 message: "This group belongs to another computer or is moving.".into(),
             });
+        }
+        if !matches!(request, Request::Viewed) {
+            let fences = kuvo_peers::moves::BackupFences::read(&self.0.home.join("run"))
+                .map_err(unavailable)?;
+            let here = self
+                .0
+                .peers
+                .view()
+                .roster
+                .here
+                .map(|key| kuvo_wire::keys::encode(&key));
+            if !fences.permits(id, |key| here.as_deref() == Some(key)) {
+                return Err(changes::Error {
+                    status: http::StatusCode::CONFLICT,
+                    message: "That chat is moving.".into(),
+                });
+            }
         }
         let deleting = matches!(request, Request::Delete);
         let editing = matches!(request, Request::Edit { .. });
