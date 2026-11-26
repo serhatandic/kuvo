@@ -973,8 +973,9 @@ impl Service {
                         return ((), line.take(&id).is_some());
                     }
                     if let Some(input) = line.inputs.iter_mut().find(|input| input.id == id) {
+                        let changed = !input.held;
                         input.held = true;
-                        return ((), true);
+                        return ((), changed);
                     }
                     ((), false)
                 })

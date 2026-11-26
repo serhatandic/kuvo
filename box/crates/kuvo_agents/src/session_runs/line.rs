@@ -421,8 +421,7 @@ impl Service {
         }
         // (Sent as the resident makes way: kept for the next, which sends it.)
         if state.closing {
-            input.held = true;
-            input.delivery = Delivery::Steer;
+            input.keep_for_next();
         }
         let conversation = state.conversation(session);
         let into = match &conversation.doing {
@@ -453,7 +452,12 @@ impl Service {
             Delivery::Queue
         };
         let token = handoff;
-        let saved = input.clone();
+        let mut saved = input.clone();
+        // The ordinary idle send is selected immediately. Keep its restart
+        // marker in the same durable write, not a second write at startup.
+        if nothing_runs && line.is_empty() && !saved.is_compaction() {
+            saved.keep_for_next();
+        }
         let accepted = self
             .store
             .edit_line(session, move |line| {
@@ -1331,9 +1335,32 @@ impl Service {
             return;
         }
         // The preparation owns this input, but the saved line is its durable
-        // handoff receipt until the writer records its message.
-        self.start_from_line(state, session, line[index].clone())
-            .await;
+        // handoff receipt until the writer records its message. An accepted
+        // input selected here must also go on after a resident exits before
+        // that row is written. Unselected (or explicitly held) inputs stay
+        // waiting; compaction is not resumed across a resident exit.
+        let mut input = line[index].clone();
+        if !input.is_compaction() && input.keep_for_next() {
+            let id = input.id.clone();
+            match self
+                .store
+                .edit_line(session, move |line| {
+                    let Some(selected) = line.find_mut(&id) else {
+                        return (false, false);
+                    };
+                    (true, selected.keep_for_next())
+                })
+                .await
+            {
+                Ok(Some(true)) => {}
+                Ok(_) => return,
+                Err(error) => {
+                    eprintln!("Kuvo could not keep the selected message in {session}: {error}");
+                    return;
+                }
+            }
+        }
+        self.start_from_line(state, session, input).await;
     }
 
     async fn start_from_line(&self, state: &mut State, session: &str, input: Input) {
@@ -1482,17 +1509,28 @@ impl Service {
             if !line.iter().any(|input| input.held) {
                 continue;
             }
-            let released = self
+            self.wake(state, &session).await;
+            // Do not clear the chosen message's restart marker before its
+            // durable user row; another exit can happen during this start.
+            let starting = match &state.conversation(&session).doing {
+                Doing::Starting { id, .. } => Some(id.clone()),
+                _ => None,
+            };
+            if let Err(error) = self
                 .store
-                .edit_line(&session, |line| {
+                .edit_line(&session, move |line| {
+                    let mut changed = false;
                     for input in &mut line.inputs {
-                        input.held = false;
+                        if input.held && starting.as_deref() != Some(input.id.as_str()) {
+                            input.held = false;
+                            changed = true;
+                        }
                     }
-                    ((), true)
+                    ((), changed)
                 })
-                .await;
-            if released.is_ok() {
-                self.wake(state, &session).await;
+                .await
+            {
+                eprintln!("Kuvo could not release the kept messages in {session}: {error}");
             }
         }
     }

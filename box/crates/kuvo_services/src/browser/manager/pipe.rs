@@ -114,15 +114,8 @@ impl Pipe {
         drop(guard);
         result
     }
-    #[cfg(unix)]
     pub async fn launch(home: &Path, build: &Path, sandbox: bool) -> io::Result<Self> {
         platform::launch(home, build, sandbox).await
-    }
-    #[cfg(not(unix))]
-    pub async fn launch(_home: &Path, _build: &Path, _sandbox: bool) -> io::Result<Self> {
-        Err(io::Error::other(
-            "The browser runs on Linux and macOS; this machine is win32.",
-        ))
     }
 }
 struct Pending {
@@ -135,12 +128,13 @@ impl Drop for Pending {
     }
 }
 
-#[cfg(unix)]
 mod platform {
     use super::*;
     use kuvo_os::process::{ChildGroup, Spawn, Stdio};
     use kuvo_store::files;
-    use std::{fs, path::PathBuf};
+    use std::fs;
+    #[cfg(unix)]
+    use std::path::PathBuf;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     const MAX_FRAME: usize = 80 << 20;
     pub async fn launch(home: &Path, build: &Path, sandbox: bool) -> io::Result<Pipe> {
@@ -151,7 +145,7 @@ mod platform {
         for folder in [&profile, &own_home, &temporary] {
             files::create_private_dirs(folder)?;
         }
-        let binary = ["chrome", "chrome-headless-shell"]
+        let binary = super::super::super::install::BROWSER_NAMES
             .into_iter()
             .map(|name| build.join(name))
             .find(|file| file.is_file())
@@ -204,6 +198,7 @@ mod platform {
             };
             spawn.env.insert(name.into(), path.into_os_string());
         }
+        #[cfg(unix)]
         if temporary.as_os_str().len() + "/org.chromium.Chromium.XXXXXX/SingletonSocket".len()
             <= if cfg!(target_os = "macos") { 103 } else { 107 }
         {
@@ -211,33 +206,46 @@ mod platform {
                 .env
                 .insert("TMPDIR".into(), temporary.into_os_string());
         }
-        let lib = build.join("lib");
-        let lib_env = std::env::join_paths(
-            std::iter::once(lib.clone()).chain(
-                std::env::var_os("LD_LIBRARY_PATH")
-                    .iter()
-                    .flat_map(std::env::split_paths),
-            ),
-        )
-        .map_err(io::Error::other)?;
-        spawn.env.insert("LD_LIBRARY_PATH".into(), lib_env);
-        spawn.env.insert(
-            "GIO_MODULE_DIR".into(),
-            lib.join("gio-modules").into_os_string(),
-        );
-        spawn
-            .env
-            .insert("GSETTINGS_BACKEND".into(), "memory".into());
-        let font_config = own_home.join("fonts.conf");
-        let xml = |p: PathBuf| {
-            p.to_string_lossy()
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-        };
-        files::write_secret(&font_config,format!("<?xml version=\"1.0\"?><!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\"><fontconfig><dir>{}</dir><include ignore_missing=\"yes\">/etc/fonts/fonts.conf</include><cachedir>{}</cachedir></fontconfig>",xml(build.join("fonts")),xml(own_home.join(".cache/fontconfig"))).as_bytes())?;
-        spawn
-            .env
-            .insert("FONTCONFIG_FILE".into(), font_config.into_os_string());
+        #[cfg(unix)]
+        {
+            let lib = build.join("lib");
+            let lib_env = std::env::join_paths(
+                std::iter::once(lib.clone()).chain(
+                    std::env::var_os("LD_LIBRARY_PATH")
+                        .iter()
+                        .flat_map(std::env::split_paths),
+                ),
+            )
+            .map_err(io::Error::other)?;
+            spawn.env.insert("LD_LIBRARY_PATH".into(), lib_env);
+            spawn.env.insert(
+                "GIO_MODULE_DIR".into(),
+                lib.join("gio-modules").into_os_string(),
+            );
+            spawn
+                .env
+                .insert("GSETTINGS_BACKEND".into(), "memory".into());
+            let font_config = own_home.join("fonts.conf");
+            let xml = |p: PathBuf| {
+                p.to_string_lossy()
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+            };
+            files::write_secret(&font_config,format!("<?xml version=\"1.0\"?><!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\"><fontconfig><dir>{}</dir><include ignore_missing=\"yes\">/etc/fonts/fonts.conf</include><cachedir>{}</cachedir></fontconfig>",xml(build.join("fonts")),xml(own_home.join(".cache/fontconfig"))).as_bytes())?;
+            spawn
+                .env
+                .insert("FONTCONFIG_FILE".into(), font_config.into_os_string());
+        }
+        #[cfg(windows)]
+        for (name, path) in [
+            ("USERPROFILE", &own_home),
+            ("LOCALAPPDATA", &own_home),
+            ("APPDATA", &own_home),
+            ("TEMP", &temporary),
+            ("TMP", &temporary),
+        ] {
+            spawn.env.insert(name.into(), path.clone().into_os_string());
+        }
         spawn.env.remove(std::ffi::OsStr::new("BUN_BE_BUN"));
         files::write_secret(&home.join("run/browser.log"), b"")?;
         let log = fs::OpenOptions::new()
@@ -277,8 +285,8 @@ mod platform {
     }
     async fn run(
         mut child: ChildGroup,
-        mut input: tokio::net::unix::pipe::Sender,
-        output: tokio::net::unix::pipe::Receiver,
+        mut input: impl tokio::io::AsyncWrite + Unpin,
+        output: impl tokio::io::AsyncRead + Unpin,
         mut commands: mpsc::Receiver<Command>,
         events: broadcast::Sender<Event>,
         stop: CancellationToken,
@@ -299,7 +307,7 @@ mod platform {
                         let id=request.id;
                         let Ok(mut bytes)=serde_json::to_vec(&request) else{let _=reply.send(Err(io::Error::other("Couldn't encode the browser call.")));continue;};
                         bytes.push(0);
-                        let sent=tokio::select!{sent=input.write_all(&bytes)=>sent,()=stop.cancelled()=>break};
+                        let sent=tokio::select!{sent=async {input.write_all(&bytes).await?; input.flush().await}=>sent,()=stop.cancelled()=>break};
                         if sent.is_err(){break;}
                         pending.insert(id,reply);
                     },
