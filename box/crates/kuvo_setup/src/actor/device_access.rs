@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use sha2::Sha256;
 use tokio::{sync::oneshot, time::Instant};
 
-use super::{Command, Owner, Request, Response, SetupHandle};
+use super::{Command, Owner, Response, SetupHandle};
 use crate::{
     Error, Receipt, SharedKind,
     edits::Submitter,
@@ -177,15 +177,9 @@ impl SetupHandle {
             change,
         };
         mutation.validate()?;
-        let (reply, answer) = oneshot::channel();
-        self.inbox
-            .send(Request {
-                command: Command::DeviceChange(mutation),
-                reply,
-            })
-            .await
-            .map_err(|_| Error::Conflict)?;
-        let saved = answer.await.map_err(|_| Error::Conflict)??;
+        let saved = self
+            .ask(Command::DeviceChange(mutation), || Error::Conflict)
+            .await?;
         serde_json::from_value(saved.value).map_err(|_| Error::Invalid("device save reply"))
     }
 }
