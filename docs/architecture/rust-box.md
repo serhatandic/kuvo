@@ -475,8 +475,10 @@ work happens, not which computer owns it or the route shapes:
 
 - **Agent accounts and model lists:** Codex reads its native sign-in metadata and its last catalog
   without starting an app-server; it refreshes the catalog when the app-server starts for work or
-  a sign-in completes. On first use it can read Codex's own model cache; without either cache the
-  catalog is incomplete (the resident must not pretend an unlisted model has gone). Claude reads
+  a sign-in completes. On first use it can read Codex's own model cache, an incomplete catalog
+  (the resident must not pretend an unlisted model has gone); with neither, the first ask for a
+  signed-in account starts the app-server once to list. Opening a picker starts nothing more.
+  Claude reads
   native sign-in metadata and a saved catalog, or offers its usual provisional models. Its first
   real turn or sign-in discovers the complete catalog and context limits. Both keep disposable,
   per-account catalogs under `run/agents` across resident restarts. The Rust-only timing cases in

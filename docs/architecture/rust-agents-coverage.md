@@ -1404,6 +1404,27 @@ callers still look a conversation up in the engine only, so a coding agent's
 conversation reaches it once 5.1 counts those conversations as someone's work.
 Both boxes pass for Codex (agents-codex) and Claude Code (agents-claude-turns).
 
+### Listing models
+
+With no list kept and no usable `models_cache.json`, the first ask for a
+signed-in account starts the app-server, lists with `model/list` and keeps the
+list; it then stops when idle, as any other. Asks made while it starts share
+that one start. If it fails, the account is `unavailable` in the picker, as in
+the reference, and a later ask tries again.
+
+Deliberate difference, to cost nothing while idle: the app sends `refresh=1`
+each time a model picker opens (no button asks for a new list), and the
+reference then starts its app-server and removes Codex's `models_cache.json`.
+Rust lists afresh only where an app-server already runs, otherwise answers from
+the kept list or Codex's cache, and never removes that cache. agents-codex
+covers both boxes' first list; Rust only for a Codex that won't start (the
+reference also starts one to read the account) and for what opening a picker
+leaves alone.
+
+Seen once (11-26, Mac under load): agents-codex "Stop on a session someone
+started ends its turn and what it left running" on the TypeScript box timed out
+waiting for Codex to be told to end what it left running; it passed rerun.
+
 ### TypeScript scenarios
 
 Numbers follow source order in [codex.test.ts](../../box/test/agents/codex.test.ts): its 121

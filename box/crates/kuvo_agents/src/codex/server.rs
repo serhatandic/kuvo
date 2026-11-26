@@ -410,7 +410,7 @@ impl Shared {
     fn refresh_catalog(self: &Arc<Self>, server: Arc<Server>) {
         let shared = self.clone();
         tokio::spawn(async move {
-            let _ = shared.account.refresh_models(&shared, &server, false).await;
+            let _ = shared.account.refresh_models(&shared, &server).await;
         });
     }
 
