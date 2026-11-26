@@ -774,7 +774,12 @@ async function moveRetired(computer, id, logs, wait = 20000) {
     });
   } catch (error) {
     const active = fs.existsSync(journal) ? readJSON(journal) : null;
-    throw new Error(`The move ${id} did not settle (${active?.stage}/${active?.step}, generation ${active?.generation})\n${logs()}`, { cause: error });
+    let remaining = [];
+    if (active?.lane) {
+      const source = path.join(computer.home, "agents/sessions", active.thing);
+      try { remaining = fs.readdirSync(source); } catch {}
+    }
+    throw new Error(`The move ${id} did not settle (${active?.stage}/${active?.step}, generation ${active?.generation})\nRemaining conversation files: ${remaining.join(", ")}\n${logs()}`, { cause: error });
   }
 }
 
@@ -848,6 +853,9 @@ test("a Codex conversation brings its native rollout and portable rows to anothe
   }, () => targetProcess.log() + "\n" + srcProcess.log(), 60000);
   assert.equal(returned.state, "done", JSON.stringify(returned));
   await moveRetired(target, back.json.move.id, () => targetProcess.log() + "\n" + srcProcess.log());
+  const closed = fs.readFileSync(heard, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line))
+    .some(line => line.message?.method === "thread/unsubscribe" && line.message.params?.threadId === native);
+  assert.ok(closed, "The source's native conversation was not closed before carrying it back.");
   assert.equal(fs.readFileSync(path.join(source.env.CODEX_HOME, relative), "utf8"), later);
   assert.match((await source.agents.rows(src, id)).find(row => row.id === "msg_second")?.text ?? "", /^Carry on(?:\n|$)/);
 });

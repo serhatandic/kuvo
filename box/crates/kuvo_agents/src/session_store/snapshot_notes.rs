@@ -2,13 +2,14 @@
 //! trees and ignored paths live in the shared repository's own object store.
 
 use super::{SessionStore, TRANSCRIPT, open_transcript, read_agent, write_messages};
-use kuvo_store::files;
+use kuvo_store::{files, sqlite};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, ErrorKind},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -208,7 +209,7 @@ impl SessionStore {
             let db = folder.join(TRANSCRIPT);
             let missing = || io::Error::new(ErrorKind::NotFound, "No such message of yours.");
             if db.exists() {
-                let db = open_transcript(&db)?;
+                let db = sqlite::open_agent_index(&db, Duration::from_secs(1)).map_err(io::Error::other)?;
                 let body: String = db.query_row("SELECT body FROM message WHERE id=?1", [&message], |row| row.get(0)).map_err(|_| missing())?;
                 let row: Value = serde_json::from_str(&body)?;
                 if row["type"] != "user" { return Err(missing()); }

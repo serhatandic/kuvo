@@ -645,6 +645,7 @@ pub async fn run(
         let groups = kuvo_work::groups::service::Groups::open(
             home, seats, bots.clone(), peers.reader(), work.notices.clone(), network,
         );
+        peers.bind_group_moves(Arc::new(groups.clone()));
         kuvo_work::groups::routes::register(&mut routes, groups);
     }
     let bots_follow_engine = bots.follow_engine();
