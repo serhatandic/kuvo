@@ -203,12 +203,14 @@ impl Service {
         let header = self.store.read(session).await.ok()??;
         let folder = header.directory().map(PathBuf::from)?;
         let fields = header.into_fields();
+        // (One of OpenCode's models runs on its one account: `Provider::of_model`.)
         let runs_on = fields
             .get("model")
             .and_then(|model| model.get("providerID"))
-            .and_then(Value::as_str);
+            .and_then(Value::as_str)
+            .and_then(Provider::of_model);
         if fields.get("parentID").is_some_and(|parent| !parent.is_null())
-            || runs_on != Some(provider.to_string().as_str())
+            || runs_on.as_ref() != Some(provider)
         {
             return None;
         }
@@ -236,6 +238,14 @@ impl Service {
     /// turns go on in held agents.
     pub(super) async fn hand_over(&self, state: &mut State, held: &BTreeSet<String>) -> Handover {
         state.closing = true;
+        // (With those its agents carry on themselves, outside a holder: OpenCode's on its server.)
+        let mut held = held.clone();
+        for entry in self.agents.roster().all() {
+            if let Ok(turns) = entry.agent.carried_turns().await {
+                held.extend(turns.into_iter().map(|turn| turn.session));
+            }
+        }
+        let held = &held;
         if let Err(error) = self.asks.keep_unanswered().await {
             eprintln!("Kuvo could not keep the agents' asks for the next resident: {error}");
         }
