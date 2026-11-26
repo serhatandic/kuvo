@@ -5,7 +5,6 @@ use kuvo_os::timer_fires::{self, Timer};
 use super::{Doing, Service, State};
 use crate::{
     accounts::Provider,
-    inbox::Delivery,
     live_asks::AskKey,
     permissions::Allowance,
     runtime::AdoptedTurn,
@@ -279,9 +278,7 @@ impl Service {
                         {
                             continue;
                         }
-                        input.held = true;
-                        input.delivery = Delivery::Steer;
-                        kept = true;
+                        kept |= input.keep_for_next();
                     }
                     ((), kept)
                 })
