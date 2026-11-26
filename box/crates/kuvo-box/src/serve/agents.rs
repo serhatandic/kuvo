@@ -39,6 +39,7 @@ pub(super) mod rows;
 pub(super) mod sessions;
 pub(super) mod shells;
 pub(super) mod tools;
+pub(super) mod side_questions;
 pub(super) mod turns;
 
 /// What a resident making way leaves for the next about the coding agents'

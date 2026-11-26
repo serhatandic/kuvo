@@ -342,6 +342,12 @@ impl Background {
         self.read(|state| state.children.keys().cloned().collect())
     }
 
+    pub(crate) fn set_child_background(&self, id: &str, background: bool) {
+        self.change(|state| {
+            if let Some(child) = state.children.get_mut(id) { child.background = background; }
+        });
+    }
+
     pub(crate) fn stop_children(&self, parent: &str) {
         self.read(|state| {
             for child in state.children.values().filter(|child| child.parent == parent) {

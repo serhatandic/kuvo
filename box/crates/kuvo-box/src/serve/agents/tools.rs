@@ -13,7 +13,7 @@ use kuvo_engine::Engine;
 use serde_json::Value;
 use std::{future::Future, io, path::Path, pin::Pin, sync::Arc, time::Duration};
 
-struct EnginePort(Engine);
+pub(in crate::serve) struct EnginePort(pub Engine);
 
 impl EngineApi for EnginePort {
     fn call<'a>(
