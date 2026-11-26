@@ -24,6 +24,12 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+const WINDOWS_PIN: &str = include_str!("install/windows.json");
+#[cfg(windows)]
+pub(super) const BROWSER_NAMES: [&str; 2] = ["chrome.exe", "chrome-headless-shell.exe"];
+#[cfg(unix)]
+pub(super) const BROWSER_NAMES: [&str; 2] = ["chrome", "chrome-headless-shell"];
+
 const MAC_PIN: &str = include_str!("../../../../src/link/browser/mac.json");
 const LINUX_PIN: &str = include_str!("../../../../src/link/browser/linux.json");
 const MAC_LAUNCHER: &str = "#!/bin/sh\nexec \"$(dirname \"$0\")/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing\" \"$@\"\n";
@@ -48,6 +54,7 @@ struct Pin {
     id: String,
     arch: String,
     mac: bool,
+    linux: bool,
     chrome: Chrome,
     packages: Vec<Package>,
 }
@@ -56,7 +63,7 @@ impl Pin {
         let system = if !real {
             std::env::var("KUVO_BROWSER_SYSTEM")
                 .ok()
-                .filter(|s| matches!(s.as_str(), "darwin" | "linux"))
+                .filter(|s| matches!(s.as_str(), "darwin" | "linux" | "win32"))
         } else {
             None
         };
@@ -69,7 +76,7 @@ impl Pin {
         });
         let mac = match system {
             "darwin" => true,
-            "linux" => false,
+            "linux" | "win32" => false,
             other => {
                 return Err(format!(
                     "The browser runs on Linux and macOS; this machine is {other}."
@@ -77,7 +84,7 @@ impl Pin {
             }
         };
         let arch = std::env::consts::ARCH;
-        if !matches!(arch, "aarch64" | "x86_64") {
+        if !matches!(arch, "aarch64" | "x86_64") || (system == "win32" && arch != "x86_64") {
             return Err(format!(
                 "The browser runs on machines with x86-64 or ARM64 processors; this one is {arch}."
             ));
@@ -89,8 +96,12 @@ impl Pin {
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
             .and_then(|v| v.get(system).cloned());
         let pin = fixture.unwrap_or_else(|| {
-            serde_json::from_str(if mac { MAC_PIN } else { LINUX_PIN })
-                .expect("built-in browser pins")
+            serde_json::from_str(match system {
+                "darwin" => MAC_PIN,
+                "win32" => WINDOWS_PIN,
+                _ => LINUX_PIN,
+            })
+            .expect("built-in browser pins")
         });
         let version = pin["chromium"]["version"]
             .as_str()
@@ -103,7 +114,7 @@ impl Pin {
         let id = format!("{version}-{}{}", if mac { "mac-" } else { "" }, &hash[..8]);
         let chrome =
             serde_json::from_value(pin["chromium"][arch].clone()).map_err(|e| e.to_string())?;
-        let packages = if mac {
+        let packages = if system != "linux" {
             vec![]
         } else {
             serde_json::from_value(pin["packages"][arch].clone()).map_err(|e| e.to_string())?
@@ -113,6 +124,7 @@ impl Pin {
             id,
             arch: arch.into(),
             mac,
+            linux: system == "linux",
             chrome,
             packages,
         })
@@ -178,7 +190,7 @@ fn at_least(a: &str, b: &str) -> bool {
         .is_none_or(|c| c.is_gt())
 }
 fn has_browser(folder: &Path) -> bool {
-    ["chrome", "chrome-headless-shell"].iter().any(|name| {
+    BROWSER_NAMES.iter().any(|name| {
         fs::metadata(folder.join(name)).is_ok_and(|m| {
             #[cfg(unix)]
             {
@@ -193,7 +205,24 @@ fn has_browser(folder: &Path) -> bool {
     })
 }
 fn in_use(folder: &Path) -> Option<(PathBuf, String)> {
-    let build = folder.join("current").canonicalize().ok()?;
+    let current = folder.join("current");
+    #[cfg(windows)]
+    let current = if current.is_file() {
+        let id = files::text_of(&current)?;
+        let id = id.trim();
+        if id.is_empty()
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+            || matches!(id, "." | "..")
+        {
+            return None;
+        }
+        folder.join(id)
+    } else {
+        current
+    };
+    let build = current.canonicalize().ok()?;
     if !has_browser(&build) {
         return None;
     }
@@ -622,7 +651,7 @@ async fn install(
             (needed as f64 / 1e8).ceil() / 10.0
         )));
     }
-    if !pin.mac && pin.packages.is_empty() {
+    if pin.linux && pin.packages.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "This build of Kuvo Code has no browser for this machine.",
@@ -731,6 +760,12 @@ fn put_build(
     ] {
         fs::create_dir_all(part)?;
     }
+    // Renaming an NTFS entry can keep its old ACL. Give the unpacked assets
+    // and the final build the same capability-only read/execute permissions.
+    #[cfg(windows)]
+    for folder in [&bundle, &unpacked] {
+        kuvo_os::windows::chrome_build_folder(folder)?;
+    }
     for (_, package) in packages {
         archive::package(&package, &bundle)?;
     }
@@ -791,17 +826,22 @@ fn put_build(
         files::remove_tree_synced(&target)?;
         fs::rename(&bundle, &target)?;
     }
-    let link = folder.join(format!(".current-{}", std::process::id()));
-    files::remove_file_synced(&link)?;
-    archive::link(Path::new(id), &link)?;
-    let current = folder.join("current");
-    if fs::symlink_metadata(&current).is_ok_and(|m| m.is_dir())
-        && has_browser(&current)
-        && !running(&current)
+    #[cfg(windows)]
+    files::write_atomic(&folder.join("current"), id.as_bytes())?;
+    #[cfg(unix)]
     {
-        files::remove_tree_synced(&current)?;
+        let link = folder.join(format!(".current-{}", std::process::id()));
+        files::remove_file_synced(&link)?;
+        archive::link(Path::new(id), &link)?;
+        let current = folder.join("current");
+        if fs::symlink_metadata(&current).is_ok_and(|m| m.is_dir())
+            && has_browser(&current)
+            && !running(&current)
+        {
+            files::remove_tree_synced(&current)?;
+        }
+        fs::rename(&link, &current)?;
     }
-    fs::rename(&link, &current)?;
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
         if entry.file_name() != id
@@ -851,6 +891,6 @@ fn running(build: &Path) -> bool {
     #[cfg(not(unix))]
     {
         let _ = prefix;
-        true
+        kuvo_os::process::program_running_in(build)
     }
 }

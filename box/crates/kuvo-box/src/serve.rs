@@ -1096,7 +1096,7 @@ fn info(
     ];
     if !is_mac {
         features.push("browser");
-        if !cfg!(windows) { features.push("browser.view"); }
+        features.push("browser.view");
         features.push("engine.start");
     }
     features.extend_from_slice(kuvo_peers::routes::FEATURES);

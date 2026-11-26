@@ -139,6 +139,7 @@ impl Living {
         let sandbox = true;
         let pipe = match Pipe::launch(&home, &build, sandbox).await {
             Ok(pipe) => pipe,
+            #[cfg(unix)]
             Err(first) if sandbox => {
                 let log = files::text_of(&home.join("run/browser.log")).unwrap_or_default();
                 let without = log.contains("No usable sandbox")
@@ -150,7 +151,7 @@ impl Living {
             }
             Err(error) => return Err(error),
         };
-        let download_folder = home.join("browser/downloads");
+        let download_folder = home.join("browser").join("downloads");
         files::create_private_dirs(&download_folder)?;
         // A machine browser has no previous Mac panel to take in.
         let taken = home.join("browser/app-data-read");
@@ -792,6 +793,12 @@ impl Living {
                             params["size"] = event.params["totalBytes"].clone();
                             self.tell("Kuvo.downloaded", params);
                         } else {
+                            eprintln!(
+                                "Browser download ended {} ({}/{} bytes) without a kept file",
+                                event.params["state"],
+                                event.params["receivedBytes"],
+                                event.params["totalBytes"]
+                            );
                             self.tell(
                                 "Kuvo.downloadFailed",
                                 download_params(&name, session.as_deref()),
@@ -1142,7 +1149,10 @@ fn finish_download(folder: &Path, guid: &str, name: &str) -> Option<PathBuf> {
             format!("{stem} {n}{extension}")
         });
         if !target.exists() {
-            fs::rename(folder.join(guid), &target).ok()?;
+            if let Err(error) = fs::rename(folder.join(guid), &target) {
+                eprintln!("Couldn't keep a completed browser download: {error}");
+                return None;
+            }
             return Some(target);
         }
     }
