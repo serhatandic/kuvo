@@ -268,6 +268,16 @@ impl Agent for Acp {
     fn open_thread(&self, context: SessionContext) -> AdapterCall<'_, Arc<dyn Thread>> {
         Box::pin(async move { Ok(Arc::new(self.thread(context).await) as Arc<dyn Thread>) })
     }
+    fn close_thread(&self, session: &str) -> AdapterCall<'_, ()> {
+        let session = session.to_owned();
+        Box::pin(async move {
+            let thread = self.threads.lock().await.remove(&session);
+            match thread {
+                Some(thread) => thread.close(false).await,
+                None => Ok(()),
+            }
+        })
+    }
 }
 
 impl Adoption for Acp {

@@ -3,7 +3,13 @@
 use crate::format;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
-use std::{path::Path, time::Duration};
+use std::{
+    fs::File,
+    io,
+    ops::{Deref, DerefMut},
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -13,6 +19,10 @@ pub enum Error {
         path: std::path::PathBuf,
         source: rusqlite::Error,
     },
+    #[error("The coding-agent conversation at {} is being retired", .0.display())]
+    Retiring(PathBuf),
+    #[error(transparent)]
+    ReadLease(#[from] io::Error),
     #[error(transparent)]
     Sql(#[from] rusqlite::Error),
     #[error(transparent)]
@@ -26,6 +36,64 @@ pub enum Error {
 
 pub fn open_index(path: &Path, busy: Duration) -> Result<Connection, Error> {
     connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY, busy)
+}
+
+/// A transcript reader owns a shared lease for the lifetime of the connection.
+/// A separate lock file stays stable across a move away and back, and is never carried.
+pub struct AgentIndex {
+    connection: Connection,
+    _lease: File,
+}
+impl Deref for AgentIndex {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.connection
+    }
+}
+impl DerefMut for AgentIndex {
+    fn deref_mut(&mut self) -> &mut Connection {
+        &mut self.connection
+    }
+}
+
+fn transcript_lease(folder: &Path) -> io::Result<PathBuf> {
+    let id = folder
+        .file_name()
+        .and_then(|id| id.to_str())
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let root = folder
+        .parent()
+        .ok_or(io::ErrorKind::InvalidInput)?
+        .join(".transcript-readers");
+    std::fs::create_dir_all(&root)?;
+    Ok(root.join(id))
+}
+
+pub fn open_agent_index(path: &Path, busy: Duration) -> Result<AgentIndex, Error> {
+    let folder = path
+        .parent()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let lease =
+        crate::locks::try_shared_file_lock(&transcript_lease(folder)?).map_err(|error| {
+            if error.kind() == io::ErrorKind::WouldBlock {
+                Error::Retiring(folder.to_owned())
+            } else {
+                Error::ReadLease(error)
+            }
+        })?;
+    // The connection drops before the lease, including on error paths.
+    let connection = open_index(path, busy)?;
+    Ok(AgentIndex {
+        connection,
+        _lease: lease,
+    })
+}
+
+/// Its caller has fenced writes. Drain every reader, then hold exclusive access
+/// until the tree is gone; a fresh read cannot reopen SQLite during retirement.
+pub fn retire_agent_session(folder: &Path) -> io::Result<()> {
+    let _lease = crate::locks::file_lock(&transcript_lease(folder)?)?;
+    crate::files::remove_tree_synced(folder)
 }
 
 /// A closed maker database in WAL mode can lack its shared-memory side file.

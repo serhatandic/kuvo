@@ -45,7 +45,7 @@ pub fn saved_messages(folder: &Path) -> Vec<Value> {
     // these two readers need, without all the tool results and inline pictures.
     let current = folder.join("messages-v1.sqlite");
     if current.is_file() {
-        if let Ok(conn) = kuvo_store::sqlite::open_index(&current, std::time::Duration::from_secs(1))
+        if let Ok(conn) = kuvo_store::sqlite::open_agent_index(&current, std::time::Duration::from_secs(1))
             && let Ok(mut stmt) = conn.prepare("SELECT artifacts FROM message WHERE artifacts IS NOT NULL ORDER BY position")
             && let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0))
         {
@@ -55,7 +55,7 @@ pub fn saved_messages(folder: &Path) -> Vec<Value> {
     }
     let sqlite_path = folder.join("transcript-v1.sqlite");
     if sqlite_path.is_file()
-        && let Ok(conn) = rusqlite::Connection::open_with_flags(&sqlite_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        && let Ok(conn) = kuvo_store::sqlite::open_agent_index(&sqlite_path, std::time::Duration::from_secs(1))
         && let Ok(mut stmt) = conn.prepare("SELECT body FROM messages ORDER BY seq ASC")
         && let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0))
     {
