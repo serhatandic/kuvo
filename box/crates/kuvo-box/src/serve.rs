@@ -88,7 +88,8 @@ pub async fn run(
     let (tools, browser_tools) =
         agents::tools::relay(home, engine.clone(), kind == ComputerKind::Mac).await?;
     let feed = kuvo_agents::feed::Feed::default();
-    let factories = agents::factories(home, &tools, &feed).await;
+    let opencode = agents::opencode_server(home, &tools);
+    let factories = agents::factories(home, &tools, &feed, opencode.clone()).await;
     let resident_agents = if factories.is_empty() {
         None
     } else {
@@ -199,6 +200,11 @@ pub async fn run(
         .with_model_stars(Arc::new(super::model_stars::SetupStars(setup.handle())))
         .with_peer_waiting(waiting_source)
         .with_external_asks(Arc::new(super::vault_asks::VaultAsks::new(vault.clone())));
+    // (OpenCode's models and sign-ins read on its one server, the agent's.)
+    let engine = match opencode.clone() {
+        Some(server) => engine.with_opencode_server(Arc::new(agents::OpenCodePort(server))),
+        None => engine,
+    };
     let agent_shutdown = resident_agents.as_ref().map(|(_, agents)| agents.clone());
     let menu_limits = kuvo_services::limits_menu::MenuLimits::default();
     let usage_settings =
@@ -990,6 +996,13 @@ pub async fn run(
         } else if let Err(error) = runtime.holders().stop_all().await {
             eprintln!("Kuvo could not stop the coding agents: {error}");
         }
+    }
+    // (OpenCode's server goes on for the next resident, as the agents' holders do; stopping for
+    // good, it stops with it.)
+    if let Some(server) = &opencode
+        && !kuvo_keeper::next_resident_coming(home)
+    {
+        server.stop().await;
     }
     tools.shutdown().await;
     browser_task.stop().await;

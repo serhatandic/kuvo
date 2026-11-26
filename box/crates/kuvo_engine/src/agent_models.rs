@@ -70,6 +70,11 @@ struct OfferedAccount<'a> {
 }
 
 impl AgentCatalog {
+    /// Whether `provider` is one of the coding agents' own accounts.
+    pub(crate) fn has_account(&self, provider: &str) -> bool {
+        self.account(provider).is_some()
+    }
+
     fn account(&self, provider: &str) -> Option<&ModelAccount> {
         self.accounts
             .iter()

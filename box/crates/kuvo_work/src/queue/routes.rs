@@ -79,6 +79,7 @@ pub async fn register(
         store.root.with_file_name("github-sign-in"),
         sign_in_directory,
     )
+    .with_engine(engine.clone())
     .register(registry);
     let lists = Views {
         github: github.clone(),

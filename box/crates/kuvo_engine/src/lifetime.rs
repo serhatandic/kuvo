@@ -63,6 +63,7 @@ pub struct Engine {
     pub(crate) agent_sessions: Option<std::sync::Arc<dyn crate::AgentSessionSource>>,
     pub(crate) worktree_git: Option<std::sync::Arc<dyn crate::WorktreeGit>>,
     pub(crate) model_stars: Option<std::sync::Arc<dyn crate::ModelStarSource>>,
+    pub(crate) opencode_server: Option<std::sync::Arc<dyn crate::OpenCodeServer>>,
     pub(crate) external_asks: Option<std::sync::Arc<dyn crate::ExternalAsks>>,
     pub(crate) ownership: Option<std::sync::Arc<dyn crate::SessionOwnership>>,
     pub(crate) peer_waiting:
@@ -102,6 +103,14 @@ pub(crate) struct Lease {
     pub record: Record,
     commands: Option<mpsc::UnboundedSender<Command>>,
     started_for_install: Option<ProcessIdentity>,
+    /// A use of the OpenCode agent's server, let go with the lease.
+    _held: Option<Box<dyn std::any::Any + Send + Sync>>,
+}
+
+impl Lease {
+    pub(crate) fn held(record: Record, held: Box<dyn std::any::Any + Send + Sync>) -> Self {
+        Self { record, commands: None, started_for_install: None, _held: Some(held) }
+    }
 }
 
 impl Drop for Lease {
@@ -204,6 +213,7 @@ impl Engine {
             agent_sessions: None,
             worktree_git: None,
             model_stars: None,
+            opencode_server: None,
             external_asks: None,
             ownership: None,
             peer_waiting: None,
@@ -243,6 +253,15 @@ impl Engine {
 
     pub(crate) async fn acquire(&self, demand: Demand) -> Option<Lease> {
         self.request_lease(demand, LeaseUse::Resident).await
+    }
+
+    /// A lease for OpenCode's own lists, settings and sign-ins: its one server (the agent's) where
+    /// that runs or starts, else an engine the engine place has already (an older box's).
+    pub(crate) async fn opencode(&self, demand: Demand) -> Option<Lease> {
+        if let Some(Some(lease)) = self.server_lease(demand == Demand::Start).await {
+            return Some(lease);
+        }
+        self.acquire(demand).await
     }
 
     async fn request_lease(&self, demand: Demand, purpose: LeaseUse) -> Option<Lease> {
@@ -562,6 +581,7 @@ impl Supervisor {
                     record: worker.record.clone(),
                     commands,
                     started_for_install,
+                    _held: None,
                 }
             });
         if lease.as_ref().is_some_and(|lease| lease.commands.is_some()) {

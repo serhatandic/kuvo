@@ -1,6 +1,6 @@
 // OpenCode conversations as the app reaches them (`kuvo/sessions`, its asks, and the messages under
 // the prefix `location` names), on the pinned OpenCode with a labelled stand-in model. The reference
-// box runs them on its engine; the Rust box on the OpenCode agent (`opencode acp`). Both must give
+// box runs them on its engine; the Rust box on the OpenCode agent (on `opencode serve`). Both must give
 // the app the same: these cases assert only what it reads.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -232,10 +232,8 @@ describe("OpenCode conversations", { skip }, () => {
     await answered(id, "Heard both.");
   });
 
-  test("a letter to OpenCode interrupts the active prompt and reaches its conversation now", {
-    timeout: 90000, skip: binary.typescript && "The Rust box now uses Send Now for letters.",
-  }, async () => {
-    script.push({ hang: true }, messages => ({
+  test("a letter to OpenCode reaches it at its next step, without stopping the one it's on", { timeout: 90000 }, async () => {
+    script.push({ wait: "letter", text: "Still working." }, messages => ({
       text: JSON.stringify(messages).includes("A letter now.") ? "Heard letter." : "Missing letter.",
     }));
     const lead = await begin({ title: "Lead" });
@@ -246,8 +244,10 @@ describe("OpenCode conversations", { skip }, () => {
     const letter = await call("POST", "kuvo/agent-tools", { name: "send_message", session: lead, arguments: { to: id, text: "A letter now." } });
     assert.equal(letter.status, 200, letter.text);
     assert.equal(letter.json.delivery, "steered", letter.text);
-    await answered(id, "Heard letter.");
-    assert.equal(model.stopped, stopped + 1);
+    model.open("letter");
+    const rows = await answered(id, "Heard letter.");
+    assert.ok(said(rows).includes("Still working."), "The step it was on was cut off.");
+    assert.equal(model.stopped, stopped);
   });
 
   test("a next-step steer to OpenCode is delivered when its tool finishes, not at the end of its turn", {

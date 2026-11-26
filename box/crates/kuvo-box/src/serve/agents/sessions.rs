@@ -577,7 +577,14 @@ impl AgentSessionSource for Inventory {
                 .store
                 .message_page(id, None, u32::MAX, MessageOrder::OldestFirst)
                 .await?;
-            Ok(page.map(|page| page.messages))
+            if let Some(page) = page {
+                return Ok(Some(page.messages));
+            }
+            // (One of OpenCode's older ones, not yet opened: read where OpenCode keeps it.)
+            match &self.opencode {
+                Some(history) => history.transcript(id).await,
+                None => Ok(None),
+            }
         })
     }
 

@@ -20,6 +20,8 @@ const LIFETIME: Duration = Duration::from_secs(900);
 
 #[derive(Clone)]
 pub(in crate::queue) struct SignIn {
+    /// Where OpenCode's providers' sign-ins go (its server).
+    engine: Option<kuvo_engine::Engine>,
     temporary: PathBuf,
     directory: PathBuf,
     attempt: Arc<Mutex<Option<Attempt>>>,
@@ -188,8 +190,21 @@ impl SignIn {
         registry.register::<post_kuvo_sign_in_action::Spec, _, _>(Access::Any, move |call| {
             let service = service.clone();
             async move {
-                require_integration(&call.request.path)?;
                 let body: Value = serde_json::from_slice(&call.request.body).unwrap_or_default();
+                // (One of OpenCode's providers: on its server, started for it.)
+                if let Some(provider) = provider(&call.request.path)
+                    && let Some(engine) = &service.engine
+                {
+                    let action = Action::parse(&body).ok_or_else(|| {
+                        Refusal::new(StatusCode::BAD_REQUEST, "Name the sign-in action and what it needs.")
+                    })?;
+                    let (method, path, body) = action.request(&provider);
+                    let answer = engine
+                        .call_started(method, &path, body.as_ref(), Duration::from_secs(60))
+                        .await?;
+                    return typed(answer);
+                }
+                require_integration(&call.request.path)?;
                 if body["action"] != "cancel" {
                     return Err(Refusal::new(
                         StatusCode::BAD_REQUEST,
@@ -206,6 +221,7 @@ impl SignIn {
 
     pub fn new(temporary: PathBuf, directory: PathBuf) -> Self {
         Self {
+            engine: None,
             temporary,
             directory,
             attempt: Arc::default(),
@@ -215,6 +231,12 @@ impl SignIn {
                     .expect("device code"),
             ),
         }
+    }
+
+    /// OpenCode's providers' sign-ins go through `engine` (OpenCode's server).
+    pub fn with_engine(mut self, engine: kuvo_engine::Engine) -> Self {
+        self.engine = Some(engine);
+        self
     }
 
     pub fn located(&self, data: Value) -> Value {
@@ -500,6 +522,54 @@ fn query(url: &str, field: &str) -> Option<String> {
     let (_, input) = url.split_once('?')?;
     url::form_urlencoded::parse(input.as_bytes())
         .find_map(|(key, value)| (key == field).then(|| value.into_owned()))
+}
+
+/// One of OpenCode's providers named (not GitHub for Work Queue).
+fn provider(path: &str) -> Option<String> {
+    query(path, "integration").filter(|id| id != INTEGRATION && !id.is_empty())
+}
+
+/// What a sign-in action asks of one of OpenCode's providers.
+enum Action {
+    Cancel { attempt: String },
+    Complete { attempt: String, code: String },
+    AddKey { key: String, answer: Option<Value> },
+    External { method: String, answer: Option<Value> },
+}
+
+impl Action {
+    fn parse(body: &Value) -> Option<Self> {
+        let text = |key: &str| body[key].as_str().filter(|text| !text.is_empty()).map(str::to_owned);
+        let answer = body["answer"].is_object().then(|| body["answer"].clone());
+        Some(match body["action"].as_str()? {
+            "cancel" => Self::Cancel { attempt: text("attempt")? },
+            "complete" => Self::Complete { attempt: text("attempt")?, code: body["code"].as_str()?.to_owned() },
+            "addKey" => Self::AddKey { key: body["key"].as_str()?.to_owned(), answer },
+            "external" => Self::External { method: text("methodID")?, answer },
+            _ => return None,
+        })
+    }
+
+    /// Its request to OpenCode's own sign-in routes.
+    fn request(self, provider: &str) -> (http::Method, String, Option<Value>) {
+        let base = format!("api/integration/{}/connect", segment(provider));
+        let with = |mut body: Value, answer: Option<Value>| {
+            if let Some(answer) = answer {
+                body["answer"] = answer;
+            }
+            Some(body)
+        };
+        match self {
+            Self::Cancel { attempt } => (http::Method::DELETE, format!("{base}/oauth/{}", segment(&attempt)), None),
+            Self::Complete { attempt, code } => (http::Method::POST, format!("{base}/oauth/{}/complete", segment(&attempt)), Some(json!({"code": code}))),
+            Self::AddKey { key, answer } => (http::Method::POST, format!("{base}/key"), with(json!({"key": key}), answer)),
+            Self::External { method, answer } => (http::Method::POST, format!("{base}/external"), with(json!({"methodID": method}), answer)),
+        }
+    }
+}
+
+fn segment(text: &str) -> String {
+    percent_encoding::utf8_percent_encode(text, percent_encoding::NON_ALPHANUMERIC).to_string()
 }
 
 fn require_integration(path: &str) -> Result<(), Refusal> {

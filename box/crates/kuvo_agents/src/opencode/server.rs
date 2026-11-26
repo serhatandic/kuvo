@@ -1,0 +1,830 @@
+//! OpenCode's own server (`opencode serve`), one per computer: on a private loopback port with a
+//! random password, started only when something needs it (an OpenCode conversation, a sign-in, a
+//! model refresh) and stopped once nothing has used it for a while. Who uses it is counted in one
+//! place ([`Use`]); the stop is decided only in [`Inner::let_go`].
+//!
+//! It outlives the box that started it: its address is kept in `run/agents/opencode/server.json`,
+//! so the next box (after an update) takes it up as it runs.
+
+use std::{
+    ffi::OsString,
+    fs, io,
+    net::{Ipv4Addr, TcpListener},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex as Plain},
+    time::Duration,
+};
+
+use futures_util::StreamExt;
+use kuvo_os::process::{
+    AdoptedProcess, ChildGroup, Priority, ProcessIdentity, ProcessState, Spawn, Stdio,
+};
+use reqwest::Method;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::sync::{Mutex, broadcast};
+
+use super::OpenCodeProgram;
+
+/// As long as the engine kept OpenCode running unused.
+pub const IDLE: Duration = Duration::from_secs(600);
+/// How long it may take to answer once started.
+const READY: Duration = Duration::from_secs(30);
+/// A request's longest wait, unless it says otherwise.
+pub const WAIT: Duration = Duration::from_secs(30);
+/// Quiet for longer than its heartbeat: its feed is gone.
+const QUIET: Duration = Duration::from_secs(45);
+
+/// Where it listens, and its password.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Record {
+    pub pid: u32,
+    pub port: u16,
+    pub password: String,
+    pub version: String,
+    start_identity: String,
+    /// The subagents' settings it was started with (`agents`), none where it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agents: Option<Value>,
+}
+
+impl Record {
+    fn recovery_name(&self) -> String {
+        format!(
+            "kuvo-opencode-{}",
+            self.password.trim_start_matches("kuvo-")
+        )
+    }
+
+    pub fn url(&self, path: &str) -> String {
+        format!(
+            "http://127.0.0.1:{}/{}",
+            self.port,
+            path.trim_start_matches('/')
+        )
+    }
+}
+
+/// One of its events: what kind it is, its own name for it (`session.text.delta`…), and what it
+/// says.
+#[derive(Clone, Debug)]
+pub struct Event {
+    pub kind: Kind,
+    pub name: String,
+    pub data: Value,
+}
+
+impl Event {
+    fn own(kind: Kind) -> Self {
+        Self {
+            kind,
+            name: String::new(),
+            data: Value::Null,
+        }
+    }
+}
+
+/// The kinds of its events the box acts on, named once as it says them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Kind {
+    SessionCreated,
+    Renamed,
+    InboxDelivered,
+    StepStarted,
+    StepEnded,
+    StepFailed,
+    TextDelta,
+    TextEnded,
+    ReasoningDelta,
+    ReasoningEnded,
+    ToolInputStarted,
+    ToolInputDelta,
+    ToolCalled,
+    ToolProgress,
+    ToolSucceeded,
+    ToolFailed,
+    RetryScheduled,
+    CompactionStarted,
+    CompactionEnded,
+    CompactionFailed,
+    Succeeded,
+    Failed,
+    Interrupted,
+    PermissionAsked,
+    PermissionReplied,
+    FormCreated,
+    FormReplied,
+    FormCancelled,
+    /// The box's own: its feed came back after a drop (what happened meanwhile is to be asked).
+    Reconnected,
+    /// The box's own: the server ended.
+    Exited,
+    /// Another of its events (its catalog's, say), by its name only.
+    Other,
+}
+
+impl Kind {
+    pub fn of(name: &str) -> Self {
+        match name {
+            "session.created" => Self::SessionCreated,
+            "session.renamed" => Self::Renamed,
+            "session.inbox.delivered" => Self::InboxDelivered,
+            "session.step.started" => Self::StepStarted,
+            "session.step.ended" => Self::StepEnded,
+            "session.step.failed" => Self::StepFailed,
+            "session.text.delta" => Self::TextDelta,
+            "session.text.ended" => Self::TextEnded,
+            "session.reasoning.delta" => Self::ReasoningDelta,
+            "session.reasoning.ended" => Self::ReasoningEnded,
+            "session.tool.input.started" => Self::ToolInputStarted,
+            "session.tool.input.delta" => Self::ToolInputDelta,
+            "session.tool.called" => Self::ToolCalled,
+            "session.tool.progress" => Self::ToolProgress,
+            "session.tool.success" => Self::ToolSucceeded,
+            "session.tool.failed" => Self::ToolFailed,
+            "session.retry.scheduled" => Self::RetryScheduled,
+            "session.compaction.started" => Self::CompactionStarted,
+            "session.compaction.ended" => Self::CompactionEnded,
+            "session.compaction.failed" => Self::CompactionFailed,
+            "session.execution.succeeded" => Self::Succeeded,
+            "session.execution.failed" => Self::Failed,
+            "session.execution.interrupted" => Self::Interrupted,
+            "permission.asked" => Self::PermissionAsked,
+            "permission.replied" => Self::PermissionReplied,
+            "form.created" => Self::FormCreated,
+            "form.replied" => Self::FormReplied,
+            "form.cancelled" => Self::FormCancelled,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// A failed request: its status, where it answered.
+#[derive(Debug)]
+pub struct Failure {
+    pub status: Option<u16>,
+    pub message: String,
+}
+
+impl From<Failure> for io::Error {
+    fn from(failure: Failure) -> Self {
+        io::Error::other(failure.message)
+    }
+}
+
+/// The one server, shared by every OpenCode conversation, sign-in and refresh here.
+#[derive(Clone)]
+pub struct Server(Arc<Inner>);
+
+struct Inner {
+    folder: PathBuf,
+    root: PathBuf,
+    program: OpenCodeProgram,
+    /// Where Kuvo's tools are, given to it as one of its MCP servers when it starts.
+    relay: Plain<Option<crate::tool_relay::ToolRelay>>,
+    idle: Duration,
+    client: reqwest::Client,
+    state: Mutex<State>,
+    events: broadcast::Sender<Arc<Event>>,
+}
+
+#[derive(Default)]
+struct State {
+    running: Option<Running>,
+    /// Who uses it now.
+    users: usize,
+    /// Bumped each time it's used or let go, so a stop planned earlier doesn't happen.
+    epoch: u64,
+}
+
+struct Running {
+    record: Record,
+    process: Process,
+    feed: tokio::task::AbortHandle,
+}
+
+enum Process {
+    Spawned(ChildGroup),
+    Adopted(AdoptedProcess),
+}
+
+impl Process {
+    fn identity(&self) -> &ProcessIdentity {
+        match self {
+            Self::Spawned(child) => child.identity(),
+            Self::Adopted(child) => child.identity(),
+        }
+    }
+
+    fn alive(&self) -> bool {
+        match self {
+            Self::Spawned(child) => child.has_exited().is_ok_and(|exited| !exited),
+            Self::Adopted(child) => child.identity().state() == ProcessState::Live,
+        }
+    }
+
+    /// Stopped by its own PID (and what it started), after a grace to stop on its own.
+    fn stop(&mut self) -> io::Result<()> {
+        let grace = if cfg!(windows) {
+            Duration::ZERO
+        } else {
+            Duration::from_secs(5)
+        };
+        match self {
+            Self::Spawned(child) => child.stop(grace, |_| {}).map(|_| ()),
+            Self::Adopted(child) => child.stop(grace),
+        }
+    }
+
+    fn keep_running(&mut self) {
+        if let Self::Spawned(child) = self {
+            child.leave_running_on_drop();
+        }
+    }
+}
+
+/// Its use by one conversation, sign-in or refresh: it runs while any is held.
+pub struct Use {
+    server: Server,
+    pub record: Record,
+}
+
+impl Drop for Use {
+    fn drop(&mut self) {
+        let server = self.server.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move { server.0.let_go().await });
+        }
+    }
+}
+
+/// Calls to it with no hold of their own: for one that holds it already (a turn's).
+#[derive(Clone)]
+pub struct Caller {
+    inner: Arc<Inner>,
+    record: Record,
+}
+
+impl Caller {
+    pub async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        directory: Option<&Path>,
+    ) -> Result<Value, Failure> {
+        self.inner
+            .call(&self.record, method, path, body, directory, WAIT)
+            .await
+    }
+}
+
+impl Use {
+    pub fn server(&self) -> &Server {
+        &self.server
+    }
+
+    /// Its calls, for what lives as long as this use is held.
+    pub fn caller(&self) -> Caller {
+        Caller {
+            inner: self.server.0.clone(),
+            record: self.record.clone(),
+        }
+    }
+
+    pub async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        directory: Option<&Path>,
+    ) -> Result<Value, Failure> {
+        self.server
+            .0
+            .call(&self.record, method, path, body, directory, WAIT)
+            .await
+    }
+
+    /// A request that goes on without this use (after its turn, say).
+    pub fn call_owned(
+        &self,
+        method: Method,
+        path: &str,
+    ) -> impl std::future::Future<Output = Result<Value, Failure>> + Send + 'static {
+        let (inner, record, path) = (self.server.0.clone(), self.record.clone(), path.to_owned());
+        async move { inner.call(&record, method, &path, None, None, WAIT).await }
+    }
+
+    pub async fn call_for(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        directory: Option<&Path>,
+        wait: Duration,
+    ) -> Result<Value, Failure> {
+        self.server
+            .0
+            .call(&self.record, method, path, body, directory, wait)
+            .await
+    }
+}
+
+impl Server {
+    /// `root`: the box's home, where the pinned program and its folders are.
+    pub fn new(root: &Path, program: OpenCodeProgram) -> Self {
+        Self::with_idle(root, program, IDLE)
+    }
+
+    pub fn with_idle(root: &Path, program: OpenCodeProgram, idle: Duration) -> Self {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap_or_default();
+        let (events, _) = broadcast::channel(1024);
+        Self(Arc::new(Inner {
+            folder: root.join("run/agents/opencode"),
+            root: root.to_owned(),
+            program,
+            relay: Plain::new(None),
+            idle,
+            client,
+            state: Mutex::new(State::default()),
+            events,
+        }))
+    }
+
+    /// Kuvo's tools, from the relay: given to it as one of its MCP servers when it next starts.
+    pub fn tools_from(&self, relay: crate::tool_relay::ToolRelay) {
+        *self
+            .0
+            .relay
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(relay);
+    }
+
+    pub fn program(&self) -> &OpenCodeProgram {
+        &self.0.program
+    }
+
+    /// Its events, from now on.
+    pub fn events(&self) -> broadcast::Receiver<Arc<Event>> {
+        self.0.events.subscribe()
+    }
+
+    /// Where it runs now, if it does (one a box before this one started included): never
+    /// starting it.
+    pub async fn running(&self) -> Option<Record> {
+        let mut state = self.0.state.lock().await;
+        self.0.adopt(&mut state).await;
+        state.running.as_ref().map(|running| running.record.clone())
+    }
+
+    /// Used while running, never started for it (the picker's live read).
+    pub async fn use_running(&self) -> Option<Use> {
+        let mut state = self.0.state.lock().await;
+        self.0.adopt(&mut state).await;
+        let record = state.running.as_ref()?.record.clone();
+        state.users += 1;
+        state.epoch += 1;
+        Some(Use {
+            server: self.clone(),
+            record,
+        })
+    }
+
+    /// Used, started first where it isn't running (a sign-in, or a list nothing is kept of).
+    pub async fn use_it(&self) -> io::Result<Use> {
+        self.use_for(None).await
+    }
+
+    /// Used for a conversation whose subagents' settings are `agents`: started with them where it
+    /// isn't running, and started again with them where it runs with others and nothing uses it.
+    /// (Used meanwhile, it goes on as it is: its settings are the whole server's.)
+    pub async fn use_with(&self, agents: Option<Value>) -> io::Result<Use> {
+        self.use_for(Some(agents)).await
+    }
+
+    async fn use_for(&self, wanted: Option<Option<Value>>) -> io::Result<Use> {
+        let mut state = self.0.state.lock().await;
+        self.0.adopt(&mut state).await;
+        if let (Some(agents), Some(running)) = (&wanted, &state.running)
+            && starts_again(&running.record.agents, agents, state.users)
+        {
+            state.epoch += 1;
+            self.0.stop_running(&mut state).await;
+        }
+        if state.running.is_none() {
+            let running = self.0.start(wanted.flatten()).await?;
+            state.running = Some(running);
+        }
+        let record = state
+            .running
+            .as_ref()
+            .map(|running| running.record.clone())
+            .ok_or_else(|| io::Error::other("OpenCode didn't start."))?;
+        state.users += 1;
+        state.epoch += 1;
+        Ok(Use {
+            server: self.clone(),
+            record,
+        })
+    }
+
+    /// The box is being replaced: it goes on running for the next one.
+    pub async fn hand_over(&self) {
+        let mut state = self.0.state.lock().await;
+        if let Some(running) = state.running.as_mut() {
+            running.feed.abort();
+            running.process.keep_running();
+        }
+        state.running = None;
+    }
+
+    /// Stopped now, whoever uses it (the box stops, or OpenCode's sign-in changed under it).
+    pub async fn stop(&self) {
+        let mut state = self.0.state.lock().await;
+        state.epoch += 1;
+        self.0.stop_running(&mut state).await;
+    }
+
+    /// Its process now, for tests and measurements.
+    pub async fn pid(&self) -> Option<u32> {
+        self.0
+            .state
+            .lock()
+            .await
+            .running
+            .as_ref()
+            .map(|running| running.process.identity().pid)
+    }
+}
+
+impl Inner {
+    fn record_file(&self) -> PathBuf {
+        self.folder.join("server.json")
+    }
+
+    /// The one a box before this one started, taken up where it still runs; its record gone where
+    /// it doesn't.
+    async fn adopt(self: &Arc<Self>, state: &mut State) {
+        if let Some(running) = &state.running {
+            if running.process.alive() {
+                return;
+            }
+            let _ = fs::remove_file(self.record_file());
+            if let Some(running) = state.running.take() {
+                running.feed.abort();
+            }
+            let _ = self.events.send(Arc::new(Event::own(Kind::Exited)));
+        }
+        let Ok(bytes) = fs::read(self.record_file()) else {
+            return;
+        };
+        let Ok(record) = serde_json::from_slice::<Record>(&bytes) else {
+            let _ = fs::remove_file(self.record_file());
+            return;
+        };
+        let executable = self.program.executable.clone();
+        let opened = AdoptedProcess::open(
+            record.pid,
+            Some(&record.start_identity),
+            |exe| same_file(exe, &executable),
+            Some(&record.recovery_name()),
+        );
+        match opened {
+            Ok(Some(process)) => {
+                let feed = self.clone().follow(record.clone());
+                state.running = Some(Running {
+                    record,
+                    process: Process::Adopted(process),
+                    feed,
+                });
+                state.epoch += 1;
+                // (Nothing here uses it yet: it stops in a while unless something does.)
+                if state.users == 0 {
+                    self.plan_stop(state.epoch);
+                }
+            }
+            _ => {
+                let _ = fs::remove_file(self.record_file());
+            }
+        }
+    }
+
+    async fn start(self: &Arc<Self>, agents: Option<Value>) -> io::Result<Running> {
+        if !self.program.executable.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Kuvo Code hasn't set OpenCode up on this computer yet.",
+            ));
+        }
+        kuvo_store::files::private_folder(&self.folder)?;
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
+            .local_addr()?
+            .port();
+        let mut token = [0; 24];
+        getrandom::fill(&mut token).map_err(io::Error::other)?;
+        let password = format!("kuvo-{}", hex::encode(token));
+        let mut env = self.program.env.clone();
+        for key in ["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD"] {
+            env.insert(key.into(), password.clone().into());
+        }
+        for key in ["OPENCODE_USERNAME", "OPENCODE_SERVER_USERNAME"] {
+            env.insert(key.into(), "opencode".into());
+        }
+        env.insert(
+            "OPENCODE_CONFIG_CONTENT".into(),
+            self.config(agents.as_ref()).await.to_string().into(),
+        );
+        let mut spawn = Spawn::new(self.program.executable.clone(), env);
+        spawn.priority = Priority::Background;
+        let workspace = self.root.join("workspace");
+        fs::create_dir_all(&workspace)?;
+        spawn.cwd = Some(workspace);
+        spawn.args = [
+            "serve",
+            "--port",
+            &port.to_string(),
+            "--hostname",
+            "127.0.0.1",
+        ]
+        .map(OsString::from)
+        .into();
+        let log = self.folder.join("server.log");
+        kuvo_store::files::write_atomic(&log, b"")?;
+        let log = fs::OpenOptions::new().write(true).open(log)?;
+        spawn.stdout = Stdio::File(log.try_clone()?);
+        spawn.stderr = Stdio::File(log);
+        let record_name = format!("kuvo-opencode-{}", password.trim_start_matches("kuvo-"));
+        let mut child = spawn.spawn_recoverable(&record_name)?;
+        let identity = child.identity().clone();
+        let record = Record {
+            pid: identity.pid,
+            port,
+            password,
+            version: self.program.version(),
+            start_identity: identity.start_identity,
+            agents,
+        };
+        // (Kept at once: a box replaced while it starts takes it up.)
+        kuvo_store::files::write_atomic(&self.record_file(), &serde_json::to_vec(&record)?)?;
+        let deadline = tokio::time::Instant::now() + READY;
+        loop {
+            let answered = self
+                .call(
+                    &record,
+                    Method::GET,
+                    "api/session?limit=1",
+                    None,
+                    None,
+                    Duration::from_secs(2),
+                )
+                .await
+                .is_ok();
+            if answered {
+                break;
+            }
+            if child.has_exited().unwrap_or(true) || tokio::time::Instant::now() >= deadline {
+                let _ =
+                    tokio::task::spawn_blocking(move || child.stop(Duration::ZERO, |_| {})).await;
+                let _ = fs::remove_file(self.record_file());
+                return Err(io::Error::other("OpenCode didn't start: try again."));
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        let feed = self.clone().follow(record.clone());
+        Ok(Running {
+            record,
+            process: Process::Spawned(child),
+            feed,
+        })
+    }
+
+    /// Its settings for the box's conversations: it asks before the tools Ask First is about (the
+    /// box answers by the conversation's rules), and Kuvo's tools are one of its MCP servers.
+    async fn config(&self, agents: Option<&Value>) -> Value {
+        let mut config = serde_json::json!({"permission": super::asks()});
+        if let Some(agents) = agents {
+            config["agents"] = agents.clone();
+        }
+        let relay = self
+            .relay
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let tools = match relay {
+            Some(relay) => relay.engine_tools().await.ok().flatten(),
+            None => None,
+        };
+        if let (Some(tools), Ok(program)) = (tools, std::env::current_exe()) {
+            let timeout = tools.timeout.as_millis();
+            config["mcp"] = serde_json::json!({crate::tool_relay::TOOL_SERVER_NAME: {
+                "type": "local", "command": [program, "mcp"], "codemode": false,
+                "environment": {
+                    "KUVO_TOOL_RELAY": tools.url,
+                    "KUVO_TOOL_RELAY_KEY": tools.authorization,
+                    "KUVO_TOOL_TIMEOUT": timeout.to_string(),
+                },
+                "timeout": {"execution": timeout},
+            }});
+        }
+        config
+    }
+
+    /// One user fewer: with none left, it stops after its idle time unless used again meanwhile.
+    async fn let_go(self: Arc<Self>) {
+        let mut state = self.state.lock().await;
+        state.users = state.users.saturating_sub(1);
+        state.epoch += 1;
+        if state.users == 0 {
+            self.plan_stop(state.epoch);
+        }
+    }
+
+    fn plan_stop(self: &Arc<Self>, epoch: u64) {
+        let inner = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(inner.idle).await;
+            let mut state = inner.state.lock().await;
+            if state.epoch == epoch && state.users == 0 {
+                inner.stop_running(&mut state).await;
+            }
+        });
+    }
+
+    async fn stop_running(&self, state: &mut State) {
+        let Some(mut running) = state.running.take() else {
+            return;
+        };
+        running.feed.abort();
+        let _ = tokio::task::spawn_blocking(move || running.process.stop()).await;
+        let _ = fs::remove_file(self.record_file());
+        let _ = self.events.send(Arc::new(Event::own(Kind::Exited)));
+    }
+
+    async fn call(
+        &self,
+        record: &Record,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        directory: Option<&Path>,
+        wait: Duration,
+    ) -> Result<Value, Failure> {
+        let mut request = self
+            .client
+            .request(method, record.url(path))
+            .basic_auth("opencode", Some(&record.password))
+            .timeout(wait);
+        if let Some(directory) = directory {
+            request = request.header("x-opencode-directory", encode(&directory.to_string_lossy()));
+        }
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response = request.send().await.map_err(|error| Failure {
+            status: None,
+            message: format!("OpenCode didn't answer: {error}"),
+        })?;
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        let value = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        if !status.is_success() {
+            let message = value["message"]
+                .as_str()
+                .or_else(|| value["data"]["message"].as_str())
+                .or_else(|| value["error"]["message"].as_str())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("OpenCode answered {status}."));
+            return Err(Failure {
+                status: Some(status.as_u16()),
+                message,
+            });
+        }
+        Ok(value)
+    }
+
+    /// Its events, read for as long as it runs, again after a drop.
+    fn follow(self: Arc<Self>, record: Record) -> tokio::task::AbortHandle {
+        tokio::spawn(async move {
+            let mut first = true;
+            loop {
+                let request = self
+                    .client
+                    .get(record.url("api/event"))
+                    .basic_auth("opencode", Some(&record.password))
+                    .header("accept", "text/event-stream");
+                if let Ok(response) = request.send().await
+                    && response.status().is_success()
+                {
+                    if !std::mem::take(&mut first) {
+                        let _ = self.events.send(Arc::new(Event::own(Kind::Reconnected)));
+                    }
+                    let mut stream = response.bytes_stream();
+                    let mut buffer = Vec::new();
+                    while let Ok(Some(Ok(chunk))) = tokio::time::timeout(QUIET, stream.next()).await
+                    {
+                        buffer.extend_from_slice(&chunk);
+                        while let Some(end) = find(&buffer, b"\n\n") {
+                            let frame: Vec<u8> = buffer.drain(..end + 2).collect();
+                            if let Some(event) = parse(&frame) {
+                                let _ = self.events.send(Arc::new(event));
+                            }
+                        }
+                    }
+                }
+                first = false;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        })
+        .abort_handle()
+    }
+}
+
+/// Whether it starts again for a conversation's subagents' settings: only where they differ, and
+/// nothing uses it now.
+fn starts_again(running: &Option<Value>, wanted: &Option<Value>, users: usize) -> bool {
+    running != wanted && users == 0
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// One frame of its feed (`data: {"type": …, "data": …}` lines).
+fn parse(frame: &[u8]) -> Option<Event> {
+    let text = String::from_utf8_lossy(frame);
+    let data: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .map(str::trim_start)
+        .collect();
+    if data.is_empty() {
+        return None;
+    }
+    let value: Value = serde_json::from_str(&data.join("\n")).ok()?;
+    let name = value["type"].as_str()?.to_owned();
+    let data = value.get("data").cloned().unwrap_or(Value::Null);
+    Some(Event {
+        kind: Kind::of(&name),
+        name,
+        data,
+    })
+}
+
+fn same_file(found: &Path, expected: &Path) -> bool {
+    match (fs::canonicalize(found), fs::canonicalize(expected)) {
+        (Ok(found), Ok(expected)) => found == expected,
+        _ => false,
+    }
+}
+
+/// A folder as its header takes it (each part percent-encoded).
+pub fn encode(text: &str) -> String {
+    use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+    const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'_')
+        .remove(b'.')
+        .remove(b'!')
+        .remove(b'~')
+        .remove(b'*')
+        .remove(b'\'')
+        .remove(b'(')
+        .remove(b')');
+    utf8_percent_encode(text, COMPONENT).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_of_its_feed_is_its_type_and_data() {
+        let event = parse(b"id: 4\nevent: message\ndata: {\"type\":\"session.text.delta\",\"data\":{\"delta\":\"Hi\"}}\n\n").unwrap();
+        assert_eq!(
+            (event.kind, event.name.as_str()),
+            (Kind::TextDelta, "session.text.delta")
+        );
+        assert_eq!(event.data["delta"], "Hi");
+        assert!(parse(b": heartbeat\n\n").is_none());
+    }
+
+    #[test]
+    fn it_starts_again_for_other_subagents_only_while_nothing_uses_it() {
+        let general = Some(serde_json::json!({"general": {"model": "opencode-go/x"}}));
+        assert!(starts_again(&None, &general, 0));
+        assert!(!starts_again(&None, &general, 1), "in use: it goes on as it is");
+        assert!(!starts_again(&general, &general.clone(), 0));
+        assert!(starts_again(&general, &None, 0));
+    }
+
+    #[test]
+    fn a_folder_goes_in_its_header_encoded() {
+        assert_eq!(encode("/Users/a b/ü"), "%2FUsers%2Fa%20b%2F%C3%BC");
+    }
+}
