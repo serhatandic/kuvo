@@ -1,6 +1,7 @@
 // One real OpenCode Go turn on the OpenCode agent, as the app starts and reads it, in a temp home
 // with only a non-renewing OpenCode Go key (copied in for the run) and the pinned OpenCode.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -77,6 +78,16 @@ test("a real OpenCode Go turn on the OpenCode agent: the app's new conversation,
     assert.equal(rows.filter(row => row.type === "idle").at(-1).outcome ?? "succeeded", "succeeded");
     // OpenCode ran as the agent, never as the engine's server.
     assert.ok(!fs.existsSync(path.join(home, "run", "engine.json")), "The engine's OpenCode started.");
+    // Stopped for good, the box leaves no OpenCode running.
+    await box.stop();
+    box = undefined;
+    if (process.platform !== "win32") {
+      const left = await until(() => {
+        const running = execFileSync("ps", ["-axo", "command="], { encoding: "utf8" }).split("\n").filter(line => line.includes(home));
+        return running.length === 0 ? [] : null;
+      }, () => "OpenCode was left running.", 10000, 250).catch(error => error);
+      assert.deepEqual(left, []);
+    }
   } finally {
     await seeder?.stop?.();
     await box?.stop();

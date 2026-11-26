@@ -211,6 +211,12 @@ describe("OpenCode's models", { skip }, () => {
     settings.provider.freebie.models = { later: { name: "Later" } };
     write(path.join(home, "config", "opencode", "opencode.json"), JSON.stringify(settings));
     await serve();
+    // (Its list is read again once OpenCode next runs, as for a turn here: nothing starts it for a
+    // list it keeps.)
+    const next = await call("POST", "kuvo/sessions", { folder: other, model: STAND_IN });
+    assert.equal(next.status, 200, next.text);
+    const nextID = next.json.info?.id ?? next.json.session;
+    assert.equal((await call("POST", `kuvo/sessions/${nextID}/send`, { id: "msg_runAgain", words: "Hello again.", delivery: "steer" })).status, 200);
     const gone = await until(async () => {
       const answer = await call("GET", `kuvo/sessions/models?sessions=${id}`);
       return answer.json?.sessions?.[id]?.missing && answer.json.sessions[id];

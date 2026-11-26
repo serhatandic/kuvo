@@ -1,0 +1,374 @@
+//! OpenCode, the pinned program Kuvo Code downloads (never one of your own), as a coding agent: its
+//! own server (`opencode serve`), one process for every OpenCode conversation, sign-in and model
+//! refresh on the computer, started only when one of them needs it. Its accounts are its own
+//! providers (`opencode-go`, `anthropic`…), its MCP servers the computer's settings it reads
+//! itself, and it never offers its plan mode.
+
+mod events;
+pub mod server;
+mod thread;
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    io,
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
+
+use futures_util::future::BoxFuture;
+use kuvo_os::platform::Environment;
+use kuvo_store::home::Home;
+use reqwest::Method;
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+
+use crate::{
+    account_check::{AccountStatus, CheckFailure},
+    accounts::Account,
+    acp::local::{self, Catalog, Listed},
+    catalog::Models,
+    hold::{Controller, Record, TurnNote},
+    roster::{Agent, Factory},
+    runtime::{AdapterCall, Adoption},
+    session::{SessionContext, Thread},
+    sign_in::{Attempt, Request},
+    tool_relay::ToolRelay,
+};
+
+pub use server::Server;
+
+/// What the box runs OpenCode as: the pinned program and its environment.
+#[derive(Clone)]
+pub struct OpenCodeProgram {
+    pub executable: PathBuf,
+    pub env: Environment,
+}
+
+impl OpenCodeProgram {
+    /// Its version: the folder it's kept in (`engine/<version>/opencode`).
+    pub fn version(&self) -> String {
+        self.executable
+            .parent()
+            .and_then(|folder| folder.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+}
+
+/// OpenCode asks the box before the tools Ask First is about, and the box answers by the
+/// conversation's rules, as the engine applies them (a project's own settings can't let them
+/// through unasked). Its other tools keep OpenCode's own defaults, as on the engine.
+pub(crate) const ASKS: [(&str, &str); 7] = [
+    ("edit", "ask"),
+    ("write", "ask"),
+    ("patch", "ask"),
+    ("shell", "ask"),
+    ("bash", "ask"),
+    ("webfetch", "ask"),
+    ("external_directory", "ask"),
+];
+
+/// Its catalog's sign-in: it has none of its own (its providers' are its settings').
+const CATALOG: &str = "opencode";
+
+fn not_set_up() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::NotFound,
+        "Kuvo Code hasn't set OpenCode up on this computer yet.",
+    )
+}
+
+/// Makes OpenCode's agent: one server for every account of it.
+#[derive(Clone)]
+pub struct OpenCodeFactory {
+    home: Home,
+    server: Option<Server>,
+    feed: Option<crate::feed::Feed>,
+}
+
+impl OpenCodeFactory {
+    /// `server`: the computer's one, where OpenCode is set up ([`Server::for_home`]).
+    pub fn new(home: Home, server: Option<Server>) -> Self {
+        Self {
+            home,
+            server,
+            feed: None,
+        }
+    }
+
+    /// Where its accounts say their models changed.
+    pub fn with_feed(mut self, feed: crate::feed::Feed) -> Self {
+        self.feed = Some(feed);
+        self
+    }
+}
+
+impl Server {
+    /// The computer's one, given Kuvo Code's tools from `relay`.
+    pub fn for_home(home: &Home, program: OpenCodeProgram, relay: Option<ToolRelay>) -> Self {
+        let server = Self::new(home.root(), program);
+        if let Some(relay) = relay {
+            server.tools_from(relay);
+        }
+        // (One a box before this one left running is taken up now, so it stops in a while if
+        // nothing here uses it.)
+        let taken = server.clone();
+        tokio::spawn(async move { taken.running().await });
+        server
+    }
+}
+
+impl Factory for OpenCodeFactory {
+    fn create(&self, account: &Account, _home: Option<PathBuf>) -> io::Result<Arc<dyn Agent>> {
+        Ok(Arc::new(OpenCode {
+            home: self.home.clone(),
+            provider: account.provider().to_string(),
+            server: self.server.clone(),
+            feed: self.feed.clone(),
+            threads: Mutex::default(),
+        }))
+    }
+}
+
+struct OpenCode {
+    home: Home,
+    provider: String,
+    server: Option<Server>,
+    feed: Option<crate::feed::Feed>,
+    threads: Mutex<HashMap<String, thread::Conversation>>,
+}
+
+impl OpenCode {
+    fn installed(&self) -> Option<&Server> {
+        self.server
+            .as_ref()
+            .filter(|server| server.program().executable.is_file())
+    }
+
+    /// Whether the picker has OpenCode's models without it: a list the box keeps of them, or its
+    /// own data from a run before (the engine side's kept list, `kuvo_engine::models::kept`).
+    fn listed_elsewhere(&self) -> bool {
+        let data = std::env::var_os("KUVO_ENGINE_DATA")
+            .filter(|value| !value.is_empty())
+            .map_or_else(|| self.home.engine_data(), PathBuf::from);
+        self.home.run().join("engine/catalog.json").is_file() || data.join("opencode.db").is_file()
+    }
+
+    fn catalog_file(&self) -> PathBuf {
+        Catalog::file(&self.home, "opencode", &self.provider)
+    }
+}
+
+impl Agent for OpenCode {
+    /// Ready once its program is here: its sign-ins are its providers', each its own.
+    fn probe_account(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>> {
+        Box::pin(async move {
+            let installed = self.installed().is_some();
+            Ok(AccountStatus {
+                installed,
+                signed_in: installed,
+                label: None,
+                identity: None,
+                label_describes_method: false,
+                message: (!installed).then(|| not_set_up().to_string()),
+                ended: false,
+                unchecked: false,
+            })
+        })
+    }
+
+    /// None of its own: its providers' models are the picker's as OpenCode lists them. Only
+    /// where it never ran (nothing of it listed), the one it picks itself: choosing it starts
+    /// OpenCode.
+    fn models(&self, _refresh: bool) -> AdapterCall<'_, Models> {
+        Box::pin(async move {
+            Ok(
+                match self.installed().is_some() && !self.listed_elsewhere() {
+                    true => local::provisional("OpenCode"),
+                    false => Models::default(),
+                },
+            )
+        })
+    }
+
+    fn open_thread(&self, context: SessionContext) -> AdapterCall<'_, Arc<dyn Thread>> {
+        Box::pin(async move {
+            let server = self.installed().cloned().ok_or_else(not_set_up)?;
+            let mut threads = self.threads.lock().await;
+            let thread = threads
+                .entry(context.session_id.clone())
+                .or_insert_with(|| {
+                    let keep = KeepModels {
+                        file: self.catalog_file(),
+                        feed: self.feed.clone(),
+                    };
+                    thread::Conversation::new(
+                        server,
+                        self.provider.clone(),
+                        context,
+                        Box::new(move |used| keep.from(used)),
+                    )
+                })
+                .clone();
+            Ok(Arc::new(thread) as Arc<dyn Thread>)
+        })
+    }
+
+    fn close_thread(&self, session: &str) -> AdapterCall<'_, ()> {
+        let session = session.to_owned();
+        Box::pin(async move {
+            self.threads.lock().await.remove(&session);
+            Ok(())
+        })
+    }
+
+    fn compacts(&self) -> bool {
+        true
+    }
+
+    fn keep_account(&self) -> Duration {
+        Duration::from_secs(30)
+    }
+
+    fn remote_sign_in(&self) -> bool {
+        true
+    }
+
+    fn sign_in(&self, _request: Request) -> AdapterCall<'_, Arc<dyn Attempt>> {
+        Box::pin(async {
+            Err(io::Error::other(
+                "OpenCode signs in to each of its providers, in Settings › Accounts.",
+            ))
+        })
+    }
+
+    fn sign_out(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn shutdown(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async {
+            self.threads.lock().await.clear();
+            if let Some(server) = &self.server {
+                server.stop().await;
+            }
+            Ok(())
+        })
+    }
+
+    /// Its server goes on for the next box, which takes it up as it runs.
+    fn prepare_replacement(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async {
+            if let Some(server) = &self.server {
+                server.hand_over().await;
+            }
+            Ok(())
+        })
+    }
+}
+
+/// It holds no agent processes for the box: its server is its own.
+impl Adoption for OpenCode {
+    fn accepts(&self, _record: &Record, _turns: &BTreeMap<String, TurnNote>) -> bool {
+        false
+    }
+
+    fn attach<'a>(
+        &'a self,
+        _account: &'a Account,
+        _record: Record,
+        _turns: BTreeMap<String, TurnNote>,
+        _controller: Controller,
+    ) -> AdapterCall<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// The models OpenCode offers, kept after each turn for when it isn't running.
+struct KeepModels {
+    file: PathBuf,
+    feed: Option<crate::feed::Feed>,
+}
+
+impl KeepModels {
+    fn from(&self, used: &server::Use) -> BoxFuture<'static, ()> {
+        let file = self.file.clone();
+        let feed = self.feed.clone();
+        let call = used.call_owned(Method::GET, "api/model");
+        Box::pin(async move {
+            let Ok(answer) = call.await else {
+                return;
+            };
+            let models: Vec<Listed> = answer["data"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|model| {
+                    let provider = model["providerID"].as_str()?;
+                    let id = model["id"].as_str()?;
+                    Some(Listed {
+                        id: format!("{provider}/{id}"),
+                        name: model["name"].as_str().unwrap_or(id).to_owned(),
+                        efforts: Vec::new(),
+                        effort: None,
+                    })
+                })
+                .collect();
+            if models.is_empty() {
+                return;
+            }
+            let catalog = Catalog {
+                credential: Some(CATALOG.into()),
+                current: None,
+                models,
+            };
+            if catalog.write(&file)
+                && let Some(feed) = &feed
+            {
+                feed.emit("model.updated", json!({"program": "opencode"}));
+            }
+        })
+    }
+}
+
+/// Its settings' permission rules (`{"permission": {…}}`).
+pub(crate) fn asks() -> Value {
+    Value::Object(
+        ASKS.iter()
+            .map(|(tool, rule)| ((*tool).to_owned(), Value::from(*rule)))
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_asks_the_box_before_its_tools() {
+        let asks = asks();
+        for tool in [
+            "edit",
+            "write",
+            "patch",
+            "shell",
+            "bash",
+            "webfetch",
+            "external_directory",
+        ] {
+            assert_eq!(asks[tool], "ask", "{tool}");
+        }
+        // (Its subagents, questions and the rest as OpenCode has them.)
+        assert!(asks["*"].is_null() && asks["subagent"].is_null());
+    }
+
+    #[test]
+    fn its_version_is_the_folder_its_kept_in() {
+        let program = OpenCodeProgram {
+            executable: PathBuf::from("/h/engine/2.2.6/opencode"),
+            env: Environment::new(),
+        };
+        assert_eq!(program.version(), "2.2.6");
+    }
+}

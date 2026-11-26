@@ -232,7 +232,7 @@ pub(crate) fn watch(
                 continue;
             }
             let _turn = engine.turn("model-refresh").await;
-            if let Some(lease) = engine.acquire(Demand::Existing).await {
+            if let Some(lease) = engine.opencode(Demand::Existing).await {
                 settle_in_turn(&engine, &lease).await;
             }
         }
@@ -319,15 +319,15 @@ pub(crate) async fn revalidate_picker(engine: &Engine, lease: &Lease, directory:
 }
 
 async fn refresh(engine: &Engine, provider: &str) -> Result<Vec<String>, Refusal> {
-    let lease = engine.acquire(Demand::Existing).await.ok_or_else(|| {
-        Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running.")
-    })?;
     if !PROVIDERS.contains(&provider) {
         return Err(Refusal::new(
             StatusCode::CONFLICT,
             "Its models come from a catalog the engine reads again by itself: they show within a few minutes.",
         ));
     }
+    let lease = engine.opencode(Demand::Existing).await.ok_or_else(|| {
+        Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running.")
+    })?;
     let _turn = engine.turn("model-refresh").await;
     engine
         .call_raw(&lease, Method::GET, "api/provider", None, api::WAIT)

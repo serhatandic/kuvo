@@ -20,6 +20,7 @@ mod model_refresh;
 mod models;
 mod naming;
 mod notes;
+mod opencode_server;
 mod ownership;
 mod parts;
 pub use parts::parts_metadata;
@@ -83,6 +84,7 @@ pub use queue::limit::{limit_reached, reset_time, resets_in};
 pub use model_preferences::{ModelStar, ModelStarSource, StarSave};
 pub use models::{ModelSpeed, OfferedModels, SettingsModel};
 pub use notes::{NoteEdits, NoteWriter};
+pub use opencode_server::{OpenCodeServer, ServerUse};
 pub use ownership::{
     ComputerKey, DeviceAccess, OwnedReply, OwnedRequest, OwnerAction, OwnerScope, PeerReply,
     SessionOwner, SessionOwnership, Submitter,

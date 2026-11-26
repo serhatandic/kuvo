@@ -12,54 +12,40 @@ it.** Today it starts for almost anything: every `api/…` request except `api/e
 OpenCode's `/api/config` and `/api/credential` (`kuvo_agents/src/tool_relay/engine_servers.rs:49,109`).
 So opening the app starts a 232 MB program even for someone who only uses Claude Code.
 
-## 1. How the box runs it: ACP, one process per computer
+## 1. How the box runs it: its own server, one process per computer
 
-OpenCode 2.2.6 speaks ACP. In a scratch home, `opencode acp` answered `initialize` with protocol 1,
-`loadSession`, `list`, `resume`, `fork`, `close` and `delete`, image prompts, HTTP MCP servers and
-one auth method (`opencode-login`). `session/new` returned an `ses_…` ID with model and mode
-choices, and `session/load` on that ID in a new process worked. External editors run OpenCode
-the same way, as a plain ACP agent started with `opencode acp`.
+**Decision (the user, 26 November 2026): OpenCode's own server, not ACP.** The box runs
+`opencode serve` from the pinned binary on a private loopback port with a random password, and talks
+to it over HTTP and its event stream (`kuvo_agents::opencode`). `opencode acp` starts that same server
+as a child (`serve --stdio`), so ACP meant two processes. Measured in a scratch home on 2.2.6 with the
+stand-in model: over ACP, 2 processes and 462 MB idle (466 MB during a turn); the server alone, 1
+process and 162 MB idle (323 MB during a turn). The server also steers natively. A message sent
+during a tool reaches OpenCode at its next step, and the tool and the turn go on. The server is
+also where OpenCode's models and sign-ins are read.
 
-- **Adapter.** `AgentKind::OpenCode` in `kuvo_agents` (`accounts.rs:17`), a third flavour on
-  4.3's ACP client next to Grok and Antigravity (the TypeScript box has the same shape in
-  `box/src/agents/acp.ts`). It runs the pinned binary, never a user's own OpenCode.
-- **One process per computer, not one per conversation.** `opencode acp` starts a private
-  `opencode serve --stdio` child. Together they used 132 MB + 390 MB RSS before the first turn. One
-  ACP connection carries every OpenCode conversation on the computer under one holder, so
-  turns survive Rust-to-Rust updates as other agents' turns do. It stops after an idle period, as
-  the engine does today (`lifetime.rs`).
-- **Kuvo's tools** reach it as an HTTP MCP server from the tools relay (it refuses SSE). Kuvo's
-  system prompt goes in the `OPENCODE_CONFIG` file the box already writes (`launch.rs:251-254`).
-- **Gate.** A two-hour parity check against 3.2's behaviour comes first. It covers permission and
-  question asks, child sessions (`opencode/child-session-updates`), `/compact`, usage and cost,
-  model variants, images, steering and stop. If ACP falls short, the same adapter talks to
-  OpenCode's HTTP server instead, reusing 3.2's request code. The plan and routes below are the
-  same either way.
+- **One server per computer.** It carries every OpenCode conversation, sign-in and model list. It
+  starts only when a conversation, a sign-in or a list with nothing kept needs it. It stops after
+  the idle period, as the engine did (`lifetime.rs`). Who uses it is counted in one place
+  (`opencode/server.rs`). Opening the app, or a model picker, never starts it: `refresh=1` reads
+  live only while it runs.
+- **A conversation is one of its sessions** with the conversation's own ID, so Kuvo's tools (one
+  of its MCP servers, from the tools relay) know which conversation called them.
+- **Kuvo's instructions** go in its session's instructions entry, not in the prompt.
 
-**Decision (4.7a, 26 November 2026): ACP.** Read from the ACP agent built into the pinned 2.2.6
-binary. It is a thin layer over OpenCode's own server and events, so everything the app shows today
-comes through, given three client capabilities the box sends in `initialize`:
-`_meta["opencode/child-session-updates"]`, `elicitation.form` and `session.compaction`. The one
-difference is steering: a second `session/prompt` while one runs is refused ("Session already has an
-active ACP prompt"). As of 4.11, Kuvo uses Send Now's cancel-and-resume for messages sent now,
-and does the same at the next reported tool completion or step boundary for next-step messages.
-Grok and Antigravity share this path. The engine path takes a native steer. This difference
-doesn't justify the HTTP path.
-
-| 3.2 behaviour | Over ACP |
+| 3.2 behaviour | On its server |
 |---|---|
-| Permission asks | `session/request_permission`, options `once`, `always`, `reject`; a child's ask carries `_meta["opencode/child-session"]` |
-| Question asks | OpenCode's forms become `elicitation/create` (form mode); without the capability the agent is told to continue without an answer |
-| Child sessions | `session/update` with `_meta["opencode/child-session"]` (`id`, `parentID`, `depth`, `title`); tool IDs prefixed by the child ID |
-| `/compact` | The slash command starts OpenCode's compaction; progress and summary arrive as `opencode/compaction` updates and `compaction_summary_chunk` |
-| Usage and cost | `usage_update` after each turn: tokens used, context size, and the session's total cost in USD |
-| Model variants | Config options `model` and `effort` (the model's variants plus `default`), set with `session/set_config_option` |
-| Images | `promptCapabilities.image`; embedded context too |
-| Stop | `session/cancel` interrupts OpenCode's session; the prompt ends `cancelled` |
-| Steering | No second active ACP prompt: cancel and resume now or at the next step (above) |
-| Modes | Config option `mode` lists OpenCode's primary agents; the box never offers `plan` |
-| Sign-in | Not over ACP: 2.2.6 answers only `authenticate` (its terminal login). API keys, OAuth providers and OpenCode Go connect through OpenCode's own server, started for that sign-in only |
-| Sessions | `session/load`, `resume`, `list`, `fork`, `close`, `delete`; HTTP MCP servers only |
+| Permission asks | `permission.asked`, answered `once`, `always` or `reject`; a subagent's asks are its parent's |
+| Question asks | `form.created`, shown as the app's card; answered, or withdrawn with your words |
+| Child sessions | `session.created` with `parentID`; the subagent's step names it, and it's a conversation of its own |
+| `/compact` | `POST …/compact`; `session.compaction.*` |
+| Usage and cost | Each step's tokens and cost (`session.step.ended`) |
+| Model variants | `POST …/model` with its `variant` |
+| Images | Prompt files, pictures inline |
+| Stop | `POST …/interrupt`; the turn ends `interrupted` |
+| Steering | Native (`delivery: "steer"`), heard at its next step |
+| Modes | Sessions run as `build`; one left in `plan` goes back to building |
+| Sign-in | Its own integration routes on the same server, started for a sign-in |
+| Sessions | Its own session per conversation; older ones read from its database |
 
 ## 2. The app's `api/…` routes
 
