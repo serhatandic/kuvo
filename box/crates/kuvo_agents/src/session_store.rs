@@ -410,7 +410,7 @@ impl SessionStore {
     }
 
     pub async fn delete(&self, id: &str) -> io::Result<bool> {
-        self.mutate_existing(id, |folder| fs::remove_dir_all(folder))
+        self.mutate_existing(id, sqlite::retire_agent_session)
             .await
     }
 
@@ -562,7 +562,7 @@ fn last_message_id(folder: &Path) -> io::Result<Option<String>> {
     let db = folder.join(TRANSCRIPT);
     if db.try_exists()? {
         use rusqlite::OptionalExtension;
-        let db = sqlite::open_index(&db, Duration::from_secs(1)).map_err(io::Error::other)?;
+        let db = sqlite::open_agent_index(&db, Duration::from_secs(1)).map_err(io::Error::other)?;
         return db
             .query_row(
                 "SELECT id FROM message ORDER BY position DESC LIMIT 1",
@@ -586,7 +586,7 @@ fn last_message_id(folder: &Path) -> io::Result<Option<String>> {
 fn last_assistant_provider(folder: &Path) -> io::Result<Option<String>> {
     let db = folder.join(TRANSCRIPT);
     if db.try_exists()? {
-        let db = sqlite::open_index(&db, Duration::from_secs(1)).map_err(io::Error::other)?;
+        let db = sqlite::open_agent_index(&db, Duration::from_secs(1)).map_err(io::Error::other)?;
         let mut query = db
             .prepare(
                 "SELECT body FROM message WHERE json_extract(body, '$.type') = 'assistant'
@@ -620,7 +620,7 @@ fn query_messages(
     limit: u32,
     order: MessageOrder,
 ) -> io::Result<Vec<Value>> {
-    let db = sqlite::open_index(db, Duration::from_secs(1)).map_err(io::Error::other)?;
+    let db = sqlite::open_agent_index(db, Duration::from_secs(1)).map_err(io::Error::other)?;
     let (direction, compared) = match order {
         MessageOrder::OldestFirst => ("ASC", ">"),
         MessageOrder::NewestFirst => ("DESC", "<"),

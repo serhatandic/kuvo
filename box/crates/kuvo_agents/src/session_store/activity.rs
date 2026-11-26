@@ -34,12 +34,7 @@ pub(super) fn fill(folder: &Path, mut header: SessionHeader) -> SessionHeader {
 fn saved(folder: &Path) -> io::Result<Option<u64>> {
     let database = folder.join(TRANSCRIPT);
     if database.try_exists()? {
-        let db = rusqlite::Connection::open_with_flags(
-            database,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .map_err(io::Error::other)?;
-        db.busy_timeout(std::time::Duration::from_secs(1))
+        let db = kuvo_store::sqlite::open_agent_index(&database, std::time::Duration::from_secs(1))
             .map_err(io::Error::other)?;
         return db.query_row("SELECT coalesce(json_extract(body,'$.time.completed'),json_extract(body,'$.time.streamed'),json_extract(body,'$.time.created')) FROM message WHERE json_extract(body,'$.type') NOT IN ('model-switched','agent-switched') ORDER BY position DESC LIMIT 1", [], |row| row.get::<_,Option<u64>>(0)).optional().map(Option::flatten).map_err(io::Error::other);
     }
