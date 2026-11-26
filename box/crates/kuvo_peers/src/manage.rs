@@ -14,7 +14,7 @@ pub const TRY_FOR: crate::reach::Millis = 20_000;
 
 pub const MANAGE_FEATURE: &str = "computers.manage";
 pub const RELAY_LEASE_FEATURE: &str = "setup.relay-lease";
-const PRIMARY_UNLINK: &str = "Add another computer to this setup before unlinking its main computer.";
+pub const PRIMARY_UNLINK: &str = "Add another computer to this setup before unlinking its main computer.";
 
 /// What the computers list takes from the setup.
 #[derive(Default)]
@@ -111,7 +111,6 @@ pub struct Manage<'a> {
     facts: &'a ManageFacts,
     view: &'a View,
     here: &'a str,
-    own: String,
     reachable: bool,
     takes: bool,
     now: crate::reach::Millis,
@@ -124,7 +123,6 @@ impl<'a> Manage<'a> {
         here: &'a str,
         now: crate::reach::Millis,
     ) -> Self {
-        let own = view.roster.here.map(|key| kuvo_wire::keys::encode(&key)).unwrap_or_default();
         let (reachable, takes) = match &facts.writer {
             Writer::None => (false, false),
             Writer::Here => (true, true),
@@ -133,7 +131,7 @@ impl<'a> Manage<'a> {
                 announced(view, key, MANAGE_FEATURE),
             ),
         };
-        Self { facts, view, here, own, reachable, takes, now }
+        Self { facts, view, here, reachable, takes, now }
     }
 
     /// The actions for `row`, in the order a client offers them. `trying`: it's being reached
@@ -286,28 +284,38 @@ impl<'a> Manage<'a> {
     /// Who would take over as main from `except`: a signed, settled member this computer hears
     /// (and that takes relay leases), at hand first, then machines, then by name.
     fn next_main(&self, except: &str) -> Option<&Candidate> {
-        let setup = self.facts.setup.as_ref()?;
-        let now = self.now;
-        let rank = |candidate: &Candidate| {
-            let present = candidate.key == self.own
-                || !self.view.reach.peer_is_away(&candidate.key, heard(self.view, &candidate.key), now);
-            u8::from(present) * 2 + u8::from(candidate.machine)
-        };
-        let mut candidates: Vec<_> = setup
-            .boxes
-            .iter()
-            .filter(|candidate| {
-                candidate.key != except
-                    && candidate.signed
-                    && !candidate.provisional
-                    && (candidate.key == self.own
-                        || (announced(self.view, &candidate.key, RELAY_LEASE_FEATURE)
-                            && listed(self.view, &candidate.key)))
-            })
-            .collect();
-        candidates.sort_by(|a, b| rank(b).cmp(&rank(a)).then_with(|| a.name.cmp(&b.name)));
-        candidates.into_iter().next()
+        next_main(self.facts.setup.as_ref()?, self.view, except, self.now)
     }
+}
+
+/// Who takes over when the main computer `except` is unlinked: a computer that's reachable and
+/// can lead, always-on computers (machines) first (TypeScript `nextMain`). None when there's none.
+pub fn next_main<'s>(
+    setup: &'s SetupFacts,
+    view: &View,
+    except: &str,
+    now: crate::reach::Millis,
+) -> Option<&'s Candidate> {
+    let own = view.roster.here.map(|key| kuvo_wire::keys::encode(&key)).unwrap_or_default();
+    let rank = |candidate: &Candidate| {
+        let present = candidate.key == own
+            || !view.reach.peer_is_away(&candidate.key, heard(view, &candidate.key), now);
+        u8::from(present) * 2 + u8::from(candidate.machine)
+    };
+    let mut candidates: Vec<_> = setup
+        .boxes
+        .iter()
+        .filter(|candidate| {
+            candidate.key != except
+                && candidate.signed
+                && !candidate.provisional
+                && (candidate.key == own
+                    || (announced(view, &candidate.key, RELAY_LEASE_FEATURE)
+                        && listed(view, &candidate.key)))
+        })
+        .collect();
+    candidates.sort_by(|a, b| rank(b).cmp(&rank(a)).then_with(|| a.name.cmp(&b.name)));
+    candidates.into_iter().next()
 }
 
 fn listed(view: &View, key: &str) -> bool {

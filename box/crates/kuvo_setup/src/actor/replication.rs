@@ -225,7 +225,7 @@ impl Owner {
                 .await;
             }
         }
-        Ok(())
+        self.unlink_previous_main().await
     }
 
     pub(super) fn provisional(&self, key: &str) -> bool {
@@ -406,7 +406,7 @@ impl Owner {
                 let act = envelope.0.get("act");
                 let scoped = envelope.0.get("scopedAct");
                 if scoped.is_some() || act.is_some_and(|act| act["area"] == "computers") {
-                    self.receive_forwarded_unlink(&from, act, scoped).await?;
+                    self.receive_forwarded_change(&from, act, scoped).await?;
                 }
                 if let Some(answer) = envelope.0.get("acted") {
                     self.receive_computer_answer(&from, answer);
