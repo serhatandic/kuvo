@@ -2075,6 +2075,15 @@ not a native `Path`, at every caller, with a real-folder regression test.
 Native Windows move re-verification remains pending. These platform runs
 used the pre-8.2-merge checkpoint binary; the merged workspace check passed.
 
+The merged Mac binary (with local main's selected-message durability change)
+passed engine-sessions 54/54, agents 12/12, agent-tools 4/4, Undo 3/3,
+children 9/9, custom definitions 4/4, side questions 1/1, and all seven
+selected native moves. Seen once: `agents-session-reads`, “Claude Code
+receives the previous agent's history once”, a second native turn after
+restart failed before the stand-in received it, with the process-exited
+log. The existing fixture dumps the prompts and log; the immediate rerun
+passed the entire reads area, 11/11. Workspace check and Bun check passed.
+
 ## Native Windows machine proof (8.2)
 
 The Rust-only native runner uses disposable homes, the real native process
