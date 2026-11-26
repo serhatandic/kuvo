@@ -7,8 +7,10 @@ use std::{
 };
 
 use kuvo_services::config::{ConfigPaths, SettingsChanged, SettingsRead, is_key_name, shown_root};
-use kuvo_store::{files, home::Home, locks::OwnedLock};
+use kuvo_store::{files, format::ObjectFormat, home::Home, locks::OwnedLock};
 use serde_json::{Value, json};
+
+const SEED: ObjectFormat = ObjectFormat::additive("Box settings seed");
 
 pub fn run(
     home: &Home,
@@ -22,6 +24,21 @@ pub fn run(
     if verb != "read" {
         io::stdin().read_to_string(&mut input)?;
     }
+    // The seed a Mac sends with `adopt`, refused before anything is written when its format is
+    // one this build doesn't know (said as it is, for the Mac to show).
+    let seed = match verb {
+        "adopt" if !input.trim().is_empty() => match serde_json::from_str::<Value>(&input)? {
+            Value::Null => Value::Null,
+            given => match SEED.decode(given) {
+                Ok(seed) => Value::Object(seed.fields),
+                Err(error) => {
+                    eprintln!("{error}");
+                    return Ok(ExitCode::FAILURE);
+                }
+            },
+        },
+        _ => Value::Null,
+    };
     let answer = match verb {
         "read" => match config.read_settings() {
             SettingsRead::Ok(settings) => {
@@ -38,11 +55,6 @@ pub fn run(
             json!({"status":"own","settings":settings})
         }
         "adopt" => {
-            let seed = if input.trim().is_empty() {
-                Value::Null
-            } else {
-                serde_json::from_str(&input)?
-            };
             let mut reply =
                 kuvo_move::adopt_legacy_settings(home.root(), &shown_root(home.root()), &seed)?;
             kuvo_services::git_preferences::keep_old_branch_prefix(&config);
