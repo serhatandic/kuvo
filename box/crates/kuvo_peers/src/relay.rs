@@ -32,7 +32,9 @@ use crate::{
 };
 
 const WELCOME_WITHIN: Duration = Duration::from_secs(15);
-const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
+// The relay checks for any pong or binary activity every 30 seconds. A self-echo
+// must leave margin for delayed pongs (including when incoming events are backed up).
+const HEARTBEAT_EVERY: Duration = Duration::from_secs(10);
 const ALIVE_FOR: Duration = Duration::from_secs(90);
 const INSTALLER: &[u8] = b"kuvo installer v1\0";
 const INSTALLER_LIMIT: usize = 50_000;

@@ -2,9 +2,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import path from "node:path";
-import { boxBinary, readJSON, until, write } from "./adapter.mjs";
+import fs from "node:fs";
+import { createHash } from "node:crypto";
+import { boxBinary, readJSON, relayAddress, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { sessionOf } from "./engine.mjs";
+import { loadWire } from "./paired.mjs";
+import { provider as codexProvider, seedCodexSession } from "./codex.mjs";
 
 test("two computers agree on membership and a rename travels through the relay", { timeout: 90000 }, async t => {
   const { computer, leases } = await bench(t);
@@ -171,14 +175,16 @@ test("each computer offers what can be done with it from here", { timeout: 12000
   assert.equal(self.json.message, "Studio is the computer you're asking.");
 });
 
-test("a conversation on another computer is read live, and from its last copy while that computer is away", { timeout: 120000 }, async t => {
-  const { computer, leases } = await bench(t, { presenceEvents: true });
+async function conversationPair(t, codexMessages) {
+  const { computer, leases, relay } = await bench(t, { presenceEvents: true, agents: Boolean(codexMessages) });
   const main = await computer("Studio");
   const other = await computer("Lab");
   const session = "ses_far";
   const messages = [{ info: { id: "msg_far", sessionID: session, role: "user" }, parts: [{ type: "text", text: "Hello from Lab" }] }];
-  other.engine.sessions.push(sessionOf({ id: session, directory: other.home, title: "Far" }));
-  other.engine.messages.set(session, messages);
+  if (!codexMessages) {
+    other.engine.sessions.push(sessionOf({ id: session, directory: other.home, title: "Far" }));
+    other.engine.messages.set(session, messages);
+  }
   const primary = main.connect(await main.start().ready());
   const setup = (await primary("GET", "kuvo/setup")).json;
   const invite = await primary("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
@@ -186,17 +192,31 @@ test("a conversation on another computer is read live, and from its last copy wh
   await until(() => leases.leaseFor(setup.setup), "The main computer did not claim a relay lease.");
   const joined = await other.join(invite.json.code);
   assert.equal(joined.code, 0, joined.log);
+  if (codexMessages) {
+    seedCodexSession(other.home, session);
+    write(path.join(other.home, "agents/sessions", session, "messages.json"), JSON.stringify(codexMessages));
+  }
   const labRun = other.start();
   const member = other.connect(await labRun.ready());
   const lab = (await member("GET", "kuvo/setup")).json.you.key;
   const desktop = { "x-kuvo-from": "app" };
   const base = `kuvo/peer-session/${lab}/${session}`;
   const read = what => primary("GET", `${base}/${what}`, undefined, desktop);
+  return { main, other, relay, session, messages, member, labRun, lab, desktop, read };
+}
+
+async function livePage(read) {
   let last;
-  const live = await until(async () => {
+  return until(async () => {
     last = await read("messages?limit=10");
-    return last.status === 200 && !last.json.away && last;
-  }, () => `the newest page did not come from Lab: ${last?.status} ${last?.text}`, 30000);
+    return last.status === 200 && last.json && !last.json.away && last;
+  }, () => `the newest page did not come from Lab: ${last?.status}`, 30000);
+}
+
+test("a conversation on another computer is read live, and from its last copy while that computer is away", { timeout: 120000 }, async t => {
+  const { session, messages, member, labRun, lab, desktop, read } = await conversationPair(t);
+  let last;
+  const live = await livePage(read);
   assert.deepEqual(live.json.data, messages);
   const location = await read("location");
   assert.equal(location.status, 200, location.text);
@@ -214,4 +234,116 @@ test("a conversation on another computer is read live, and from its last copy wh
   }, () => `the last copy was not answered: ${last?.status} ${last?.text}`, 30000);
   assert.deepEqual(kept.json.data, messages);
   assert.equal(kept.json.away.computer.id, lab);
+});
+
+// Decode only this fixture's authenticated mail, so the relay can cut exactly one conversation
+// part without touching unrelated publications (and count the actual bytes carried).
+async function watchParts(pair, inspect) {
+  const { main, other, relay } = pair;
+  const wire = await loadWire(main.home, main.env);
+  const source = readJSON(path.join(other.home, "run/link.json"));
+  const destination = readJSON(path.join(main.home, "run/link.json"));
+  const from = relayAddress(Buffer.from(source.secret, "base64url"));
+  const to = relayAddress(Buffer.from(destination.secret, "base64url"));
+  const secret = Buffer.from(destination.key, "base64url");
+  const key = wire.publicOf(Buffer.from(source.key, "base64url"));
+  return relay.intercept(from, to, ({ payload }) => {
+    const frame = wire.readFrame(payload);
+    if (frame?.kind !== wire.Frame.mail) return false;
+    const follow = JSON.parse(wire.openOneWay(frame.body, secret, key).payload).sessionFollow;
+    return follow?.part ? inspect(follow.part, payload.length) : false;
+  });
+}
+
+test("a multi-megabyte conversation page arrives whole with the same output as its local read", { timeout: 120000 }, async t => {
+  const pair = await conversationPair(t);
+  await livePage(pair.read);
+  const { other, session, member, desktop, read } = pair;
+  const output = "A long command output: ü字\n".repeat(130000);
+  other.engine.messages.set(session, [{ info: { id: "msg_big", sessionID: session, role: "assistant" },
+    parts: [{ id: "part_big", type: "tool", name: "shell", state: { status: "completed", output } }] }]);
+  let bytes = 0;
+  const unwatch = await watchParts(pair, (_, length) => { bytes += length; return false; });
+  try {
+    const own = await member("GET", `kuvo/peer-session/here/${session}/messages?limit=10`, undefined, desktop);
+    const far = await read("messages?limit=10");
+    assert.equal(far.status, 200);
+    assert.ok(far.json, `the page ended after ${far.bytes.length} bytes without complete JSON`);
+    assert.deepEqual(far.json, own.json);
+    assert.equal(far.json.data[0].parts[0].state.output, output);
+    t.diagnostic(`The ${far.bytes.length}-byte page used ${bytes} bytes of peer mail.`);
+    if (!boxBinary().typescript) assert.ok(bytes < 128 * 1024, `the relay carried ${bytes} bytes`);
+  } finally { unwatch(); }
+});
+
+test("a saved Codex conversation with large tool outputs opens on another computer", { timeout: 120000 }, async t => {
+  // Mostly repetitive logs, plus distinct lines which don't fit in one compressed block.
+  const output = "Saved command output: ü字\n".repeat(100000) + Array.from({ length: 1500 }, (_, index) =>
+    createHash("sha256").update(String(index)).digest("hex") + "\n").join("");
+  const messages = [{ type: "assistant", id: "msg_big", time: { created: 1, completed: 2 }, agent: "build",
+    model: { providerID: codexProvider, id: "gpt-test" }, content: [{ type: "tool", id: "part_big", name: "shell",
+      state: { status: "completed", input: { command: "print" }, content: [{ type: "text", text: output }] } }] }];
+  const pair = await conversationPair(t, messages);
+  const { session, member, desktop, read } = pair;
+  await until(async () => (await read("location")).json?.place === "agents", "the Codex conversation was not announced", 30000);
+  let bytes = 0;
+  const unwatch = await watchParts(pair, (_, length) => { bytes += length; return false; });
+  try {
+    const own = await member("GET", `kuvo/peer-session/here/${session}/messages?limit=10`, undefined, desktop);
+    const far = await read("messages?limit=10");
+    assert.equal(far.status, 200);
+    assert.ok(far.json, `the page ended after ${far.bytes.length} bytes without complete JSON`);
+    assert.deepEqual(far.json, own.json);
+    assert.equal(far.json.data[0].content[0].state.content[0].text, output);
+    t.diagnostic(`The ${far.bytes.length}-byte Codex page used ${bytes} bytes of peer mail.`);
+    if (!boxBinary().typescript) assert.ok(bytes < 128 * 1024, `the relay carried ${bytes} bytes`);
+  } finally { unwatch(); }
+});
+
+test("a missing conversation chunk fails the reply and keeps the previous complete page", {
+  timeout: 120000, skip: boxBinary().typescript && "The frozen reference ends a broken stream as a successful reply",
+}, async t => {
+  const pair = await conversationPair(t);
+  await livePage(pair.read);
+  const { main, other, session, lab, read } = pair;
+  const cached = path.join(main.home, "run/peers", lab, "conversations", session + ".json");
+  const before = fs.readFileSync(cached);
+  other.engine.messages.set(session, [{ info: { id: "msg_new", sessionID: session, role: "assistant" },
+    parts: [{ type: "text", text: "New page, not the old one. ".repeat(40000) }] }]);
+  let seen = 0, dropped = false;
+  const unwatch = await watchParts(pair, part => {
+    if (part.body && ++seen === 2) { dropped = true; return true; }
+    return false;
+  });
+  try {
+    await assert.rejects(read("messages?limit=10"), /aborted|reset|socket hang up/i);
+    assert.ok(dropped, "the relay must have dropped a body part after the first");
+    assert.deepEqual(fs.readFileSync(cached), before);
+  } finally { unwatch(); }
+  assert.equal((await read("messages?limit=10")).json.data[0].info.id, "msg_new");
+});
+
+test("an owner whose conversation event source breaks reports failure, not end", {
+  timeout: 120000, skip: boxBinary().typescript && "The frozen reference sends end after an owner abort",
+}, async t => {
+  const pair = await conversationPair(t);
+  await livePage(pair.read);
+  let headed = false, body = false, terminal;
+  const unwatch = await watchParts(pair, part => {
+    headed ||= part.status === 200;
+    body ||= Boolean(part.body);
+    if (part.end || part.failed) terminal = part;
+    return false;
+  });
+  try {
+    const result = pair.read("events").then(reply => ({ reply }), error => ({ error }));
+    await until(() => headed, "the owner did not open the events reply");
+    pair.other.engine.emit({ type: "message.updated", data: { sessionID: pair.session, text: "First event" } });
+    await until(() => body, "the owner did not send an event before its source broke");
+    pair.other.engine.emit({ type: "message.updated", data: { sessionID: pair.session, text: "x".repeat(5 * 1024 * 1024) } });
+    await until(() => terminal, "the owner did not send its terminal part");
+    assert.equal(terminal.end, undefined, "only a complete source sends end");
+    assert.equal(terminal.failed, true);
+    assert.match(String((await result).error), /aborted|reset|socket hang up/i);
+  } finally { unwatch(); }
 });
