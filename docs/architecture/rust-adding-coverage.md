@@ -107,6 +107,24 @@ the races that span removal, backup, moves, and an authority change.
 
 ## Verification
 
+At 2.3f (scoped forwarding, member rename, unlinking the main, the `box adopt`
+format gate), Rust on macOS passes Work Queue 149, removal 24 (the app-owned
+Mac last-computer wipe was seen failing once and passed on its rerun), settings 53, two boxes 8,
+adding 11, backups 9, compat 10, setup judge 5, SSH adding 25 (with the small
+release build) and engine sessions 54. Moves passes 69 with one case red on
+main before this row too ("a held move fences prompt, command, and queue writes
+after a restart", 2.4's). TypeScript passes Work Queue 146 (3 skips), removal 23 (1 skip),
+settings 51 (2 skips), two boxes 5 (2 skips; the multi-megabyte page case
+reset its connection once, a peer-stream case), adding 10 (1 skip), moves 66
+(4 skips), backups 8 (1 skip), compat 10, setup judge 5 and SSH adding 14 (11
+Rust-only skips). WSL 2 passes the five process areas 69 with five
+Mac skips, and C41, C42 and C44. Native Windows passes 40 with 34 platform skips,
+and C41, C42 and C44. Seen once on native: one adding case failed and passed on
+the immediate rerun (11 of 11); the run kept only its summary. Lokum (one CPU,
+1 GB) passes adding 11, removal 21 (4 skips), SSH adding 24 (1 skip), two boxes
+8, setup judge 5, C41 and C42; compat needs the tagged releases only the PC
+runner stages, so C44 counts from WSL there.
+
 After merging main on 2026-11-26 (with the setup lease and maintenance now on
 demand), the five process areas pass on macOS: Rust 67 with no skips,
 TypeScript 54 with thirteen skips, plus the beta.1 compatibility cases (5 on
@@ -438,7 +456,7 @@ covers the same startup consumers with older fixtures.
 
 ## TypeScript scenarios
 
-This map lists 194 reference cases, including expanded parameterized cases. 52 have coverage and 142 still have open or partial work. Of those, 92 list 2.3 as an owner (69 open, 23 partial).
+This map lists 194 reference cases, including expanded parameterized cases. None lists 2.3 as an owner any more: 93 are closed for every row (covered, or with a written reason: a structural difference, no caller, or not ported), and the other 101 name only the later rows that still owe a part. Each row says what 2.3's part was.
 
 ### computers-add
 
