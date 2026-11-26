@@ -353,6 +353,36 @@ impl Approvals {
         Some(Rule::all(&rules).unwrap_or_default())
     }
 
+    /// Group settings are received as one whole set. A malformed rule must
+    /// not replace the last set the group kept, even though ordinary approval
+    /// views tolerate incomplete rules.
+    pub(crate) fn group_permissions_here(&self) -> Option<Vec<Rule>> {
+        if self.owns_settings_by_file && !self.settings.exists() {
+            return None;
+        }
+        let settings = match std::fs::read_to_string(&self.settings) {
+            Ok(text) if text.trim().is_empty() => json!({}),
+            Ok(text) => serde_json::from_str::<Value>(&text)
+                .ok()
+                .filter(Value::is_object)?,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && std::fs::symlink_metadata(&self.settings).is_err() =>
+            {
+                json!({})
+            }
+            Err(_) => return None,
+        };
+        let Some(rules) = settings.get("permissions").filter(|rules| !rules.is_null()) else {
+            return Some(vec![]);
+        };
+        rules
+            .as_array()?
+            .iter()
+            .map(|rule| serde_json::from_value(rule.clone()).ok())
+            .collect()
+    }
+
     /// The rules a conversation runs with for `approval`: made with Settings › Permissions as they
     /// are (or, where they aren't its own, the Don't Allows it has), its own folders kept, and the
     /// Don't Allows it brought from its lead's computer (`held`) last.

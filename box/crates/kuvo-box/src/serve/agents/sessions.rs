@@ -607,6 +607,45 @@ impl AgentSessionSource for Inventory {
         Box::pin(self.store.stop_background(id))
     }
 
+    fn decline_seat_asks<'a>(&'a self, id: &'a str) -> AgentCall<'a, ()> {
+        Box::pin(async move {
+            use kuvo_agents::{
+                live_asks::Reply,
+                session::{Answer, Decision},
+            };
+            let Some(runs) = &self.running else {
+                return Err(io::ErrorKind::NotConnected.into());
+            };
+            let pending: Vec<_> = runs
+                .asks()
+                .pending()
+                .borrow()
+                .iter()
+                .filter(|(key, _)| key.session == id)
+                .map(|(key, ask)| {
+                    (
+                        key.clone(),
+                        match ask {
+                            Ask::Permission(_) => Reply::Permission(Decision::Reject),
+                            Ask::Question(_) => Reply::Question(Answer::Dismissed {
+                                reason: Some("No one is here to answer in a group chat.".into()),
+                            }),
+                        },
+                    )
+                })
+                .collect();
+            for (key, answer) in pending {
+                // It may have been withdrawn as the turn ended.
+                if let Err(error) = runs.asks().reply(key, answer).await
+                    && error.kind() != io::ErrorKind::NotFound
+                {
+                    return Err(error);
+                }
+            }
+            Ok(())
+        })
+    }
+
     fn stop_if_waiting<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
         Box::pin(async move {
             let Some(runs) = &self.running else {
