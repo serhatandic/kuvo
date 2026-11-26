@@ -1880,8 +1880,11 @@ the older Bun and the old directory retires when its last lease drops.
 
 The WSL and Windows runs used cross builds of the tree just before the last merge of `main`, which
 changed nothing in Cursor's files; the macOS runs, `engine-sessions` (54/54) and the compile checks
-are at the final tip. Seen once: after the WSL `cursor_threads` test a `kuvo-box hold` process was
-left running (it ignored SIGTERM); it was stopped by PID and didn't reappear on Windows or macOS.
+are at the final tip. The `cursor_threads` test left a `kuvo-box hold` process running on macOS and
+WSL: a holder whose agent had already exited and that had no controller ignored a stop request
+(`hold/worker.rs` `stop` cleared its departure time) and waited out its 15-minute linger. It now
+leaves at once, and `cursor_threads` asserts that no holder is left; the WSL and Windows runs above
+were before this change and are not rerun.
 
 ## 4.6 — Conversation continuity (in progress)
 
