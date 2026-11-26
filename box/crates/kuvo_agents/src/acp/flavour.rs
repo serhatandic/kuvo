@@ -139,7 +139,10 @@ pub(crate) trait Flavour: Send + Sync + 'static {
     /// What a process for `directory`'s conversations with this mode is started with, without
     /// starting it: conversations whose keys match share one process. Read again before each
     /// turn: a new program, sign-in, mode or skills starts another.
-    fn custom_subagents(&self, _subagents: &crate::custom_subagents::Subagents) -> io::Result<CustomLaunch> {
+    fn custom_subagents(
+        &self,
+        _subagents: &crate::custom_subagents::Subagents,
+    ) -> io::Result<CustomLaunch> {
         Ok(CustomLaunch::default())
     }
 
@@ -252,21 +255,8 @@ pub(crate) trait Flavour: Send + Sync + 'static {
     fn made_files(&self, _call: &Call, _session: &str, _since_ms: u64) -> Vec<ToolOutput> {
         Vec::new()
     }
-    /// Where the agent's own record of `session` stands as a prompt is sent (its last step), when
-    /// it keeps one: its prompts' ends are looked for there too.
-    fn record_mark(&self, _session: &str) -> Option<i64> {
-        None
-    }
-    /// The step of its own record that answers the prompt sent at `mark` (`sent_ms`) with the
-    /// words it said (their end and length), though ACP hasn't said so yet.
-    fn record_answer(
-        &self,
-        _session: &str,
-        _mark: i64,
-        _sent_ms: u64,
-        _said: &str,
-        _said_length: usize,
-    ) -> Option<i64> {
+    /// The agent's log directory, for the agent that keeps child work in its own records.
+    fn record_brain(&self) -> Option<std::path::PathBuf> {
         None
     }
     /// How much the model holds, as it said.

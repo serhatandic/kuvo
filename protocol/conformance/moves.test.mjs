@@ -1,7 +1,7 @@
 // Both residents read the same move journals and outcomes through the client routes.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -808,7 +808,7 @@ test("a Codex conversation brings its native rollout and portable rows to anothe
   const rollout = JSON.stringify({ type: "session_meta", payload: { id: native, cwd: chats } }) + "\n";
   write(path.join(source.env.CODEX_HOME, relative), rollout);
   const srcProcess = source.start(), targetProcess = target.start();
-  const [src, dest] = await Promise.all([srcProcess.ready(), targetProcess.ready()]);
+  let [src, dest] = await Promise.all([srcProcess.ready(), targetProcess.ready()]);
   await until(() => {
     try { return readJSON(path.join(source.home, "run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers"); }
     catch { return false; }
@@ -842,6 +842,17 @@ test("a Codex conversation brings its native rollout and portable rows to anothe
   assert.equal(resumed.message.params.threadId, native);
   await until(async () => (await target.agents.rows(dest, id)).some(row => row.type === "idle"), "The native turn did not end.");
   assert.equal(fs.readFileSync(path.join(source.env.CODEX_HOME, relative), "utf8"), rollout, "The retained native conversation went too soon.");
+  const left=path.join(source.home,"run/moves/left.json");
+  const firstReply=(await target.agents.rows(dest,id)).find(row=>row.type==="assistant");
+  assert.ok(firstReply?.time?.created,"The destination did not write a local reply.");
+  assert.equal(readJSON(left).find(row=>row.id===movement)?.ranAt,undefined);
+  await srcProcess.stop();
+  const restartedSource=source.start();src=await restartedSource.ready();
+  const ran=await until(()=>{
+    try{return readJSON(left).find(row=>row.id===movement)?.ranAt;}catch{return false;}
+  },()=>restartedSource.log()+"\n"+targetProcess.log(),30000);
+  assert.equal(ran,Math.max(firstReply.time.created,readJSON(left).find(row=>row.id===movement).at));
+  assert.ok(fs.existsSync(path.join(source.env.CODEX_HOME,relative)));
   const later = rollout + JSON.stringify({ type: "fixture", text: "New turn" }) + "\n";
   write(path.join(target.env.CODEX_HOME, relative), later);
   await readyToMove(dest, id, main);
@@ -936,6 +947,19 @@ test("a Claude Code chat carries its native files and merges shared memory besid
   const srcProcess=source.start(), targetProcess=target.start();
   const [src,dest]=await Promise.all([srcProcess.ready(),targetProcess.ready()]);
   await until(()=>{try{return readJSON(path.join(source.home,"run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers");}catch{return false;}},"The source did not hear from the destination",15000);
+  await readyToMove(src,id,member);
+  if(process.platform!=="win32"){
+    const outside=path.join(source.home,"outside-native.txt");write(outside,"Not a native conversation.");
+    const link=path.join(original,native,"elsewhere");fs.symlinkSync(outside,link);
+    const denied=await request(src,"POST","kuvo/moves",{kind:"chat",id,to:member.key},undefined,45000);
+    assert.equal(denied.status,409,denied.text);
+    assert.match(denied.json.message,/something that isn't a plain file \(elsewhere\)/i);
+    assert.equal(fs.readFileSync(path.join(original,native+".jsonl"),"utf8"),nativeText);
+    assert.equal(fs.readFileSync(outside,"utf8"),"Not a native conversation.");
+    assert.ok(fs.existsSync(path.join(source.home,"agents/sessions",id,"session.json")));
+    assert.ok(!fs.existsSync(path.join(target.home,"agents/sessions",id)));
+    fs.unlinkSync(link);
+  }
   await readyToMove(src,id,member);
   const begun=await request(src,"POST","kuvo/moves",{kind:"chat",id,to:member.key,receipt:true});
   assert.equal(begun.status,202,begun.text);
@@ -1071,6 +1095,18 @@ test("a bot moves its workspace, memory and native conversation as one held fami
   assert.equal(refused.status,409,refused.text);
   assert.ok(!fs.existsSync(path.join(folder,"paused")));
   write(description,JSON.stringify(previous));
+  if (process.platform !== "win32") {
+    const outside=path.join(source.home,"external-fixture.txt");write(outside,"outside the bot");
+    const link=path.join(workspace,"external-tool");fs.symlinkSync(outside,link);
+    const expected="Portable’s folder has a link that wouldn’t work on another computer (workspace/external-tool), which can’t move to another computer. Remove it, then move Portable.";
+    const places=await request(src,"GET",`kuvo/moves/places?kind=bot&id=${bot}`);
+    const here=places.json.places.find(place=>place.key===member.key);
+    assert.equal(here.ok,false,places.text);assert.equal(here.why,expected);assert.equal(here.note,"Has a link that can’t move");
+    const denied=await request(src,"POST","kuvo/moves",{kind:"bot",id:bot,to:member.key,receipt:true});
+    assert.equal(denied.status,409,denied.text);assert.equal(denied.json.message,expected);
+    assert.ok(!fs.existsSync(path.join(folder,"paused")));assert.ok(!fs.existsSync(placed));
+    assert.equal(fs.readFileSync(outside,"utf8"),"outside the bot");fs.unlinkSync(link);
+  }
   const move = async (from, to) => {
     await until(async()=>{
       const places=await request(from,"GET",`kuvo/moves/places?kind=bot&id=${bot}`);
@@ -4476,4 +4512,243 @@ test("both residents create and clear the same peer reach files", {
   save("run/peer-reach.json", { kept: 1000.5 });
   save("run/peer-reach-checked.json", { kept: 1100.5 });
   await check(here, [step("away"), step("answered")]);
+});
+
+test("a native rollout written after packing is offered again with the new bytes", {
+  timeout: 180000, skip: !fs.existsSync(wireFixture) || (boxBinary().typescript && process.platform === "win32"),
+}, async t => {
+  const { computer, relay } = await conformanceBench(t, { agents: true });
+  const configure = folder => {
+    const root = path.join(folder,"account");standInCodex(root);
+    return { CODEX_HOME:path.join(root,".codex"), KUVO_CODEX_ROOT:root };
+  };
+  const source = await computer("changed-native-source",boxBinary(),configure), target=await computer("changed-native-target",boxBinary(),configure);
+  const {main,member}=seedPeerSetup(source.home,relay.url);seedPeerSetup(target.home,relay.url,2);
+  const session="ses_nativeChange",native="0198a3c2-1111-4abc-8def-000000000008";
+  const chats=path.join(source.home,"chats");fs.mkdirSync(chats,{recursive:true});
+  seedCodexSession(source.home,session,{directory:chats,state:{codexThread:native}});
+  write(path.join(source.home,"agents/sessions",session,"agent.json"),JSON.stringify({threads:{"codex-cli":{state:{codexThread:native}}}}));
+  const relative=path.join("sessions","2025","11","07",`rollout-2025-11-07T00-00-00-${native}.jsonl`);
+  const sourceFile=path.join(source.env.CODEX_HOME,relative);
+  const original=JSON.stringify({type:"session_meta",payload:{id:native,cwd:chats}})+"\n";
+  const later=original+JSON.stringify({type:"event_msg",payload:{type:"task_complete",last_agent_message:"Late native words."}})+"\n";
+  write(sourceFile,original);
+  const {openOneWay,Frame}=await testMail(t,boxBinary(wireFixture));
+  const [from,to]=[main,member].map(peer=>Buffer.from(peer.address,"base64url"));
+  const offers=new Set();
+  t.after(relay.intercept(from,to,packet=>{
+    if(packet.payload[0]!==Frame.mail)return false;
+    const {payload}=openOneWay(packet.payload.subarray(5),Buffer.alloc(32,2),Buffer.from(main.key,"base64url"));
+    const move=JSON.parse(payload).move;
+    if(move?.op==="offer"&&!offers.has(move.generation)){
+      offers.add(move.generation);
+      if(offers.size===1)write(sourceFile,later);
+    }
+    return false;
+  }));
+  const srcProcess=source.start(),targetProcess=target.start();
+  const [src]=await Promise.all([srcProcess.ready(),targetProcess.ready()]);
+  await readyToMove(src,session,member);
+  const begun=await request(src,"POST","kuvo/moves",{kind:"chat",id:session,to:member.key,receipt:true});
+  assert.equal(begun.status,202,begun.text);
+  await moveRetired(source,begun.json.move.id,()=>srcProcess.log()+"\n"+targetProcess.log(),90000);
+  const receipt=await request(src,"GET","kuvo/moves/receipt?id="+begun.json.move.id);
+  assert.equal(receipt.json.state,"done",receipt.text);
+  assert.deepEqual([...offers],[1,2]);
+  assert.equal(fs.readFileSync(path.join(target.env.CODEX_HOME,relative),"utf8"),later);
+  assert.equal(fs.readFileSync(sourceFile,"utf8"),later);
+});
+
+test("a native conversation with the same portable ID on its destination is left on both computers", {
+  timeout: 120000,skip:boxBinary().typescript&&process.platform==="win32",
+},async t=>{
+  const {computer,relay}=await conformanceBench(t,{agents:true});
+  const source=await computer("native-twin-source"),target=await computer("native-twin-target");
+  const {member}=seedPeerSetup(source.home,relay.url);seedPeerSetup(target.home,relay.url,2);
+  const id="ses_nativeTwin";
+  for(const [machine,body] of [[source,"Source copy."],[target,"Destination copy."]]){
+    const directory=path.join(machine.home,"chats");fs.mkdirSync(directory,{recursive:true});
+    machine.agents.seed(id,{directory,messages:[{type:"user",id:"msg_twin",text:body,time:{created:1}}]});
+  }
+  const srcProcess=source.start(),targetProcess=target.start();
+  const [src,dest]=await Promise.all([srcProcess.ready(),targetProcess.ready()]);
+  await readyToMove(src,id,member);
+  // Peer availability can precede the source's own inventory announcement.
+  // Wait for local ownership so this tests the destination's collision refusal,
+  // rather than the separate cold-start ownership fence.
+  let ownership;
+  await until(async()=>{
+    ownership=await request(src,"GET",`kuvo/data/owner?kind=sessionQueue&id=${id}`,undefined,agentHeaders);
+    return ownership.status===200&&ownership.json.owner?.local===true;
+  },()=>["The source did not advertise its local copy.",ownership?.text,srcProcess.log(),targetProcess.log()].join("\n"),30000);
+  const moved=await request(src,"POST","kuvo/moves",{kind:"chat",id,to:member.key},undefined,90000);
+  assert.equal(moved.status,409,[moved.text,srcProcess.log(),targetProcess.log()].join("\n"));
+  assert.match(moved.json?.message??"",/already|another conversation/i,[moved.text,ownership?.text,srcProcess.log(),targetProcess.log()].join("\n"));
+  assert.equal((await source.agents.rows(src,id)).find(row=>row.id==="msg_twin")?.text,"Source copy.");
+  assert.equal((await target.agents.rows(dest,id)).find(row=>row.id==="msg_twin")?.text,"Destination copy.");
+});
+
+test("a bot on a managed Claude account moves to the signed-in personal account with its native conversation", {
+  timeout:180000,skip:boxBinary().typescript&&process.platform==="win32",
+},async t=>{
+  const {computer,relay}=await conformanceBench(t,{agents:true});
+  const binary=boxBinary();
+  const configure=folder=>claudeEnvironment(binary,path.join(folder,"box"),isolatedEnv(folder),{turns:true,stands:"opus"});
+  const source=await computer("managed-bot-source",binary,configure),target=await computer("managed-bot-target",binary,configure);
+  const {member}=seedPeerSetup(source.home,relay.url);seedPeerSetup(target.home,relay.url,2);
+  const bot="bot_managedMove",id="ses_managedMove",provider="claude-code@work",native="0198a3c2-1111-4abc-8def-000000000009";
+  const folder=path.join(source.home,"bots",bot),placed=path.join(target.home,"bots",bot),workspace=path.join(folder,"workspace"),destination=path.join(placed,"workspace");
+  write(path.join(source.home,"agents/accounts.json"),JSON.stringify([{kind:"claude",id:"work",label:"Work"}]));
+  write(path.join(source.home,"agents/claude/tokens/work.json"),JSON.stringify({token:"stand-in"}));
+  const account=path.join(source.home,"agents/claude/accounts/work");
+  write(path.join(account,"fixture-signed-in"),"--claudeai");
+  write(path.join(account,".credentials.json"),JSON.stringify({claudeAiOauth:{accessToken:"fixture",refreshToken:"fixture"}}));
+  write(path.join(account,".claude.json"),JSON.stringify({oauthAccount:{accountUuid:"fixture-work",organizationType:"claude_max"}}));
+  write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id:bot,name:"Managed",job:"",model:{providerID:provider,id:"default"},look:{color:"sky",shape:"gem",face:"wink"},created:"2026-10-01T09:00:00Z",updated:"2026-10-01T09:00:00Z"}));
+  write(path.join(folder,"via"),"bridge");write(path.join(folder,"session"),id);write(path.join(folder,"directory"),workspace);write(path.join(workspace,"note.txt"),"Managed bot.");
+  seedClaudeSession(source.home,id,{directory:workspace,model:"default"});
+  const header=path.join(source.home,"agents/sessions",id,"session.json");
+  write(header,JSON.stringify({...readJSON(header),model:{providerID:provider,id:"default"},metadata:{kuvo:{bot}}}));
+  write(path.join(source.home,"agents/sessions",id,"agent.json"),JSON.stringify({threads:{[provider]:{state:{claudeSession:native,claudeStarted:true}}}}));
+  const project=(root,directory)=>path.join(root,"projects",directory.replace(/[^a-zA-Z0-9]/g,"-"));
+  const bytes=JSON.stringify({type:"user",cwd:workspace})+"\n";
+  write(path.join(project(account,workspace),native+".jsonl"),bytes);
+  const srcProcess=source.start(),targetProcess=target.start();
+  const [src,dest]=await Promise.all([srcProcess.ready(),targetProcess.ready()]);
+  await until(async()=>{
+    const places=await request(src,"GET",`kuvo/moves/places?kind=bot&id=${bot}`);
+    return places.status===200&&places.json.places.some(place=>place.key===member.key&&place.ok);
+  },()=>srcProcess.log()+"\n"+targetProcess.log(),30000);
+  const begun=await request(src,"POST","kuvo/moves",{kind:"bot",id:bot,to:member.key,receipt:true});
+  assert.equal(begun.status,202,begun.text);
+  await moveRetired(source,begun.json.move.id,()=>srcProcess.log()+"\n"+targetProcess.log(),90000);
+  const receipt=await request(src,"GET","kuvo/moves/receipt?id="+begun.json.move.id);
+  assert.equal(receipt.json.state,"done",receipt.text);assert.match(receipt.json.note??"",/uses the Claude Code account signed in there/);
+  const answer=await request(dest,"GET",`kuvo/agents/api/session/${id}`,undefined,agentHeaders);
+  assert.equal(answer.status,200,answer.text);
+  assert.equal((answer.json.data??answer.json).model.providerID,"claude-code");
+  assert.equal(readJSON(path.join(placed,"bot.json")).model.providerID,"claude-code");
+  assert.equal(readJSON(path.join(target.home,"agents/sessions",id,"agent.json")).threads["claude-code"].state.claudeSession,native);
+  assert.equal(fs.readFileSync(path.join(project(path.join(target.env.HOME,".claude"),destination),native+".jsonl"),"utf8"),bytes);
+});
+
+test("a native bot with a transcript over 100 MB goes whole after its relay disconnects", {
+  timeout:600000,skip:boxBinary().typescript&&process.platform==="win32",
+},async t=>{
+  const {computer,relay}=await conformanceBench(t,{agents:true});
+  const binary=boxBinary();
+  const configure=folder=>claudeEnvironment(binary,path.join(folder,"box"),isolatedEnv(folder),{turns:true});
+  const source=await computer("large-native-source",binary,configure),target=await computer("large-native-target",binary,configure);
+  const {main,member}=seedPeerSetup(source.home,relay.url);seedPeerSetup(target.home,relay.url,2);
+  const bot="bot_largeMove",id="ses_largeMove",native="0198a3c2-1111-4abc-8def-000000000010";
+  const folder=path.join(source.home,"bots",bot),placed=path.join(target.home,"bots",bot),workspace=path.join(folder,"workspace"),destination=path.join(placed,"workspace");
+  write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id:bot,name:"Large",job:"",model:{providerID:"claude-code",id:"default"},look:{color:"sky",shape:"gem",face:"wink"},created:"2026-10-01T09:00:00Z",updated:"2026-10-01T09:00:00Z"}));
+  write(path.join(folder,"via"),"bridge");write(path.join(folder,"session"),id);write(path.join(folder,"directory"),workspace);write(path.join(workspace,"note.txt"),"Large bot.");
+  for(let n=0;n<150;n++)write(path.join(folder,"memory",`topic-${n}.md`),`Topic ${n}\n`);
+  seedClaudeSession(source.home,id,{directory:workspace,model:"default"});
+  const header=path.join(source.home,"agents/sessions",id,"session.json");
+  write(header,JSON.stringify({...readJSON(header),metadata:{kuvo:{bot}}}));
+  write(path.join(source.home,"agents/sessions",id,"agent.json"),JSON.stringify({threads:{"claude-code":{state:{claudeSession:native,claudeStarted:true}}}}));
+  const project=(machine,directory)=>path.join(machine.env.HOME,".claude","projects",directory.replace(/[^a-zA-Z0-9]/g,"-"));
+  const sourceFile=path.join(project(source,workspace),native+".jsonl"),targetFile=path.join(project(target,destination),native+".jsonl");
+  fs.mkdirSync(path.dirname(sourceFile),{recursive:true});
+  const out=fs.openSync(sourceFile,"w"),hash=createHash("sha256");let size=0;
+  try{
+    while(size<110_000_000){
+      const bytes=Buffer.from(randomBytes(48*1024).toString("base64")+"\n");
+      fs.writeSync(out,bytes);hash.update(bytes);size+=bytes.length;
+    }
+  }finally{fs.closeSync(out);}
+  const expected=hash.digest("hex");
+  const srcProcess=source.start(),targetProcess=target.start();
+  const [src]=await Promise.all([srcProcess.ready(),targetProcess.ready()]);
+  await until(async()=>{
+    const places=await request(src,"GET",`kuvo/moves/places?kind=bot&id=${bot}`);
+    return places.status===200&&places.json.places.some(place=>place.key===member.key&&place.ok);
+  },()=>srcProcess.log()+"\n"+targetProcess.log(),30000);
+  const begun=await request(src,"POST","kuvo/moves",{kind:"bot",id:bot,to:member.key,receipt:true});
+  assert.equal(begun.status,202,begun.text);
+  const movement=begun.json.move.id;
+  await until(()=>fs.existsSync(path.join(target.home,"run/moves",movement,"got")),()=>srcProcess.log()+"\n"+targetProcess.log(),120000,25);
+  const address=Buffer.from(main.address,"base64url");const reconnect=relay.disconnect(address);
+  try{await until(()=>!relay.has(address),"The source's relay connection did not close.");}finally{reconnect();}
+  await until(()=>relay.has(address),"The source did not reconnect to the relay.",15000);
+  await moveRetired(source,movement,()=>srcProcess.log()+"\n"+targetProcess.log(),420000);
+  const receipt=await request(src,"GET","kuvo/moves/receipt?id="+movement);
+  assert.equal(receipt.json.state,"done",receipt.text);
+  assert.equal(fs.statSync(targetFile).size,size);
+  const arrived=createHash("sha256"),file=fs.openSync(targetFile,"r"),buffer=Buffer.alloc(256*1024);
+  try{let n;while((n=fs.readSync(file,buffer,0,buffer.length,null))>0)arrived.update(buffer.subarray(0,n));}finally{fs.closeSync(file);}
+  assert.equal(arrived.digest("hex"),expected);
+  assert.equal(fs.readdirSync(path.join(placed,"memory")).length,150);
+  assert.equal(fs.existsSync(folder),false);
+});
+
+test("native move backups expire after the new owner reports a run, keeping shared memory and native files", {
+  timeout:90000,skip:!fs.existsSync(wireFixture)||(boxBinary().typescript&&process.platform==="win32"),
+},async t=>{
+  const {computer,relay}=await conformanceBench(t,{agents:true});
+  const binary=boxBinary();
+  const configure=folder=>claudeEnvironment(binary,path.join(folder,"box"),isolatedEnv(folder),{turns:true});
+  const source=await computer("native-retention",binary,configure);
+  const {main,member,save}=seedPeerSetup(source.home,relay.url,1,3);
+  const owner=await moveMail(t,relay,main),other=await moveMail(t,relay,main,3);
+  const id="mov_nativeLeft",old="ses_nativeLeft",local="ses_nativeShared";
+  const directory=path.join(source.home,"chats"),project=path.join(source.env.HOME,".claude","projects",directory.replace(/[^a-zA-Z0-9]/g,"-"));
+  fs.mkdirSync(directory,{recursive:true});
+  const departed=path.join(project,"0198a3c2-1111-4abc-8def-000000000011.jsonl");
+  const sharedNative="0198a3c2-1111-4abc-8def-000000000012",shared=path.join(project,sharedNative+".jsonl");
+  const memory=path.join(project,"memory");
+  write(departed,"Departed native.\n");write(shared,"Local native.\n");write(path.join(memory,"MEMORY.md"),"Still shared.\n");
+  seedClaudeSession(source.home,local,{directory,model:"opus"});
+  write(path.join(source.home,"agents/sessions",local,"agent.json"),JSON.stringify({threads:{"claude-code":{state:{claudeSession:sharedNative,claudeStarted:true}}}}));
+  const trash=path.join(source.home,"trash",id,old),left=path.join(source.home,"run/moves/left.json");
+  write(path.join(trash,"conversation.json"),"[]");
+  const at=Date.now()-8*86400000;
+  save("run/moves/left.json",[{id,thing:old,kind:"chat",to:member.key,at,sessions:[old],trash,lane:true,left:[{provider:"claude-code",directory,paths:[departed,shared],memory}]}]);
+  const proc=source.start();await proc.ready();
+  await other({id,op:"ran",at},false);
+  // A round-trip on the same peer orders its preceding message without a sleep.
+  const unrelated=await other({id:"mov_otherNativeLeft",op:"arrive",generation:1,hash:"A".repeat(43)});
+  assert.equal(unrelated.op,"failed");
+  assert.equal(readJSON(left)[0].ranAt,undefined);
+  assert.ok(fs.existsSync(departed));assert.ok(fs.existsSync(trash));
+  await owner({id,op:"ran",at},false);
+  await until(()=>!fs.existsSync(trash)&&!fs.existsSync(departed),()=>proc.log(),35000);
+  assert.equal(fs.readFileSync(shared,"utf8"),"Local native.\n");
+  assert.equal(fs.readFileSync(path.join(memory,"MEMORY.md"),"utf8"),"Still shared.\n");
+});
+
+test("the move question names each coding agent's native conversation as retained or starting over", {timeout:90000,skip:boxBinary().typescript&&process.platform==="win32"},async t=>{
+  const {computer,relay}=await conformanceBench(t,{agents:true});
+  const binary=boxBinary(),configure=folder=>claudeEnvironment(binary,path.join(folder,"box"),isolatedEnv(folder),{turns:true});
+  const source=await computer("native-inventory-source",binary,configure),target=await computer("native-inventory-target",binary,configure);
+  const {member}=seedPeerSetup(source.home,relay.url);seedPeerSetup(target.home,relay.url,2);
+  const directory=path.join(source.home,"chats");fs.mkdirSync(directory,{recursive:true});
+  const models=[
+    ["claude-code","opus",{agent:true}],["codex-cli","gpt-test",{agent:true}],
+    ["grok-cli","acp-test",{startsOver:"Grok"}],["antigravity","gemini-flash",{startsOver:"Antigravity"}],
+    ["cursor","composer-2",{startsOver:"Cursor"}],
+  ];
+  // OpenCode's old engine conversation place is gone on Rust; its portable transcript remains,
+  // but the native maker starts a new conversation here, like the other non-carried makers.
+  if(!binary.typescript)models.push(["opencode-go","deepseek-v4.1-flash",{startsOver:"OpenCode"}]);
+  for(const [provider,id] of models){
+    const session="ses_inventory"+provider.replace(/[^a-z]/g,"");
+    seedClaudeSession(source.home,session,{directory,model:id});const header=path.join(source.home,"agents/sessions",session,"session.json");
+    write(header,JSON.stringify({...readJSON(header),model:{providerID:provider,id},metadata:{kuvo:{chat:directory}}}));
+  }
+  const sp=source.start(),tp=target.start(),[src]=await Promise.all([sp.ready(),tp.ready()]);
+  for(const [provider,_model,wanted] of models){
+    const session="ses_inventory"+provider.replace(/[^a-z]/g,"");
+    await until(async()=>{
+      const answer=await request(src,"GET",`kuvo/moves/places?kind=chat&id=${session}`);
+      return answer.status===200&&answer.json.places.some(place=>place.key===member.key&&place.ok);
+    },()=>sp.log()+"\n"+tp.log(),30000);
+    const answer=await request(src,"GET",`kuvo/moves/places?kind=chat&id=${session}`);
+    assert.deepEqual(answer.json.stays,wanted,answer.text);
+    const note=answer.json.places.find(place=>place.key===member.key).confirm.message;
+    if(wanted.agent)assert.match(note,/copy of the coding agent.*conversation stays/);
+    else assert.ok(note.includes(wanted.startsOver+" starts a new conversation there with what was said so far."),note);
+  }
 });

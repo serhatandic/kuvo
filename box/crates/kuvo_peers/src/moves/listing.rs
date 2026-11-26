@@ -419,7 +419,7 @@ pub(crate) fn register_start(
             let (Some(id), Some(kind)) = (id, kind) else {
                 return Err(Refusal::new(StatusCode::BAD_REQUEST, "Say what: ?kind=bot|chat|group&id=…"));
             };
-            let super::driver::Subject{root,name:what,lane,model,project_refusal:project,group_members}=mover.subject(&engine,&look.run,kind,&id).await.map_err(|error|if kind==super::Kind::Group{error}else{Refusal::new(StatusCode::NOT_FOUND,"It isn’t on this computer any more.")})?;
+            let super::driver::Subject{root,name:what,lane,model,project_refusal:project,group_members,folder_refusal}=mover.subject(&engine,&look.run,kind,&id).await.map_err(|error|if kind==super::Kind::Group{error}else{Refusal::new(StatusCode::NOT_FOUND,"It isn’t on this computer any more.")})?;
             let group=kind==super::Kind::Group;
             let view = look.view();
             let source = plain_name(&view.roster.name);
@@ -445,6 +445,7 @@ pub(crate) fn register_start(
                 let name = if !shown.is_empty() { &shown } else if peer.kind == crate::session::ComputerKind::Mac { "Mac" } else { "Machine" };
                 let why = if let Some(project)=&project {Some((project.clone(),if group{"Moving already"}else{"Works in a project"}))} else if moving { Some((super::driver::MOVING.into(), "Moving already")) }
                     else if let Some(reason) = &background { Some((reason.clone(), "Running something")) }
+                    else if let Some(odd)=&folder_refusal {Some((odd.why(&what),odd.note()))}
                     else if !supports_moves(&view, &key, accepted) || lane && !supports_agent_moves(&view,&key) || group&&!view.advertises(&peer.key,"groups.seats") {
                         Some((needs_update(if view.local_work_admitted() { name } else { "This computer" }), "Needs a newer Kuvo Code"))
                     } else if view.reach.peer_is_away(&key, entry.and_then(|entry| entry.heard), look.now()) {
