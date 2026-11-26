@@ -27,12 +27,31 @@ impl Engine {
         if !session_id(session) {
             return None;
         }
-        let lease = self.acquire(Demand::Passive).await?;
-        let page = format!("{}/message?limit=6&order=desc", session_url(session));
-        let found = self
-            .call::<Vec<Value>>(&lease, Method::GET, &page, None)
-            .await
-            .ok()?;
+        let native = match self.agent_source() {
+            Some(source) => source
+                .session(session)
+                .await
+                .ok()?
+                .map(|record| (source, Value::Object(record))),
+            None => None,
+        };
+        let found;
+        let current;
+        if let Some((source, record)) = native {
+            if !source.running_changes()?.borrow().contains(session) {
+                return None;
+            }
+            found = source.recent(session, 6).await.ok()?;
+            current = native_root(source.as_ref(), record).await?;
+        } else {
+            let lease = self.acquire(Demand::Passive).await?;
+            let page = format!("{}/message?limit=6&order=desc", session_url(session));
+            found = self
+                .call::<Vec<Value>>(&lease, Method::GET, &page, None)
+                .await
+                .ok()?;
+            current = self.root_record(&lease, session).await.ok()?;
+        }
         let empty = serde_json::json!({});
         let expected = kuvo_wire::json::canonical(input);
         let matches = |block: &Value| {
@@ -58,7 +77,6 @@ impl Engine {
         {
             return None;
         }
-        let current = self.root_record(&lease, session).await.ok()?;
         let seat = current.pointer("/metadata/kuvo/seat");
         let group = seat
             .and_then(|seat| seat["group"].as_str())
@@ -91,14 +109,27 @@ impl Engine {
         if !session_id(session) {
             return Ok(None);
         }
-        let lease = self
-            .acquire(Demand::Passive)
-            .await
-            .ok_or_else(|| io::Error::other("The engine isn't running."))?;
-        let root = match self.root_record(&lease, session).await {
-            Ok(found) => found,
-            Err(error) if error.missing() => return Ok(None),
-            Err(error) => return Err(io::Error::other(error)),
+        let native = match self.agent_source() {
+            Some(source) => source
+                .session(session)
+                .await?
+                .map(|record| (source, Value::Object(record))),
+            None => None,
+        };
+        let root = if let Some((source, record)) = native {
+            native_root(source.as_ref(), record)
+                .await
+                .ok_or_else(|| io::Error::other("The conversation's parent is unavailable."))?
+        } else {
+            let lease = self
+                .acquire(Demand::Passive)
+                .await
+                .ok_or_else(|| io::Error::other("The engine isn't running."))?;
+            match self.root_record(&lease, session).await {
+                Ok(found) => found,
+                Err(error) if error.missing() => return Ok(None),
+                Err(error) => return Err(io::Error::other(error)),
+            }
         };
         let id = root["id"]
             .as_str()
@@ -126,6 +157,16 @@ impl Engine {
         }
         Ok(current)
     }
+}
+
+async fn native_root(source: &dyn crate::AgentSessionSource, mut record: Value) -> Option<Value> {
+    for _ in 0..5 {
+        let Some(parent) = above(&record) else {
+            break;
+        };
+        record = Value::Object(source.session(parent).await.ok()??);
+    }
+    Some(record)
 }
 
 fn session_url(session: &str) -> String {

@@ -296,6 +296,49 @@ impl Store {
         self.save_record(&kept.record)
     }
 
+    /// An import may retry a folder reserved before its record was published.
+    /// A valid existing record is handled by its actor instead.
+    pub fn import(&self, kept: &Kept) -> io::Result<()> {
+        let folder = self.folder(&kept.record.group.id)?;
+        files::create_private_dirs(&self.root)?;
+        match fs::create_dir(&folder) {
+            Ok(()) => (),
+            Err(error)
+                if error.kind() == io::ErrorKind::AlreadyExists
+                    && !folder.join("group.json").exists() =>
+            {
+                ()
+            }
+            Err(error) => return Err(error),
+        }
+        self.save_messages(&kept.record.group.id, &kept.messages)?;
+        self.save_record(&kept.record)
+    }
+
+    pub fn replace(&self, previous: &Kept, next: &Kept) -> io::Result<()> {
+        if previous.record.group.id != next.record.group.id {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.save_messages(&next.record.group.id, &next.messages)?;
+        if let Err(error) = self.save_record(&next.record) {
+            // If publishing the new record failed, keep the earlier transcript
+            // paired with its record rather than losing it on a retry.
+            self.save_messages(&previous.record.group.id, &previous.messages)?;
+            self.save_record(&previous.record)?;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub fn validate(kept: &Kept) -> bool {
+        group_id(&kept.record.group.id)
+            && valid_group(&kept.record.group)
+            && kept
+                .messages
+                .iter()
+                .all(|message| message.time.parse::<Timestamp>().is_ok())
+    }
+
     /// A deleted or released chat retains its old files in Kuvo's trash.
     pub fn trash(&self, id: &str, now: Timestamp) -> io::Result<Option<PathBuf>> {
         let folder = self.folder(id)?;

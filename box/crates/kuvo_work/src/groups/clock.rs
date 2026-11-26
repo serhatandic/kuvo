@@ -75,6 +75,38 @@ pub fn next(
     Some(clock::next(zone, due, &repeat, now))
 }
 
+/// The next round of a meeting that just happened. A late calendar meeting
+/// doesn't immediately run again within three hours of its catch-up.
+pub fn after_meeting(meeting: &Meeting, zone: &TimeZone, now: i64) -> Option<Meeting> {
+    let due = meeting.next.parse::<Timestamp>().ok()?.as_second();
+    let every = meeting
+        .every
+        .as_deref()
+        .filter(|every| valid_repeat(every))?;
+    let local = Timestamp::from_second(due).ok()?.to_zoned(zone.clone());
+    let at = calendar(every).then(|| {
+        meeting
+            .at
+            .unwrap_or(local.hour() as u16 * 60 + local.minute() as u16)
+    });
+    let weekday = every.ends_with('w').then(|| {
+        meeting
+            .weekday
+            .unwrap_or(local.weekday().to_sunday_one_offset() as u8)
+    });
+    let mut next = next(zone, due, every, now, at, weekday)?;
+    if due < now - 300 && calendar(every) && next - now < 10800 {
+        next = self::next(zone, next, every, next, at, weekday)?;
+    }
+    Some(Meeting {
+        next: stamp(next).ok()?,
+        every: meeting.every.clone(),
+        topic: meeting.topic.clone(),
+        at,
+        weekday,
+    })
+}
+
 pub fn plan(
     plan: Plan,
     before: Option<&Meeting>,
