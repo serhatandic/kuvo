@@ -340,7 +340,7 @@ impl Tasks {
                 .iter()
                 .filter_map(|id| {
                     let task = known.tasks.get(id)?;
-                    (task.shell.is_none() && task.kind != "local_bash").then(|| Helper {
+                    (task.shell.is_none() && task.kind != "local_bash" && task.kind != "local_agent").then(|| Helper {
                         id: id.clone(),
                         since: task.since,
                         order: task.order.clone(),

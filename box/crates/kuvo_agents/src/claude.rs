@@ -2,6 +2,7 @@
 
 mod diagnostic;
 mod grants;
+mod generate;
 mod model;
 mod owned_paths;
 mod permissions;
@@ -171,6 +172,12 @@ impl Claude {
 }
 
 impl Agent for Claude {
+    fn can_generate(&self) -> bool { true }
+
+    fn generate<'a>(&'a self, prompt: &'a str, model: Option<&'a crate::session::ModelRef>) -> AdapterCall<'a, String> {
+        Box::pin(generate::answer(self.program.clone(), prompt.to_owned(), model.cloned()))
+    }
+
     fn plan_sign_in(&self) -> BoxFuture<'_, Option<(String, String)>> {
         Box::pin(self.program.plan_sign_in())
     }

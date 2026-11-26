@@ -285,7 +285,7 @@ fn strictest<'a>(
         .max()
 }
 
-fn matches_glob(pattern: &str, name: &str) -> bool {
+pub(crate) fn matches_glob(pattern: &str, name: &str) -> bool {
     if pattern == "*" || pattern == name || pattern.strip_suffix(" *") == Some(name) {
         return true;
     }
