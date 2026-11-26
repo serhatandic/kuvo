@@ -78,8 +78,13 @@ pub async fn register(
     github::sign_in::SignIn::new(
         store.root.with_file_name("github-sign-in"),
         sign_in_directory,
+        &home.join("run"),
     )
     .with_engine(engine.clone())
+    .with_name({
+        let peers = peers.clone();
+        move || kuvo_peers::calls::plain(&peers.view().roster.name, 100)
+    })
     .register(registry);
     let lists = Views {
         github: github.clone(),

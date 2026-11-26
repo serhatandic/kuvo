@@ -1190,6 +1190,7 @@ fn info(
     features.extend_from_slice(kuvo_work::wakes::FEATURES);
     features.extend_from_slice(kuvo_work::groups::FEATURES);
     features.extend_from_slice(kuvo_work::asks::FEATURES);
+    features.extend_from_slice(kuvo_work::queue::SIGN_IN_FEATURES);
     features.push("shell.stop");
     features.push("usage.settings");
     if permits_pairing {
