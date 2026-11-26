@@ -134,7 +134,7 @@ pub(super) fn write_chat(
         archive.append_data(&mut header, MANIFEST, bytes.as_slice())?;
         for file in payloads {
             let root = staged.ok_or_else(|| io::Error::other("No staged attachments"))?;
-            let source = session_files::checked_path(root, Path::new(&file.relative))?;
+            let source = session_files::checked_path(root, &file.relative)?;
             let contents = files::open_payload(&source)?;
             let mut header = Header::new_gnu();
             header.set_size(file.proof.size);
@@ -147,7 +147,7 @@ pub(super) fn write_chat(
         }
         if let Some((root, files)) = work_queue {
             for file in files {
-                let source = session_files::checked_path(root, Path::new(&file.relative))?;
+                let source = session_files::checked_path(root, &file.relative)?;
                 let contents = files::open_payload(&source)?;
                 let mut header = Header::new_gnu();
                 header.set_size(file.proof.size);
@@ -235,7 +235,7 @@ pub(super) fn unpack_chat_files(
                 continue;
             }
             if let Some(relative) = name.strip_prefix("carry/") {
-                let path = session_files::checked_path(root, Path::new(relative))?;
+                let path = session_files::checked_path(root, relative)?;
                 if !carried.insert(path.clone()) {
                     return Err(Error::Invalid);
                 }
@@ -270,7 +270,7 @@ pub(super) fn unpack_chat_files(
         if !kind.is_file() || entry.size() != size {
             return Err(Error::Invalid);
         }
-        let destination = session_files::checked_path(stage, Path::new(relative))?;
+        let destination = session_files::checked_path(stage, relative)?;
         let mut verified = None;
         let exact = entry.size();
         let failure = match expected {
