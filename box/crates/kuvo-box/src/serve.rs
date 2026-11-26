@@ -95,7 +95,15 @@ pub async fn run(
         let runtime = kuvo_agents::runtime::Runtime::for_home(&agent_home);
         match kuvo_agents::resident::ResidentAgents::start(runtime.clone(), factories).await {
             Ok((agents, failures)) => {
-                let agents = agents.with_feed(feed);
+                let agents = agents.with_feed(feed).with_subagents(kuvo_agents::custom_subagents::Source::new(
+                    home.to_owned(),
+                    if kind == ComputerKind::Mac {
+                        kuvo_agents::permissions::ConfigLocation::Desktop
+                    } else {
+                        kuvo_agents::permissions::ConfigLocation::Machine
+                    },
+                    Arc::new(agents::tools::EnginePort(engine.clone())),
+                ));
                 for failure in failures {
                     eprintln!(
                         "Kuvo could not take up agent holder {}: {}",
@@ -233,7 +241,12 @@ pub async fn run(
             .map(|(executable, env)| kuvo_agents::acp::OpenCodeProgram { executable, env }),
         sessions.clone(),
     );
-    agents::sessions::register(sessions.clone(), Some(opencode_history.clone()), &mut routes);
+    agents::sessions::register(
+        sessions.clone(),
+        Some(opencode_history.clone()),
+        engine.clone(),
+        &mut routes,
+    );
     let agent_background = sessions.background().clone();
     let shell_commands = agent_background.clone();
     let engine = if let Some((runtime, accounts)) = resident_agents {
@@ -270,6 +283,10 @@ pub async fn run(
             usage::Turns::start(limits.clone(), accounts.clone()),
         );
         agent_handover = Some((runs.clone(), runtime.clone()));
+        agents::side_questions::register(
+            kuvo_agents::side_questions::SideQuestions::start(home, sessions.clone(), accounts.clone()),
+            &mut routes,
+        );
         agents::asks::register(runs.clone(), sessions.clone(), &mut routes);
         agents::asks::follow(runs.clone(), sessions.clone(), accounts.feed().clone());
         let inventory = agents::sessions::Inventory {

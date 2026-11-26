@@ -3,6 +3,7 @@
 //! every conversation on an account, each one of its threads.
 
 mod account;
+mod generate;
 mod asks;
 mod citations;
 mod program;
@@ -155,6 +156,12 @@ impl Codex {
 }
 
 impl Agent for Codex {
+    fn can_generate(&self) -> bool { true }
+
+    fn generate<'a>(&'a self, prompt: &'a str, model: Option<&'a crate::session::ModelRef>) -> AdapterCall<'a, String> {
+        Box::pin(generate::answer(self.shared.clone(), prompt, model))
+    }
+
     fn plan_sign_in(&self) -> BoxFuture<'_, Option<(String, String)>> {
         Box::pin(async {
             let credentials = self.shared.program.credentials().await?;

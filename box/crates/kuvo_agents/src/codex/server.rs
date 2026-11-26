@@ -45,6 +45,7 @@ pub(super) struct Server {
     compaction: String,
     /// The turns under way in it, by Codex thread, as its holder keeps them for a next resident.
     turns: Plain<serde_json::Map<String, Value>>,
+    children: Plain<HashMap<String, String>>,
     /// The conversations with commands left running in it, as its holder keeps them.
     background: Plain<serde_json::Map<String, Value>>,
     /// Taken up from its holder: what it says waits until the turns taken up in it are ready.
@@ -441,6 +442,7 @@ impl Shared {
             signed_in_as: Plain::new(identity),
             compaction,
             turns: Plain::new(turns),
+            children: Plain::default(),
             background: Plain::new(background),
             waiting: Plain::new(waiting),
             gate,
@@ -468,11 +470,41 @@ impl Shared {
                 params,
                 sequence,
             } => {
+                if method == "thread/started" {
+                    let thread = &params["thread"];
+                    if let (Some(child), Some(parent)) = (thread["id"].as_str(), thread.pointer("/source/subAgent/thread_spawn/parent_thread_id").and_then(Value::as_str)) {
+                        let root = {
+                            let mut children = lock(&server.children);
+                            let root = children.get(parent).cloned().unwrap_or_else(|| parent.to_owned());
+                            children.insert(child.to_owned(), root.clone());
+                            root
+                        };
+                        if let Some(route) = self.routes().values().find(|route| route.native.as_deref() == Some(&root)) {
+                            let _ = route.events.send(Event::Notification { server: server.id, method, params, sequence });
+                        }
+                        return;
+                    }
+                }
                 let heard = self.account.heard(self, server, &method, &params).await;
                 if matches!(heard, Heard::Taken) {
                     return;
                 }
-                let thread = params["threadId"].as_str();
+                let native = params["threadId"].as_str();
+                let thread = native.map(|native| lock(&server.children).get(native).cloned().unwrap_or_else(|| native.to_owned()));
+                // A spawn result can identify a child before its thread/started notification.
+                if matches!(method.as_str(), "item/started" | "item/completed") && let Some(parent) = &thread {
+                    let item = &params["item"];
+                    let mut children = lock(&server.children);
+                    if item["type"] == "collabAgentToolCall" && item["tool"] == "spawnAgent" {
+                        for child in item["receiverThreadIds"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                            children.insert(child.into(), parent.clone());
+                        }
+                    } else if item["type"] == "subAgentActivity" && item["kind"] == "started"
+                        && let Some(child) = item["agentThreadId"].as_str()
+                    {
+                        children.insert(child.into(), parent.clone());
+                    }
+                }
                 // For whoever's at work: each conversation with a turn under way hears it.
                 let everyone = matches!(heard, Heard::Everyone)
                     || thread.is_none()
@@ -486,7 +518,7 @@ impl Shared {
                         );
                 let routes = self.routes();
                 for route in routes.values() {
-                    if everyone || (thread.is_some() && route.native.as_deref() == thread) {
+                    if everyone || (thread.is_some() && route.native.as_deref() == thread.as_deref()) {
                         let _ = route.events.send(Event::Notification {
                             server: server.id,
                             method: method.clone(),
@@ -509,6 +541,7 @@ impl Shared {
                     .or_else(|| params["conversationId"].as_str())
                     .map(str::to_owned);
                 let route = thread.and_then(|thread| {
+                    let thread = lock(&server.children).get(&thread).cloned().unwrap_or(thread);
                     self.routes()
                         .values()
                         .find(|route| route.native.as_deref() == Some(&thread))

@@ -905,11 +905,11 @@ its reason. Rust's failures here are what 4.7d step 5 makes pass.
 | Area | Reference | Rust | Left out |
 |---|---|---|---|
 | engine-delivery | 4/4 | 5/5 | none |
-| engine-search | 4/4 | 0/4 | the engine's read counts; an engine whose list fails |
-| engine-typed | 7/7 | 6/7 | see below |
+| engine-search | 4/4 | 4/4 | the engine's read counts; an engine whose list fails |
+| engine-typed | 7/7 | 7/7 | see below |
 | engine-asks | 6/6 | 5/6 | see below |
-| engine-worktree | 7/7 | 5/7 | see below |
-| engine-sessions | 46/46 (9 skipped) | 48/55 | see below |
+| engine-worktree | 7/7 | 7/7 | see below |
+| engine-sessions | 46/46 (8 skipped) | 54/54 | see below |
 | engine-live | runs only on Rust | 1/1, live | see below |
 
 Notes on each area:
@@ -921,6 +921,9 @@ Notes on each area:
 - **engine-search.** The cases seed agent conversations with their rows. The kept text is checked
   in its true order: what was said, the latest last, then the steps. (The old check that it starts
   with the latest sentence held only because the stand-in engine handed rows back newest first.)
+  The Rust box searches the coding agents' conversations as it keeps them, and the engine's only
+  while it runs (it isn't started for a search). One of OpenCode's older conversations is searched
+  once it's been opened: reading its text before then would take it in, which runs OpenCode.
 - **engine-typed.** Added: a conversation kept with an Autopilot mark opens and takes a message as
   any other (Autopilot is gone from the app). Left out:
   - "two retries recover a draft that never reached the engine before restart" and "a retry
@@ -956,36 +959,51 @@ Notes on each area:
   cancelled client leaves a worktree only if OpenCode created its conversation" (both cut
   OpenCode's start short), and the held-patch part of the finished-notice case. The reference's
   answer to an agent start has no `worktree` field and names the branch after the title, so the
-  cases check the files and records.
+  cases check the files and records. An agent's conversation is told its worktree among Kuvo
+  Code's instructions for it before its first message, and its finished wake is kept in its notes
+  (`Engine::edit_notes`, wherever a conversation is kept). A starter kept in Plan mode starts
+  Build sessions, as Plan mode is gone.
 
 ### engine-sessions
 
 The queue, its holds, Undo, receipts, the session list and its pages, now on a coding agent's
 line. A conversation at work is one whose turn the scripted Grok holds open. The queue is read
-as the app follows it, on its line (`…/queue/events`). The reference skips 9 cases, for four
+as the app follows it, on its line (`…/queue/events`). The reference skips 8 cases, for three
 findings:
 
 - it doesn't mark a steer waiting in an agent's line as held, nor name the files on its queue
   rows (6 cases);
 - it keeps a picture sent to an agent as a file on disk, where the Rust box hands it over (the
-  parts vector, and the agent that takes pictures);
-- a summary turns an agent conversation read with Mark All as Read unread again (it keeps only
-  its engine's conversations read).
+  parts vector, and the agent that takes pictures).
 
-Rust's 7 failures are 4.7d step 5's:
+Rust passes every case. Where an agent's line differs from the engine's inbox:
 
-- a Steer on a stopped queue;
-- draining an unpaused saved queue after a restart;
-- a bot's sustained thinking;
-- the place Undo puts a message back;
-- the step words on an agent's rows;
-- the title of its summary;
-- Mark All as Read (`kuvo/sessions/read`) on agent conversations, and a summary keeping one read.
+- a saved queue that isn't paused goes on when the box starts, as the engine's start-up scan
+  drains its own;
+- while the box keeps a message of its own among what's queued (Undo puts one back), it hands
+  each over in its order, and the agent's line starts only what's steered by itself;
+- a turn the box stopped says so (`reason: "stopped"`): it holds the queue as any interruption
+  does, unless the queue was resumed since, when what's next goes.
 
 Kept on the engine:
 
 - "a raw desktop prompt keeps inline attachments…" and "attachment expiry…": the raw `api/…`
   passthrough stays for released 0.7.x Macs.
+
+A message a Stop held stays in a coding agent's line until it's steered: the box tells the line
+what it holds (`inboxHeld` in `agent.json`), and the line starts none of them meanwhile. One
+steered while its turn stops goes once that turn has ended. An agent's turn says on its line what it does as that changes (it reasons, writes, calls a
+tool), in the engine's words, so a bot's conversation shows it thinking after a stretch of
+reasoning, as the engine's did. An agent's transcript pages are shown as the engine's were: each step in words and its
+summaries titled (`Engine::shown_rows`). The single-row read of the step-words case is left out:
+a coding agent's conversation has no route for one message, and the app reads none.
+
+Left out, as no client marks a conversation read: "a standalone summary keeps a read
+conversation read while actual replies stay unread". The app has no Mark All as Read and never
+says it looked at a conversation (`kuvo/sessions/read` isn't served on the Rust box, for that
+reason), and a coding agent's conversation keeps no read mark there. (On the reference, a
+summary turns an agent conversation read through Mark All as Read unread again: it keeps only
+its engine's conversations read.)
 
 Covered elsewhere: "a session reports the latest measured step until a summary supersedes it"
 (agents-grok "a turn: … how full its context is"), and "the next queued prompt waits for the
@@ -1877,11 +1895,12 @@ prefix in `agents/handover.ts` is a different feature and remains.
 | `sessions.test.ts`: a conversation from the engine carries on with all its history | C (old engine place) | OpenCode's import path in `acp/opencode_history.rs` keeps the native ID and records its imported history as already seen. `agents-opencode-history` exercises listing, reading and continuing it. |
 | `transcript-storage.test.ts`: opening legacy chat retains its pictures; save only new or changed messages; usage and artifact projection survives migration | A, partial | `saved_sessions` covers legacy/SQLite pagination and incremental message updates; `library` proves backfill reads the current artifacts projection even with an old rollback JSON copy beside it. Picture retention and the complete end-to-end map remain. |
 | `transcript-memory.test.ts`: listing doesn't parse pictures; Insights doesn't decode huge tool bodies | A, partial | Header-only inventory and SQLite projections are already present; bounded legacy pagination now deserializes one row at a time and skips rows beyond an oldest-first page. `saved_sessions` exercises the narrow legacy Insights reader on a 48 MiB tool output, including a stopped streaming input and a completed skill with escaped Unicode. The full inventory memory measurement remains. |
-| `subagents.test.ts` (all 5); adapter tests' "Your subagents" sections (Claude, Codex, Cursor, ACP) | A, remaining | Custom definitions, model selection, account-specific rules and adapter-native configuration still to port. |
+| `subagents.test.ts` (5); adapter tests' "Your subagents" sections (Claude, Codex, Cursor, ACP) | A, partial | `agents-custom-subagents` checks the native definitions and model IDs for Claude, Codex role files (including a denied shell), Grok plugin, and Antigravity profiles (including removing a custom role). These cases pass on both boxes; the first three failed on the earlier Rust binary. The OpenCode layer and Cursor configuration are prepared; adapter-specific scenario coverage and account-specific execution rules remain. |
 | `sessions.test.ts` subagents: a child's task, own steps and finish, parent linkage and deletion; Stop | A, partial | `agents-subagents` exercises an ACP Grok child with its own text, tool call, active row, disabled messages, parent linkage, eventual finish and deletion; a second case stops the child without ending the parent, and discards late frames. A Claude foreground Task has its own transcript, and completion keeps the link. All three failed with the earlier Rust binary and pass with the reference and Rust. |
-| Claude's background and message forwarding cases; Codex spawned-agent cases; concurrent ACP/Antigravity and Cursor child cases | A, remaining | Background and resumed child lanes, permissions and native message routing, nested children, native Stop where supported, and holder recovery still need porting. An unknown ACP child is associated only with a single unambiguous active parent, never guessed among concurrent parents. |
-| `keywords.test.ts` side questions, follow-ups, threads/events, attachments, restart, conversation deletion | A, remaining | One-off generation, side-question routes and durable side threads are absent. |
-| `sessions.test.ts` Undo, undo carefully, and Undo/Stop/file-keeping races | A, remaining | Repository snapshots, staged Undo/Redo, and finalization are not implemented. |
+| Claude's background and message forwarding cases; Codex spawned-agent cases; concurrent ACP/Antigravity and Cursor child cases | A, partial | `agents-subagents` now also proves a spawned Codex thread and a Claude background Agent continue writing their own transcript after the parent ends, remain active while doing so, and finish independently. Both new scenarios failed on the earlier Rust binary and pass on both boxes. Resumed child lanes, permissions and native message routing, nested children, native Stop where supported, and holder recovery remain. An unknown ACP child is associated only with a single unambiguous active parent, never guessed among concurrent parents. |
+| `keywords.test.ts` side questions, follow-ups, threads/events, attachments, restart, conversation deletion | A, partial | `agents-side-questions` proves a Codex one-off read-only answer, text attachment, follow-up containing an earlier answer, live thread frames, restart, explicit thread deletion and parent deletion; the parent transcript remains unchanged. It failed on the earlier Rust binary (no route) and passes on both boxes. Claude one-off and fallback model/account selection still need scenario proof, as do failed and restarted in-flight answers and limit cases. |
+| `sessions.test.ts`: repository snapshots, staged Undo, Redo, and a new message making the Undo final | A, partial | `agents-undo` runs an actual Git repository and a scripted Claude turn on both boxes. It checks a changed file and new file restored, unrelated edits and the real Git index unchanged, Redo, then a new message removing the undone transcript and starting a fresh native conversation. A second case covers a session working in a subfolder, changed ignore rules, and a nested repository. |
+| `sessions.test.ts`: Undo/Stop/file-keeping races, steering marks, cut-short turn recovery, legacy notes | A, remaining | A file operation holds only its conversation's admission and the resident waits for it before replacement; full scenario coverage, steered-message snapshots and interrupted snapshot recovery remain. |
 | `carry-agents.test.ts` (both tests); `moves-lanes.test.js` and `moves-lanes-races.test.js`; Claude native conversation and memory move cases | A, remaining | Native lane manifest, packing, placement, verification, rollback and retained copies still to port. |
 | Kuvo reviews and conversation handoff | C | Removed on purpose; only readers of old stored marks remain. |
 
@@ -1915,4 +1934,29 @@ child ID from the parent, turn and native call. The adapter projects a child's
 frames separately rather than mixing its text into the parent's answer.
 The activity handle owns cancellation and removal from the active list; a
 completed child discards late writes. The parent tool retains its task and
-child ID as it completes. This adds no native process for a spawned child.
+child ID as it completes. This adds no native process for a spawned child. The Codex and Claude actors
+keep their background children past the parent turn's end, routing the native
+frames to the child writer rather than retaining a completed parent turn.
+
+
+Repository snapshots keep a Git object store and index apart from the real
+repository. Non-repository folders need no Git subprocess. File operations are
+serialized per repository, and packing older objects doesn't prune saved trees.
+Undo uses the saved changed-file list, restores ignore rules first, and skips
+nested repositories and paths through links. A directory that would need to
+be recursively removed to restore a file is refused if it still contains other
+files, rather than discarding unrelated contents. Normal Undo and Redo are
+tested through the resident, with a real Git index.
+
+The snapshot is captured after the durable user row but before the native
+prompt. It exposed a previously short interval where a queued input was
+removed before that row existed. The selected input now remains in the saved
+line until the writer has confirmed it; the five resulting queue confirmation
+failures in the engine-sessions guard disappeared on rerun.
+
+Custom subagent definitions are gathered on demand from the already-running
+model service or the saved global configuration, without waking OpenCode.
+The adapters publish native settings only when their definitions change. The
+side-chat service has its own bounded, typed records and a change stream, with
+one-off native generation for Claude and Codex; the parent session's turn
+and transcript are not opened for writing.

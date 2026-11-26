@@ -46,6 +46,7 @@ pub struct ResidentSink {
     roster: Option<Arc<crate::roster::Roster>>,
     asks: TurnAsks,
     feed: Option<crate::feed::Feed>,
+    subagents: Option<crate::custom_subagents::Source>,
     policy: Arc<dyn TurnPolicy>,
     events: mpsc::Sender<EventWrite>,
 }
@@ -58,6 +59,7 @@ impl ResidentSink {
         roster: Option<Arc<crate::roster::Roster>>,
         asks: TurnAsks,
         feed: Option<crate::feed::Feed>,
+        subagents: Option<crate::custom_subagents::Source>,
         policy: Arc<dyn TurnPolicy>,
     ) -> (Arc<Self>, mpsc::Receiver<EventWrite>) {
         let (events, writes) = mpsc::channel(32);
@@ -68,6 +70,7 @@ impl ResidentSink {
             roster,
             asks,
             feed,
+            subagents,
             policy,
             events,
         };
@@ -113,6 +116,17 @@ impl TurnSink for ResidentSink {
 
     fn handover<'a>(&'a self, prompt: &'a str, fresh: bool) -> AdapterCall<'a, Option<String>> {
         Box::pin(self.store.handover(&self.session, &self.provider, prompt, fresh, self.roster.as_deref()))
+    }
+
+    fn custom_subagents(&self) -> AdapterCall<'_, crate::custom_subagents::Subagents> {
+        Box::pin(async move {
+            let Some(source) = &self.subagents else { return Ok(Default::default()) };
+            let directory = self.store.read(&self.session).await?.and_then(|header| header.directory().map(std::path::PathBuf::from));
+            match directory {
+                Some(directory) => Ok(source.for_directory(&directory).await),
+                None => Ok(Default::default()),
+            }
+        })
     }
 
     fn subagent(&self, task: crate::subagent::Task) -> AdapterCall<'_, crate::subagent::ChildTurn> {

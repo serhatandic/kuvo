@@ -116,6 +116,8 @@ through `scripts/heavy.sh` (the scripts below take its slots). Linux checks run 
 `scripts/lokum-bridge-check.sh`), never hetzner; Windows checks with `scripts/windows-box-check.sh`
 and `scripts/windows-bridge-check.sh`.
 
+Windows PC and WSL runs go through `scripts/heavy.sh pc …`; lokum runs through `scripts/heavy.sh lokum …` (one container, `--cpus=1 --memory=1g --rm`).
+
 ```sh
 scripts/cargo-box.sh test -p kuvo-box --test info      # Rust box
 scripts/test-box.sh box test/conversation.test.ts      # box
@@ -127,6 +129,12 @@ The box and remote test scripts build their inputs with the Bun version in `box/
 For the Rust vectors test, run `scripts/route-shapes.sh` first. For a test that needs an
 older bundle, set `BUILT_AT_CACHE` to the test's scratch folder and run
 `scripts/built-at.sh <rev>`. It prints the bundle directory.
+
+For changes to the build-lane helper, `python3 scripts/test_heavy.py` exercises its
+queue and lock behaviour using scratch locks. The legacy combined recovery scenarios
+are selected by `scripts/failure-bench.sh` (see [disposable evidence](architecture/receipt-ownership-and-versions.md#disposable-evidence)).
+Run that bench only when checking the historical mixed-release recovery path, since it
+needs the pinned historical builds as well as the current ones.
 
 Run compile checks for what you touched (`cargo-locked.sh check` or `bun run check` in `box/`).
 Never drive the Mac app's window from a test.
