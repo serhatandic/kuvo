@@ -209,6 +209,14 @@ impl Lane {
         self.emit(id, |input| ToolState::Running { input });
     }
 
+    pub fn tool_input(&self, id: &str) -> Option<&Value> {
+        self.tools.get(id).map(|tool| &tool.input)
+    }
+
+    pub fn child_link(&mut self, id: &str, session: &str) {
+        self.tool_progress(id, object(json!({"sessionID":session})));
+    }
+
     fn tool_progress(&mut self, id: &str, metadata: Map<String, Value>) {
         let Some(tool) = self.tools.get_mut(id).filter(|tool| !tool.done) else {
             return;

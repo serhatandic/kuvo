@@ -131,7 +131,14 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 // {stderr: "..."}, {exit: code} and {linger: {stderr, until, after}} (see linger).
 async function play(steps, vars) {
   for (const step of steps) {
-    if (step.wait === "user") {
+    if (step.background) {
+      // A native subagent keeps reporting on the process after its parent result.
+      void (async () => {
+        const file = paths.join(paths.dirname(scriptFile), step.afterFile);
+        while (!fs.existsSync(file)) await delay(20);
+        await play(step.background, vars);
+      })();
+    } else if (step.wait === "user") {
       const message = queued.shift() ?? await waitFor(message => message.type === "user");
       vars["UUID" + (Object.keys(vars).filter(name => name.startsWith("UUID")).length + 1)] = message.uuid;
     } else if (step.wait) {

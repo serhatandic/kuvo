@@ -31,6 +31,7 @@ pub struct ResidentAgents {
     sign_in_changes: watch::Sender<u64>,
     adopted: Arc<[AdoptedTurn]>,
     feed: Feed,
+    subagents: Option<crate::custom_subagents::Source>,
 }
 
 impl ResidentAgents {
@@ -73,6 +74,7 @@ impl ResidentAgents {
                 sign_in_changes,
                 adopted: adopted.into(),
                 feed: Feed::default(),
+                subagents: None,
             },
             failures,
         ))
@@ -90,6 +92,15 @@ impl ResidentAgents {
     pub fn with_feed(mut self, feed: Feed) -> Self {
         self.feed = feed;
         self
+    }
+
+    pub fn with_subagents(mut self, source: crate::custom_subagents::Source) -> Self {
+        self.subagents = Some(source);
+        self
+    }
+
+    pub(crate) fn subagents(&self) -> Option<&crate::custom_subagents::Source> {
+        self.subagents.as_ref()
     }
 
     /// What the agents tell their clients.

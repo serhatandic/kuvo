@@ -174,11 +174,17 @@ impl Flavour for OpenCode {
     }
 
     /// One process for every conversation: modes are each session's own.
-    fn launch_key(&self, _mode: &Mode, _directory: &Path, _model: &str) -> io::Result<String> {
-        Ok("opencode".into())
+    fn custom_subagents(&self, subagents: &crate::custom_subagents::Subagents) -> io::Result<super::flavour::CustomLaunch> {
+        let config = subagents.opencode();
+        let key = if config.as_object().is_some_and(Map::is_empty) { String::new() } else { config.to_string() };
+        Ok(super::flavour::CustomLaunch { key, plugin: None, config: Some(config) })
     }
 
-    fn launch(&self, _mode: &Mode, _directory: &Path, _model: &str) -> io::Result<Launch> {
+    fn launch_key(&self, mode: &Mode, _directory: &Path, _model: &str) -> io::Result<String> {
+        Ok(if mode.custom.key.is_empty() { "opencode".into() } else { format!("opencode:{}", mode.custom.key) })
+    }
+
+    fn launch(&self, mode: &Mode, _directory: &Path, _model: &str) -> io::Result<Launch> {
         let program = self.installed().ok_or_else(not_set_up)?;
         let scratch = self.home.run().join("agents/tmp");
         kuvo_store::files::private_folder(&scratch)?;
@@ -188,7 +194,11 @@ impl Flavour for OpenCode {
                 cwd: Some(scratch),
                 env: {
                     let mut env = program.env.clone();
-                    env.insert("OPENCODE_CONFIG_CONTENT".into(), ASKS.into());
+                    let mut config: Value = serde_json::from_str(ASKS)?;
+                    if let Some(agents) = mode.custom.config.as_ref().and_then(|config| config.get("agents")) {
+                        config["agents"] = agents.clone();
+                    }
+                    env.insert("OPENCODE_CONFIG_CONTENT".into(), config.to_string().into());
                     env
                 },
                 kind: HoldKind::JsonRpc,
@@ -441,7 +451,7 @@ mod tests {
     fn its_models_are_named_provider_and_model_and_one_process_carries_every_conversation() {
         let (_home, agent) = opencode();
         assert_eq!(agent.model_value("opencode-go", "deepseek-v4.1-flash"), "opencode-go/deepseek-v4.1-flash");
-        let (plain, approving) = (Mode::default(), Mode { approve_all: true, read_only: false });
+        let (plain, approving) = (Mode::default(), Mode { approve_all: true, read_only: false, ..Mode::default() });
         assert_eq!(
             agent.launch_key(&plain, Path::new("/a"), "x/y").unwrap(),
             agent.launch_key(&approving, Path::new("/b"), "z/w").unwrap()
