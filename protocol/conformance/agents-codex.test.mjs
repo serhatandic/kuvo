@@ -49,9 +49,46 @@ describe("Codex's account and models", { skip }, () => {
       assert.equal(row.metadata.account, "you@example.test · ChatGPT Pro");
       assert.equal(codex.heard().filter(line => line.argv).length, 0, "Reading the catalog started the app-server");
       assert.deepEqual(answer.json.models.filter(model => model.providerID === provider).map(model => model.id), ["gpt-test"]);
+      // A picker asks to look again each time it opens: that starts nothing either, and Codex's cache stays.
+      assert.deepEqual((await offered(codex.listener)).map(model => model.id), ["gpt-test"]);
+      assert.equal(codex.heard().filter(line => line.argv).length, 0, "Opening a picker started the app-server");
+      assert.ok(fs.existsSync(path.join(codex.root, ".codex", "models_cache.json")), "Opening a picker removed Codex's cache");
     }, codex => {
       write(path.join(codex.root, ".codex", "models_cache.json"), JSON.stringify({models:[{slug:"gpt-test",display_name:"GPT Test",visibility:"list",priority:0}]}));
     });
+  });
+
+  const passive = "kuvo/models/offered";
+  const listed = async (listener, route) => {
+    const answer = await request(listener, "GET", route, undefined, headers, 45000);
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json;
+  };
+  const ids = (answer) => answer.models.filter((model) => model.providerID === provider).map((model) => model.id);
+  const launches = (codex) => codex.heard().filter((line) => line.argv).length;
+
+  test("a fresh sign-in with no list kept anywhere lists Codex's models, with one app-server for every ask", { timeout: 60000 }, async () => {
+    await withCodex({}, async (codex) => {
+      // Two pickers at once, then each again.
+      const asked = await Promise.all([passive, picker].map((route) => listed(codex.listener, route)));
+      for (const route of [passive, picker]) asked.push(await listed(codex.listener, route));
+      for (const answer of asked) assert.deepEqual(ids(answer), ["gpt-test", "gpt-mini"]);
+      assert.equal(launches(codex), 1);
+    });
+  });
+
+  // (The reference also starts one to read the account, so its starts for each ask differ.)
+  test("a model list that was never kept and a Codex that won't start leave the picker answering, and it lists once Codex starts", { timeout: 60000, skip: boxBinary().typescript }, async () => {
+    await withCodex({}, async (codex) => {
+      for (const asks of [1, 2]) {
+        const answer = await listed(codex.listener, picker);
+        assert.deepEqual(ids(answer), []);
+        assert.deepEqual(answer.unavailable, [{ id: provider }]);
+        assert.equal(launches(codex), asks, "One start for each ask");
+      }
+      fs.rmSync(path.join(codex.root, "codex-refuses-initialize"));
+      assert.deepEqual(ids(await listed(codex.listener, passive)), ["gpt-test", "gpt-mini"]);
+    }, (codex) => write(path.join(codex.root, "codex-refuses-initialize"), ""));
   });
 
   // A real turn is what starts the app-server. The picker then reads its catalog.
@@ -65,7 +102,11 @@ describe("Codex's account and models", { skip }, () => {
   test("its models as it lists them: its default first, with its speeds, and one it hides from its picker", { timeout: 60000 }, async () => {
     await withCodex({}, async (codex) => {
       await startForModels(codex);
+      const cache = path.join(codex.root, ".codex", "models_cache.json");
+      write(cache, "{}");
       const models = await offered(codex.listener);
+      // (The reference removes Codex's cache each time a picker asks to look again; Kuvo leaves it.)
+      if (!codex.binary.typescript) assert.ok(fs.existsSync(cache), "Opening a picker removed Codex's cache");
       // (One it hides from its picker is listed too, as Codex still runs it.)
       assert.deepEqual(models.map((model) => model.id), ["gpt-test", "gpt-mini"]);
       assertMatch(models[0], { name: "GPT Test" });
@@ -109,6 +150,8 @@ describe("Codex's account and models", { skip }, () => {
   test("a signed-out Codex offers no models", { timeout: 60000 }, async () => {
     await withCodex({ signedIn: false }, async (codex) => {
       assert.deepEqual(await offered(codex.listener), []);
+      // (The reference starts its app-server to read the account.)
+      if (!codex.binary.typescript) assert.equal(launches(codex), 0, "A signed-out Codex was started to list");
     });
   });
 

@@ -147,6 +147,18 @@ describe("OpenCode conversations from before", { skip }, () => {
     }
   });
 
+  test("search finds it before it's opened, and searching starts no OpenCode", { timeout: 60000 }, async () => {
+    let found;
+    await until(async () => (found = await call("GET", "kuvo/search?q=" + encodeURIComponent("second answer"))).json?.results?.length > 0,
+      () => `Search never found it: ${found?.text?.slice(0, 1500)}`, 30000, 250);
+    assert.deepEqual(found.json.results.map(row => row.session), [id]);
+    assert.match(found.json.results[0].snippet, /Second answer/);
+    if (!binary.typescript) {
+      assert.deepEqual(openCodeOn(home), [], "Searching started OpenCode.");
+      assert.ok(!fs.existsSync(path.join(home, "agents", "sessions", id)), "Searching took it in.");
+    }
+  });
+
   test("it opens with its whole transcript", { timeout: 90000 }, async () => {
     const rows = await messages(id);
     assert.equal(text(rows, "user"), text(earlier, "user"));

@@ -119,12 +119,6 @@ impl SetupHandle {
                             "Choose a computer by its key as the main computer.",
                         ));
                     }
-                    if given.unlink.is_some() {
-                        return Err(Refusal::new(
-                            StatusCode::CONFLICT,
-                            "Unlinking a computer is unavailable.",
-                        ));
-                    }
                     let submitter = match &call.request.caller {
                         Caller::Local(Transport::Ssh { .. }) => Submitter::Computer,
                         caller => submitter(caller)?,
@@ -134,6 +128,10 @@ impl SetupHandle {
                             primary: given.primary,
                             epoch: given.epoch,
                             submitter,
+                            unlink: given
+                                .unlink
+                                .filter(Value::is_object)
+                                .map(|unlink| unlink["wipe"] == true),
                         })
                         .await?;
                     if answer.status == 202 {
@@ -280,8 +278,12 @@ impl SetupHandle {
                     {
                         return respond(answer);
                     }
+                    // (On a member, the main computer, which keeps the names, renames it.)
                     let answer = setup
-                        .request(Command::RenameComputer(key, name, by))
+                        .request(Command::ComputerViaMain(
+                            crate::actor::computer_requests::ComputerRequest::Rename { key, name },
+                            by,
+                        ))
                         .await?;
                     if answer.status == 200 {
                         typed::<patch_kuvo_computers_key::Spec, 200>(answer.value)
@@ -340,6 +342,9 @@ impl SetupHandle {
                     return Err(Refusal::new(StatusCode::FORBIDDEN, Unlink::LOCAL_APP_ONLY));
                 }
                 request.on_route(wipe);
+                if let Some(answer) = setup.unlink_main(&key, &request, by.clone()).await? {
+                    return respond(answer);
+                }
                 respond(
                     setup
                         .request(Command::ComputerViaMain(

@@ -107,12 +107,32 @@ impl Engine {
         wait: Duration,
     ) -> Result<Value, String> {
         let lease = self
-            .acquire(Demand::Existing)
+            .opencode(Demand::Existing)
             .await
             .ok_or_else(|| "The engine isn't running.".to_owned())?;
         self.call_raw(&lease, method, path, body, wait)
             .await
             .map_err(|error| error.to_string())
+    }
+
+    /// The engine's JSON answer, started for it where it isn't running: a sign-in to one of its
+    /// providers. A refusal keeps its status and words.
+    pub async fn call_started(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        wait: Duration,
+    ) -> Result<Value, Refusal> {
+        let lease = self.opencode(Demand::Start).await.ok_or_else(|| {
+            Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "OpenCode didn't start: try again.")
+        })?;
+        self.call_raw(&lease, method, path, body, wait)
+            .await
+            .map_err(|error| match error {
+                Error::Status(status, message) => Refusal::new(status, message),
+                other => Refusal::new(StatusCode::BAD_GATEWAY, other.to_string()),
+            })
     }
 
     /// A page may observe an engine without starting it or renewing its idle lifetime.
@@ -123,7 +143,7 @@ impl Engine {
         wait: Duration,
     ) -> Result<Value, String> {
         let lease = self
-            .acquire(Demand::Passive)
+            .opencode(Demand::Passive)
             .await
             .ok_or_else(|| "The engine isn't running.".to_owned())?;
         self.call_raw(&lease, method, path, None, wait)

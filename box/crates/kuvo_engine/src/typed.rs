@@ -48,6 +48,12 @@ async fn decision(engine: &Engine, session: &str, text: &str) -> Result<Value, R
         {
             return Ok(refused(text, &ready));
         }
+        // (On one of OpenCode's models: as OpenCode says it runs.)
+        if let Some(Some(ready)) = models::agent_readiness(engine, session).await
+            && ready["refusal"].is_string()
+        {
+            return Ok(refused(text, &ready));
+        }
         return Ok(json!({ "send": { "text": text, "quoted": true } }));
     }
     let lease = api::start(engine).await.map_err(|_| {
@@ -71,7 +77,7 @@ async fn decision(engine: &Engine, session: &str, text: &str) -> Result<Value, R
                 restore(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE, text)
             }
         })?;
-    if let Some(model) = models::readiness(engine, &lease, &session).await
+    if let Some(model) = models::readiness(engine, Some(&lease), &session).await
         && model["refusal"].is_string()
     {
         return Ok(refused(text, &model));
