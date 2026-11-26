@@ -1,5 +1,6 @@
 mod command;
 mod hold;
+mod providers;
 mod readings;
 pub(super) mod sign_in;
 

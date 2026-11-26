@@ -201,6 +201,32 @@ describe("OpenCode's models", { skip }, () => {
     assert.equal(ready.runs, true, JSON.stringify(ready));
   });
 
+  test("Settings offers a provider's ways in, in the box's order, and says how a sign-in stands", { timeout: 90000 }, async () => {
+    const order = { oauth: 0, external: 1, key: 2 };
+    for (const id of ["anthropic", "openai", "github-copilot"]) {
+      const ways = await call("GET", `kuvo/sign-in/methods?integration=${id}`);
+      assert.equal(ways.status, 200, ways.text);
+      const { methods, environment, hint } = ways.json;
+      assert.ok(methods.length && typeof hint === "string" && hint, ways.text);
+      assert.ok(Array.isArray(environment), ways.text);
+      const ranks = methods.map(way => [Number(!!way.legacy), order[way.type]]);
+      assert.deepEqual(ranks, [...ranks].sort((a, b) => a[0] - b[0] || a[1] - b[1]), ways.text);
+      for (const way of methods) assert.ok(way.label && (way.type === "key" || way.id), JSON.stringify(way));
+      // (A ChatGPT plan signs in through Codex: only OpenAI's key is OpenCode's.)
+      if (id === "openai") assert.ok(!methods.some(way => way.type === "oauth" && way.id?.startsWith("chatgpt")), ways.text);
+      if (id === "anthropic") assert.ok(environment.includes("ANTHROPIC_API_KEY"), ways.text);
+    }
+    const none = await call("GET", "kuvo/sign-in/methods?integration=nonesuch");
+    assert.equal(none.status, 404, none.text);
+    assert.equal(none.json.message, "There's no nonesuch to sign in to here.");
+    const refused = await call("POST", "kuvo/sign-in/start?integration=anthropic", { methodID: "nonesuch" });
+    assert.ok(refused.status >= 400, refused.text);
+    assert.equal(refused.json.message, "The sign-in couldn’t be started. Try again.");
+    const over = await call("GET", "kuvo/sign-in/status?integration=anthropic&attempt=att_nonesuch");
+    assert.ok(over.status >= 400, over.text);
+    assert.match(over.json.message, /^(That sign-in is over\. Start it again\.|The sign-in status couldn’t be read\. Try again\.)$/, over.text);
+  });
+
   test("a model gone from OpenCode's list keeps the name it had", { timeout: 120000 }, async () => {
     const started = await call("POST", "kuvo/sessions", { folder: other, model: { providerID: "freebie", id: "zero" } });
     assert.equal(started.status, 200, started.text);
