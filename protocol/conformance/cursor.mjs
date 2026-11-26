@@ -29,7 +29,7 @@ export function resolveCursorBun(binDir) {
     const shim = path.join(binDir, "cursor-bun-shim.cmd");
     fs.writeFileSync(
       shim,
-      `@echo off\r\n:loop\r\nif "%~1"=="" goto run\r\necho %~1 | findstr /B /C:"--config=" /C:"--no-env-file" >nul && (shift & goto loop)\r\n:run\r\n"${process.execPath}" %1 %2 %3 %4 %5\r\n`,
+      `@echo off\r\n:loop\r\nif "%~1"=="" goto run\r\nif /I "%~1"=="--config" (shift & shift & goto loop)\r\nif /I "%~1"=="--no-env-file" (shift & goto loop)\r\necho %~1 | findstr /B /C:"--config=" >nul && (shift & goto loop)\r\n:run\r\n"${process.execPath}" "%~1"\r\n`,
     );
     return shim;
   }

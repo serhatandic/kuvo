@@ -9,7 +9,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { crc32 } from "node:zlib";
-import { boxBinary, openLine, request, until, write } from "./adapter.mjs";
+import { boxBinary, openLine, request, scratch, until, write } from "./adapter.mjs";
 import { askFirst, assertMatch, headers, idles, sessionAsks, texts, toolCalls } from "./claude.mjs";
 import { CURSOR_PROVIDER, resolveCursorBun, scriptedCursor } from "./cursor.mjs";
 
@@ -75,7 +75,9 @@ describe("Cursor (not set up)", { skip }, () => {
     timeout: 90000,
     skip: typescript && "Pinned Bun runtime download is Rust-only.",
   }, async (t) => {
-    const bunBin = resolveCursorBun(path.join(process.cwd(), ".claude", "tmp-bun-check"));
+    const probeDir = scratch();
+    t.after(() => fs.rmSync(probeDir, { recursive: true, force: true }));
+    const bunBin = resolveCursorBun(probeDir);
     const isRealBun = /^bun(\.exe)?$/i.test(path.basename(bunBin));
     if (!isRealBun) t.skip("No real bun binary installed on this host.");
 
