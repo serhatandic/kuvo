@@ -569,6 +569,20 @@ fn run_cursor_holder_scenario() {
                 .map(str::to_owned)
                 .collect();
             assert_eq!(pids_after.len(), 2, "let_go should have stopped old worker and started a new one");
+
+            // No resident follows this one, so the holder of the replacement worker is stopped here
+            // and must be gone before the home is deleted.
+            runtime_c.holders().stop_all().await.unwrap();
+            for _ in 0..100 {
+                if runtime_c.holders().records().await.unwrap().is_empty() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            assert!(
+                runtime_c.holders().records().await.unwrap().is_empty(),
+                "a holder was left running after the scenario"
+            );
         })
         .await
         .unwrap();
