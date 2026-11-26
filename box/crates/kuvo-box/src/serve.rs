@@ -570,7 +570,6 @@ pub async fn run(
     resident_marketplace
         .service
         .give_agent_bots(Arc::new(bots.clone()));
-    let bots_follow_engine = bots.follow_engine();
     // Edits held for bots on your other computers, sent; and theirs for bots here, taken.
     let bots_held = peers
         .relay_handle()
@@ -636,6 +635,19 @@ pub async fn run(
                 .await
         });
     }));
+    if let Some(source) = engine.agent_source() {
+        let seats = Arc::new(kuvo_work::groups::seat::Seats::new(
+            home.to_owned(), engine.clone(), source, bots.clone(), kind == ComputerKind::Mac,
+        ));
+        let network = peers.relay_handle().map(|relay| kuvo_work::groups::peer::Network::new(
+            home.to_owned(), seats.clone(), peers.reader(), relay,
+        ));
+        let groups = kuvo_work::groups::service::Groups::open(
+            home, seats, bots.clone(), peers.reader(), work.notices.clone(), network,
+        );
+        kuvo_work::groups::routes::register(&mut routes, groups);
+    }
+    let bots_follow_engine = bots.follow_engine();
     usage::notices(&limits, work.notices.clone());
     work.register(&mut routes);
     let work_watch = work.watch();
@@ -1163,6 +1175,7 @@ fn info(
     features.extend_from_slice(kuvo_services::settings::FEATURES);
     features.extend_from_slice(kuvo_services::marketplace::FEATURES);
     features.extend_from_slice(kuvo_work::wakes::FEATURES);
+    features.extend_from_slice(kuvo_work::groups::FEATURES);
     features.extend_from_slice(kuvo_work::asks::FEATURES);
     features.push("shell.stop");
     features.push("usage.settings");
