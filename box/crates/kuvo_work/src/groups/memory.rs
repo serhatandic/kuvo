@@ -5,6 +5,12 @@ use super::{
     store::{Kept, Kind, Message, Status},
 };
 use crate::bots::here::BotHere;
+use icu_datetime::{
+    DateTimeFormatter,
+    fieldsets::YMDT,
+    input::{Date, DateTime, Time},
+};
+use icu_locale_core::Locale;
 use jiff::{Timestamp, tz::TimeZone};
 use std::{
     collections::HashMap,
@@ -13,16 +19,58 @@ use std::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-fn when(time: &str, zone: &TimeZone) -> String {
-    time.parse::<Timestamp>()
-        .ok()
-        .map(|stamp| {
-            stamp
-                .to_zoned(zone.clone())
-                .strftime("%b %-d, %Y at %-I:%M %p")
-                .to_string()
-        })
-        .unwrap_or_else(|| time.into())
+/// Use the user's clock and language; load the locale formatter once for a
+/// recap refresh, not once for each message. The default English spelling
+/// is the reference's established form.
+pub(super) struct Clock<'a> {
+    zone: &'a TimeZone,
+    words: DateWords,
+}
+enum DateWords {
+    English,
+    Localized(Box<DateTimeFormatter<YMDT>>),
+    Invalid,
+}
+impl<'a> Clock<'a> {
+    pub(super) fn new(zone: &'a TimeZone, locale: Option<&str>) -> Self {
+        let words = match locale {
+            None => DateWords::English,
+            Some(locale) if locale.eq_ignore_ascii_case("en-US") => DateWords::English,
+            Some(locale) => Locale::try_from_str(locale)
+                .ok()
+                .and_then(|locale| {
+                    DateTimeFormatter::try_new(
+                        locale.into(),
+                        icu_datetime::fieldsets::YMD::medium().with_time_hm(),
+                    )
+                    .ok()
+                })
+                .map(|formatter| DateWords::Localized(Box::new(formatter)))
+                .unwrap_or(DateWords::Invalid),
+        };
+        Self { zone, words }
+    }
+    fn when(&self, time: &str) -> String {
+        let Ok(stamp) = time.parse::<Timestamp>() else {
+            return time.into();
+        };
+        let local = stamp.to_zoned(self.zone.clone());
+        match &self.words {
+            DateWords::English => local.strftime("%b %-d, %Y at %-I:%M %p").to_string(),
+            DateWords::Localized(formatter) => {
+                let formatted = Date::try_new_iso(
+                    i32::from(local.year()),
+                    local.month() as u8,
+                    local.day() as u8,
+                )
+                .ok()
+                .zip(Time::try_new(local.hour() as u8, local.minute() as u8, 0, 0).ok())
+                .map(|(date, time)| formatter.format(&DateTime { date, time }).to_string());
+                formatted.unwrap_or_else(|| time.into())
+            }
+            DateWords::Invalid => time.into(),
+        }
+    }
 }
 
 fn name(names: &HashMap<String, String>, author: Option<&str>) -> String {
@@ -37,7 +85,7 @@ fn name(names: &HashMap<String, String>, author: Option<&str>) -> String {
     )
 }
 
-pub(super) fn recap(kept: &Kept, names: &HashMap<String, String>, zone: &TimeZone) -> String {
+pub(super) fn recap(kept: &Kept, names: &HashMap<String, String>, clock: &Clock<'_>) -> String {
     let mut discussions: Vec<Vec<&Message>> = Vec::new();
     for message in kept
         .messages
@@ -91,7 +139,7 @@ pub(super) fn recap(kept: &Kept, names: &HashMap<String, String>, zone: &TimeZon
                     format!(
                         "{} · {}: {words}",
                         rules::message_label(message, &|author| name(names, author)),
-                        when(&message.time, zone)
+                        clock.when(&message.time)
                     )
                 })
                 .collect::<Vec<_>>()
@@ -100,7 +148,11 @@ pub(super) fn recap(kept: &Kept, names: &HashMap<String, String>, zone: &TimeZon
         .join("\n")
 }
 
-pub(super) fn transcript(kept: &Kept, names: &HashMap<String, String>, zone: &TimeZone) -> String {
+pub(super) fn transcript(
+    kept: &Kept,
+    names: &HashMap<String, String>,
+    clock: &Clock<'_>,
+) -> String {
     let participants = kept
         .record
         .group
@@ -121,7 +173,7 @@ pub(super) fn transcript(kept: &Kept, names: &HashMap<String, String>, zone: &Ti
             text += &format!(
                 "\n**{}** · {}\n\n{}\n",
                 rules::message_label(message, &|author| name(names, author)),
-                when(&message.time, zone),
+                clock.when(&message.time),
                 message.text
             );
         }
@@ -131,11 +183,11 @@ pub(super) fn transcript(kept: &Kept, names: &HashMap<String, String>, zone: &Ti
 
 /// Only changed transcripts are rewritten, and the bot is told the newest
 /// four chats. On last use all of its local group instruction is taken away.
-pub fn remember(
+pub(super) fn remember(
     bot: &BotHere,
     chats: &[&Kept],
     names: &HashMap<String, String>,
-    zone: &TimeZone,
+    clock: &Clock<'_>,
 ) -> io::Result<Option<String>> {
     let folder = bot.folder.join("groups");
     let mut selected: Vec<_> = chats
@@ -161,7 +213,7 @@ pub fn remember(
     });
     for chat in &selected {
         let file = folder.join(format!("{}.md", chat.record.group.id));
-        let contents = transcript(chat, names, zone);
+        let contents = transcript(chat, names, clock);
         if kuvo_store::files::text_of(&file).as_deref() != Some(contents.as_str()) {
             kuvo_store::files::write_secret(&file, contents.as_bytes())?;
         }
@@ -195,7 +247,7 @@ pub fn remember(
                 name: chat.record.group.name.clone(),
                 others,
                 file,
-                recap: recap(chat, names, zone),
+                recap: recap(chat, names, clock),
                 time: chat
                     .messages
                     .last()
@@ -292,7 +344,7 @@ mod tests {
             ("bot_a".into(), "Ada".into()),
             ("bot_b".into(), "Ben".into()),
         ]);
-        let text = remember(&bot, &[&kept], &names, &TimeZone::UTC)
+        let text = remember(&bot, &[&kept], &names, &Clock::new(&TimeZone::UTC, None))
             .unwrap()
             .unwrap();
         assert!(text.contains("## \"Team\" with Ben"));

@@ -239,6 +239,7 @@ test("a migrated bot forgets deleted chats once known, and still remembers the c
     write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id:bot,name:"Ada",created:at,model:{providerID:provider,id:"opus"}}));
     for(const [file,text] of [["session",session],["via","bridge"],["directory",directory],["MEMORY.md",""]])write(path.join(folder,file),text);
     write(path.join(folder,"groups",gone+".md"),"# Gone");
+    write(path.join(harness.home,"groups/settings.json"),JSON.stringify({kuvo:1,personalities:{},identityNote:"",askFirst:false,denies:[],timeZone:"Europe/Istanbul",locale:"tr-TR"}));
     write(path.join(harness.home,"groups",group,"group.json"),JSON.stringify({kuvo:1,status:"active",group:{id:group,name:"Current",members:[bot,"bot_other"],seats:{},heard:{},created:at}}));
     write(path.join(harness.home,"groups",group,"messages.json"),JSON.stringify([{kind:"message",id:"gm_hello",text:"Hello",time:at}]));
     const pending=path.join(harness.home,"groups/pending-memory.json");
@@ -251,6 +252,9 @@ test("a migrated bot forgets deleted chats once known, and still remembers the c
     },()=>"The bot did not catch up with its migrated group memory: "+harness.log(),30000,300);
     assert.deepEqual(readJSON(pending),{bot_far:["grp_far"]});
     assert.match(fs.readFileSync(transcript,"utf8"),/Hello/);
+    const localDate=new Intl.DateTimeFormat("tr-TR",{dateStyle:"medium",timeStyle:"short",timeZone:"Europe/Istanbul"}).format(new Date(at));
+    assert.ok(fs.readFileSync(transcript,"utf8").includes(localDate),fs.readFileSync(transcript,"utf8"));
+    assert.ok(Object.values(readJSON(instructions).kuvoInstructions??{}).some(text=>typeof text==="string"&&text.includes(localDate)));
   }finally{await harness.close();}
 });
 
@@ -469,4 +473,43 @@ test("a peer finishes already accepted group work after restart without waiting 
   },()=>resident.log(),15000,300);
   assert.deepEqual(missed.result,{ok:false,why:"Kuvo Code stopped before it reached the bot"});
   assert.equal(target.agents.prompts().length,0,"Recovering a report must not run the work a second time.");
+});
+
+test("a group names a bot sitting out while its computer needs an update",{timeout:90000,skip},async t=>{
+  const {bench}=await import("./bench.mjs");
+  const {providers}=await import("./acp.mjs");
+  const {seedPeerSetup}=await import("./peer-fixture.mjs");
+  const {computer,relay}=await bench(t,{agents:true,presenceEvents:true});
+  const here=await computer("Host");
+  const {member,save}=seedPeerSetup(here.home,relay.url);
+  const now=Date.now(),at=new Date(now).toISOString();
+  save("run/peer-agents.json",{[member.key]:{at:now,heard:now,kind:member.kind,features:["moves"],list:[{session:"ses_ben",id:"bot_ben",kind:"bot",name:"Ben"}]}});
+  save("run/peer-reach.json",{[member.key]:now});
+  save("run/peer-reach-checked.json",{[member.key]:now});
+  const bot="bot_ada",session="ses_ada",group="grp_oldpeer";
+  const folder=path.join(here.home,"bots",bot),dir=path.join(folder,"workspace");
+  fs.mkdirSync(dir,{recursive:true});here.agents.seed(session,{directory:dir,title:"Ada"});
+  write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id:bot,name:"Ada",model:{providerID:providers.grok,id:"acp-test"},created:at}));
+  for(const [file,content] of [["session",session],[ "via","bridge"],["directory",dir],["MEMORY.md",""]])write(path.join(folder,file),content);
+  write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/src/shared/bot-words.json",import.meta.url)));
+  const chat={id:group,name:"Team",members:["bot_ben",bot],seats:{},heard:{},created:at};
+  write(path.join(here.home,"groups",group,"group.json"),JSON.stringify({kuvo:1,status:"active",group:chat}));
+  write(path.join(here.home,"groups",group,"messages.json"),"[]");
+  here.agents.script("Everything said in",[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"PASS"}}}]);
+  const resident=here.start(),record=await resident.ready();
+  const ask=(method,route,body)=>request(record,method,route,body,headers,30000);
+  const route="kuvo/groups/"+group;
+  await until(async()=>{
+    const known=await ask("GET","kuvo/groups");
+    return known.json?.groups?.some(row=>row.id===group&&row.members?.some(member=>member.id==="bot_ben"&&member.name==="Ben"));
+  },()=>resident.log(),20000,300);
+  const joinable=await ask("GET","kuvo/groups/joinable");
+  assert.ok(!joinable.json.bots.some(row=>row.id==="bot_ben"));
+  assert.equal((await ask("POST",route,{text:"Anyone?"})).status,200);
+  const done=await until(async()=>{
+    const response=await ask("GET",route);
+    return response.json?.discussing===false&&response.json;
+  },()=>resident.log(),30000,300);
+  assert.deepEqual(done.messages.filter(row=>row.kind==="note").map(row=>row.text),[`Ben is on ${member.name}, which needs an update to take part.`]);
+  assert.deepEqual(Object.keys(readJSON(path.join(here.home,"groups",group,"group.json")).group.seats),[bot]);
 });
