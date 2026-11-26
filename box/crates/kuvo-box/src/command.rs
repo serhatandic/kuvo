@@ -1,0 +1,558 @@
+//! Every way `kuvo-box` is started, parsed in one place.
+//!
+//! A starter names one of these shapes exactly. Anything else gets one plain refusal; the few
+//! commands people type themselves say their own usage line, with exit status 2.
+
+use std::{ffi::OsString, path::PathBuf};
+
+use kuvo_server::ssh;
+
+/// A command that works on the Kuvo home named by `KUVO_HOME` (on Windows, the account's).
+#[derive(Debug)]
+pub enum AtHome<'a> {
+    /// The resident. `helper` is Kuvo Helper's start on a Mac (`serve --resident`), `supervised`
+    /// the Windows keeper's (`serve --supervised`).
+    Serve {
+        helper: bool,
+        supervised: bool,
+    },
+    /// The keeper, or a word to it.
+    Keep(kuvo_keeper::Command),
+    /// An SSH exchange: `route`, `route --internal [path]`, `route-to`.
+    Route(ssh::Command),
+    /// The installer joins a setup with the code on stdin (`install --join`).
+    Join,
+    /// An SSH-enrolled computer joins under the given name, with the code on stdin.
+    SshEnroll(&'a str),
+    /// The SSH copy's seed is applied, or rolled back.
+    #[cfg(unix)]
+    SshSeed {
+        rollback: bool,
+    },
+    /// A peer's seed arrives on stdin (`box seed`).
+    Seed,
+    /// A member's erase finishes (`wipe-member`).
+    WipeMember,
+    Uninstall {
+        check: bool,
+    },
+    /// The Windows sign-in task is made and started, or removed.
+    #[cfg(windows)]
+    Startup {
+        install: bool,
+    },
+    /// The installer's cancellation receipts are listed, or one on stdin is applied.
+    Recovery {
+        apply: bool,
+    },
+    /// What the resident started as this PID says about itself.
+    ResidentInfo(u32),
+    /// The keeper's release record is repaired.
+    Repair,
+    /// The WSL distribution named registers its Windows sign-in task.
+    WslStartup(&'a str),
+    /// A released beta.1 Mac's settings verb over SSH.
+    Settings(Settings<'a>),
+    /// The SSH identity backups are kept under.
+    BackupIdentity,
+}
+
+/// A released beta.1 Mac's settings verbs (`box read|adopt|change|personalities`, `box key <name>`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Settings<'a> {
+    Read,
+    Adopt,
+    Change,
+    Personalities,
+    Key(&'a str),
+}
+
+/// What `rehome <root> …` asks for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Rehome {
+    Status,
+    /// `--new --check`, in either order.
+    NewCheck,
+    #[cfg(target_os = "macos")]
+    SignIns,
+    #[cfg(target_os = "macos")]
+    New {
+        release: Option<PathBuf>,
+        keeps_awake: Option<bool>,
+    },
+    #[cfg(target_os = "macos")]
+    Resume,
+    #[cfg(target_os = "macos")]
+    Back,
+    #[cfg(target_os = "macos")]
+    Settle,
+    Run {
+        app: PathBuf,
+        release: PathBuf,
+        engine: PathBuf,
+    },
+}
+
+/// The Linux installer's verbs.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallVerb {
+    Status,
+    Move,
+    New,
+}
+
+#[derive(Debug)]
+pub enum Command<'a> {
+    /// Commands on the Kuvo home.
+    AtHome(AtHome<'a>),
+    /// A coding agent's holder. Its own words are read by the holder.
+    Hold(&'a [OsString]),
+    /// The stdio MCP forwarder an agent starts in its sandbox.
+    Mcp,
+    /// The keeper's update preparation. Its own words are read by the keeper.
+    Update(&'a [OsString]),
+    /// Kuvo Helper's commands. Its own words are read by the keeper.
+    #[cfg(target_os = "macos")]
+    Helper(&'a [OsString]),
+    #[cfg(target_os = "macos")]
+    HelperHandOver,
+    /// `box labels …`, read by the label restore.
+    Labels(&'a [OsString]),
+    #[cfg(unix)]
+    PreserveBeforeRust,
+    /// A release checks that it carries the engine it names.
+    Selftest {
+        engine: &'a str,
+    },
+    Rehome {
+        root: &'a OsString,
+        action: Rehome,
+    },
+    /// Where Kuvo is for the root named, if any.
+    Here {
+        root: Option<&'a OsString>,
+    },
+    InstallStatus {
+        root: &'a OsString,
+        app: Option<&'a OsString>,
+        media: Option<&'a OsString>,
+    },
+    #[cfg(target_os = "macos")]
+    InstallMedia {
+        source: &'a OsString,
+        root: &'a OsString,
+        bundle: &'a OsString,
+        start: bool,
+    },
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    InstallReleased {
+        source: &'a OsString,
+        identity: &'a OsString,
+    },
+    #[cfg(target_os = "linux")]
+    InstallLinux {
+        verb: InstallVerb,
+        source: &'a OsString,
+        name: &'a OsString,
+    },
+    /// A test fixture writes a file into its scratch home.
+    #[cfg(all(windows, feature = "agent-runtime-fixture"))]
+    FixtureWrite(&'a OsString),
+}
+
+/// Why a command line isn't one of the commands.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// A command's own usage line, said as it is with exit status 2.
+    Usage(&'static str),
+    /// Said as `kuvo-box: …` with exit status 1.
+    Plain(String),
+}
+
+const USAGE: &str = "usage: kuvo-box serve | keep [select <release> | handover | pause | off] | install --join | installer-recovery issue|apply | box seed | uninstall [--check] | wipe-member | route [--internal [path]] | route-to (set KUVO_HOME)";
+pub const REHOME_USAGE: &str = "usage: kuvo-box rehome <root> --status | --resume | --settle | --sign-ins | --back | --new [--check | --release <folder> [--keeps-awake on|off]] | --run --app <bundle> --release <folder> --engine <folder>";
+pub const INSTALL_STATUS_USAGE: &str =
+    "usage: kuvo-box install --status --root <name> [--app <bundle>] [--media <folder>]";
+const UNINSTALL_USAGE: &str = "Usage: kuvo-box uninstall [--check]";
+const HERE_USAGE: &str = "usage: kuvo-box here [<root>]";
+
+impl<'a> Command<'a> {
+    pub fn parse(args: &'a [OsString]) -> Result<Self, Refusal> {
+        use AtHome as H;
+        let words: Vec<_> = args.iter().map(|arg| arg.to_str()).collect();
+        let rest = args.get(1..).unwrap_or_default();
+        let home = |command| Ok(Self::AtHome(command));
+        match words.as_slice() {
+            #[cfg(all(windows, feature = "agent-runtime-fixture"))]
+            [Some("fixture-write"), _] => Ok(Self::FixtureWrite(&args[1])),
+            [Some("hold"), ..] => Ok(Self::Hold(rest)),
+            [Some("mcp")] => Ok(Self::Mcp),
+            [Some("update"), ..] => Ok(Self::Update(rest)),
+            #[cfg(target_os = "macos")]
+            [Some("helper-hand-over")] => Ok(Self::HelperHandOver),
+            #[cfg(target_os = "macos")]
+            [Some("helper"), ..] => Ok(Self::Helper(rest)),
+            #[cfg(target_os = "macos")]
+            [Some("install-media"), ..] => install_media(rest),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            [Some("install-released-machine"), _, _] => Ok(Self::InstallReleased {
+                source: &args[1],
+                identity: &args[2],
+            }),
+            #[cfg(target_os = "linux")]
+            [Some("install-linux"), Some(verb), _, _] => Ok(Self::InstallLinux {
+                verb: match *verb {
+                    "status" => InstallVerb::Status,
+                    "move" => InstallVerb::Move,
+                    "new" => InstallVerb::New,
+                    _ => return Err(Refusal::Plain(USAGE.into())),
+                },
+                source: &args[2],
+                name: &args[3],
+            }),
+            #[cfg(unix)]
+            [Some("preserve-before-rust")] => Ok(Self::PreserveBeforeRust),
+            [Some("box"), Some("labels"), ..] => Ok(Self::Labels(&args[2..])),
+            [Some("selftest"), Some("--engine"), Some(engine)] => Ok(Self::Selftest { engine }),
+            [Some("rehome"), ..] => rehome(rest),
+            [Some("here")] => Ok(Self::Here { root: None }),
+            [Some("here"), _] => Ok(Self::Here {
+                root: Some(&args[1]),
+            }),
+            [Some("here"), ..] => Err(Refusal::Usage(HERE_USAGE)),
+            [Some("install"), tail @ ..] if tail.contains(&Some("--status")) => {
+                install_status(rest)
+            }
+            [Some("install"), Some("--join")] => home(H::Join),
+            #[cfg(windows)]
+            [Some("install"), Some("--startup")] => home(H::Startup { install: true }),
+            #[cfg(windows)]
+            [Some("uninstall"), Some("--startup")] => home(H::Startup { install: false }),
+            [Some("uninstall")] => home(H::Uninstall { check: false }),
+            [Some("uninstall"), Some("--check")] => home(H::Uninstall { check: true }),
+            [Some("uninstall"), ..] => Err(Refusal::Usage(UNINSTALL_USAGE)),
+            [Some("backup-identity")] => home(H::BackupIdentity),
+            [Some("ssh-enroll"), Some(name)] => home(H::SshEnroll(name)),
+            #[cfg(unix)]
+            [Some("ssh-copy-seed")] => home(H::SshSeed { rollback: false }),
+            #[cfg(unix)]
+            [Some("ssh-rollback-seed")] => home(H::SshSeed { rollback: true }),
+            [Some("box"), Some("seed")] => home(H::Seed),
+            [Some("wipe-member")] => home(H::WipeMember),
+            [Some("serve")] => home(H::Serve {
+                helper: false,
+                supervised: false,
+            }),
+            [Some("serve"), Some("--resident")] => home(H::Serve {
+                helper: true,
+                supervised: false,
+            }),
+            #[cfg(windows)]
+            [Some("serve"), Some("--supervised")] => home(H::Serve {
+                helper: false,
+                supervised: true,
+            }),
+            [Some("installer-recovery"), Some("issue")] => home(H::Recovery { apply: false }),
+            [Some("installer-recovery"), Some("apply")] => home(H::Recovery { apply: true }),
+            [Some("keep")] => home(H::Keep(kuvo_keeper::Command::Run)),
+            [Some("keep"), Some("select"), Some(release)] => home(H::Keep(
+                kuvo_keeper::Command::Select(release.parse().map_err(plain)?),
+            )),
+            [Some("keep"), Some("pause")] => home(H::Keep(kuvo_keeper::Command::Pause)),
+            [Some("keep"), Some("off")] => home(H::Keep(kuvo_keeper::Command::Off)),
+            [Some("keep"), Some("handover")] => home(H::Keep(kuvo_keeper::Command::Handover)),
+            [Some("resident-info"), Some(pid)] => {
+                home(H::ResidentInfo(pid.parse().map_err(plain)?))
+            }
+            // An older keeper says no format version.
+            [Some("repair")] | [Some("repair"), Some("--format-version"), Some("0" | "1")] => {
+                home(H::Repair)
+            }
+            [Some("repair"), ..] => {
+                Err(Refusal::Plain("Use repair with --format-version 1.".into()))
+            }
+            [Some("box"), Some("wsl-startup"), Some(distro)] => home(H::WslStartup(distro)),
+            [
+                Some("box"),
+                Some(verb @ ("read" | "adopt" | "change" | "personalities")),
+            ] => home(H::Settings(match *verb {
+                "read" => Settings::Read,
+                "adopt" => Settings::Adopt,
+                "change" => Settings::Change,
+                _ => Settings::Personalities,
+            })),
+            [Some("box"), Some("key"), Some(name)] => home(H::Settings(Settings::Key(name))),
+            [Some("route")] | [Some("box"), Some("route")] => home(H::Route(ssh::Command::Route {
+                internal: false,
+                internal_path: None,
+            })),
+            [Some("route"), Some("--internal"), path @ ..] if path.len() <= 1 => {
+                home(H::Route(ssh::Command::Route {
+                    internal: true,
+                    internal_path: args.get(2).map(|path| path.to_string_lossy().into_owned()),
+                }))
+            }
+            [Some("route-to")] => home(H::Route(ssh::Command::RouteTo)),
+            _ => Err(Refusal::Plain(USAGE.into())),
+        }
+    }
+
+    /// Whether this start runs while the release it came from is leased against removal.
+    pub fn leases_release(&self) -> bool {
+        matches!(
+            self,
+            Self::Hold(_) | Self::Mcp | Self::AtHome(AtHome::Serve { .. } | AtHome::Keep(_))
+        )
+    }
+}
+
+fn plain(error: impl std::fmt::Display) -> Refusal {
+    Refusal::Plain(error.to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn install_media(args: &[OsString]) -> Result<Command<'_>, Refusal> {
+    let (start, paths) = match args.split_last() {
+        Some((last, paths)) if last == "--start" => (true, paths),
+        _ => (false, args),
+    };
+    let [source, root, bundle] = paths else {
+        return Err(Refusal::Plain(USAGE.into()));
+    };
+    Ok(Command::InstallMedia {
+        source,
+        root,
+        bundle,
+        start,
+    })
+}
+
+fn rehome(args: &[OsString]) -> Result<Command<'_>, Refusal> {
+    let invalid = || Refusal::Usage(REHOME_USAGE);
+    let Some((root, options)) = args.split_first() else {
+        return Err(invalid());
+    };
+    if std::path::Path::new(root).file_name() != Some(root.as_os_str()) {
+        return Err(invalid());
+    }
+    let words: Vec<_> = options.iter().map(|word| word.to_str()).collect();
+    let action = match words.as_slice() {
+        [Some("--new"), Some("--check")] | [Some("--check"), Some("--new")] => Rehome::NewCheck,
+        [Some("--status")] => Rehome::Status,
+        #[cfg(target_os = "macos")]
+        [Some("--sign-ins")] => Rehome::SignIns,
+        #[cfg(target_os = "macos")]
+        [Some("--resume")] => Rehome::Resume,
+        #[cfg(target_os = "macos")]
+        [Some("--back")] => Rehome::Back,
+        #[cfg(target_os = "macos")]
+        [Some("--settle")] => Rehome::Settle,
+        #[cfg(target_os = "macos")]
+        [Some("--new"), ..] => {
+            let mut words = options[1..].iter();
+            let (mut release, mut keeps_awake) = (None, None);
+            while let Some(word) = words.next() {
+                match word.to_str() {
+                    Some("--release") if release.is_none() => {
+                        release = Some(PathBuf::from(words.next().ok_or_else(invalid)?));
+                    }
+                    Some("--keeps-awake") if keeps_awake.is_none() => {
+                        keeps_awake = Some(match words.next().and_then(|value| value.to_str()) {
+                            Some("on") => true,
+                            Some("off") => false,
+                            _ => return Err(invalid()),
+                        });
+                    }
+                    _ => return Err(invalid()),
+                }
+            }
+            Rehome::New {
+                release,
+                keeps_awake,
+            }
+        }
+        _ => {
+            let mut words = options.iter();
+            let mut run = false;
+            let (mut app, mut release, mut engine) = (None, None, None);
+            while let Some(word) = words.next() {
+                let slot = match word.to_str() {
+                    Some("--run") if !run => {
+                        run = true;
+                        continue;
+                    }
+                    Some("--app") if app.is_none() => &mut app,
+                    Some("--release") if release.is_none() => &mut release,
+                    Some("--engine") if engine.is_none() => &mut engine,
+                    _ => return Err(invalid()),
+                };
+                *slot = words
+                    .next()
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_absolute());
+                if slot.is_none() {
+                    return Err(invalid());
+                }
+            }
+            let (true, Some(app), Some(release), Some(engine)) = (run, app, release, engine) else {
+                return Err(invalid());
+            };
+            Rehome::Run {
+                app,
+                release,
+                engine,
+            }
+        }
+    };
+    Ok(Command::Rehome { root, action })
+}
+
+fn install_status(args: &[OsString]) -> Result<Command<'_>, Refusal> {
+    let invalid = || Refusal::Usage(INSTALL_STATUS_USAGE);
+    let mut words = args.iter().filter(|word| *word != "--status");
+    let (mut root, mut app, mut media) = (None, None, None);
+    while let Some(word) = words.next() {
+        let slot = match word.to_str() {
+            Some("--root") if root.is_none() => &mut root,
+            Some("--app") if app.is_none() => &mut app,
+            Some("--media") if media.is_none() => &mut media,
+            _ => return Err(invalid()),
+        };
+        *slot = Some(words.next().ok_or_else(invalid)?);
+    }
+    let Some(root) = root.filter(|root| {
+        let name = std::path::Path::new(root);
+        name.file_name() == Some(name.as_os_str())
+    }) else {
+        return Err(invalid());
+    };
+    Ok(Command::InstallStatus { root, app, media })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(line: &str) -> Result<String, Refusal> {
+        let args: Vec<OsString> = line.split_whitespace().map(Into::into).collect();
+        Command::parse(&args).map(|command| format!("{command:?}"))
+    }
+
+    #[test]
+    fn every_starters_shape_is_a_command() {
+        for (line, expected) in [
+            (
+                "serve",
+                "AtHome(Serve { helper: false, supervised: false })",
+            ),
+            (
+                "serve --resident",
+                "AtHome(Serve { helper: true, supervised: false })",
+            ),
+            ("keep", "AtHome(Keep(Run))"),
+            ("keep handover", "AtHome(Keep(Handover))"),
+            ("keep pause", "AtHome(Keep(Pause))"),
+            ("keep off", "AtHome(Keep(Off))"),
+            ("hold --a b", r#"Hold(["--a", "b"])"#),
+            ("mcp", "Mcp"),
+            ("install --join", "AtHome(Join)"),
+            ("ssh-enroll Studio", r#"AtHome(SshEnroll("Studio"))"#),
+            ("box seed", "AtHome(Seed)"),
+            ("wipe-member", "AtHome(WipeMember)"),
+            ("uninstall", "AtHome(Uninstall { check: false })"),
+            ("uninstall --check", "AtHome(Uninstall { check: true })"),
+            (
+                "installer-recovery issue",
+                "AtHome(Recovery { apply: false })",
+            ),
+            (
+                "installer-recovery apply",
+                "AtHome(Recovery { apply: true })",
+            ),
+            ("resident-info 42", "AtHome(ResidentInfo(42))"),
+            ("repair", "AtHome(Repair)"),
+            ("repair --format-version 1", "AtHome(Repair)"),
+            ("box wsl-startup Ubuntu", r#"AtHome(WslStartup("Ubuntu"))"#),
+            ("box read", "AtHome(Settings(Read))"),
+            (
+                "box key OPENAI_API_KEY",
+                r#"AtHome(Settings(Key("OPENAI_API_KEY")))"#,
+            ),
+            ("backup-identity", "AtHome(BackupIdentity)"),
+            (
+                "route",
+                "AtHome(Route(Route { internal: false, internal_path: None }))",
+            ),
+            (
+                "box route",
+                "AtHome(Route(Route { internal: false, internal_path: None }))",
+            ),
+            (
+                "route --internal /kuvo/x",
+                r#"AtHome(Route(Route { internal: true, internal_path: Some("/kuvo/x") }))"#,
+            ),
+            ("route-to", "AtHome(Route(RouteTo))"),
+            (
+                "update --phase prepare",
+                r#"Update(["--phase", "prepare"])"#,
+            ),
+            ("box labels restore f", r#"Labels(["restore", "f"])"#),
+            ("selftest --engine 1.2.3", r#"Selftest { engine: "1.2.3" }"#),
+            ("here", "Here { root: None }"),
+            (
+                "rehome .kuvo-code --status",
+                r#"Rehome { root: ".kuvo-code", action: Status }"#,
+            ),
+            (
+                "rehome .kuvo-code --check --new",
+                r#"Rehome { root: ".kuvo-code", action: NewCheck }"#,
+            ),
+            (
+                "install --status --root .kuvo-code",
+                r#"InstallStatus { root: ".kuvo-code", app: None, media: None }"#,
+            ),
+        ] {
+            assert_eq!(parsed(line), Ok(expected.to_owned()), "{line}");
+        }
+        assert!(parsed("keep select versions/0.8.0-0123456789ab/bin").is_ok());
+        assert!(matches!(
+            parsed("keep select 0.8.0"),
+            Err(Refusal::Plain(_))
+        ));
+        assert!(parsed("rehome .kuvo-code --run --app /a --release /r --engine /e").is_ok());
+    }
+
+    #[test]
+    fn anything_else_is_one_plain_refusal() {
+        for line in [
+            "",
+            "serve --nope",
+            "keep later",
+            "mcp extra",
+            "route --other",
+            "box",
+        ] {
+            assert_eq!(parsed(line), Err(Refusal::Plain(USAGE.into())), "{line}");
+        }
+        assert_eq!(
+            parsed("repair --format-version 2"),
+            Err(Refusal::Plain("Use repair with --format-version 1.".into()))
+        );
+        assert!(matches!(parsed("resident-info me"), Err(Refusal::Plain(_))));
+    }
+
+    #[test]
+    fn typed_commands_keep_their_usage_lines() {
+        for (line, usage) in [
+            ("uninstall --now", UNINSTALL_USAGE),
+            ("rehome a/b --status", REHOME_USAGE),
+            ("rehome .kuvo-code --run --app relative", REHOME_USAGE),
+            ("install --status --root a/b", INSTALL_STATUS_USAGE),
+            ("install --status", INSTALL_STATUS_USAGE),
+            ("here a b", HERE_USAGE),
+        ] {
+            assert_eq!(parsed(line), Err(Refusal::Usage(usage)), "{line}");
+        }
+    }
+}

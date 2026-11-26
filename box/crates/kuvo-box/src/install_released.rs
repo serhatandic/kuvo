@@ -4,7 +4,7 @@
 mod legacy;
 
 use std::{
-    ffi::OsString,
+    ffi::OsStr,
     fs, io,
     path::Path,
     process::{Command, ExitCode, Stdio},
@@ -29,8 +29,8 @@ use serde_json::{Value, json};
 
 const JOURNAL: &str = "released-machine.json";
 
-pub fn run(args: &[OsString]) -> ExitCode {
-    match upgrade(args) {
+pub fn run(source: &OsStr, identity: &OsStr) -> ExitCode {
+    match upgrade(Path::new(source), identity) {
         Ok(started) => {
             println!("{}", json!({"result":"done", "started":started}));
             ExitCode::SUCCESS
@@ -53,18 +53,11 @@ pub fn run(args: &[OsString]) -> ExitCode {
     }
 }
 
-fn upgrade(args: &[OsString]) -> Result<bool, Box<dyn std::error::Error>> {
-    let [source, identity] = args else {
-        return Err(io::Error::other(
-            "Expected the signed release folder and saved machine identity.",
-        )
-        .into());
-    };
+fn upgrade(source: &Path, identity: &OsStr) -> Result<bool, Box<dyn std::error::Error>> {
     let identity = identity
         .to_str()
         .filter(|value| value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .ok_or_else(|| io::Error::other("The saved machine identity is invalid."))?;
-    let source = Path::new(source);
     if !source.is_absolute() {
         return Err(io::Error::other("Send the full path to the release folder.").into());
     }

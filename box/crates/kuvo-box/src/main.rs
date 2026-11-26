@@ -7,6 +7,7 @@ mod mac_wipe;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod install_released;
 mod bot_setup;
+mod command;
 mod model_stars;
 mod released_settings;
 mod serve;
@@ -25,6 +26,7 @@ use std::{env, io, path::PathBuf, process::ExitCode};
 
 use kuvo_os::platform::{Account, Platform};
 use kuvo_server::ssh;
+use command::{AtHome, Command, Refusal, Rehome};
 use kuvo_store::home::Home;
 
 fn main() -> ExitCode {
@@ -37,36 +39,19 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
+type Outcome = Result<ExitCode, Box<dyn std::error::Error>>;
+
+fn run() -> Outcome {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let word = |index: usize| args.get(index).and_then(|part| part.to_str());
-    #[cfg(all(windows, feature = "agent-runtime-fixture"))]
-    if (word(0), args.len()) == (Some("fixture-write"), 2) {
-        use std::{
-            io::Read,
-            path::{Component, Path},
-        };
-        let root = PathBuf::from(env::var_os("KUVO_HOME").ok_or("Expected fixture home")?)
-            .canonicalize()?;
-        let temporary = PathBuf::from(env::var_os("TEMP").ok_or("Expected fixture temporary folder")?)
-            .canonicalize()?;
-        let relative = Path::new(&args[1]);
-        if root == temporary || root.parent().is_none() || root.parent() != temporary.parent()
-            || relative.as_os_str().is_empty()
-            || !relative.components().all(|part| matches!(part, Component::Normal(_)))
-        {
-            return Err("Expected a file in a scratch fixture home.".into());
+    let command = match Command::parse(&args) {
+        Ok(command) => command,
+        Err(Refusal::Usage(usage)) => {
+            eprintln!("{usage}");
+            return Ok(ExitCode::from(2));
         }
-        let target = root.join(relative);
-        if !target.parent().ok_or("Expected a file")?.canonicalize()?.starts_with(&root) {
-            return Err("Expected a file in a scratch fixture home.".into());
-        }
-        let mut bytes = Vec::new();
-        io::stdin().read_to_end(&mut bytes)?;
-        kuvo_store::files::write_atomic(&target, &bytes)?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    let _release = if matches!(word(0), Some("serve" | "keep" | "hold" | "mcp")) {
+        Err(Refusal::Plain(message)) => return Err(message.into()),
+    };
+    let _release = if command.leases_release() {
         env::var_os("KUVO_HOME")
             .filter(|home| std::path::Path::new(home).is_absolute())
             .map(|home| kuvo_keeper::lease_running_release(std::path::Path::new(&home)))
@@ -75,373 +60,265 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
     } else {
         None
     };
-    if word(0) == Some("hold") {
-        kuvo_agents::hold::run(&args[1..])?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    // The stdio MCP forwarder an agent starts in its sandbox.
-    if (word(0), args.len()) == (Some("mcp"), 1) {
-        let relay = kuvo_agents::tool_forwarder::Relay::from_env()?;
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?
-            .block_on(kuvo_agents::tool_forwarder::forward(
-                relay,
-                tokio::io::BufReader::new(tokio::io::stdin()),
-                tokio::io::stdout(),
-            ))?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    #[cfg(target_os = "macos")]
-    if word(0) == Some("install-media") {
-        return Ok(install_media::run(&args[1..]));
-    }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    if word(0) == Some("install-released-machine") {
-        return Ok(install_released::run(&args[1..]));
-    }
-    #[cfg(target_os = "linux")]
-    if word(0) == Some("install-linux") {
-        return Ok(install_linux::run(&args[1..]));
-    }
-    #[cfg(target_os = "macos")]
-    if (word(0), args.len()) == (Some("helper-hand-over"), 1) {
-        let home = Home::new(PathBuf::from(
-            env::var_os("KUVO_HOME").ok_or("Expected KUVO_HOME")?,
-        ))?;
-        kuvo_keeper::mac_helper::run_handover(&home)?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    #[cfg(target_os = "macos")]
-    if word(0) == Some("helper") {
-        let home = Home::new(PathBuf::from(
-            env::var_os("KUVO_HOME").ok_or("Expected KUVO_HOME")?,
-        ))?;
-        return Ok(ExitCode::from(kuvo_keeper::mac_helper::command(
-            &home,
-            &args[1..],
-        )?));
-    }
-    if word(0) == Some("update") {
-        return Ok(kuvo_keeper::prepare_command::run(&args[1..])?);
-    }
-    #[cfg(unix)]
-    if (word(0), args.len()) == (Some("preserve-before-rust"), 1) {
-        let home = Home::new(PathBuf::from(
-            env::var_os("KUVO_HOME").ok_or("Expected KUVO_HOME")?,
-        ))?;
-        kuvo_setup::backup::Backups::new(home).preserve_before_rust()?;
-        return Ok(ExitCode::SUCCESS);
-    }
-    if (word(0), word(1)) == (Some("box"), Some("labels")) {
-        return kuvo_work::label_restore::run(&args[2..]);
-    }
-    if (word(0), word(1), args.len()) == (Some("selftest"), Some("--engine"), 3) {
-        if word(2) != Some(kuvo_engine::pinned_version().as_str()) {
-            return Err("The release names a different engine.".into());
+    match command {
+        Command::AtHome(command) => at_home(command),
+        #[cfg(all(windows, feature = "agent-runtime-fixture"))]
+        Command::FixtureWrite(relative) => fixture_write(relative),
+        Command::Hold(args) => {
+            kuvo_agents::hold::run(args)?;
+            Ok(ExitCode::SUCCESS)
         }
-        println!("ok");
-        return Ok(ExitCode::SUCCESS);
+        Command::Mcp => {
+            let relay = kuvo_agents::tool_forwarder::Relay::from_env()?;
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(kuvo_agents::tool_forwarder::forward(
+                    relay,
+                    tokio::io::BufReader::new(tokio::io::stdin()),
+                    tokio::io::stdout(),
+                ))?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Update(args) => Ok(kuvo_keeper::prepare_command::run(args)?),
+        #[cfg(target_os = "macos")]
+        Command::HelperHandOver => {
+            kuvo_keeper::mac_helper::run_handover(&named_home()?)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        #[cfg(target_os = "macos")]
+        Command::Helper(args) => Ok(ExitCode::from(kuvo_keeper::mac_helper::command(
+            &named_home()?,
+            args,
+        )?)),
+        #[cfg(unix)]
+        Command::PreserveBeforeRust => {
+            kuvo_setup::backup::Backups::new(named_home()?).preserve_before_rust()?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Labels(args) => kuvo_work::label_restore::run(args),
+        Command::Selftest { engine } => {
+            if engine != kuvo_engine::pinned_version() {
+                return Err("The release names a different engine.".into());
+            }
+            println!("ok");
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Rehome { root, action } => rehome(root, action),
+        Command::Here { root } => here(root),
+        Command::InstallStatus { root, app, media } => install_status(root, app, media),
+        #[cfg(target_os = "macos")]
+        Command::InstallMedia {
+            source,
+            root,
+            bundle,
+            start,
+        } => Ok(install_media::run(source, root, bundle, start)),
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Command::InstallReleased { source, identity } => {
+            Ok(install_released::run(source, identity))
+        }
+        #[cfg(target_os = "linux")]
+        Command::InstallLinux { verb, source, name } => {
+            Ok(install_linux::run(verb, source, name))
+        }
     }
-    if word(0) == Some("rehome") {
-        return rehome(&args[1..]);
-    }
-    if word(0) == Some("here") {
-        return here(&args[1..]);
-    }
-    if word(0) == Some("install") && args.iter().any(|arg| arg == "--status") {
-        return install_status(&args[1..]);
-    }
-    let identity = (word(0), args.len()) == (Some("backup-identity"), 1);
-    let join = (word(0), word(1), args.len()) == (Some("install"), Some("--join"), 2);
-    let ssh_enroll = match (word(0), word(1), args.len()) {
-        (Some("ssh-enroll"), Some(name), 2) => Some(name),
-        _ => None,
+}
+
+/// The home `KUVO_HOME` names, as it is.
+#[cfg(unix)]
+fn named_home() -> io::Result<Home> {
+    Home::new(PathBuf::from(
+        env::var_os("KUVO_HOME").ok_or_else(|| io::Error::other("Expected KUVO_HOME"))?,
+    ))
+}
+
+#[cfg(all(windows, feature = "agent-runtime-fixture"))]
+fn fixture_write(relative: &std::ffi::OsStr) -> Outcome {
+    use std::{
+        io::Read,
+        path::{Component, Path},
     };
-    let ssh_seed = cfg!(unix)
-        && args.len() == 1
-        && matches!(word(0), Some("ssh-copy-seed" | "ssh-rollback-seed"));
-    let seed = (word(0), word(1), args.len()) == (Some("box"), Some("seed"), 2);
-    let wipe = (word(0), args.len()) == (Some("wipe-member"), 1);
-    let helper_resident = (word(0), word(1), args.len()) == (Some("serve"), Some("--resident"), 2);
-    let serve = (word(0), args.len()) == (Some("serve"), 1) || helper_resident;
+    let root =
+        PathBuf::from(env::var_os("KUVO_HOME").ok_or("Expected fixture home")?).canonicalize()?;
+    let temporary = PathBuf::from(env::var_os("TEMP").ok_or("Expected fixture temporary folder")?)
+        .canonicalize()?;
+    let relative = Path::new(relative);
+    if root == temporary
+        || root.parent().is_none()
+        || root.parent() != temporary.parent()
+        || relative.as_os_str().is_empty()
+        || !relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err("Expected a file in a scratch fixture home.".into());
+    }
+    let target = root.join(relative);
+    if !target
+        .parent()
+        .ok_or("Expected a file")?
+        .canonicalize()?
+        .starts_with(&root)
+    {
+        return Err("Expected a file in a scratch fixture home.".into());
+    }
+    let mut bytes = Vec::new();
+    io::stdin().read_to_end(&mut bytes)?;
+    kuvo_store::files::write_atomic(&target, &bytes)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The Kuvo home a command works on: on Windows the account's, elsewhere `KUVO_HOME`.
+fn command_home() -> Result<Home, Box<dyn std::error::Error>> {
     #[cfg(windows)]
-    let startup = match (word(0), word(1), args.len()) {
-        (Some("install"), Some("--startup"), 2) => Some(true),
-        (Some("uninstall"), Some("--startup"), 2) => Some(false),
-        _ => None,
-    };
-    #[cfg(not(windows))]
-    let startup: Option<bool> = None;
-    let uninstall = if word(0) == Some("uninstall") && startup.is_none() {
-        if args[1..].iter().any(|word| word != "--check") {
-            eprintln!("Usage: kuvo-box uninstall [--check]");
-            return Ok(ExitCode::from(2));
-        }
-        Some(args.len() > 1)
-    } else {
-        None
-    };
-    let recovery = match (word(0), word(1), args.len()) {
-        (Some("installer-recovery"), Some("issue"), 2) => Some(false),
-        (Some("installer-recovery"), Some("apply"), 2) => Some(true),
-        _ => None,
-    };
-    let keeper = match (word(0), word(1), args.len()) {
-        (Some("keep"), _, 1) => Some(kuvo_keeper::Command::Run),
-        (Some("keep"), Some("select"), 3) => Some(kuvo_keeper::Command::Select(
-            word(2).ok_or("Expected a release target")?.parse()?,
-        )),
-        (Some("keep"), Some("pause"), 2) => Some(kuvo_keeper::Command::Pause),
-        (Some("keep"), Some("off"), 2) => Some(kuvo_keeper::Command::Off),
-        (Some("keep"), Some("handover"), 2) => Some(kuvo_keeper::Command::Handover),
-        _ => None,
-    };
-    let probe = match (word(0), word(1), args.len()) {
-        (Some("resident-info"), Some(pid), 2) => Some(pid.parse::<u32>()?),
-        _ => None,
-    };
-    let supervised =
-        cfg!(windows) && (word(0), word(1), args.len()) == (Some("serve"), Some("--supervised"), 2);
-    // An older keeper says no format version.
-    let repair = match (word(0), word(1), word(2), args.len()) {
-        (Some("repair"), _, _, 1) | (Some("repair"), Some("--format-version"), Some("0" | "1"), 3) => {
-            true
-        }
-        (Some("repair"), ..) => {
-            return Err("Use repair with --format-version 1.".into());
-        }
-        _ => false,
-    };
-    let wsl_startup = match (word(0), word(1), args.len()) {
-        (Some("box"), Some("wsl-startup"), 3) => word(2),
-        _ => None,
-    };
-    let released_settings = match (word(0), word(1), args.len()) {
-        (Some("box"), Some("read" | "adopt" | "change" | "personalities"), 2) => word(1),
-        (Some("box"), Some("key"), 3) => word(1),
-        _ => None,
-    };
-    let command = match (word(0), word(1), args.len()) {
-        _ if serve || wipe => None,
-        _ if join
-            || ssh_enroll.is_some()
-            || ssh_seed
-            || seed
-            || recovery.is_some()
-            || identity
-            || uninstall.is_some()
-            || startup.is_some()
-            || keeper.is_some()
-            || probe.is_some()
-            || supervised
-            || released_settings.is_some()
-            || wsl_startup.is_some()
-            || repair =>
-        {
-            None
-        }
-        (Some("route"), _, 1) | (Some("box"), Some("route"), 2) => Some(ssh::Command::Route {
-            internal: false,
-            internal_path: None,
-        }),
-        (Some("route"), Some("--internal"), 2 | 3) => Some(ssh::Command::Route {
-            internal: true,
-            internal_path: args.get(2).map(|path| path.to_string_lossy().into_owned()),
-        }),
-        (Some("route-to"), _, 1) => Some(ssh::Command::RouteTo),
-        _ => {
-            return Err(
-                "usage: kuvo-box serve | keep [select <release> | handover | pause | off] | install --join | installer-recovery issue|apply | box seed | uninstall [--check] | wipe-member | route [--internal [path]] | route-to (set KUVO_HOME)"
-                    .into(),
-            );
-        }
-    };
-    #[cfg(windows)]
-    let home = {
+    {
         let account = Account::current()?;
         let mut environment: kuvo_os::platform::Environment = env::vars_os().collect();
         // The system profile and SID belong to the token, not an environment override.
         environment.retain(|key, _| !key.eq_ignore_ascii_case("USERPROFILE"));
-        Home::resolve(&account, Platform::Windows, &environment)?
-    };
+        Ok(Home::resolve(&account, Platform::Windows, &environment)?)
+    }
     #[cfg(not(windows))]
-    let home = env::var_os("KUVO_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .ok_or_else(|| io::Error::other("KUVO_HOME must name an absolute scratch path"))?;
+    {
+        let home = env::var_os("KUVO_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .ok_or_else(|| io::Error::other("KUVO_HOME must name an absolute scratch path"))?;
+        Ok(Home::new(home)?)
+    }
+}
+
+/// On Windows the home is kept private to the account; `create` makes it when it's missing.
+fn keep_private(_home: &Home, _create: bool) -> io::Result<()> {
+    #[cfg(windows)]
+    kuvo_os::windows::private_home(_home.root(), _create)?;
+    Ok(())
+}
+
+fn at_home(command: AtHome<'_>) -> Outcome {
+    let home = command_home()?;
+    // An enrollment's code is read, and on Windows checked, before the home is made.
+    let joining = matches!(command, AtHome::Join | AtHome::SshEnroll(_));
+    let code = joining
+        .then(|| read_installer_input(4098))
+        .transpose()?
+        .unwrap_or_default();
+    #[cfg(windows)]
+    if joining {
+        kuvo_setup::installer::validate_join_code(&code)?;
+    }
+    #[cfg(windows)]
+    let create = !matches!(
+        command,
+        AtHome::WipeMember | AtHome::Uninstall { .. } | AtHome::Startup { install: false }
+    );
     #[cfg(not(windows))]
-    let home = Home::new(home)?;
-    let enrollment_code = if join || ssh_enroll.is_some() {
-        Some(read_installer_input(4098)?)
-    } else {
-        None
-    };
-    #[cfg(windows)]
-    {
-        if let Some(code) = &enrollment_code {
-            kuvo_setup::installer::validate_join_code(code)?;
-        }
-        kuvo_os::windows::private_home(
-            home.root(),
-            !wipe && uninstall.is_none() && startup != Some(false),
-        )?;
-    }
-    #[cfg(windows)]
-    if wipe {
-        kuvo_setup::wipe::wait_for_hand_over();
-    }
-    #[cfg(target_os = "macos")]
-    if (serve && kuvo_setup::wipe::launch_app_wipe(home.root())?)
-        || (wipe && mac_wipe::finish(home.root())?)
-    {
-        return Ok(ExitCode::SUCCESS);
-    }
-    if wipe || serve {
-        if kuvo_setup::wipe::headless_member_pending(home.root())? {
-            return finish_headless_member(&home);
-        }
-        match kuvo_setup::wipe::finish(home.root())? {
-            // A new installation at the path starts after the old one's erase.
-            true if wipe || !home.root().exists() => return Ok(ExitCode::SUCCESS),
-            false if wipe => return Ok(ExitCode::FAILURE),
-            _ => {}
-        }
-    }
-    if let Some(check) = uninstall {
-        let startup = |_check| {
-            Ok(kuvo_setup::uninstall::StartupEntries {
-                #[cfg(unix)]
-                crontab: kuvo_keeper::crontab::uninstall(&home, _check)?,
-                #[cfg(not(unix))]
-                crontab: None,
-                #[cfg(target_os = "macos")]
-                launch_agent: kuvo_keeper::mac_helper::uninstall(&home, _check)?,
-                #[cfg(not(target_os = "macos"))]
-                launch_agent: None,
-                #[cfg(target_os = "linux")]
-                windows_task: kuvo_keeper::wsl_task::uninstall(&home, _check)?,
-                #[cfg(not(target_os = "linux"))]
-                windows_task: None,
-            })
-        };
-        #[cfg(unix)]
-        let outcome = if check {
-            kuvo_setup::uninstall::run(&home, true, startup)
-        } else {
-            let runtime = tokio::runtime::Builder::new_current_thread()
+    let create = !matches!(command, AtHome::WipeMember | AtHome::Uninstall { .. });
+    keep_private(&home, create)?;
+    match command {
+        AtHome::Serve { helper, supervised } => serve(&home, helper, supervised),
+        AtHome::WipeMember => wipe_member(&home),
+        AtHome::Uninstall { check } => uninstall(&home, check),
+        AtHome::Repair => {
+            // Only a scratch home takes a test's key and feed.
+            let scratch = kuvo_keeper::prepare_command::is_scratch(&home).unwrap_or(false);
+            let test = |name| std::env::var(name).ok().filter(|_| scratch);
+            let key = test("KUVO_TEST_RELEASE_KEY");
+            let key = key.as_deref().unwrap_or(kuvo_keeper::manifest::UPDATE_KEY);
+            let feed = test("KUVO_TEST_RELEASE_FEED").unwrap_or_else(|| updates::RELEASES.into());
+            let result = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
-                .build()?;
-            runtime
-                .block_on(kuvo_setup::uninstall::stop_live(&home))
-                .unwrap_or_else(|| kuvo_setup::uninstall::run(&home, false, startup))
-        };
-        #[cfg(not(unix))]
-        let outcome = kuvo_setup::uninstall::run(&home, check, startup);
-        #[cfg(windows)]
-        if !check
-            && outcome.status == 0
-            && (home.bin().join(kuvo_keeper::windows::STARTER).is_file()
-                || !kuvo_keeper::prepare_command::is_scratch(&home)?)
-        {
-            kuvo_keeper::windows::StartupTask::for_home(home.root())?.remove()?;
+                .build()?
+                .block_on(kuvo_keeper::staging::repair_with_fetch(&home, key, &feed))?;
+            println!("{result}");
+            Ok(ExitCode::SUCCESS)
         }
-        println!("{}", outcome.value);
-        if let Some(note) = outcome.note {
-            eprintln!("{note}");
+        AtHome::WslStartup(distro) => wsl_startup(&home, distro),
+        AtHome::Settings(verb) => released_settings::run(&home, verb),
+        AtHome::BackupIdentity => {
+            println!("{}", kuvo_setup::backup::ssh_identity(home.root())?);
+            Ok(ExitCode::SUCCESS)
         }
-        return Ok(ExitCode::from(outcome.status));
-    }
-    if repair {
-        // Only a scratch home takes a test's key and feed.
-        let scratch = kuvo_keeper::prepare_command::is_scratch(&home).unwrap_or(false);
-        let test = |name| std::env::var(name).ok().filter(|_| scratch);
-        let key = test("KUVO_TEST_RELEASE_KEY");
-        let key = key.as_deref().unwrap_or(kuvo_keeper::manifest::UPDATE_KEY);
-        let feed = test("KUVO_TEST_RELEASE_FEED").unwrap_or_else(|| updates::RELEASES.into());
-        let result = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?
-            .block_on(kuvo_keeper::staging::repair_with_fetch(&home, key, &feed))?;
-        println!("{result}");
-        return Ok(ExitCode::SUCCESS);
-    }
-    if let Some(distro) = wsl_startup {
-        // Only for the distribution it runs in, as WSL says.
-        #[cfg(target_os = "linux")]
-        match tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?
-            .block_on(async {
-                match kuvo_keeper::wsl_task::WslTask::for_home(&home).await? {
-                    Some(task) if std::env::var("WSL_DISTRO_NAME").is_ok_and(|name| name == distro) => {
-                        task.register(&home).await.map(|()| true)
-                    }
-                    _ => Ok(false),
+        AtHome::Route(route) => {
+            open_moved(&home)?;
+            block_on(async {
+                tokio::select! {
+                    result = ssh::pipe_with_transient_add(
+                        home.root(), route, tokio::io::stdin(), tokio::io::stdout(),
+                        kuvo_setup::transient_ssh_pairings(home.root()),
+                    ) => result?,
+                    () = shutdown() => {},
                 }
-            }) {
-            Ok(true) => return Ok(ExitCode::SUCCESS),
-            Ok(false) => {}
-            Err(error) => eprintln!("{error}"),
+                Ok(())
+            })
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = distro;
-        eprintln!(
-            "Kuvo Code couldn’t set up Windows sign-in startup. Sign in to Windows, check that WSL interop is enabled, then try again."
-        );
-        return Ok(ExitCode::FAILURE);
-    }
-    if let Some(verb) = released_settings {
-        return released_settings::run(&home, verb, word(2));
-    }
-    if identity {
-        println!("{}", kuvo_setup::backup::ssh_identity(home.root())?);
-        return Ok(ExitCode::SUCCESS);
-    }
-    if !join
-        && ssh_enroll.is_none()
-        && !ssh_seed
-        && !seed
-        && recovery.is_none()
-        && keeper.is_none()
-        && probe.is_none()
-        && startup.is_none()
-    {
-        let platform = Platform::current();
-        let account_home = Account::current()?.home_folder(platform, &env::vars_os().collect())?;
-        kuvo_move::open(&home, platform, Some(&account_home), |_| {})?;
-    }
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?;
-    let result = runtime.block_on(async {
-        #[cfg(all(unix, debug_assertions))]
-        let _timer_report = if (serve || matches!(&keeper, Some(kuvo_keeper::Command::Run)))
-            && env::var_os("KUVO_TEST_TIMER_REPORT").as_deref() == Some(std::ffi::OsStr::new("1"))
-            && kuvo_keeper::prepare_command::is_scratch(&home)?
-        {
-            kuvo_store::debug_timer_report::start(home.root())?
-        } else {
-            None
-        };
+        AtHome::Keep(keeper) => block_on(async {
+            let _timer_report =
+                timer_report(&home, matches!(keeper, kuvo_keeper::Command::Run))?;
+            kuvo_keeper::execute(&home, env::vars_os().collect(), keeper, shutdown()).await?;
+            Ok(())
+        }),
+        AtHome::ResidentInfo(pid) => block_on(async {
+            let reply = kuvo_keeper::resident_info(home.root(), pid)
+                .await?
+                .ok_or("The resident has not answered for this start")?;
+            println!("{reply}");
+            Ok(())
+        }),
+        AtHome::Seed => block_on(async {
+            use std::io::Read as _;
+            let mut input = Vec::new();
+            io::stdin().lock().read_to_end(&mut input)?;
+            let answer = kuvo_setup::seed::take(&home, &input).await;
+            println!("{}", serde_json::to_string(&answer)?);
+            Ok(())
+        }),
+        AtHome::Recovery { apply: true } => block_on(async {
+            let receipt = read_installer_input(514)?;
+            let message = kuvo_setup::installer::apply_cancellation(&home, &receipt).await?;
+            println!("{message}");
+            Ok(())
+        }),
+        AtHome::Recovery { apply: false } => block_on(async {
+            for receipt in kuvo_setup::installer::cancellation_receipts(&home)? {
+                println!("{receipt}");
+            }
+            Ok(())
+        }),
+        AtHome::Join => block_on(async {
+            let name = hostname::get()?.to_string_lossy().into_owned();
+            let joined = kuvo_setup::installer::join(&home, name, &code).await?;
+            println!("{}", serde_json::to_string(&joined)?);
+            Ok(())
+        }),
+        AtHome::SshEnroll(name) => block_on(async {
+            let joined = kuvo_setup::installer::join_ssh(&home, name.to_owned(), &code).await?;
+            let (key, identity) = kuvo_setup::installer::enrolled_ssh_identity(&home)?;
+            #[cfg(not(windows))]
+            start_ssh_resident(&home, &identity).await?;
+            #[cfg(unix)]
+            if let Err(error) = kuvo_engine::Engine::finish_install_engine(home.root()) {
+                eprintln!("retiring the staged engine receipt: {error}");
+            }
+            println!(
+                "{}",
+                serde_json::json!({"setup": joined.setup, "primary": joined.primary, "key": key, "identity": identity})
+            );
+            Ok(())
+        }),
         #[cfg(unix)]
-        if ssh_seed {
-            let worked = if word(0) == Some("ssh-copy-seed") {
-                match ssh_copy::apply(&home).await {
-                    Ok(report) => {
-                        println!("{}", serde_json::to_string(&report)?);
-                        Ok(())
-                    }
-                    Err(error) => Err(error),
-                }
+        AtHome::SshSeed { rollback } => block_on(async {
+            if rollback {
+                ssh_copy::rollback(&home).await?;
             } else {
-                ssh_copy::rollback(&home).await
-            };
-            return worked.map_err(Into::into);
-        }
+                let report = ssh_copy::apply(&home).await?;
+                println!("{}", serde_json::to_string(&report)?);
+            }
+            Ok(())
+        }),
         #[cfg(windows)]
-        if let Some(install) = startup {
+        AtHome::Startup { install } => block_on(async {
             if install {
                 kuvo_keeper::windows::stage_local_release(home.root(), &env::current_exe()?)?;
                 kuvo_setup::installer::open_staged_home(&home)?;
@@ -452,74 +329,86 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
                     .disable(&home)
                     .await?;
             }
-            return Ok(());
-        }
-        if let Some(keeper) = keeper {
-            kuvo_keeper::execute(&home, env::vars_os().collect(), keeper, shutdown()).await?;
             Ok(())
-        } else if let Some(pid) = probe {
-            let reply = kuvo_keeper::resident_info(home.root(), pid)
-                .await?
-                .ok_or("The resident has not answered for this start")?;
-            println!("{reply}");
-            Ok(())
-        } else if seed {
-            use std::io::Read as _;
-            let mut input = Vec::new();
-            io::stdin().lock().read_to_end(&mut input)?;
-            let answer = kuvo_setup::seed::take(&home, &input).await;
-            println!("{}", serde_json::to_string(&answer)?);
-            Ok(())
-        } else if let Some(apply) = recovery {
-            if apply {
-                let receipt = read_installer_input(514)?;
-                let message = kuvo_setup::installer::apply_cancellation(&home, &receipt).await?;
-                println!("{message}");
-            } else {
-                for receipt in kuvo_setup::installer::cancellation_receipts(&home)? {
-                    println!("{receipt}");
-                }
-            }
-            Ok(())
-        } else if let Some(code) = enrollment_code {
-            let name = match ssh_enroll {
-                Some(name) => name.to_owned(),
-                None => hostname::get()?.to_string_lossy().into_owned(),
-            };
-            if ssh_enroll.is_some() {
-                let joined = kuvo_setup::installer::join_ssh(&home, name, &code).await?;
-                let (key, identity) = kuvo_setup::installer::enrolled_ssh_identity(&home)?;
-                #[cfg(not(windows))]
-                start_ssh_resident(&home, &identity).await?;
-                #[cfg(unix)]
-                if let Err(error) = kuvo_engine::Engine::finish_install_engine(home.root()) {
-                    eprintln!("retiring the staged engine receipt: {error}");
-                }
-                println!("{}", serde_json::json!({"setup": joined.setup, "primary": joined.primary, "key": key, "identity": identity}));
-            } else {
-                let joined = kuvo_setup::installer::join(&home, name, &code).await?;
-                println!("{}", serde_json::to_string(&joined)?);
-            }
-            Ok(())
-        } else if let Some(command) = command {
-            tokio::select! {
-                result = ssh::pipe_with_transient_add(
-                    home.root(), command, tokio::io::stdin(), tokio::io::stdout(),
-                    kuvo_setup::transient_ssh_pairings(home.root()),
-                ) => result?,
-                () = shutdown() => {},
-            }
-            Ok(())
+        }),
+    }
+}
+
+/// Runs a command's work on the box's runtime.
+fn block_on(work: impl std::future::Future<Output = Result<(), Box<dyn std::error::Error>>>) -> Outcome {
+    let runtime = runtime()?;
+    let result = runtime.block_on(work);
+    // An addressed SSH exchange can finish while its stdin is still open. The
+    // source is stdio, so Tokio's blocking read only ends when that SSH channel closes.
+    runtime.shutdown_background();
+    result.map(|()| ExitCode::SUCCESS)
+}
+
+fn runtime() -> io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+}
+
+/// A finished move is picked up before the resident or an SSH exchange reads the home.
+fn open_moved(home: &Home) -> Result<(), Box<dyn std::error::Error>> {
+    let platform = Platform::current();
+    let account_home = Account::current()?.home_folder(platform, &env::vars_os().collect())?;
+    kuvo_move::open(home, platform, Some(&account_home), |_| {})?;
+    Ok(())
+}
+
+/// A debug build in a scratch home reports its timers when a test asks.
+#[cfg(all(unix, debug_assertions))]
+fn timer_report(
+    home: &Home,
+    resident: bool,
+) -> Result<Option<kuvo_store::debug_timer_report::Report>, Box<dyn std::error::Error>> {
+    Ok(
+        if resident
+            && env::var_os("KUVO_TEST_TIMER_REPORT").as_deref() == Some(std::ffi::OsStr::new("1"))
+            && kuvo_keeper::prepare_command::is_scratch(home)?
+        {
+            kuvo_store::debug_timer_report::start(home.root())?
         } else {
-            let (launch, helper_ended) = if helper_resident
-                && std::fs::read_to_string(home.root().join("box/kind"))
-                    .is_ok_and(|kind| kind.trim() == "mac")
-            {
-                let (input, received) = tokio::sync::oneshot::channel();
-                let (ended, helper_ended) = tokio::sync::oneshot::channel();
-                // Helper keeps stdin open while it supervises the resident. This read
-                // must finish independently of the runtime that drains a local wipe.
-                std::thread::Builder::new().name("mac-helper-stdin".into()).spawn(move || {
+            None
+        },
+    )
+}
+
+#[cfg(not(all(unix, debug_assertions)))]
+fn timer_report(_home: &Home, _resident: bool) -> io::Result<Option<()>> {
+    Ok(None)
+}
+
+fn serve(home: &Home, helper: bool, supervised: bool) -> Outcome {
+    #[cfg(target_os = "macos")]
+    if kuvo_setup::wipe::launch_app_wipe(home.root())? {
+        return Ok(ExitCode::SUCCESS);
+    }
+    if kuvo_setup::wipe::headless_member_pending(home.root())? {
+        return finish_headless_member(home);
+    }
+    // A new installation at the path starts after the old one's erase.
+    if kuvo_setup::wipe::finish(home.root())? && !home.root().exists() {
+        return Ok(ExitCode::SUCCESS);
+    }
+    open_moved(home)?;
+    let runtime = runtime()?;
+    let result = runtime.block_on(async {
+        let _timer_report = timer_report(home, true)?;
+        let (launch, helper_ended) = if helper
+            && std::fs::read_to_string(home.root().join("box/kind"))
+                .is_ok_and(|kind| kind.trim() == "mac")
+        {
+            let (input, received) = tokio::sync::oneshot::channel();
+            let (ended, helper_ended) = tokio::sync::oneshot::channel();
+            // Helper keeps stdin open while it supervises the resident. This read
+            // must finish independently of the runtime that drains a local wipe.
+            std::thread::Builder::new()
+                .name("mac-helper-stdin".into())
+                .spawn(move || {
                     let mut stdin = io::stdin().lock();
                     let launch = kuvo_services::vault::Launch::read(&mut stdin);
                     if launch.is_ok() && input.send(launch).is_ok() {
@@ -527,22 +416,32 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
                     }
                     let _ = ended.send(());
                 })?;
-                (received.await.map_err(|_| io::Error::other("The Mac Helper's launch message is unreadable."))??, Some(helper_ended))
-            } else {
-                (kuvo_services::vault::Launch::default(), None)
-            };
-            serve::run(home.root(), launch, helper_ended, resident_shutdown(home.root(), supervised)).await
-        }
+            (
+                received.await.map_err(|_| {
+                    io::Error::other("The Mac Helper's launch message is unreadable.")
+                })??,
+                Some(helper_ended),
+            )
+        } else {
+            (kuvo_services::vault::Launch::default(), None)
+        };
+        serve::run(
+            home.root(),
+            launch,
+            helper_ended,
+            resident_shutdown(home.root(), supervised),
+        )
+        .await
     });
     #[cfg(target_os = "macos")]
-    if serve && result.is_ok() && kuvo_setup::wipe::launch_app_wipe(home.root())? {
+    if result.is_ok() && kuvo_setup::wipe::launch_app_wipe(home.root())? {
         return Ok(ExitCode::SUCCESS);
     }
-    if serve && result.is_ok() && kuvo_setup::wipe::headless_member_pending(home.root())? {
+    if result.is_ok() && kuvo_setup::wipe::headless_member_pending(home.root())? {
         drop(runtime);
-        return finish_headless_member(&home);
+        return finish_headless_member(home);
     }
-    if serve && result.is_ok() && kuvo_setup::wipe::pending(home.root())? {
+    if result.is_ok() && kuvo_setup::wipe::pending(home.root())? {
         // Let resident tasks and blocking file writers finish before detaching their home.
         drop(runtime);
         // Windows: the folder stays open while this process lives; a copy erases it after.
@@ -552,10 +451,97 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         let finished = kuvo_setup::wipe::finish(home.root())?;
         return Ok(ExitCode::from(u8::from(!finished)));
     }
-    // An addressed SSH exchange can finish while its stdin is still open. The
-    // source is stdio, so Tokio's blocking read only ends when that SSH channel closes.
     runtime.shutdown_background();
     result.map(|()| ExitCode::SUCCESS)
+}
+
+fn wipe_member(home: &Home) -> Outcome {
+    #[cfg(windows)]
+    kuvo_setup::wipe::wait_for_hand_over();
+    #[cfg(target_os = "macos")]
+    if mac_wipe::finish(home.root())? {
+        return Ok(ExitCode::SUCCESS);
+    }
+    if kuvo_setup::wipe::headless_member_pending(home.root())? {
+        return finish_headless_member(home);
+    }
+    Ok(if kuvo_setup::wipe::finish(home.root())? {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+fn uninstall(home: &Home, check: bool) -> Outcome {
+    let startup = |_check| {
+        Ok(kuvo_setup::uninstall::StartupEntries {
+            #[cfg(unix)]
+            crontab: kuvo_keeper::crontab::uninstall(home, _check)?,
+            #[cfg(not(unix))]
+            crontab: None,
+            #[cfg(target_os = "macos")]
+            launch_agent: kuvo_keeper::mac_helper::uninstall(home, _check)?,
+            #[cfg(not(target_os = "macos"))]
+            launch_agent: None,
+            #[cfg(target_os = "linux")]
+            windows_task: kuvo_keeper::wsl_task::uninstall(home, _check)?,
+            #[cfg(not(target_os = "linux"))]
+            windows_task: None,
+        })
+    };
+    #[cfg(unix)]
+    let outcome = if check {
+        kuvo_setup::uninstall::run(home, true, startup)
+    } else {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(kuvo_setup::uninstall::stop_live(home))
+            .unwrap_or_else(|| kuvo_setup::uninstall::run(home, false, startup))
+    };
+    #[cfg(not(unix))]
+    let outcome = kuvo_setup::uninstall::run(home, check, startup);
+    #[cfg(windows)]
+    if !check
+        && outcome.status == 0
+        && (home.bin().join(kuvo_keeper::windows::STARTER).is_file()
+            || !kuvo_keeper::prepare_command::is_scratch(home)?)
+    {
+        kuvo_keeper::windows::StartupTask::for_home(home.root())?.remove()?;
+    }
+    println!("{}", outcome.value);
+    if let Some(note) = outcome.note {
+        eprintln!("{note}");
+    }
+    Ok(ExitCode::from(outcome.status))
+}
+
+fn wsl_startup(home: &Home, distro: &str) -> Outcome {
+    // Only for the distribution it runs in, as WSL says.
+    #[cfg(target_os = "linux")]
+    match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            match kuvo_keeper::wsl_task::WslTask::for_home(home).await? {
+                Some(task)
+                    if std::env::var("WSL_DISTRO_NAME").is_ok_and(|name| name == distro) =>
+                {
+                    task.register(home).await.map(|()| true)
+                }
+                _ => Ok(false),
+            }
+        }) {
+        Ok(true) => return Ok(ExitCode::SUCCESS),
+        Ok(false) => {}
+        Err(error) => eprintln!("{error}"),
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (home, distro);
+    eprintln!(
+        "Kuvo Code couldn’t set up Windows sign-in startup. Sign in to Windows, check that WSL interop is enabled, then try again."
+    );
+    Ok(ExitCode::FAILURE)
 }
 
 fn finish_headless_member(home: &Home) -> Result<ExitCode, Box<dyn std::error::Error>> {
@@ -637,13 +623,8 @@ fn read_installer_input(limit: u64) -> io::Result<String> {
     Ok(input)
 }
 
-fn here(args: &[std::ffi::OsString]) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    use std::path::Path;
-
-    let root = match args {
-        [root] => Path::new(root),
-        _ => Path::new(""),
-    };
+fn here(root: Option<&std::ffi::OsString>) -> Outcome {
+    let root = root.map_or(std::path::Path::new(""), std::path::Path::new);
     let app = env::var_os("KUVO_HOME")
         .map(PathBuf::from)
         .unwrap_or_default();
@@ -676,149 +657,99 @@ async fn resident_shutdown(home: &std::path::Path, supervised: bool) {
     }
 }
 
-fn rehome(args: &[std::ffi::OsString]) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    use std::{ffi::OsStr, path::Path};
+fn rehome(root: &std::ffi::OsString, action: Rehome) -> Outcome {
+    use std::ffi::OsStr;
 
-    let usage = "usage: kuvo-box rehome <root> --status | --resume | --settle | --sign-ins | --back | --new [--check | --release <folder> [--keeps-awake on|off]] | --run --app <bundle> --release <folder> --engine <folder>";
     let invalid = || {
-        eprintln!("{usage}");
+        eprintln!("{}", command::REHOME_USAGE);
         Ok(ExitCode::from(2))
     };
-    let Some((root, options)) = args.split_first() else {
-        return invalid();
-    };
-    let name = Path::new(root);
-    if name.file_name() != Some(root.as_os_str()) {
-        return invalid();
-    }
     let account = Account::current()?;
     let folder = account.home_folder(Platform::current(), &env::vars_os().collect())?;
     let target = folder.join(root);
-    if options == [OsStr::new("--new"), OsStr::new("--check")]
-        || options == [OsStr::new("--check"), OsStr::new("--new")]
-    {
+    #[cfg(target_os = "macos")]
+    let (app, data) = {
+        let named = |name| {
+            env::var_os(name)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        };
+        (named("KUVO_HOME"), named("KUVO_ENGINE_DATA"))
+    };
+    let (app, release, engine) = match action {
+        Rehome::NewCheck => {
+            #[cfg(target_os = "macos")]
+            {
+                let answer = kuvo_move::mac::new_readiness(
+                    &Home::new(target)?,
+                    app.as_deref(),
+                    data.as_deref(),
+                    &account.home,
+                );
+                println!("{}", serde_json::to_string(&answer)?);
+            }
+            #[cfg(not(target_os = "macos"))]
+            println!(
+                "{}",
+                serde_json::json!({"ready":false,"made":false,"why":"Kuvo on this machine is in its own home already: there's nothing to move."})
+            );
+            return Ok(ExitCode::SUCCESS);
+        }
+        Rehome::Status => {
+            println!("{}", kuvo_move::rehome_status(&Home::new(target)?));
+            return Ok(ExitCode::SUCCESS);
+        }
         #[cfg(target_os = "macos")]
-        {
-            let app = env::var_os("KUVO_HOME")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from);
-            let data = env::var_os("KUVO_ENGINE_DATA")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from);
-            let answer = kuvo_move::mac::new_readiness(
+        Rehome::SignIns => {
+            let result = kuvo_move::mac::sign_ins(&Home::new(target)?, &account.home)?;
+            println!("{}", serde_json::to_string(&result)?);
+            return Ok(ExitCode::from(result.exit_code()));
+        }
+        #[cfg(target_os = "macos")]
+        Rehome::New {
+            release,
+            keeps_awake,
+        } => {
+            let release = release.map(std::path::absolute).transpose()?;
+            let outcome = kuvo_move::mac::new_home(
                 &Home::new(target)?,
                 app.as_deref(),
                 data.as_deref(),
                 &account.home,
+                release.as_deref(),
+                keeps_awake == Some(false),
             );
-            println!("{}", serde_json::to_string(&answer)?);
+            println!("{}", serde_json::to_string(&outcome)?);
+            return Ok(ExitCode::from(outcome.exit_code()));
         }
-        #[cfg(not(target_os = "macos"))]
-        println!(
-            "{}",
-            serde_json::json!({"ready":false,"made":false,"why":"Kuvo on this machine is in its own home already: there's nothing to move."})
-        );
-        return Ok(ExitCode::SUCCESS);
-    }
-    if options == [OsStr::new("--status")] {
-        println!("{}", kuvo_move::rehome_status(&Home::new(target)?));
-        return Ok(ExitCode::SUCCESS);
-    }
-    #[cfg(target_os = "macos")]
-    if options == [OsStr::new("--sign-ins")] {
-        let result = kuvo_move::mac::sign_ins(&Home::new(target)?, &account.home)?;
-        println!("{}", serde_json::to_string(&result)?);
-        return Ok(ExitCode::from(result.exit_code()));
-    }
-    #[cfg(target_os = "macos")]
-    if let Some(words) = options.strip_prefix(&[std::ffi::OsString::from("--new")]) {
-        let mut words = words.iter();
-        let mut release = None;
-        let mut keeps_awake = None;
-        while let Some(word) = words.next() {
-            match word.to_str() {
-                Some("--release") if release.is_none() => {
-                    let Some(path) = words.next() else {
-                        return invalid();
-                    };
-                    release = Some(std::path::absolute(path)?);
-                }
-                Some("--keeps-awake") if keeps_awake.is_none() => {
-                    match words.next().and_then(|value| value.to_str()) {
-                        Some("on") => keeps_awake = Some(true),
-                        Some("off") => keeps_awake = Some(false),
-                        _ => return invalid(),
-                    }
-                }
-                _ => return invalid(),
+        #[cfg(target_os = "macos")]
+        Rehome::Resume => {
+            let outcome = kuvo_move::mac::resume(&Home::new(target)?, &folder, &account.home)?;
+            println!("{}", serde_json::to_string(&outcome)?);
+            return Ok(ExitCode::from(outcome.exit_code()));
+        }
+        #[cfg(target_os = "macos")]
+        Rehome::Back => {
+            let outcome = kuvo_move::mac::back(&Home::new(target)?)?;
+            println!("{}", serde_json::to_string(&outcome)?);
+            return Ok(ExitCode::from(outcome.exit_code()));
+        }
+        #[cfg(target_os = "macos")]
+        Rehome::Settle => {
+            let selected = app.unwrap_or_else(|| folder.join(".kuvo-code"));
+            let located = |path: &std::path::Path| path.canonicalize().unwrap_or_else(|_| path.into());
+            if located(&selected) != located(&target) {
+                return invalid();
             }
+            let outcome = kuvo_move::mac::settle(&Home::new(target)?, &folder, &account.home)?;
+            println!("{}", serde_json::to_string(&outcome)?);
+            return Ok(ExitCode::from(outcome.exit_code()));
         }
-        let app = env::var_os("KUVO_HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from);
-        let data = env::var_os("KUVO_ENGINE_DATA")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from);
-        let outcome = kuvo_move::mac::new_home(
-            &Home::new(target)?,
-            app.as_deref(),
-            data.as_deref(),
-            &account.home,
-            release.as_deref(),
-            keeps_awake == Some(false),
-        );
-        println!("{}", serde_json::to_string(&outcome)?);
-        return Ok(ExitCode::from(outcome.exit_code()));
-    }
-    #[cfg(target_os = "macos")]
-    if options == [OsStr::new("--resume")] {
-        let outcome = kuvo_move::mac::resume(&Home::new(target)?, &folder, &account.home)?;
-        println!("{}", serde_json::to_string(&outcome)?);
-        return Ok(ExitCode::from(outcome.exit_code()));
-    }
-    #[cfg(target_os = "macos")]
-    if options == [OsStr::new("--back")] {
-        let outcome = kuvo_move::mac::back(&Home::new(target)?)?;
-        println!("{}", serde_json::to_string(&outcome)?);
-        return Ok(ExitCode::from(outcome.exit_code()));
-    }
-    #[cfg(target_os = "macos")]
-    if options == [OsStr::new("--settle")] {
-        let selected = env::var_os("KUVO_HOME")
-            .filter(|path| !path.is_empty())
-            .map_or_else(|| folder.join(".kuvo-code"), PathBuf::from);
-        let located = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.into());
-        if located(&selected) != located(&target) {
-            return invalid();
-        }
-        let outcome = kuvo_move::mac::settle(&Home::new(target)?, &folder, &account.home)?;
-        println!("{}", serde_json::to_string(&outcome)?);
-        return Ok(ExitCode::from(outcome.exit_code()));
-    }
-    let mut options = options.iter();
-    let mut run = false;
-    let (mut app, mut release, mut engine) = (None, None, None);
-    while let Some(word) = options.next() {
-        let target = match word.to_str() {
-            Some("--run") if !run => {
-                run = true;
-                continue;
-            }
-            Some("--app") if app.is_none() => &mut app,
-            Some("--release") if release.is_none() => &mut release,
-            Some("--engine") if engine.is_none() => &mut engine,
-            _ => return invalid(),
-        };
-        *target = options
-            .next()
-            .map(Path::new)
-            .filter(|path| path.is_absolute());
-        if target.is_none() {
-            return invalid();
-        }
-    }
-    let (true, Some(app), Some(release), Some(engine)) = (run, app, release, engine) else {
-        return invalid();
+        Rehome::Run {
+            app,
+            release,
+            engine,
+        } => (app, release, engine),
     };
     let Some(home) = env::var_os("KUVO_HOME")
         .filter(|path| path != OsStr::new(""))
@@ -842,9 +773,9 @@ fn rehome(args: &[std::ffi::OsString]) -> Result<ExitCode, Box<dyn std::error::E
             home: &home,
             account: &folder,
             system_account: &account.home,
-            bundle: app,
-            release,
-            engine,
+            bundle: &app,
+            release: &release,
+            engine: &engine,
         }
         .execute(|_| {});
         println!("{}", serde_json::to_string(&outcome)?);
@@ -901,32 +832,18 @@ fn install_wipe_offer(
     }
 }
 
-fn install_status(args: &[std::ffi::OsString]) -> Result<ExitCode, Box<dyn std::error::Error>> {
+fn install_status(
+    root: &std::ffi::OsString,
+    bundle: Option<&std::ffi::OsString>,
+    media: Option<&std::ffi::OsString>,
+) -> Outcome {
     use std::{ffi::OsStr, path::Path};
 
     let usage = || {
-        eprintln!(
-            "usage: kuvo-box install --status --root <name> [--app <bundle>] [--media <folder>]"
-        );
+        eprintln!("{}", command::INSTALL_STATUS_USAGE);
         Ok(ExitCode::from(2))
     };
-    let mut words = args.iter().filter(|word| *word != "--status");
-    let (mut root, mut bundle, mut media) = (None, None, None);
-    while let Some(word) = words.next() {
-        let slot = match word.to_str() {
-            Some("--root") if root.is_none() => &mut root,
-            Some("--app") if bundle.is_none() => &mut bundle,
-            Some("--media") if media.is_none() => &mut media,
-            _ => return usage(),
-        };
-        *slot = words.next().map(Path::new);
-        if slot.is_none() {
-            return usage();
-        }
-    }
-    let Some(root) = root.filter(|root| root.file_name() == Some(root.as_os_str())) else {
-        return usage();
-    };
+    let (bundle, media) = (bundle.map(Path::new), media.map(Path::new));
     let platform = Platform::current();
     let account = Account::current()?;
     let folder = account.home_folder(platform, &env::vars_os().collect())?;

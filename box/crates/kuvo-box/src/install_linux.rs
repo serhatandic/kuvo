@@ -1,7 +1,7 @@
 //! Fresh Linux installation from the signed media carried by kuvo-install.
 
 use std::{
-    ffi::OsString,
+    ffi::OsStr,
     fs, io,
     path::{Component, Path, PathBuf},
     process::{Command, ExitCode, Stdio},
@@ -18,6 +18,8 @@ use kuvo_os::platform::{Account, Platform};
 use kuvo_store::{files, home::Home, layout, locks};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+
+use crate::command::InstallVerb;
 
 use super::install_released::{check_stopped, regular, wait_for_resident};
 
@@ -79,8 +81,8 @@ impl Attempt {
     }
 }
 
-pub fn run(args: &[OsString]) -> ExitCode {
-    match apply(args) {
+pub fn run(verb: InstallVerb, source: &OsStr, name: &OsStr) -> ExitCode {
+    match apply(verb, Path::new(source), Path::new(name)) {
         Ok(status) => ExitCode::from(status),
         Err(error) => {
             println!(
@@ -92,14 +94,7 @@ pub fn run(args: &[OsString]) -> ExitCode {
     }
 }
 
-fn apply(args: &[OsString]) -> Result<u8, Box<dyn std::error::Error>> {
-    let [verb, source, name] = args else {
-        return Err(
-            io::Error::other("Expected an installer verb, release folder and home name.").into(),
-        );
-    };
-    let source = Path::new(source);
-    let name = Path::new(name);
+fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn std::error::Error>> {
     if !source.is_absolute() || name.file_name() != Some(name.as_os_str()) {
         return Err(io::Error::other("The release or Kuvo home has an invalid path.").into());
     }
@@ -116,7 +111,7 @@ fn apply(args: &[OsString]) -> Result<u8, Box<dyn std::error::Error>> {
     if super::refused_install_attempt(&home) {
         return Ok(1);
     }
-    let wipe = kuvo_setup::wipe::installer_wipe(home.root(), verb == "status")?;
+    let wipe = kuvo_setup::wipe::installer_wipe(home.root(), verb == InstallVerb::Status)?;
     if wipe.waiting() {
         return Ok(wipe_waiting(&home, verb));
     }
@@ -133,7 +128,7 @@ fn apply(args: &[OsString]) -> Result<u8, Box<dyn std::error::Error>> {
     } else {
         judgement.verdict
     };
-    if verb == "status" {
+    if verb == InstallVerb::Status {
         staging::check_install_media(&home, source, key)?;
         let suggested = if pending {
             Some(install::Verb::New)
@@ -145,7 +140,7 @@ fn apply(args: &[OsString]) -> Result<u8, Box<dyn std::error::Error>> {
         println!("{reply}");
         return Ok(0);
     }
-    if verb == "move" {
+    if verb == InstallVerb::Move {
         println!(
             "{}",
             json!({"result":"refused","verdict":verdict,
@@ -153,9 +148,6 @@ fn apply(args: &[OsString]) -> Result<u8, Box<dyn std::error::Error>> {
             "status":judgement.status})
         );
         return Ok(1);
-    }
-    if verb != "new" {
-        return Ok(2);
     }
     if verdict != Verdict::Fresh {
         return Ok(refuse_new(verdict));
@@ -250,13 +242,13 @@ fn apply(args: &[OsString]) -> Result<u8, Box<dyn std::error::Error>> {
     Ok(0)
 }
 
-fn wipe_waiting(home: &Home, verb: &std::ffi::OsStr) -> u8 {
+fn wipe_waiting(home: &Home, verb: InstallVerb) -> u8 {
     let mut reply = super::wipe_waiting_status(home, super::WIPE_WAIT);
-    let code = if verb == "status" {
+    let code = if verb == InstallVerb::Status {
         0
     } else {
         reply.as_object_mut().expect("status object").remove("verb");
-        if verb == "move" {
+        if verb == InstallVerb::Move {
             reply["result"] = "refused".into();
             reply["message"] =
                 "There's nothing to move on this computer: Kuvo is where it belongs already."
