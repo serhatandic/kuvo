@@ -155,6 +155,22 @@ pub(crate) fn candidate_arguments(
     Ok(Some((identity, args)))
 }
 
+/// Whether a process is using an executable in this installation directory.
+#[cfg(windows)]
+pub fn program_running_in(folder: &Path) -> bool {
+    let Ok(folder) = folder.canonicalize() else {
+        return false;
+    };
+    process_parents().map_or(true, |processes| {
+        processes.keys().any(|pid| {
+            sys::executable(*pid)
+                .ok()
+                .and_then(|p| p.canonicalize().ok())
+                .is_some_and(|p| p.starts_with(&folder))
+        })
+    })
+}
+
 /// Each listening TCP socket's owner and port, IPv4 and IPv6.
 #[cfg(windows)]
 pub fn tcp_listeners() -> io::Result<Vec<(u32, u16)>> {
@@ -241,6 +257,12 @@ impl Spawn {
         tokio::net::unix::pipe::Sender,
         tokio::net::unix::pipe::Receiver,
     )> {
+        self.validate()?;
+        sys::spawn_debug_pipe(self)
+    }
+
+    #[cfg(windows)]
+    pub fn spawn_debug_pipe(&self) -> io::Result<(ChildGroup, tokio::fs::File, tokio::fs::File)> {
         self.validate()?;
         sys::spawn_debug_pipe(self)
     }
