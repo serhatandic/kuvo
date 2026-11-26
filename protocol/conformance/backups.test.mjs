@@ -455,6 +455,12 @@ function seedProject(base) {
   const project = path.join(base, "project");
   write(path.join(project, "bin", "check"), projectScript, { mode: 0o755 });
   fs.mkdirSync(path.join(project, "empty"), { mode: 0o750 });
+  // The WSL runner starts with a private umask. Set the source permissions
+  // explicitly so the restore test checks preservation, not the runner's mask.
+  if (process.platform !== "win32") {
+    fs.chmodSync(path.join(project, "bin", "check"), 0o755);
+    fs.chmodSync(path.join(project, "empty"), 0o750);
+  }
   fs.symlinkSync("check", path.join(project, "bin", "check-link"), "file");
   fs.symlinkSync("../elsewhere", path.join(project, "escape"), "file");
   return project;

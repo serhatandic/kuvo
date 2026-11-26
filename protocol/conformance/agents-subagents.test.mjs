@@ -1,8 +1,9 @@
 // A native spawned agent is a conversation under the one that started it.
 // Real: the resident, bridge, session store and message routes. ACP stand-in.
 import assert from "node:assert/strict";
+import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, request, until } from "./adapter.mjs";
+import { boxBinary, request, until, write } from "./adapter.mjs";
 import { headers, toolCalls, texts } from "./claude.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
 
@@ -193,4 +194,115 @@ test("Claude Code keeps a background Agent's transcript after its parent has ans
     assert.equal(rows.at(-1).outcome, "succeeded");
     assert.doesNotMatch(texts(await claude.rows(parent)).join(""), /Looks right/);
   } finally { await claude.close(); }
+});
+
+test("a message to Claude's child is passed through its parent, with the child's own user row", {skip,timeout:60000},async()=>{
+  const {scriptedClaude,streams,toolResult,result}=await import("./claude.mjs");
+  const claude=await scriptedClaude();
+  const parent="ses_parentForward",call="toolu_forward",native="ag1",title="Review it";
+  try{
+    claude.seed(parent,{model:"default"});
+    claude.script("Delegate for forwarding",[
+      ...streams("$UUID",[{type:"tool_use",id:call,name:"Agent",input:{description:title,prompt:"Review the diff",subagent_type:"reviewer",run_in_background:true}}]),
+      {type:"system",subtype:"task_started",task_id:native,task_type:"local_agent",description:title,tool_use_id:call,is_backgrounded:true},
+      toolResult(call,"Async agent launched successfully."),
+      {background:[...streams("$UUID",[{type:"text",text:"I finished the review."}]).map(frame=>({...frame,parent_tool_use_id:call})),{type:"system",subtype:"task_notification",task_id:native,tool_use_id:call,status:"completed",summary:"Done."}],afterFile:"complete-child"},
+      ...streams("$UUID",[{type:"text",text:"Reviewer started."}]),result(["$UUID"]),
+    ]);
+    const note=`The user wrote a message for your subagent ${JSON.stringify(title)} (agent ${native}). Pass it on to that agent with the SendMessage tool (to: "${native}"), exactly as it is, without words of your own, then end your turn without saying anything more. It is addressed to the subagent, not to you: don't act on it yourself.`;
+    claude.script(note,[...streams("$UUID",[{type:"tool_use",id:"toolu_send",name:"SendMessage",input:{to:native,message:"More work"}}]),toolResult("toolu_send","Message sent."),result(["$UUID"])]);
+    await claude.start();await claude.prompt(parent,"Delegate for forwarding");
+    const parentRows=await claude.idles(parent);const child=toolCalls(parentRows).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID;assert.ok(child);
+    const head=await request(claude.listener,"GET",`kuvo/agents/api/session/${child}`,undefined,headers);
+    assert.equal(head.json.data.metadata.kuvo.messages.via,"parent");
+    const sent=await request(claude.listener,"POST",`kuvo/agents/api/session/${child}/prompt`,{id:"msg_childMessage",text:"More work"},headers);
+    assert.equal(sent.status,200,sent.text);
+    const relayed=await claude.idles(parent,2);
+    const noteRow=relayed.find(row=>row.type==="synthetic"&&row.metadata?.kuvo?.relayedTo===child);
+    assert.equal(noteRow?.description,`Your message for “${title}”`);
+    const childRows=await claude.rows(child);assert.ok(childRows.find(row=>row.id==="msg_childMessage")?.text?.startsWith("More work"));
+    const nativePrompt=claude.heard().find(line=>JSON.stringify(line).includes("The user wrote a message for your subagent"));
+    assert.ok(nativePrompt,"The parent's native conversation never got the relay note.");
+    assert.match(JSON.stringify(nativePrompt),/More work/);
+    claude.go("complete-child");const final=await claude.idles(child);assert.equal(final.at(-1).outcome,"succeeded");
+  }finally{await claude.close();}
+});
+
+test("a completed Codex child can take a new message on its own native thread", {skip,timeout:60000},async()=>{
+  const {scriptedCodex}=await import("./codex.mjs");
+  const codex=await scriptedCodex();
+  const parent="ses_codex_direct_parent",native="native-direct-child";
+  const call={type:"collabAgentToolCall",id:"spawn-direct",tool:"spawnAgent",prompt:"Count the files",receiverThreadIds:[native],status:"inProgress"};
+  try{
+    codex.seed(parent);
+    codex.script("Delegate direct",[
+      ["item/started",{item:call}],{spawn:native,direct:true},
+      ["turn/started",{threadId:native,turn:{id:"child-turn"}}],
+      ["item/completed",{threadId:native,turnId:"child-turn",item:{type:"agentMessage",id:"first-child",text:"Three files."}}],
+      ["turn/completed",{threadId:native,turn:{id:"child-turn",status:"completed"}}],
+      ["item/completed",{item:{...call,status:"completed"}}],
+      ["item/completed",{item:{type:"agentMessage",id:"parent-done",text:"Finished the count."}}],
+    ]);
+    codex.script("Look again",[["item/completed",{item:{type:"agentMessage",id:"again",text:"Now four files."}}]]);
+    await codex.start();await codex.prompt(parent,"Delegate direct");
+    const parentRows=await codex.idles(parent);
+    const child=toolCalls(parentRows).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID;assert.ok(child);
+    const first=await codex.idles(child);assert.ok(texts(first).join("").includes("Three files."));
+    const head=await request(codex.listener,"GET",codex.route(child),undefined,headers);assert.equal(head.json.data.metadata.kuvo.messages.via,"direct");
+    const sent=await request(codex.listener,"POST",codex.route(child)+"/prompt",{id:"msg_direct_child",text:"Look again"},headers);assert.equal(sent.status,200,sent.text);
+    const final=await codex.idles(child,2);assert.ok(final.some(row=>row.id==="msg_direct_child"&&row.text.startsWith("Look again")));assert.match(texts(final).join(""),/Now four files/);
+    assert.deepEqual(await codex.rows(parent),parentRows);
+    const nativeCall=codex.sent("turn/start").find(each=>each.params?.threadId===native);
+    assert.ok(nativeCall,"The new prompt must go to the already spawned native thread.");
+    // Retrying the same message cannot start a second turn.
+    const repeated=await request(codex.listener,"POST",codex.route(child)+"/prompt",{id:"msg_direct_child",text:"Look again"},headers);
+    assert.equal(repeated.status,200,repeated.text);
+    assert.equal(codex.sent("turn/start").filter(each=>each.params?.threadId===native).length,1);
+    codex.script("Wait for Stop",[{until:"child-stop-never"}]);
+    await codex.prompt(child,"Wait for Stop");
+    await until(()=>codex.sent("turn/start").some(each=>each.params?.threadId===native&&JSON.stringify(each.params).includes("Wait for Stop")),"The child did not start again.");
+    await codex.interrupt(child);
+    const stopped=await codex.idles(child,3);
+    assert.equal(stopped.at(-1).outcome,"interrupted");
+    assert.ok(codex.sent("turn/interrupt").some(each=>each.params?.threadId===native),"Its own native thread must receive Stop.");
+    assert.deepEqual(await codex.rows(parent),parentRows);
+  }finally{await codex.close();}
+});
+
+test("Stop reaches the native Claude Code task without stopping its parent", {skip,timeout:60000},async()=>{
+  const {scriptedClaude,streams,toolResult,result}=await import("./claude.mjs");
+  const claude=await scriptedClaude();const parent="ses_nativeChildStop",call="toolu_native_stop",native="agStop";
+  try{
+    claude.seed(parent,{model:"default"});
+    claude.script("Delegate and stop",[
+      ...streams("$UUID",[{type:"tool_use",id:call,name:"Agent",input:{description:"Keep reviewing",prompt:"Review the file",subagent_type:"reviewer",run_in_background:true}}]),
+      {type:"system",subtype:"task_started",task_id:native,task_type:"local_agent",description:"Keep reviewing",tool_use_id:call,is_backgrounded:true},
+      toolResult(call,"Async agent launched successfully."),
+      ...streams("$UUID",[{type:"text",text:"Reviewer started."}]),result(["$UUID"]),
+    ]);
+    await claude.start();await claude.prompt(parent,"Delegate and stop");const before=await claude.idles(parent);
+    const child=toolCalls(before).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID;assert.ok(child);
+    await claude.interrupt(child);
+    await until(()=>claude.heard().some(line=>line.type==="control_request"&&line.request?.subtype==="stop_task"&&line.request?.task_id===native),"Claude Code never got the native task Stop.");
+    const final=await claude.idles(child);assert.equal(final.at(-1).outcome,"interrupted");
+    assert.deepEqual(await claude.rows(parent),before);
+  }finally{await claude.close();}
+});
+
+test("Cursor inherits history and offers a configured child its own transcript", {skip,timeout:120000},async()=>{
+  const {scriptedCursor}=await import("./cursor.mjs");const cursor=await scriptedCursor();
+  const id="ses_cursorContinuity", call="task-review", base=cursor.route(id);
+  try{
+    cursor.seed(id,{model:"composer-2"});
+    write(path.join(cursor.home,"box/opencode.json"),JSON.stringify({agents:{reviewer:{mode:"subagent",description:"Review a change.",system:"Review without editing.",model:"cursor/composer-2"}}}));
+    write(path.join(cursor.home,"agents/sessions",id,"messages.json"),JSON.stringify([{type:"user",id:"msg_priorUser",time:{created:1},text:"Explain the parser."},{type:"assistant",id:"msg_priorAgent",agent:"build",model:{providerID:"claude-code",id:"haiku"},time:{created:2,completed:3},content:[{type:"text",id:"part_prior",text:"Reads a token."}]},{type:"idle",id:"msg_priorIdle",time:{created:4},outcome:"succeeded"}]));
+    const task={type:"task",args:{description:"Review the parser",prompt:"Check it",subagentType:{kind:"reviewer"}}};
+    cursor.script("Use the reviewer",{steps:[{type:"tool-call-started",callId:call,toolCall:task},{type:"tool-call-delta",callId:call,taskUpdate:{type:"text-delta",text:"The child checked it."}},{type:"tool-call-completed",callId:call,toolCall:{...task,result:{status:"success",value:{result:"Review done."}}}},{type:"text-delta",text:"Review received."}],result:{status:"finished"}});
+    await cursor.start();await cursor.prompt(id,"Use the reviewer");const rows=await cursor.idles(id,2);
+    const sent=cursor.sent().find(row=>row.text.includes("Use the reviewer"));assert.match(sent.text,/Explain the parser\./);assert.match(sent.text,/Reads a token\./);
+    const made=cursor.heard().find(row=>row.op==="create"||row.op==="resume");assert.deepEqual(made.agents.reviewer,{description:"Review a change.",prompt:"Review without editing.",model:{id:"composer-2"}});
+    const child=toolCalls(rows).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID;assert.ok(child);
+    const header=await request(cursor.listener,"GET",cursor.route(child),undefined,headers);assert.equal(header.json.data.parentID,id);
+    const childRows=await cursor.idles(child);assert.match(texts(childRows).join(""),/The child checked it/);assert.equal(childRows.at(-1).outcome,"succeeded");assert.doesNotMatch(texts(rows).join(""),/The child checked it/);
+  }finally{await cursor.close();}
 });

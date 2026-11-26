@@ -302,6 +302,7 @@ fn packed_files(
         let version_hash = manifest::sha256(format!("{}\n", reference.version).as_bytes());
         let plain_hash = manifest::sha256(reference.version.as_bytes());
         if !expected.contains_key(&format!("bin/kuvo-box{}", std::env::consts::EXE_SUFFIX))
+            || (cfg!(windows) && !expected.contains_key("bin/libunwind.dll"))
             || expected
                 .get("bin/box-version")
                 .is_none_or(|hash| hash != &version_hash && hash != &plain_hash)

@@ -592,9 +592,14 @@ impl Bots {
         Ok(json!({}))
     }
 
-    /// A deleted bot's conversation gone as far as it can be now; its group chats are the coding
-    /// agents' (not in this box yet), so they're left noted. Whether anything is still left.
+    /// A deleted bot's conversation and group memberships are gone as far as they can be now.
+    /// Whether anything is still left.
     async fn leave_behind(&self, left: &mut Value) -> bool {
+        if left["groups"] == true && let Some(cleanup) = self.inner.group_cleanup.get()
+            && let Some(id) = left["id"].as_str()
+        {
+            left["groups"] = json!(!cleanup(id.to_owned()).await);
+        }
         let session = left["session"].as_str().unwrap_or_default().to_owned();
         if left["conversation"] == true && left["agents"] == true {
             let engine = self.inner.engine.work_engine().await;

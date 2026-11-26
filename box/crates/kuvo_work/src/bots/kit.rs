@@ -303,6 +303,10 @@ impl Kit {
         all
     }
 
+    pub fn identity_note(&self) -> &str {
+        &self.identity_note
+    }
+
     /// A bot's memory file as it's made, for its name.
     pub fn memory_for(&self, name: &str) -> String {
         self.memory.replace("⟦name⟧", name)

@@ -128,7 +128,9 @@ for (const tag of tags) {
     });
 }
 
-test("the current TypeScript beta's setup records survive opening at layout 23", { timeout: 30000 }, async () => {
+test("the current TypeScript beta's setup records survive opening at layout 23", {
+  timeout: 30000, skip: process.platform === "win32" && "The TypeScript reference cannot create a native Windows home.",
+}, async () => {
   const root = scratch();
   const relay = await localRelay();
   let proc;

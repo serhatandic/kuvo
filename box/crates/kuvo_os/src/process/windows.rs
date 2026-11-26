@@ -273,7 +273,49 @@ pub(super) fn spawn(
     resident: bool,
     console: Option<&crate::pty::Console>,
 ) -> io::Result<ChildGroup> {
+    spawn_with_pipe(spec, recovery_name, resident, console, None)
+}
+
+pub(super) fn spawn_debug_pipe(
+    spec: &Spawn,
+) -> io::Result<(ChildGroup, tokio::fs::File, tokio::fs::File)> {
+    let (child_read, parent_write) = io::pipe()?;
+    let (parent_read, child_write) = io::pipe()?;
+    let extra = [
+        duplicate(child_read.as_raw_handle())?,
+        duplicate(child_write.as_raw_handle())?,
+    ];
+    let child = spawn_with_pipe(spec, None, false, None, Some(extra))?;
+    let input = std::fs::File::from(OwnedHandle::from(parent_write));
+    let output = std::fs::File::from(OwnedHandle::from(parent_read));
+    Ok((
+        child,
+        tokio::fs::File::from_std(input),
+        tokio::fs::File::from_std(output),
+    ))
+}
+
+fn spawn_with_pipe(
+    spec: &Spawn,
+    recovery_name: Option<&str>,
+    resident: bool,
+    console: Option<&crate::pty::Console>,
+    extra: Option<[OwnedHandle; 2]>,
+) -> io::Result<ChildGroup> {
     let (program, mut line) = command_line(spec)?;
+    if let Some([read, write]) = &extra {
+        line.pop();
+        line.push(b' ' as u16);
+        append_arg(
+            &mut line,
+            OsStr::new(&format!(
+                "--remote-debugging-io-pipes={},{}",
+                read.as_raw_handle() as usize,
+                write.as_raw_handle() as usize
+            )),
+        );
+        line.push(0);
+    }
     let cwd = spec.cwd.as_deref().map(|path| wide(path.as_os_str()));
     let env = environment_block(&spec.env);
 
@@ -326,6 +368,7 @@ pub(super) fn spawn(
         (stdout, stderr) = (out, error);
         inherited = vec![input, out_handle, error_handle];
     }
+    inherited.extend(extra.into_iter().flatten());
     let job_list = [job.as_raw_handle()];
     let handles: Vec<HANDLE> = inherited.iter().map(AsRawHandle::as_raw_handle).collect();
 
@@ -370,7 +413,7 @@ pub(super) fn spawn(
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     // (With null handles for a terminal's program, so it can't take this process's own.)
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    if let [input, output, error] = handles[..] {
+    if let [input, output, error, ..] = handles[..] {
         startup.StartupInfo.hStdInput = input;
         startup.StartupInfo.hStdOutput = output;
         startup.StartupInfo.hStdError = error;

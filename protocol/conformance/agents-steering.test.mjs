@@ -8,6 +8,7 @@ import { boxBinary, request, until, write } from "./adapter.mjs";
 import { headers, result, scriptedClaude, streams, texts } from "./claude.mjs";
 import { scriptedCodex } from "./codex.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
+import { scriptedCursor } from "./cursor.mjs";
 
 const skip = boxBinary().typescript && "The new delivery semantics deliberately differ from the reference.";
 const lead = "ses_steerLead";
@@ -229,4 +230,72 @@ test("Antigravity: closing a failed turn isn't a next-step boundary", { skip, ti
   }, () => "The failed turn did not hold the message: " + queue?.text);
   assert.equal(acp.sent("session/prompt").length, 1);
   assert.equal(acp.sent("session/cancel").length, 0);
+});
+
+test("Cursor: a letter reaches an active turn immediately, next-step waits for the tool to end, and queued waits for the turn", { skip, timeout: 90000 }, async (t) => {
+  const cur = await scriptedCursor({ signedIn: true });
+  t.after(() => cur.close());
+  seed(cur, (id, options) => cur.seed(id, options));
+  await cur.start();
+
+  // 1. Default letter uses Send Now: cancels active turn immediately.
+  cur.script("Cursor first", { steps: [{ type: "text-delta", text: "Working first" }, "hang"] });
+  cur.script("Cursor now letter", { steps: [{ type: "text-delta", text: "Heard now letter" }] });
+  await cur.prompt(target, "Cursor first");
+  await until(async () => texts(await cur.rows(target)).join("").includes("Working first"), "Cursor first turn didn't start");
+  const nowAns = await sendLetter(cur, "Cursor now letter");
+  assert.equal(nowAns.status, 200, nowAns.text);
+  assert.equal(nowAns.json.delivery, "steered", nowAns.text);
+  await until(() => cur.sent().some((e) => e.text.includes("Cursor now letter")), () => "Now letter didn't reach Cursor: " + cur.log());
+  assert.equal(cur.cancels().length, 1);
+  await cur.idles(target, 2);
+
+  // 2. Explicit next-step (delivery: "steer") waits for tool-call-completed StepBoundary, not the turn.
+  cur.script("Cursor second", {
+    steps: [
+      { type: "text-delta", text: "Working second" },
+      { type: "tool-call-started", callId: "ct1", toolCall: { type: "shell", args: { command: "make" } } },
+      { until: "cursor-tool-ended" },
+      { type: "tool-call-completed", callId: "ct1", toolCall: { type: "shell", args: { command: "make" }, result: { status: "success", value: { exitCode: 0, stdout: "done" } } } },
+      "hang",
+    ],
+  });
+  cur.script("Cursor next step", { steps: [{ type: "text-delta", text: "Heard next step" }] });
+  await cur.prompt(target, "Cursor second");
+  await until(async () => texts(await cur.rows(target)).join("").includes("Working second"), "Cursor second turn didn't start");
+  const next = await send(cur, "msg_cursorNextStep", "Cursor next step", "steer");
+  assert.equal(next.status, 200, next.text);
+  assert.equal(cur.sent().filter((e) => e.text.includes("Cursor next step")).length, 0, "Sent before tool completed");
+  assert.equal(cur.cancels().length, 1);
+  cur.go("cursor-tool-ended");
+  await until(() => cur.sent().some((e) => e.text.includes("Cursor next step")), () => "Next-step didn't fire at tool boundary: " + cur.log(), 15000);
+  assert.equal(cur.cancels().length, 2);
+  await cur.idles(target, 4);
+
+  // 3. Explicit after-turn (delivery: "queue") does NOT cancel at tool boundary and waits for turn end.
+  cur.script("Cursor third", {
+    steps: [
+      { type: "text-delta", text: "Working third" },
+      { type: "tool-call-started", callId: "ct2", toolCall: { type: "shell", args: { command: "make" } } },
+      { until: "cursor-tool2-ended" },
+      { type: "tool-call-completed", callId: "ct2", toolCall: { type: "shell", args: { command: "make" }, result: { status: "success", value: { exitCode: 0, stdout: "done" } } } },
+      { type: "text-delta", text: "Still going" },
+      { until: "cursor-turn3-ended" },
+      { type: "text-delta", text: "Finished third." },
+    ],
+  });
+  cur.script("Cursor after turn", { steps: [{ type: "text-delta", text: "Heard after turn" }] });
+  await cur.prompt(target, "Cursor third");
+  await until(async () => texts(await cur.rows(target)).join("").includes("Working third"), "Cursor third turn didn't start");
+  const queued = await sendLetter(cur, "Cursor after turn", "queue");
+  assert.equal(queued.status, 200, queued.text);
+  assert.equal(queued.json.delivery, "queued", queued.text);
+  cur.go("cursor-tool2-ended");
+  await until(async () => texts(await cur.rows(target)).join("").includes("Still going"), "Third turn tool didn't finish");
+  assert.equal(cur.sent().filter((e) => e.text.includes("Cursor after turn")).length, 0);
+  assert.equal(cur.cancels().length, 2);
+  cur.go("cursor-turn3-ended");
+  await until(() => cur.sent().some((e) => e.text.includes("Cursor after turn")), "Queued letter didn't reach next Cursor turn");
+  await cur.idles(target, 6);
+  assert.equal(cur.cancels().length, 2);
 });
