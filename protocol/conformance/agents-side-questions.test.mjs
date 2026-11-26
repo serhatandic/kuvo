@@ -15,6 +15,9 @@ test("a side question and its follow-up use the transcript and attachments, apar
   try {
     codex.seed(session);
     await codex.start();
+    const info = await request(codex.listener, "GET", "kuvo/info", undefined, headers);
+    assert.equal(info.status, 200, info.text);
+    assert.ok(info.json.features.includes("btw.threads.events"), info.text);
     await codex.prompt(session, "Explain the parser");
     const before = await codex.idles(session);
     codex.script("What did you do?", [["item/completed", { item: { type: "agentMessage", id: "answer", text: "The parser." } }]]);

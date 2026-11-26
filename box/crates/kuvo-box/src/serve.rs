@@ -221,6 +221,7 @@ pub async fn run(
         .as_ref()
         .map(|(_, accounts)| accounts.feed().clone());
     let mut agent_handover = None;
+    let mut carrying = None;
     let mut routes = Registry::new();
     crate::box_app::register(
         &mut routes,
@@ -283,6 +284,7 @@ pub async fn run(
             usage::Turns::start(limits.clone(), accounts.clone()),
         );
         agent_handover = Some((runs.clone(), runtime.clone()));
+        carrying=Some(kuvo_agents::session_store::carry::Carrying::new(sessions.clone(),accounts.clone(),runs.clone()));
         agents::side_questions::register(
             kuvo_agents::side_questions::SideQuestions::start(home, sessions.clone(), accounts.clone()),
             &mut routes,
@@ -303,7 +305,7 @@ pub async fn run(
         found::register(Some(rows.clone()), home, &mut routes);
         agents::rows::register(rows, Some(runs.clone()), sessions.clone(), &mut routes);
         agents::sessions::register_reads(inventory.clone(), &mut routes);
-        agents::turns::register(runs, accounts.feed().clone(), &mut routes);
+        agents::turns::register(runs, accounts.feed().clone(), engine.clone(), &mut routes);
         engine
             .with_agent_model_source(Arc::new(agents::Models {
                 runtime,
@@ -320,6 +322,9 @@ pub async fn run(
             opencode: Some(opencode_history),
         }))
     };
+    if let (Some(carrying),Some(sessions))=(carrying,engine.agent_move()) {
+        peers.bind_agent_moves(kuvo_peers::moves::AgentMoves{sessions,carrying}).await?;
+    }
     if kind == ComputerKind::Machine {
         let setup = setup.handle();
         routes.observe_activity(move |caller| {
@@ -1116,7 +1121,7 @@ fn info(
         features.push("devices.pair");
     }
     if agent_accounts {
-        features.push("agents.accounts");
+        features.extend(["agents.accounts", "btw", "btw.choices", "btw.threads", "btw.threads.events", "moves.agents"]);
     }
     let mut answer = json!({
         "kind": if is_mac { "mac" } else { "machine" },

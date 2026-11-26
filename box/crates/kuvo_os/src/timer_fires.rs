@@ -37,6 +37,7 @@ timers! {
     AgentSignInExpiry => "agents.sign-in-expiry",
     CodexServerExpiry => "agents.codex-server-expiry",
     AcpServerExpiry => "agents.acp-server-expiry",
+    CursorWorkerExpiry => "agents.cursor-worker-expiry",
     AcpTurnDeadline => "agents.acp-turn-deadline",
     AgentToolExpiry => "agents.tool-expiry",
     WorkLateAnswer => "work.late-answer",

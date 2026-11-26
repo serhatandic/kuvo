@@ -1,6 +1,8 @@
 //! Stored move state shared with the TypeScript resident.
 
 pub mod archive;
+mod agent_moves;
+pub use agent_moves::AgentMoves;
 mod attachment_paths;
 mod background;
 mod driver;
@@ -142,6 +144,12 @@ struct Journal {
         skip_serializing_if = "std::ops::Not::not"
     )]
     verify_payloads: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    lane: bool,
+    #[serde(default, alias="carryDigest", skip_serializing_if = "Option::is_none")]
+    digest: Option<String>,
+    #[serde(rename="leftOf", default, skip_serializing_if = "Vec::is_empty")]
+    left_of: Vec<kuvo_agents::session_store::carry::LeftOf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     payloads: Option<receipt::Payloads>,
     #[serde(flatten)]

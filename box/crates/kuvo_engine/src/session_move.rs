@@ -771,7 +771,7 @@ impl SessionMove {
         &self,
         sessions: &[String],
     ) -> Result<std::collections::BTreeMap<String, Value>, MoveEngineError> {
-        queue::pack_move(&self.engine, &self.lease, sessions).await
+        queue::pack_move(&self.engine, queue::Target::Engine(&self.lease), sessions).await
     }
 
     pub async fn place_queues(
@@ -823,32 +823,7 @@ impl SessionMove {
     /// Call after the move journal fences this set of sessions, before
     /// exporting or comparing with a copy that has arrived.
     pub async fn settle_writes(&self, sessions: &[String]) -> Result<(), MoveEngineError> {
-        let folder = std::sync::Arc::new(self.engine.home.join("run/move-prompt-writes"));
-        let prefixes = std::sync::Arc::new(
-            sessions
-                .iter()
-                .map(|id| write_prefix(id))
-                .collect::<HashSet<_>>(),
-        );
-        let deadline = Instant::now() + Duration::from_secs(125);
-        loop {
-            let folder = folder.clone();
-            let prefixes = prefixes.clone();
-            let busy = tokio::task::spawn_blocking(move || in_flight(&folder, Some(&prefixes)))
-                .await
-                .map_err(|error| MoveEngineError::Storage(io::Error::other(error)))?
-                .map_err(MoveEngineError::Storage)?;
-            if !busy {
-                return Ok(());
-            }
-            if Instant::now() >= deadline {
-                return Err(MoveEngineError::Storage(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "A prompt write has not finished",
-                )));
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
+        settle_writes(&self.engine, sessions).await
     }
 
     /// Export the entire session tree, including paginated child lists. Each
@@ -1032,4 +1007,168 @@ fn valid_session(id: &str) -> bool {
     id.strip_prefix("ses_").is_some_and(|suffix| {
         (1..=60).contains(&suffix.len()) && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
     })
+}
+
+async fn settle_writes(engine: &Engine, sessions: &[String]) -> Result<(), MoveEngineError> {
+    let folder = std::sync::Arc::new(engine.home.join("run/move-prompt-writes"));
+    let prefixes = std::sync::Arc::new(
+        sessions
+            .iter()
+            .map(|id| write_prefix(id))
+            .collect::<HashSet<_>>(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(125);
+    loop {
+        let folder = folder.clone();
+        let prefixes = prefixes.clone();
+        let busy = tokio::task::spawn_blocking(move || in_flight(&folder, Some(&prefixes)))
+            .await
+            .map_err(|error| MoveEngineError::Storage(io::Error::other(error)))?
+            .map_err(MoveEngineError::Storage)?;
+        if !busy {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(MoveEngineError::Storage(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "A prompt write has not finished",
+            )));
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// The agent-conversation path never takes an OpenCode engine lease.
+#[derive(Clone)]
+pub struct AgentMove {
+    engine: Engine,
+    source: std::sync::Arc<dyn crate::AgentSessionSource>,
+}
+
+impl Engine {
+    pub fn agent_move(&self) -> Option<AgentMove> {
+        Some(AgentMove {
+            engine: self.clone(),
+            source: self.agent_sessions.clone()?,
+        })
+    }
+
+    /// A direct agent-route prompt has the same durable write admission as the composer.
+    pub async fn admit_agent_prompt(&self, session: &str) -> Result<impl Drop + use<>, Refusal> {
+        admit(self, session, None).await
+    }
+}
+
+impl AgentMove {
+    pub async fn prepare(&self, session: &str) -> Result<(), MoveEngineError> {
+        self.source
+            .prepare_move(session)
+            .await
+            .map_err(MoveEngineError::Storage)
+    }
+    pub fn running(&self, session: &str) -> bool {
+        self.source
+            .running_changes()
+            .is_some_and(|running| running.borrow().contains(session))
+    }
+    pub async fn lookup(&self, session: &str) -> Result<Option<Value>, MoveEngineError> {
+        self.source
+            .session(session)
+            .await
+            .map(|header| header.map(Value::Object))
+            .map_err(MoveEngineError::Storage)
+    }
+    pub async fn recent_messages(
+        &self,
+        session: &str,
+        limit: u8,
+    ) -> Result<Option<Vec<Value>>, MoveEngineError> {
+        if self.lookup(session).await?.is_none() {
+            return Ok(None);
+        }
+        self.source
+            .recent(session, u32::from(limit))
+            .await
+            .map(Some)
+            .map_err(MoveEngineError::Storage)
+    }
+    pub async fn settle(&self, sessions: &[String]) -> Result<(), MoveEngineError> {
+        settle_writes(&self.engine, sessions).await?;
+        let Some(mut running) = self.source.running_changes() else {
+            return Ok(());
+        };
+        tokio::time::timeout(
+            Duration::from_secs(60),
+            running.wait_for(|running| !sessions.iter().any(|session| running.contains(session))),
+        )
+        .await
+        .map_err(|_| MoveEngineError::Busy)?
+        .map_err(|_| MoveEngineError::Unavailable)?;
+        Ok(())
+    }
+    pub async fn queue_snapshot(
+        &self,
+        sessions: &[String],
+    ) -> Result<std::collections::BTreeMap<String, Value>, MoveEngineError> {
+        queue::pack_move(
+            &self.engine,
+            queue::Target::Agents(self.source.as_ref()),
+            sessions,
+        )
+        .await
+    }
+    pub async fn place_queues(
+        &self,
+        sessions: &[String],
+        queues: std::collections::BTreeMap<String, Value>,
+    ) -> Result<Vec<String>, MoveEngineError> {
+        queue::place_move(&self.engine, sessions, queues)
+            .await
+            .map_err(MoveEngineError::Storage)
+    }
+    pub async fn forget_queues(&self, session: &str) -> Result<(), MoveEngineError> {
+        queue::forget_moved(&self.engine, session)
+            .await
+            .map_err(MoveEngineError::Storage)
+    }
+    pub async fn remove_retired(&self, session: &str) -> Result<(), MoveEngineError> {
+        self.source
+            .delete(session)
+            .await
+            .map_err(MoveEngineError::Storage)?;
+        self.forget_queues(session).await
+    }
+    pub async fn activate_queues(
+        &self,
+        move_id: &str,
+        sessions: &[String],
+    ) -> Result<(), MoveEngineError> {
+        for session in sessions {
+            queue::resume_move(
+                &self.engine,
+                queue::Target::Agents(self.source.as_ref()),
+                session,
+                move_id,
+            )
+            .await
+            .map_err(|error| {
+                MoveEngineError::Storage(io::Error::other(format!(
+                    "Activating the move queue: {}",
+                    error.reply().status
+                )))
+            })?;
+        }
+        Ok(())
+    }
+    pub async fn moved_instruction(
+        &self,
+        session: &str,
+        words: &str,
+    ) -> Result<(), MoveEngineError> {
+        self.source
+            .set_instruction(session, "kuvo.moved", Some(words.into()))
+            .await
+            .map_err(MoveEngineError::Storage)?;
+        Ok(())
+    }
 }

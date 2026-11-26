@@ -115,6 +115,9 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
+    /// A move explicitly takes a legacy conversation into the resident store before packing it.
+    fn prepare_move<'a>(&'a self, _id:&'a str)->AgentCall<'a,()> { Box::pin(async{Ok(())}) }
+
     /// Change its header. Answers the header as saved, or `None` when it's gone.
     fn update<'a>(
         &'a self,

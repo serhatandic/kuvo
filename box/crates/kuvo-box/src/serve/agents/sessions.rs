@@ -254,6 +254,35 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn prepare_move<'a>(&'a self,id:&'a str)->AgentCall<'a,()> {
+        Box::pin(async move{
+            self.taken(id).await?;
+            let Some(history)=&self.opencode else{return Ok(())};
+            let headers=self.store.headers().await?;
+            let Some(root)=headers.iter().find(|header|header.id()==id) else{return Err(io::ErrorKind::NotFound.into());};
+            // Legacy children only belong to an OpenCode conversation. Do not read its database
+            // on a move of another agent's portable conversation.
+            let fields=self.store.read(root.id()).await?.ok_or(io::ErrorKind::NotFound)?.into_fields();
+            if !fields["model"]["providerID"].as_str().and_then(Provider::of_model).is_some_and(|provider|provider.kind==kuvo_agents::accounts::AgentKind::OpenCode){return Ok(());}
+            let kept=headers.iter().map(|header|header.id().to_owned()).collect();
+            let mut children=headers.into_iter().filter_map(|header|Some((header.parent()?.to_owned(),header.id().to_owned(),false))).collect::<Vec<_>>();
+            for header in history.listed(kept).await?{
+                if let (Some(parent),Some(id))=(header["parentID"].as_str(),header["id"].as_str()){children.push((parent.to_owned(),id.to_owned(),true));}
+            }
+            let mut known=BTreeSet::from([id.to_owned()]);
+            let mut pending=std::collections::VecDeque::from([id.to_owned()]);
+            while let Some(parent)=pending.pop_front(){
+                for (_,child,take) in children.iter().filter(|(from,_,_)|from==&parent){
+                    if known.insert(child.clone()){
+                        if *take&&!history.take(child).await?{return Err(io::ErrorKind::NotFound.into());}
+                        pending.push_back(child.clone());
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
     fn update<'a>(
         &'a self,
         id: &'a str,

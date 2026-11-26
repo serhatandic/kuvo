@@ -111,6 +111,13 @@ pub(super) fn supports_moves(view: &View, key: &str, checkpointed: bool) -> bool
             }))
 }
 
+pub(super) fn supports_agent_moves(view: &View, key: &str) -> bool {
+    view.announced
+        .get(key)
+        .and_then(|entry| entry.features.as_ref())
+        .is_none_or(|features| features.iter().any(|feature| feature == "moves.agents"))
+}
+
 pub(super) fn needs_update(name: &str) -> String {
     format!("{name} needs a newer Kuvo Code before things can move to or from it.")
 }
@@ -320,6 +327,10 @@ struct Stays {
     sessions: usize,
     #[serde(skip_serializing_if = "zero")]
     asks: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent: Option<bool>,
+    #[serde(rename = "startsOver", skip_serializing_if = "Option::is_none")]
+    starts_over: Option<&'static str>,
 }
 
 fn zero(count: &usize) -> bool {
@@ -382,7 +393,12 @@ fn stays_here(view: &View, run: &Path, root: &str) -> Stays {
             })
             .count()
     });
-    Stays { sessions, asks }
+    Stays {
+        sessions,
+        asks,
+        agent: None,
+        starts_over: None,
+    }
 }
 
 pub(crate) fn register_start(
@@ -412,11 +428,17 @@ pub(crate) fn register_start(
             let source = plain_name(&view.roster.name);
             let moving = journals(&look.run).map_err(format_refusal)?.iter().any(|row| row.live() && row.covers(&id));
             let background = super::background::refusal(&look.run, [id.as_str()], &what, look.now());
-            let stays = stays_here(&view, &look.run, &id);
-            let busy = match engine.session_move().await {
+            let mut stays = stays_here(&view, &look.run, &id);
+            let lane=match engine.agent_move(){Some(agents)=>agents.lookup(&id).await.ok().flatten().is_some(),None=>false};
+            if lane {
+                let provider=session["model"]["providerID"].as_str().unwrap_or_default().split('@').next().unwrap_or_default();
+                stays.starts_over=kuvo_agents::accounts::Provider::of_model(provider).and_then(|provider|(!matches!(provider.kind,kuvo_agents::accounts::AgentKind::Claude|kuvo_agents::accounts::AgentKind::Codex)).then_some(provider.kind.display_name()));
+                if stays.starts_over.is_none(){stays.agent=Some(true);}
+            }
+            let busy=if lane {engine.agent_move().expect("agent conversation").running(&id)}else{match engine.session_move().await {
                 Ok(engine) => engine.running(&id).await.unwrap_or(false),
                 Err(_) => false,
-            };
+            }};
             let waits = if busy { " A turn is running. The move waits up to a minute for it to finish." } else { "" };
             let trash = if is_mac(&look.run) { "the Trash" } else { "Kuvo Code’s trash folder" };
             let accepted = checkpointed(&look.run);
@@ -427,7 +449,7 @@ pub(crate) fn register_start(
                 let name = if !shown.is_empty() { &shown } else if peer.kind == crate::session::ComputerKind::Mac { "Mac" } else { "Machine" };
                 let why = if moving { Some((super::driver::MOVING.into(), "Moving already")) }
                     else if let Some(reason) = &background { Some((reason.clone(), "Running something")) }
-                    else if !supports_moves(&view, &key, accepted) {
+                    else if !supports_moves(&view, &key, accepted) || lane && !supports_agent_moves(&view,&key) {
                         Some((needs_update(if view.local_work_admitted() { name } else { "This computer" }), "Needs a newer Kuvo Code"))
                     } else if view.reach.peer_is_away(&key, entry.and_then(|entry| entry.heard), look.now()) {
                         Some((format!("{name} isn’t connected. Connect to it, then try again."), "Can’t be reached"))
@@ -436,6 +458,8 @@ pub(crate) fn register_start(
                     json!({"key":key,"name":name,"kind":peer.kind,"ok":false,"why":why,"note":note})
                 } else {
                     let mut message = format!("Its conversation and wake-ups move with it.{waits} New messages and wake-ups wait during the move.");
+                    if let Some(agent)=stays.starts_over {message.push_str(&format!(" {agent} starts a new conversation there with what was said so far."));}
+                    if stays.agent==Some(true){message.push_str(&format!(" A copy of the coding agent’s conversation stays on {source} until a week after it first runs on {name}."));}
                     if stays.sessions != 0 {
                         message.push_str(&format!(" Sessions it started stay on {source}. It can still reach them from {name}."));
                     }
@@ -449,7 +473,7 @@ pub(crate) fn register_start(
                     }})
                 }
             }).collect();
-            let answer = if stays.sessions != 0 || stays.asks != 0 {
+            let answer = if stays.sessions != 0 || stays.asks != 0 || stays.agent.is_some() || stays.starts_over.is_some() {
                 json!({"places":places, "stays":stays})
             } else {
                 json!({"places":places})
