@@ -10,7 +10,8 @@ use kuvo_store::{
 use serde_json::Value;
 
 use super::{
-    Activation, DEPARTURE, Departure, Journal, Role, Stage, departures, journal_file, journals,
+    Activation, DEPARTURE, Departure, Journal, Kind, Role, Stage, departures, journal_file,
+    journals,
     receipt::{Decided, Decision, Receipts},
 };
 use crate::reach::Millis;
@@ -116,6 +117,7 @@ fn note_owners(
     write_owners(
         run,
         std::iter::once(&record.thing)
+            .filter(|_| record.kind == Some(Kind::Chat))
             .chain(record.sessions.iter())
             .map(String::as_str),
         key,

@@ -45,7 +45,8 @@ pub async fn run(
         home.to_owned(),
         std::env::vars_os().collect(),
         Timing::default(),
-    )?.with_worktree_git(Arc::new(kuvo_services::git::WorktreeGit));
+    )?
+    .with_worktree_git(Arc::new(kuvo_services::git::WorktreeGit));
     let kind = if kuvo_setup::is_mac_home(home)? {
         ComputerKind::Mac
     } else {
@@ -95,15 +96,17 @@ pub async fn run(
         let runtime = kuvo_agents::runtime::Runtime::for_home(&agent_home);
         match kuvo_agents::resident::ResidentAgents::start(runtime.clone(), factories).await {
             Ok((agents, failures)) => {
-                let agents = agents.with_feed(feed).with_subagents(kuvo_agents::custom_subagents::Source::new(
-                    home.to_owned(),
-                    if kind == ComputerKind::Mac {
-                        kuvo_agents::permissions::ConfigLocation::Desktop
-                    } else {
-                        kuvo_agents::permissions::ConfigLocation::Machine
-                    },
-                    Arc::new(agents::tools::EnginePort(engine.clone())),
-                ));
+                let agents = agents.with_feed(feed).with_subagents(
+                    kuvo_agents::custom_subagents::Source::new(
+                        home.to_owned(),
+                        if kind == ComputerKind::Mac {
+                            kuvo_agents::permissions::ConfigLocation::Desktop
+                        } else {
+                            kuvo_agents::permissions::ConfigLocation::Machine
+                        },
+                        Arc::new(agents::tools::EnginePort(engine.clone())),
+                    ),
+                );
                 for failure in failures {
                     eprintln!(
                         "Kuvo could not take up agent holder {}: {}",
@@ -154,7 +157,8 @@ pub async fn run(
         peers.relay_handle(),
         devices.clone(),
         move || authority.ownership_state(),
-    ).with_setup_changes(move || {
+    )
+    .with_setup_changes(move || {
         let mut setup = ownership_events.clone();
         Box::pin(async_stream::stream! {
             while setup.changed().await { yield (); }
@@ -284,9 +288,17 @@ pub async fn run(
             usage::Turns::start(limits.clone(), accounts.clone()),
         );
         agent_handover = Some((runs.clone(), runtime.clone()));
-        carrying=Some(kuvo_agents::session_store::carry::Carrying::new(sessions.clone(),accounts.clone(),runs.clone()));
+        carrying = Some(kuvo_agents::session_store::carry::Carrying::new(
+            sessions.clone(),
+            accounts.clone(),
+            runs.clone(),
+        ));
         agents::side_questions::register(
-            kuvo_agents::side_questions::SideQuestions::start(home, sessions.clone(), accounts.clone()),
+            kuvo_agents::side_questions::SideQuestions::start(
+                home,
+                sessions.clone(),
+                accounts.clone(),
+            ),
             &mut routes,
         );
         agents::asks::register(runs.clone(), sessions.clone(), &mut routes);
@@ -298,10 +310,7 @@ pub async fn run(
             agents: Some(accounts.clone()),
             opencode: Some(opencode_history.clone()),
         };
-        let rows = kuvo_agents::account_rows::AccountRows::new(
-            home.to_owned(),
-            accounts.clone(),
-        );
+        let rows = kuvo_agents::account_rows::AccountRows::new(home.to_owned(), accounts.clone());
         found::register(Some(rows.clone()), home, &mut routes);
         agents::rows::register(rows, Some(runs.clone()), sessions.clone(), &mut routes);
         agents::sessions::register_reads(inventory.clone(), &mut routes);
@@ -322,8 +331,14 @@ pub async fn run(
             opencode: Some(opencode_history),
         }))
     };
-    if let (Some(carrying),Some(sessions))=(carrying,engine.agent_move()) {
-        peers.bind_agent_moves(kuvo_peers::moves::AgentMoves{sessions,carrying}).await?;
+    if let (Some(carrying), Some(sessions)) = (carrying, engine.agent_move()) {
+        peers
+            .bind_agent_moves(kuvo_peers::moves::AgentMoves {
+                sessions,
+                carrying,
+                bots: kuvo_work::bots::move_port::port(home),
+            })
+            .await?;
     }
     if kind == ComputerKind::Machine {
         let setup = setup.handle();
@@ -436,7 +451,11 @@ pub async fn run(
     }
     let setup_routes = setup.handle();
     // Outside a setup, a released beta.1 Mac that enrolled this machine can be let go here.
-    let setup_routes = if managed { setup_routes } else { setup_routes.with_legacy(devices.clone()) };
+    let setup_routes = if managed {
+        setup_routes
+    } else {
+        setup_routes.with_legacy(devices.clone())
+    };
     setup_routes.register_with_record_edits(&mut routes, Some(work_queue.record_edits()));
     setup.handle().register_ssh(&mut routes, home);
     let archives = kuvo_services::settings::register(
@@ -460,11 +479,20 @@ pub async fn run(
             platform: kuvo_os::platform::Platform::current(),
         },
     );
-    kuvo_services::git::register(&mut routes, home.to_owned(), kind == ComputerKind::Mac, engine.clone(), account.clone());
+    kuvo_services::git::register(
+        &mut routes,
+        home.to_owned(),
+        kind == ComputerKind::Mac,
+        engine.clone(),
+        account.clone(),
+    );
     kuvo_services::terminals::register(&mut routes, home);
     kuvo_services::programs::register(&mut routes, account.clone());
     kuvo_services::browser::register(&mut routes, home);
-    let browser_install = kuvo_services::browser::install::InstallTask::start(home.to_owned(), kind == ComputerKind::Mac)?;
+    let browser_install = kuvo_services::browser::install::InstallTask::start(
+        home.to_owned(),
+        kind == ComputerKind::Mac,
+    )?;
     browser_install.register(&mut routes);
     let browser_task = browser_install.browser_task(engine.clone())?;
     let browser = browser_task.browser();
@@ -475,20 +503,26 @@ pub async fn run(
             loop {
                 match notes.recv().await {
                     Ok(note) if note["method"] == "Kuvo.downloaded" => {
-                        if let (Some(session),Some(path))=(note["params"]["session"].as_str(),note["params"]["path"].as_str()) {
-                            library.note_download(session,path).await;
+                        if let (Some(session), Some(path)) = (
+                            note["params"]["session"].as_str(),
+                            note["params"]["path"].as_str(),
+                        ) {
+                            library.note_download(session, path).await;
                         }
                     }
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {},
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(_) => break,
                 }
             }
         })
     };
     browser.register_view(&mut routes, kind == ComputerKind::Mac);
-    let browser_sites = kuvo_services::browser::manager::Sites::new(home.to_owned(), browser.clone());
+    let browser_sites =
+        kuvo_services::browser::manager::Sites::new(home.to_owned(), browser.clone());
     browser_sites.register(&mut routes);
-    if let Some(tools) = browser_tools.as_ref() { tools.set_browser(browser.clone()); }
+    if let Some(tools) = browser_tools.as_ref() {
+        tools.set_browser(browser.clone());
+    }
     let integration_keys = kuvo_services::integrations::register(
         &mut routes,
         home,
@@ -514,7 +548,9 @@ pub async fn run(
     wakes.register(&mut routes);
     // (A machine names itself on its asks; a Mac's own aren't named.)
     let asks_machine = (kind != ComputerKind::Mac).then(|| bot_name.clone());
-    kuvo_work::asks::Asks::new(home, asks_machine, engine.clone()).with_browser(browser.asks()).register(&mut routes);
+    kuvo_work::asks::Asks::new(home, asks_machine, engine.clone())
+        .with_browser(browser.asks())
+        .register(&mut routes);
     agents::shells::register(shell_commands, engine.clone(), &mut routes);
     let bots = kuvo_work::bots::Bots::new(
         kuvo_work::bots::Setting {
@@ -783,10 +819,18 @@ pub async fn run(
         Some(work_queue.queue_review()),
     );
     let removal = setup.handle();
-    let follows = kuvo_peers::session_follow::Follows::new(peers.reader(), peers.relay_handle(), peers.reach_again());
-    kuvo_peers::routes::register(&mut routes, peers.reader(), devices.clone(), follows, move || {
-        removal.computers_listing()
-    });
+    let follows = kuvo_peers::session_follow::Follows::new(
+        peers.reader(),
+        peers.relay_handle(),
+        peers.reach_again(),
+    );
+    kuvo_peers::routes::register(
+        &mut routes,
+        peers.reader(),
+        devices.clone(),
+        follows,
+        move || removal.computers_listing(),
+    );
     peers.register_moves(&mut routes, engine.clone());
     routes.register::<info::Spec, _, _>(Access::Any, move |_| {
         let engine = engine.clone();
@@ -811,7 +855,12 @@ pub async fn run(
     peers.dispatch_with(dispatcher.clone()).await;
     // What other computers follow of this one's conversations, answered while they keep it.
     let _conversation_follows = peers.relay_handle().and_then(|relay| {
-        kuvo_peers::session_follow::serve(peers.reader(), relay, dispatcher.downgrade(), owners.clone())
+        kuvo_peers::session_follow::serve(
+            peers.reader(),
+            relay,
+            dispatcher.downgrade(),
+            owners.clone(),
+        )
     });
     work_queue.serve_archives(archives.clone(), dispatcher.clone());
     let archive_source = tokio::spawn({
@@ -1096,7 +1145,7 @@ fn info(
     ];
     if !is_mac {
         features.push("browser");
-        if !cfg!(windows) { features.push("browser.view"); }
+        features.push("browser.view");
         features.push("engine.start");
     }
     features.extend_from_slice(kuvo_peers::routes::FEATURES);
@@ -1121,7 +1170,14 @@ fn info(
         features.push("devices.pair");
     }
     if agent_accounts {
-        features.extend(["agents.accounts", "btw", "btw.choices", "btw.threads", "btw.threads.events", "moves.agents"]);
+        features.extend([
+            "agents.accounts",
+            "btw",
+            "btw.choices",
+            "btw.threads",
+            "btw.threads.events",
+            "moves.agents",
+        ]);
     }
     let mut answer = json!({
         "kind": if is_mac { "mac" } else { "machine" },

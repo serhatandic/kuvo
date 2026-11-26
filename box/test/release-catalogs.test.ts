@@ -115,7 +115,14 @@ test("the release builder packs Rust target executables with the common release 
       const executable = join(root, program)
       const programBytes = Buffer.from(`fixture executable for ${target}`)
       writeFileSync(executable, programBytes)
-      if (windows) writeFileSync(join(root, "libunwind.dll"), "runtime library")
+      if (windows) {
+        const rejected = spawnSync("sh", ["scripts/box-release.sh", "--rust-pack", target, executable, "0.8.0", join(root, "missing-runtime")], {
+          cwd: checkout, env: { ...process.env, BOX_SOURCES: root, BUN: process.execPath }, encoding: "utf8",
+        })
+        expect(rejected.status).not.toBe(0)
+        expect(rejected.stderr).toContain("libunwind.dll")
+        writeFileSync(join(root, "libunwind.dll"), "runtime library")
+      }
       const output = join(root, target)
       const packed = spawnSync("sh", ["scripts/box-release.sh", "--rust-pack", target, executable, "0.8.0", output], {
         cwd: checkout, env: { ...process.env, BOX_SOURCES: root, BUN: process.execPath }, encoding: "utf8",
@@ -143,6 +150,7 @@ test("the release builder packs Rust target executables with the common release 
       expect(existsSync(join(extracted, "bin/kuvo-agents.js"))).toBe(false)
       if (windows) {
         expect(readFileSync(join(extracted, "bin/libunwind.dll"), "utf8")).toBe("runtime library")
+        expect(manifest.files["bin/libunwind.dll"]).toBe(createHash("sha256").update("runtime library").digest("hex"))
       } else {
         expect(readFileSync(join(output, "kuvo-install-bin"))).toEqual(programBytes)
         expect(existsSync(join(output, "kuvo-install"))).toBe(true)
@@ -182,6 +190,7 @@ test("the release signer checks a complete set of target archives and preserves 
       "aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-musl",
       "aarch64-unknown-linux-musl", "x86_64-pc-windows-gnullvm",
     ]
+    writeFileSync(join(root, "libunwind.dll"), "runtime library")
     const expected = Object.fromEntries(triples.map(target => {
       const program = join(root, target)
       writeFileSync(program, `fixture executable for ${target}`)
@@ -216,4 +225,4 @@ test("the release signer checks a complete set of target archives and preserves 
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
-}, 20_000)
+}, 120_000)

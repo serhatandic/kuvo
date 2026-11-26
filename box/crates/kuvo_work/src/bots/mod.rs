@@ -9,6 +9,7 @@ pub mod job;
 pub mod kit;
 pub mod list;
 mod make;
+pub mod move_port;
 pub mod now;
 pub mod own_keys;
 pub(crate) mod reach;

@@ -1,5 +1,5 @@
 // A real resident reads Work Queue files in an isolated home with a local relay.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { createHash, verify } from "node:crypto";
 import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync } from "node:fs";
@@ -321,8 +321,20 @@ test("a queue follower sees a saved change by another writer", { timeout: 30000 
     const frames = line.frames();
     try {
       assert.deepEqual((await frames.next()).value.items.map(item => item.title), ["First title"]);
-      write(file + ".stage", record("Changed title"));
-      renameSync(file + ".stage", file);
+      if (process.platform === "win32" && !boxBinary().typescript) {
+        // Node's rename uses the legacy Windows replace operation, which can
+        // refuse an open destination. Another Rust writer uses the store's
+        // actual POSIX rename seam; exercise that same writer here.
+        const home = path.dirname(path.dirname(queue));
+        const writer = spawnSync(boxBinary().file, ["fixture-write", path.relative(home, file)], {
+          cwd: home, env: { ...isolatedEnv(path.dirname(home)), KUVO_HOME: home },
+          input: record("Changed title"), encoding: "utf8",
+        });
+        assert.equal(writer.status, 0, writer.error?.message ?? writer.stderr);
+      } else {
+        write(file + ".stage", record("Changed title"));
+        renameSync(file + ".stage", file);
+      }
       // A separate change (for example, numbering the seeded item) can arrive first.
       // The follower must still see the new title without reconnecting.
       for (;;) {
