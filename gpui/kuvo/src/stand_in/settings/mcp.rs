@@ -323,9 +323,4 @@ impl Settings {
             server.status = "connected".into();
         }
     }
-
-    /// A server's sign-in turned down on its page.
-    pub fn mcp_sign_in_failed(&mut self, name: &str) {
-        self.mcp.flow = Some(SignInFlow { server: name.into(), state: "failed", line: "The sign-in was turned down on its page. Try again to sign in.".into() });
-    }
 }

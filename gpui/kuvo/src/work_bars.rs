@@ -1091,13 +1091,6 @@ impl WorkBars {
     }
 
     #[cfg(feature = "stand-in")]
-    pub fn open_activity_finished_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_activity_with_wakes(false, window, cx);
-        let Some(card) = self.handle.view().and_then(|view| view.downcast::<ActivityCard>().ok()) else { return };
-        card.update(cx, |card, cx| card.show_finished_sessions(window, cx));
-    }
-
-    #[cfg(feature = "stand-in")]
     pub(crate) fn open_activity_with_wakes(&mut self, force_wakes: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Build from the data here: the WorkBars entity is being updated by the caller.
         let bars = cx.entity();

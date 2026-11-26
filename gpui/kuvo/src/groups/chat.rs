@@ -883,7 +883,6 @@ impl GroupChatView {
 impl Render for GroupChatView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.chat_references.refresh(self.rows.iter().rev().flat_map(Row::reference_text).map(std::borrow::Cow::Borrowed), &self.id, &self.client, self.live, self.list.clone(), cx);
-        let c = cx.theme().colors.clone();
         let view = cx.entity();
         let body: AnyElement = if !self.read {
             match &self.problem {

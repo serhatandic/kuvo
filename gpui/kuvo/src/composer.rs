@@ -1059,11 +1059,6 @@ impl Composer {
         }
     }
 
-    /// Whether Full Access waits for you to confirm it on this computer.
-    pub fn is_confirming_full_access(&self) -> bool {
-        self.confirming_full_access
-    }
-
     /// Picks the mode: set on the box at once for a conversation (its box's answer shows), kept for
     /// a new one until it starts. Full Access not confirmed on this computer yet asks first.
     pub fn pick_approval(&mut self, approval: Approval, cx: &mut Context<Self>) {

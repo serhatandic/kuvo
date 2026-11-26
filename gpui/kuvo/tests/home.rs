@@ -4,7 +4,6 @@
 
 use gpui::{Bounds, Entity, Focusable as _, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::Home;
-use kuvo::area::Area;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_ui::{Appearance, Theme};
@@ -144,38 +143,6 @@ fn a_held_local_box_without_an_offer_has_no_update_action(cx: &mut TestAppContex
     assert!(chip.action.is_none());
     assert!(!shown(cx, "blocked-action"));
     assert!(stand_in.seen_at("POST", "kuvo/update").is_empty());
-}
-
-/// devbox's box older than this app, which the box that lists your computers brings up to date:
-/// the window opened on devbox.
-fn on_an_older_devbox<'a>(cx: &'a mut TestAppContext, state: &'static str, working: usize) -> (StandIn, Entity<Home>, &'a mut VisualTestContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.peer_box("key_devbox").expect("devbox").set_older(true);
-    stand_in.bring_up_to_date("key_devbox", state, false, working);
-    let (home, cx) = open(cx, stand_in.clone());
-    let rail_here = bounds(cx, "rail-sessions").expect("the rail");
-    click(cx, "computer-switcher");
-    click(cx, "menu-item-devbox");
-    assert_eq!(name(&home, cx), "devbox");
-    // The rail stays where it was; what it says is in the title bar, and in the view in its areas.
-    assert_eq!(bounds(cx, "rail-sessions").map(|at| at.origin), Some(rail_here.origin));
-    (stand_in, home, cx)
-}
-
-/// devbox's box older than this app, which the box that lists your computers doesn't bring up to
-/// date itself (from before it did, or one it can't): the window opened on devbox.
-fn on_devbox_held<'a>(cx: &'a mut TestAppContext, stand_in: &StandIn) -> (Entity<Home>, &'a mut VisualTestContext) {
-    stand_in.peer_box("key_devbox").expect("devbox").set_older(true);
-    let (home, cx) = open(cx, stand_in.clone());
-    click(cx, "computer-switcher");
-    click(cx, "menu-item-devbox");
-    assert_eq!(name(&home, cx), "devbox");
-    (home, cx)
-}
-
-fn computers_page(home: &Entity<Home>, cx: &mut VisualTestContext) -> Entity<kuvo::computers::ComputersView> {
-    let ws = workspace(home, cx);
-    ws.read_with(cx, |workspace, cx| workspace.area_view(kuvo::area::Area::Computers).and_then(|view| view.read(cx).computers_page().cloned())).expect("Computers' page")
 }
 
 #[gpui::test]

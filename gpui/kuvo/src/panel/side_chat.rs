@@ -25,7 +25,7 @@ use kuvo_box::side_chats::{Answering, SideThread, SideThreads};
 use kuvo_box::BoxClient;
 use kuvo_ui::markdown::Markdown;
 use kuvo_ui::text_field::TextFieldEvent;
-use kuvo_ui::{ActiveTheme, Button, IconName, StyledType, TextField, TypeSize, theme::{radius, space}};
+use kuvo_ui::{Button, IconName, StyledType, TextField, TypeSize, theme::{radius, space}};
 
 use super::{Load, glass, run};
 
@@ -310,7 +310,6 @@ impl SideChatView {
     }
 
     fn transcript(&self, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
         let glass = glass(cx);
         let inset = self.inset.get();
         let Some(thread) = self.thread() else {

@@ -229,14 +229,6 @@ impl Menu {
         cx.notify();
     }
 
-    /// The highlighted entry's label.
-    pub fn selected_label(&self) -> Option<SharedString> {
-        match self.items.get(self.selected?)? {
-            MenuItem::Entry(entry) => Some(entry.label.clone()),
-            _ => None,
-        }
-    }
-
     fn selectable(&self, ix: usize) -> bool {
         matches!(&self.items[ix], MenuItem::Entry(e) if !e.disabled)
     }

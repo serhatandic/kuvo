@@ -449,10 +449,6 @@ pub enum Sent {
 }
 
 impl Action {
-    pub fn is_destructive(&self) -> bool {
-        self.style.as_deref() == Some("destructive")
-    }
-
     /// Why it can't be done from here, where it can't.
     pub fn why_not(&self) -> Option<&str> {
         match &self.can {

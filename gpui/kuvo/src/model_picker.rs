@@ -665,18 +665,6 @@ impl ModelPicker {
         }
     }
 
-    /// The rows shown now, by name (tests).
-    pub fn shown_names(&self) -> Vec<String> {
-        self.rows
-            .iter()
-            .map(|row| match row {
-                Row::Unset => self.catalog.unset.as_ref().map(|unset| unset.title.to_string()).unwrap_or_default(),
-                Row::Model(ix) => self.catalog.entries[*ix].name.to_string(),
-                Row::More => "Show more".to_owned(),
-            })
-            .collect()
-    }
-
     /// Whether a search is still on its way (tests).
     pub fn is_searching(&self) -> bool {
         self.searching.is_some()
@@ -786,14 +774,6 @@ impl ModelPicker {
         self.selected = self.rows.iter().position(|row| matches!(row, Row::Model(ix) if Some(*ix) == current)).or((!self.rows.is_empty()).then_some(0));
         self.scroll.scroll_to_item(self.selected.unwrap_or(0), ScrollStrategy::Nearest);
         cx.notify();
-    }
-
-    /// Shows the account named `name` in the list shown (shots and tests).
-    pub fn show_account(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Shown::Rail(rail) = self.shown else { return };
-        if let Some(at) = self.catalog.rails[rail].accounts.iter().position(|each| each.name.as_ref() == name) {
-            self.choose_account(rail, at, window, cx);
-        }
     }
 
     /// Opens the account switch's list (shots).

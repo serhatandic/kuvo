@@ -109,13 +109,6 @@ impl WorkBars {
         }
     }
 
-    /// A bot's work changed: its clients read it again.
-    pub fn work_changed(&mut self, bot: &str, at: f64) {
-        self.work_changed.insert(bot.to_owned(), at);
-        let line = json!({ "changed": self.work_changed }).to_string();
-        self.work_followers.retain(|_, sender| sender.send(line.clone()).is_ok());
-    }
-
     /// What it answers of `route`, if it's one of these.
     pub fn answer(&mut self, method: &str, route: &str, body: &Value, folder: Option<&str>, here: &mut Value) -> Option<(u16, Value)> {
         let segments: Vec<&str> = route.split('/').collect();
