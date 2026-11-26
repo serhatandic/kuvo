@@ -922,8 +922,9 @@ Notes on each area:
   in its true order: what was said, the latest last, then the steps. (The old check that it starts
   with the latest sentence held only because the stand-in engine handed rows back newest first.)
   The Rust box searches the coding agents' conversations as it keeps them, and the engine's only
-  while it runs (it isn't started for a search). One of OpenCode's older conversations is searched
-  once it's been opened: reading its text before then would take it in, which runs OpenCode.
+  while it runs (it isn't started for a search). One of OpenCode's older conversations not yet
+  opened is read from OpenCode's database, read-only, while a search runs: never taken in, and
+  OpenCode never started (agents-opencode-history, "search finds it before it's opened…").
 - **engine-typed.** Added: a conversation kept with an Autopilot mark opens and takes a message as
   any other (Autopilot is gone from the app). Left out:
   - "two retries recover a draft that never reached the engine before restart" and "a retry
