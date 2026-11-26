@@ -11,6 +11,7 @@ use kuvo_agents::{
     acp::AcpFactory,
     claude::{ClaudeFactory, adopt_console_folder},
     codex::CodexFactory,
+    cursor::CursorFactory,
     resident::ResidentAgents,
     roster::Factory,
     runtime::Runtime,
@@ -119,11 +120,16 @@ pub(super) async fn factories(
             acp(AgentKind::OpenCode)
         }
     };
+    let cursor: Arc<dyn Factory> = Arc::new(
+        CursorFactory::new(home.clone(), binary.clone(), Some(relay.clone()))
+            .with_feed(feed.clone()),
+    );
     let claude: Arc<dyn Factory> =
         Arc::new(ClaudeFactory::new(home, binary).with_feed(feed.clone()));
     HashMap::from([
         (AgentKind::Claude, claude),
         (AgentKind::Codex, codex),
+        (AgentKind::Cursor, cursor),
         (AgentKind::Grok, grok),
         (AgentKind::Antigravity, antigravity),
         (AgentKind::OpenCode, opencode),

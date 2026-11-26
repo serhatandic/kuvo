@@ -16,6 +16,7 @@ const areas = new Map([
   ["agents-claude-turns", "./agents-claude-turns.test.mjs"],
   ["agents-codex", "./agents-codex.test.mjs"],
   ["agents-codex-live", "./agents-codex-live.test.mjs"],
+  ["agents-cursor", "./agents-cursor.test.mjs"],
   ["agents-grok", "./agents-grok.test.mjs"],
   ["agents-antigravity", "./agents-antigravity.test.mjs"],
   ["agents-antigravity-live", "./agents-antigravity-live.test.mjs"],

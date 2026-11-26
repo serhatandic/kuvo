@@ -554,7 +554,8 @@ impl State {
             );
             self.stopping = Some((Instant::now(), false));
         }
-        self.departure = None;
+        // An agent already gone with nobody to tell leaves now, not after the linger it began with.
+        self.departure = (self.record.exited.is_some() && self.controller.is_none()).then(Instant::now);
         agent.stdin.take();
         if self.controller.is_none() {
             // No successor came to claim the pin. Drain the remaining pipe data
