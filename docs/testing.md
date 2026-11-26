@@ -155,7 +155,10 @@ Run the tagged-home and holder cases with `KUVO_CONFORMANCE_AREA=compat` and `KU
 
 For native Windows and WSL, cross-build unsigned Rust binaries with
 `--features agent-runtime-fixture`. Keep the native gnullvm build's
-`libunwind.dll` beside `kuvo-box.exe`. Then run:
+`libunwind.dll` beside `kuvo-box.exe`. For the SSH installation cases, build
+with `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=symbols
+CARGO_PROFILE_DEV_OPT_LEVEL=1` so the binary fits the installer's 128 MiB
+limit. Then run:
 
 ```sh
 scripts/windows-box-check.sh "$PWD" rust-conformance --conformance \
@@ -170,6 +173,7 @@ generated vectors, compatibility fixtures and pinned public runtimes in
 disposable test directories; account credentials and live-model inputs do
 not travel to the test machine. Set `KUVO_HEAVY_SH` to the shared checkout's
 `scripts/heavy.sh` when running from a linked worktree.
+For an exact rerun, place Node's `--test-name-pattern=…` before the area name.
 
 For the differential runner, use an offline scratch home with synthetic data and no process
 records. A sequence is a JSON array such as `[{"method":"GET","path":"kuvo/info"}]`. Use

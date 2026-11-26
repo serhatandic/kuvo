@@ -37,7 +37,7 @@ try {
             throw "Checkout staging failed."
         }
         Remove-Item -LiteralPath $archive
-        & "$repo\.windows-checks\native.ps1" $run (Join-Path $base 'tools') $config
+        & "$repo\.windows-checks\native.ps1" $run (Join-Path $base 'tools')
         $status = $LASTEXITCODE
     }
 } finally {
