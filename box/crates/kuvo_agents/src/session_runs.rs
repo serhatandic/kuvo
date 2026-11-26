@@ -465,6 +465,22 @@ impl SessionRuns {
         .await
     }
 
+    /// An app note in the same durable line, for the next turn only.
+    pub async fn synthetic(
+        &self,
+        session: String,
+        text: String,
+        description: Option<String>,
+    ) -> io::Result<()> {
+        let id = SessionStore::make_id("msg")?;
+        let mut input = Input::new(id, text, vec![], crate::inbox::Delivery::Steer);
+        input.synthetic = Some(crate::inbox::Synthetic {
+            description,
+            metadata: None,
+        });
+        self.prompt(session, input, None).await
+    }
+
     /// Whether the conversation's transcript has this message.
     pub async fn has_message(&self, session: &str, id: &str) -> io::Result<bool> {
         self.store.has_message(session, id).await
@@ -624,6 +640,10 @@ impl SessionRuns {
             line::Stopping::Starting | line::Stopping::Child => Ok(true),
             line::Stopping::Nothing => Ok(false),
         }
+    }
+
+    pub async fn branch(&self, session: &str, before: &str) -> io::Result<Value> {
+        self.store.branch(session, before).await
     }
 
     pub async fn stage_revert(&self, session: String, message: String) -> io::Result<Value> {

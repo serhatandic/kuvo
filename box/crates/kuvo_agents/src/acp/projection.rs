@@ -40,7 +40,11 @@ pub(super) struct Context<'a> {
 /// A subagent's session the agent keeps on the same connection: its task, then its row.
 enum Child {
     Task(String),
-    Row { row: String, input: Value, session: Option<String> },
+    Row {
+        row: String,
+        input: Value,
+        session: Option<String>,
+    },
 }
 
 #[derive(Default)]
@@ -518,12 +522,22 @@ impl Projection {
                     },
                     Map::new(),
                 ));
-                self.children.insert(session.to_owned(), Child::Row { row, input, session: None });
+                self.children.insert(
+                    session.to_owned(),
+                    Child::Row {
+                        row,
+                        input,
+                        session: None,
+                    },
+                );
             }
         }
         events
     }
 
+    pub fn external_tool(&mut self) {
+        self.tools_since_text = true;
+    }
     pub fn associate_child(&mut self, native: &str, id: String) {
         if let Some(Child::Row { session, .. }) = self.children.get_mut(native) {
             *session = Some(id);
@@ -546,7 +560,12 @@ impl Projection {
             ));
         }
         for (_, child) in self.children.drain() {
-            if let Child::Row { row, input, session } = child {
+            if let Child::Row {
+                row,
+                input,
+                session,
+            } = child
+            {
                 events.push(tool_event(
                     &row,
                     "subagent",
@@ -554,7 +573,9 @@ impl Projection {
                         input,
                         content: vec![],
                     },
-                    session.map(|id| Map::from_iter([("sessionID".into(), Value::String(id))])).unwrap_or_default(),
+                    session
+                        .map(|id| Map::from_iter([("sessionID".into(), Value::String(id))]))
+                        .unwrap_or_default(),
                 ));
             }
         }

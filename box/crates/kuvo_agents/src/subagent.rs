@@ -49,6 +49,8 @@ pub struct Task {
     pub prompt: Option<String>,
     pub agent: Option<String>,
     pub model: ModelRef,
+    /// The model the native task asked for, when the maker has not said what ran.
+    pub requested_model: Option<String>,
     pub background: bool,
     pub messages: Messages,
 }
@@ -194,6 +196,9 @@ impl ChildTurn {
                 "location":{"directory":directory},
                 "metadata":{"kuvoSubagent":true,"kuvo":{"messages":task.messages}},
             });
+            if let Some(model) = &task.requested_model {
+                header["metadata"]["kuvo"]["requestedModel"] = json!(model);
+            }
             if let Some(project) = parent_fields
                 .get("projectID")
                 .filter(|value| !value.is_null())
@@ -342,11 +347,23 @@ pub struct ResumeChild {
 }
 impl ResumeChild {
     pub(crate) async fn start(&self, turn: String) -> io::Result<ChildTurn> {
-        let header = self
-            .store
-            .read(&self.id)
-            .await?
-            .ok_or(ErrorKind::NotFound)?;
+        Self::start_for(
+            self.store.clone(),
+            Some(self.feed.clone()),
+            &self.id,
+            turn,
+            true,
+        )
+        .await
+    }
+    pub(crate) async fn start_for(
+        store: SessionStore,
+        feed: Option<Feed>,
+        id: &str,
+        turn: String,
+        background: bool,
+    ) -> io::Result<ChildTurn> {
+        let header = store.read(id).await?.ok_or(ErrorKind::NotFound)?;
         let parent = header.parent().ok_or(ErrorKind::InvalidData)?.to_owned();
         let directory = header.directory().ok_or(ErrorKind::InvalidData)?.to_owned();
         let fields = header.into_fields();
@@ -373,14 +390,14 @@ impl ResumeChild {
             start_cancel: Default::default(),
         };
         ChildTurn::writer(
-            self.store.clone(),
-            Some(self.feed.clone()),
-            self.id.clone(),
+            store,
+            feed,
+            id.to_owned(),
             &parent,
             directory,
             agent,
             input,
-            true,
+            background,
         )
         .await
     }
@@ -406,9 +423,17 @@ impl ResumeChild {
         Ok(())
     }
 }
+/// Queue the native message before returning its eventual acknowledgement.
+/// This orders a concurrent Stop after the prompt without blocking the inbox
+/// actor on the agent's reply.
 pub type ChildSender = Box<
-    dyn FnOnce(Prompt, ResumeChild) -> futures_util::future::BoxFuture<'static, io::Result<bool>>
-        + Send,
+    dyn FnOnce(
+            Prompt,
+            ResumeChild,
+        ) -> futures_util::future::BoxFuture<
+            'static,
+            io::Result<oneshot::Receiver<io::Result<bool>>>,
+        > + Send,
 >;
 
 fn ended(outcome: Outcome) -> TurnEvent {

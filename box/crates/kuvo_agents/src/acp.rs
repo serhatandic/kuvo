@@ -8,6 +8,7 @@ mod grok;
 pub(crate) mod local;
 pub mod opencode_history;
 mod projection;
+mod records;
 mod server;
 mod thread;
 mod tools;
