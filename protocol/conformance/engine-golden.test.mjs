@@ -9,7 +9,8 @@ import { generateCurrent } from "./compat/generate.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
 test("the recorded beta session pages and saved queue open through the resident", {
-  skip: !pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned binary.",
+  skip: (process.platform === "win32" && "The TypeScript reference cannot create a native Windows home.")
+    || (!pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned binary."),
   timeout: 60000,
 }, async t => {
   const root = fs.realpathSync(scratch());

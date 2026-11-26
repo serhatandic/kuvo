@@ -9,7 +9,7 @@ import { once } from "node:events";
 import path from "node:path";
 import { test } from "node:test";
 import { gzipSync } from "node:zlib";
-import { boxBinary, isolatedEnv, launch, localRelay, privateHome, request, until, readJSON, scratch, startBox, typescriptRuntime, write } from "./adapter.mjs";
+import { boxBinary, isolatedEnv, launch, localRelay, privateHome, request, until, readJSON, scratch, startBox, typescriptRuntime, windowsRuntimeFiles, write } from "./adapter.mjs";
 
 import { withTag, tags } from "./compat/tagged.mjs";
 
@@ -17,7 +17,7 @@ const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 const encode = value => Buffer.from(JSON.stringify(value));
 const version = "0.8.0", engine = "2.2.6";
 
-function fixture(t, { feed = "http://127.0.0.1:1", live = false, wsl = false, binary = boxBinary() } = {}) {
+function fixture(t, { feed = "http://127.0.0.1:1", live = false, wsl = false, withoutRuntime = false, binary = boxBinary() } = {}) {
   const root = scratch();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const env = isolatedEnv(root), home = live || wsl ? path.join(env.HOME, ".kuvo-code") : path.join(root, "machine"), tree = path.join(root, "pack");
@@ -27,7 +27,7 @@ function fixture(t, { feed = "http://127.0.0.1:1", live = false, wsl = false, bi
   const program = binary.typescript ? "kuvo-link.js" : process.platform === "win32" ? "kuvo-box.exe" : "kuvo-box";
   const data = { "bin/box-version": version + "\n", "bin/kuvo-start": "#!/bin/sh\n# the release keeper\nV=2.2.6\n",
     "bin/kuvo-launch": "#!/bin/sh\n# the release launcher\n", "bin/kuvo-browser.js": "// the release browser\n",
-    ["bin/" + program]: "the release program\n" };
+    ["bin/" + program]: "the release program\n", ...(withoutRuntime ? {} : windowsRuntimeFiles(binary)) };
   if (live) {
     data["bin/" + program] = fs.readFileSync(binary.file);
     data["bin/kuvo-start"] = fs.readFileSync(new URL("../../box/src/keeper/kuvo-start", import.meta.url), "utf8").replaceAll("@ENGINE@", engine);
@@ -123,6 +123,16 @@ test("an earlier Mac's files are put back from the selected signed release", { t
   const record = readJSON(path.join(home, "run/repair.json"));
   assert.equal(record.result, "sound");
   assert.equal(record.version, version);
+});
+
+test("native Windows refuses a signed release without its runtime library", {
+  timeout: 60000, skip: process.platform !== "win32" || boxBinary().typescript,
+}, t => {
+  const { bin, repair } = fixture(t, { withoutRuntime: true });
+  const file = path.join(bin, "kuvo-launch");
+  write(file, "the old launch");
+  assert.deepEqual(repair(), { formatVersion: 1, result: "none", why: "failed" });
+  assert.equal(fs.readFileSync(file, "utf8"), "the old launch");
 });
 
 test("a damaged copy is refused, and repair fetches only the running signed release", { timeout: 60000 }, async t => {
