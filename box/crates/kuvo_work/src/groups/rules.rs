@@ -502,7 +502,7 @@ mod tests {
     }
 }
 
-fn label(message: &Message, name: &impl Fn(Option<&str>) -> String) -> String {
+pub(crate) fn message_label(message: &Message, name: &impl Fn(Option<&str>) -> String) -> String {
     let who = name(message.author.as_deref());
     if message.report.is_some() {
         return format!("{who} (reporting back on its part of the work)");
@@ -547,6 +547,41 @@ fn latest_within(parts: &[String], budget: usize) -> usize {
     first
 }
 
+/// Combine the owner's agent-name blocks from recent user messages, keeping each address once.
+pub fn named_blocks(messages: &[Message]) -> Option<String> {
+    let blocks = messages
+        .iter()
+        .rev()
+        .take(40)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .filter(|message| message.author.is_none())
+        .filter_map(|message| message.named.as_deref())
+        .filter(|block| !block.is_empty())
+        .collect::<Vec<_>>();
+    if blocks.len() <= 1 {
+        return blocks.first().map(|block| (*block).to_owned());
+    }
+    let mut seen = HashSet::new();
+    let mut lines = blocks[0]
+        .lines()
+        .filter(|line| !line.starts_with("- "))
+        .collect::<Vec<_>>();
+    let tail = lines.pop()?;
+    for line in blocks
+        .iter()
+        .flat_map(|block| block.lines())
+        .filter(|line| line.starts_with("- "))
+    {
+        if seen.insert(line) {
+            lines.push(line);
+        }
+    }
+    lines.push(tail);
+    Some(lines.join("\n"))
+}
+
 pub fn turn_text(
     bot: &str,
     group: &Group,
@@ -571,7 +606,7 @@ pub fn turn_text(
             .map(|message| {
                 format!(
                     "\n{}:\n{}\n",
-                    label(message, &name),
+                    message_label(message, &name),
                     indented(&message.text)
                 )
             })
@@ -610,7 +645,7 @@ pub fn chat_text(
                     "You".into()
                 }
             } else {
-                label(message, &name)
+                message_label(message, &name)
             };
             format!("\n{who}:\n{}\n", indented(&message.text))
         })
@@ -677,6 +712,7 @@ pub struct Said {
     pub text: String,
     pub error: Option<String>,
     pub steps: Vec<serde_json::Value>,
+    pub size: Option<usize>,
 }
 
 /// A seat's final words in each segment of a steered turn, not its asides.
@@ -730,6 +766,61 @@ pub fn said(messages: &[serde_json::Value]) -> Said {
         kept.join("\n\n")
     };
     result
+}
+
+/// The latest step in a seat transcript, newest first. Tool output is not
+/// part of the live activity line; the full step is kept with the final words.
+pub fn latest_activity(recent: &[serde_json::Value]) -> Option<serde_json::Value> {
+    use serde_json::{Value, json};
+    for row in recent {
+        if row["type"] == "user" {
+            break;
+        }
+        if row["type"] != "assistant" {
+            continue;
+        }
+        let content = row["content"].as_array()?;
+        for block in content.iter().rev() {
+            match block["type"].as_str() {
+                Some("tool") => {
+                    let mut call = block.clone();
+                    if call["state"]["status"] == "completed" {
+                        call["state"]["content"] = json!([]);
+                    } else if call["state"]["status"] == "error"
+                        && let Some(state) = call["state"].as_object_mut()
+                    {
+                        state.remove("content");
+                    }
+                    return Some(json!({"kind":"tool","call":call}));
+                }
+                Some("reasoning") => {
+                    let text = block["text"].as_str().unwrap_or_default();
+                    let line = text
+                        .lines()
+                        .rev()
+                        .map(|line| line.replace("**", "").trim().to_owned())
+                        .find(|line| !line.is_empty());
+                    if let Some(line) = line {
+                        let text = if line.graphemes(true).count() > 100 {
+                            format!("{}…", line.graphemes(true).take(99).collect::<String>())
+                        } else {
+                            line
+                        };
+                        return Some(json!({"kind":"thinking","text":text}));
+                    }
+                }
+                Some("text")
+                    if block["text"]
+                        .as_str()
+                        .is_some_and(|text| !text.trim().is_empty()) =>
+                {
+                    return Some(json!({"kind":"writing"}));
+                }
+                _ => (),
+            }
+        }
+    }
+    None::<Value>
 }
 
 /// A bot's identity as its seat is told it.

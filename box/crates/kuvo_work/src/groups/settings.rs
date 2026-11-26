@@ -26,6 +26,23 @@ impl Settings {
         serde_json::from_slice(&files::read(&home.join("groups/settings.json")).ok()??).ok()
     }
 
+    /// The reference's group bridge keeps the last complete settings it was
+    /// supplied. Before it has ever been supplied any, seat rules use the
+    /// baseline defaults; an unreadable settings source is not a new set.
+    pub fn resolve(home: &Path, own: Option<Self>) -> io::Result<Self> {
+        let saved = Self::read(home);
+        let Some(own) = own else {
+            return Ok(saved.unwrap_or_default());
+        };
+        let next = saved
+            .as_ref()
+            .map_or_else(|| own.clone(), |saved| saved.updated(own.clone()));
+        if saved.as_ref() != Some(&next) {
+            next.write(home)?;
+        }
+        Ok(next)
+    }
+
     /// Clock values from older clients never replace the computer's own rules.
     pub fn set_clock(&mut self, zone: Option<String>, locale: Option<String>) {
         self.time_zone = zone;
@@ -62,6 +79,53 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unavailable_settings_retain_the_last_complete_set_and_first_use_defaults() {
+        use crate::approval::Approvals;
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("box/opencode.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let approvals = Approvals::new(home.path(), false);
+        let own = || {
+            approvals.group_permissions_here().map(|denies| Settings {
+                ask_first: true,
+                denies,
+                ..Default::default()
+            })
+        };
+        assert_eq!(
+            Settings::resolve(home.path(), own()).unwrap(),
+            Settings::default()
+        );
+        assert!(!home.path().join("groups/settings.json").exists());
+        let deny = Rule::new("shell", "git push*", "deny");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({"permissions":[deny.clone()]})).unwrap(),
+        )
+        .unwrap();
+        let kept = Settings::resolve(home.path(), own()).unwrap();
+        assert!(kept.ask_first);
+        assert_eq!(kept.denies, vec![deny]);
+        for malformed in [
+            "{\"permissions\": [], // comment\n}",
+            "{\"permissions\":[{\"action\":\"read\"}]}",
+            "{\"permissions\":{}}",
+        ] {
+            std::fs::write(&path, malformed).unwrap();
+            assert_eq!(Settings::resolve(home.path(), own()).unwrap(), kept);
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(Settings::resolve(home.path(), own()).unwrap(), kept);
+        std::fs::write(&path, "{\"permissions\":null}").unwrap();
+        assert!(
+            Settings::resolve(home.path(), own())
+                .unwrap()
+                .denies
+                .is_empty()
+        );
+    }
 
     #[test]
     fn the_computer_owns_rules_and_the_client_owns_only_its_clock() {

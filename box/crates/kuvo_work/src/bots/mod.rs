@@ -47,6 +47,9 @@ pub struct Bots {
     inner: Arc<Inner>,
 }
 
+type GroupCleanup =
+    Arc<dyn Fn(String) -> futures_util::future::BoxFuture<'static, bool> + Send + Sync>;
+
 struct Inner {
     home: PathBuf,
     is_mac: bool,
@@ -67,6 +70,7 @@ struct Inner {
     told: Mutex<Told>,
     changes: watch::Sender<u64>,
     held: held::State,
+    group_cleanup: std::sync::OnceLock<GroupCleanup>,
 }
 
 /// Where the bots live and how this computer is named.
@@ -124,9 +128,15 @@ impl Bots {
                 told: Mutex::new(Told::default()),
                 changes: watch::channel(0).0,
                 held: held::State::default(),
+                group_cleanup: std::sync::OnceLock::new(),
                 home,
             }),
         }
+    }
+
+    /// Let the groups' owner remove a deleted bot before its cleanup receipt closes.
+    pub fn attach_group_cleanup(&self, cleanup: GroupCleanup) {
+        let _ = self.inner.group_cleanup.set(cleanup);
     }
 
     pub fn register(&self, routes: &mut Registry) {
@@ -181,7 +191,7 @@ impl Bots {
         let denies = self
             .inner
             .approvals
-            .permissions_here()?
+            .group_permissions_here()?
             .into_iter()
             .filter(crate::approval::Rule::holds_back)
             .collect();
@@ -203,6 +213,12 @@ impl Bots {
             box_time_zone: self.inner.setup.time_zone().map(|(zone, _)| zone),
             ..Default::default()
         })
+    }
+
+    /// Group meetings follow the setup's current clock independently of
+    /// the permissions and personality kit.
+    pub fn group_zone(&self) -> Option<String> {
+        self.inner.setup.time_zone().map(|(zone, _)| zone)
     }
 
     /// The zone files a bot's folder has here.

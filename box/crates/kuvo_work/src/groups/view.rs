@@ -42,6 +42,32 @@ impl Member {
     }
 }
 
+pub fn members(home: &Path, network: Option<&super::peer::Network>) -> Vec<Member> {
+    let mut members = local_members(home);
+    if let Some(network) = network {
+        let ids: std::collections::HashSet<_> =
+            members.iter().map(|member| member.id.clone()).collect();
+        members.extend(
+            network
+                .bots()
+                .into_iter()
+                .filter(|bot| !ids.contains(&bot.id))
+                .map(|bot| Member {
+                    id: bot.id,
+                    name: bot.name,
+                    session: bot.session,
+                    directory: String::new(),
+                    agents: false,
+                    computer: Some(bot.computer),
+                    look: Some(bot.look.unwrap_or_else(
+                        || json!({"color":"graphite","shape":"round","face":"calm"}),
+                    )),
+                }),
+        );
+    }
+    members
+}
+
 pub fn local_members(home: &Path) -> Vec<Member> {
     let root = home.join("bots");
     let mut bots: Vec<_> = kuvo_store::files::list_of(&root)

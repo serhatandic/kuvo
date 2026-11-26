@@ -368,7 +368,7 @@ impl View {
         let mut features = crate::routes::FEATURES.to_vec();
         features.push("box.atWork");
         // (Edits held for a bot here are taken, its effort and its job's two fields too.)
-        features.extend(["bots.held", "bots.effort", "bots.job-fields"]);
+        features.extend(["bots.held", "bots.effort", "bots.job-fields", "groups.seats"]);
         features.push("data.queued-device-authority");
         // A paired device's change for another computer's record is taken here for queue items
         // only so far, so it's said once every area takes it; a test says it before then.
