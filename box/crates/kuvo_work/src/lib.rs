@@ -3,6 +3,7 @@
 pub mod approval;
 pub mod asks;
 pub mod bots;
+pub mod groups;
 pub mod label_restore;
 pub mod notices;
 pub mod queue;
