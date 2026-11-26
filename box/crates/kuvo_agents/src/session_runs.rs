@@ -183,6 +183,7 @@ const STOP_GRACE: Duration = Duration::from_secs(8);
 
 #[derive(Clone)]
 pub struct SessionRuns {
+    agents: ResidentAgents,
     stop_grace: Duration,
     asks: LiveAsks,
     store: SessionStore,
@@ -284,7 +285,7 @@ impl SessionRuns {
         let service = Service {
             limits,
             restoring: restoring.clone(),
-            agents,
+            agents: agents.clone(),
             store: store.clone(),
             asks: asks.clone(),
             identities,
@@ -294,6 +295,7 @@ impl SessionRuns {
         };
         tokio::spawn(service.run(requests, update));
         Self {
+            agents,
             stop_grace: STOP_GRACE,
             asks,
             store,
@@ -678,6 +680,9 @@ impl SessionRuns {
                     let _ = live.turn.finished().await;
                 };
                 let _ = tokio::time::timeout(self.stop_grace, stopping).await;
+            }
+            for entry in self.agents.roster().all() {
+                entry.agent.close_thread(&session).await?;
             }
             let headers = self.store.headers().await?;
             let children = headers

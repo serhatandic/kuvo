@@ -161,6 +161,13 @@ pub fn try_file_lock(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// Wait for all readers of a retiring resource to leave it.
+pub fn file_lock(path: &Path) -> io::Result<File> {
+    let file = open_lock(path)?;
+    file.lock()?;
+    Ok(file)
+}
+
 /// Hold a published resource open while readers are still using it.
 pub fn try_shared_file_lock(path: &Path) -> io::Result<File> {
     let file = open_lock(path)?;

@@ -279,6 +279,57 @@ fn replacement_refuses_a_process_without_delete_sharing_and_leaves_old_bytes() {
 }
 
 #[test]
+fn transcript_retirement_drains_its_readers_and_excludes_later_ones() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("ses_reads");
+    fs::create_dir(&folder).unwrap();
+    let database = folder.join("messages-v1.sqlite");
+    {
+        let db = rusqlite::Connection::open(&database).unwrap();
+        db.execute_batch("CREATE TABLE message(body TEXT); INSERT INTO message VALUES ('kept');")
+            .unwrap();
+    }
+    let guard = sqlite::open_agent_index(&database, WAIT).unwrap();
+    let lease = temp.path().join(".transcript-readers/ses_reads");
+    assert!(
+        try_file_lock(&lease).is_err(),
+        "the database outlived its read lease"
+    );
+    let (started, wait_started) = std::sync::mpsc::channel();
+    let (finished, wait_finished) = std::sync::mpsc::channel();
+    let retiring = folder.clone();
+    let worker = std::thread::spawn(move || {
+        started.send(()).unwrap();
+        finished
+            .send(sqlite::retire_agent_session(&retiring))
+            .unwrap();
+    });
+    wait_started.recv_timeout(WAIT).unwrap();
+    assert!(
+        wait_finished
+            .recv_timeout(Duration::from_millis(100))
+            .is_err()
+    );
+    assert_eq!(
+        guard
+            .query_row("SELECT body FROM message", [], |row| row
+                .get::<_, String>(0))
+            .unwrap(),
+        "kept"
+    );
+    drop(guard);
+    wait_finished.recv_timeout(WAIT).unwrap().unwrap();
+    worker.join().unwrap();
+    assert!(!folder.exists());
+    fs::create_dir(&folder).unwrap();
+    let _retiring = try_file_lock(&lease).unwrap();
+    assert!(matches!(
+        sqlite::open_agent_index(&database, WAIT),
+        Err(sqlite::Error::Retiring(_))
+    ));
+}
+
+#[test]
 fn writer_locks_refuse_live_owners_and_reclaim_a_process_that_exits() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join(".link.lock");

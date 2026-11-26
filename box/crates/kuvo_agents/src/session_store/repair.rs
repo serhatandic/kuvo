@@ -130,7 +130,7 @@ fn open_turn(folder: &Path) -> io::Result<Option<OpenTurn>> {
         None
     };
     if file.try_exists()? {
-        let db = sqlite::open_index(&file, Duration::from_secs(1)).map_err(io::Error::other)?;
+        let db = sqlite::open_agent_index(&file, Duration::from_secs(1)).map_err(io::Error::other)?;
         let mut statement = db
             .prepare("SELECT body FROM message ORDER BY position DESC")
             .map_err(io::Error::other)?;

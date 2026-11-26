@@ -304,7 +304,7 @@ fn handover(before: &[Value], partway: &[Value], names: &Names) -> Option<String
 fn after(folder: &Path, seen: Option<&str>) -> io::Result<Vec<Value>> {
     let file = folder.join(TRANSCRIPT);
     if file.try_exists()? {
-        let db = sqlite::open_index(&file, Duration::from_secs(1)).map_err(io::Error::other)?;
+        let db = sqlite::open_agent_index(&file, Duration::from_secs(1)).map_err(io::Error::other)?;
         let mut query = db.prepare(
             "SELECT body FROM message WHERE position > COALESCE((SELECT position FROM message WHERE id = ?1 ORDER BY position DESC LIMIT 1), -1) ORDER BY position"
         ).map_err(io::Error::other)?;

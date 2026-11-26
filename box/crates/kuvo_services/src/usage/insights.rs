@@ -622,10 +622,15 @@ impl Service {
                 Ok(())
             };
             if folder.join("messages-v1.sqlite").is_file() {
-                let mut transcript = kuvo_store::sqlite::open_index(
+                let mut transcript = match kuvo_store::sqlite::open_agent_index(
                     &folder.join("messages-v1.sqlite"),
                     kuvo_store::sqlite::INSIGHTS_BUSY,
-                )?;
+                ) {
+                    Ok(reader) => reader,
+                    Err(kuvo_store::sqlite::Error::Retiring(_)) => continue,
+                    Err(_) if !folder.exists() => continue,
+                    Err(error) => return Err(error.into()),
+                };
                 let read = transcript.transaction()?;
                 let indexed:bool=read.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='insight_revision')",[],|r|r.get(0))?;
                 if indexed {

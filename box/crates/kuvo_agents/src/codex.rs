@@ -503,6 +503,16 @@ impl Agent for Codex {
             Ok(Arc::new(thread) as Arc<dyn Thread>)
         })
     }
+    fn close_thread(&self, session: &str) -> AdapterCall<'_, ()> {
+        let session = session.to_owned();
+        Box::pin(async move {
+            let thread = self.threads.lock().await.remove(&session);
+            match thread {
+                Some(thread) => thread.close(false).await,
+                None => Ok(()),
+            }
+        })
+    }
 }
 
 impl Adoption for Codex {
