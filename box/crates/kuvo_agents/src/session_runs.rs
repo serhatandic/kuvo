@@ -17,7 +17,7 @@ use crate::{
     turn_runtime::RunningTurn,
     turn_sink::ResidentSink,
 };
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, ErrorKind},
@@ -106,7 +106,7 @@ struct Start {
     session: String,
     input: TurnInput,
     policy: Policy,
-    note: Option<Map<String, Value>>,
+    note: Option<crate::inbox::RowDetails>,
     /// The message as it came from the line, its row's words: one whose agent
     /// can't start is still kept in the conversation, failed.
     shown: Option<Prompt>,
@@ -120,6 +120,8 @@ struct Live {
     rules: Arc<TurnRules>,
     thread: Arc<dyn Thread>,
     provider: String,
+    directory: PathBuf,
+    snapshots: crate::session_store::TurnSnapshots,
     /// A summary you asked for, not a turn of its own work.
     compacting: bool,
 }
@@ -262,7 +264,12 @@ impl SessionRuns {
                 let mut all = (**parents.borrow_and_update()).clone();
                 all.extend(background.child_ids());
                 active.send_if_modified(|old| {
-                    if **old == all { false } else { *old = Arc::new(all); true }
+                    if **old == all {
+                        false
+                    } else {
+                        *old = Arc::new(all);
+                        true
+                    }
                 });
                 tokio::select! {
                     result = parents.changed() => if result.is_err() { break; },
@@ -402,7 +409,9 @@ impl SessionRuns {
     pub fn running(&self) -> Arc<BTreeSet<String>> {
         let parents = self.parents.borrow();
         let children = self.store.background().child_ids();
-        if children.is_empty() { parents.clone() } else {
+        if children.is_empty() {
+            parents.clone()
+        } else {
             let mut all = (**parents).clone();
             all.extend(children);
             Arc::new(all)
@@ -598,7 +607,6 @@ impl SessionRuns {
     /// Stop the turn under way. `resume`: what you steered goes next (Send
     /// Now); with nothing running, it starts now.
     pub async fn interrupt_and(&self, session: String, resume: bool) -> io::Result<bool> {
-        if self.store.background().stop_child(&session) { return Ok(true); }
         let stopping = self
             .line(|reply| line::Request::Interrupt {
                 session,
@@ -611,17 +619,28 @@ impl SessionRuns {
                 turn.interrupt().await?;
                 Ok(true)
             }
-            line::Stopping::Starting => Ok(true),
+            line::Stopping::Starting | line::Stopping::Child => Ok(true),
             line::Stopping::Nothing => Ok(false),
         }
     }
 
     pub async fn stage_revert(&self, session: String, message: String) -> io::Result<Value> {
-        self.call(|reply| Command::Revert { session, message: Some(message), reply }).await
+        self.call(|reply| Command::Revert {
+            session,
+            message: Some(message),
+            reply,
+        })
+        .await
     }
 
     pub async fn clear_revert(&self, session: String) -> io::Result<()> {
-        self.call(|reply| Command::Revert { session, message: None, reply }).await.map(|_| ())
+        self.call(|reply| Command::Revert {
+            session,
+            message: None,
+            reply,
+        })
+        .await
+        .map(|_| ())
     }
 
     /// Delete a conversation as the bridge does: no turn starts meanwhile, the
@@ -633,10 +652,13 @@ impl SessionRuns {
 
     async fn delete_retired(&self, session: String) -> io::Result<bool> {
         let mut changed = self.store.background().changes();
-        if self.store.background().stop_child(&session) {
+        if self.store.background().has_child(&session) {
+            self.interrupt(session.clone()).await?;
             let stopped = async {
                 while self.store.background().child_ids().contains(&session) {
-                    if changed.changed().await.is_err() { break; }
+                    if changed.changed().await.is_err() {
+                        break;
+                    }
                 }
             };
             let _ = tokio::time::timeout(self.stop_grace, stopped).await;
@@ -826,7 +848,10 @@ impl Service {
             }
             Command::Retire { session, reply } => {
                 if matches!(state.conversation(&session).doing, Doing::Files) {
-                    state.conversation(&session).waiting_files.push(Command::Retire { session, reply });
+                    state
+                        .conversation(&session)
+                        .waiting_files
+                        .push(Command::Retire { session, reply });
                     return;
                 }
                 state.approvals.remove(&session);
@@ -842,17 +867,31 @@ impl Service {
                     }
                 }
             }
-            Command::Revert { session, message, reply } => {
+            Command::Revert {
+                session,
+                message,
+                reply,
+            } => {
                 let closing = state.closing;
                 let conversation = state.conversation(&session);
                 if closing || conversation.retired {
                     let _ = reply.send(Err(io::ErrorKind::NotFound.into()));
                 } else if matches!(conversation.doing, Doing::Files)
-                    || conversation.doing.live().is_some_and(|live| live.turn.is_done())
+                    || conversation
+                        .doing
+                        .live()
+                        .is_some_and(|live| live.turn.is_finishing())
                 {
-                    conversation.waiting_files.push(Command::Revert { session, message, reply });
+                    conversation.waiting_files.push(Command::Revert {
+                        session,
+                        message,
+                        reply,
+                    });
                 } else if !matches!(conversation.doing, Doing::Idle) {
-                    let _ = reply.send(Err(io::Error::new(ErrorKind::InvalidInput, "Stop the agent first.")));
+                    let _ = reply.send(Err(io::Error::new(
+                        ErrorKind::InvalidInput,
+                        "Stop the agent first.",
+                    )));
                 } else {
                     conversation.doing = Doing::Files;
                     let store = self.store.clone();
@@ -861,7 +900,10 @@ impl Service {
                         let result = if let Some(message) = message {
                             store.stage_revert(&session, &message).await
                         } else {
-                            store.clear_revert(&session).await.map(|_| serde_json::json!({}))
+                            store
+                                .clear_revert(&session)
+                                .await
+                                .map(|_| serde_json::json!({}))
                         };
                         (session, staged, result, reply)
                     });
@@ -896,7 +938,7 @@ impl Service {
         session: String,
         input: TurnInput,
         policy: Policy,
-        note: Option<Map<String, Value>>,
+        note: Option<crate::inbox::RowDetails>,
         shown: Option<Prompt>,
         reply: Option<Reply<RunningTurn>>,
     ) {
@@ -920,16 +962,23 @@ impl Service {
             Doing::Starting { id, .. } => Some(id.clone()),
             _ => None,
         };
-        if outcome.is_err() && let Some(id) = selected {
+        if outcome.is_err()
+            && let Some(id) = selected
+        {
             let written = self.store.has_message(&session, &id).await.unwrap_or(false);
-            let _ = self.store.edit_line(&session, move |line| {
-                if written { return ((), line.take(&id).is_some()); }
-                if let Some(input) = line.inputs.iter_mut().find(|input| input.id == id) {
-                    input.held = true;
-                    return ((), true);
-                }
-                ((), false)
-            }).await;
+            let _ = self
+                .store
+                .edit_line(&session, move |line| {
+                    if written {
+                        return ((), line.take(&id).is_some());
+                    }
+                    if let Some(input) = line.inputs.iter_mut().find(|input| input.id == id) {
+                        input.held = true;
+                        return ((), true);
+                    }
+                    ((), false)
+                })
+                .await;
         }
         let conversation = state.conversation(&session);
         let stop = matches!(conversation.doing, Doing::Starting { stop: true, .. });
@@ -987,21 +1036,42 @@ impl Service {
         }
     }
 
-    async fn files_ended(&self, state: &mut State, session: String, staged: bool, result: io::Result<Value>, reply: Reply<Value>) {
+    async fn files_ended(
+        &self,
+        state: &mut State,
+        session: String,
+        staged: bool,
+        result: io::Result<Value>,
+        reply: Reply<Value>,
+    ) {
         let conversation = state.conversation(&session);
         conversation.doing = Doing::Idle;
         let waiting = std::mem::take(&mut conversation.waiting_files);
         if let Ok(value) = &result {
-            let directory = self.store.read(&session).await.ok().flatten().and_then(|header| header.directory().map(str::to_owned));
+            let directory = self
+                .store
+                .read(&session)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|header| header.directory().map(str::to_owned));
             let (kind, data) = if staged {
-                ("session.revert.staged", serde_json::json!({"sessionID":session,"revert":value}))
+                (
+                    "session.revert.staged",
+                    serde_json::json!({"sessionID":session,"revert":value}),
+                )
             } else {
-                ("session.revert.cleared", serde_json::json!({"sessionID":session}))
+                (
+                    "session.revert.cleared",
+                    serde_json::json!({"sessionID":session}),
+                )
             };
             self.agents.feed().emit_from(kind, data, directory);
         }
         let _ = reply.send(result);
-        for command in waiting { self.handle(state, command).await; }
+        for command in waiting {
+            self.handle(state, command).await;
+        }
         if state.files.is_empty() {
             for (held, reply) in std::mem::take(&mut state.handover_waiting) {
                 let _ = reply.send(Ok(self.hand_over(state, &held).await));
@@ -1113,21 +1183,33 @@ impl Service {
         mut input: TurnInput,
         mut policy: Policy,
         remembered: watch::Sender<Vec<Allowance>>,
-        note: Option<Map<String, Value>>,
+        note: Option<crate::inbox::RowDetails>,
         shown: Option<Prompt>,
     ) -> io::Result<Live> {
         let agent = if input.plan { "plan" } else { "build" };
         let header = self.store.read(session).await?.ok_or(ErrorKind::NotFound)?;
-        let directory = header.directory().map(PathBuf::from).ok_or(ErrorKind::NotFound)?;
+        let directory = header
+            .directory()
+            .map(PathBuf::from)
+            .ok_or(ErrorKind::NotFound)?;
         if matches!(&input.kind, TurnKind::Prompt(prompt) if !prompt.synthetic)
-            && header.into_fields().get("revert").is_some_and(|value| !value.is_null())
+            && header
+                .into_fields()
+                .get("revert")
+                .is_some_and(|value| !value.is_null())
         {
             // Native histories don't support removing an arbitrary suffix.
             // Close the native threads before starting a fresh one from the kept rows.
             let roster = self.agents.roster();
-            for entry in roster.all() { entry.agent.close_thread(session).await?; }
+            for entry in roster.all() {
+                entry.agent.close_thread(session).await?;
+            }
             if let Some(cut) = self.store.commit_revert(session).await? {
-                self.agents.feed().emit_from("session.revert.committed", serde_json::json!({"sessionID":session,"to":cut}), Some(directory.to_string_lossy().into_owned()));
+                self.agents.feed().emit_from(
+                    "session.revert.committed",
+                    serde_json::json!({"sessionID":session,"to":cut}),
+                    Some(directory.to_string_lossy().into_owned()),
+                );
             }
         }
         // Its account signed out of: said at once, rather than fail only after its agent started
@@ -1217,23 +1299,33 @@ impl Service {
         // received the prompt, so the repository capture is still before it.
         if matches!(input.kind, TurnKind::Prompt(_) | TurnKind::Compact) {
             let id = input.id.clone();
-            self.store.edit_line(session, move |line| {
-                let removed = line.take(&id).is_some();
-                ((), removed)
-            }).await?;
+            self.store
+                .edit_line(session, move |line| {
+                    let removed = line.take(&id).is_some();
+                    ((), removed)
+                })
+                .await?;
         }
-        let snapshot = match &input.kind {
-            TurnKind::Prompt(prompt) if !prompt.synthetic => match self.store.snapshot_start(session, &input.id, &directory).await {
-                Ok(pending) => pending,
+        let marks = match &input.kind {
+            TurnKind::Prompt(prompt) if !prompt.synthetic => match self
+                .store
+                .snapshot_start(session, &input.id, &directory)
+                .await
+            {
+                Ok(true) => vec![input.id.clone()],
+                Ok(false) => vec![],
                 Err(error) => {
                     eprintln!("Kuvo could not note the repository snapshot: {error}");
-                    false
+                    vec![]
                 }
             },
-            TurnKind::Recover { .. } => true,
-            _ => false,
+            TurnKind::Recover { .. } => {
+                self.store.open_snapshots(session).await.unwrap_or_default()
+            }
+            _ => vec![],
         };
-        let writer = writer.with_snapshot(snapshot);
+        let snapshots = crate::session_store::TurnSnapshots::new(marks);
+        let writer = writer.with_snapshots(snapshots.clone());
         let asks = self.asks.for_turn(session.into(), input.id.clone());
         let provider = input.model.provider.clone();
         let (sink, writes) = ResidentSink::channel(
@@ -1302,6 +1394,8 @@ impl Service {
             rules: policy,
             thread,
             provider,
+            directory,
+            snapshots,
             compacting,
         })
     }

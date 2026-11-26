@@ -138,6 +138,29 @@ pub trait Thread: Send + Sync {
         true
     }
 
+    /// Stop a spawned native task, not the conversation that launched it.
+    fn stop_child<'a>(&'a self, _child: &'a str) -> AdapterCall<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
+    /// A direct message port for a child native thread the parent still knows.
+    fn child_input<'a>(
+        &'a self,
+        _child: &'a str,
+    ) -> AdapterCall<'a, Option<crate::subagent::ChildSender>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// The native parent's note for a child the agent still knows.
+    fn relay_note<'a>(
+        &'a self,
+        _child: &'a str,
+        _text: String,
+        _running: bool,
+    ) -> AdapterCall<'a, Option<String>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Look for a previously uncertain delivery in the native conversation.
     /// Return `None` while it is still uncertain.
     fn resolve_steer(&self, _receipt: SteerReceipt) -> AdapterCall<'_, Option<bool>> {
@@ -547,7 +570,10 @@ pub trait TurnSink: Send + Sync {
         Box::pin(async { Ok(Default::default()) })
     }
 
-    fn subagent(&self, _task: crate::subagent::Task) -> AdapterCall<'_, crate::subagent::ChildTurn> {
+    fn subagent(
+        &self,
+        _task: crate::subagent::Task,
+    ) -> AdapterCall<'_, crate::subagent::ChildTurn> {
         Box::pin(async { Err(std::io::ErrorKind::Unsupported.into()) })
     }
 
