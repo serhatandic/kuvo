@@ -267,7 +267,12 @@ impl Groups {
                 continue;
             }
             let local = crate::bots::here::BotHere::read(&self.0.home.join("bots"), bot).is_some();
-            let peer = self.0.network.as_ref().and_then(|network| network.bot(bot));
+            let peer = self
+                .0
+                .network
+                .as_ref()
+                .and_then(|network| network.bot(bot))
+                .filter(|peer| peer.takes_seats);
             if !local && peer.is_none() {
                 left.insert(bot.clone(), gone.clone());
                 continue;
@@ -324,6 +329,8 @@ impl Groups {
             .map(|member| (member.id.clone(), member.name.clone()))
             .collect();
         let zone = self.zone();
+        let settings = Settings::read(&self.0.home).unwrap_or_default();
+        let clock = super::memory::Clock::new(&zone, settings.locale.as_deref());
         let chats = snapshots
             .iter()
             .map(|snapshot| snapshot.kept.as_ref())
@@ -339,6 +346,9 @@ impl Groups {
             if let Some(network) = &self.0.network
                 && let Some(peer) = network.bot(&member.id)
             {
+                if !peer.takes_seats {
+                    continue;
+                }
                 for chat in chats.iter().filter(|chat| {
                     chat.record.status == super::store::Status::Active
                         && chat.record.group.members.contains(&member.id)
@@ -359,8 +369,8 @@ impl Groups {
                                 .filter_map(|id| names.get(id).cloned())
                                 .collect(),
                         ),
-                        recap: Some(super::memory::recap(chat, &names, &zone)),
-                        transcript: Some(super::memory::transcript(chat, &names, &zone)),
+                        recap: Some(super::memory::recap(chat, &names, &clock)),
+                        transcript: Some(super::memory::transcript(chat, &names, &clock)),
                         time: chat.messages.last().map(|m| m.time.clone()),
                     };
                     // Don't send an older snapshot after source retirement
@@ -379,7 +389,7 @@ impl Groups {
             else {
                 continue;
             };
-            if let Ok(text) = super::memory::remember(&bot, &chats, &names, &zone) {
+            if let Ok(text) = super::memory::remember(&bot, &chats, &names, &clock) {
                 let _ = self.0.seats.remember(&member.id, text).await;
             }
         }
@@ -612,7 +622,9 @@ impl Groups {
             if let Some(network) = &self.0.network
                 && let Some(peer) = network.bot(bot)
             {
-                let _ = network.forget_memory(peer.key, bot, id);
+                if peer.takes_seats {
+                    let _ = network.forget_memory(peer.key, bot, id);
+                }
             } else {
                 let _ = super::memory::forget(&self.0.home, bot, id);
             }

@@ -845,6 +845,24 @@ impl Runner {
             && let Some(network) = self.network.clone()
             && let Some(peer) = network.bot(&bot)
         {
+            if !peer.takes_seats {
+                if let Ok(note) = Self::new_message(
+                    format!(
+                        "{} is on {}, which needs an update to take part.",
+                        peer.name, peer.computer
+                    ),
+                    Kind::Note,
+                    None,
+                    None,
+                ) {
+                    let _ = self.append(note);
+                }
+                if let Some(discussion) = &mut self.discussion {
+                    discussion.answered(&bot, guest, Outcome::Absent);
+                }
+                self.next();
+                return;
+            }
             self.launch_remote(peer, guest, wrap_up, split, _guest_of, network);
             return;
         }
@@ -1686,6 +1704,12 @@ impl Runner {
         if let Some(network) = self.network.clone()
             && let Some(peer) = network.bot(&task.bot)
         {
+            if !peer.takes_seats {
+                return Err(io::Error::other(format!(
+                    "{} needs an update to take part",
+                    peer.computer
+                )));
+            }
             if let Some(part) = self.task_mut(wrap_up, id) {
                 part.prompt = Some(format!("peer:{}", kuvo_wire::keys::encode(&peer.key)));
             }

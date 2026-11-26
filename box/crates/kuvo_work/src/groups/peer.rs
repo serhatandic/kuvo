@@ -30,6 +30,35 @@ const REPORT_LIMIT: usize = 64_000;
 const RETRY: Duration = Duration::from_secs(15);
 const AWAY: Duration = Duration::from_secs(45);
 const HEARTBEAT: Duration = Duration::from_secs(5);
+const ACTIVITY_EVERY: Duration = Duration::from_millis(1500);
+
+/// A busy seat can change its activity more often than the host needs it.
+/// Send the first change immediately, then keep only the newest pending one.
+#[derive(Default)]
+struct ActivityPace {
+    last: Option<tokio::time::Instant>,
+    latest: Option<Vec<Value>>,
+}
+impl ActivityPace {
+    fn offer(&mut self, activity: Vec<Value>, now: tokio::time::Instant) -> Option<Vec<Value>> {
+        self.latest = Some(activity);
+        self.take(now)
+    }
+
+    fn due(&self) -> Option<tokio::time::Instant> {
+        self.latest.as_ref()?;
+        self.last.map(|last| last + ACTIVITY_EVERY)
+    }
+
+    fn take(&mut self, now: tokio::time::Instant) -> Option<Vec<Value>> {
+        if self.due().is_some_and(|due| now < due) {
+            return None;
+        }
+        let activity = self.latest.take()?;
+        self.last = Some(now);
+        Some(activity)
+    }
+}
 const TOTAL: Duration = Duration::from_secs(660);
 const RESULT_KEPT: i64 = 15 * 60 * 1000;
 const TURN_KEPT: i64 = 24 * 60 * 60 * 1000;
@@ -43,6 +72,7 @@ pub struct PeerBot {
     pub look: Option<Value>,
     pub computer: String,
     pub key: ComputerKey,
+    pub takes_seats: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -474,7 +504,7 @@ impl Network {
                 let takes = view.advertises(&computer.key, "groups.seats");
                 view.told_agents(&computer.key)
                     .into_iter()
-                    .filter(move |agent| takes && agent.kind == AgentKind::Bot)
+                    .filter(|agent| agent.kind == AgentKind::Bot)
                     .filter_map(move |agent| {
                         Some(PeerBot {
                             id: agent.id?,
@@ -484,6 +514,7 @@ impl Network {
                             look: agent.look.and_then(|look| serde_json::to_value(look).ok()),
                             computer: computer.name.clone(),
                             key: computer.key,
+                            takes_seats: takes,
                         })
                     })
             })
@@ -1056,10 +1087,10 @@ impl Network {
             .into_iter()
             .map(|m| (m.id, m.name))
             .collect();
-        let zone = super::settings::Settings::read(&self.0.home)
-            .unwrap_or_default()
-            .zone(None);
-        let text = super::memory::remember(&bot, &refs, &names, &zone)?;
+        let settings = super::settings::Settings::read(&self.0.home).unwrap_or_default();
+        let zone = settings.zone(None);
+        let clock = super::memory::Clock::new(&zone, settings.locale.as_deref());
+        let text = super::memory::remember(&bot, &refs, &names, &clock)?;
         self.0.seats.remember(&memory.bot, text).await
     }
     fn letter_file(&self, id: &str) -> PathBuf {
@@ -1524,15 +1555,38 @@ impl Network {
         }
         let events = self.clone();
         let id = turn.id.clone();
-        let activity: Activity =
-            Arc::new(move |activity| events.state(host, &id, State::Activity { activity }));
+        let pace = Arc::new(Mutex::new(ActivityPace::default()));
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let (pending, changed) = (pace.clone(), wake.clone());
+        let activity: Activity = Arc::new(move |activity| {
+            let ready = pending
+                .lock()
+                .ok()
+                .and_then(|mut pace| pace.offer(activity, tokio::time::Instant::now()));
+            if let Some(activity) = ready {
+                events.state(host, &id, State::Activity { activity });
+            } else {
+                changed.notify_one();
+            }
+        });
         let follow = self.0.seats.answer(&seat, &prompt, &cancel, Some(activity));
         tokio::pin!(follow);
         let mut heartbeat = tokio::time::interval(HEARTBEAT);
         let said = loop {
+            let due = pace.lock().ok().and_then(|pace| pace.due());
             tokio::select! {
                 result=&mut follow=>break result,
                 _=heartbeat.tick()=>self.state(host,&turn.id,State::Working),
+                _=wake.notified()=>(),
+                _=async {
+                    if let Some(due)=due { tokio::time::sleep_until(due).await; }
+                    else { std::future::pending::<()>().await; }
+                }=>{
+                    let ready=pace.lock().ok().and_then(|mut pace|pace.take(tokio::time::Instant::now()));
+                    if let Some(activity)=ready {
+                        self.state(host,&turn.id,State::Activity { activity });
+                    }
+                }
             }
         };
         if turn.kind.scratch() {
@@ -1625,5 +1679,29 @@ impl Network {
         {
             self.state(host, id, State::Steered { message });
         }
+    }
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::*;
+
+    #[test]
+    fn a_busy_seat_sends_the_latest_activity_at_most_every_1500_ms() {
+        let mut pace = ActivityPace::default();
+        let now = tokio::time::Instant::now();
+        let one = vec![json!({"kind":"thinking","text":"one"})];
+        let two = vec![json!({"kind":"thinking","text":"two"})];
+        let writing = vec![json!({"kind":"writing"})];
+        assert_eq!(pace.offer(one.clone(), now), Some(one));
+        assert_eq!(pace.offer(two, now + Duration::from_millis(10)), None);
+        assert_eq!(
+            pace.offer(writing.clone(), now + Duration::from_millis(20)),
+            None
+        );
+        assert_eq!(pace.due(), Some(now + ACTIVITY_EVERY));
+        assert_eq!(pace.take(now + Duration::from_millis(1499)), None);
+        assert_eq!(pace.take(now + ACTIVITY_EVERY), Some(writing));
+        assert_eq!(pace.due(), None);
     }
 }
