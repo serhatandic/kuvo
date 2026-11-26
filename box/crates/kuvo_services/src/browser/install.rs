@@ -49,60 +49,68 @@ struct Package {
     #[serde(flatten)]
     expected: Expected,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BrowserSystem {
+    Mac,
+    Linux,
+    Windows,
+}
+impl BrowserSystem {
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "darwin" => Some(Self::Mac),
+            "linux" => Some(Self::Linux),
+            "win32" => Some(Self::Windows),
+            _ => None,
+        }
+    }
+    fn source(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Mac => ("darwin", MAC_PIN),
+            Self::Linux => ("linux", LINUX_PIN),
+            Self::Windows => ("win32", WINDOWS_PIN),
+        }
+    }
+}
 struct Pin {
     version: String,
     id: String,
     arch: String,
-    mac: bool,
-    linux: bool,
+    system: BrowserSystem,
     chrome: Chrome,
     packages: Vec<Package>,
 }
 impl Pin {
     fn read(real: bool) -> Result<Self, String> {
-        let system = if !real {
-            std::env::var("KUVO_BROWSER_SYSTEM")
-                .ok()
-                .filter(|s| matches!(s.as_str(), "darwin" | "linux" | "win32"))
-        } else {
-            None
-        };
-        let system = system.as_deref().unwrap_or(if cfg!(target_os = "macos") {
-            "darwin"
-        } else if cfg!(windows) {
-            "win32"
-        } else {
-            "linux"
-        });
-        let mac = match system {
-            "darwin" => true,
-            "linux" | "win32" => false,
-            other => {
-                return Err(format!(
-                    "The browser runs on Linux and macOS; this machine is {other}."
-                ));
-            }
-        };
+        let system = (!real)
+            .then(|| std::env::var("KUVO_BROWSER_SYSTEM").ok())
+            .flatten()
+            .and_then(|name| BrowserSystem::parse(&name))
+            .unwrap_or(if cfg!(target_os = "macos") {
+                BrowserSystem::Mac
+            } else if cfg!(windows) {
+                BrowserSystem::Windows
+            } else {
+                BrowserSystem::Linux
+            });
+        let (name, built_in) = system.source();
         let arch = std::env::consts::ARCH;
-        if !matches!(arch, "aarch64" | "x86_64") || (system == "win32" && arch != "x86_64") {
+        if !matches!(arch, "aarch64" | "x86_64") {
             return Err(format!(
                 "The browser runs on machines with x86-64 or ARM64 processors; this one is {arch}."
             ));
+        }
+        if system == BrowserSystem::Windows && arch != "x86_64" {
+            return Err("This build of Kuvo Code has no browser for this machine.".into());
         }
         let fixture = (!real)
             .then(|| std::env::var_os("KUVO_BROWSER_PINS"))
             .flatten()
             .and_then(|p| fs::read(p).ok())
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .and_then(|v| v.get(system).cloned());
-        let pin = fixture.unwrap_or_else(|| {
-            serde_json::from_str(match system {
-                "darwin" => MAC_PIN,
-                "win32" => WINDOWS_PIN,
-                _ => LINUX_PIN,
-            })
-            .expect("built-in browser pins")
-        });
+            .and_then(|v| v.get(name).cloned());
+        let pin = fixture
+            .unwrap_or_else(|| serde_json::from_str(built_in).expect("built-in browser pins"));
         let version = pin["chromium"]["version"]
             .as_str()
             .ok_or("No pinned browser version.")?
@@ -111,10 +119,18 @@ impl Pin {
             return Err("No pinned browser version.".into());
         }
         let hash = hex::encode(Sha256::digest(pin.to_string().as_bytes()));
-        let id = format!("{version}-{}{}", if mac { "mac-" } else { "" }, &hash[..8]);
+        let id = format!(
+            "{version}-{}{}",
+            if system == BrowserSystem::Mac {
+                "mac-"
+            } else {
+                ""
+            },
+            &hash[..8]
+        );
         let chrome =
             serde_json::from_value(pin["chromium"][arch].clone()).map_err(|e| e.to_string())?;
-        let packages = if system != "linux" {
+        let packages = if system != BrowserSystem::Linux {
             vec![]
         } else {
             serde_json::from_value(pin["packages"][arch].clone()).map_err(|e| e.to_string())?
@@ -123,8 +139,7 @@ impl Pin {
             version,
             id,
             arch: arch.into(),
-            mac,
-            linux: system == "linux",
+            system,
             chrome,
             packages,
         })
@@ -651,7 +666,7 @@ async fn install(
             (needed as f64 / 1e8).ceil() / 10.0
         )));
     }
-    if pin.linux && pin.packages.is_empty() {
+    if pin.system == BrowserSystem::Linux && pin.packages.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "This build of Kuvo Code has no browser for this machine.",
@@ -724,14 +739,14 @@ async fn install(
         None,
         &changed,
     );
-    let (folder, id, version, mac) = (
+    let (folder, id, version, system) = (
         setup.folder.clone(),
         pin.id.clone(),
         pin.version.clone(),
-        pin.mac,
+        pin.system,
     );
     tokio::task::spawn_blocking(move || {
-        put_build(&folder, &id, &version, mac, &chrome, downloaded, repair)
+        put_build(&folder, &id, &version, system, &chrome, downloaded, repair)
     })
     .await
     .map_err(io::Error::other)??;
@@ -742,7 +757,7 @@ fn put_build(
     folder: &Path,
     id: &str,
     version: &str,
-    mac: bool,
+    system: BrowserSystem,
     chrome: &Path,
     packages: Vec<(usize, PathBuf)>,
     _repair: bool,
@@ -796,7 +811,7 @@ fn put_build(
         }
         fs::rename(entry.path(), to)?;
     }
-    if mac {
+    if system == BrowserSystem::Mac {
         fs::write(bundle.join("chrome"), MAC_LAUNCHER)?;
         #[cfg(unix)]
         {
@@ -810,7 +825,7 @@ fn put_build(
         format!("{}\n", env!("CARGO_PKG_VERSION")),
     )?;
     if !has_browser(&bundle)
-        || (mac
+        || (system == BrowserSystem::Mac
             && !bundle
                 .join("Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing")
                 .is_file())
