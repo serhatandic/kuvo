@@ -37,7 +37,7 @@ impl RouteSpec for ClearRevert {
 }
 impl JsonStatus<200> for ClearRevert { type Body = Value; }
 
-pub(crate) fn register(runs: SessionRuns, feed: Feed, routes: &mut Registry) {
+pub(crate) fn register(runs: SessionRuns, feed: Feed, engine: kuvo_engine::Engine, routes: &mut Registry) {
     let undo = runs.clone();
     routes.register::<StageRevert, _, _>(Access::DesktopOrPaired, move |call| {
         let runs = undo.clone();
@@ -60,8 +60,10 @@ pub(crate) fn register(runs: SessionRuns, feed: Feed, routes: &mut Registry) {
     let as_turns = runs.clone();
     routes.register::<prompt::Spec, _, _>(Access::DesktopOrPaired, move |call| {
         let runs = as_turns.clone();
+        let engine = engine.clone();
         async move {
             let id = session_id(call.param("id"))?;
+            let _admitted = engine.admit_agent_prompt(&id).await?;
             let input = read_input(&call.body)?;
             let handoff = call.body["handoffToken"].as_str().map(str::to_owned);
             runs.prompt(id, input, handoff)

@@ -1909,7 +1909,7 @@ prefix in `agents/handover.ts` is a different feature and remains.
 | `keywords.test.ts` side questions, follow-ups, threads/events, attachments, restart, conversation deletion | A, partial | `agents-side-questions` proves a Codex one-off read-only answer, text attachment, follow-up containing an earlier answer, live thread frames, restart, explicit thread deletion and parent deletion; the parent transcript remains unchanged. It failed on the earlier Rust binary (no route) and passes on both boxes. Claude one-off and fallback model/account selection still need scenario proof, as do failed and restarted in-flight answers and limit cases. |
 | `sessions.test.ts`: repository snapshots, staged Undo, Redo, and a new message making the Undo final | A, partial | `agents-undo` runs an actual Git repository and a scripted Claude turn on both boxes. It checks a changed file and new file restored, unrelated edits and the real Git index unchanged, Redo, then a new message removing the undone transcript and starting a fresh native conversation. A second case covers a session working in a subfolder, changed ignore rules, and a nested repository. |
 | `sessions.test.ts`: Undo/Stop/file-keeping races, steering marks, cut-short turn recovery, legacy notes | A, remaining | A file operation holds only its conversation's admission and the resident waits for it before replacement; full scenario coverage, steered-message snapshots and interrupted snapshot recovery remain. |
-| `carry-agents.test.ts` (both tests); `moves-lanes.test.js` and `moves-lanes-races.test.js`; Claude native conversation and memory move cases | A, remaining | Native lane manifest, packing, placement, verification, rollback and retained copies still to port. |
+| `carry-agents.test.ts` (both tests); `moves-lanes.test.js` and `moves-lanes-races.test.js`; Claude native conversation and memory move cases | A, partial | The native chat lane is exercised by `moves`: a Codex rollout travels and resumes by its original ID, returns over the retired original, and keeps portable rows and origins; a Grok lane starts a new native conversation from the carried transcript, with a rewritten managed attachment; a Claude Code chat carries both native items and merges conflicting shared memory beside the destination's file; a second local session already using the same native conversation refuses placement without altering either original. All four cases pass on the reference and Rust. Rust units cover native discovery, portable records, hash refusal and file restoration; bot moves, queued native payloads and further races remain. |
 | Kuvo reviews and conversation handoff | C | Removed on purpose; only readers of old stored marks remain. |
 
 The history cursor lives beside each account's native state in the same
@@ -1968,3 +1968,51 @@ The adapters publish native settings only when their definitions change. The
 side-chat service has its own bounded, typed records and a change stream, with
 one-off native generation for Claude and Codex; the parent session's turn
 and transcript are not opened for writing.
+
+### Native move detail (4.6, chat lane)
+
+| Reference scenario | Class | Proof / remaining |
+|---|---|---|
+| `carry-agents.test.ts` — the agents' names and which have native files | A, partial | Only Claude Code and Codex implement native inventory and placement. The move question distinguishes a native copy from a history-only agent; Grok and Codex cases exercise each side. The complete provider identity assertion remains. |
+| `carry-agents.test.ts` — native Codex rollout on its day, another day, archived or missing | A | `native_carry::tests::codex_rollout_can_be_on_its_day_another_day_or_archived`; also the actual native movement and return in `moves`. |
+| `moves-lanes.test.js` — a bot's files/memory/native conversation and return; another managed account; a link inside or outside the bot; large bot; relay drop | A, remaining | The peer journal, plain files and internal-link wake archive are shared with existing moves. Bot admission, folder placement, remapping all its settings and the bot-specific scenarios remain. |
+| `moves-lanes.test.js` — Claude chat native files and shared memory | A | `a Claude Code chat carries its native files and merges shared memory beside existing memory`, both binaries. |
+| `moves-lanes.test.js` — an already-present conversation is not replaced | A, partial | Native identity collision with another local session is covered end-to-end; duplicate portable ID still needs its native-specific case. |
+| `moves-lanes.test.js` — path-only queued bytes | A, remaining | Managed paths in the carried transcript pass, and the same queue inventory and typed-path mapper are used. A native paused queue with path-only bytes is still to exercise. |
+| `moves-lanes-races.test.js` — changes after pack, repeated changes, receipt mismatch, interrupted relay, wrong proof | A, partial | The native lane contributes its verified transcript and file digest to the existing ownership protocol and retry comparison. Portable records tampering is refused by a real store test. Specifically native wire-race scenarios remain. |
+| `moves-lanes-races.test.js` — a non-plain native item; a missing bridge | A, remaining | Native paths are enumerated as plain files and checked before packing; the capability is advertised only after the agent store is attached. Separate refusal scenarios remain. |
+| `moves-lanes-races.test.js` — the move question, native return and source retention | A, partial | The Grok confirmation says it starts over; Codex native return proves the original file stays until then. Retention after the first local reply, and bot memory cleanup after a week, still need native scenario proof. |
+| `moves-lanes-races.test.js` — another local conversation already uses native files | A | `a move leaves another session's native conversation and the source untouched`, both binaries, including refusal reason. |
+| `moves-lanes-races.test.js` — rollback after or during placement, a changed shared memory file stays | A, partial | The destination keeps a typed list of its placements and their old files, and rollback uses the placed file's hash. Native store tests exercise restoration and memory collision; the full relay cancellation scenario remains. |
+| `moves` — held prompt, command and queue writes on restart | A / C | The held native prompt and queue regression now uses a seeded Codex conversation and real resident restart. It initially returned 200 on Rust and now returns the same 409 as the reference. The old engine command passthrough was removed in 4.7, so its assertion is superseded. |
+
+The peer worker asks the resident's own agent path for running state, queues and
+records, without leasing OpenCode for a native conversation. It freezes the
+whole discovered family before copying. Native lanes are named by the agent's
+portable file names, hashed separately from the portable transcript, and
+verified on arrival before the existing switch decision. On return, an unused
+old native file can be replaced; its old bytes stay in the placement journal
+until the switch. A local conversation still using that file refuses placement.
+The portable transcript is streamed when packing: its hash is independent of
+SQLite layout. An origin missing in an older row is filled in a bounded page
+through the usual transcript projection, once per source computer.
+
+The real side-answer case, separate from the deterministic reference comparison,
+passed on Mac on both Haiku 5.5 and GPT-6-Luna: the model read the exact codename
+from a saved transcript, and the original rows compared equal; Claude
+also kept no new native conversation transcript. The tests use only isolated
+read-only copied sign-ins and, for Codex, its existing native model catalog. A
+separate cold-catalog comparison (auth only) found 12 models on the reference
+and zero on Rust; giving Rust the same native metadata cache produces the same
+12 models. That cold picker gap belongs to the Codex catalog (4.4), not side
+questions; it is tracked separately.
+
+The native lane marker, digest, retained native inventory and remapped model
+are typed fields rather than repeated lookups in the move journal's extension
+map. The placement worker owns its lock through the final blocking disk write,
+so cancelling its waiter cannot race rollback. When no attachment paths need
+rewriting, placement keeps the portable transcript stream; rewritten rows are
+consumed rather than cloned. A later improvement is the older transfer driver's
+string-valued step field (`kuvo_peers/src/moves/driver.rs`, `waiting_basis` and
+`source_step`): it is shared with the legacy transfer protocol, so making it a
+version-compatible enum belongs with the broader transfer state cleanup.
