@@ -74,12 +74,27 @@ struct Write {
 /// already committed by a previous resident.
 pub struct ChildTurn {
     id: String,
+    store: SessionStore,
     writes: Option<mpsc::Sender<Write>>,
 }
 
 impl ChildTurn {
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    pub(crate) fn in_background(&self, background: bool) {
+        self.store.background().set_child_background(&self.id, background);
+    }
+
+    pub(crate) async fn messages(&self, messages: Messages) -> io::Result<()> {
+        let messages = serde_json::to_value(messages)?;
+        self.store.change_header(&self.id, move |header| {
+            if let Some(kuvo) = header.get_mut("metadata").and_then(|meta| meta.get_mut("kuvo")).and_then(Value::as_object_mut) {
+                kuvo.insert("messages".into(), messages);
+            }
+        }).await?;
+        Ok(())
     }
 
     pub async fn event(&self, event: TurnEvent) -> io::Result<()> {
@@ -137,7 +152,7 @@ impl ChildTurn {
                 ));
             }
             if saved.outcome().is_some() {
-                return Ok(Self { id, writes: None });
+                return Ok(Self { id, store, writes: None });
             }
         }
         if previous.is_none() {
@@ -218,7 +233,7 @@ impl ChildTurn {
             start_cancel: Default::default(),
         };
         let activity = store.background().begin_child(parent, &id, task.background);
-        let mut writer = Projection::start(store, id.clone(), agent, &input, None, None)
+        let mut writer = Projection::start(store.clone(), id.clone(), agent, &input, None, None)
             .await?
             .for_child();
         let (writes, mut inbox) = mpsc::channel::<Write>(32);
@@ -267,6 +282,7 @@ impl ChildTurn {
         });
         Ok(Self {
             id,
+            store,
             writes: Some(writes),
         })
     }

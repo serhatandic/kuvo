@@ -41,6 +41,12 @@ pub trait Agent: Adoption {
     fn probe_account(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>>;
     fn models(&self, refresh: bool) -> AdapterCall<'_, Models>;
 
+    /// A tool-free answer outside any saved conversation.
+    fn can_generate(&self) -> bool { false }
+    fn generate<'a>(&'a self, _prompt: &'a str, _model: Option<&'a crate::session::ModelRef>) -> AdapterCall<'a, String> {
+        Box::pin(async { Err(std::io::ErrorKind::Unsupported.into()) })
+    }
+
     /// Open or resume the conversation identified by this Kuvo session. After
     /// adoption this returns the thread associated with any recovered holder.
     fn open_thread(&self, _context: SessionContext) -> AdapterCall<'_, Arc<dyn Thread>> {

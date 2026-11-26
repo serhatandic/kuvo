@@ -543,6 +543,10 @@ pub trait TurnSink: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
+    fn custom_subagents(&self) -> AdapterCall<'_, crate::custom_subagents::Subagents> {
+        Box::pin(async { Ok(Default::default()) })
+    }
+
     fn subagent(&self, _task: crate::subagent::Task) -> AdapterCall<'_, crate::subagent::ChildTurn> {
         Box::pin(async { Err(std::io::ErrorKind::Unsupported.into()) })
     }
