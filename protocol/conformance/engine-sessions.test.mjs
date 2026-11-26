@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { boxBinary, isolatedEnv, openLine, readJSON, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { git, sessionOf } from "./engine.mjs";
+import { allowFixtureGit, git, sessionOf } from "./engine.mjs";
 
 const vectors = JSON.parse(fs.readFileSync(new URL("../vectors/message-parts.json", import.meta.url)));
 
@@ -1177,14 +1177,7 @@ test("linked worktrees and their subfolders are filed under their project", { ti
   const linked = path.join(here.home, "linked-tree");
   const nested = path.join(linked, "nested");
   const env = isolatedEnv(path.dirname(here.home));
-  if (process.platform === "win32") {
-    // The agent fixture keeps only System32 and its stand-in on PATH. Git for
-    // Windows isn't in System32 (unlike /usr/bin/git on Unix). Let the resident
-    // find the same Git that creates this repository, not other real agents.
-    const { execFileSync } = await import("node:child_process");
-    const gitWindows = execFileSync("where.exe", ["git.exe"], { env, encoding: "utf8" }).trim().split(/\r?\n/)[0];
-    here.env.PATH = [here.env.PATH, path.dirname(gitWindows)].join(path.delimiter);
-  }
+  allowFixtureGit(env, here.env);
   write(path.join(project, "nested", "note.txt"), "Tracked.");
   git(env, project, "init", "-q");
   git(env, project, "add", "nested/note.txt");

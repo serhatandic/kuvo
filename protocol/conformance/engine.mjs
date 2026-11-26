@@ -6,6 +6,13 @@ import path from "node:path";
 
 export const git = (env, cwd, ...args) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
 
+/** The stand-in's PATH has System32 on Windows, but Git for Windows is separate. */
+export function allowFixtureGit(env, residentEnv) {
+  if (process.platform !== "win32") return;
+  const executable = execFileSync("where.exe", ["git.exe"], { env, encoding: "utf8" }).trim().split(/\r?\n/)[0];
+  residentEnv.PATH = [residentEnv.PATH, path.dirname(executable)].join(path.delimiter);
+}
+
 export async function standInEngine(root, env, { worktreeRoot = path.join(root, "worktrees") } = {}) {
   // Its sessions (`given.session`), which run, its sign-ins, and every request it got.
   const engine = { sessions: [], models: [], providers: [], integrations: [], defaultModel: null, messages: new Map(), permissions: new Map(), forms: new Map(), inboxes: new Map(), interrupted: [], running: new Set(), credentials: [], asked: [], made: 0, worktrees: 0, projects: new Map(), refuseDeletes: new Set() };
