@@ -111,6 +111,13 @@ pub(super) fn supports_moves(view: &View, key: &str, checkpointed: bool) -> bool
             }))
 }
 
+pub(super) fn supports_agent_moves(view: &View, key: &str) -> bool {
+    view.announced
+        .get(key)
+        .and_then(|entry| entry.features.as_ref())
+        .is_none_or(|features| features.iter().any(|feature| feature == "moves.agents"))
+}
+
 pub(super) fn needs_update(name: &str) -> String {
     format!("{name} needs a newer Kuvo Code before things can move to or from it.")
 }
@@ -320,6 +327,10 @@ struct Stays {
     sessions: usize,
     #[serde(skip_serializing_if = "zero")]
     asks: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent: Option<bool>,
+    #[serde(rename = "startsOver", skip_serializing_if = "Option::is_none")]
+    starts_over: Option<&'static str>,
 }
 
 fn zero(count: &usize) -> bool {
@@ -382,7 +393,12 @@ fn stays_here(view: &View, run: &Path, root: &str) -> Stays {
             })
             .count()
     });
-    Stays { sessions, asks }
+    Stays {
+        sessions,
+        asks,
+        agent: None,
+        starts_over: None,
+    }
 }
 
 pub(crate) fn register_start(
@@ -392,31 +408,33 @@ pub(crate) fn register_start(
     engine: kuvo_engine::Engine,
 ) {
     let look = peers.clone();
+    let mover = driver.clone();
     registry.register::<get_kuvo_moves_places::Spec, _, _>(Access::Any, move |call| {
         let look = look.clone();
         let engine = engine.clone();
+        let mover=mover.clone();
         async move {
             let id = query(&call.request.path, "id").filter(|id| !id.is_empty());
             let kind = query(&call.request.path, "kind").and_then(|kind| serde_json::from_value::<super::Kind>(kind.into()).ok());
             let (Some(id), Some(kind)) = (id, kind) else {
                 return Err(Refusal::new(StatusCode::BAD_REQUEST, "Say what: ?kind=bot|chat|group&id=…"));
             };
-            if kind != super::Kind::Chat {
-                return Err(Refusal::new(StatusCode::NOT_FOUND, "It isn’t on this computer any more."));
-            }
-            let session = super::driver::chat(&engine, &look.run, &id).await.map_err(|_| Refusal::new(
-                StatusCode::NOT_FOUND, "It isn’t on this computer any more.",
-            ))?;
-            let what = super::driver::chat_name(&session);
+            let super::driver::Subject{root,name:what,lane,model,project_refusal:project,group_members}=mover.subject(&engine,&look.run,kind,&id).await.map_err(|error|if kind==super::Kind::Group{error}else{Refusal::new(StatusCode::NOT_FOUND,"It isn’t on this computer any more.")})?;
+            let group=kind==super::Kind::Group;
             let view = look.view();
             let source = plain_name(&view.roster.name);
             let moving = journals(&look.run).map_err(format_refusal)?.iter().any(|row| row.live() && row.covers(&id));
-            let background = super::background::refusal(&look.run, [id.as_str()], &what, look.now());
-            let stays = stays_here(&view, &look.run, &id);
-            let busy = match engine.session_move().await {
-                Ok(engine) => engine.running(&id).await.unwrap_or(false),
+            let background = if group{None}else{super::background::refusal(&look.run, [root.as_str()], &what, look.now())};
+            let mut stays = if group{Stays{sessions:0,asks:0,agent:None,starts_over:None}}else{stays_here(&view, &look.run, &root)};
+            if lane {
+                let provider=model.as_ref().map(|model|model.provider.as_str()).unwrap_or_default();
+                stays.starts_over=kuvo_agents::accounts::Provider::of_model(provider).and_then(|provider|(!matches!(provider.kind,kuvo_agents::accounts::AgentKind::Claude|kuvo_agents::accounts::AgentKind::Codex)).then_some(provider.kind.display_name()));
+                if stays.starts_over.is_none(){stays.agent=Some(true);}
+            }
+            let busy=if group{false}else if lane {engine.agent_move().expect("agent conversation").running(&root)}else{match engine.session_move().await {
+                Ok(engine) => engine.running(&root).await.unwrap_or(false),
                 Err(_) => false,
-            };
+            }};
             let waits = if busy { " A turn is running. The move waits up to a minute for it to finish." } else { "" };
             let trash = if is_mac(&look.run) { "the Trash" } else { "Kuvo Code’s trash folder" };
             let accepted = checkpointed(&look.run);
@@ -425,17 +443,23 @@ pub(crate) fn register_start(
                 let entry = view.announced.get(&key);
                 let shown = plain_name(&peer.name);
                 let name = if !shown.is_empty() { &shown } else if peer.kind == crate::session::ComputerKind::Mac { "Mac" } else { "Machine" };
-                let why = if moving { Some((super::driver::MOVING.into(), "Moving already")) }
+                let why = if let Some(project)=&project {Some((project.clone(),if group{"Moving already"}else{"Works in a project"}))} else if moving { Some((super::driver::MOVING.into(), "Moving already")) }
                     else if let Some(reason) = &background { Some((reason.clone(), "Running something")) }
-                    else if !supports_moves(&view, &key, accepted) {
+                    else if !supports_moves(&view, &key, accepted) || lane && !supports_agent_moves(&view,&key) || group&&!view.advertises(&peer.key,"groups.seats") {
                         Some((needs_update(if view.local_work_admitted() { name } else { "This computer" }), "Needs a newer Kuvo Code"))
                     } else if view.reach.peer_is_away(&key, entry.and_then(|entry| entry.heard), look.now()) {
                         Some((format!("{name} isn’t connected. Connect to it, then try again."), "Can’t be reached"))
-                    } else { None };
+                    } else if let (Some(members),Some(port))=(group_members.as_ref(),mover.groups()) && !super::driver::group_bots_can_go(&view,peer,members,port) {Some((super::driver::group_bots_refusal(&what,name),"Its bots don’t all live there"))} else { None };
                 if let Some((why, note)) = why {
                     json!({"key":key,"name":name,"kind":peer.kind,"ok":false,"why":why,"note":note})
+                } else if group {
+                    let mac=if peer.kind==crate::session::ComputerKind::Mac{" The group runs while that Mac is on."}else{""};
+                    json!({"key":key,"name":name,"kind":peer.kind,"ok":true,"confirm":{"title":format!("Move {what} to {name}?"),"label":"Move","message":format!("Its messages and meeting move with it. Its bots stay where they are.{mac} The meeting pauses during the move. The group opens on the new computer after the move.")}})
                 } else {
-                    let mut message = format!("Its conversation and wake-ups move with it.{waits} New messages and wake-ups wait during the move.");
+                    let first=if kind==super::Kind::Bot{"Its memory, files, wake-ups and conversation move with it."}else{"Its conversation and wake-ups move with it."};
+                    let mut message = format!("{first}{waits} New messages and wake-ups wait during the move.");
+                    if let Some(agent)=stays.starts_over {message.push_str(&format!(" {agent} starts a new conversation there with what was said so far."));}
+                    if stays.agent==Some(true){message.push_str(&format!(" A copy of the coding agent’s conversation stays on {source} until a week after it first runs on {name}."));}
                     if stays.sessions != 0 {
                         message.push_str(&format!(" Sessions it started stay on {source}. It can still reach them from {name}."));
                     }
@@ -444,12 +468,12 @@ pub(crate) fn register_start(
                     }
                     message.push_str(&format!(" Vault items, integrations and browser sign-ins stay on {source}. The original goes to {trash} on {source}."));
                     json!({"key":key,"name":name,"kind":peer.kind,"ok":true,"confirm": {
-                        "title":format!("Move {what} to {name}?"), "label":"Move",
+                        "title":if kind==super::Kind::Bot{format!("Move “{what}” to {name}?")}else{format!("Move {what} to {name}?")}, "label":"Move",
                         "message":message,
                     }})
                 }
             }).collect();
-            let answer = if stays.sessions != 0 || stays.asks != 0 {
+            let answer = if stays.sessions != 0 || stays.asks != 0 || stays.agent.is_some() || stays.starts_over.is_some() {
                 json!({"places":places, "stays":stays})
             } else {
                 json!({"places":places})

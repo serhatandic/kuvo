@@ -62,7 +62,7 @@ pub(super) fn scrub_engine(path: &Path, restoring: bool, moved: &[String]) -> Re
 }
 
 pub(super) fn transcript(path: &Path, copy: &Path) -> Result<()> {
-    let db = open_index(path, Duration::from_secs(1))?;
+    let db = kuvo_store::sqlite::open_agent_index(path, Duration::from_secs(1))?;
     let mut query =
         db.prepare("SELECT body FROM message WHERE body IS NOT NULL ORDER BY position")?;
     let mut rows = query.query([])?;

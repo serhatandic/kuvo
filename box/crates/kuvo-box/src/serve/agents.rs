@@ -11,6 +11,7 @@ use kuvo_agents::{
     acp::AcpFactory,
     claude::{ClaudeFactory, adopt_console_folder},
     codex::CodexFactory,
+    cursor::CursorFactory,
     resident::ResidentAgents,
     roster::Factory,
     runtime::Runtime,
@@ -119,11 +120,16 @@ pub(super) async fn factories(
             acp(AgentKind::OpenCode)
         }
     };
+    let cursor: Arc<dyn Factory> = Arc::new(
+        CursorFactory::new(home.clone(), binary.clone(), Some(relay.clone()))
+            .with_feed(feed.clone()),
+    );
     let claude: Arc<dyn Factory> =
         Arc::new(ClaudeFactory::new(home, binary).with_feed(feed.clone()));
     HashMap::from([
         (AgentKind::Claude, claude),
         (AgentKind::Codex, codex),
+        (AgentKind::Cursor, cursor),
         (AgentKind::Grok, grok),
         (AgentKind::Antigravity, antigravity),
         (AgentKind::OpenCode, opencode),
@@ -136,6 +142,17 @@ pub(super) struct Models {
 }
 
 impl AgentModelSource for Models {
+    fn signed_out_name<'a>(&'a self, provider: &'a str) -> CatalogRead<'a, Option<String>> {
+        Box::pin(async move {
+            let Some(provider) = Provider::of_model(provider) else { return Ok(None) };
+            let roster = self.agents.roster();
+            let Some(entry) = roster.find(&provider) else { return Ok(None) };
+            let Ok(status) = entry.status(false).await else { return Ok(None) };
+            Ok((provider.kind.in_accounts() && status.installed && !status.signed_in)
+                .then(|| provider.kind.display_name().to_owned()))
+        })
+    }
+
     fn catalog(&self, refresh: bool) -> CatalogRead<'_, AgentCatalog> {
         Box::pin(async move {
             let roster = self.agents.roster();

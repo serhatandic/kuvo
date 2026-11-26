@@ -40,6 +40,32 @@ fn main() -> ExitCode {
 fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let word = |index: usize| args.get(index).and_then(|part| part.to_str());
+    #[cfg(all(windows, feature = "agent-runtime-fixture"))]
+    if (word(0), args.len()) == (Some("fixture-write"), 2) {
+        use std::{
+            io::Read,
+            path::{Component, Path},
+        };
+        let root = PathBuf::from(env::var_os("KUVO_HOME").ok_or("Expected fixture home")?)
+            .canonicalize()?;
+        let temporary = PathBuf::from(env::var_os("TEMP").ok_or("Expected fixture temporary folder")?)
+            .canonicalize()?;
+        let relative = Path::new(&args[1]);
+        if root == temporary || root.parent().is_none() || root.parent() != temporary.parent()
+            || relative.as_os_str().is_empty()
+            || !relative.components().all(|part| matches!(part, Component::Normal(_)))
+        {
+            return Err("Expected a file in a scratch fixture home.".into());
+        }
+        let target = root.join(relative);
+        if !target.parent().ok_or("Expected a file")?.canonicalize()?.starts_with(&root) {
+            return Err("Expected a file in a scratch fixture home.".into());
+        }
+        let mut bytes = Vec::new();
+        io::stdin().read_to_end(&mut bytes)?;
+        kuvo_store::files::write_atomic(&target, &bytes)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let _release = if matches!(word(0), Some("serve" | "keep" | "hold" | "mcp")) {
         env::var_os("KUVO_HOME")
             .filter(|home| std::path::Path::new(home).is_absolute())

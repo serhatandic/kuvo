@@ -11,6 +11,8 @@ import { boxBinary, isolatedEnv, openLine, readJSON, request, scratch, until, wr
 import { bench as conformanceBench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
+import { scriptedCodex, seedCodexSession, standInCodex } from "./codex.mjs";
+import { headers as agentHeaders, claudeEnvironment, seedSession as seedClaudeSession } from "./claude.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
 
 test("the move driver parks when there are no transfer journals", { timeout: 30000 }, async t => {
@@ -279,35 +281,35 @@ function cutMoveMail(relay, opens, source, destination, main, member) {
   };
 }
 
-test("a held move fences prompt, command, and queue writes after a restart", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
-  const here = await computer("write-fence");
+// The old engine command passthrough was removed; its held-conversation prompt and queue fence remains.
+test("a held move fences agent prompt and queue writes after a restart", { timeout: 120000, skip: boxBinary().typescript && process.platform === "win32" }, async t => {
+  const codex = await scriptedCodex();
+  t.after(() => codex.close());
   const id = "ses_heldWrite";
-  here.engine.sessions.push(sessionOf({ id, directory: path.join(here.home, "chats") }));
-  const pathToJournal = path.join(here.home, "run/moves/mov_writeFence.json");
+  codex.seed(id);
+  const pathToJournal = path.join(codex.home, "run/moves/mov_writeFence.json");
   const journal = { formatVersion: 1, id: "mov_writeFence", role: "to", stage: "copying", kind: "chat", thing: id,
     from: "other", to: "local", peer: "other", sessions: [id], started: Date.now(), safeSwitch: true,
-    complete: true, setUpAt: Date.now() };
+    complete: true, setUpAt: Date.now(), lane: true };
   write(pathToJournal, JSON.stringify(journal));
-  const first = here.start();
-  await first.ready();
-  await first.stop();
-  const restarted = await here.start().ready();
-  const engine = "api/session/" + id;
+  await codex.start();
+  await codex.stop();
+  const restarted = await codex.start();
+  const prompt = codex.route(id) + "/prompt";
   const kuvo = "kuvo/sessions/" + id;
   const moving = "This record is held while its owner changes.";
-  for (const [route, body] of [[engine + "/prompt", { text: "Held" }],
-    [engine + "/command", { command: "test" }], [kuvo + "/queue/resume", {}],
-    [kuvo + "/send", { id: "msg_refused", words: "Do not write this while held." }]]) {
-    const reply = await request(restarted, "POST", route, body);
-    assert.equal(reply.status, 409, reply.text);
+  for (const [route, body] of [[prompt, { id: "msg_held", text: "Held" }],
+    [kuvo + "/queue/resume", {}], [kuvo + "/send", { id: "msg_refused", words: "Do not write this while held." }]]) {
+    const reply = await request(restarted, "POST", route, body, agentHeaders);
+    assert.equal(reply.status, 409, `${route}: ${reply.text}`);
     assert.equal(reply.json.message, moving, route);
   }
-  assert.ok(!here.engine.asked.some(call => call.method === "POST" && call.path.startsWith("/" + engine)));
+  assert.deepEqual(codex.sent("turn/start"), []);
   fs.unlinkSync(pathToJournal);
-  const unheld = await request(restarted, "POST", engine + "/prompt", { id: "msg_afterFence", text: "Released" });
+  const unheld = await request(restarted, "POST", prompt, { id: "msg_afterFence", text: "Released" }, agentHeaders);
   assert.equal(unheld.status, 200, unheld.text);
-  assert.equal(here.engine.messages.get(id)?.[0]?.id, "msg_afterFence");
+  const rows = await codex.idles(id);
+  assert.equal(rows.find(row => row.type === "user")?.id, "msg_afterFence");
 });
 
 test("a moving or moved conversation fences session actions and live ask replies", { timeout: 45000 }, async t => {
@@ -740,11 +742,13 @@ test("unlinking a destination with an unheard switch receipt leaves the source h
 });
 
 async function readyToMove(resident, session, peer) {
+  let last;
   await until(async () => {
     const reply = await request(resident, "GET", "kuvo/moves/places?kind=chat&id=" + session);
     assert.equal(reply.status, 200, reply.text);
+    last = reply.text;
     return reply.json.places.some(place => place.key === peer.key && place.ok);
-  }, () => `The move to ${peer.name} did not become available`, 15000, 100);
+  }, () => `The move to ${peer.name} did not become available: ${last}`, 15000, 100);
 }
 
 // Observe the durable outcome and the removal of the active journal. A receipt
@@ -770,9 +774,339 @@ async function moveRetired(computer, id, logs, wait = 20000) {
     });
   } catch (error) {
     const active = fs.existsSync(journal) ? readJSON(journal) : null;
-    throw new Error(`The move ${id} did not settle (${active?.stage}/${active?.step}, generation ${active?.generation})\n${logs()}`, { cause: error });
+    let remaining = [];
+    if (active?.lane) {
+      const source = path.join(computer.home, "agents/sessions", active.thing);
+      try { remaining = fs.readdirSync(source); } catch {}
+    }
+    throw new Error(`The move ${id} did not settle (${active?.stage}/${active?.step}, generation ${active?.generation})\nRemaining conversation files: ${remaining.join(", ")}\n${logs()}`, { cause: error });
   }
 }
+
+test("a Codex conversation brings its native rollout and portable rows to another computer", {
+  timeout: 180000, skip: boxBinary().typescript && process.platform === "win32",
+}, async t => {
+  const { computer, relay } = await conformanceBench(t, { agents: true });
+  const configure = folder => {
+    const root = path.join(folder, "account");
+    standInCodex(root);
+    return { CODEX_HOME: path.join(root, ".codex"), KUVO_CODEX_ROOT: root };
+  };
+  const binary = boxBinary();
+  const source = await computer("native-source", binary, configure);
+  const target = await computer("native-target", binary, configure);
+  const { main, member } = seedPeerSetup(source.home, relay.url);
+  seedPeerSetup(target.home, relay.url, 2);
+  const id = "ses_nativeMove", native = "0198a3c2-1111-4abc-8def-000000000001";
+  const chats = path.join(source.home, "chats");
+  fs.mkdirSync(chats, { recursive: true });
+  seedCodexSession(source.home, id, { directory: chats, state: { codexThread: native }, metadata: { kuvo: { chat: chats } } });
+  const folder = path.join(source.home, "agents/sessions", id);
+  write(path.join(folder, "agent.json"), JSON.stringify({ threads: { "codex-cli": { state: { codexThread: native }, seen: "msg_first" } } }));
+  write(path.join(folder, "messages.json"), JSON.stringify([{ type: "user", id: "msg_first", text: "Our first request", time: { created: 1 } }]));
+  const relative = path.join("sessions", "2025", "11", "07", `rollout-2025-11-07T00-00-00-${native}.jsonl`);
+  const rollout = JSON.stringify({ type: "session_meta", payload: { id: native, cwd: chats } }) + "\n";
+  write(path.join(source.env.CODEX_HOME, relative), rollout);
+  const srcProcess = source.start(), targetProcess = target.start();
+  const [src, dest] = await Promise.all([srcProcess.ready(), targetProcess.ready()]);
+  await until(() => {
+    try { return readJSON(path.join(source.home, "run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers"); }
+    catch { return false; }
+  }, "The source did not hear from the destination", 15000);
+  await readyToMove(src, id, member);
+  const begun = await request(src, "POST", "kuvo/moves", { kind: "chat", id, to: member.key, receipt: true });
+  assert.equal(begun.status, 202, begun.text);
+  const movement = begun.json.move.id;
+  const result = await until(async () => {
+    const response = await request(src, "GET", "kuvo/moves/receipt?id=" + movement);
+    return ["done", "failed"].includes(response.json?.state) && response.json;
+  }, () => srcProcess.log() + "\n" + targetProcess.log(), 60000);
+  assert.equal(result.state, "done", JSON.stringify(result));
+  await moveRetired(source, movement, () => srcProcess.log() + "\n" + targetProcess.log());
+  assert.equal(fs.readFileSync(path.join(target.env.CODEX_HOME, relative), "utf8"), rollout);
+  assert.equal(fs.existsSync(folder), false);
+  const placed = await request(dest, "GET", `kuvo/agents/api/session/${id}`, undefined, agentHeaders);
+  assert.equal(placed.status, 200, placed.text);
+  const header = placed.json.data ?? placed.json;
+  assert.equal(header.location.directory, path.join(target.home, "chats"));
+  const rows = await target.agents.rows(dest, id);
+  assert.equal(rows.find(row => row.id === "msg_first")?.text, "Our first request");
+  assert.equal(rows.find(row => row.id === "msg_first")?.time.origin, main.key);
+  const sent = await request(dest, "POST", `kuvo/agents/api/session/${id}/prompt`, { id: "msg_second", text: "Carry on" }, agentHeaders);
+  assert.equal(sent.status, 200, sent.text);
+  const heard = path.join(target.env.HOME, "codex-heard.jsonl");
+  const resumed = await until(() => {
+    try { return fs.readFileSync(heard,"utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)).find(line => line.message?.method === "thread/resume"); }
+    catch { return false; }
+  }, () => targetProcess.log(), 20000);
+  assert.equal(resumed.message.params.threadId, native);
+  await until(async () => (await target.agents.rows(dest, id)).some(row => row.type === "idle"), "The native turn did not end.");
+  assert.equal(fs.readFileSync(path.join(source.env.CODEX_HOME, relative), "utf8"), rollout, "The retained native conversation went too soon.");
+  const later = rollout + JSON.stringify({ type: "fixture", text: "New turn" }) + "\n";
+  write(path.join(target.env.CODEX_HOME, relative), later);
+  await readyToMove(dest, id, main);
+  const back = await request(dest, "POST", "kuvo/moves", { kind: "chat", id, to: main.key, receipt: true });
+  assert.equal(back.status, 202, back.text);
+  const returned = await until(async () => {
+    const response = await request(dest, "GET", "kuvo/moves/receipt?id=" + back.json.move.id);
+    return ["done", "failed"].includes(response.json?.state) && response.json;
+  }, () => targetProcess.log() + "\n" + srcProcess.log(), 60000);
+  assert.equal(returned.state, "done", JSON.stringify(returned));
+  await moveRetired(target, back.json.move.id, () => targetProcess.log() + "\n" + srcProcess.log());
+  const closed = fs.readFileSync(heard, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line))
+    .some(line => line.message?.method === "thread/unsubscribe" && line.message.params?.threadId === native);
+  assert.ok(closed, "The source's native conversation was not closed before carrying it back.");
+  assert.equal(fs.readFileSync(path.join(source.env.CODEX_HOME, relative), "utf8"), later);
+  assert.match((await source.agents.rows(src, id)).find(row => row.id === "msg_second")?.text ?? "", /^Carry on(?:\n|$)/);
+});
+
+test("an agent without portable native files starts from the carried transcript and attachment", {
+  timeout: 120000, skip: boxBinary().typescript && process.platform === "win32",
+}, async t => {
+  const { computer, relay } = await conformanceBench(t, { agents: true });
+  const source = await computer("handover-source"), target = await computer("handover-target");
+  const { member } = seedPeerSetup(source.home, relay.url);
+  seedPeerSetup(target.home, relay.url, 2);
+  const id = "ses_handoverMove";
+  const chats = path.join(source.home, "chats");
+  fs.mkdirSync(chats, { recursive: true });
+  const attachment = path.join(source.home, "attachments", id, "input.txt");
+  write(attachment, "Carried bytes");
+  source.agents.seed(id, {
+    directory: chats, metadata: { kuvo: { chat: chats } }, state: { acpSession: "native-before", acpInstructed: true },
+    messages: [{ type: "user", id: "msg_first", text: "Earlier question", files: [{ name: "input.txt", mime: "text/plain", source: { type: "uri", uri: pathToFileURL(attachment).href } }] },
+      { type: "assistant", id: "msg_reply", content: [{ type: "text", text: "Earlier answer" }] }],
+  });
+  const srcProcess = source.start(), targetProcess = target.start();
+  const [src, dest] = await Promise.all([srcProcess.ready(), targetProcess.ready()]);
+  await until(() => {
+    try { return readJSON(path.join(source.home, "run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers"); }
+    catch { return false; }
+  }, "The source did not hear from the destination", 15000);
+  await readyToMove(src, id, member);
+  const places = await request(src, "GET", "kuvo/moves/places?kind=chat&id=" + id);
+  assert.equal(places.json.stays?.startsOver, "Grok", places.text);
+  const begun = await request(src, "POST", "kuvo/moves", { kind: "chat", id, to: member.key, receipt: true });
+  assert.equal(begun.status, 202, begun.text);
+  const movement = begun.json.move.id;
+  const result = await until(async () => {
+    const response = await request(src, "GET", "kuvo/moves/receipt?id=" + movement);
+    return ["done", "failed"].includes(response.json?.state) && response.json;
+  }, () => srcProcess.log() + "\n" + targetProcess.log(), 60000);
+  assert.equal(result.state, "done", JSON.stringify(result));
+  await moveRetired(source, movement, () => srcProcess.log() + "\n" + targetProcess.log());
+  const rows = await target.agents.rows(dest, id);
+  const input = rows.find(row => row.id === "msg_first");
+  assert.equal(input?.text, "Earlier question");
+  const uri = input.files[0].source.uri;
+  const local = fileURLToPath(uri);
+  assert.ok(local.startsWith(path.join(target.home, "attachments", id) + path.sep), local);
+  assert.equal(fs.readFileSync(local, "utf8"), "Carried bytes");
+  const next = await request(dest, "POST", `kuvo/agents/api/session/${id}/prompt`, { id: "msg_next", text: "Continue" }, agentHeaders);
+  assert.equal(next.status, 200, next.text);
+  const prompt = await until(() => target.agents.prompts().at(-1), () => targetProcess.log(), 20000);
+  assert.match(prompt, /Earlier question/);
+  assert.match(prompt, /Earlier answer/);
+  assert.match(prompt, /Continue/);
+  assert.ok(target.agents.sent("session/new").length >= 1);
+});
+
+test("a Claude Code chat carries its native files and merges shared memory beside existing memory", {
+  timeout: 120000, skip: boxBinary().typescript && process.platform === "win32",
+}, async t => {
+  const { computer, relay } = await conformanceBench(t, { agents: true });
+  const binary = boxBinary();
+  const configure = folder => claudeEnvironment(binary, path.join(folder,"box"), isolatedEnv(folder), { turns: true });
+  const source = await computer("claude-chat-source", binary, configure), target = await computer("claude-chat-target", binary, configure);
+  const { member } = seedPeerSetup(source.home, relay.url);
+  seedPeerSetup(target.home, relay.url, 2);
+  const id = "ses_claudeMove", native = "0198a3c2-1111-4abc-8def-000000000002";
+  const chats = path.join(source.home,"chats"), newChats = path.join(target.home,"chats");
+  const project = (computer, directory) => path.join(computer.env.HOME,".claude","projects",directory.replace(/[^a-zA-Z0-9]/g,"-"));
+  fs.mkdirSync(chats,{recursive:true});
+  seedClaudeSession(source.home,id,{directory:chats,model:"opus"});
+  write(path.join(source.home,"agents/sessions",id,"agent.json"),JSON.stringify({threads:{"claude-code":{state:{claudeSession:native,claudeStarted:true}}}}));
+  const original = project(source,chats), placed = project(target,newChats);
+  const nativeText=JSON.stringify({type:"user",cwd:chats})+"\n";
+  write(path.join(original,native+".jsonl"),nativeText);
+  write(path.join(original,native,"subagents","task.jsonl"),"{}\n");
+  write(path.join(original,"memory","MEMORY.md"),"From the source.\n");
+  write(path.join(original,"memory","only-source.md"),"Remember this.\n");
+  write(path.join(placed,"memory","MEMORY.md"),"Keep the destination's memory.\n");
+  const srcProcess=source.start(), targetProcess=target.start();
+  const [src,dest]=await Promise.all([srcProcess.ready(),targetProcess.ready()]);
+  await until(()=>{try{return readJSON(path.join(source.home,"run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers");}catch{return false;}},"The source did not hear from the destination",15000);
+  await readyToMove(src,id,member);
+  const begun=await request(src,"POST","kuvo/moves",{kind:"chat",id,to:member.key,receipt:true});
+  assert.equal(begun.status,202,begun.text);
+  const movement=begun.json.move.id;
+  const result=await until(async()=>{const response=await request(src,"GET","kuvo/moves/receipt?id="+movement);return ["done","failed"].includes(response.json?.state)&&response.json;},()=>srcProcess.log()+"\n"+targetProcess.log(),60000);
+  assert.equal(result.state,"done",JSON.stringify(result));
+  await moveRetired(source,movement,()=>srcProcess.log()+"\n"+targetProcess.log());
+  assert.equal(fs.readFileSync(path.join(placed,native+".jsonl"),"utf8"),nativeText);
+  assert.equal(fs.readFileSync(path.join(placed,native,"subagents","task.jsonl"),"utf8"),"{}\n");
+  assert.equal(fs.readFileSync(path.join(placed,"memory","MEMORY.md"),"utf8"),"Keep the destination's memory.\n");
+  assert.equal(fs.readFileSync(path.join(placed,"memory","only-source.md"),"utf8"),"Remember this.\n");
+  const beside=fs.readdirSync(path.join(placed,"memory")).find(name=>/^moved-.*-MEMORY\.md$/.test(name));
+  assert.ok(beside);
+  assert.equal(fs.readFileSync(path.join(placed,"memory",beside),"utf8"),"From the source.\n");
+  const info=await request(dest,"GET",`kuvo/agents/api/session/${id}`,undefined,agentHeaders);
+  assert.equal(info.status,200,info.text);
+  assert.equal((info.json.data??info.json).metadata?.kuvo?.chat,newChats);
+  assert.equal((info.json.data??info.json).time.updated,1);
+});
+
+test("a move leaves another session's native conversation and the source untouched", {
+  timeout: 120000, skip: boxBinary().typescript && process.platform === "win32",
+},async t=>{
+  const {computer,relay}=await conformanceBench(t,{agents:true});
+  const binary=boxBinary(),configure=folder=>{
+    const root=path.join(folder,"account");standInCodex(root);
+    return {CODEX_HOME:path.join(root,".codex"),KUVO_CODEX_ROOT:root};
+  };
+  const source=await computer("collision-source",binary,configure),target=await computer("collision-target",binary,configure);
+  const {member}=seedPeerSetup(source.home,relay.url);seedPeerSetup(target.home,relay.url,2);
+  const moving="ses_nativeCollision",local="ses_nativeLocal",native="0198a3c2-1111-4abc-8def-000000000003";
+  const relative=path.join("sessions","2025","11","07",`rollout-2025-11-07T00-00-00-${native}.jsonl`);
+  for(const [computer,id,text] of [[source,moving,"source"],[target,local,"destination"]]){
+    const chats=path.join(computer.home,"chats");fs.mkdirSync(chats,{recursive:true});
+    seedCodexSession(computer.home,id,{directory:chats,state:{codexThread:native}});
+    write(path.join(computer.env.CODEX_HOME,relative),JSON.stringify({text})+"\n");
+  }
+  const srcProcess=source.start(),targetProcess=target.start();const [src,dest]=await Promise.all([srcProcess.ready(),targetProcess.ready()]);
+  await until(()=>{try{return readJSON(path.join(source.home,"run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers");}catch{return false;}},"The source did not hear from the destination",15000);
+  await readyToMove(src,moving,member);
+  const begun=await request(src,"POST","kuvo/moves",{kind:"chat",id:moving,to:member.key,receipt:true});assert.equal(begun.status,202,begun.text);
+  const movement=begun.json.move.id;
+  const result=await until(async()=>{const response=await request(src,"GET","kuvo/moves/receipt?id="+movement);return ["done","failed"].includes(response.json?.state)&&response.json;},()=>srcProcess.log()+"\n"+targetProcess.log(),60000);
+  assert.equal(result.state,"failed",JSON.stringify(result));
+  assert.match(result.message,/conversation.*already/i);
+  assert.ok(fs.existsSync(path.join(source.home,"agents/sessions",moving,"session.json")));
+  assert.ok(fs.existsSync(path.join(target.home,"agents/sessions",local,"session.json")));
+  assert.ok(!fs.existsSync(path.join(target.home,"agents/sessions",moving,"session.json")));
+  for(const [computer,text] of [[source,"source"],[target,"destination"]])assert.deepEqual(JSON.parse(fs.readFileSync(path.join(computer.env.CODEX_HOME,relative),"utf8")),{text});
+});
+
+test("a native conversation keeps its paused path-only queued attachment on the destination", {
+  timeout: 120000, skip: boxBinary().typescript && process.platform === "win32",
+}, async t => {
+  const { computer, relay } = await conformanceBench(t, { agents: true });
+  const source = await computer("native-queue-source"), target = await computer("native-queue-target");
+  const { member } = seedPeerSetup(source.home, relay.url);
+  seedPeerSetup(target.home, relay.url, 2);
+  const id = "ses_nativeQueue", item = "msg_nativeBinary", data = Buffer.of(0, 255, 99);
+  const directory = path.join(source.home, "chats");
+  fs.mkdirSync(directory, { recursive: true });
+  source.agents.seed(id, { directory, metadata: { kuvo: { chat: directory } } });
+  const srcProcess = source.start(), targetProcess = target.start();
+  const [src, dest] = await Promise.all([srcProcess.ready(), targetProcess.ready()]);
+  const route = `kuvo/sessions/${id}`;
+  assert.equal((await request(src, "POST", route + "/stop")).status, 200);
+  const queued = await request(src, "POST", route + "/queue/add", { id: item, text: "Keep this native attachment", files: [{ name: "native.lock", uri: "data:application/octet-stream;base64," + data.toString("base64") }] });
+  assert.equal(queued.status, 200, queued.text);
+  assert.equal(queued.json.waits, true, queued.text);
+  await readyToMove(src, id, member);
+  const begun = await request(src, "POST", "kuvo/moves", { kind: "chat", id, to: member.key, receipt: true });
+  assert.equal(begun.status, 202, begun.text);
+  const movement = begun.json.move.id;
+  const result = await until(async () => { const response = await request(src, "GET", "kuvo/moves/receipt?id=" + movement); return ["done", "failed"].includes(response.json?.state) && response.json; }, () => srcProcess.log() + "\n" + targetProcess.log(), 60000);
+  assert.equal(result.state, "done", JSON.stringify(result));
+  await moveRetired(source, movement, () => srcProcess.log() + "\n" + targetProcess.log());
+  const waiting = await request(dest, "GET", route + "/queue");
+  assert.equal(waiting.status, 200, waiting.text);
+  assert.equal(waiting.json.waiting[0]?.id, item);
+  assert.equal(waiting.json.paused, true);
+  const pending = readJSON(path.join(target.home, "run", "waiting", item + ".json"));
+  const file = pending.text.split("\n").find(line => line.endsWith(path.sep + "native.lock"));
+  assert.ok(file?.startsWith(path.join(target.home, "attachments") + path.sep), pending.text);
+  const opened = await request(dest, "GET", `kuvo/file?withMode=1&uri=${encodeURIComponent(pathToFileURL(file).href)}`);
+  assert.equal(opened.status, 200, opened.text);
+  assert.deepEqual(opened.bytes, data);
+});
+
+test("a bot moves its workspace, memory and native conversation as one held family", {
+  timeout: 180000, skip: boxBinary().typescript && process.platform === "win32",
+}, async t => {
+  const { computer, relay } = await conformanceBench(t, { agents: true });
+  const binary = boxBinary();
+  const configure = folder => claudeEnvironment(binary, path.join(folder, "box"), isolatedEnv(folder), { turns: true, stands: folder.endsWith("source") ? "opus" : "sonnet" });
+  const source = await computer("bot-source", binary, configure), target = await computer("bot-target", binary, configure);
+  const { main, member } = seedPeerSetup(source.home, relay.url);
+  seedPeerSetup(target.home, relay.url, 2);
+  const bot = "bot_portable", id = "ses_botMove", child = "ses_botChild", native = "0198a3c2-1111-4abc-8def-000000000005";
+  const folder = path.join(source.home, "bots", bot), placed = path.join(target.home, "bots", bot);
+  const workspace = path.join(folder, "workspace"), destination = path.join(placed, "workspace");
+  const at = "2026-10-01T09:00:00Z";
+  write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id: bot, name: "Portable", job: "", model: { providerID: "claude-code", id: "default" }, look: { color: "sky", shape: "gem", face: "wink" }, created: at, updated: at }));
+  write(path.join(folder, "via"), "bridge");
+  write(path.join(folder, "session"), id);
+  write(path.join(folder, "directory"), workspace);
+  write(path.join(workspace, "note.txt"), "A bot's workspace.");
+  if (process.platform !== "win32") fs.symlinkSync("note.txt", path.join(workspace,"alias.txt"));
+  write(path.join(folder, "memory", "MEMORY.md"), "What it knows.");
+  seedClaudeSession(source.home, id, { directory: workspace, model: "default" });
+  seedClaudeSession(source.home, child, { directory: workspace, model: "opus" });
+  for (const [session,parent] of [[id,null],[child,id]]) {
+    const file = path.join(source.home,"agents/sessions",session,"session.json");
+    const saved = readJSON(file);
+    saved.metadata = { kuvo: { bot } };
+    if(parent) saved.parentID = parent;
+    write(file, JSON.stringify(saved));
+  }
+  write(path.join(source.home,"agents/sessions",id,"agent.json"), JSON.stringify({ threads: { "claude-code": { state: { claudeSession: native, claudeStarted: true } } } }));
+  const project = (computer, directory) => path.join(computer.env.HOME,".claude","projects",directory.replace(/[^a-zA-Z0-9]/g,"-"));
+  const own = JSON.stringify({ type: "user", cwd: workspace }) + "\n";
+  write(path.join(project(source,workspace),native+".jsonl"),own);
+  const srcProcess=source.start(),targetProcess=target.start();
+  const [src,dest]=await Promise.all([srcProcess.ready(),targetProcess.ready()]);
+  await until(()=>{try{return readJSON(path.join(source.home,"run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers");}catch{return false;}},"The source did not hear from the destination",15000);
+  // A project-owned bot cannot leave its project's computer.
+  const description = path.join(folder,"bot.json");
+  const previous = readJSON(description);
+  write(description,JSON.stringify({...previous,project:"fixtureProject"}));
+  const projectPlaces=await request(src,"GET",`kuvo/moves/places?kind=bot&id=${bot}`);
+  assert.equal(projectPlaces.status,200,projectPlaces.text);
+  assert.equal(projectPlaces.json.places.find(place=>place.key===member.key)?.note,"Works in a project");
+  const refused=await request(src,"POST","kuvo/moves",{kind:"bot",id:bot,to:member.key,receipt:true});
+  assert.equal(refused.status,409,refused.text);
+  assert.ok(!fs.existsSync(path.join(folder,"paused")));
+  write(description,JSON.stringify(previous));
+  const move = async (from, to) => {
+    await until(async()=>{
+      const places=await request(from,"GET",`kuvo/moves/places?kind=bot&id=${bot}`);
+      assert.equal(places.status,200,places.text);
+      return places.json.places.some(place=>place.key===to.key&&place.ok);
+    },"The bot's move did not become available",15000);
+    const begun=await request(from,"POST","kuvo/moves",{kind:"bot",id:bot,to:to.key,receipt:true});
+    assert.equal(begun.status,202,begun.text);
+    const movement=begun.json.move.id;
+    const result=await until(async()=>{const response=await request(from,"GET","kuvo/moves/receipt?id="+movement);return ["done","failed"].includes(response.json?.state)&&response.json;},()=>srcProcess.log()+"\n"+targetProcess.log(),60000);
+    assert.equal(result.state,"done",JSON.stringify(result));
+    return movement;
+  };
+  const gone=await move(src,member);
+  await moveRetired(source,gone,()=>srcProcess.log()+"\n"+targetProcess.log());
+  assert.ok(!fs.existsSync(folder));
+  assert.equal(fs.readFileSync(path.join(destination,"note.txt"),"utf8"),"A bot's workspace.");
+  if(process.platform!=="win32") assert.equal(fs.readlinkSync(path.join(destination,"alias.txt")),"note.txt");
+  const departed=await request(src,"GET","kuvo/moves");
+  assert.deepEqual((departed.json.moved??[]).map(row=>row.session).sort(),[id,child].sort());
+  assert.equal(fs.readFileSync(path.join(placed,"memory","MEMORY.md"),"utf8"),"What it knows.");
+  assert.equal(fs.readFileSync(path.join(project(target,destination),native+".jsonl"),"utf8"),own);
+  const session=await request(dest,"GET",`kuvo/agents/api/session/${id}`,undefined,agentHeaders);
+  assert.equal(session.status,200,session.text);
+  assert.equal((session.json.data??session.json).location.directory,destination);
+  const brought=await request(dest,"GET",`kuvo/agents/api/session/${child}`,undefined,agentHeaders);
+  assert.equal(brought.status,200,brought.text);
+  assert.equal((brought.json.data??brought.json).parentID,id);
+  assert.equal(readJSON(path.join(placed,"bot.json")).model.id,"opus");
+  assert.equal((session.json.data??session.json).model.id,"opus");
+  write(path.join(placed,"memory","there.md"),"Learned there.");
+  const back=await move(dest,main);
+  await moveRetired(target,back,()=>srcProcess.log()+"\n"+targetProcess.log());
+  assert.equal(fs.readFileSync(path.join(folder,"memory","there.md"),"utf8"),"Learned there.");
+  assert.ok(!fs.existsSync(placed));
+});
 
 test("a resident keeps the saved draft pending while a recovered move holds its session", {
   timeout: 45000, skip: binary.typescript && "The standalone draft outbox is the Rust session worker",

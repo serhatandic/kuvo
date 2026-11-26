@@ -2,17 +2,18 @@
 //! trees and ignored paths live in the shared repository's own object store.
 
 use super::{SessionStore, TRANSCRIPT, open_transcript, read_agent, write_messages};
-use kuvo_store::files;
+use kuvo_store::{files, sqlite};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, ErrorKind},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 #[derive(Clone, Default, Deserialize, Serialize)]
-struct Note {
+pub(crate) struct Note {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     before: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -47,6 +48,38 @@ fn notes(agent: &Map<String, Value>) -> BTreeMap<String, Note> {
         .collect()
 }
 
+/// The turn owns its marks, shared with its steering task. Closing and accepting serialize
+/// with one another: a late steer cannot publish an unfinished mark after the turn's last tree.
+#[derive(Clone)]
+pub(crate) struct TurnSnapshots(std::sync::Arc<tokio::sync::Mutex<Option<Vec<String>>>>);
+impl TurnSnapshots {
+    pub fn new(messages: Vec<String>) -> Self {
+        Self(std::sync::Arc::new(tokio::sync::Mutex::new(Some(messages))))
+    }
+    pub async fn accepted(
+        &self,
+        store: &SessionStore,
+        id: &str,
+        message: &str,
+        note: Note,
+    ) -> io::Result<()> {
+        if note.before.is_none() {
+            return Ok(());
+        }
+        let mut registered = self.0.lock().await;
+        let Some(messages) = registered.as_mut() else {
+            return Ok(());
+        };
+        store.keep_snapshot(id, message, note).await?;
+        messages.push(message.into());
+        Ok(())
+    }
+    pub async fn finish(&self, store: &SessionStore, id: &str) -> io::Result<()> {
+        let messages = self.0.lock().await.take().unwrap_or_default();
+        store.snapshot_finish(id, messages).await
+    }
+}
+
 impl SessionStore {
     async fn snapshot_agent(&self, id: &str) -> io::Result<Map<String, Value>> {
         let folder = self.folder(id).ok_or(ErrorKind::NotFound)?;
@@ -72,76 +105,96 @@ impl SessionStore {
         }
     }
 
-    /// A snapshot failure is recorded for Undo; it does not stop the agent's work.
+    /// Capture a message's before tree. The steered path doesn't publish it until the agent
+    /// accepts the message; the turn-start path notes a failed capture for Undo as well.
+    pub(crate) async fn snapshot_before(&self, directory: &Path) -> Option<Note> {
+        let at = crate::turn_projection::now();
+        match self.snapshots.take(directory).await {
+            Ok(Some(before)) => Some(Note {
+                before: Some(before),
+                at: Some(at),
+                ..Default::default()
+            }),
+            Ok(None) => None,
+            Err(error) => {
+                eprintln!("Kuvo could not keep repository files before a message: {error}");
+                Some(Note {
+                    at: Some(at),
+                    failed: true,
+                    ..Default::default()
+                })
+            }
+        }
+    }
+    async fn keep_snapshot(&self, id: &str, message: &str, note: Note) -> io::Result<()> {
+        let message = message.to_owned();
+        self.snapshot_edit(id, move |agent| {
+            let mut all = notes(agent);
+            all.insert(message, note);
+            agent.insert("snapshots".into(), json!(all));
+        })
+        .await
+    }
     pub(crate) async fn snapshot_start(
         &self,
         id: &str,
         turn: &str,
         directory: &Path,
     ) -> io::Result<bool> {
-        let at = crate::turn_projection::now();
-        let note = match self.snapshots.take(directory).await {
-            Ok(Some(before)) => Note {
-                before: Some(before),
-                at: Some(at),
-                ..Note::default()
-            },
-            Ok(None) => return Ok(false),
-            Err(error) => {
-                eprintln!("Kuvo could not keep repository files before a message: {error}");
-                Note {
-                    at: Some(at),
-                    failed: true,
-                    ..Note::default()
-                }
-            }
+        let Some(note) = self.snapshot_before(directory).await else {
+            return Ok(false);
         };
-        let turn = turn.to_owned();
-        self.snapshot_edit(id, move |agent| {
-            let mut all = notes(agent);
-            all.insert(turn, note);
-            agent.insert("snapshots".into(), json!(all));
-        })
-        .await
-        .map(|_| true)
+        self.keep_snapshot(id, turn, note).await.map(|_| true)
+    }
+    pub(crate) async fn open_snapshots(&self, id: &str) -> io::Result<Vec<String>> {
+        Ok(notes(&self.snapshot_agent(id).await?)
+            .into_iter()
+            .filter(|(_, note)| note.before.is_some() && note.files.is_none() && !note.failed)
+            .map(|(id, _)| id)
+            .collect())
     }
 
-    /// Finish the notes of this turn before the idle row is published.
-    pub(crate) async fn snapshot_finish(&self, id: &str, turn: &str) -> io::Result<()> {
-        let Some(mut note) = notes(&self.snapshot_agent(id).await?).remove(turn) else {
-            return Ok(());
-        };
-        if note.failed || note.files.is_some() {
+    /// One after tree completes the accepted message marks of this turn, not another capture
+    /// for every message steered into it. All are saved before the idle row appears.
+    async fn snapshot_finish(&self, id: &str, turns: Vec<String>) -> io::Result<()> {
+        if turns.is_empty() {
             return Ok(());
         }
-        let Some(before) = note.before.as_deref() else {
+        let mut all = notes(&self.snapshot_agent(id).await?);
+        let mut open = turns
+            .into_iter()
+            .filter_map(|turn| Some((turn.clone(), all.remove(&turn)?)))
+            .filter(|(_, note)| note.before.is_some() && note.files.is_none() && !note.failed)
+            .collect::<Vec<_>>();
+        if open.is_empty() {
             return Ok(());
-        };
+        }
         let directory = self
             .read(id)
             .await?
             .and_then(|header| header.directory().map(PathBuf::from))
             .ok_or(ErrorKind::NotFound)?;
-        let after = async {
-            let after = self
-                .snapshots
-                .take(&directory)
-                .await?
-                .ok_or_else(|| io::Error::other("The repository is no longer here."))?;
-            self.snapshots.changed(&directory, before, &after).await
-        }
-        .await;
-        match after {
-            Ok(files) => note.files = Some(files),
-            Err(error) => {
-                eprintln!("Kuvo could not keep repository files after a message: {error}");
-                note.failed = true;
+        let after = self.snapshots.take(&directory).await.and_then(|after| {
+            after.ok_or_else(|| io::Error::other("The repository is no longer here."))
+        });
+        for (_, note) in &mut open {
+            let changed = match (&after, note.before.as_deref()) {
+                (Ok(after), Some(before)) => {
+                    self.snapshots.changed(&directory, before, after).await
+                }
+                _ => Err(io::Error::other("The repository is no longer here.")),
+            };
+            match changed {
+                Ok(files) => note.files = Some(files),
+                Err(error) => {
+                    eprintln!("Kuvo could not keep repository files after a message: {error}");
+                    note.failed = true;
+                }
             }
         }
-        let turn = turn.to_owned();
         self.snapshot_edit(id, move |agent| {
             let mut all = notes(agent);
-            all.insert(turn, note);
+            all.extend(open);
             agent.insert("snapshots".into(), json!(all));
         })
         .await
@@ -156,7 +209,7 @@ impl SessionStore {
             let db = folder.join(TRANSCRIPT);
             let missing = || io::Error::new(ErrorKind::NotFound, "No such message of yours.");
             if db.exists() {
-                let db = open_transcript(&db)?;
+                let db = sqlite::open_agent_index(&db, Duration::from_secs(1)).map_err(io::Error::other)?;
                 let body: String = db.query_row("SELECT body FROM message WHERE id=?1", [&message], |row| row.get(0)).map_err(|_| missing())?;
                 let row: Value = serde_json::from_str(&body)?;
                 if row["type"] != "user" { return Err(missing()); }

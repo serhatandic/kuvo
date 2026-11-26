@@ -254,6 +254,35 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn prepare_move<'a>(&'a self,id:&'a str)->AgentCall<'a,()> {
+        Box::pin(async move{
+            self.taken(id).await?;
+            let Some(history)=&self.opencode else{return Ok(())};
+            let headers=self.store.headers().await?;
+            let Some(root)=headers.iter().find(|header|header.id()==id) else{return Err(io::ErrorKind::NotFound.into());};
+            // Legacy children only belong to an OpenCode conversation. Do not read its database
+            // on a move of another agent's portable conversation.
+            let fields=self.store.read(root.id()).await?.ok_or(io::ErrorKind::NotFound)?.into_fields();
+            if !fields["model"]["providerID"].as_str().and_then(Provider::of_model).is_some_and(|provider|provider.kind==kuvo_agents::accounts::AgentKind::OpenCode){return Ok(());}
+            let kept=headers.iter().map(|header|header.id().to_owned()).collect();
+            let mut children=headers.into_iter().filter_map(|header|Some((header.parent()?.to_owned(),header.id().to_owned(),false))).collect::<Vec<_>>();
+            for header in history.listed(kept).await?{
+                if let (Some(parent),Some(id))=(header["parentID"].as_str(),header["id"].as_str()){children.push((parent.to_owned(),id.to_owned(),true));}
+            }
+            let mut known=BTreeSet::from([id.to_owned()]);
+            let mut pending=std::collections::VecDeque::from([id.to_owned()]);
+            while let Some(parent)=pending.pop_front(){
+                for (_,child,take) in children.iter().filter(|(from,_,_)|from==&parent){
+                    if known.insert(child.clone()){
+                        if *take&&!history.take(child).await?{return Err(io::ErrorKind::NotFound.into());}
+                        pending.push_back(child.clone());
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
     fn update<'a>(
         &'a self,
         id: &'a str,
@@ -315,15 +344,15 @@ impl AgentSessionSource for Inventory {
                 .and_then(|header| header.directory().map(str::to_owned));
             let deleted = match &self.running {
                 Some(runs) => runs.delete(id.to_owned()).await,
-                None => self.store.delete(id).await,
-            }?;
-            // (Its agent's own process for it goes too: nothing of it keeps running, nor holds
-            // the folder it worked in.)
-            if let Some(agents) = &self.agents {
-                for entry in agents.roster().all() {
-                    let _ = entry.agent.close_thread(id).await;
+                None => {
+                    if let Some(agents) = &self.agents {
+                        for entry in agents.roster().all() {
+                            entry.agent.close_thread(id).await?;
+                        }
+                    }
+                    self.store.delete(id).await
                 }
-            }
+            }?;
             if deleted && let Some(feed) = self.feed() {
                 feed.emit_from(
                     "session.deleted",
@@ -576,6 +605,45 @@ impl AgentSessionSource for Inventory {
 
     fn stop_background<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
         Box::pin(self.store.stop_background(id))
+    }
+
+    fn decline_seat_asks<'a>(&'a self, id: &'a str) -> AgentCall<'a, ()> {
+        Box::pin(async move {
+            use kuvo_agents::{
+                live_asks::Reply,
+                session::{Answer, Decision},
+            };
+            let Some(runs) = &self.running else {
+                return Err(io::ErrorKind::NotConnected.into());
+            };
+            let pending: Vec<_> = runs
+                .asks()
+                .pending()
+                .borrow()
+                .iter()
+                .filter(|(key, _)| key.session == id)
+                .map(|(key, ask)| {
+                    (
+                        key.clone(),
+                        match ask {
+                            Ask::Permission(_) => Reply::Permission(Decision::Reject),
+                            Ask::Question(_) => Reply::Question(Answer::Dismissed {
+                                reason: Some("No one is here to answer in a group chat.".into()),
+                            }),
+                        },
+                    )
+                })
+                .collect();
+            for (key, answer) in pending {
+                // It may have been withdrawn as the turn ended.
+                if let Err(error) = runs.asks().reply(key, answer).await
+                    && error.kind() != io::ErrorKind::NotFound
+                {
+                    return Err(error);
+                }
+            }
+            Ok(())
+        })
     }
 
     fn stop_if_waiting<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {

@@ -3,9 +3,9 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::File,
+    fs::{self, File},
     io::{self, Read, Write},
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
@@ -79,7 +79,7 @@ pub fn write_manifest_only(path: &Path, manifest: &Manifest) -> Result<(), Error
     if needs_files(manifest) {
         return Err(Error::RequiresFiles);
     }
-    write_chat(path, manifest, None, None, None)
+    write_chat(path, manifest, None, None, None, None)
 }
 
 pub(super) fn write_chat(
@@ -88,16 +88,17 @@ pub(super) fn write_chat(
     staged: Option<&Path>,
     wake: Option<&Path>,
     work_queue: Option<(&Path, &[QueueFile])>,
+    carry: Option<&Path>,
 ) -> Result<(), Error> {
     if manifest.folder.is_some() != wake.is_some()
-        || manifest.lane.is_some()
+        || manifest.lane.is_some() != carry.is_some()
         || manifest.work_queue.is_some() != work_queue.is_some()
     {
         return Err(Error::RequiresFiles);
     }
     let payloads = manifest.session_files.as_deref().unwrap_or_default();
     let bytes = manifest.encode()?;
-    let content = payloads
+    let mut content = payloads
         .iter()
         .map(|file| file.proof.size)
         .chain(
@@ -106,6 +107,13 @@ pub(super) fn write_chat(
                 .flat_map(|(_, files)| files.iter().map(|file| file.proof.size)),
         )
         .fold(bytes.len() as u64, u64::saturating_add);
+    if content > MAX_BUNDLE_BYTES {
+        return Err(Error::TooLarge);
+    }
+    let conversation = carry.map(plain_members).transpose()?.unwrap_or_default();
+    for (_, _, bytes) in &conversation {
+        content = content.saturating_add(*bytes);
+    }
     if content > MAX_BUNDLE_BYTES {
         return Err(Error::TooLarge);
     }
@@ -126,7 +134,7 @@ pub(super) fn write_chat(
         archive.append_data(&mut header, MANIFEST, bytes.as_slice())?;
         for file in payloads {
             let root = staged.ok_or_else(|| io::Error::other("No staged attachments"))?;
-            let source = session_files::checked_path(root, Path::new(&file.relative))?;
+            let source = session_files::checked_path(root, &file.relative)?;
             let contents = files::open_payload(&source)?;
             let mut header = Header::new_gnu();
             header.set_size(file.proof.size);
@@ -139,7 +147,7 @@ pub(super) fn write_chat(
         }
         if let Some((root, files)) = work_queue {
             for file in files {
-                let source = session_files::checked_path(root, Path::new(&file.relative))?;
+                let source = session_files::checked_path(root, &file.relative)?;
                 let contents = files::open_payload(&source)?;
                 let mut header = Header::new_gnu();
                 header.set_size(file.proof.size);
@@ -150,6 +158,16 @@ pub(super) fn write_chat(
                     contents,
                 )?;
             }
+        }
+        for (relative, source, size) in &conversation {
+            let mut header = Header::new_gnu();
+            header.set_size(*size);
+            header.set_mode(0o600);
+            archive.append_data(
+                &mut header,
+                format!("carry/{relative}"),
+                files::open_payload(source)?,
+            )?;
         }
         if let Some((wake, name)) = wake.zip(manifest.folder.as_deref()) {
             archive.follow_symlinks(false);
@@ -167,6 +185,7 @@ pub(super) fn unpack_chat_files(
     payloads: &[SessionFile],
     wake: Option<(&str, &Path)>,
     queue: Option<(&Path, Vec<ExpectedQueueFile>)>,
+    carry: Option<&Path>,
 ) -> Result<Vec<QueueFile>, Error> {
     let mut wake = wake.map(|(label, path)| wake_archive::Staging::new(label, path));
     let mut expected: BTreeMap<_, _> = payloads
@@ -192,6 +211,7 @@ pub(super) fn unpack_chat_files(
         .map(str::to_owned)
         .collect::<BTreeSet<_>>();
     let mut queue_files = Vec::new();
+    let mut carried = BTreeSet::new();
     let mut archive = Archive::new(GzDecoder::new(File::open(path)?));
     for entry in archive.entries()? {
         let mut entry = entry?;
@@ -209,6 +229,25 @@ pub(super) fn unpack_chat_files(
             && wake.accept(&name, &mut entry)?
         {
             continue;
+        }
+        if let Some(root) = carry {
+            if name == "carry" && kind.is_dir() && entry.size() == 0 {
+                continue;
+            }
+            if let Some(relative) = name.strip_prefix("carry/") {
+                let path = session_files::checked_path(root, relative)?;
+                if !carried.insert(path.clone()) {
+                    return Err(Error::Invalid);
+                }
+                if kind.is_dir() && entry.size() == 0 {
+                    files::create_private_dirs(&path)?;
+                } else if kind.is_file() {
+                    files::write_generated_new(&path, |out| io::copy(&mut entry, out).map(|_| ()))?;
+                } else {
+                    return Err(Error::Invalid);
+                }
+                continue;
+            }
         }
         if kind.is_dir() && entry.size() == 0 && dirs.contains(&name) {
             continue;
@@ -231,7 +270,7 @@ pub(super) fn unpack_chat_files(
         if !kind.is_file() || entry.size() != size {
             return Err(Error::Invalid);
         }
-        let destination = session_files::checked_path(stage, Path::new(relative))?;
+        let destination = session_files::checked_path(stage, relative)?;
         let mut verified = None;
         let exact = entry.size();
         let failure = match expected {
@@ -262,6 +301,9 @@ pub(super) fn unpack_chat_files(
             queue_files.push(file.installed(verified.expect("checked move attachment")));
         }
     }
+    if carry.is_some_and(|root| !root.join("carry.json").is_file()) {
+        return Err(Error::RequiresFiles);
+    }
     if !expected.is_empty() {
         return Err(Error::RequiresFiles);
     }
@@ -284,4 +326,34 @@ fn needs_files(manifest: &Manifest) -> bool {
             .session_files
             .as_ref()
             .is_some_and(|files| !files.is_empty())
+}
+
+/// Portable conversation members are private plain files only, unlike a wake folder.
+fn plain_members(root: &Path) -> io::Result<Vec<(String, PathBuf, u64)>> {
+    let mut files = Vec::new();
+    let mut pending = vec![root.to_owned()];
+    while let Some(path) = pending.pop() {
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.is_dir() {
+            for entry in fs::read_dir(&path)? {
+                pending.push(entry?.path());
+            }
+        } else if meta.is_file() {
+            let relative = path.strip_prefix(root).map_err(io::Error::other)?;
+            let name = relative
+                .iter()
+                .map(|part| {
+                    part.to_str()
+                        .filter(|part| !part.contains(['\\', ':']))
+                        .ok_or(io::ErrorKind::InvalidData)
+                })
+                .collect::<Result<Vec<_>, _>>()?
+                .join("/");
+            files.push((name, path, meta.len()));
+        } else {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(files)
 }

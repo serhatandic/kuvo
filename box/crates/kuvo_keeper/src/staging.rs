@@ -237,6 +237,7 @@ fn unpack_checked(
     }
     let binary = format!("bin/kuvo-box{}", std::env::consts::EXE_SUFFIX);
     if !actual.contains_key(&binary)
+        || (cfg!(windows) && !actual.contains_key("bin/libunwind.dll"))
         || fs::read_to_string(folder.join("bin/box-version"))
             .map_err(|_| damaged())?
             .trim()

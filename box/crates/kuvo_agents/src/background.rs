@@ -78,7 +78,9 @@ pub struct Read {
 pub trait CommandSource: Send + Sync {
     fn output(&self) -> BoxFuture<'_, Printed>;
     fn stop(&self) -> BoxFuture<'_, ()>;
-    fn pushes_output(&self) -> bool { false }
+    fn pushes_output(&self) -> bool {
+        false
+    }
 }
 
 /// A subagent or task at work, since when (ms).
@@ -147,13 +149,19 @@ pub(crate) struct ChildActivity {
 }
 
 impl ChildActivity {
-    pub fn cancelled(&self) -> tokio_util::sync::CancellationToken { self.cancel.clone() }
+    pub fn cancelled(&self) -> tokio_util::sync::CancellationToken {
+        self.cancel.clone()
+    }
 }
 
 impl Drop for ChildActivity {
     fn drop(&mut self) {
         self.owner.change(|state| {
-            if state.children.get(&self.id).is_some_and(|child| child.helper.order.as_ref() == Some(&self.order)) {
+            if state
+                .children
+                .get(&self.id)
+                .is_some_and(|child| child.helper.order.as_ref() == Some(&self.order))
+            {
                 state.children.remove(&self.id);
             }
         });
@@ -201,10 +209,20 @@ impl Background {
         self.changed.subscribe()
     }
 
-    pub fn output_changes(&self) -> watch::Receiver<u64> { self.output_changed.subscribe() }
-    pub(crate) fn note_output(&self) { self.output_changed.send_modify(|count| *count = count.wrapping_add(1)); }
+    pub fn output_changes(&self) -> watch::Receiver<u64> {
+        self.output_changed.subscribe()
+    }
+    pub(crate) fn note_output(&self) {
+        self.output_changed
+            .send_modify(|count| *count = count.wrapping_add(1));
+    }
     pub fn output_is_pushed(&self, id: &str) -> bool {
-        self.read(|state| state.commands.get(id).is_some_and(|kept| kept.source.pushes_output()))
+        self.read(|state| {
+            state
+                .commands
+                .get(id)
+                .is_some_and(|kept| kept.source.pushes_output())
+        })
     }
 
     /// A command an agent left running (or, `foreground`, one its turn waits on): its id here.
@@ -330,12 +348,28 @@ impl Background {
         let cancel = tokio_util::sync::CancellationToken::new();
         let order = WorkOrder::next();
         self.change(|state| {
-            if let Some(old) = state.children.insert(id.into(), ChildWork {
-                parent: parent.into(), helper: Helper { id: id.into(), since: now(), order: Some(order.clone()) },
-                background, cancel: cancel.clone(),
-            }) { old.cancel.cancel(); }
+            if let Some(old) = state.children.insert(
+                id.into(),
+                ChildWork {
+                    parent: parent.into(),
+                    helper: Helper {
+                        id: id.into(),
+                        since: now(),
+                        order: Some(order.clone()),
+                    },
+                    background,
+                    cancel: cancel.clone(),
+                },
+            ) {
+                old.cancel.cancel();
+            }
         });
-        ChildActivity { owner: self.clone(), id: id.into(), order, cancel }
+        ChildActivity {
+            owner: self.clone(),
+            id: id.into(),
+            order,
+            cancel,
+        }
     }
 
     pub(crate) fn child_ids(&self) -> std::collections::BTreeSet<String> {
@@ -344,20 +378,36 @@ impl Background {
 
     pub(crate) fn set_child_background(&self, id: &str, background: bool) {
         self.change(|state| {
-            if let Some(child) = state.children.get_mut(id) { child.background = background; }
+            if let Some(child) = state.children.get_mut(id) {
+                child.background = background;
+            }
         });
     }
 
     pub(crate) fn stop_children(&self, parent: &str) {
         self.read(|state| {
-            for child in state.children.values().filter(|child| child.parent == parent) {
+            for child in state
+                .children
+                .values()
+                .filter(|child| child.parent == parent)
+            {
                 child.cancel.cancel();
             }
         });
     }
 
+    pub(crate) fn has_child(&self, id: &str) -> bool {
+        self.read(|state| state.children.contains_key(id))
+    }
+
     pub(crate) fn stop_child(&self, id: &str) -> bool {
-        self.read(|state| state.children.get(id).map(|child| child.cancel.cancel()).is_some())
+        self.read(|state| {
+            state
+                .children
+                .get(id)
+                .map(|child| child.cancel.cancel())
+                .is_some()
+        })
     }
 
     /// The tasks an agent keeps going for `session` now (neither commands nor subagents).
@@ -397,7 +447,10 @@ impl Background {
         }
         self.read(|state| {
             for child in state.children.values().filter(|child| child.background) {
-                all.entry(child.parent.clone()).or_default().subagents.push(child.helper.clone());
+                all.entry(child.parent.clone())
+                    .or_default()
+                    .subagents
+                    .push(child.helper.clone());
             }
             for (session, tasks) in &state.tasks {
                 all.entry(session.clone())
@@ -452,9 +505,15 @@ fn write_place(
 ) -> std::io::Result<()> {
     // (Under the file's lock, as the engine's place is written beside it.)
     // Do not create the work directory or a lock for an empty pristine place.
-    let empty = place["sessions"].as_object().is_some_and(|rows| rows.is_empty())
-        && place["folders"].as_array().is_some_and(|rows| rows.is_empty());
-    if empty && !file.exists() { return Ok(()); }
+    let empty = place["sessions"]
+        .as_object()
+        .is_some_and(|rows| rows.is_empty())
+        && place["folders"]
+            .as_array()
+            .is_some_and(|rows| rows.is_empty());
+    if empty && !file.exists() {
+        return Ok(());
+    }
     let lock = file.with_file_name(".background.lock");
     let (stale, wait) = (
         std::time::Duration::from_secs(10),
@@ -472,7 +531,9 @@ fn write_place(
             serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes).ok()
         })
         .unwrap_or_default();
-    if all.get(from) == Some(&place) || empty && !all.contains_key(from) { return Ok(()); }
+    if all.get(from) == Some(&place) || empty && !all.contains_key(from) {
+        return Ok(());
+    }
     all.insert(from.to_owned(), place);
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;

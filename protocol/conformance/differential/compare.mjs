@@ -10,6 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { boxBinary, isolatedEnv, localRelay, readJSON, request, scratch, startBox, until, write } from "../adapter.mjs";
 import { sessionOf, standInEngine } from "../engine.mjs";
 import { claudeEnvironment, seedSession, startClaudeBridge, stopFixtureHolders } from "../claude.mjs";
+import { resolveCursorBun, seedCursorAuth, seedCursorSession, writeStandInCursorSdk } from "../cursor.mjs";
 
 // These are individual fields, scoped to a route or home file. A missing field,
 // a changed type, a changed path, and every other value remain visible.
@@ -83,6 +84,8 @@ function normalise(value, name, home, enginePort, field = "") {
   if (conversation && typeof value === "number") return `<number: ${conversation}>`;
   if (/^agents\/sessions\/[^/]+\/agent\.json$/.test(name) && field === "threads/claude-code/state/claudeSession" && typeof value === "string")
     return "<string: the conversation ID Claude Code was given>";
+  if (/^agents\/sessions\/[^/]+\/agent\.json$/.test(name) && field === "threads/cursor/state/cursorAgent" && typeof value === "string")
+    return "<string: the conversation ID Cursor was given>";
   const botSince = name === "GET kuvo/bots" && /^bots\/\d+\/now\/since$/.test(field);
   const why = usageScan ? "local account scan timestamp" : botSince ? "when this box saw the bot's state begin" : volatile.get(name)?.[field];
   if (why && ["number", "string"].includes(typeof value)) return `<${typeof value}: ${why}>`;
@@ -250,16 +253,27 @@ function seenReach(home, { key, state }) {
     && (state === "away" ? typeof map[key] === "number" : !Object.hasOwn(map, key))) && maps;
 }
 
-async function run(binary, home, sequence, relay, peerSeed, claude) {
+async function run(binary, home, sequence, relay, peerSeed, claude, cursor) {
   const isolated = isolatedEnv(path.dirname(home));
   // A Claude conversation (`claude.sessions`, `claude.script`) runs on a signed-in stand-in.
   const conversation = claude && typeof claude === "object";
-  const env = claude
+  let env = claude
     ? claudeEnvironment(binary, home, isolated, conversation ? { turns: true, ...claude.fixture } : { signedIn: false })
     : isolated;
   if (conversation) {
     for (const [id, options] of Object.entries(claude.sessions ?? {})) seedSession(home, id, { model: "default", ...options });
     write(path.join(env.HOME, "claude-script.json"), JSON.stringify(claude.script ?? {}));
+  }
+  if (cursor) {
+    const control = path.join(path.dirname(home), "cursor-control");
+    fs.mkdirSync(control, { recursive: true });
+    writeStandInCursorSdk(home, control);
+    seedCursorAuth(home);
+    if (typeof cursor === "object") {
+      for (const [id, options] of Object.entries(cursor.sessions ?? {})) seedCursorSession(home, id, options);
+      write(path.join(control, "cursor-script.json"), JSON.stringify(cursor.script ?? {}));
+    }
+    env = { ...env, KUVO_CURSOR_BUN: resolveCursorBun(path.join(path.dirname(home), "bin")), KUVO_TEST_PRICE_FEEDS: "off" };
   }
   // Worktree runs keep their made checkouts inside the compared fixture so their
   // Git records and their files are included in the home inventory.
@@ -270,7 +284,7 @@ async function run(binary, home, sequence, relay, peerSeed, claude) {
   const answers = [];
   try {
     wireRelay(home, relay);
-    if (claude) bridge = await startClaudeBridge(binary, home, env);
+    if (claude || cursor) bridge = await startClaudeBridge(binary, home, env);
     write(engineFile, JSON.stringify(engine.record));
     const mac = fs.existsSync(path.join(home, "box", "kind")) && fs.readFileSync(path.join(home, "box", "kind"), "utf8").trim() === "mac";
     box = startBox({ binary, home, env: { ...env, KUVO_SANDBOX: "off" }, relay, mac });
@@ -335,7 +349,7 @@ async function run(binary, home, sequence, relay, peerSeed, claude) {
   }
   // What the run found, before the holders it left go (with their records).
   const files = inventory(home, { enginePort: engine.record.port });
-  if (claude) await stopFixtureHolders(home);
+  if (claude || cursor) await stopFixtureHolders(home);
   const transcript = normalise({
     sessions: engine.sessions,
     messages: Object.fromEntries(engine.messages),
@@ -356,7 +370,7 @@ export function difference(label, a, b, out) {
   out.push(`${label}\n  A  ${show(a)}\n  B  ${show(b)}`);
 }
 
-export async function compare(seed, sequence, a, b, { peerSeed, secondSeed = seed, claude = false } = {}) {
+export async function compare(seed, sequence, a, b, { peerSeed, secondSeed = seed, claude = false, cursor = false } = {}) {
   seed = checkSeed(seed);
   secondSeed = checkSeed(secondSeed);
   if (peerSeed) peerSeed = checkSeed(peerSeed);
@@ -389,8 +403,8 @@ export async function compare(seed, sequence, a, b, { peerSeed, secondSeed = see
     const options = { recursive: true, verbatimSymlinks: true, preserveTimestamps: true };
     fs.cpSync(seed, one, options);
     fs.cpSync(secondSeed, two, options);
-    const first = await run(a, one, sequence, relay, peerSeed, claude);
-    const second = await run(b, two, sequence, relay, peerSeed, claude);
+    const first = await run(a, one, sequence, relay, peerSeed, claude, cursor);
+    const second = await run(b, two, sequence, relay, peerSeed, claude, cursor);
     const out = [];
     for (const [index, step] of sequence.entries()) {
       difference(`request ${index + 1} ${step.method} ${step.path}`, first.answers[index], second.answers[index], out);
@@ -415,6 +429,8 @@ export async function cli(args) {
     peerSeed: args[2],
     claude: process.env.KUVO_CONFORMANCE_AREA === "agents-claude"
       && (process.env.KUVO_DIFFERENTIAL_CLAUDE ? readJSON(process.env.KUVO_DIFFERENTIAL_CLAUDE) : true),
+    cursor: process.env.KUVO_CONFORMANCE_AREA === "agents-cursor"
+      && (process.env.KUVO_DIFFERENTIAL_CURSOR ? readJSON(process.env.KUVO_DIFFERENTIAL_CURSOR) : true),
   });
   if (out.length) {
     console.error(out.join("\n"));

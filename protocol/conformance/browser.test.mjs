@@ -174,15 +174,24 @@ async function installation(t, answer = null) {
   const fs=await import("node:fs");
   const {boxBinary,write,until}=await import("./adapter.mjs");
   const arch=process.arch==="arm64"?"aarch64":"x86_64";
-  const zip=makeZip([{name:"chrome-linux64/chrome",data:"#!/bin/sh\nexit 99\n",mode:0o755,deflate:true},{name:"chrome-linux64/LICENSE",data:"chrome"}]);
-  const rpm=makeRpm([{name:"./usr/lib64/libexample.so.1.0",data:"library"},{name:"./usr/lib64/libexample.so.1",link:"libexample.so.1.0"},{name:"./usr/share/fonts/example/Example.ttf",data:"font"},{name:"./usr/share/licenses/example/COPYING",data:"license"},{name:"./usr/bin/example",data:"not needed"}]);
-  const {pins,files}=served({linux:{version:"155.0.0.1",aarch64:zip,x86_64:zip,packages:{[arch]:[{name:"example",rpm}]}}});
+  const windows=process.platform==="win32";
+  const zip=makeZip([{name:windows?"chrome-win64/chrome.exe":"chrome-linux64/chrome",data:"#!/bin/sh\nexit 99\n",mode:0o755,deflate:true},{name:windows?"chrome-win64/LICENSE":"chrome-linux64/LICENSE",data:"chrome"}]);
+  let pins,files;
+  if(windows){
+    const {createHash}=await import("node:crypto");
+    const url="https://storage.googleapis.com/chrome-for-testing-public/155.0.0.1/win64/chrome-win64.zip";
+    pins={win32:{chromium:{version:"155.0.0.1",x86_64:{url,size:zip.length,sha256:createHash("sha256").update(zip).digest("hex")}}}};
+    files=new Map([[url,zip]]);
+  }else{
+    const rpm=makeRpm([{name:"./usr/lib64/libexample.so.1.0",data:"library"},{name:"./usr/lib64/libexample.so.1",link:"libexample.so.1.0"},{name:"./usr/share/fonts/example/Example.ttf",data:"font"},{name:"./usr/share/licenses/example/COPYING",data:"license"},{name:"./usr/bin/example",data:"not needed"}]);
+    ({pins,files}=served({linux:{version:"155.0.0.1",aarch64:zip,x86_64:zip,packages:{[arch]:[{name:"example",rpm}]}}}));
+  }
   const source=answer?await answer(files):await startSource(files);
   t.after(()=>source.close());
   const {computer}=await bench(t);
   const box=await computer("Installer",undefined,folder=>{
     const pin=path.join(folder,"pins.json");write(pin,JSON.stringify(pins));
-    return {KUVO_BROWSER_SOURCE:source.url,KUVO_BROWSER_PINS:pin,KUVO_BROWSER_SYSTEM:"linux"};
+    return {KUVO_BROWSER_SOURCE:source.url,KUVO_BROWSER_PINS:pin,KUVO_BROWSER_SYSTEM:windows?"win32":"linux"};
   });
   const ask=box.connect(await box.start().ready());
   // The reference starts this from the shell keeper before the resident; its
@@ -193,24 +202,44 @@ async function installation(t, answer = null) {
   return {box,ask,state,ready,source,fs,zip,until};
 }
 
-test("the pinned browser is checked and prepared without running Chrome, only once",{timeout:60000, skip:process.platform==="win32"},async t=>{
+function installedBuild(fs,browser){
+  const current=path.join(browser,"current");
+  return process.platform==="win32"?path.join(browser,fs.readFileSync(current,"utf8").trim()):fs.realpathSync(current);
+}
+
+test("the pinned browser is checked and prepared without running Chrome, only once",{timeout:60000},async t=>{
   const {box,ask,ready,source,fs}=await installation(t);
   const status=await ready();
   assert.deepEqual(status,{state:"ready",chromium:"155.0.0.1",installed:"155.0.0.1",progress:null,message:null,retryAt:null});
-  const browser=path.join(box.home,"browser"),build=fs.realpathSync(path.join(browser,"current"));
+  const browser=path.join(box.home,"browser"),build=installedBuild(fs,browser);
+  if(process.platform==="win32"){
+    assert.equal(fs.readFileSync(path.join(build,"chrome.exe"),"utf8"),"#!/bin/sh\nexit 99\n");
+    assert.ok((await ask("GET","kuvo/info")).json.features.includes("browser.view"));
+    const {execFileSync}=await import("node:child_process");
+    const acl=target=>execFileSync("powershell.exe",["-NoProfile","-NonInteractive","-Command",
+      "(Get-Acl -LiteralPath $env:KUVO_TEST_ACL).Sddl"],{encoding:"utf8",env:{...process.env,KUVO_TEST_ACL:target}});
+    for(const capability of [
+      "S-1-15-3-1024-3424233489-972189580-2057154623-747635277-1604371224-316187997-3786583170-1043257646",
+      "S-1-15-3-1024-2302894289-466761758-1166120688-1039016420-2430351297-4240214049-4028510897-3317428798",
+    ]){
+      assert.ok(acl(path.join(build,"chrome.exe")).includes(capability),"The sandbox can read the installed executable");
+      assert.ok(!acl(browser).includes(capability),"The browser's private folder is not opened to the sandbox");
+    }
+  }else{
   assert.equal(fs.readFileSync(path.join(build,"lib","libexample.so.1.0"),"utf8"),"library");
   assert.equal(fs.readlinkSync(path.join(build,"lib","libexample.so.1")),"libexample.so.1.0");
   assert.equal(fs.readFileSync(path.join(build,"fonts","Example.ttf"),"utf8"),"font");
   assert.equal(fs.readFileSync(path.join(build,"licenses","example","COPYING"),"utf8"),"license");
   assert.ok(!fs.existsSync(path.join(build,"usr")));
+  }
   assert.ok(!fs.existsSync(path.join(browser,"profile")),"Chrome ran during installation");
   assert.ok(!fs.existsSync(path.join(box.home,"run","browser.pid")));
   await Promise.all([ask("POST","kuvo/browser",{}),ask("POST","kuvo/browser",{})]);
-  assert.equal(source.asked.length,2,"Only the pinned zip and package");
-  assert.equal(fs.realpathSync(path.join(browser,"current")),build);
+  assert.equal(source.asked.length,process.platform==="win32"?1:2,"Only the pinned downloads");
+  assert.equal(installedBuild(fs,browser),build);
 });
 
-test("a different checksum is refused before the browser is unpacked",{timeout:60000, skip:process.platform==="win32"},async t=>{
+test("a different checksum is refused before the browser is unpacked",{timeout:60000},async t=>{
   const {startSource}=await import("../../box/bridge-tests/browser-source-stand-in.js");
   const {box,state,fs,until}=await installation(t,files=>startSource(files,address=>{
     if(!address.endsWith(".zip"))return null;
@@ -224,7 +253,7 @@ test("a different checksum is refused before the browser is unpacked",{timeout:6
   assert.ok(!fs.existsSync(path.join(box.home,"browser","profile")));
 });
 
-test("an interrupted download can be asked for again and is published once",{timeout:60000, skip:process.platform==="win32"},async t=>{
+test("an interrupted download can be asked for again and is published once",{timeout:60000},async t=>{
   const http=await import("node:http");
   const {once}=await import("node:events");
   const {boxBinary}=await import("./adapter.mjs");
@@ -264,10 +293,10 @@ test("an interrupted download can be asked for again and is published once",{tim
   assert.equal((await ready()).installed,"155.0.0.1");
   assert.equal(zipRequests,2);
   if(!boxBinary().typescript) assert.equal(ranges.length,1,"The second transfer resumed instead of starting over");
-  assert.ok(fs.existsSync(path.join(box.home,"browser","current","chrome")));
+  assert.ok(fs.existsSync(path.join(installedBuild(fs,path.join(box.home,"browser")),process.platform==="win32"?"chrome.exe":"chrome")));
 });
 
-test("a failed first browser download reports why and observes its retry time",{timeout:60000,skip:process.platform==="win32"},async t=>{
+test("a failed first browser download reports why and observes its retry time",{timeout:60000},async t=>{
   const {startSource}=await import("../../box/bridge-tests/browser-source-stand-in.js");
   const {ask,state,source,until}=await installation(t,files=>startSource(files,address=>address.endsWith(".zip")?{status:503,body:Buffer.from("fixture offline")}:null));
   const failed=await until(async()=>{const status=await state();return status.state==="failed"&&status.retryAt>Date.now()&&status;},"The download failure was not reported",30000);
@@ -302,12 +331,12 @@ async function browserMcp(box, record, relay) {
 }
 function said(result){assert.notEqual(result.isError,true,JSON.stringify(result));return result.content.filter(c=>c.type==="text").map(c=>c.text).join("\n");}
 function indexOf(snapshot,pattern){const line=snapshot.split("\n").find(line=>pattern.test(line)&&/^\[\d+\]/.test(line));assert.ok(line,`No ${pattern} in:\n${snapshot}`);return Number(/^\[(\d+)\]/.exec(line)[1]);}
-async function webPage(t){
+async function webPage(t,requests=[]){
   const http=await import("node:http"),{once}=await import("node:events");
   const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+7b4kAAAAASUVORK5CYII=","base64");
   const main=`<!doctype html><meta charset=utf-8><title>Browser fixture</title><link rel=icon href=/favicon.ico><h1>Local browser fixture</h1><button style="position:fixed;left:320px;top:10px;width:100px;height:40px;z-index:9" onclick="confirm('Fixture question')">Ask a question</button><button onclick="document.getElementById('clicked').textContent='Clicked locally'">Click me</button><p id=clicked>Waiting</p><input placeholder="Type here" oninput="document.getElementById('typed').textContent=this.value"><p id=typed>Nothing typed</p><label>Attach <input style="position:fixed;left:20px;top:60px;width:220px;z-index:9" type=file name=attachment onchange="const file=this.files[0];file.text().then(text=>document.getElementById('attached').textContent=file.name+': '+text)"></label><p id=attached>Nothing attached</p><a href=/download>Download example</a><a href=/login>Sign-in fixture</a><div style="height:1800px"></div><p>Bottom of fixture</p>`;
   const login=`<!doctype html><title>Ask fixture</title><h1>Sign-in fixture</h1><button style="position:fixed;left:20px;top:10px;width:120px;height:32px;z-index:9" onclick="navigator.credentials.get({publicKey:{challenge:new Uint8Array(32)}}).catch(e=>document.getElementById('passkey').textContent=e.name)">Use passkey</button><p id=passkey></p><button onclick="navigator.credentials.get({mediation:'conditional',publicKey:{challenge:new Uint8Array(32)}}).catch(e=>document.getElementById('passkey').textContent=e.name)">Look for passkeys quietly</button><label>Username <input autocomplete=username name=username></label><label>Password <input type=password autocomplete=current-password name=password></label><button onclick="document.getElementById('done').textContent='Sign-in entered'">Submit sign-in</button><p id=done></p><label>One-time code <input autocomplete=one-time-code name=code oninput="document.getElementById('codeDone').textContent='Code entered'"></label><p id=codeDone></p>`;
-  const server=http.createServer((req,res)=>{if(req.url==="/download"){res.writeHead(200,{"content-type":"application/octet-stream","content-disposition":"attachment; filename=example.txt"});res.end("local download");}else if(req.url==="/favicon.ico"){res.writeHead(200,{"content-type":"image/png"});res.end(png);}else{res.writeHead(200,{"content-type":"text/html",...(req.url==="/cookie"?{"set-cookie":"fixture_login=synthetic; Max-Age=3600; Path=/"}:{})});res.end(req.url==="/login"?login:req.url==="/frame"?`<!doctype html><title>Frame fixture</title><iframe style="position:fixed;inset:0;width:450px;height:280px;border:0" allow="publickey-credentials-get *" src="http://127.0.0.1:${server.address().port}/login"></iframe>`:main);}});
+  const server=http.createServer((req,res)=>{requests.push(req.url);if(req.url==="/download"){res.writeHead(200,{"content-type":"application/octet-stream","content-disposition":"attachment; filename=example.txt"});res.end("local download");}else if(req.url==="/favicon.ico"){res.writeHead(200,{"content-type":"image/png"});res.end(png);}else{res.writeHead(200,{"content-type":"text/html",...(req.url==="/cookie"?{"set-cookie":"fixture_login=synthetic; Max-Age=3600; Path=/"}:{})});res.end(req.url==="/login"?login:req.url==="/frame"?`<!doctype html><title>Frame fixture</title><iframe style="position:fixed;inset:0;width:450px;height:280px;border:0" allow="publickey-credentials-get *" src="http://127.0.0.1:${server.address().port}/login"></iframe>`:main);}});
   server.listen(0,"127.0.0.1");await once(server,"listening");t.after(()=>new Promise(resolve=>server.close(resolve)));
   return `http://localhost:${server.address().port}`;
 }
@@ -315,16 +344,23 @@ async function webPage(t){
 // The Chrome executable is a read-only fixture. The profile, downloads,
 // temporary files and every user setting it sees live in the scratch home.
 const chromeBuild=process.env.KUVO_CONFORMANCE_CHROME_BUILD;
-test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and streams its view",{timeout:180000,skip:!chromeBuild||process.platform==="win32"},async t=>{
+test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and streams its view",{timeout:180000,skip:!chromeBuild},async t=>{
   const {computer,relay}=await bench(t);const fs=await import("node:fs");const {write,until,boxBinary}=await import("./adapter.mjs");const {sessionOf}=await import("./engine.mjs");
-  const url=await webPage(t);
+  const pageRequests=[],url=await webPage(t,pageRequests);
   const box=await computer("Chrome",undefined,()=>({KUVO_BROWSER_IDLE:"15",KUVO_BROWSER_TAB_IDLE:"3600"}));
   const work=path.join(box.home,"work"),upload=path.join(work,"local.txt"),pdf=path.join(work,"page.pdf");
   write(upload,"local upload");box.engine.sessions.push(sessionOf({id:"ses_browser",title:"Browser",directory:work}));
-  fs.mkdirSync(path.join(box.home,"browser"),{recursive:true});fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"));
+  fs.mkdirSync(path.join(box.home,"browser"),{recursive:true});fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"),"junction");
   const resident=box.start(),record=await resident.ready(),ask=box.connect(record);
   assert.equal((await ask("GET","kuvo/info")).status,200);
-  const processes=async()=>{const cp=await import("node:child_process");const list=cp.execFileSync("/bin/ps",["-axww","-o","command="],{encoding:"utf8"});return list.split("\n").filter(line=>line.includes(`--user-data-dir=${path.join(box.home,"browser","profile")}`)).length;};
+  const processes=async()=>{const cp=await import("node:child_process");if(process.platform==="win32"){
+      const profile=path.join(box.home,"browser","profile");
+      const list=cp.execFileSync("powershell.exe",["-NoProfile","-NonInteractive","-Command",
+        "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($env:KUVO_TEST_PROFILE) } | Select-Object -ExpandProperty ProcessId"],
+        {encoding:"utf8",env:{...process.env,KUVO_TEST_PROFILE:profile}});
+      return list.trim().split(/\s+/).filter(Boolean).length;
+    }
+    const list=cp.execFileSync("/bin/ps",["-axww","-o","command="],{encoding:"utf8"});return list.split("\n").filter(line=>line.includes(`--user-data-dir=${path.join(box.home,"browser","profile")}`)).length;};
   assert.equal(await processes(),0,"opening the resident leaves Chrome stopped");
   const mcp=await browserMcp(box,record,relay);
   assert.equal(await processes(),0,"listing tools leaves Chrome stopped");
@@ -338,7 +374,13 @@ test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and stre
     page=said(await mcp.call("browser_type",{index:indexOf(page,/Type here/),text:"Typed locally"}));assert.match(page,/Typed locally/);
     page=said(await mcp.call("browser_upload",{index:indexOf(page,/name="attachment"/),files:[upload]}));assert.match(page,/local.txt/);
     page=said(await mcp.call("browser_click",{index:indexOf(page,/Download example/)}));
-    await until(()=>fs.existsSync(path.join(box.home,"browser","downloads","example.txt")),"The download wasn't kept",15000);
+    const downloadDiagnostic=()=>{
+      const folder=path.join(box.home,"browser","downloads");
+      const log=path.join(box.home,"run","browser.log");
+      return "The download wasn't kept; files: "+JSON.stringify(fs.existsSync(folder)?fs.readdirSync(folder):[])
+        +"; Chrome: "+(fs.existsSync(log)?fs.readFileSync(log,"utf8").slice(-4000):"no log")+"; Kuvo: "+resident.log().slice(-4000);
+    };
+    await until(()=>fs.existsSync(path.join(box.home,"browser","downloads","example.txt")),downloadDiagnostic,15000);
     assert.equal(fs.readFileSync(path.join(box.home,"browser","downloads","example.txt"),"utf8"),"local download");
     page=said(await mcp.call("browser_click",{index:indexOf(page,/Download example/)}));
     await until(()=>fs.existsSync(path.join(box.home,"browser","downloads","example 2.txt")),"The second download didn't get its own name",15000);
@@ -428,7 +470,13 @@ test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and stre
     await until(async()=>!fs.existsSync(path.join(box.home,"run","browser.pid"))&&await processes()===0,"Chrome did not sleep with MCP still connected",45000);
     assert.match(said(await mcp.call("browser_navigate",{url})),/Browser fixture/);
     assert.ok(await processes()>0,"the same MCP connection woke Chrome again");
-  }catch(error){problem=error;throw error;}
+  }catch(error){
+    problem=error;
+    const log=path.join(box.home,"run","browser.log");
+    t.diagnostic("Browser on failure: "+(fs.existsSync(log)?fs.readFileSync(log,"utf8").slice(-4000):"no Chrome log")+"; resident: "+resident.log().slice(-4000));
+    t.diagnostic("Fixture page requests: "+JSON.stringify(pageRequests));
+    throw error;
+  }
   finally{
     await view?.close();await mcp.close();
     try {await until(async()=>!fs.existsSync(path.join(box.home,"run","browser.pid"))&&await processes()===0,()=>{let pid="none";try{pid=fs.readFileSync(path.join(box.home,"run","browser.pid"),"utf8");}catch{}return "The idle test Chrome didn't exit; keeper PID file: "+pid+"; socket still exists: "+fs.existsSync(path.join(box.home,"run","browser.sock"));},45000);}
@@ -437,7 +485,7 @@ test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and stre
   }
 });
 
-test("a site asking for a passkey is reported to tools, viewers and asks until the page leaves",{timeout:90000,skip:!chromeBuild||process.platform==="win32"},async t=>{
+test("a site asking for a passkey is reported to tools, viewers and asks until the page leaves",{timeout:90000,skip:!chromeBuild},async t=>{
   const {computer,relay}=await bench(t),fs=await import("node:fs");
   const {write,until}=await import("./adapter.mjs"),{sessionOf}=await import("./engine.mjs");
   const url=await webPage(t);
@@ -445,7 +493,7 @@ test("a site asking for a passkey is reported to tools, viewers and asks until t
   const work=path.join(box.home,"work");write(path.join(work,"fixture.txt"),"fixture");
   box.engine.sessions.push(sessionOf({id:"ses_browser",title:"Browser",directory:work}));
   fs.mkdirSync(path.join(box.home,"browser"),{recursive:true});
-  fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"));
+  fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"),"junction");
   const record=await box.start().ready(),ask=box.connect(record);
   await ask("GET","kuvo/info");
   const mcp=await browserMcp(box,record,relay);
@@ -506,23 +554,35 @@ test("a site asking for a passkey is reported to tools, viewers and asks until t
   }
 });
 
-test("a cold browser view opens Chrome and restores the page after the resident restarts",{timeout:90000,skip:!chromeBuild||process.platform==="win32"},async t=>{
+test("a cold browser view opens Chrome and restores the page after the resident restarts",{timeout:90000,skip:!chromeBuild},async t=>{
   const {computer,relay}=await bench(t),fs=await import("node:fs"),{boxBinary,until}=await import("./adapter.mjs");
   const box=await computer("Cold view",undefined,()=>({KUVO_BROWSER_IDLE:"15"}));
   const url=await webPage(t);
   fs.mkdirSync(path.join(box.home,"browser"),{recursive:true});
-  fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"));
+  fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"),"junction");
   const binary=boxBinary();
   if(binary.typescript){
     fs.mkdirSync(path.join(box.home,"bin"),{recursive:true});
     for(const file of ["kuvo-link.js","kuvo-browser.js"])fs.copyFileSync(path.join(path.dirname(binary.file),file),path.join(box.home,"bin",file));
   }
-  let resident=box.start(),record=await resident.ready(),ask=box.connect(record);
-  await ask("GET","kuvo/info");
+  let resident,keeper,releases,record,view;
   const pid=path.join(box.home,"run","browser.pid");
-  assert.ok(!fs.existsSync(pid));
-  let view;
   try{
+  if(process.platform==="win32"&&!binary.typescript){
+    // Windows cannot deliver SIGTERM to the resident: its real keeper asks
+    // the supervised worker to finish before switching releases.
+    const {twoReleases,keptListener}=await import("./claude.mjs");
+    const {boxCommand}=await import("./adapter.mjs");
+    releases=twoReleases(binary,box.home,box.env,relay);
+    await releases.control(["select",releases.old]);
+    keeper=boxCommand(binary,box.home,box.env,relay,["keep"]);
+    record=await keptListener(box.home,keeper);
+  }else{
+    resident=box.start();record=await resident.ready();
+  }
+  let ask=box.connect(record);
+  await ask("GET","kuvo/info");
+  assert.ok(!fs.existsSync(pid));
     view=await openView(record);
     await view.until(m=>m.method==="Kuvo.hello");
     assert.ok(fs.existsSync(pid));
@@ -532,15 +592,25 @@ test("a cold browser view opens Chrome and restores the page after the resident 
     assert.ok((await view.until(m=>m.id===1)).result);
     await view.until(m=>m.method==="Kuvo.pages"&&m.params.pages.some(p=>p.url.replace(/\/$/,"")===url));
     await view.close();view=null;
-    await resident.stop();
-    resident=box.start();record=await resident.ready();ask=box.connect(record);
+    if(releases){
+      const {keptListener}=await import("./claude.mjs");
+      await releases.control(["select",releases.next]);
+      record=await keptListener(box.home,keeper,record.pid);
+    }else{
+      await resident.stop();
+      resident=box.start();record=await resident.ready();
+    }
+    ask=box.connect(record);
     await ask("GET","kuvo/info");
     view=await openView(record);
     const restored=await view.until(m=>m.method==="Kuvo.pages"&&m.params.pages.some(p=>p.url.replace(/\/$/,"")===url));
     assert.ok(restored.params.pages.some(p=>p.url.replace(/\/$/,"")===url));
   }finally{
     await view?.close();
-    await until(()=>!fs.existsSync(pid),"The fixture browser did not idle after the view closed",45000);
+    try { await until(()=>!fs.existsSync(pid),"The fixture browser did not idle after the view closed",45000); }
+    finally {
+      if(keeper){try{await releases.control(["off"]);}finally{await keeper.stop();}}
+    }
   }
 });
 
@@ -714,19 +784,4 @@ test("the shared capture clock backs off still images and keeps the input wake-u
   assert.equal(policy.due(199),false);
   assert.equal(policy.due(200),true);
   assert.equal(policy.captured("changed",200,10),true);
-});
-
-test("native Windows reports that Chrome is not available instead of starting an installer", {timeout:30000,skip:process.platform!=="win32"}, async t=>{
-  const {computer}=await bench(t),fs=await import("node:fs");
-  const box=await computer("Native browser");
-  const ask=box.connect(await box.start().ready());
-  const status=await ask("GET","kuvo/browser");
-  assert.equal(status.status,200);
-  assert.equal(status.json.state,"failed");
-  const {boxBinary}=await import("./adapter.mjs");
-  if(!boxBinary().typescript) assert.ok(!(await ask("GET","kuvo/info")).json.features.includes("browser.view"),"The app must not offer an unavailable browser tab");
-  assert.match(status.json.message,/runs on Linux and macOS; this machine is win32/);
-  assert.equal((await ask("POST","kuvo/browser",{now:true})).status,202);
-  assert.ok(!fs.existsSync(path.join(box.home,"browser","profile")));
-  assert.ok(!fs.existsSync(path.join(box.home,"run","browser.pid")));
 });

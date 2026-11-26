@@ -9,6 +9,7 @@ pub mod job;
 pub mod kit;
 pub mod list;
 mod make;
+pub mod move_port;
 pub mod now;
 pub mod own_keys;
 pub(crate) mod reach;
@@ -47,6 +48,9 @@ pub struct Bots {
     inner: Arc<Inner>,
 }
 
+type GroupCleanup =
+    Arc<dyn Fn(String) -> futures_util::future::BoxFuture<'static, bool> + Send + Sync>;
+
 struct Inner {
     home: PathBuf,
     is_mac: bool,
@@ -67,6 +71,7 @@ struct Inner {
     told: Mutex<Told>,
     changes: watch::Sender<u64>,
     held: held::State,
+    group_cleanup: std::sync::OnceLock<GroupCleanup>,
 }
 
 /// Where the bots live and how this computer is named.
@@ -124,9 +129,15 @@ impl Bots {
                 told: Mutex::new(Told::default()),
                 changes: watch::channel(0).0,
                 held: held::State::default(),
+                group_cleanup: std::sync::OnceLock::new(),
                 home,
             }),
         }
+    }
+
+    /// Let the groups' owner remove a deleted bot before its cleanup receipt closes.
+    pub fn attach_group_cleanup(&self, cleanup: GroupCleanup) {
+        let _ = self.inner.group_cleanup.set(cleanup);
     }
 
     pub fn register(&self, routes: &mut Registry) {
@@ -172,6 +183,43 @@ impl Bots {
                 system: kit::system_here(),
             },
         )
+    }
+
+    /// The group's seats are told the same personalities and held-back rules as bots.
+    /// None while the box cannot establish its own kit or rules.
+    pub fn group_settings(&self) -> Option<crate::groups::settings::Settings> {
+        let kit = self.kit()?;
+        let denies = self
+            .inner
+            .approvals
+            .group_permissions_here()?
+            .into_iter()
+            .filter(crate::approval::Rule::holds_back)
+            .collect();
+        let mut personalities = BTreeMap::new();
+        for personality in kit.personalities(&self.inner.setup.personalities()) {
+            personalities
+                .entry(personality.id)
+                .or_insert(personality.instruction);
+        }
+        Some(crate::groups::settings::Settings {
+            personalities,
+            identity_note: kit.identity_note().to_owned(),
+            ask_first: self
+                .inner
+                .approvals
+                .default_approval()
+                .asks_before_commands(),
+            denies,
+            box_time_zone: self.inner.setup.time_zone().map(|(zone, _)| zone),
+            ..Default::default()
+        })
+    }
+
+    /// Group meetings follow the setup's current clock independently of
+    /// the permissions and personality kit.
+    pub fn group_zone(&self) -> Option<String> {
+        self.inner.setup.time_zone().map(|(zone, _)| zone)
     }
 
     /// The zone files a bot's folder has here.

@@ -1,4 +1,4 @@
-//! A chat's wake-up directory is paused by the move that owns it.
+//! A bot’s folder or chat’s wake-up directory is paused by the move that owns it.
 
 use std::{
     collections::HashSet,
@@ -9,18 +9,21 @@ use std::{
 use kuvo_store::files;
 use serde_json::Value;
 
-use super::{Journal, journals, move_id};
+use super::{Journal, Kind, journals, move_id};
 use crate::reach::Millis;
 
-pub(super) fn at(run: &Path, session: &str) -> io::Result<PathBuf> {
-    if !super::driver::session_id(session) {
+pub(super) fn at(run: &Path, kind: Kind, thing: &str) -> io::Result<PathBuf> {
+    if !super::driver::movable_id(kind, thing) {
         return Err(invalid());
     }
-    Ok(root(run).join(session))
+    Ok(root(run, kind).join(thing))
 }
 
-fn root(run: &Path) -> PathBuf {
+fn root(run: &Path, kind: Kind) -> PathBuf {
     let home = run.parent().expect("resident has a home");
+    if kind == Kind::Bot {
+        return home.join("bots");
+    }
     std::env::var_os("KUVO_WAKES")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
@@ -33,21 +36,23 @@ pub(super) fn release_orphans(run: &Path) -> io::Result<()> {
         .into_iter()
         .map(|row| row.thing)
         .collect();
-    let folders = match std::fs::read_dir(root(run)) {
-        Ok(folders) => folders,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    for entry in folders {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name
-            .to_str()
-            .is_some_and(|id| super::driver::session_id(id) && !known.contains(id))
-            && entry.file_type()?.is_dir()
-            && before(&entry.path())?.as_deref().and_then(owner) == Some("moving")
-        {
-            files::remove_file_synced(&entry.path().join("paused"))?;
+    for kind in [Kind::Chat, Kind::Bot] {
+        let folders = match std::fs::read_dir(root(run, kind)) {
+            Ok(folders) => folders,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        for entry in folders {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .is_some_and(|id| super::driver::movable_id(kind, id) && !known.contains(id))
+                && entry.file_type()?.is_dir()
+                && before(&entry.path())?.as_deref().and_then(owner) == Some("moving")
+            {
+                files::remove_file_synced(&entry.path().join("paused"))?;
+            }
         }
     }
     Ok(())
@@ -57,7 +62,7 @@ pub(super) fn original(run: &Path, row: &Journal) -> io::Result<Option<PathBuf>>
     let Some(folder) = row.extra.get("folder").and_then(Value::as_str) else {
         return Ok(None);
     };
-    let expected = at(run, &row.thing)?;
+    let expected = at(run, row.kind.unwrap_or(Kind::Chat), &row.thing)?;
     if Path::new(folder) == expected {
         Ok(Some(expected))
     } else {
@@ -69,9 +74,14 @@ pub(super) fn original(run: &Path, row: &Journal) -> io::Result<Option<PathBuf>>
 }
 
 pub(super) fn hold(run: &Path, row: &mut Journal, now: Millis) -> io::Result<()> {
-    let folder = original(run, row)?.unwrap_or(at(run, &row.thing)?);
+    let folder =
+        original(run, row)?.unwrap_or(at(run, row.kind.unwrap_or(Kind::Chat), &row.thing)?);
     let Some(metadata) = metadata(&folder)? else {
-        return Ok(());
+        return if row.kind == Some(Kind::Bot) {
+            Err(invalid())
+        } else {
+            Ok(())
+        };
     };
     if !metadata.is_dir() {
         return Err(io::Error::new(
@@ -102,7 +112,7 @@ pub(super) fn hold(run: &Path, row: &mut Journal, now: Millis) -> io::Result<()>
 }
 
 pub(super) fn place(run: &Path, row: &mut Journal, staged: &Path, chats: &Path) -> io::Result<()> {
-    let place = at(run, &row.thing)?;
+    let place = at(run, row.kind.unwrap_or(Kind::Chat), &row.thing)?;
     if metadata(&place)?.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -110,11 +120,13 @@ pub(super) fn place(run: &Path, row: &mut Journal, staged: &Path, chats: &Path) 
         ));
     }
     files::write_atomic_through(&staged.join("paused"), marker(row).as_bytes(), staged)?;
-    files::write_atomic_through(
-        &staged.join("directory"),
-        chats.to_str().ok_or_else(invalid)?.as_bytes(),
-        staged,
-    )?;
+    if row.kind != Some(Kind::Bot) {
+        files::write_atomic_through(
+            &staged.join("directory"),
+            chats.to_str().ok_or_else(invalid)?.as_bytes(),
+            staged,
+        )?;
+    }
     row.extra.insert("placed".into(), true.into());
     row.save(run)?;
     files::create_private_dirs(place.parent().ok_or_else(invalid)?)?;
@@ -125,7 +137,7 @@ pub(super) fn release(run: &Path, row: &Journal) -> io::Result<()> {
     if !row.extra.contains_key("folder") && row.extra.get("placed") != Some(&Value::Bool(true)) {
         return Ok(());
     }
-    let folder = at(run, &row.thing)?;
+    let folder = at(run, row.kind.unwrap_or(Kind::Chat), &row.thing)?;
     let paused = before(&folder)?;
     let path = folder.join("paused");
     match paused.as_deref().and_then(owner) {
@@ -160,7 +172,7 @@ pub(super) fn discard(run: &Path, row: &Journal) -> io::Result<()> {
     if row.extra.get("placed") != Some(&Value::Bool(true)) {
         return Ok(());
     }
-    let folder = at(run, &row.thing)?;
+    let folder = at(run, row.kind.unwrap_or(Kind::Chat), &row.thing)?;
     if before(&folder)?.as_deref().and_then(owner) != Some(row.id.as_str()) {
         return Ok(());
     }
