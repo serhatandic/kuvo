@@ -1,23 +1,81 @@
-//! Signing in to one of OpenCode's providers (PROTOCOL.md, "Signing in"): its ways in, in the box's
-//! order and words (`kuvo/sign-in/methods`), starting one (`kuvo/sign-in/start`) and how it's going
-//! (`kuvo/sign-in/status`), on OpenCode's server, started for it. OpenCode does the signing in; the
-//! box only orders and words what it offers, as every client then offers and says the same.
+//! Signing in to an account (PROTOCOL.md, "Signing in"): its ways in, in the box's order and words
+//! (`kuvo/sign-in/methods`), starting one (`kuvo/sign-in/start`) and how it's going
+//! (`kuvo/sign-in/status`), where that account is: one of OpenCode's providers on its server
+//! (started for it), or a coding agent's on the agents' own routes. They do the signing in; the box
+//! only orders and words what it offers, as every client then offers and says the same.
 
 use http::{Method, StatusCode};
 use kuvo_engine::Engine;
-use kuvo_server::Refusal;
+use kuvo_server::{DispatchRequest, Dispatcher, Refusal, Reply};
 use serde_json::{Map, Value, json};
 use std::time::Duration;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use super::returns::Returns;
+
 /// The longest a status ask waits for a change (`wait`).
 const MOST_WAIT: Duration = Duration::from_secs(25);
 const READ: Duration = Duration::from_secs(15);
-/// (A sign-in may fetch what it needs first: longer than a read.)
+/// (A coding agent's sign-in may download its program first: longer than a read.)
 const START: Duration = Duration::from_secs(120);
 const KEY_LABEL: &str = "Use an API key";
 const SIGN_IN_LABEL: &str = "Sign in";
+const LATE: &str = "It didn't answer in time. Try again.";
+
+/// Where an account's sign-ins are: OpenCode's server, or the coding agents'.
+pub(super) enum Side<'a> {
+    OpenCode(&'a Engine),
+    Agents { dispatcher: Dispatcher, asked: &'a DispatchRequest },
+}
+
+impl Side<'_> {
+    pub(super) fn agents(&self) -> bool {
+        matches!(self, Self::Agents { .. })
+    }
+
+    /// Its sign-in routes' answer (`api/integration/…`), within `wait`. A refusal keeps its status
+    /// and words.
+    pub(super) async fn call(&self, method: Method, path: &str, body: Option<&Value>, wait: Duration) -> Result<Value, Refusal> {
+        match self {
+            Self::OpenCode(engine) => engine.call_started(method, path, body, wait).await,
+            Self::Agents { dispatcher, asked } => {
+                let request = DispatchRequest {
+                    method,
+                    path: format!("kuvo/agents/{path}"),
+                    headers: asked.headers.clone(),
+                    body: body.map(|body| body.to_string().into()).unwrap_or_default(),
+                    caller: asked.caller.clone(),
+                };
+                let reply = tokio::time::timeout(wait, dispatcher.dispatch(request, Default::default()))
+                    .await
+                    .map_err(|_| Refusal::new(StatusCode::GATEWAY_TIMEOUT, LATE))?;
+                let (status, value) = said(reply).await;
+                if !status.is_success() {
+                    let words = value["message"].as_str().map_or_else(|| format!("It said no ({}).", status.as_u16()), str::to_owned);
+                    return Err(Refusal::new(status, words));
+                }
+                Ok(value)
+            }
+        }
+    }
+}
+
+/// What a reply said: its status and its JSON.
+pub(super) async fn said(reply: Reply) -> (StatusCode, Value) {
+    use http_body_util::BodyExt;
+    let status = reply.status;
+    let bytes = reply.body.collect().await.map(|body| body.to_bytes()).unwrap_or_default();
+    (status, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+}
+
+/// Who asks: from the app on this computer (`local`), where a page that comes back to it can
+/// finish; the client a sign-in is followed by (`owner`); this computer as named to them.
+pub(super) struct Asker {
+    pub local: bool,
+    pub owner: Option<String>,
+    pub computer: String,
+}
 
 /// A way in a client offers, by what it is: a sign-in page, credentials the computer has, or a key.
 /// In this order.
@@ -47,69 +105,84 @@ impl Way {
     }
 }
 
-/// `GET kuvo/sign-in/methods?integration=<provider>`.
-pub(super) async fn methods(engine: &Engine, provider: &str) -> Result<Value, Refusal> {
-    let listed = engine.call_started(Method::GET, "api/integration", None, READ).await?;
+/// `GET kuvo/sign-in/methods?integration=<id>[&agents=1]`.
+pub(super) async fn methods(side: &Side<'_>, integration: &str) -> Result<Value, Refusal> {
+    let listed = side.call(Method::GET, "api/integration", None, READ).await.map_err(|refusal| match refusal.status() {
+        StatusCode::GATEWAY_TIMEOUT => refusal,
+        status => refused(status, "The accounts couldn’t be read. Try again."),
+    })?;
     let account = listed["data"]
         .as_array()
         .into_iter()
         .flatten()
-        .find(|account| account["id"] == provider)
-        .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, format!("There's no {provider} to sign in to here.")))?;
+        .find(|account| account["id"] == integration)
+        .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, format!("There's no {integration} to sign in to here.")))?;
     Ok(offered(account))
 }
 
-/// `POST kuvo/sign-in/start?integration=<provider>` `{methodID, answer?}`: as OpenCode's own
-/// `connect/oauth` answers, with the code its page asks for apart (`userCode`). `local`: asked by the
-/// app on this computer, where a page that comes back to it can finish.
-pub(super) async fn start(engine: &Engine, provider: &str, body: &Value, local: bool) -> Result<Value, Refusal> {
+/// `POST kuvo/sign-in/start?integration=<id>[&agents=1]` `{methodID, answer?, browserReturn?}`:
+/// as its own `connect/oauth` answers, with the code its page asks for apart (`userCode`), and,
+/// for a client elsewhere, how its page comes back.
+pub(super) async fn start(side: &Side<'_>, integration: &str, body: &Value, asker: &Asker, returns: &Returns) -> Result<Value, Refusal> {
     let Some(method) = body["methodID"].as_str().filter(|id| !id.is_empty()) else {
         return Err(Refusal::new(StatusCode::BAD_REQUEST, "Say which account (integration) and which way in (methodID)."));
     };
+    let browser_return = side.agents() && !asker.local && asker.owner.is_some() && body["browserReturn"] == true;
     let mut asked = json!({ "methodID": method });
     if body["answer"].is_object() {
         asked["answer"] = body["answer"].clone();
     }
-    let base = format!("api/integration/{}/connect/oauth", segment(provider));
-    let started = engine
-        .call_started(Method::POST, &base, Some(&asked), START)
-        .await
-        .map_err(|refusal| refused(refusal, "The sign-in couldn’t be started. Try again."))?;
+    // (A coding agent's sign-in says where its browser is; OpenCode's takes no more than it names.)
+    if side.agents() {
+        asked["remote"] = (!asker.local).into();
+        if browser_return {
+            asked["browserReturn"] = true.into();
+        }
+    }
+    let base = format!("api/integration/{}/connect/oauth", segment(integration));
+    let started = side.call(Method::POST, &base, Some(&asked), START).await.map_err(|refusal| match refusal.status() {
+        StatusCode::GATEWAY_TIMEOUT => refusal,
+        status => refused(status, "The sign-in couldn’t be started. Try again."),
+    })?;
     let Some(mut started) = started.get("data").and_then(Value::as_object).cloned() else {
         return Err(Refusal::new(StatusCode::BAD_GATEWAY, "The sign-in couldn't be started."));
     };
-    if !local && page_is_here(&started["url"]) {
+    if !asker.local && page_is_here(&started["url"]) {
         if let Some(attempt) = started.get("attemptID").and_then(Value::as_str) {
-            let _ = engine
-                .call_started(Method::DELETE, &format!("{base}/{}", segment(attempt)), None, Duration::from_secs(3))
-                .await;
+            let _ = side.call(Method::DELETE, &format!("{base}/{}", segment(attempt)), None, Duration::from_secs(3)).await;
         }
-        return Err(Refusal::new(StatusCode::CONFLICT, HOST_BROWSER));
+        return Err(Refusal::new(StatusCode::CONFLICT, host_browser(&asker.computer)));
+    }
+    if let (false, Some(owner), Some(attempt)) = (asker.local, &asker.owner, started.get("attemptID").and_then(Value::as_str)) {
+        returns.started(owner, integration, attempt, side.agents(), browser_return);
+        started.extend(returns.coming_back(&started, asker, integration, attempt, side.agents()));
     }
     with_code(&mut started);
     Ok(Value::Object(started))
 }
 
-/// `GET kuvo/sign-in/status?integration=<provider>&attempt=<id>[&wait=<seconds>]`: with `wait`, a
-/// sign-in still going is asked again each second, answered as soon as what it says changes or it
-/// ends, else once that long has passed.
+/// `GET kuvo/sign-in/status?integration=<id>&attempt=<id>[&agents=1][&wait=<seconds>]`: with
+/// `wait`, a sign-in still going is asked again each second, answered as soon as what it says
+/// changes or it ends, else once that long has passed.
 pub(super) async fn status(
-    engine: &Engine,
-    provider: &str,
+    side: &Side<'_>,
+    integration: &str,
     attempt: &str,
     wait: Duration,
-    local: bool,
+    asker: &Asker,
+    returns: &Returns,
     cancel: &CancellationToken,
 ) -> Result<Value, Refusal> {
-    let route = format!("api/integration/{}/connect/oauth/{}", segment(provider), segment(attempt));
+    let route = format!("api/integration/{}/connect/oauth/{}", segment(integration), segment(attempt));
     let read = || async {
-        engine.call_started(Method::GET, &route, None, READ).await.map_err(|refusal| {
+        side.call(Method::GET, &route, None, READ).await.map_err(|refusal| {
             let status = refusal.status();
             let message = match status {
+                StatusCode::GATEWAY_TIMEOUT => LATE,
                 StatusCode::NOT_FOUND => "That sign-in is over. Start it again.",
                 _ => "The sign-in status couldn’t be read. Try again.",
             };
-            Refusal::new(if status.is_client_error() || status.is_server_error() { status } else { StatusCode::BAD_GATEWAY }, message)
+            refused(status, message)
         })
     };
     let mut said = read().await?["data"].take();
@@ -125,16 +198,24 @@ pub(super) async fn status(
     let Some(mut said) = said.as_object().cloned() else {
         return Err(Refusal::new(StatusCode::BAD_GATEWAY, "The sign-in's status couldn't be read."));
     };
-    match said.get("status").and_then(Value::as_str) {
-        Some("pending") if !local && page_is_here(&said["url"]) => {
-            let _ = engine.call_started(Method::DELETE, &route, None, Duration::from_secs(3)).await;
-            Ok(json!({ "status": "failed", "failure": HOST_BROWSER }))
+    let state = said.get("status").and_then(Value::as_str).map(str::to_owned);
+    if state.as_deref().is_some_and(|state| state != "pending") && let Some(owner) = &asker.owner {
+        returns.ended(owner, integration, attempt, side.agents());
+    }
+    match state.as_deref() {
+        Some("pending") if !asker.local && page_is_here(&said["url"]) => {
+            let _ = side.call(Method::DELETE, &route, None, Duration::from_secs(3)).await;
+            Ok(json!({ "status": "failed", "failure": host_browser(&asker.computer) }))
         }
         Some(ended @ ("failed" | "expired")) => {
             let message = failure_words(ended == "expired", said.get("message"));
             Ok(json!({ "status": ended, "message": message, "failure": message }))
         }
-        Some("pending" | "complete") => {
+        Some(going @ ("pending" | "complete")) => {
+            if going == "pending" {
+                let back = returns.coming_back(&said, asker, integration, attempt, side.agents());
+                said.extend(back);
+            }
             with_code(&mut said);
             Ok(Value::Object(said))
         }
@@ -142,14 +223,15 @@ pub(super) async fn status(
     }
 }
 
-/// (The reference names the computer here; the remote client asking knows which it asked.)
-const HOST_BROWSER: &str =
-    "Open Kuvo Code on that computer and start the sign-in there. Your browser needs to finish on that computer.";
+/// A sign-in whose page comes back to `computer` itself, asked about from elsewhere.
+fn host_browser(computer: &str) -> String {
+    format!("Open Kuvo Code on {computer} and start the sign-in there. Your browser needs to finish on that computer.")
+}
 
 /// An account's ways in, as a client offers them: each kind in `Way`'s order (OpenCode's order
 /// within one, its makers' legacy ones last), the environment variables that sign in to it too, and
 /// `hint`, the way in its card names under its name.
-fn offered(account: &Value) -> Value {
+pub(super) fn offered(account: &Value) -> Value {
     let provider = account["id"].as_str().unwrap_or("");
     let listed = account["methods"].as_array().map(Vec::as_slice).unwrap_or_default();
     let with_plan = account["connections"]
@@ -278,7 +360,7 @@ fn code_in(instructions: &str) -> Option<String> {
 }
 
 /// Whether a sign-in's page is on this computer itself (a loopback address).
-fn page_is_here(url: &Value) -> bool {
+pub(super) fn page_is_here(url: &Value) -> bool {
     url.as_str()
         .and_then(|url| url::Url::parse(url).ok())
         .and_then(|url| url.host_str().map(str::to_owned))
@@ -326,12 +408,12 @@ const KNOWN: &[&str] = &[
     "GitHub didn’t finish signing in. Start again for a new code.",
 ];
 
-fn refused(refusal: Refusal, words: &str) -> Refusal {
-    let status = refusal.status();
+/// A refusal in a client's words, keeping its status where it's one.
+fn refused(status: StatusCode, words: &str) -> Refusal {
     Refusal::new(if status.is_client_error() || status.is_server_error() { status } else { StatusCode::BAD_GATEWAY }, words)
 }
 
-fn segment(text: &str) -> String {
+pub(super) fn segment(text: &str) -> String {
     percent_encoding::utf8_percent_encode(text, percent_encoding::NON_ALPHANUMERIC).to_string()
 }
 

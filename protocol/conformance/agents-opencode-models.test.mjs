@@ -216,6 +216,18 @@ describe("OpenCode's models", { skip }, () => {
       if (id === "openai") assert.ok(!methods.some(way => way.type === "oauth" && way.id?.startsWith("chatgpt")), ways.text);
       if (id === "anthropic") assert.ok(environment.includes("ANTHROPIC_API_KEY"), ways.text);
     }
+    // Settings › Accounts in one read: OpenCode's providers each in its section, as the box says it.
+    const catalog = await call("GET", "kuvo/accounts/catalog");
+    assert.equal(catalog.status, 200, catalog.text);
+    const copilot = catalog.json.engine.find(row => row.id === "github-copilot");
+    assert.ok(copilot, catalog.text);
+    assert.deepEqual([copilot.section, copilot.state, copilot.service, copilot.plan], ["addProvider", "signedOut", "copilot", true], JSON.stringify(copilot));
+    assert.deepEqual(copilot.actions.map(action => action.id), ["signIn"], JSON.stringify(copilot));
+    for (const row of catalog.json.engine) assert.ok(["providers", "addProvider"].includes(row.section) && row.name && row.line, JSON.stringify(row));
+    // (And for a client from before the catalog, every account with its facts.)
+    const before = await call("GET", "kuvo/sign-in/accounts");
+    assert.equal(before.status, 200, before.text);
+    assert.deepEqual(before.json.accounts.find(row => row.id === "github-copilot")?.state, "signedOut", before.text);
     const none = await call("GET", "kuvo/sign-in/methods?integration=nonesuch");
     assert.equal(none.status, 404, none.text);
     assert.equal(none.json.message, "There's no nonesuch to sign in to here.");
