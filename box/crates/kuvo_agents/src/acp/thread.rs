@@ -52,6 +52,11 @@ const STOP: Duration = Duration::from_secs(15);
 pub(super) const OWN_QUIET: Duration = Duration::from_secs(20);
 /// Told to carry on after a refusal of Kuvo's own at most this many times a turn.
 const CARRY_ON: u32 = 3;
+/// The attached-files note's headings (the message block's): what's in the files came with the
+/// message, or the agent opens them.
+const INCLUDED_NOTE: &str =
+    "The attached files are on disk here (what's in them is in this message already):";
+const OPEN_NOTE: &str = "Open these attached files with your tools if you need them:";
 /// An agent's words for a usage limit.
 const LIMIT_WORDS: [&str; 7] = [
     "resource_exhausted",
@@ -852,6 +857,12 @@ impl Actor {
     ) -> (Vec<Value>, Option<String>) {
         let mut content = Vec::new();
         let mut others = Vec::new();
+        let mut text = prompt.text.clone();
+        // (The message's note lists what it kept on disk; a picture this agent can't take isn't in
+        // the message, so the note says to open the files instead.)
+        if !images && prompt.files.iter().any(|file| file.mime.starts_with("image/")) {
+            text = text.replacen(INCLUDED_NOTE, OPEN_NOTE, 1);
+        }
         for file in &prompt.files {
             let data = if images { picture(file).await } else { None };
             if let Some(data) = data {
@@ -860,7 +871,6 @@ impl Actor {
                 others.push(path.to_string_lossy().into_owned());
             }
         }
-        let mut text = prompt.text.clone();
         let sent = match self.state.get("acpInstructions") {
             Some(Value::String(sent)) => Some(sent.clone()),
             _ if self.state.get("acpInstructed").is_some() => None,
