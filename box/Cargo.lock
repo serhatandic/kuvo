@@ -1298,6 +1298,7 @@ name = "kuvo_agents"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "flate2",
  "futures-util",
  "getrandom 0.4.3",
  "hex",
@@ -1322,6 +1323,7 @@ dependencies = [
  "tokio-util",
  "url",
  "uuid",
+ "zip",
 ]
 
 [[package]]
