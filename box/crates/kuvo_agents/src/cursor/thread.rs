@@ -193,6 +193,7 @@ impl LiveTurn {
         match self
             .sink
             .subagent(crate::subagent::Task {
+                requested_model: None,
                 call: call.into(),
                 title: args["description"]
                     .as_str()

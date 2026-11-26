@@ -306,3 +306,35 @@ test("Cursor inherits history and offers a configured child its own transcript",
     const childRows=await cursor.idles(child);assert.match(texts(childRows).join(""),/The child checked it/);assert.equal(childRows.at(-1).outcome,"succeeded");assert.doesNotMatch(texts(rows).join(""),/The child checked it/);
   }finally{await cursor.close();}
 });
+
+test("Antigravity's own record gives each started child its own steps but not a refused task", {skip,timeout:120000},async()=>{
+  const acp=await scriptedAcp({names:["agy"],grok:false});const parent="ses_agyChildren";
+  const provider=providers.agy;
+  const parentSteps=[
+    {type:"USER_INPUT",source:"USER_EXPLICIT",content:"Ask two workers."},
+    {type:"PLANNER_RESPONSE",tool_calls:[{name:"invoke_subagent",args:{Subagents:JSON.stringify([{Role:"Timer Worker",TypeName:"self",Prompt:"Wait, then say hi",Model:"gemini-flash"},{Role:"Reader",TypeName:"self",Prompt:"Find the notes"}])}}]},
+    {type:"INVOKE_SUBAGENT",content:'Created the following subagents: [{"conversationId":"fixture-child-one"},{"conversationId":"fixture-child-two"}]'},
+  ];
+  try{
+    acp.seed(parent,provider);acp.script("Ask two workers.",[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"Starting the workers."}}},{until:"agy-parent-end"}, {update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"Workers started."}}}]);
+    await acp.start();await acp.prompt(parent,"Ask two workers.");
+    const native=await until(()=>acp.sent("session/prompt").find(row=>row.params.prompt?.some(part=>part.text?.includes("Ask two workers.")))?.params.sessionId,"The Antigravity prompt didn't start",30000);
+    const brain=path.join(acp.home,"agents","antigravity","profile","antigravity-acp","brain");
+    const record=(id,steps)=>write(path.join(brain,id,".system_generated","logs","transcript.jsonl"),steps.map((step,index)=>JSON.stringify({step_index:index,status:"DONE",...step})).join("\n")+"\n");
+    record("fixture-child-one",[{type:"SYSTEM_MESSAGE",content:"Wait, then say hi"},{type:"PLANNER_RESPONSE",tool_calls:[{name:"schedule",args:{DurationSeconds:"1",toolSummary:'"Schedule timer"'}}]},{type:"GENERIC",status:"RUNNING",content:"Created At: x\nTool is running as a background task with task id: fixture-child-one/task-2"},{type:"PLANNER_RESPONSE",content:"Waiting for the timer."},{type:"SYSTEM_MESSAGE",content:"[Message] sender=fixture-child-one/task-2 content=done"},{type:"PLANNER_RESPONSE",tool_calls:[{name:"send_message",args:{Message:'"hi"',Recipient:'"s1"'}}]},{type:"GENERIC",content:"Created At: x\nCompleted At: y\nMessage sent."},{type:"PLANNER_RESPONSE",content:"hi"}]);
+    record("fixture-child-two",[{type:"SYSTEM_MESSAGE",content:"Find the notes"},{type:"PLANNER_RESPONSE",tool_calls:[{name:"run_command",args:{CommandLine:'"ls"'}}]},{type:"GENERIC",status:"RUNNING",content:"Running…"}]);
+    record(native,parentSteps);
+    const link=await until(async()=>{const rows=toolCalls(await acp.rows(parent)).filter(tool=>tool.name==="subagent"&&tool.state?.metadata?.sessionID);return rows.length===2&&rows},()=>"The Antigravity children did not appear.\n"+acp.log(),30000);
+    const first=link.find(row=>row.state.input.description==="Timer Worker").state.metadata.sessionID,second=link.find(row=>row.state.input.description==="Reader").state.metadata.sessionID;
+    const made=await request(acp.listener,"GET",acp.route(first),undefined,headers);assert.equal(made.status,200,made.text);assert.equal(made.json.data.parentID,parent);assert.equal(made.json.data.metadata.kuvo.requestedModel,"gemini-flash");assert.equal(made.json.data.metadata.kuvo.ranOn,undefined);
+    const complete=await acp.idles(first);assert.equal(complete[0].text,"Wait, then say hi");assert.equal(complete.at(-1).outcome,"succeeded");assert.deepEqual(toolCalls(complete).map(tool=>[tool.name,tool.state.status]),[["schedule","completed"],["send_message","completed"]]);assert.match(texts(complete).join(""),/hi/);
+    const refused=await request(acp.listener,"POST",acp.route(first)+"/prompt",{id:"msg_noAgyChild",text:"More, please"},headers);assert.equal(refused.status,400,refused.text);assert.match(refused.text,/can't take messages for its subagents/);
+    await until(async()=>toolCalls(await acp.rows(second)).some(tool=>tool.name==="shell"&&tool.state.input.command==="ls"),"The second child's command did not appear",30000);
+    acp.go("agy-parent-end");await acp.idles(parent);await acp.idles(second);
+    // A later turn contains the entire old record; an asked-for but unstarted child has no row.
+    acp.script("Ask one more.",[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"Asking."}}},{until:"agy-next-end"}]);await acp.prompt(parent,"Ask one more.");
+    await until(()=>acp.sent("session/prompt").length>=2,"The next turn did not start",30000);
+    record(native,[...parentSteps,{type:"PLANNER_RESPONSE",content:"Workers started."},{type:"USER_INPUT",content:"Ask one more."},{type:"PLANNER_RESPONSE",tool_calls:[{name:"invoke_subagent",args:{Subagents:[{Role:"Not started",Prompt:"Don't start"}]}}]}]);
+    acp.go("agy-next-end");const later=await acp.idles(parent,2);assert.equal(toolCalls(later).filter(tool=>tool.name==="subagent").length,2);assert.equal((await acp.rows(first)).length,complete.length);
+  }catch(error){throw new Error([error.message,acp.log(),JSON.stringify(acp.heard().slice(-8))].join("\n"),{cause:error});}finally{await acp.close();}
+});

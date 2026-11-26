@@ -1502,6 +1502,7 @@ impl Actor {
                     let handle = turn
                         .sink
                         .subagent(crate::subagent::Task {
+                            requested_model: None,
                             call: id.clone(),
                             title: input["description"]
                                 .as_str()

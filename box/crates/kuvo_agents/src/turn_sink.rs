@@ -103,10 +103,12 @@ impl TurnSink for ResidentSink {
 
     fn save_state(&self, state: VendorState) -> AdapterCall<'_, ()> {
         Box::pin(async move {
-            if !self.asks.is_ended() && self
+            if !self.asks.is_ended()
+                && self
                     .store
                     .save_state(&self.session, &self.provider, state)
-                    .await? {
+                    .await?
+            {
                 Ok(())
             } else {
                 Err(closed())
@@ -115,13 +117,25 @@ impl TurnSink for ResidentSink {
     }
 
     fn handover<'a>(&'a self, prompt: &'a str, fresh: bool) -> AdapterCall<'a, Option<String>> {
-        Box::pin(self.store.handover(&self.session, &self.provider, prompt, fresh, self.roster.as_deref()))
+        Box::pin(self.store.handover(
+            &self.session,
+            &self.provider,
+            prompt,
+            fresh,
+            self.roster.as_deref(),
+        ))
     }
 
     fn custom_subagents(&self) -> AdapterCall<'_, crate::custom_subagents::Subagents> {
         Box::pin(async move {
-            let Some(source) = &self.subagents else { return Ok(Default::default()) };
-            let directory = self.store.read(&self.session).await?.and_then(|header| header.directory().map(std::path::PathBuf::from));
+            let Some(source) = &self.subagents else {
+                return Ok(Default::default());
+            };
+            let directory = self
+                .store
+                .read(&self.session)
+                .await?
+                .and_then(|header| header.directory().map(std::path::PathBuf::from));
             match directory {
                 Some(directory) => Ok(source.for_directory(&directory).await),
                 None => Ok(Default::default()),
@@ -130,7 +144,28 @@ impl TurnSink for ResidentSink {
     }
 
     fn subagent(&self, task: crate::subagent::Task) -> AdapterCall<'_, crate::subagent::ChildTurn> {
-        Box::pin(crate::subagent::ChildTurn::start(self.store.clone(), self.feed.clone(), &self.session, self.asks.turn(), task))
+        Box::pin(crate::subagent::ChildTurn::start(
+            self.store.clone(),
+            self.feed.clone(),
+            &self.session,
+            self.asks.turn(),
+            task,
+        ))
+    }
+
+    fn resume_subagent<'a>(
+        &'a self,
+        id: &'a str,
+        turn: String,
+        background: bool,
+    ) -> AdapterCall<'a, crate::subagent::ChildTurn> {
+        Box::pin(crate::subagent::ResumeChild::start_for(
+            self.store.clone(),
+            self.feed.clone(),
+            id,
+            turn,
+            background,
+        ))
     }
 
     fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight> {
