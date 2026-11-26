@@ -2187,6 +2187,53 @@ passed group moves 4/4, engine-sessions 54/54, agents 12/12 and agent-tools
   statuses; an asked-for but unstarted task has no child row. Child writers
   across resident replacement and recovery of background children remain open.
 
+### Native children through a resident replacement, retained pictures
+
+The Codex and Claude native adapter actors checkpoint each live child's
+logical turn, earliest replay position and native identity in their existing
+holder records. A replacement reopens the same writer before releasing replay;
+the old resident detaches its writer but does not record a spurious idle row.
+The same background activity handle used by a newly started child owns the
+restored child's lifetime. Antigravity uses its native records instead of a
+message-stream checkpoint: its parent's seen records and pending tasks, each
+child's recorded position, and its active boundary are preserved. No new
+child process or idle timer is needed.
+
+Five Rust-to-Rust keeper scenarios pass on Mac: active parent and child for
+Codex and Claude, a background child outliving its parent for each, and
+Antigravity record children through a replacement. All five failed on the
+previous Rust binary. Each checks the original child identity and a single
+completed turn. TS-to-Rust adoption is deliberately not required; an actual
+release switch is exercised by the Rust keeper.
+
+The reference and Rust both pass the failed Claude parent relay scenario:
+when the native SendMessage result does not confirm forwarding, the child
+gets a notice instead of an implied delivery. The matching success case
+confirms no notice is written when forwarding succeeds. It uses the native
+result, not whether the parent happened to finish successfully.
+
+Legacy picture rows now retain inline bytes as content-addressed attachments
+when opened for migration; the legacy rollback array is normalized only when
+an inline picture was externalized. The next turn changes only new rows, as
+checked by a SQLite update trigger on an existing message. This case passes
+on both binaries and failed on the previous Rust binary. The picture
+projection does not create an optional tool state on a non-tool content part
+(the Codex legacy citation regression exposed exactly that difference).
+
+The direct storage suite passes all eight cases. The isolated listing probe
+creates 64 legacy conversations with 2 MiB pictures each (128 MiB total),
+reads the headers without migrating them and grows RSS by 3 MiB on Mac.
+
+The exact Mac workspace check (all test targets) and Bun check passed. The
+final Rust binary passed engine-sessions 54/54, agents 12/12, agent-tools 4/4,
+session reads 13/13, Codex 101/101, and the retained-picture case. The preceding
+full run (before the isolated optional-state correction) also passed side
+questions 2, Undo 8, children 11, custom definitions 4, native moves 13, group
+moves 4, Claude 22 and 61 turns, Antigravity 16, Grok 10, Cursor 11, and steering
+12. The previously failing Codex citation case passes in isolation and in the
+full final Codex area. These holder and storage changes still need the
+optimized Windows and WSL reruns.
+
 ## Native Windows machine proof (8.2)
 
 The Rust-only native runner uses disposable homes, the real native process

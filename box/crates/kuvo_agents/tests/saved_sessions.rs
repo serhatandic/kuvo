@@ -39,7 +39,11 @@ async fn saved_session_headers_keep_vendor_state_and_ignore_incomplete_folders()
     assert_eq!(context.state["thread"], "native-id");
     assert_eq!(context.state["generation"], 2);
     // Another agent's turn in the same conversation starts with nothing of its own.
-    let other = store.context("ses_legacy", "claude-code").await.unwrap().unwrap();
+    let other = store
+        .context("ses_legacy", "claude-code")
+        .await
+        .unwrap()
+        .unwrap();
     assert!(other.state.is_empty());
     assert!(
         store
@@ -101,19 +105,44 @@ async fn a_single_agents_older_state_becomes_the_slot_of_the_agent_that_replied(
     .unwrap();
     let store = SessionStore::new(temp.path().to_path_buf());
     // Codex replied last, so the old single state is its own.
-    let codex = store.context("ses_old", "codex-cli").await.unwrap().unwrap();
-    assert_eq!(codex.state, *json!({"codexThread":"thr_1"}).as_object().unwrap());
-    let claude = store.context("ses_old", "claude-code").await.unwrap().unwrap();
+    let codex = store
+        .context("ses_old", "codex-cli")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        codex.state,
+        *json!({"codexThread":"thr_1"}).as_object().unwrap()
+    );
+    let claude = store
+        .context("ses_old", "claude-code")
+        .await
+        .unwrap()
+        .unwrap();
     assert!(claude.state.is_empty());
     let mut state = codex.state;
     state.insert("codexThread".into(), json!("thr_2"));
-    assert!(store.save_state("ses_old", "claude-code", Default::default()).await.unwrap());
+    assert!(
+        store
+            .save_state("ses_old", "claude-code", Default::default())
+            .await
+            .unwrap()
+    );
     assert_eq!(
         std::fs::read_to_string(folder.join("agent.json")).unwrap(),
         r#"{"inbox":[],"snapshots":{},"threads":{"codex-cli":{"state":{"codexThread":"thr_1"},"seen":"msg_a"},"claude-code":{"state":{}}}}"#
     );
-    assert!(store.save_state("ses_old", "codex-cli", state).await.unwrap());
-    let reread = store.context("ses_old", "codex-cli").await.unwrap().unwrap();
+    assert!(
+        store
+            .save_state("ses_old", "codex-cli", state)
+            .await
+            .unwrap()
+    );
+    let reread = store
+        .context("ses_old", "codex-cli")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(reread.state["codexThread"], "thr_2");
 }
 
@@ -281,14 +310,18 @@ async fn a_client_change_keeps_the_bridges_own_notes_in_place() {
     std::fs::create_dir(&folder).unwrap();
     std::fs::write(
         folder.join("session.json"),
-        serde_json::to_vec(&json!({"id":"ses_notes","title":"Before","time":{"created":1,"updated":2},
-            "metadata":{"kuvoAgent":"claude","kuvo":{"messages":"subagent","old":true}}}))
+        serde_json::to_vec(
+            &json!({"id":"ses_notes","title":"Before","time":{"created":1,"updated":2},
+            "metadata":{"kuvoAgent":"claude","kuvo":{"messages":"subagent","old":true}}}),
+        )
         .unwrap(),
     )
     .unwrap();
     let store = SessionStore::new(temp.path().to_path_buf());
     let given = json!({"kuvo":{"approval":"auto"},"kuvoAgent":"codex","kuvo.pinned":true});
-    let Value::Object(given) = given else { unreachable!() };
+    let Value::Object(given) = given else {
+        unreachable!()
+    };
     let saved = store
         .update(
             "ses_notes",
@@ -308,7 +341,12 @@ async fn a_client_change_keeps_the_bridges_own_notes_in_place() {
         serde_json::to_string(&saved["metadata"]).unwrap(),
         r#"{"kuvo":{"approval":"auto","messages":"subagent"},"kuvoAgent":"claude","kuvo.pinned":true}"#
     );
-    let reread = store.read("ses_notes").await.unwrap().unwrap().into_fields();
+    let reread = store
+        .read("ses_notes")
+        .await
+        .unwrap()
+        .unwrap()
+        .into_fields();
     assert_eq!(reread["metadata"], saved["metadata"]);
     assert!(
         store
@@ -393,5 +431,106 @@ fn insights_read_a_legacy_reply_without_keeping_its_large_tool_output() {
     let rows = legacy_insight(&file).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["tokens"], json!({"input":12,"output":3}));
-    assert_eq!(rows[0]["content"], json!([{"type":"tool","id":"skill","name":"skill","state":{"status":"completed","input":{"skill":"paper \"résumé\""},"content":[]}}]));
+    assert_eq!(
+        rows[0]["content"],
+        json!([{"type":"tool","id":"skill","name":"skill","state":{"status":"completed","input":{"skill":"paper \"résumé\""},"content":[]}}])
+    );
+}
+
+#[test]
+fn listing_saved_conversations_does_not_hold_their_pictures() {
+    use kuvo_agents::session_store::SessionStore;
+    use serde_json::json;
+    use std::io::Write;
+    // Peak/RSS is meaningful only in a process of this one scenario, not alongside another test
+    // restoring a repository or reading a large tool result.
+    const ALONE: &str = "KUVO_TEST_PICTURE_LIST_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "listing_saved_conversations_does_not_hold_their_pictures",
+                "--nocapture",
+            ])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        print!("{}", String::from_utf8_lossy(&result.stdout));
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("agents/sessions");
+    let picture = "QUJD".repeat(512 * 1024);
+    for index in 0..64 {
+        let id = format!("ses_{index}");
+        let folder = root.join(&id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("session.json"),
+            serde_json::to_vec(
+                &json!({"id":id,"title":format!("Conversation {index}"),"time":{"created":index}}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let mut file =
+            std::io::BufWriter::new(std::fs::File::create(folder.join("messages.json")).unwrap());
+        write!(file,"[{{\"type\":\"user\",\"id\":\"msg_{index}\",\"time\":{{\"created\":{index}}},\"text\":\"A picture\",\"files\":[{{\"mime\":\"image/png\",\"source\":{{\"type\":\"uri\",\"uri\":\"data:image/png;base64,").unwrap();
+        file.write_all(picture.as_bytes()).unwrap();
+        file.write_all(b"\"}}]}]").unwrap();
+    }
+    drop(picture);
+    #[cfg(unix)]
+    fn rss() -> u64 {
+        let output = std::process::Command::new("ps")
+            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .trim()
+            .parse::<u64>()
+            .unwrap()
+            * 1024
+    }
+    #[cfg(unix)]
+    let before = rss();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let headers = rt
+        .block_on(SessionStore::new(root.clone()).headers())
+        .unwrap();
+    assert_eq!(headers.len(), 64);
+    for header in headers {
+        let index = header
+            .id()
+            .trim_start_matches("ses_")
+            .parse::<u64>()
+            .unwrap();
+        let fields = header.into_fields();
+        assert_eq!(fields["title"], format!("Conversation {index}"));
+        assert_eq!(fields["time"]["activity"], index);
+        assert!(
+            !root
+                .join(format!("ses_{index}/messages-v1.sqlite"))
+                .exists()
+        );
+    }
+    #[cfg(unix)]
+    {
+        let growth = rss().saturating_sub(before);
+        println!("Listing RSS growth: {} MiB", growth / 1024 / 1024);
+        assert!(
+            growth < 64 * 1024 * 1024,
+            "Listing retained the saved picture bodies ({growth} bytes)."
+        );
+    }
 }

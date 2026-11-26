@@ -221,6 +221,7 @@ test("a message to Claude's child is passed through its parent, with the child's
     const noteRow=relayed.find(row=>row.type==="synthetic"&&row.metadata?.kuvo?.relayedTo===child);
     assert.equal(noteRow?.description,`Your message for “${title}”`);
     const childRows=await claude.rows(child);assert.ok(childRows.find(row=>row.id==="msg_childMessage")?.text?.startsWith("More work"));
+    assert.ok(!childRows.some(row=>row.type==="synthetic"&&/didn't pass your message on/.test(row.text)));
     const nativePrompt=claude.heard().find(line=>JSON.stringify(line).includes("The user wrote a message for your subagent"));
     assert.ok(nativePrompt,"The parent's native conversation never got the relay note.");
     assert.match(JSON.stringify(nativePrompt),/More work/);
@@ -337,4 +338,29 @@ test("Antigravity's own record gives each started child its own steps but not a 
     record(native,[...parentSteps,{type:"PLANNER_RESPONSE",content:"Workers started."},{type:"USER_INPUT",content:"Ask one more."},{type:"PLANNER_RESPONSE",tool_calls:[{name:"invoke_subagent",args:{Subagents:[{Role:"Not started",Prompt:"Don't start"}]}}]}]);
     acp.go("agy-next-end");const later=await acp.idles(parent,2);assert.equal(toolCalls(later).filter(tool=>tool.name==="subagent").length,2);assert.equal((await acp.rows(first)).length,complete.length);
   }catch(error){throw new Error([error.message,acp.log(),JSON.stringify(acp.heard().slice(-8))].join("\n"),{cause:error});}finally{await acp.close();}
+});
+
+test("a Claude child is told when its parent fails to pass the user's message on", {skip,timeout:90000},async()=>{
+  const {scriptedClaude,streams,toolResult,result}=await import("./claude.mjs");
+  const claude=await scriptedClaude();const parent="ses_relayMissed",call="toolu_relay_missed",native="agRelay",title="Read the file";
+  try{
+    claude.seed(parent,{model:"default"});
+    claude.script("Delegate a reader",[
+      ...streams("$UUID",[{type:"tool_use",id:call,name:"Agent",input:{description:title,prompt:"Read the file",subagent_type:"reader",run_in_background:true}}]),
+      {type:"system",subtype:"task_started",task_id:native,task_type:"local_agent",description:title,tool_use_id:call,is_backgrounded:true},
+      toolResult(call,"Async agent launched successfully."),
+      ...streams("$UUID",[{type:"text",text:"Reader started."}]),result(["$UUID"]),
+    ]);
+    claude.script("The user wrote a message for your subagent",[
+      ...streams("$UUID",[{type:"text",text:"I did not pass it on."}]),result(["$UUID"]),
+    ]);
+    await claude.start();await claude.prompt(parent,"Delegate a reader");
+    const before=await claude.idles(parent);const child=toolCalls(before).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID;assert.ok(child);
+    const sent=await request(claude.listener,"POST",`kuvo/agents/api/session/${child}/prompt`,{id:"msg_relayMissed",text:"Read the other file, please."},headers);
+    assert.equal(sent.status,200,sent.text);
+    await claude.idles(parent,2);
+    const notice=await until(async()=>(await claude.rows(child)).find(row=>row.type==="synthetic"&&/didn't pass your message on/.test(row.text)),()=>claude.log(),15000);
+    assert.equal(notice.metadata.kuvo.notice,true);
+    assert.ok((await claude.rows(child)).some(row=>row.id==="msg_relayMissed"));
+  }finally{await claude.close();}
 });

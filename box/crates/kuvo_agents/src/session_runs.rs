@@ -163,6 +163,7 @@ struct Conversation {
     /// Messages being handed to the running turn, and whether each was
     /// taken back meanwhile.
     handing: BTreeMap<String, Arc<AtomicBool>>,
+    relays: BTreeMap<String, line::Relay>,
     retired: bool,
     waiting_files: Vec<Command>,
     checking: bool,
@@ -1052,6 +1053,7 @@ impl Service {
                 }
                 let conversation = state.conversation(&session);
                 if !conversation.retired {
+                    self.settle_relays(state, &session, None).await;
                     self.advance(state, &session, None).await;
                     self.emit_idle(state, &session);
                 }
@@ -1113,6 +1115,7 @@ impl Service {
         result: io::Result<Option<Outcome>>,
     ) {
         let conversation = state.conversation(session);
+        let live = conversation.doing.live().cloned();
         let stopped = matches!(conversation.doing, Doing::Stopping(_));
         let resuming = stopped && conversation.go;
         conversation.doing = Doing::Idle;
@@ -1145,6 +1148,7 @@ impl Service {
         if conversation.retired {
             return;
         }
+        self.settle_relays(state, session, live.as_ref()).await;
         for command in std::mem::take(&mut state.conversation(session).waiting_files) {
             self.handle(state, command).await;
         }

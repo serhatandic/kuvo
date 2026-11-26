@@ -7,7 +7,7 @@ use crate::{
     },
     subagent::{ChildTurn, Messages, Task},
 };
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -29,7 +29,7 @@ enum Kind {
     #[serde(other)]
     Other,
 }
-#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 enum Status {
     Running,
@@ -115,7 +115,7 @@ struct Parent {
     seen: BTreeSet<i64>,
     pending: VecDeque<Requested>,
 }
-#[derive(Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "PascalCase")]
 struct Requested {
     role: Option<String>,
@@ -153,6 +153,42 @@ struct Child {
     shown: BTreeMap<i64, Status>,
     open: VecDeque<Tool>,
     tools: bool,
+    turn: Option<ChildStart>,
+}
+#[derive(Clone, Copy, Serialize, Deserialize)]
+enum ChildStart {
+    Initial,
+    Continued(i64),
+}
+impl ChildStart {
+    fn turn(self, id: &str) -> String {
+        let id = id.trim_start_matches("ses_");
+        match self {
+            Self::Initial => format!("msg_{id}_task"),
+            Self::Continued(index) => format!("msg_{id}_native_{index}"),
+        }
+    }
+}
+#[derive(Serialize, Deserialize)]
+struct SavedChild {
+    native: String,
+    id: String,
+    shown: BTreeMap<i64, Status>,
+    turn: Option<ChildStart>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Link {
+    position: u64,
+    child: String,
+    call: String,
+    input: Value,
+}
+#[derive(Serialize, Deserialize)]
+pub(super) struct Checkpoint {
+    seen: BTreeSet<i64>,
+    pending: VecDeque<Requested>,
+    children: Vec<SavedChild>,
+    links: Vec<Link>,
 }
 struct Tool {
     id: String,
@@ -335,18 +371,12 @@ impl Child {
                 continue;
             }
             if self.handle.is_none() && was.is_none() {
+                let start = ChildStart::Continued(step.index);
                 self.handle = Some(
-                    sink.resume_subagent(
-                        &self.id,
-                        format!(
-                            "msg_{}_native_{}",
-                            self.id.trim_start_matches("ses_"),
-                            step.index
-                        ),
-                        false,
-                    )
-                    .await?,
+                    sink.resume_subagent(&self.id, start.turn(&self.id), false)
+                        .await?,
                 );
+                self.turn = Some(start);
                 self.tools = false;
                 self.open.clear();
             }
@@ -405,6 +435,7 @@ impl Child {
         if let Some(handle) = self.handle.take() {
             handle.finish(outcome).await?;
         }
+        self.turn = None;
         Ok(())
     }
 }
@@ -414,6 +445,9 @@ pub(super) struct Records {
     parent: Parent,
     children: BTreeMap<String, Child>,
     child_ids: regex::Regex,
+    links: Vec<Link>,
+    replay: VecDeque<Link>,
+    frozen: bool,
 }
 impl Records {
     pub fn new(brain: PathBuf) -> Self {
@@ -423,6 +457,9 @@ impl Records {
             children: BTreeMap::new(),
             child_ids: regex::Regex::new(r#""conversationId"\s*:\s*"([^"]+)""#)
                 .expect("native record pattern"),
+            links: Vec::new(),
+            replay: VecDeque::new(),
+            frozen: false,
         }
     }
     fn load_parent(&mut self, id: &str) {
@@ -442,6 +479,11 @@ impl Records {
             self.parent.stamp = next;
             self.parent.dirty = true;
         }
+    }
+    pub fn start_turn(&mut self) {
+        self.links.clear();
+        self.replay.clear();
+        self.frozen = false;
     }
     pub fn begin(&mut self, id: &str) -> i64 {
         let changed = self.parent.id != id;
@@ -464,7 +506,11 @@ impl Records {
         id: &str,
         sink: &dyn TurnSink,
         model: &ModelRef,
+        position: u64,
     ) -> io::Result<bool> {
+        if self.frozen || !self.replay.is_empty() {
+            return Ok(false);
+        }
         self.load_parent(id);
         let steps = self.parent.steps.clone();
         let mut linked = false;
@@ -506,25 +552,14 @@ impl Records {
                     }
                     let handle = sink.subagent(task).await?;
                     let child = handle.id().to_owned();
-                    sink.event(envelope(TurnEvent::Tool {
-                        id: call.clone(),
-                        name: "subagent".into(),
-                        state: ToolState::Running {
-                            input: input.clone(),
-                        },
-                        metadata: Map::new(),
-                    }))
-                    .await?;
-                    sink.event(envelope(TurnEvent::Tool {
-                        id: call,
-                        name: "subagent".into(),
-                        state: ToolState::Completed {
-                            input,
-                            content: vec![ToolOutput::Text("Started.".into())],
-                        },
-                        metadata: Map::from_iter([("sessionID".into(), json!(child))]),
-                    }))
-                    .await?;
+                    let link = Link {
+                        position,
+                        child: child.clone(),
+                        call,
+                        input,
+                    };
+                    Self::show_link(&link, sink).await?;
+                    self.links.push(link);
                     self.children.insert(
                         native.clone(),
                         Child {
@@ -535,6 +570,7 @@ impl Records {
                             shown: BTreeMap::new(),
                             open: VecDeque::new(),
                             tools: false,
+                            turn: Some(ChildStart::Initial),
                         },
                     );
                     linked = true;
@@ -582,6 +618,115 @@ impl Records {
         };
         matches.then_some(latest.index)
     }
+    // Unlike ACP frames, record-only task discoveries do not go through the
+    // holder journal. Anchor their parent tool to the last processed native
+    // update; child steps themselves are reconstructed from the native records.
+    pub fn prepare(&mut self) -> Checkpoint {
+        self.frozen = true;
+        Checkpoint {
+            seen: self.parent.seen.clone(),
+            pending: self.parent.pending.clone(),
+            links: self.links.clone(),
+            children: self
+                .children
+                .values()
+                .map(|child| SavedChild {
+                    native: child.native.clone(),
+                    id: child.id.clone(),
+                    shown: child.shown.clone(),
+                    turn: child.turn,
+                })
+                .collect(),
+        }
+    }
+    pub fn unprepare(&mut self) {
+        self.frozen = false;
+    }
+    pub async fn detach(&mut self) {
+        for child in self.children.values_mut() {
+            if let Some(handle) = child.handle.take() {
+                handle.detach().await;
+            }
+        }
+    }
+    pub async fn restore(
+        &mut self,
+        id: &str,
+        note: Checkpoint,
+        sink: &dyn TurnSink,
+    ) -> io::Result<()> {
+        self.start_turn();
+        self.begin(id);
+        self.parent.seen = note.seen;
+        self.parent.pending = note.pending;
+        self.parent.dirty = true;
+        self.replay = note.links.clone().into();
+        self.links = note.links;
+        for saved in note.children {
+            let mut shown = saved.shown;
+            let handle = if let Some(start) = saved.turn {
+                match start {
+                    ChildStart::Initial => shown.clear(),
+                    ChildStart::Continued(index) => shown.retain(|step, _| *step < index),
+                }
+                Some(
+                    sink.resume_subagent(&saved.id, start.turn(&saved.id), false)
+                        .await?,
+                )
+            } else {
+                None
+            };
+            self.children.insert(
+                saved.native.clone(),
+                Child {
+                    native: saved.native,
+                    id: saved.id,
+                    handle,
+                    stamp: None,
+                    shown,
+                    open: VecDeque::new(),
+                    tools: false,
+                    turn: saved.turn,
+                },
+            );
+        }
+        Ok(())
+    }
+    async fn show_link(link: &Link, sink: &dyn TurnSink) -> io::Result<()> {
+        sink.event(envelope(TurnEvent::Tool {
+            id: link.call.clone(),
+            name: "subagent".into(),
+            state: ToolState::Running {
+                input: link.input.clone(),
+            },
+            metadata: Map::new(),
+        }))
+        .await?;
+        sink.event(envelope(TurnEvent::Tool {
+            id: link.call.clone(),
+            name: "subagent".into(),
+            state: ToolState::Completed {
+                input: link.input.clone(),
+                content: vec![ToolOutput::Text("Started.".into())],
+            },
+            metadata: Map::from_iter([("sessionID".into(), json!(link.child))]),
+        }))
+        .await
+    }
+    pub async fn replay_through(&mut self, position: u64, sink: &dyn TurnSink) -> io::Result<bool> {
+        let mut linked = false;
+        while self
+            .replay
+            .front()
+            .is_some_and(|link| link.position <= position)
+        {
+            let link = self.replay.pop_front().expect("checked");
+            Self::show_link(&link, sink).await?;
+            linked = true;
+        }
+        Ok(linked)
+    }
+
     pub async fn end(&mut self, outcome: &Outcome) -> io::Result<()> {
         let child_outcome = if matches!(outcome, Outcome::Succeeded) {
             Outcome::Succeeded

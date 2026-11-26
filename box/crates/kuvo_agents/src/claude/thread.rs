@@ -219,6 +219,9 @@ pub(super) struct Recovery {
     note: Option<TurnNote>,
     instructions: Option<String>,
     tasks: Value,
+    saved_children: Vec<ChildCheckpoint>,
+    children: HashMap<String, ChildLane>,
+    child_tasks: HashMap<String, (String, bool)>,
 }
 
 impl Recovery {
@@ -235,7 +238,8 @@ impl Recovery {
             .get("claudeInstructions")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        let mut pipe = Pipe::new(controller, note.is_some());
+        let saved_children = child_checkpoints(&controller.welcome.meta);
+        let mut pipe = Pipe::new(controller, note.is_some() || !saved_children.is_empty());
         pipe.needs_initialize = true;
         pipe.program = program;
         Self {
@@ -243,11 +247,59 @@ impl Recovery {
             note,
             instructions,
             tasks,
+            saved_children,
+            children: HashMap::new(),
+            child_tasks: HashMap::new(),
         }
     }
 
+    pub async fn restore_children(
+        &mut self,
+        store: &crate::session_store::SessionStore,
+        feed: Option<crate::feed::Feed>,
+        parent: &str,
+    ) -> io::Result<()> {
+        for saved in std::mem::take(&mut self.saved_children) {
+            let Some(header) = store.read(&saved.id).await? else {
+                continue;
+            };
+            if header.parent() != Some(parent) {
+                continue;
+            }
+            let handle = crate::subagent::ResumeChild::start_for(
+                store.clone(),
+                feed.clone(),
+                &saved.id,
+                saved.turn,
+                saved.background,
+            )
+            .await?;
+            if let Some(task) = saved.task {
+                self.child_tasks
+                    .insert(task, (saved.call.clone(), saved.background));
+            }
+            self.children.insert(
+                saved.call,
+                ChildLane {
+                    from: saved.from,
+                    parent_turn: saved.parent_turn,
+                    model: saved.model,
+                    background: saved.background,
+                    handle,
+                    projection: Projection::new(false, false),
+                    state: Default::default(),
+                    noticed: Default::default(),
+                },
+            );
+        }
+        Ok(())
+    }
+
     pub fn is_idle(&self) -> bool {
-        self.note.is_none() && self.tasks.is_null()
+        self.note.is_none()
+            && self.tasks.is_null()
+            && self.saved_children.is_empty()
+            && self.children.is_empty()
     }
 
     pub async fn stop(mut self) -> io::Result<()> {
@@ -315,6 +367,7 @@ enum Command {
     RetireIfQuiet(Reply<()>),
     LetGo(TurnNote, Reply<()>),
     RelayNote(String, String, bool, Reply<Option<String>>),
+    PassedOn(String, Reply<bool>),
     ChildTask(String, Reply<Option<String>>),
     /// A control request about its tasks (their output, Stop): its answer's `response`.
     TaskCall(Value, Reply<Value>),
@@ -344,10 +397,18 @@ impl Conversation {
             context.background.clone(),
             Arc::new(Calls(conversation.commands.downgrade())),
         );
-        let (pipe, recovery, instructions) = recovered.map_or((None, None, None), |old| {
-            tasks.restore(old.tasks);
-            (Some(old.pipe), old.note, old.instructions)
-        });
+        let (pipe, recovery, instructions, children, child_tasks) =
+            recovered.map_or((None, None, None, HashMap::new(), HashMap::new()), |old| {
+                tasks.restore(old.tasks);
+                (
+                    Some(old.pipe),
+                    old.note,
+                    old.instructions,
+                    old.children,
+                    old.child_tasks,
+                )
+            });
+
         tokio::spawn(
             Actor {
                 program,
@@ -359,8 +420,9 @@ impl Conversation {
                 pipe,
                 recovery,
                 running: None,
-                children: HashMap::new(),
-                child_tasks: HashMap::new(),
+                children,
+                passed: HashSet::new(),
+                child_tasks,
                 replay_sink: None,
                 asks: HashMap::new(),
                 answered: HashSet::new(),
@@ -461,6 +523,9 @@ impl Thread for Conversation {
         Box::pin(self.send(move |reply| Command::RelayNote(child.into(), text, running, reply)))
     }
 
+    fn passed_on<'a>(&'a self, child: &'a str) -> AdapterCall<'a, bool> {
+        Box::pin(self.send(move |reply| Command::PassedOn(child.into(), reply)))
+    }
     /// Claude Code keeps the message's own UUID in its transcript once it takes it.
     fn resolve_steer(&self, receipt: SteerReceipt) -> AdapterCall<'_, Option<bool>> {
         Box::pin(self.send(|reply| Command::Resolve(receipt, reply)))
@@ -510,6 +575,7 @@ struct Actor {
     recovery: Option<TurnNote>,
     running: Option<Running>,
     children: HashMap<String, ChildLane>,
+    passed: HashSet<String>,
     child_tasks: HashMap<String, (String, bool)>,
     replay_sink: Option<Arc<dyn TurnSink>>,
     asks: HashMap<String, Ask>,
@@ -552,6 +618,7 @@ struct Running {
 }
 
 struct ChildLane {
+    from: u64,
     parent_turn: String,
     model: ModelRef,
     background: bool,
@@ -559,6 +626,24 @@ struct ChildLane {
     projection: Projection,
     state: VendorState,
     noticed: HashSet<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct ChildCheckpoint {
+    pub from: u64,
+    call: String,
+    id: String,
+    turn: String,
+    parent_turn: String,
+    model: ModelRef,
+    background: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task: Option<String>,
+}
+pub(super) fn child_checkpoints(meta: &Metadata) -> Vec<ChildCheckpoint> {
+    meta.get("claudeChildren")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default()
 }
 
 #[derive(Deserialize, Serialize)]
@@ -643,7 +728,18 @@ impl Actor {
                 let _ = reply.send(Ok(task));
             }
             Command::RelayNote(child, text, running, reply) => {
-                let _ = reply.send(Ok(relay_note(&self.state, &child, &text, running)));
+                let _ = reply.send(Ok(relay_note(
+                    &self.state,
+                    &self.child_tasks,
+                    &child,
+                    &text,
+                    running,
+                )));
+            }
+            Command::PassedOn(child, reply) => {
+                let passed = child_by_session(&self.state, &self.child_tasks, &child)
+                    .is_some_and(|(_, native)| self.passed.remove(&native));
+                let _ = reply.send(Ok(passed));
             }
             Command::TaskCall(request, reply) => match &mut self.pipe {
                 Some(pipe) => {
@@ -678,24 +774,49 @@ impl Actor {
                 let _ = reply.send(Ok(()));
             }
             Command::Prepare(reply) => {
-                if self.keeps_working()
-                    && let Some(pipe) = &mut self.pipe
-                {
+                let children = self
+                    .children
+                    .iter()
+                    .filter_map(|(call, child)| {
+                        Some(ChildCheckpoint {
+                            from: child.from,
+                            call: call.clone(),
+                            id: child.handle.id().into(),
+                            turn: child.handle.running_turn()?.into(),
+                            parent_turn: child.parent_turn.clone(),
+                            model: child.model.clone(),
+                            background: child.background,
+                            task: self
+                                .child_tasks
+                                .iter()
+                                .find(|(_, (id, _))| id == call)
+                                .map(|(task, _)| task.clone()),
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                let from = self
+                    .running
+                    .as_ref()
+                    .map(|turn| turn.note.from)
+                    .into_iter()
+                    .chain(children.iter().map(|child| child.from))
+                    .min();
+                if let Some(pipe) = &mut self.pipe {
                     pipe.input
-                        .note(Metadata::from_iter([(
-                            "claudeTasks".into(),
-                            self.tasks.snapshot(),
-                        )]))
+                        .note(Metadata::from_iter([
+                            ("claudeTasks".into(), self.tasks.snapshot()),
+                            ("claudeChildren".into(), json!(children)),
+                        ]))
                         .await?;
                 }
                 if let Some(pipe) = &mut self.pipe
-                    && let Some(turn) = &self.running
+                    && let Some(from) = from
                 {
                     if !pipe.can_reconnect {
                         let _ = reply.send(Err(io::Error::other(
                             "This Claude Code cannot reconnect to an open turn.",
                         )));
-                    } else if let Err(error) = pipe.input.prepare(turn.note.from).await {
+                    } else if let Err(error) = pipe.input.prepare(from).await {
                         let _ = reply.send(Err(error));
                     } else {
                         self.prepare = Some(reply);
@@ -739,6 +860,9 @@ impl Actor {
                 io::ErrorKind::WouldBlock,
                 "Claude Code is already answering.",
             ));
+        }
+        if !matches!(&input.kind, TurnKind::Recover { .. }) {
+            self.passed.clear();
         }
         let id = input.id;
         let model = input.model;
@@ -933,7 +1057,13 @@ impl Actor {
             turn: Some(id.clone()),
             request: None,
             sent_at: None,
-            state: explicit_compaction.then(|| json!({"compact": true})),
+            state: Some({
+                let mut state = json!({"model":model});
+                if explicit_compaction {
+                    state["compact"] = json!(true);
+                }
+                state
+            }),
         };
         pipe.input.note(turn_note(Some(&note))?).await?;
         self.answered.clear();
@@ -1182,6 +1312,9 @@ impl Actor {
                 if let Some(reply) = self.prepare.take() {
                     if prepared {
                         self.pipe.take();
+                        for (_, child) in self.children.drain() {
+                            child.handle.detach().await;
+                        }
                         if let Some(turn) = self.running.take() {
                             *self
                                 .handed
@@ -1298,9 +1431,13 @@ impl Actor {
         Ok(())
     }
 
-    async fn child_message(&mut self, message: &Value) -> io::Result<bool> {
+    async fn child_message(&mut self, sequence: u64, message: &Value) -> io::Result<bool> {
         if let Some(call) = message["parent_tool_use_id"].as_str() {
-            if let Some(child) = self.children.get_mut(call) {
+            if let Some(child) = self
+                .children
+                .get_mut(call)
+                .filter(|child| sequence > child.from)
+            {
                 let mut frame = message.clone();
                 frame["parent_tool_use_id"] = Value::Null;
                 for event in child.projection.frame(
@@ -1401,7 +1538,7 @@ impl Actor {
     }
 
     async fn message(&mut self, sequence: u64, replay: bool, message: &Value) -> io::Result<()> {
-        if self.child_message(message).await? {
+        if self.child_message(sequence, message).await? {
             return Ok(());
         }
         // Where the plan's limits stand counts for the sign-in this Claude Code started under, while
@@ -1416,6 +1553,9 @@ impl Actor {
         let Some(turn) = &mut self.running else {
             return Ok(());
         };
+        if replay && sequence <= turn.note.from {
+            return Ok(());
+        }
         let delivery = if replay {
             Delivery::Replay
         } else {
@@ -1425,6 +1565,7 @@ impl Actor {
         let events =
             turn.projection
                 .frame(message, &turn.model, &mut self.state, &mut self.noticed);
+        self.passed.extend(turn.projection.take_passed());
         // A new conversation (its first, its /clear) or one just summarized has the
         // instructions it was started with.
         let main = !message["parent_tool_use_id"].is_string();
@@ -1531,6 +1672,7 @@ impl Actor {
                     self.children.insert(
                         id.clone(),
                         ChildLane {
+                            from: sequence.saturating_sub(1),
                             parent_turn: turn.id.clone(),
                             model: turn.model.clone(),
                             background,
@@ -2148,14 +2290,38 @@ fn remember_child(state: &mut VendorState, call: &str, known: KnownChild) -> io:
     map.insert(call.into(), value);
     Ok(true)
 }
-fn relay_note(state: &VendorState, session: &str, text: &str, running: bool) -> Option<String> {
-    let known = state
+fn child_by_session(
+    state: &VendorState,
+    tasks: &HashMap<String, (String, bool)>,
+    session: &str,
+) -> Option<(KnownChild, String)> {
+    let (call, known) = state
         .get("claudeSubagents")?
         .as_object()?
-        .values()
-        .filter_map(|value| serde_json::from_value::<KnownChild>(value.clone()).ok())
-        .find(|known| known.session_id == session)?;
-    let native = known.agent_id?;
+        .iter()
+        .filter_map(|(call, value)| {
+            Some((
+                call,
+                serde_json::from_value::<KnownChild>(value.clone()).ok()?,
+            ))
+        })
+        .find(|(_, known)| known.session_id == session)?;
+    let native = known.agent_id.clone().or_else(|| {
+        tasks
+            .iter()
+            .find(|(_, (from, _))| from == call)
+            .map(|(native, _)| native.clone())
+    })?;
+    Some((known, native))
+}
+fn relay_note(
+    state: &VendorState,
+    tasks: &HashMap<String, (String, bool)>,
+    session: &str,
+    text: &str,
+    running: bool,
+) -> Option<String> {
+    let (known, native) = child_by_session(state, tasks, session)?;
     let title = serde_json::to_string(&known.title).ok()?;
     let words = regex::RegexBuilder::new("</message>")
         .case_insensitive(true)

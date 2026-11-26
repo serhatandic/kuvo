@@ -66,9 +66,13 @@ fn child_id(parent: &str, turn: &str, call: &str) -> String {
     format!("ses_{}", hex::encode(hash.finalize()))
 }
 
-struct Write {
-    event: EventEnvelope,
-    done: oneshot::Sender<io::Result<()>>,
+enum Write {
+    Event {
+        event: EventEnvelope,
+        done: oneshot::Sender<io::Result<()>>,
+    },
+    /// The native parent goes on in the next resident; leave this child's saved turn open.
+    Detach { done: oneshot::Sender<()> },
 }
 
 /// The adapter's handle to a serialized transcript writer for a child. A
@@ -76,6 +80,7 @@ struct Write {
 /// already committed by a previous resident.
 pub struct ChildTurn {
     id: String,
+    turn: String,
     store: SessionStore,
     writes: Option<mpsc::Sender<Write>>,
 }
@@ -83,6 +88,12 @@ pub struct ChildTurn {
 impl ChildTurn {
     pub fn id(&self) -> &str {
         &self.id
+    }
+    pub(crate) fn running_turn(&self) -> Option<&str> {
+        self.writes
+            .as_ref()
+            .filter(|writes| !writes.is_closed())
+            .map(|_| self.turn.as_str())
     }
 
     pub(crate) async fn save_parent_state(
@@ -123,7 +134,7 @@ impl ChildTurn {
         };
         let (done, written) = oneshot::channel();
         if writes
-            .send(Write {
+            .send(Write::Event {
                 event: EventEnvelope {
                     position: None,
                     delivery: Delivery::Live,
@@ -138,6 +149,16 @@ impl ChildTurn {
             return Ok(());
         }
         written.await.unwrap_or(Ok(()))
+    }
+
+    pub async fn detach(mut self) {
+        let Some(writes) = self.writes.take() else {
+            return;
+        };
+        let (done, detached) = oneshot::channel();
+        if writes.send(Write::Detach { done }).await.is_ok() {
+            let _ = detached.await;
+        }
     }
 
     pub async fn finish(&self, outcome: Outcome) -> io::Result<()> {
@@ -174,6 +195,7 @@ impl ChildTurn {
             if saved.outcome().is_some() {
                 return Ok(Self {
                     id,
+                    turn: String::new(),
                     store,
                     writes: None,
                 });
@@ -283,6 +305,7 @@ impl ChildTurn {
         background: bool,
     ) -> io::Result<Self> {
         let activity = store.background().begin_child(parent, &id, background);
+        let turn = input.id.clone();
         let mut writer = Projection::start(store.clone(), id.clone(), agent, &input, None, None)
             .await?
             .for_child();
@@ -302,20 +325,30 @@ impl ChildTurn {
                     biased;
                     () = stop.cancelled() => break Outcome::Interrupted,
                     write = inbox.recv() => {
-                        let Some(write) = write else { break Outcome::Interrupted };
-                        let ending = match &write.event.event {
-                            TurnEvent::Finished(result) => Some(result.outcome.clone()),
-                            _ => None,
-                        };
-                        let result = writer.apply(&write.event).await;
-                        let failed = result.is_err();
-                        let _ = write.done.send(result);
-                        if failed { return; }
-                        if let Some(outcome) = ending {
-                            inbox.close();
-                            drop(activity);
-                            tell_end(feed.as_ref(), &session, &directory, &outcome);
-                            return;
+                        match write {
+                            Some(Write::Detach { done }) => {
+                                inbox.close();
+                                drop(activity);
+                                let _ = done.send(());
+                                return;
+                            }
+                            Some(Write::Event { event, done }) => {
+                                let ending = match &event.event {
+                                    TurnEvent::Finished(result) => Some(result.outcome.clone()),
+                                    _ => None,
+                                };
+                                let result = writer.apply(&event).await;
+                                let failed = result.is_err();
+                                let _ = done.send(result);
+                                if failed { return; }
+                                if let Some(outcome) = ending {
+                                    inbox.close();
+                                    drop(activity);
+                                    tell_end(feed.as_ref(), &session, &directory, &outcome);
+                                    return;
+                                }
+                            }
+                            None => break Outcome::Interrupted,
                         }
                     }
                 }
@@ -332,6 +365,7 @@ impl ChildTurn {
         });
         Ok(Self {
             id,
+            turn,
             store,
             writes: Some(writes),
         })
@@ -379,9 +413,24 @@ impl ResumeChild {
                 .into(),
             variant: fields["model"]["variant"].as_str().map(str::to_owned),
         };
+        let prior = store.turn_messages(id, format!("msg_{turn}_")).await?;
+        let kind = if prior.is_empty() {
+            TurnKind::AgentStarted
+        } else {
+            TurnKind::Recover {
+                note: TurnNote {
+                    session: id.into(),
+                    from: 0,
+                    turn: Some(turn.clone()),
+                    request: None,
+                    sent_at: None,
+                    state: None,
+                },
+            }
+        };
         let input = TurnInput {
             id: turn,
-            kind: TurnKind::AgentStarted,
+            kind,
             model,
             instructions: String::new(),
             permissions: PermissionMode::AskFirst,

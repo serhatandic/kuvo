@@ -266,6 +266,8 @@ impl SessionStore {
             return Ok(None);
         };
         let id = id.to_owned();
+        let attachments = self.attachments();
+        let lock = self.root.join(format!(".{id}.lock"));
         tokio::task::spawn_blocking(move || {
             if read_header(&folder, &id)?.is_none() {
                 return Ok(None);
@@ -274,7 +276,20 @@ impl SessionStore {
             let messages = if db.try_exists()? {
                 query_messages(&db, after.as_deref(), limit, order)?
             } else {
-                legacy_page(&folder, after.as_deref(), limit, order)?
+                let page = legacy_page(&folder, after.as_deref(), limit, order)?;
+                if let Some(attachments) = &attachments
+                    && page.iter().any(pictures::has_inline)
+                {
+                    drop(page);
+                    let _guard = OwnedLock::acquire(&lock, Duration::from_secs(1))?;
+                    if read_header(&folder, &id)?.is_none() {
+                        return Ok(None);
+                    }
+                    write_messages_retaining(&folder, vec![], Some((attachments, &id)))?;
+                    query_messages(&db, after.as_deref(), limit, order)?
+                } else {
+                    page
+                }
             };
             let mut page = MessagePage {
                 messages,
@@ -419,7 +434,11 @@ impl SessionStore {
                     pictures::retain(attachments, &session, row);
                 }
             }
-            write_messages(folder, rows)
+            write_messages_retaining(
+                folder,
+                rows,
+                attachments.as_deref().map(|path| (path, session.as_str())),
+            )
         })
         .await
     }
@@ -721,6 +740,13 @@ fn open_transcript(file: &Path) -> io::Result<rusqlite::Connection> {
 }
 
 fn write_messages(folder: &Path, rows: Vec<Value>) -> io::Result<()> {
+    write_messages_retaining(folder, rows, None)
+}
+fn write_messages_retaining(
+    folder: &Path,
+    rows: Vec<Value>,
+    pictures: Option<(&Path, &str)>,
+) -> io::Result<()> {
     let destination = folder.join(TRANSCRIPT);
     // Seed a staging database when adopting a legacy array. An interrupted
     // import leaves the legacy transcript authoritative until the rename.
@@ -734,27 +760,34 @@ fn write_messages(folder: &Path, rows: Vec<Value>) -> io::Result<()> {
     db.pragma_update(None, "synchronous", "FULL")
         .map_err(io::Error::other)?;
     let transaction = db.transaction().map_err(io::Error::other)?;
-    if staging.is_some()
-        && let Some(bytes) = files::read(&folder.join("messages.json"))?
-    {
-        let legacy: Vec<Value> = serde_json::from_slice(&bytes)?;
-        let mut insert = transaction
-            .prepare_cached(
-                "INSERT INTO message(position, id, body, insight, artifacts)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-            )
-            .map_err(io::Error::other)?;
-        for (position, body) in legacy.iter().enumerate() {
-            insert
-                .execute((
-                    position,
-                    body["id"].as_str(),
-                    serde_json::to_string(body)?,
-                    encoded_projection(body, projection::View::Insight)?,
-                    encoded_projection(body, projection::View::Artifacts)?,
-                ))
+    let legacy_changed = if staging.is_some() {
+        import_legacy(folder, &transaction, pictures)?
+    } else {
+        false
+    };
+    if legacy_changed {
+        files::write_generated(&folder.join("messages.json"), |target| {
+            use std::io::Write;
+            let mut rows = transaction
+                .prepare("SELECT body FROM message ORDER BY position")
                 .map_err(io::Error::other)?;
-        }
+            let mut rows = rows.query([]).map_err(io::Error::other)?;
+            target.write_all(b"[")?;
+            let mut first = true;
+            while let Some(row) = rows.next().map_err(io::Error::other)? {
+                if !first {
+                    target.write_all(b",")?;
+                }
+                first = false;
+                let body = row
+                    .get_ref(0)
+                    .map_err(io::Error::other)?
+                    .as_str()
+                    .map_err(io::Error::other)?;
+                target.write_all(body.as_bytes())?;
+            }
+            target.write_all(b"]")
+        })?;
     }
     {
         let mut write = transaction
@@ -796,6 +829,66 @@ fn write_messages(folder: &Path, rows: Vec<Value>) -> io::Result<()> {
         })?;
     }
     Ok(())
+}
+
+/// A streaming legacy import keeps one message in memory; only pictures on an explicitly opened
+/// legacy chat cause its rollback array to be normalized. The DB is not published until complete.
+fn import_legacy(
+    folder: &Path,
+    transaction: &rusqlite::Transaction<'_>,
+    picture_home: Option<(&Path, &str)>,
+) -> io::Result<bool> {
+    use serde::de::{SeqAccess, Visitor};
+    struct Import<'a, 'db> {
+        insert: rusqlite::Statement<'db>,
+        pictures: Option<(&'a Path, &'a str)>,
+    }
+    impl<'de> Visitor<'de> for Import<'_, '_> {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("saved transcript array")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(mut self, mut rows: A) -> Result<bool, A::Error> {
+            let mut changed = false;
+            let mut position = 0;
+            while let Some(mut body) = rows.next_element::<Value>()? {
+                if let Some((folder, id)) = self.pictures {
+                    changed |= pictures::retain(folder, id, &mut body);
+                }
+                self.insert
+                    .execute((
+                        position,
+                        body["id"].as_str(),
+                        serde_json::to_string(&body).map_err(serde::de::Error::custom)?,
+                        encoded_projection(&body, projection::View::Insight)
+                            .map_err(serde::de::Error::custom)?,
+                        encoded_projection(&body, projection::View::Artifacts)
+                            .map_err(serde::de::Error::custom)?,
+                    ))
+                    .map_err(serde::de::Error::custom)?;
+                position += 1;
+            }
+            Ok(changed)
+        }
+    }
+    let file = match fs::File::open(folder.join("messages.json")) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let insert = transaction
+        .prepare("INSERT INTO message(position,id,body,insight,artifacts) VALUES(?1,?2,?3,?4,?5)")
+        .map_err(io::Error::other)?;
+    let mut reader = serde_json::Deserializer::from_reader(io::BufReader::new(file));
+    let changed = serde::de::Deserializer::deserialize_seq(
+        &mut reader,
+        Import {
+            insert,
+            pictures: picture_home,
+        },
+    )?;
+    reader.end()?;
+    Ok(changed)
 }
 
 fn encoded_projection(body: &Value, view: projection::View) -> io::Result<Option<String>> {
