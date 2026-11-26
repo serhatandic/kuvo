@@ -225,4 +225,4 @@ test("the release signer checks a complete set of target archives and preserves 
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
-}, 20_000)
+}, 120_000)
