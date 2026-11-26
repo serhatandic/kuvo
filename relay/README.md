@@ -50,9 +50,14 @@ The deployment configuration points to `wss://kuvolink.porigam.com.tr/`, behind
 `COMPOSE_FILE=docker-compose.yml:docker-compose.vps.yml`, and nginx reaches it on the
 `edge-kuvolink` network as `kuvolink-http:8790`.
 
-The recorded deployment checkout is `/root/projects/kuvo-link/relay`. Run this from that folder to redeploy the relay service.
+The deployment checkout at `/root/projects/kuvo-link` is a sparse checkout of
+`serhatandic/kuvo` on `main`, with only `relay/` checked out. Keep the server's existing
+`relay/.env` and `relay/apns.p8` untracked and unchanged when updating it. From the checkout:
 
 ```sh
+cd /root/projects/kuvo-link
+git pull --ff-only
+cd relay
 docker compose build relay && docker compose up -d --no-deps --force-recreate --wait relay
 ```
 
