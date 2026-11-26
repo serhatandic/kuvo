@@ -69,11 +69,23 @@ impl From<ReceiptFields> for SteerReceipt {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
-pub struct Synthetic {
+pub struct RowDetails {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Map<String, Value>>,
+}
+
+pub type Synthetic = RowDetails;
+impl RowDetails {
+    pub(crate) fn apply(&self, row: &mut Value) {
+        if let Some(description) = &self.description {
+            row["description"] = Value::String(description.clone());
+        }
+        if let Some(metadata) = &self.metadata {
+            row["metadata"] = Value::Object(metadata.clone());
+        }
+    }
 }
 
 /// One message in line, in the bridge's saved shape. Keys this resident
@@ -150,6 +162,21 @@ impl Input {
             payload.insert("metadata".into(), Value::Object(metadata.clone()));
         }
         ("user", Value::Object(payload))
+    }
+
+    pub(crate) fn row_details(&self) -> Option<RowDetails> {
+        let mut details = self.synthetic.clone().unwrap_or_default();
+        if details.metadata.is_none() {
+            details.metadata = self.metadata.clone();
+        }
+        (details.description.is_some() || details.metadata.is_some()).then_some(details)
+    }
+    pub(crate) fn row(&self) -> Value {
+        let mut row = crate::turn_projection::user(&self.prompt_as_sent());
+        if let Some(details) = self.row_details() {
+            details.apply(&mut row);
+        }
+        row
     }
 
     /// The message as you sent it, as its row shows it.
