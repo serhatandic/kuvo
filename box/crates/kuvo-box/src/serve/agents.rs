@@ -77,6 +77,7 @@ pub(super) async fn factories(
     home: &std::path::Path,
     relay: &kuvo_agents::tool_relay::ToolRelay,
     feed: &kuvo_agents::feed::Feed,
+    opencode: Option<kuvo_agents::opencode::Server>,
 ) -> HashMap<AgentKind, Arc<dyn Factory>> {
     #[cfg(feature = "agent-runtime-fixture")]
     if let Some(fixture) = fixture::for_home(home, relay.clone()) {
@@ -104,20 +105,9 @@ pub(super) async fn factories(
         )
     };
     let (grok, antigravity) = (acp(AgentKind::Grok), acp(AgentKind::Antigravity));
-    // OpenCode as the engine runs it: the pinned program, the same settings and data.
-    let opencode = kuvo_engine::agent_program(home.root(), std::env::vars_os().collect())
-        .map(|(executable, env)| kuvo_agents::acp::OpenCodeProgram { executable, env });
-    let opencode: Arc<dyn Factory> = match opencode {
-        Ok(program) => Arc::new(
-            AcpFactory::new(AgentKind::OpenCode, home.clone(), binary.clone(), Some(relay.clone()))
-                .with_feed(feed.clone())
-                .with_opencode(program),
-        ),
-        Err(error) => {
-            eprintln!("Kuvo could not prepare OpenCode: {error}");
-            acp(AgentKind::OpenCode)
-        }
-    };
+    let opencode: Arc<dyn Factory> = Arc::new(
+        kuvo_agents::opencode::OpenCodeFactory::new(home.clone(), opencode).with_feed(feed.clone()),
+    );
     let claude: Arc<dyn Factory> =
         Arc::new(ClaudeFactory::new(home, binary).with_feed(feed.clone()));
     HashMap::from([
@@ -127,6 +117,65 @@ pub(super) async fn factories(
         (AgentKind::Antigravity, antigravity),
         (AgentKind::OpenCode, opencode),
     ])
+}
+
+/// OpenCode's one server on this computer, where it's set up: the pinned program, the same
+/// settings and data as before, and Kuvo Code's tools from `relay`.
+pub(super) fn opencode_server(
+    home: &std::path::Path,
+    relay: &kuvo_agents::tool_relay::ToolRelay,
+) -> Option<kuvo_agents::opencode::Server> {
+    let program = kuvo_engine::agent_program(home, std::env::vars_os().collect())
+        .map(|(executable, env)| kuvo_agents::opencode::OpenCodeProgram { executable, env })
+        .inspect_err(|error| eprintln!("Kuvo could not prepare OpenCode: {error}"))
+        .ok()?;
+    let home = kuvo_store::home::Home::new(home.to_owned()).ok()?;
+    Some(kuvo_agents::opencode::Server::for_home(&home, program, Some(relay.clone())))
+}
+
+type Call<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+/// The engine side's reads of OpenCode (its models, its providers' sign-ins), on that server.
+pub(super) struct OpenCodePort(pub kuvo_agents::opencode::Server);
+
+impl OpenCodePort {
+    fn port(used: kuvo_agents::opencode::server::Use) -> kuvo_engine::ServerUse {
+        kuvo_engine::ServerUse {
+            pid: used.record.pid,
+            port: used.record.port,
+            password: used.record.password.clone(),
+            held: Box::new(used),
+        }
+    }
+}
+
+impl kuvo_engine::OpenCodeServer for OpenCodePort {
+    fn running(&self) -> Call<'_, Option<kuvo_engine::ServerUse>> {
+        Box::pin(async { self.0.use_running().await.map(Self::port) })
+    }
+
+    fn start(&self) -> Call<'_, io::Result<kuvo_engine::ServerUse>> {
+        Box::pin(async { self.0.use_it().await.map(Self::port) })
+    }
+
+    fn events(&self) -> tokio::sync::mpsc::UnboundedReceiver<(String, serde_json::Value)> {
+        let (send, events) = tokio::sync::mpsc::unbounded_channel();
+        let mut heard = self.0.events();
+        tokio::spawn(async move {
+            loop {
+                match heard.recv().await {
+                    Ok(event) => {
+                        if send.send((event.name.clone(), event.data.clone())).is_err() {
+                            return;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        });
+        events
+    }
 }
 
 pub(super) struct Models {

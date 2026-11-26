@@ -1,0 +1,531 @@
+//! What OpenCode's server says of a session's turn, as the conversation's events: its steps, words
+//! and thinking, tool calls, summaries and how the turn ended.
+
+use std::collections::HashMap;
+
+use serde_json::{Map, Value};
+
+use super::server::Kind;
+use crate::session::{
+    Limit, LimitScope, ModelRef, Outcome, TextKind, ToolOutput, ToolState, TurnError, TurnEvent,
+    Usage,
+};
+
+/// One session's turn as its events come.
+#[derive(Default)]
+pub(super) struct Projection {
+    /// The step it's on (its assistant message), so a retried step isn't started twice.
+    step: Option<String>,
+    /// How much of each block of words or thinking was told already.
+    told: HashMap<String, usize>,
+    tools: HashMap<String, Tool>,
+    /// A usage limit it met and is waiting out.
+    pub limit: Option<Limit>,
+}
+
+#[derive(Default)]
+struct Tool {
+    name: String,
+    input: Value,
+    streamed: String,
+    metadata: Map<String, Value>,
+}
+
+/// How a turn ended, as OpenCode said.
+pub(super) enum Ended {
+    Succeeded,
+    Interrupted,
+    Failed(TurnError),
+}
+
+impl Projection {
+    /// The conversation's events for one of the session's own.
+    pub fn on(&mut self, kind: Kind, data: &Value) -> Vec<TurnEvent> {
+        let mut events = Vec::new();
+        let message = data["assistantMessageID"].as_str().unwrap_or("");
+        match kind {
+            Kind::StepStarted => {
+                if self.step.as_deref() == Some(message) {
+                    return events;
+                }
+                self.step = Some(message.to_owned());
+                events.push(TurnEvent::StepStarted {
+                    model: model_ref(&data["model"]),
+                });
+            }
+            Kind::TextDelta | Kind::ReasoningDelta => {
+                let block = block(kind, message, data);
+                let delta = data["delta"].as_str().unwrap_or("").to_owned();
+                *self.told.entry(block.clone()).or_default() += delta.len();
+                if !delta.is_empty() {
+                    events.push(text(kind, block, delta));
+                }
+            }
+            Kind::TextEnded | Kind::ReasoningEnded => {
+                // (What it didn't stream, told at once.)
+                let block = block(kind, message, data);
+                let whole = data["text"].as_str().unwrap_or("");
+                let told = self.told.remove(&block).unwrap_or(0);
+                if let Some(rest) = whole.get(told..).filter(|rest| !rest.is_empty()) {
+                    events.push(text(kind, block, rest.to_owned()));
+                }
+            }
+            Kind::ToolInputStarted => {
+                let id = data["id"].as_str().unwrap_or("").to_owned();
+                let tool = self.tools.entry(id.clone()).or_default();
+                tool.name = data["name"].as_str().unwrap_or("tool").to_owned();
+                events.push(tool_event(&id, tool, ToolState::Streaming(String::new())));
+            }
+            Kind::ToolInputDelta => {
+                let id = data["id"].as_str().unwrap_or("");
+                if let Some(tool) = self.tools.get_mut(id) {
+                    tool.streamed.push_str(data["delta"].as_str().unwrap_or(""));
+                    let streamed = tool.streamed.clone();
+                    events.push(tool_event(id, tool, ToolState::Streaming(streamed)));
+                }
+            }
+            Kind::ToolCalled => {
+                let id = data["id"].as_str().unwrap_or("").to_owned();
+                let tool = self.tools.entry(id.clone()).or_default();
+                if tool.name.is_empty() {
+                    tool.name = data["name"].as_str().unwrap_or("tool").to_owned();
+                }
+                tool.input = data["input"].clone();
+                let input = tool.input.clone();
+                events.push(tool_event(&id, tool, ToolState::Running { input }));
+            }
+            Kind::ToolProgress => {
+                let id = data["id"].as_str().unwrap_or("");
+                if let Some(tool) = self.tools.get_mut(id) {
+                    merge(&mut tool.metadata, &data["metadata"]);
+                    let input = tool.input.clone();
+                    events.push(tool_event(id, tool, ToolState::Running { input }));
+                }
+            }
+            Kind::ToolSucceeded | Kind::ToolFailed => {
+                let id = data["id"].as_str().unwrap_or("").to_owned();
+                let mut tool = self.tools.remove(&id).unwrap_or_default();
+                merge(&mut tool.metadata, &data["metadata"]);
+                let content = outputs(&data["content"]);
+                let input = tool.input.clone();
+                let state = match kind {
+                    Kind::ToolSucceeded => ToolState::Completed { input, content },
+                    _ => ToolState::Failed {
+                        input,
+                        content,
+                        error: error(&data["error"], "tool"),
+                    },
+                };
+                events.push(tool_event(&id, &tool, state));
+            }
+            Kind::StepEnded | Kind::StepFailed => {
+                if self.step.as_deref() != Some(message) {
+                    return events;
+                }
+                self.step = None;
+                let usage = usage(&data["tokens"], data["cost"].as_f64());
+                if kind == Kind::StepEnded {
+                    events.push(TurnEvent::Context {
+                        used: context(&data["tokens"]),
+                        window: None,
+                    });
+                }
+                let failed = (kind == Kind::StepFailed).then(|| error(&data["error"], "step"));
+                events.push(TurnEvent::StepEnded {
+                    usage,
+                    finish: data["finish"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .or_else(|| failed.as_ref().map(|_| "error".into())),
+                    error: failed,
+                });
+            }
+            Kind::RetryScheduled => {
+                if let Some(limit) = limit_of(&data["error"]) {
+                    self.limit = Some(limit);
+                }
+            }
+            Kind::CompactionStarted => events.push(TurnEvent::CompactionStarted),
+            Kind::CompactionEnded => {
+                events.push(TurnEvent::ContextCleared);
+                events.push(TurnEvent::CompactionEnded { succeeded: true });
+            }
+            Kind::CompactionFailed => events.push(TurnEvent::CompactionEnded { succeeded: false }),
+            Kind::Renamed => {
+                if let Some(title) = data["title"].as_str().filter(|title| !title.is_empty()) {
+                    events.push(TurnEvent::Titled(title.to_owned()));
+                }
+            }
+            _ => {}
+        }
+        events
+    }
+
+    /// What a tool it called was given.
+    pub fn input(&self, call: &str) -> Option<&Value> {
+        self.tools.get(call).map(|tool| &tool.input)
+    }
+
+    /// Tools still open when its turn ended: they ended with it.
+    pub fn end(&mut self, ended: &Ended) -> Vec<TurnEvent> {
+        let mut events = Vec::new();
+        for (id, tool) in self.tools.drain() {
+            let input = tool.input.clone();
+            let state = match ended {
+                Ended::Succeeded => ToolState::Completed {
+                    input,
+                    content: Vec::new(),
+                },
+                Ended::Interrupted => ToolState::Failed {
+                    input,
+                    content: Vec::new(),
+                    error: TurnError {
+                        kind: "interrupted".into(),
+                        message: "Stopped.".into(),
+                        status: None,
+                        limit: None,
+                    },
+                },
+                Ended::Failed(error) => ToolState::Failed {
+                    input,
+                    content: Vec::new(),
+                    error: error.clone(),
+                },
+            };
+            events.push(tool_event(&id, &tool, state));
+        }
+        events
+    }
+}
+
+impl Ended {
+    /// From `session.execution.*`, where it's one.
+    pub fn of(kind: Kind, data: &Value) -> Option<Self> {
+        Some(match kind {
+            Kind::Succeeded => Self::Succeeded,
+            Kind::Interrupted => Self::Interrupted,
+            Kind::Failed => Self::Failed(error(&data["error"], "engine")),
+            _ => return None,
+        })
+    }
+
+    pub fn outcome(self, limit: Option<Limit>) -> Outcome {
+        match self {
+            Self::Succeeded => Outcome::Succeeded,
+            // (Stopped to move on from a limit: the limit's.)
+            Self::Interrupted => match limit {
+                Some(limit) => Outcome::Failed(TurnError {
+                    kind: "limit".into(),
+                    message: "A usage limit was reached.".into(),
+                    status: None,
+                    limit: Some(limit),
+                }),
+                None => Outcome::Interrupted,
+            },
+            Self::Failed(mut error) => {
+                if error.limit.is_none() {
+                    error.limit = limit;
+                }
+                Outcome::Failed(error)
+            }
+        }
+    }
+}
+
+fn block(kind: Kind, message: &str, data: &Value) -> String {
+    let what = if matches!(kind, Kind::TextDelta | Kind::TextEnded) {
+        "text"
+    } else {
+        "reasoning"
+    };
+    format!("{what}-{message}-{}", data["ordinal"].as_u64().unwrap_or(0))
+}
+
+fn text(kind: Kind, block: String, delta: String) -> TurnEvent {
+    TurnEvent::TextDelta {
+        kind: if matches!(kind, Kind::TextDelta | Kind::TextEnded) {
+            TextKind::Text
+        } else {
+            TextKind::Reasoning
+        },
+        block: Some(block),
+        delta,
+    }
+}
+
+fn tool_event(id: &str, tool: &Tool, state: ToolState) -> TurnEvent {
+    TurnEvent::Tool {
+        id: id.to_owned(),
+        name: tool.name.clone(),
+        state,
+        metadata: tool.metadata.clone(),
+    }
+}
+
+fn merge(into: &mut Map<String, Value>, from: &Value) {
+    if let Some(from) = from.as_object() {
+        for (key, value) in from {
+            into.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+pub(super) fn model_ref(model: &Value) -> Option<ModelRef> {
+    Some(ModelRef {
+        provider: model["providerID"].as_str()?.to_owned(),
+        id: model["id"].as_str()?.to_owned(),
+        variant: model["variant"]
+            .as_str()
+            .filter(|variant| *variant != "default")
+            .map(str::to_owned),
+    })
+}
+
+fn outputs(content: &Value) -> Vec<ToolOutput> {
+    content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|part| match part["type"].as_str()? {
+            "text" => Some(ToolOutput::Text(
+                part["text"].as_str().unwrap_or("").to_owned(),
+            )),
+            "file" => Some(ToolOutput::File {
+                uri: part["uri"]
+                    .as_str()
+                    .or_else(|| part["url"].as_str())?
+                    .to_owned(),
+                mime: part["mime"]
+                    .as_str()
+                    .unwrap_or("application/octet-stream")
+                    .to_owned(),
+                name: part["name"]
+                    .as_str()
+                    .or_else(|| part["filename"].as_str())
+                    .map(str::to_owned),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+fn usage(tokens: &Value, cost: Option<f64>) -> Option<Usage> {
+    tokens.is_object().then(|| Usage {
+        input: tokens["input"].as_u64().unwrap_or(0),
+        output: tokens["output"].as_u64().unwrap_or(0),
+        reasoning: tokens["reasoning"].as_u64().unwrap_or(0),
+        cache_read: tokens["cache"]["read"].as_u64().unwrap_or(0),
+        cache_write: tokens["cache"]["write"].as_u64().unwrap_or(0),
+        cost,
+    })
+}
+
+/// How much of its context a step used: what it read, wrote and kept.
+fn context(tokens: &Value) -> Option<u64> {
+    let input = tokens["input"].as_u64().filter(|input| *input > 0)?;
+    let rest = [
+        &tokens["output"],
+        &tokens["reasoning"],
+        &tokens["cache"]["read"],
+        &tokens["cache"]["write"],
+    ]
+    .iter()
+    .map(|value| value.as_u64().unwrap_or(0))
+    .sum::<u64>();
+    Some(input + rest)
+}
+
+pub(super) fn error(error: &Value, kind: &str) -> TurnError {
+    TurnError {
+        kind: error["type"].as_str().unwrap_or(kind).to_owned(),
+        message: error["message"]
+            .as_str()
+            .unwrap_or("OpenCode stopped with an error.")
+            .to_owned(),
+        status: error["status"]
+            .as_u64()
+            .and_then(|status| u16::try_from(status).ok()),
+        limit: limit_of(error),
+    }
+}
+
+/// A usage limit in its words: a quota is the account's, a rate limit the model's.
+fn limit_of(error: &Value) -> Option<Limit> {
+    let kind = error["type"].as_str().unwrap_or("");
+    let scope = match error["limit"]["scope"].as_str() {
+        Some("provider") => LimitScope::Provider,
+        Some("model") => LimitScope::Model,
+        _ if matches!(
+            kind,
+            "provider.quota" | "provider.budget-limit" | "provider.free-limit"
+        ) =>
+        {
+            LimitScope::Provider
+        }
+        _ if matches!(
+            kind,
+            "provider.rate-limit" | "provider.model-budget-limit" | "limit"
+        ) =>
+        {
+            LimitScope::Model
+        }
+        _ => return None,
+    };
+    Some(Limit {
+        scope,
+        resets_at: error["limit"]["resetsAt"].as_u64(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn names(events: &[TurnEvent]) -> Vec<String> {
+        events
+            .iter()
+            .map(|event| match event {
+                TurnEvent::StepStarted { .. } => "step".into(),
+                TurnEvent::TextDelta {
+                    kind: TextKind::Text,
+                    delta,
+                    ..
+                } => format!("text {delta}"),
+                TurnEvent::TextDelta { delta, .. } => format!("thinking {delta}"),
+                TurnEvent::Tool { name, state, .. } => format!(
+                    "{name} {}",
+                    match state {
+                        ToolState::Streaming(_) => "streaming",
+                        ToolState::Running { .. } => "running",
+                        ToolState::Completed { .. } => "completed",
+                        ToolState::Failed { .. } => "failed",
+                    }
+                ),
+                TurnEvent::StepEnded { finish, .. } => {
+                    format!("ended {}", finish.as_deref().unwrap_or(""))
+                }
+                TurnEvent::Context { used, .. } => format!("context {}", used.unwrap_or(0)),
+                TurnEvent::Titled(title) => format!("titled {title}"),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_step_with_words_and_a_tool_is_told_as_it_went() {
+        let mut turn = Projection::default();
+        let step = json!({"assistantMessageID": "msg_1", "model": {"providerID": "standin", "id": "scripted", "variant": "default"}});
+        let mut events = turn.on(Kind::of("session.step.started"), &step);
+        events.extend(turn.on(Kind::of("session.step.started"), &step));
+        events.extend(turn.on(
+            Kind::of("session.text.delta"),
+            &json!({"assistantMessageID": "msg_1", "ordinal": 0, "delta": "Hel"}),
+        ));
+        events.extend(turn.on(
+            Kind::of("session.text.ended"),
+            &json!({"assistantMessageID": "msg_1", "ordinal": 0, "text": "Hello."}),
+        ));
+        events.extend(turn.on(
+            Kind::of("session.tool.input.started"),
+            &json!({"assistantMessageID": "msg_1", "id": "call_1", "name": "shell"}),
+        ));
+        events.extend(turn.on(
+            Kind::of("session.tool.called"),
+            &json!({"assistantMessageID": "msg_1", "id": "call_1", "input": {"command": "ls"}}),
+        ));
+        events.extend(turn.on(Kind::of("session.tool.success"), &json!({"assistantMessageID": "msg_1", "id": "call_1", "content": [{"type": "text", "text": "a\n"}], "metadata": {"exit": 0}})));
+        events.extend(turn.on(Kind::of("session.step.ended"), &json!({"assistantMessageID": "msg_1", "finish": "tool-calls", "cost": 0.5, "tokens": {"input": 100, "output": 10, "reasoning": 0, "cache": {"read": 5, "write": 0}}})));
+        assert_eq!(
+            names(&events),
+            [
+                "step",
+                "text Hel",
+                "text lo.",
+                "shell streaming",
+                "shell running",
+                "shell completed",
+                "context 115",
+                "ended tool-calls"
+            ]
+        );
+        let Some(TurnEvent::StepStarted { model: Some(model) }) = events.first() else {
+            panic!()
+        };
+        assert_eq!(
+            (
+                model.provider.as_str(),
+                model.id.as_str(),
+                model.variant.as_deref()
+            ),
+            ("standin", "scripted", None)
+        );
+        let Some(TurnEvent::StepEnded {
+            usage: Some(usage), ..
+        }) = events.last()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (usage.input, usage.output, usage.cache_read, usage.cost),
+            (100, 10, 5, Some(0.5))
+        );
+    }
+
+    #[test]
+    fn a_tool_still_open_at_the_end_ends_with_its_turn_and_a_limit_is_its_failure() {
+        let mut turn = Projection::default();
+        turn.on(
+            Kind::of("session.tool.called"),
+            &json!({"id": "call_1", "name": "shell", "input": {}}),
+        );
+        turn.on(
+            Kind::of("session.retry.scheduled"),
+            &json!({"error": {"type": "provider.rate-limit", "message": "Slow down."}}),
+        );
+        assert_eq!(names(&turn.end(&Ended::Interrupted)), ["shell failed"]);
+        let Outcome::Failed(error) =
+            Ended::of(Kind::of("session.execution.interrupted"), &json!({}))
+                .unwrap()
+                .outcome(turn.limit.take())
+        else {
+            panic!("a limit's");
+        };
+        assert_eq!(
+            error.limit.map(|limit| limit.scope),
+            Some(LimitScope::Model)
+        );
+        assert!(matches!(
+            Ended::of(Kind::of("session.execution.interrupted"), &json!({}))
+                .unwrap()
+                .outcome(None),
+            Outcome::Interrupted
+        ));
+    }
+
+    #[test]
+    fn its_summary_clears_the_context_and_its_title_names_the_conversation() {
+        let mut turn = Projection::default();
+        let mut events = turn.on(
+            Kind::of("session.compaction.started"),
+            &json!({"reason": "manual"}),
+        );
+        events.extend(turn.on(
+            Kind::of("session.compaction.ended"),
+            &json!({"reason": "manual", "text": "Summary."}),
+        ));
+        events.extend(turn.on(
+            Kind::of("session.renamed"),
+            &json!({"title": "Scripted title"}),
+        ));
+        assert_eq!(
+            names(&events),
+            [
+                "CompactionStarted",
+                "ContextCleared",
+                "CompactionEnded { succeeded: true }",
+                "titled Scripted title"
+            ]
+        );
+    }
+}

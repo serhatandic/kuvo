@@ -605,20 +605,21 @@ async fn picker_place(
     id: &str,
 ) -> Result<PickerPlace, Refusal> {
     let mut unavailable = false;
+    // (A coding agent's first: OpenCode's own session for one of them has its ID too.)
+    if let Some(source) = &engine.agent_models {
+        match source.session_folder(id).await {
+            Ok(Some(folder)) => return Ok(PickerPlace::Agents(folder)),
+            Ok(None) => {}
+            Err(_) => unavailable = true,
+        }
+    }
     if let Some(lease) = lease {
         match engine
             .call::<Session>(lease, Method::GET, &sessions::path(id), None)
             .await
         {
             Ok(session) => return Ok(PickerPlace::Engine(Box::new(session))),
-            Err(error) => unavailable = !error.missing(),
-        }
-    }
-    if let Some(source) = &engine.agent_models {
-        match source.session_folder(id).await {
-            Ok(Some(folder)) => return Ok(PickerPlace::Agents(folder)),
-            Ok(None) => {}
-            Err(_) => unavailable = true,
+            Err(error) => unavailable = unavailable || !error.missing(),
         }
     }
     Err(if unavailable {
@@ -654,7 +655,7 @@ impl Engine {
     /// The engine models used by its own Agents settings, from the shared catalog
     /// of an existing engine. Reading Settings never starts it.
     pub async fn settings_models(&self) -> Option<Vec<SettingsModel>> {
-        let lease = self.acquire(Demand::Passive).await?;
+        let lease = self.opencode(Demand::Passive).await?;
         let catalog = self.catalogs.get(self, &lease, "", false).await;
         Some(
             catalog
@@ -692,7 +693,7 @@ impl Engine {
     }
 
     async fn offered_models_with(&self, demand: Demand) -> OfferedModels {
-        let lease = self.acquire(demand).await;
+        let lease = self.opencode(demand).await;
         let read_engine = async {
             match lease.as_ref() {
                 Some(lease) => self.catalogs.get(self, lease, "", false).await,
@@ -799,8 +800,9 @@ async fn offer(
             .filter(|text| !text.is_empty())
     };
     let refresh = query("refresh").as_deref() == Some("1");
-    // (Asked to look again, OpenCode starts for it; otherwise its kept list stands in.)
-    let lease = engine.acquire(if refresh { Demand::Start } else { demand }).await;
+    // (Asked to look again, it's read anew where OpenCode runs; else its kept list stands in. A
+    // picker asks each time it opens: that never starts OpenCode.)
+    let lease = engine.opencode(demand).await;
     if lease.is_none() && engine.agent_models.is_none() && !kept::known(&engine.home) {
         return Err(Refusal::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -982,11 +984,12 @@ pub(crate) async fn starting_here(
     .starting_model()
 }
 
-pub(crate) async fn readiness(engine: &Engine, lease: &Lease, session: &Session) -> Option<Value> {
-    let catalog = engine
-        .catalogs
-        .get(engine, lease, session.directory(), false)
-        .await?;
+pub(crate) async fn readiness(engine: &Engine, lease: Option<&Lease>, session: &Session) -> Option<Value> {
+    let catalog = match lease {
+        Some(lease) => engine.catalogs.get(engine, lease, session.directory(), false).await?,
+        // (OpenCode not running: as its kept list says.)
+        None => std::sync::Arc::new(Catalog::kept(engine).await?),
+    };
     let model = session
         .extra
         .get("model")
@@ -1020,6 +1023,29 @@ pub(crate) async fn readiness(engine: &Engine, lease: &Lease, session: &Session)
     Some(answer)
 }
 
+/// A coding agent's conversation on one of OpenCode's models: what its model needs, as OpenCode
+/// lists it (live where it runs, else its kept list); `Some(None)` for one on a coding agent's own
+/// model (its agent answers for it); `None` where it isn't a coding agent's conversation.
+pub(crate) async fn agent_readiness(engine: &Engine, id: &str) -> Option<Option<Value>> {
+    let (_, header) = engine.agent_session(id).await.ok()??;
+    let model = header
+        .get("model")
+        .and_then(|model| serde_json::from_value::<ModelRef>(model.clone()).ok());
+    let theirs = match (&model, &engine.agent_models) {
+        (Some(model), Some(source)) => source
+            .catalog(false)
+            .await
+            .is_ok_and(|catalog| catalog.has_account(&model.provider)),
+        _ => false,
+    };
+    if theirs || model.is_none() {
+        return Some(None);
+    }
+    let session: Session = serde_json::from_value(Value::Object(header)).ok()?;
+    let lease = engine.opencode(Demand::Passive).await;
+    Some(readiness(engine, lease.as_ref(), &session).await)
+}
+
 pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Registry) {
     let here = engine.clone();
     routes.register::<offered::Spec, _, _>(Access::Any, move |call| {
@@ -1044,12 +1070,16 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                     "Name the sessions: sessions=<id>,<id>… (200 at most).",
                 ));
             }
-            let lease = engine.acquire(Demand::Passive).await.ok_or_else(|| {
-                Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running.")
-            })?;
+            let lease = engine.opencode(Demand::Passive).await;
             let rows = futures_util::future::join_all(ids.into_iter().map(|id| {
                 let (engine, lease) = (&engine, &lease);
                 async move {
+                    if let Some(answer) = agent_readiness(engine, &id).await {
+                        return Ok(answer.map(|answer| (id, answer)));
+                    }
+                    let Some(lease) = lease else {
+                        return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running."));
+                    };
                     let session = match engine
                         .call::<Session>(lease, Method::GET, &sessions::path(&id), None)
                         .await
@@ -1063,7 +1093,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                             ));
                         }
                     };
-                    Ok(readiness(engine, lease, &session)
+                    Ok(readiness(engine, Some(lease), &session)
                         .await
                         .map(|answer| (session.id, answer)))
                 }
