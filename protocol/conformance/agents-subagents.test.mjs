@@ -114,3 +114,83 @@ test("Claude Code gives a foreground Task its own transcript and keeps the paren
     await claude.close();
   }
 });
+
+test("Codex's spawned agent keeps its conversation and runs past the turn that spawned it", { skip, timeout: 60000 }, async () => {
+  const { scriptedCodex } = await import("./codex.mjs");
+  const codex = await scriptedCodex();
+  const parent = "ses_codex_parent";
+  const native = "native-child";
+  const call = { type: "collabAgentToolCall", id: "spawn-1", tool: "spawnAgent", prompt: "Count the files", receiverThreadIds: [native], status: "inProgress" };
+  try {
+    codex.seed(parent);
+    codex.script("Delegate", [
+      ["item/started", { item: call }],
+      { spawn: native },
+      ["turn/started", { threadId: native, turn: { id: "child-turn" } }],
+      ["item/completed", { threadId: native, turnId: "child-turn", item: { type: "agentMessage", id: "child-working", text: "Checking." } }],
+      ["item/completed", { item: { ...call, status: "completed" } }],
+      { background: [
+        ["item/completed", { threadId: native, turnId: "child-turn", item: { type: "agentMessage", id: "child-done", text: "Three files." } }],
+        ["turn/completed", { threadId: native, turn: { id: "child-turn", status: "completed" } }],
+      ], afterFile: "child-finish" },
+      ["item/completed", { item: { type: "agentMessage", id: "parent-done", text: "Started it." } }],
+    ]);
+    await codex.start();
+    await codex.prompt(parent, "Delegate");
+    const rows = await codex.idles(parent);
+    const link = toolCalls(rows).find(tool => tool.name === "subagent");
+    const child = link?.state?.metadata?.sessionID;
+    assert.ok(child, JSON.stringify(link));
+    const ask = (method, route, body) => request(codex.listener, method, route, body, headers);
+    const head = await ask("GET", codex.route(child));
+    assert.equal(head.status, 200, head.text);
+    assert.equal(head.json.data.parentID, parent);
+    const active = await ask("GET", "kuvo/agents/api/session/active");
+    assert.equal(Boolean(active.json.data?.[child]), true);
+    const writing = await ask("POST", codex.route(child) + "/prompt", { id: "msg_to_child", text: "Continue" });
+    assert.equal(writing.status, 400, writing.text);
+    assert.match(writing.text, /take messages only from the agent that started them/);
+    codex.go("child-finish");
+    const final = await codex.idles(child);
+    assert.equal(final[0].text, "Count the files");
+    assert.ok(texts(final).join("").includes("Three files."));
+    assert.equal(final.at(-1).outcome, "succeeded");
+    assert.doesNotMatch(texts(rows).join(""), /Checking|Three files/);
+  } finally {
+    await codex.close();
+  }
+});
+
+test("Claude Code keeps a background Agent's transcript after its parent has answered", { skip, timeout: 60000 }, async () => {
+  const { scriptedClaude, streams, toolResult, result } = await import("./claude.mjs");
+  const claude = await scriptedClaude();
+  const parent = "ses_claude_background";
+  const call = "toolu_background";
+  try {
+    claude.seed(parent, { model: "default" });
+    claude.script("Delegate in background", [
+      ...streams("$UUID", [{ type: "tool_use", id: call, name: "Agent", input: { description: "Review it", prompt: "Review the diff", subagent_type: "reviewer", run_in_background: true } }]),
+      { type: "system", subtype: "task_started", task_id: "ag1", task_type: "local_agent", description: "Review it", tool_use_id: call, is_backgrounded: true },
+      toolResult(call, "Async agent launched successfully."),
+      { background: [
+        ...streams("$UUID", [{ type: "text", text: "Looks right." }]).map(frame => ({ ...frame, parent_tool_use_id: call })),
+        { type: "system", subtype: "task_notification", task_id: "ag1", tool_use_id: call, status: "completed", summary: "Done." },
+      ], afterFile: "background-finish" },
+      ...streams("$UUID", [{ type: "text", text: "Reviewer started." }]),
+      result(["$UUID"]),
+    ]);
+    await claude.start();
+    await claude.prompt(parent, "Delegate in background");
+    const parentRows = await claude.idles(parent);
+    const child = toolCalls(parentRows).find(tool => tool.name === "subagent")?.state?.metadata?.sessionID;
+    assert.ok(child, JSON.stringify(toolCalls(parentRows)));
+    const active = await request(claude.listener, "GET", "kuvo/agents/api/session/active", undefined, headers);
+    assert.equal(Boolean(active.json.data?.[child]), true);
+    claude.go("background-finish");
+    const rows = await claude.idles(child);
+    assert.equal(rows[0].text, "Review the diff");
+    assert.ok(texts(rows).join("").includes("Looks right."));
+    assert.equal(rows.at(-1).outcome, "succeeded");
+    assert.doesNotMatch(texts(await claude.rows(parent)).join(""), /Looks right/);
+  } finally { await claude.close(); }
+});

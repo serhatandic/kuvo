@@ -1243,6 +1243,7 @@ impl Service {
             Some(self.agents.roster()),
             asks,
             Some(self.agents.feed().clone()),
+            self.agents.subagents().cloned(),
             policy.clone(),
         );
         let id = input.id.clone();

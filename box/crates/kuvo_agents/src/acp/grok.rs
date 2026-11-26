@@ -397,8 +397,16 @@ impl Flavour for Grok {
         self.secret(&env).map(|secret| secret.credential())
     }
 
+    fn custom_subagents(&self, subagents: &crate::custom_subagents::Subagents) -> io::Result<super::flavour::CustomLaunch> {
+        let plugin = subagents.grok(self.home.root())?;
+        let key = plugin.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
+        Ok(super::flavour::CustomLaunch { key, plugin, config: None })
+    }
+
     fn launch_key(&self, mode: &Mode, _directory: &Path, model: &str) -> io::Result<String> {
-        Ok(json!({"mode": Self::mode_args(mode), "credential": self.credential(), "threshold": self.threshold(model)}).to_string())
+        let mut key = json!({"mode": Self::mode_args(mode), "credential": self.credential(), "threshold": self.threshold(model)});
+        if !mode.custom.key.is_empty() { key["subagents"] = json!(mode.custom.key); }
+        Ok(key.to_string())
     }
 
     fn launch(&self, mode: &Mode, _directory: &Path, model: &str) -> io::Result<Launch> {
@@ -419,6 +427,9 @@ impl Flavour for Grok {
         let mut command: Vec<PathBuf> = vec![executable.path().into()];
         command.extend(before.into_iter().map(Into::into));
         command.push("agent".into());
+        if let Some(plugin) = &mode.custom.plugin {
+            command.extend(["--plugin-dir".into(), plugin.clone()]);
+        }
         command.extend(after.into_iter().map(Into::into));
         command.push("stdio".into());
         let scratch = self.home.run().join("agents/tmp");
@@ -771,14 +782,16 @@ mod tests {
         assert_eq!(
             Grok::mode_args(&Mode {
                 approve_all: true,
-                read_only: false
+                read_only: false,
+                ..Mode::default()
             }),
             (vec![], vec!["--always-approve"])
         );
         assert_eq!(
             Grok::mode_args(&Mode {
                 approve_all: true,
-                read_only: true
+                read_only: true,
+                ..Mode::default()
             })
             .0,
             vec!["--permission-mode", "plan"]
