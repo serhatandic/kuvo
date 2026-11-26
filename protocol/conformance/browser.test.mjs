@@ -331,12 +331,12 @@ async function browserMcp(box, record, relay) {
 }
 function said(result){assert.notEqual(result.isError,true,JSON.stringify(result));return result.content.filter(c=>c.type==="text").map(c=>c.text).join("\n");}
 function indexOf(snapshot,pattern){const line=snapshot.split("\n").find(line=>pattern.test(line)&&/^\[\d+\]/.test(line));assert.ok(line,`No ${pattern} in:\n${snapshot}`);return Number(/^\[(\d+)\]/.exec(line)[1]);}
-async function webPage(t){
+async function webPage(t,requests=[]){
   const http=await import("node:http"),{once}=await import("node:events");
   const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+7b4kAAAAASUVORK5CYII=","base64");
   const main=`<!doctype html><meta charset=utf-8><title>Browser fixture</title><link rel=icon href=/favicon.ico><h1>Local browser fixture</h1><button style="position:fixed;left:320px;top:10px;width:100px;height:40px;z-index:9" onclick="confirm('Fixture question')">Ask a question</button><button onclick="document.getElementById('clicked').textContent='Clicked locally'">Click me</button><p id=clicked>Waiting</p><input placeholder="Type here" oninput="document.getElementById('typed').textContent=this.value"><p id=typed>Nothing typed</p><label>Attach <input style="position:fixed;left:20px;top:60px;width:220px;z-index:9" type=file name=attachment onchange="const file=this.files[0];file.text().then(text=>document.getElementById('attached').textContent=file.name+': '+text)"></label><p id=attached>Nothing attached</p><a href=/download>Download example</a><a href=/login>Sign-in fixture</a><div style="height:1800px"></div><p>Bottom of fixture</p>`;
   const login=`<!doctype html><title>Ask fixture</title><h1>Sign-in fixture</h1><button style="position:fixed;left:20px;top:10px;width:120px;height:32px;z-index:9" onclick="navigator.credentials.get({publicKey:{challenge:new Uint8Array(32)}}).catch(e=>document.getElementById('passkey').textContent=e.name)">Use passkey</button><p id=passkey></p><button onclick="navigator.credentials.get({mediation:'conditional',publicKey:{challenge:new Uint8Array(32)}}).catch(e=>document.getElementById('passkey').textContent=e.name)">Look for passkeys quietly</button><label>Username <input autocomplete=username name=username></label><label>Password <input type=password autocomplete=current-password name=password></label><button onclick="document.getElementById('done').textContent='Sign-in entered'">Submit sign-in</button><p id=done></p><label>One-time code <input autocomplete=one-time-code name=code oninput="document.getElementById('codeDone').textContent='Code entered'"></label><p id=codeDone></p>`;
-  const server=http.createServer((req,res)=>{if(req.url==="/download"){res.writeHead(200,{"content-type":"application/octet-stream","content-disposition":"attachment; filename=example.txt"});res.end("local download");}else if(req.url==="/favicon.ico"){res.writeHead(200,{"content-type":"image/png"});res.end(png);}else{res.writeHead(200,{"content-type":"text/html",...(req.url==="/cookie"?{"set-cookie":"fixture_login=synthetic; Max-Age=3600; Path=/"}:{})});res.end(req.url==="/login"?login:req.url==="/frame"?`<!doctype html><title>Frame fixture</title><iframe style="position:fixed;inset:0;width:450px;height:280px;border:0" allow="publickey-credentials-get *" src="http://127.0.0.1:${server.address().port}/login"></iframe>`:main);}});
+  const server=http.createServer((req,res)=>{requests.push(req.url);if(req.url==="/download"){res.writeHead(200,{"content-type":"application/octet-stream","content-disposition":"attachment; filename=example.txt"});res.end("local download");}else if(req.url==="/favicon.ico"){res.writeHead(200,{"content-type":"image/png"});res.end(png);}else{res.writeHead(200,{"content-type":"text/html",...(req.url==="/cookie"?{"set-cookie":"fixture_login=synthetic; Max-Age=3600; Path=/"}:{})});res.end(req.url==="/login"?login:req.url==="/frame"?`<!doctype html><title>Frame fixture</title><iframe style="position:fixed;inset:0;width:450px;height:280px;border:0" allow="publickey-credentials-get *" src="http://127.0.0.1:${server.address().port}/login"></iframe>`:main);}});
   server.listen(0,"127.0.0.1");await once(server,"listening");t.after(()=>new Promise(resolve=>server.close(resolve)));
   return `http://localhost:${server.address().port}`;
 }
@@ -346,7 +346,7 @@ async function webPage(t){
 const chromeBuild=process.env.KUVO_CONFORMANCE_CHROME_BUILD;
 test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and streams its view",{timeout:180000,skip:!chromeBuild},async t=>{
   const {computer,relay}=await bench(t);const fs=await import("node:fs");const {write,until,boxBinary}=await import("./adapter.mjs");const {sessionOf}=await import("./engine.mjs");
-  const url=await webPage(t);
+  const pageRequests=[],url=await webPage(t,pageRequests);
   const box=await computer("Chrome",undefined,()=>({KUVO_BROWSER_IDLE:"15",KUVO_BROWSER_TAB_IDLE:"3600"}));
   const work=path.join(box.home,"work"),upload=path.join(work,"local.txt"),pdf=path.join(work,"page.pdf");
   write(upload,"local upload");box.engine.sessions.push(sessionOf({id:"ses_browser",title:"Browser",directory:work}));
@@ -470,7 +470,13 @@ test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and stre
     await until(async()=>!fs.existsSync(path.join(box.home,"run","browser.pid"))&&await processes()===0,"Chrome did not sleep with MCP still connected",45000);
     assert.match(said(await mcp.call("browser_navigate",{url})),/Browser fixture/);
     assert.ok(await processes()>0,"the same MCP connection woke Chrome again");
-  }catch(error){problem=error;throw error;}
+  }catch(error){
+    problem=error;
+    const log=path.join(box.home,"run","browser.log");
+    t.diagnostic("Browser on failure: "+(fs.existsSync(log)?fs.readFileSync(log,"utf8").slice(-4000):"no Chrome log")+"; resident: "+resident.log().slice(-4000));
+    t.diagnostic("Fixture page requests: "+JSON.stringify(pageRequests));
+    throw error;
+  }
   finally{
     await view?.close();await mcp.close();
     try {await until(async()=>!fs.existsSync(path.join(box.home,"run","browser.pid"))&&await processes()===0,()=>{let pid="none";try{pid=fs.readFileSync(path.join(box.home,"run","browser.pid"),"utf8");}catch{}return "The idle test Chrome didn't exit; keeper PID file: "+pid+"; socket still exists: "+fs.existsSync(path.join(box.home,"run","browser.sock"));},45000);}
