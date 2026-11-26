@@ -66,6 +66,7 @@ const SYSTEM: &[&str] = &[
 #[derive(Default)]
 pub(super) struct Projection {
     streamed: HashSet<String>,
+    passed: HashSet<String>,
     calls: HashMap<String, Call>,
     /// The streamed message's tool calls, by their block's index.
     block_tools: HashMap<u64, String>,
@@ -161,7 +162,9 @@ impl Projection {
     }
 
     pub fn child_is_background(&self, id: &str) -> bool {
-        self.calls.get(id).is_some_and(|call| call.raw["run_in_background"] == true)
+        self.calls
+            .get(id)
+            .is_some_and(|call| call.raw["run_in_background"] == true)
     }
 
     /// Why the turn the `result` ends failed, or none: it went through.
@@ -465,6 +468,9 @@ impl Projection {
         });
     }
 
+    pub fn take_passed(&mut self) -> HashSet<String> {
+        std::mem::take(&mut self.passed)
+    }
     fn tools_done(&mut self, frame: &Value, out: &mut Vec<TurnEvent>) {
         let results = items(&frame["message"]["content"])
             .iter()
@@ -481,6 +487,26 @@ impl Projection {
             let Some(call) = self.calls.get(id) else {
                 continue;
             };
+            if call.native == "SendMessage" && result["is_error"] != true {
+                let text = results::tool_text(&result["content"]);
+                let said = serde_json::from_str::<Value>(&text)
+                    .ok()
+                    .unwrap_or_default();
+                if said["success"] != false
+                    && structured.is_none_or(|said| said["success"] != false)
+                {
+                    for id in [
+                        call.raw["to"].as_str().or(call.input["to"].as_str()),
+                        said["resumedAgentId"].as_str(),
+                        said["pin"]["id"].as_str(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        self.passed.insert(id.into());
+                    }
+                }
+            }
             let (state, metadata) =
                 results::outcome(&call.native, &call.raw, &call.input, result, structured);
             out.push(TurnEvent::Tool {

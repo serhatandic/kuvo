@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, test } from "node:test";
 import {
   answerSessionAsk, askFirst, assertCommandCard, assertMatch, canUse, sessionAsks, hook, idles, result, scriptedClaude, steps, streams, texts,
@@ -1181,4 +1182,40 @@ describe("Claude Code's background commands", { skip }, () => {
       fs.rmSync(setting, { force: true });
     }
   });
+});
+
+test("opening a legacy picture keeps its bytes under attachments, and the next turn never rewrites old rows", {skip,timeout:120000},async()=>{
+  const claude=await scriptedClaude();
+  const id="ses_legacyPicture",folder=path.join(claude.home,"agents/sessions",id),old=path.join(folder,"messages.json"),dbFile=path.join(folder,"messages-v1.sqlite");
+  const raw=Buffer.from("A screenshot with bytes. ".repeat(16384)),data=raw.toString("base64");
+  const row={type:"user",id:"msg_legacyPicture",text:"Review this \\🌙",time:{created:1},files:[{mime:"image/png",name:"screen.png",source:{type:"uri",uri:"data:image/png;base64,"+data}}]};
+  try{
+    claude.seed(id,{model:"opus"});write(old,JSON.stringify([row,{...row,id:"msg_againPicture"},{type:"idle",id:"msg_legacyPictureIdle",time:{created:2},outcome:"succeeded"}]));
+    claude.script("Another screenshot",[
+      ...streams("$UUID",[{type:"tool_use",id:"picture_call",name:"Read",input:{file_path:"screen.png"}}]),
+      {type:"user",message:{content:[{type:"tool_result",tool_use_id:"picture_call",content:[{type:"image",source:{type:"base64",media_type:"image/png",data}}]}]},parent_tool_use_id:null},
+      ...streams("$UUID",[{type:"text",text:"Done."}]),result(["$UUID"])
+    ]);
+    await claude.start();
+    const opened=await claude.rows(id);
+    assert.deepEqual(opened.filter(row=>row.type==="user").map(row=>row.id),["msg_legacyPicture","msg_againPicture"]);
+    const uri=opened[0].files[0].source.uri;
+    assert.ok(uri.startsWith("file:"),uri.slice(0,100));
+    assert.deepEqual(fs.readFileSync(fileURLToPath(uri)),raw);
+    assert.equal(opened[1].files[0].source.uri,uri);
+    const pictures=path.join(claude.home,"attachments",id,"transcript-pictures");
+    assert.equal(fs.readdirSync(pictures).length,1);
+    const portable=fs.readFileSync(old,"utf8");
+    assert.doesNotMatch(portable,/data:image\//);assert.match(portable,/screen.png/);
+    const db=new DatabaseSync(dbFile);
+    try{db.exec("CREATE TRIGGER old_message_is_immutable BEFORE UPDATE ON message WHEN old.id IN ('msg_legacyPicture','msg_againPicture') BEGIN SELECT RAISE(ABORT,'old message rewritten'); END;");}finally{db.close();}
+    await claude.prompt(id,"Another screenshot");
+    const final=await claude.idles(id,2);
+    assert.equal(final.at(-1).outcome,"succeeded");
+    assert.ok(toolCalls(final).some(tool=>tool.state?.content?.some(output=>output.type==="file"&&output.uri===uri)));
+    assert.equal(fs.readdirSync(pictures).length,1);
+    assert.equal(fs.readFileSync(old,"utf8"),portable);
+    await claude.stop();await claude.start();
+    const again=await claude.rows(id);assert.deepEqual(again,final);
+  }finally{await claude.close();}
 });

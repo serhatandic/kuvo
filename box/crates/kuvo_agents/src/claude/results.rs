@@ -110,7 +110,7 @@ fn with_pictures(text: String, pictures: Vec<ToolOutput>) -> Vec<ToolOutput> {
         .collect()
 }
 
-fn tool_text(content: &Value) -> String {
+pub(super) fn tool_text(content: &Value) -> String {
     if let Some(text) = content.as_str() {
         return text.into();
     }

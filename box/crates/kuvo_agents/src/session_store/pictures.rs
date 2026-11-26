@@ -14,35 +14,62 @@ const LARGEST_URI: usize = 35 * 1024 * 1024;
 const LARGEST_FILE: usize = 25 * 1024 * 1024;
 
 /// A message row with its data pictures kept as files under `attachments`.
-pub(super) fn retain(attachments: &Path, session: &str, row: &mut Value) {
-    if !valid_session(session) {
-        return;
+pub(super) fn has_inline(row: &Value) -> bool {
+    fn data(value: &Value) -> bool {
+        value.as_str().is_some_and(|uri| uri.starts_with("data:"))
     }
+    match row["type"].as_str() {
+        Some("user") => row["files"].as_array().is_some_and(|files| {
+            files
+                .iter()
+                .any(|file| file["data"].is_string() || data(&file["source"]["uri"]))
+        }),
+        Some("assistant") => row["content"].as_array().is_some_and(|parts| {
+            parts.iter().any(|part| {
+                part_is_finished_tool(&part["state"])
+                    && part["state"]["content"].as_array().is_some_and(|outputs| {
+                        outputs
+                            .iter()
+                            .any(|output| output["type"] == "file" && data(&output["uri"]))
+                    })
+            })
+        }),
+        _ => false,
+    }
+}
+pub(super) fn retain(attachments: &Path, session: &str, row: &mut Value) -> bool {
+    if !valid_session(session) {
+        return false;
+    }
+    let mut changed = false;
     match row["type"].as_str() {
         Some("user") => {
             if let Some(files) = row.get_mut("files").and_then(Value::as_array_mut) {
                 for file in files {
-                    retain_attachment(attachments, session, file);
+                    changed |= retain_attachment(attachments, session, file);
                 }
             }
         }
         Some("assistant") => {
             let Some(parts) = row.get_mut("content").and_then(Value::as_array_mut) else {
-                return;
+                return false;
             };
             for part in parts {
-                let state = &mut part["state"];
+                let Some(state) = part.get_mut("state") else {
+                    continue;
+                };
                 if part_is_finished_tool(state)
                     && let Some(outputs) = state.get_mut("content").and_then(Value::as_array_mut)
                 {
                     for output in outputs {
-                        retain_output(attachments, session, output);
+                        changed |= retain_output(attachments, session, output);
                     }
                 }
             }
         }
         _ => {}
     }
+    changed
 }
 
 fn part_is_finished_tool(state: &Value) -> bool {
@@ -58,18 +85,18 @@ fn valid_session(id: &str) -> bool {
     })
 }
 
-fn retain_attachment(attachments: &Path, session: &str, file: &mut Value) {
+fn retain_attachment(attachments: &Path, session: &str, file: &mut Value) -> bool {
     let mime = file["mime"].as_str().unwrap_or_default().to_owned();
     let uri = match (file["data"].as_str(), &file["source"]) {
         (Some(data), _) => format!("data:{mime};base64,{data}"),
         (None, source) if source["type"] == "uri" => match source["uri"].as_str() {
             Some(uri) => uri.to_owned(),
-            None => return,
+            None => return false,
         },
-        _ => return,
+        _ => return false,
     };
     let Some(kept) = retain_uri(attachments, session, &uri, &mime) else {
-        return;
+        return false;
     };
     if let Some(fields) = file.as_object_mut() {
         fields.remove("data");
@@ -77,21 +104,26 @@ fn retain_attachment(attachments: &Path, session: &str, file: &mut Value) {
         source.insert("type".into(), "uri".into());
         source.insert("uri".into(), kept.into());
         fields.insert("source".into(), Value::Object(source));
+        return true;
     }
+    false
 }
 
-fn retain_output(attachments: &Path, session: &str, output: &mut Value) {
+fn retain_output(attachments: &Path, session: &str, output: &mut Value) -> bool {
     if output["type"] != "file" {
-        return;
+        return false;
     }
     let (Some(uri), mime) = (
         output["uri"].as_str(),
         output["mime"].as_str().unwrap_or_default(),
     ) else {
-        return;
+        return false;
     };
     if let Some(kept) = retain_uri(attachments, session, uri, mime) {
         output["uri"] = kept.into();
+        true
+    } else {
+        false
     }
 }
 

@@ -1664,3 +1664,113 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex
       fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
     }
   });
+
+test("a running Codex child and its parent keep the same native turns through a resident replacement", {timeout:120000},async t=>{
+  const binary=boxBinary();
+  if(binary.typescript){t.skip("Rust-to-Rust updates use the Rust holder; the one TypeScript migration may end running turns.");return;}
+  const root=scratch(),home=path.join(root,"box"),relay=await localRelay();
+  const parent="ses_childKept",native="native-kept-child",route="kuvo/agents/api/session/"+parent;
+  let keeper;const residents=[];
+  try{
+    privateHome(home);const base=isolatedEnv(root),bin=standInCodex(base.HOME);
+    const system=process.platform==="win32"?[path.join(base.SystemRoot,"System32"),path.dirname(binary.file)]:["/usr/bin:/bin"];
+    const env={...base,KUVO_TEST_PATH_ONLY:"1",KUVO_SANDBOX:"off",KUVO_CODEX_ROOT:base.HOME,PATH:[bin,...system].join(path.delimiter)};
+    write(path.join(home,"folder-version.json"),'{"version":23}\n');seedCodexSession(home,parent,{permissions:askFirst});
+    const call={type:"collabAgentToolCall",id:"spawn-kept",tool:"spawnAgent",prompt:"Check the parser.",receiverThreadIds:[native],status:"inProgress"};
+    write(path.join(base.HOME,"codex-script.json"),JSON.stringify({"Delegate over update":[
+      ["item/started",{item:call}],{spawn:native},["turn/started",{threadId:native,turn:{id:"child-kept-turn"}}],
+      ["item/completed",{threadId:native,turnId:"child-kept-turn",item:{type:"agentMessage",id:"child-before",text:"Before update."}}],
+      ["item/completed",{item:{...call,status:"completed"}}],
+      {background:[["item/completed",{threadId:native,turnId:"child-kept-turn",item:{type:"agentMessage",id:"child-after",text:"After update."}}],["turn/completed",{threadId:native,turn:{id:"child-kept-turn",status:"completed"}}]],afterFile:"child-after-update"},
+      {until:"parent-after-update"},["item/completed",{item:{type:"agentMessage",id:"parent-after",text:"Parent finished."}}]
+    ]}));
+    const {old,next,control}=twoReleases(binary,home,env,relay);
+    try{
+      await control(["select",old]);keeper=boxCommand(binary,home,env,relay,["keep"]);
+      const first=await keptListener(home,keeper);residents.push(first.pid);
+      const started=await request(first,"POST",route+"/prompt",{id:"msg_keptChild",text:"Delegate over update"},headers);
+      assert.equal(started.status,200,started.text);
+      const child=await until(async()=>toolCalls(await transcript(first,route)).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID,()=>keeper.log(),30000);
+      const childRoute="kuvo/agents/api/session/"+child;
+      await until(async()=>texts(await transcript(first,childRoute)).includes("Before update."),()=>keeper.log(),30000);
+      const initial=await until(()=>heldCodex(home),()=>keeper.log());
+      await control(["select",next]);const second=await keptListener(home,keeper,first.pid);residents.push(second.pid);
+      let active, observed;
+      await until(async()=>{
+        active=await request(second,"GET","kuvo/agents/api/session/active",undefined,headers);
+        observed=await transcript(second,childRoute);
+        return active.json?.data?.[parent]&&active.json?.data?.[child];
+      },()=>["The replacement did not adopt both native turns.",JSON.stringify(active?.json),JSON.stringify(observed),keeper.log()].join("\n"),30000);
+      assert.equal((await transcript(second,childRoute)).filter(row=>row.type==="idle").length,0,"The old resident must not end the child during its handoff.");
+      write(path.join(base.HOME,"child-after-update"),"");
+      const final=await until(async()=>{const rows=await transcript(second,childRoute);return rows.at(-1)?.outcome==="succeeded"&&rows;},()=>keeper.log(),30000);
+      assert.deepEqual(texts(final),["Before update.","After update."]);
+      assert.equal(final.filter(row=>row.type==="user").length,1);
+      assert.equal(final.filter(row=>row.type==="idle").length,1);
+      write(path.join(base.HOME,"parent-after-update"),"");
+      const parentRows=await until(async()=>{const rows=await transcript(second,route);return rows.at(-1)?.outcome==="succeeded"&&rows;},()=>keeper.log(),30000);
+      assert.deepEqual(texts(parentRows),["Parent finished."]);
+      const after=heldCodex(home);assert.deepEqual([after.pid,after.child],[initial.pid,initial.child]);assert.ok(after.generation>initial.generation);
+      const heard=fs.readFileSync(path.join(base.HOME,"codex-heard.jsonl"),"utf8").trim().split("\n").map(JSON.parse);
+      assert.equal(heard.filter(row=>row.message?.method==="turn/start").length,1);
+    }finally{await control(["off"]);}
+  }finally{
+    await keeper?.stop();await stopPids(residents);await stopFixtureHolders(home);await relay.close();
+    fs.rmSync(root,{recursive:true,force:true,maxRetries:5});
+  }
+});
+
+test("a Codex child outliving its parent keeps running through a resident replacement", {timeout:120000},async t=>{
+  const binary=boxBinary();
+  if(binary.typescript){t.skip("Rust-to-Rust updates use the Rust holder; the one TypeScript migration may end running turns.");return;}
+  const root=scratch(),home=path.join(root,"box"),relay=await localRelay();
+  const parent="ses_idleChildKept",native="native-idle-kept-child",route="kuvo/agents/api/session/"+parent;
+  let keeper;const residents=[];
+  try{
+    privateHome(home);const base=isolatedEnv(root),bin=standInCodex(base.HOME);
+    const system=process.platform==="win32"?[path.join(base.SystemRoot,"System32"),path.dirname(binary.file)]:["/usr/bin:/bin"];
+    const env={...base,KUVO_TEST_PATH_ONLY:"1",KUVO_SANDBOX:"off",KUVO_CODEX_ROOT:base.HOME,PATH:[bin,...system].join(path.delimiter)};
+    write(path.join(home,"folder-version.json"),'{"version":23}\n');seedCodexSession(home,parent,{permissions:askFirst});
+    const call={type:"collabAgentToolCall",id:"spawn-kept",tool:"spawnAgent",prompt:"Check the parser.",receiverThreadIds:[native],status:"inProgress"};
+    write(path.join(base.HOME,"codex-script.json"),JSON.stringify({"Delegate over update":[
+      ["item/started",{item:call}],{spawn:native},["turn/started",{threadId:native,turn:{id:"child-kept-turn"}}],
+      ["item/completed",{threadId:native,turnId:"child-kept-turn",item:{type:"agentMessage",id:"child-before",text:"Before update."}}],
+      ["item/completed",{item:{...call,status:"completed"}}],
+      {background:[["item/completed",{threadId:native,turnId:"child-kept-turn",item:{type:"agentMessage",id:"child-after",text:"After update."}}],["turn/completed",{threadId:native,turn:{id:"child-kept-turn",status:"completed"}}]],afterFile:"child-after-update"},
+      ["item/completed",{item:{type:"agentMessage",id:"parent-after",text:"Parent finished."}}]
+    ]}));
+    const {old,next,control}=twoReleases(binary,home,env,relay);
+    try{
+      await control(["select",old]);keeper=boxCommand(binary,home,env,relay,["keep"]);
+      const first=await keptListener(home,keeper);residents.push(first.pid);
+      const started=await request(first,"POST",route+"/prompt",{id:"msg_idleKeptChild",text:"Delegate over update"},headers);
+      assert.equal(started.status,200,started.text);
+      const child=await until(async()=>toolCalls(await transcript(first,route)).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID,()=>keeper.log(),30000);
+      const childRoute="kuvo/agents/api/session/"+child;
+      await until(async()=>texts(await transcript(first,childRoute)).includes("Before update."),()=>keeper.log(),30000);
+      const parentRows=await until(async()=>{const rows=await transcript(first,route);return rows.at(-1)?.outcome==="succeeded"&&rows;},()=>keeper.log(),30000);
+      const initial=await until(()=>heldCodex(home),()=>keeper.log());
+      await control(["select",next]);const second=await keptListener(home,keeper,first.pid);residents.push(second.pid);
+      let active, observed;
+      await until(async()=>{
+        active=await request(second,"GET","kuvo/agents/api/session/active",undefined,headers);
+        observed=await transcript(second,childRoute);
+        return !active.json?.data?.[parent]&&active.json?.data?.[child];
+      },()=>["The replacement did not adopt the background child.",JSON.stringify(active?.json),JSON.stringify(observed),keeper.log()].join("\n"),30000);
+      assert.equal((await transcript(second,childRoute)).filter(row=>row.type==="idle").length,0,"The old resident must not end the child during its handoff.");
+      write(path.join(base.HOME,"child-after-update"),"");
+      const final=await until(async()=>{const rows=await transcript(second,childRoute);return rows.at(-1)?.outcome==="succeeded"&&rows;},()=>keeper.log(),30000);
+      assert.deepEqual(texts(final),["Before update.","After update."]);
+      assert.equal(final.filter(row=>row.type==="user").length,1);
+      assert.equal(final.filter(row=>row.type==="idle").length,1);
+      assert.deepEqual(await transcript(second,route),parentRows);
+      assert.deepEqual(texts(parentRows),["Parent finished."]);
+      const after=heldCodex(home);assert.deepEqual([after.pid,after.child],[initial.pid,initial.child]);assert.ok(after.generation>initial.generation);
+      const heard=fs.readFileSync(path.join(base.HOME,"codex-heard.jsonl"),"utf8").trim().split("\n").map(JSON.parse);
+      assert.equal(heard.filter(row=>row.message?.method==="turn/start").length,1);
+    }finally{await control(["off"]);}
+  }finally{
+    await keeper?.stop();await stopPids(residents);await stopFixtureHolders(home);await relay.close();
+    fs.rmSync(root,{recursive:true,force:true,maxRetries:5});
+  }
+});
