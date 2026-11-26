@@ -35,7 +35,7 @@ that still need cases.
 | `groups-runner.test.ts` 853–881, 1126; `groups-box.test.ts` 201 | `memory` unit test, peer remember/forget and migrated-memory binary cases; bot cleanup callback, bots-left recovery scenario pending |
 | `group-settings.test.ts` 75–120, `time-zone.test.ts` 138 | `settings::tests::the_computer_owns_rules_and_the_client_owns_only_its_clock`, `unavailable_settings_retain_the_last_complete_set_and_first_use_defaults`, meeting vectors; the reference split-bridge clock delivery is replaced by one shared box clock. Both boxes apply changed seat permissions at the next turn (TS clears its checked-seat cache; Rust recomputes the rules before every turn). Other time-zone scenarios belong to the setup clock. |
 | `groups-peers.test.ts` 310–537, 865–968, 1025–1056 | peer turn protocol, signed-sender check, ownership check, turn retry, result journal, old-seat cleanup, size limit, new-seat and steering code. Binary two-resident remote seat and drop proved; still need dedicated lost result, duplicate, remote bot move, outage/restart and stale sender cases. |
-| `groups-peers.test.ts` 558–633, 751–851, 999–1011 | binary remote agreed-work/report case proves handoff to bot’s own conversation and kept peer-work result; held, restart, lost letter and work movement scenarios pending |
+| `groups-peers.test.ts` 558–633, 751–851, 999–1011 | binary remote agreed-work/report case proves handoff to bot’s own conversation and kept peer-work result; the peer-restart case follows an accepted native prompt without the group host and fails an unadmitted part. Held, lost letter and work movement scenarios pending |
 | `groups-peers.test.ts` 650–721 | memory unit scenario and binary peer transcript/forget; monotonic memory, multipart and activity code; detailed long/late memory and throttled-activity cases pending |
 | `bridge-tests/seats.test.js`, `mac-peers.test.js` 320, 395 | shared seat envelope/parts and real authenticated two-box relay; `parts::tests::durable_seat_mail_keeps_its_sender_and_letter_on_every_part`; detailed two-day give-up/restart cases pending; separate split-bridge follow on reconnect obsolete |
 | Work Queue seat case 30, deleted bots' `run/bots-left.json`, group notices | binary group seat adds a queue item but does not start work; refuses send_message and start_session with the reference words. Native tool caller ownership check, bot deletion hook and notice projection; bots-left recovery still needs proof |
@@ -122,3 +122,17 @@ subcases and signed-out note; engine-sessions 54/54, agents holder 12/12.
 The same shared driver passed the three targeted native chat/bot move
 scenarios (Codex, Claude, bot workspace). Group unit tests 15/15 and
 durable multipart seat mail 1/1. Cross-platform proof remains pending.
+
+The peer-work restart case also passes both boxes: the computer hosting the
+bot completes a saved report from its own conversation while the group host
+is away, and fails a saved part that never reached the bot. No new model
+prompt is sent. On the merged Mac tree, workspace check is clean, Rust
+groups 11/11, engine-sessions 54/54, holder/agents 12/12, native move cases
+3/3; TS common groups 9/9 plus the two explicit continuity skips.
+
+## Deliberate gaps
+
+- Moving a group while a remote bot's agreed work is mid-flight is not proven.
+  Both the reference and Rust key the work receipt by its original host
+  (`groups/peer.rs`, `KeptWork.host`); handing that in-flight receipt to a
+  new group host is deferred by the lead.
