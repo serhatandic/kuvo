@@ -590,30 +590,18 @@ fn check_private(root: &Path) -> Result<()> {
     if !meta.is_dir() || root.canonicalize()? != root {
         return Err(Error::Message("The backup storage must be private."));
     }
-    #[cfg(unix)]
+    // On Windows the private folder's access list stands for the mode and owner.
+    if kuvo_os::files::mode(&meta).is_some_and(|mode| mode & 0o077 != 0)
+        || kuvo_os::files::owner(&meta) != kuvo_os::platform::effective_user_id()
     {
-        use std::os::unix::fs::MetadataExt;
-        // SAFETY: geteuid has no arguments and reports this process's owner.
-        if meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } {
-            return Err(Error::Message("The backup storage must be private."));
-        }
+        return Err(Error::Message("The backup storage must be private."));
     }
     Ok(())
 }
 
 fn staging_file(path: &Path) -> Result<File> {
     let mut options = File::options();
-    options.read(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(0x00200000);
-    }
+    kuvo_os::files::not_through_link(options.read(true).write(true));
     let file = options.open(path)?;
     if !file.metadata()?.is_file() || !fs::symlink_metadata(path)?.is_file() {
         return Err(Error::Message("The backup storage needs attention."));

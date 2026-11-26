@@ -132,7 +132,7 @@ fn library_sources(handle: &LibraryHandle, state: &Value) -> (Vec<std::path::Pat
             let bot = item["bot"].as_str().map(|id| service.bots_folder().join(id).join("bot.json"));
             file.into_iter().chain(bot)
         }).collect();
-    let roots = if cfg!(windows) { vec![service.bots_folder().to_owned()] } else { Vec::new() };
+    let roots = if kuvo_os::platform::ON_WINDOWS { vec![service.bots_folder().to_owned()] } else { Vec::new() };
     (paths, roots)
 }
 

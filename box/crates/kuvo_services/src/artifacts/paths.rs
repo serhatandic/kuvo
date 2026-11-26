@@ -3,21 +3,6 @@
 
 use std::path::{Path, PathBuf};
 
-/// Strip Windows' verbatim `\\?\` prefix so canonical paths match Node's `realpathSync`.
-pub(crate) fn clean_canonical(path: PathBuf) -> PathBuf {
-    #[cfg(windows)]
-    {
-        let text = path.to_string_lossy();
-        if let Some(stripped) = text.strip_prefix(r"\\?\UNC\") {
-            return PathBuf::from(format!(r"\\{stripped}"));
-        }
-        if let Some(stripped) = text.strip_prefix(r"\\?\") {
-            return PathBuf::from(stripped);
-        }
-    }
-    path
-}
-
 /// Where `path` really is through every symlink; for one not on disk, its nearest existing
 /// ancestor with the remaining components appended.
 pub fn real_of(path: &Path) -> Option<PathBuf> {
@@ -25,7 +10,7 @@ pub fn real_of(path: &Path) -> Option<PathBuf> {
     let mut at = path;
     loop {
         if let Ok(real) = std::fs::canonicalize(at) {
-            let mut out = clean_canonical(real);
+            let mut out = kuvo_os::files::node_real_path(real);
             for part in tail.into_iter().rev() {
                 out.push(part);
             }

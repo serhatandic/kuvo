@@ -229,7 +229,7 @@ pub(super) async fn computer_title(ctx: &Context) -> String {
         .await
         .unwrap_or_default();
     if here {
-        if cfg!(target_os = "macos") {
+        if kuvo_os::platform::ON_MAC {
             "This Mac".into()
         } else {
             "This Computer".into()

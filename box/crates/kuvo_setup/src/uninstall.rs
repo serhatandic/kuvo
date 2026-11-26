@@ -90,14 +90,9 @@ pub(crate) fn log_cleanup(files: &Files, detail: impl std::fmt::Display) {
     use std::io::Write as _;
     let path = files.path("run/uninstall.log");
     let mut options = fs::OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
+    kuvo_os::files::private_on_create(kuvo_os::files::no_follow_no_wait(
+        options.create(true).append(true),
+    ));
     if let Ok(mut log) = options.open(path)
         && log.metadata().is_ok_and(|metadata| metadata.is_file())
     {
@@ -197,7 +192,7 @@ fn stopped_machine(
         ));
     }
     if files.path("bin/kuvo-start").exists()
-        && if cfg!(target_os = "macos") {
+        && if kuvo_os::platform::ON_MAC {
             entries.launch_agent.is_none()
         } else {
             entries.crontab.is_none()

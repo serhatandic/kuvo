@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::files::{real, resolved};
 
-pub(super) use platform::open_plain;
+pub(super) use kuvo_os::files::open_plain;
 
 /// The most of a file git keeps that's read.
 const MOST_READ: u64 = 4096;
@@ -46,7 +46,7 @@ fn realish(path: &Path) -> PathBuf {
 /// A small regular file's text: never a FIFO, a device or a link (opened without waiting and
 /// without following one, and what's opened is what's looked at); none for anything else.
 fn small_file(file: &Path) -> Option<String> {
-    let mut opened = platform::open_plain(file).ok()?;
+    let mut opened = open_plain(file).ok()?;
     let kind = opened.metadata().ok()?;
     if !kind.is_file() || kind.len() > MOST_READ {
         return None;
@@ -252,32 +252,6 @@ impl LinkedTrees {
             });
         }
         found.trees.clone()
-    }
-}
-
-#[cfg(unix)]
-mod platform {
-    use std::fs::{File, OpenOptions};
-    use std::os::unix::fs::OpenOptionsExt;
-
-    pub(in crate::git) fn open_plain(file: &std::path::Path) -> std::io::Result<File> {
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-            .open(file)
-    }
-}
-
-#[cfg(not(unix))]
-mod platform {
-    use std::fs::File;
-
-    /// Windows has no FIFOs to hold a reader; a link is refused by looking first.
-    pub(in crate::git) fn open_plain(file: &std::path::Path) -> std::io::Result<File> {
-        if std::fs::symlink_metadata(file)?.file_type().is_symlink() {
-            return Err(std::io::ErrorKind::InvalidInput.into());
-        }
-        File::open(file)
     }
 }
 

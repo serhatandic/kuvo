@@ -1,0 +1,343 @@
+use std::{
+    fs::{self, DirBuilder, File, Metadata, OpenOptions, Permissions},
+    io,
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::Path,
+};
+
+/// The open fails on a link at the leaf.
+pub fn no_follow(options: &mut OpenOptions) -> &mut OpenOptions {
+    options.custom_flags(libc::O_NOFOLLOW)
+}
+
+/// The open doesn't wait for a pipe's writer.
+pub fn no_wait(options: &mut OpenOptions) -> &mut OpenOptions {
+    options.custom_flags(libc::O_NONBLOCK)
+}
+
+/// The open fails on a link at the leaf and doesn't wait for a pipe's writer.
+pub fn no_follow_no_wait(options: &mut OpenOptions) -> &mut OpenOptions {
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+}
+
+/// The open never reads through a link: here it fails on one; on Windows the link itself opens.
+pub fn not_through_link(options: &mut OpenOptions) -> &mut OpenOptions {
+    no_follow_no_wait(options)
+}
+
+/// A file the open makes is the account's alone.
+pub fn private_on_create(options: &mut OpenOptions) -> &mut OpenOptions {
+    options.mode(0o600)
+}
+
+/// The file's Unix mode, where the system keeps one.
+pub fn mode(info: &Metadata) -> Option<u32> {
+    Some(info.mode())
+}
+
+pub fn set_mode(file: &File, mode: u32) -> io::Result<()> {
+    file.set_permissions(Permissions::from_mode(mode))
+}
+
+pub fn set_mode_at(path: &Path, mode: u32) -> io::Result<()> {
+    fs::set_permissions(path, Permissions::from_mode(mode))
+}
+
+/// The read and write bits a backup keeps: here the mode's; on Windows, read-only or not.
+pub fn permission_bits(info: &Metadata) -> u16 {
+    (info.mode() & 0o777) as u16
+}
+
+/// Restores [`permission_bits`] on the entry itself, never through a link.
+pub fn set_permission_bits(path: &Path, bits: u16) -> io::Result<()> {
+    let file = no_follow_no_wait(File::options().read(true)).open(path)?;
+    file.set_permissions(Permissions::from_mode(bits.into()))?;
+    file.sync_all()
+}
+
+/// The account that owns the file, where the system says one.
+pub fn owner(info: &Metadata) -> Option<u32> {
+    Some(info.uid())
+}
+
+/// Whether a folder is closed to other accounts: no group or other bits, and the owner of the
+/// folder it's in.
+pub fn closed_to_others(_path: &Path, info: &Metadata, parent: &Path) -> io::Result<bool> {
+    Ok(info.mode() & 0o077 == 0 && info.uid() == fs::metadata(parent)?.uid())
+}
+
+/// The file's inode, 0 where the system has none.
+pub fn inode(info: &Metadata) -> u64 {
+    info.ino()
+}
+
+/// When the file's inode last changed, in milliseconds, where the system keeps it.
+pub fn changed_ms(info: &Metadata) -> Option<i64> {
+    Some(info.ctime() * 1000 + info.ctime_nsec() / 1_000_000)
+}
+
+/// When the file was last written, in nanoseconds since 1970.
+pub fn modified_ns(info: &Metadata) -> i128 {
+    i128::from(info.mtime()) * 1_000_000_000 + i128::from(info.mtime_nsec())
+}
+
+/// Whether this account may run `file`, as `access(X_OK)` says.
+pub fn may_run(file: &Path) -> bool {
+    rustix::fs::access(file, rustix::fs::Access::EXEC_OK).is_ok()
+}
+
+/// Whether this account may write in `folder`, as `access(W_OK)` says.
+pub fn may_write(folder: &Path, _info: &Metadata) -> bool {
+    rustix::fs::access(folder, rustix::fs::Access::WRITE_OK).is_ok()
+}
+
+/// A socket names a live endpoint and carries nothing to copy.
+pub fn is_socket(info: &Metadata) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    info.file_type().is_socket()
+}
+
+pub(super) fn link_to_folder(_info: &Metadata) -> bool {
+    false
+}
+
+pub fn private_dirs(folder: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(folder)
+}
+
+pub fn symlink(target: &Path, link: &Path, _folder: bool) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+pub fn private_file(file: &File) -> io::Result<()> {
+    file.set_permissions(Permissions::from_mode(0o600))
+}
+
+pub fn restrict_folder(folder: &Path) -> io::Result<()> {
+    let metadata = fs::metadata(folder)?;
+    // SAFETY: geteuid takes no arguments and has no memory preconditions.
+    let uid = unsafe { libc::geteuid() };
+    if uid != 0 && metadata.uid() != uid {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the folder belongs to another account",
+        ));
+    }
+    if metadata.mode() & 0o077 != 0 {
+        fs::set_permissions(folder, Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)
+}
+
+#[cfg(target_os = "macos")]
+pub fn place_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+    rename_mac(from, to, libc::RENAME_EXCL)
+}
+
+#[cfg(target_os = "macos")]
+pub fn exchange(from: &Path, to: &Path) -> io::Result<()> {
+    rename_mac(from, to, libc::RENAME_SWAP)
+}
+
+#[cfg(target_os = "linux")]
+pub fn exchange(from: &Path, to: &Path) -> io::Result<()> {
+    rename_linux(from, to, libc::RENAME_EXCHANGE)
+}
+
+#[cfg(target_os = "linux")]
+pub fn place_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+    rename_linux(from, to, libc::RENAME_NOREPLACE)
+}
+
+#[cfg(target_os = "linux")]
+fn rename_linux(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+    let from = CString::new(from.as_os_str().as_bytes())?;
+    let to = CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: Both arguments are NUL-terminated paths kept alive for the call.
+    if unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            flags,
+        )
+    } == 0
+    {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn rename_mac(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+    let from = CString::new(from.as_os_str().as_bytes())?;
+    let to = CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: Both arguments are NUL-terminated paths kept alive for the call.
+    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), flags) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+pub fn publish_new(from: &Path, to: &Path) -> io::Result<()> {
+    fs::hard_link(from, to)
+}
+
+pub fn remove_file(path: &Path) -> io::Result<()> {
+    fs::remove_file(path)
+}
+
+pub fn sync_dir(folder: &Path) -> io::Result<()> {
+    File::open(folder)?.sync_all()
+}
+
+/// Kept for the old shell launcher protocol, which identifies owners by command line.
+pub fn launcher_runs(pid: u32) -> io::Result<bool> {
+    let line = if cfg!(target_os = "linux") {
+        match fs::read(format!("/proc/{pid}/cmdline")) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            result => result?,
+        }
+    } else {
+        let output = std::process::Command::new("/bin/ps")
+            .args(["-ww", "-o", "command=", "-p", &pid.to_string()])
+            .output()?;
+        output.stdout
+    };
+    let line = String::from_utf8_lossy(&line);
+    Ok(["kuvo-start", "kuvo-launch", "kuvo_script", "kuvo-link"]
+        .iter()
+        .any(|role| line.contains(role)))
+}
+
+pub fn directory_conflict(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::EEXIST | libc::ENOTEMPTY))
+}
+
+pub fn open_for_sync(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
+
+pub fn directory_id(path: &Path) -> Option<u64> {
+    fs::metadata(path).ok().map(|meta| meta.ino())
+}
+
+pub fn file_stamp(path: &Path) -> io::Result<super::FileStamp> {
+    Ok(stamp(&fs::metadata(path)?))
+}
+
+pub fn open_payload(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Managed payload is not a regular file with one link",
+        ));
+    }
+    Ok(file)
+}
+
+pub fn opened_file_stamp(file: &File) -> io::Result<super::FileStamp> {
+    Ok(stamp(&file.metadata()?))
+}
+
+fn stamp(meta: &Metadata) -> super::FileStamp {
+    use std::time::UNIX_EPOCH;
+
+    let created_ns = meta
+        .created()
+        .ok()
+        .map(|time| match time.duration_since(UNIX_EPOCH) {
+            Ok(elapsed) => elapsed.as_nanos() as i128,
+            Err(before) => -(before.duration().as_nanos() as i128),
+        });
+    let nanos = |secs, nanos| i128::from(secs) * 1_000_000_000 + i128::from(nanos);
+    super::FileStamp {
+        device: meta.dev(),
+        file: u128::from(meta.ino()),
+        created_ns,
+        modified_ns: nanos(meta.mtime(), meta.mtime_nsec()),
+        changed_ns: nanos(meta.ctime(), meta.ctime_nsec()),
+        size: meta.len(),
+    }
+}
+
+pub fn remove_tree(path: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(path)?.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+/// How Node reads an error's kind: as the system says.
+pub fn node_error_kind(error: &io::Error) -> io::ErrorKind {
+    error.kind()
+}
+
+/// libuv's message for an error number (`uv_strerror`), as Node's errors carry it.
+pub fn libuv_words(error: &std::io::Error) -> Option<&'static str> {
+    Some(match error.raw_os_error()? {
+        libc::E2BIG => "argument list too long",
+        libc::EACCES => "permission denied",
+        libc::EAGAIN => "resource temporarily unavailable",
+        libc::EBADF => "bad file descriptor",
+        libc::EBUSY => "resource busy or locked",
+        libc::ECANCELED => "operation canceled",
+        libc::EEXIST => "file already exists",
+        libc::EFAULT => "bad address in system call argument",
+        libc::EFBIG => "file too large",
+        libc::EILSEQ => "illegal byte sequence",
+        libc::EINTR => "interrupted system call",
+        libc::EINVAL => "invalid argument",
+        libc::EIO => "i/o error",
+        libc::EISDIR => "illegal operation on a directory",
+        libc::ELOOP => "too many symbolic links encountered",
+        libc::EMFILE => "too many open files",
+        libc::ENAMETOOLONG => "name too long",
+        libc::ENFILE => "file table overflow",
+        libc::ENODEV => "no such device",
+        libc::ENOENT => "no such file or directory",
+        libc::ENOMEM => "not enough memory",
+        libc::ENOSPC => "no space left on device",
+        libc::ENOSYS => "function not implemented",
+        libc::ENOTDIR => "not a directory",
+        libc::ENOTEMPTY => "directory not empty",
+        libc::ENOTSUP => "operation not supported on socket",
+        libc::ENXIO => "no such device or address",
+        libc::EOVERFLOW => "value too large for defined data type",
+        libc::EPERM => "operation not permitted",
+        libc::EROFS => "read-only file system",
+        libc::ETIMEDOUT => "connection timed out",
+        _ => return None,
+    })
+}
+
+pub fn disk_space(folder: &Path) -> io::Result<super::DiskSpace> {
+    let stats = rustix::fs::statvfs(folder)?;
+    let unit = if stats.f_frsize > 0 {
+        stats.f_frsize
+    } else {
+        stats.f_bsize
+    };
+    Ok(super::DiskSpace {
+        available: stats.f_bavail.saturating_mul(unit),
+        total: stats.f_blocks.saturating_mul(unit),
+    })
+}

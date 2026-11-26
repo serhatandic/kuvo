@@ -1,4 +1,4 @@
-use crate::platform;
+use kuvo_os::files as platform;
 use std::{
     fs::{self, Metadata},
     io::{self, Write},
@@ -184,7 +184,7 @@ pub fn restore_symbolic_link(path: &Path, relative: &Path, directory: bool) -> i
             "Expected a relative link",
         ));
     }
-    platform::restore_symbolic_link(path, relative, directory)?;
+    platform::symlink(relative, path, directory)?;
     sync_parent(path)
 }
 
@@ -325,30 +325,7 @@ pub(crate) fn at(action: &str, path: &Path, error: io::Error) -> io::Error {
     )
 }
 
-/// Native identity and revision of an input to a resumable local index.
-/// Replacing a file changes identity even when its size and mtime are kept.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FileStamp {
-    pub device: u64,
-    pub file: u128,
-    pub created_ns: Option<i128>,
-    pub modified_ns: i128,
-    pub changed_ns: i128,
-    pub size: u64,
-}
-
-impl FileStamp {
-    /// When the file last changed in a way a retained-work stamp tracks. Unix keeps
-    /// the inode change time. Windows moves its change time for metadata the box
-    /// itself touches on every start, so there the last write time stands for it.
-    pub fn retained_change_ns(&self) -> i128 {
-        if cfg!(windows) {
-            self.modified_ns
-        } else {
-            self.changed_ns
-        }
-    }
-}
+pub use kuvo_os::files::FileStamp;
 
 pub fn file_stamp(path: &Path) -> io::Result<Option<FileStamp>> {
     match platform::file_stamp(path) {

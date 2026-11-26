@@ -20,11 +20,10 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt", "sync"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
 tokio = { version = "1", features = ["signal"] }
 
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"] }
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 base64 = "0.22"

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use http::StatusCode;
-use kuvo_os::platform::Platform;
+use kuvo_os::{files, platform::Platform};
 use kuvo_server::Refusal;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
@@ -71,9 +71,9 @@ impl Places {
 /// Why a folder couldn't be read, by why: 404 for one that isn't there (or isn't a folder), 403
 /// for one this box isn't let into, 500 for anything else, each with the system's reason.
 pub(crate) fn refusal(at: &Path, error: &io::Error) -> Refusal {
-    let error = &platform::as_node_sees(at, error);
+    let error = &files::node_loop_error(at).unwrap_or_else(|| copy(error));
     let at = at.display();
-    let (status, message, reason) = match platform::kind(error) {
+    let (status, message, reason) = match files::node_error_kind(error) {
         io::ErrorKind::NotFound => (
             StatusCode::NOT_FOUND,
             format!("There's no folder {at} here."),
@@ -112,7 +112,7 @@ fn copy(error: &io::Error) -> io::Error {
 /// The system's reason for an error, as Node says it (libuv's words, capitalized), so a client
 /// shows the same words from either box.
 fn said(error: &io::Error) -> String {
-    let words = platform::libuv_words(error).map_or_else(
+    let words = files::libuv_words(error).map_or_else(
         || {
             error
                 .to_string()
@@ -128,98 +128,6 @@ fn said(error: &io::Error) -> String {
     match letters.next() {
         Some(first) => first.to_uppercase().chain(letters).collect(),
         None => "It couldn't be read".to_owned(),
-    }
-}
-
-#[cfg(unix)]
-mod platform {
-    pub(super) fn kind(error: &std::io::Error) -> std::io::ErrorKind {
-        error.kind()
-    }
-
-    /// The error as Node reports it: on Unix, the system's own.
-    pub(super) fn as_node_sees(_at: &std::path::Path, error: &std::io::Error) -> std::io::Error {
-        super::copy(error)
-    }
-
-    /// libuv's message for an error number (`uv_strerror`), as Node's errors carry it.
-    pub(super) fn libuv_words(error: &std::io::Error) -> Option<&'static str> {
-        Some(match error.raw_os_error()? {
-            libc::E2BIG => "argument list too long",
-            libc::EACCES => "permission denied",
-            libc::EAGAIN => "resource temporarily unavailable",
-            libc::EBADF => "bad file descriptor",
-            libc::EBUSY => "resource busy or locked",
-            libc::ECANCELED => "operation canceled",
-            libc::EEXIST => "file already exists",
-            libc::EFAULT => "bad address in system call argument",
-            libc::EFBIG => "file too large",
-            libc::EILSEQ => "illegal byte sequence",
-            libc::EINTR => "interrupted system call",
-            libc::EINVAL => "invalid argument",
-            libc::EIO => "i/o error",
-            libc::EISDIR => "illegal operation on a directory",
-            libc::ELOOP => "too many symbolic links encountered",
-            libc::EMFILE => "too many open files",
-            libc::ENAMETOOLONG => "name too long",
-            libc::ENFILE => "file table overflow",
-            libc::ENODEV => "no such device",
-            libc::ENOENT => "no such file or directory",
-            libc::ENOMEM => "not enough memory",
-            libc::ENOSPC => "no space left on device",
-            libc::ENOSYS => "function not implemented",
-            libc::ENOTDIR => "not a directory",
-            libc::ENOTEMPTY => "directory not empty",
-            libc::ENOTSUP => "operation not supported on socket",
-            libc::ENXIO => "no such device or address",
-            libc::EOVERFLOW => "value too large for defined data type",
-            libc::EPERM => "operation not permitted",
-            libc::EROFS => "read-only file system",
-            libc::ETIMEDOUT => "connection timed out",
-            _ => return None,
-        })
-    }
-}
-
-#[cfg(not(unix))]
-mod platform {
-    /// As Node reads it: libuv takes ERROR_INVALID_NAME (a name too long, a bad character) for one
-    /// that isn't there.
-    /// ERROR_CANT_RESOLVE_FILENAME: a link that leads round to itself.
-    const LOOP: i32 = 1921;
-
-    /// The error as Node reports it. Windows answers listing a link that leads round to itself as
-    /// "not a folder"; libuv reads the link and says ELOOP, as following it does.
-    pub(super) fn as_node_sees(at: &std::path::Path, error: &std::io::Error) -> std::io::Error {
-        let link = std::fs::symlink_metadata(at).is_ok_and(|meta| meta.file_type().is_symlink());
-        if link && std::fs::metadata(at).err().and_then(|e| e.raw_os_error()) == Some(LOOP) {
-            return std::io::Error::from_raw_os_error(LOOP);
-        }
-        super::copy(error)
-    }
-
-    pub(super) fn kind(error: &std::io::Error) -> std::io::ErrorKind {
-        if error.raw_os_error() == Some(123) {
-            std::io::ErrorKind::NotFound
-        } else {
-            error.kind()
-        }
-    }
-
-    /// libuv's message for the error libuv maps a Windows error code to (`uv_translate_sys_error`).
-    pub(super) fn libuv_words(error: &std::io::Error) -> Option<&'static str> {
-        Some(match error.raw_os_error()? {
-            LOOP => "too many symbolic links encountered", // ERROR_CANT_RESOLVE_FILENAME
-            206 => "name too long",                        // ERROR_FILENAME_EXCED_RANGE
-            32 | 33 | 170 => "resource busy or locked",    // sharing, lock, busy
-            8 | 14 => "not enough memory",
-            4 => "too many open files",
-            121 => "connection timed out", // ERROR_SEM_TIMEOUT
-            87 | 1004 => "invalid argument",
-            21 | 23 | 31 | 1117 => "i/o error", // not ready, CRC, general failure, device
-            50 => "operation not supported on socket",
-            _ => return None,
-        })
     }
 }
 

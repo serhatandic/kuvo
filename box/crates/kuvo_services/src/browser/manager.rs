@@ -133,14 +133,12 @@ impl Living {
         })
         .await
         .map_err(io::Error::other)??;
-        #[cfg(unix)]
-        let sandbox = unsafe { libc::geteuid() } != 0;
-        #[cfg(not(unix))]
-        let sandbox = true;
+        // Chrome's sandbox refuses the superuser.
+        let sandbox = kuvo_os::platform::effective_user_id() != Some(0);
         let pipe = match Pipe::launch(&home, &build, sandbox).await {
             Ok(pipe) => pipe,
-            #[cfg(unix)]
-            Err(first) if sandbox => {
+            // Linux may have no sandbox to give; Chrome says so in its log.
+            Err(first) if sandbox && !kuvo_os::platform::ON_WINDOWS => {
                 let log = files::text_of(&home.join("run/browser.log")).unwrap_or_default();
                 let without = log.contains("No usable sandbox")
                     || log.contains("SUID sandbox")

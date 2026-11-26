@@ -288,14 +288,8 @@ impl FileStamp {
         let mtime_ms = meta.modified().ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_millis() as i64);
-        #[cfg(unix)]
-        let (ctime_ms, ino) = {
-            use std::os::unix::fs::MetadataExt;
-            (meta.ctime() * 1000 + meta.ctime_nsec() / 1_000_000, meta.ino())
-        };
-        #[cfg(not(unix))]
-        let (ctime_ms, ino) = (mtime_ms, 0u64);
-        Self { size: meta.len(), mtime_ms, ctime_ms, ino }
+        let ctime_ms = kuvo_os::files::changed_ms(meta).unwrap_or(mtime_ms);
+        Self { size: meta.len(), mtime_ms, ctime_ms, ino: kuvo_os::files::inode(meta) }
     }
 
     fn could_be_rewritten(&self, at_ms: i64) -> bool {
@@ -1511,22 +1505,14 @@ impl PendingVersion {
 
 fn write_restore_file(target: &Path, tmp: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = target.parent() { fs::create_dir_all(parent)?; }
-    #[cfg(unix)]
-    let mode = {
-        use std::os::unix::fs::PermissionsExt;
-        fs::metadata(target).ok().map(|m| m.permissions().mode() & 0o7777)
-    };
+    let mode = fs::metadata(target).ok().and_then(|m| kuvo_os::files::mode(&m)).map(|mode| mode & 0o7777);
     let _ = fs::remove_file(tmp);
     let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    { use std::os::unix::fs::OpenOptionsExt; opts.mode(0o600); }
+    kuvo_os::files::private_on_create(opts.write(true).create_new(true));
     let mut file = opts.open(tmp)?;
     file.write_all(bytes)?;
-    #[cfg(unix)]
     if let Some(mode) = mode {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(fs::Permissions::from_mode(mode))?;
+        kuvo_os::files::set_mode(&file, mode)?;
     }
     drop(file);
     fs::rename(tmp, target)

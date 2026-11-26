@@ -245,23 +245,12 @@ async fn preview(
 fn can_make(folder: &Path) -> bool {
     for parent in folder.ancestors().skip(1) {
         match parent.metadata() {
-            Ok(meta) => return meta.is_dir() && writable(parent, &meta),
+            Ok(meta) => return meta.is_dir() && kuvo_os::files::may_write(parent, &meta),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
             Err(_) => return false,
         }
     }
     false
-}
-
-#[cfg(unix)]
-fn writable(folder: &Path, _: &std::fs::Metadata) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    std::ffi::CString::new(folder.as_os_str().as_bytes())
-        .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 })
-}
-#[cfg(windows)]
-fn writable(_: &Path, meta: &std::fs::Metadata) -> bool {
-    !meta.permissions().readonly()
 }
 
 fn distinguish(places: &mut [Place], home: &Path) {

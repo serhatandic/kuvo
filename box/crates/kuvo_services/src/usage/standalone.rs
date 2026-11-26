@@ -1242,7 +1242,7 @@ impl Readers {
         at: u64,
     ) -> Result<Option<Plan>, Problem> {
         let fixture = if self.isolated {
-            let fixture_key = if cfg!(windows) {
+            let fixture_key = if kuvo_os::platform::ON_WINDOWS {
                 "KUVO_TEST_AG_WINDOWS_ROOT"
             } else {
                 "KUVO_TEST_AG_PROC_ROOT"

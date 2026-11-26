@@ -25,10 +25,11 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 const WINDOWS_PIN: &str = include_str!("install/windows.json");
-#[cfg(windows)]
-pub(super) const BROWSER_NAMES: [&str; 2] = ["chrome.exe", "chrome-headless-shell.exe"];
-#[cfg(unix)]
-pub(super) const BROWSER_NAMES: [&str; 2] = ["chrome", "chrome-headless-shell"];
+pub(super) const BROWSER_NAMES: [&str; 2] = if kuvo_os::platform::ON_WINDOWS {
+    ["chrome.exe", "chrome-headless-shell.exe"]
+} else {
+    ["chrome", "chrome-headless-shell"]
+};
 
 const MAC_PIN: &str = include_str!("../../../../src/link/browser/mac.json");
 const LINUX_PIN: &str = include_str!("../../../../src/link/browser/linux.json");
@@ -86,9 +87,9 @@ impl Pin {
             .then(|| std::env::var("KUVO_BROWSER_SYSTEM").ok())
             .flatten()
             .and_then(|name| BrowserSystem::parse(&name))
-            .unwrap_or(if cfg!(target_os = "macos") {
+            .unwrap_or(if kuvo_os::platform::ON_MAC {
                 BrowserSystem::Mac
-            } else if cfg!(windows) {
+            } else if kuvo_os::platform::ON_WINDOWS {
                 BrowserSystem::Windows
             } else {
                 BrowserSystem::Linux
@@ -207,22 +208,14 @@ fn at_least(a: &str, b: &str) -> bool {
 fn has_browser(folder: &Path) -> bool {
     BROWSER_NAMES.iter().any(|name| {
         fs::metadata(folder.join(name)).is_ok_and(|m| {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                m.is_file() && m.permissions().mode() & 0o111 != 0
-            }
-            #[cfg(not(unix))]
-            {
-                m.is_file()
-            }
+            m.is_file() && kuvo_os::files::mode(&m).is_none_or(|mode| mode & 0o111 != 0)
         })
     })
 }
 fn in_use(folder: &Path) -> Option<(PathBuf, String)> {
     let current = folder.join("current");
-    #[cfg(windows)]
-    let current = if current.is_file() {
+    // Windows names the build in use in a file, as making a link there needs a privilege.
+    let current = if kuvo_os::platform::ON_WINDOWS && current.is_file() {
         let id = files::text_of(&current)?;
         let id = id.trim();
         if id.is_empty()
@@ -813,11 +806,7 @@ fn put_build(
     }
     if system == BrowserSystem::Mac {
         fs::write(bundle.join("chrome"), MAC_LAUNCHER)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(bundle.join("chrome"), fs::Permissions::from_mode(0o755))?;
-        }
+        kuvo_os::files::set_mode_at(&bundle.join("chrome"), 0o755)?;
     }
     fs::write(bundle.join("chromium-version"), format!("{version}\n"))?;
     fs::write(
@@ -841,10 +830,9 @@ fn put_build(
         files::remove_tree_synced(&target)?;
         fs::rename(&bundle, &target)?;
     }
-    #[cfg(windows)]
-    files::write_atomic(&folder.join("current"), id.as_bytes())?;
-    #[cfg(unix)]
-    {
+    if kuvo_os::platform::ON_WINDOWS {
+        files::write_atomic(&folder.join("current"), id.as_bytes())?;
+    } else {
         let link = folder.join(format!(".current-{}", std::process::id()));
         files::remove_file_synced(&link)?;
         archive::link(Path::new(id), &link)?;
@@ -870,42 +858,5 @@ fn put_build(
     Ok(())
 }
 fn running(build: &Path) -> bool {
-    let prefix = format!(
-        "{}/",
-        build
-            .canonicalize()
-            .unwrap_or_else(|_| build.to_owned())
-            .display()
-    );
-    #[cfg(target_os = "linux")]
-    {
-        fs::read_dir("/proc").map_or(true, |entries| {
-            entries
-                .filter_map(Result::ok)
-                .filter(|e| {
-                    e.file_name()
-                        .to_string_lossy()
-                        .bytes()
-                        .all(|b| b.is_ascii_digit())
-                })
-                .any(|e| {
-                    fs::read(e.path().join("cmdline"))
-                        .is_ok_and(|b| String::from_utf8_lossy(&b).contains(&prefix))
-                })
-        })
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("/bin/ps")
-            .args(["-axww", "-o", "command="])
-            .output()
-            .map_or(true, |o| {
-                !o.status.success() || String::from_utf8_lossy(&o.stdout).contains(&prefix)
-            })
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = prefix;
-        kuvo_os::process::program_running_in(build)
-    }
+    kuvo_os::process::program_running_in(build)
 }

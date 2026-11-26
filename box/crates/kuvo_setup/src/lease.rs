@@ -194,7 +194,7 @@ impl Client {
             observed_here: false,
             always_on: settings
                 .and_then(|settings| settings.always_on)
-                .unwrap_or(cfg!(target_os = "linux")),
+                .unwrap_or(kuvo_os::platform::ON_LINUX),
         })
     }
 

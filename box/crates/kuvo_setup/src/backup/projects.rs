@@ -83,9 +83,7 @@ pub(super) fn selected(
 
 fn canonical(path: &Path) -> std::io::Result<PathBuf> {
     let real = path.canonicalize()?;
-    #[cfg(windows)]
-    let real = kuvo_os::platform::windows_conventional_path(&real).unwrap_or(real);
-    Ok(real)
+    Ok(kuvo_os::platform::conventional_path(real))
 }
 
 pub(super) fn capture(projects: &[PathBuf], entries: &mut Vec<Entry>) -> Result<()> {
@@ -126,7 +124,7 @@ fn collect(path: &Path, name: String, index: &mut Index, entries: &mut Vec<Entry
             target: target.into(),
         }
     } else if meta.is_dir() {
-        Kind::Directory { mode: mode(&meta) }
+        Kind::Directory { mode: kuvo_os::files::permission_bits(&meta) }
     } else if meta.is_file() {
         entries.push(Entry {
             name: name.clone(),
@@ -136,7 +134,7 @@ fn collect(path: &Path, name: String, index: &mut Index, entries: &mut Vec<Entry
                 digest: None,
             },
         });
-        Kind::File { mode: mode(&meta) }
+        Kind::File { mode: kuvo_os::files::permission_bits(&meta) }
     } else {
         index.omissions.push(omit("unsupported filesystem entry"));
         return Ok(());
@@ -177,7 +175,7 @@ fn safe_link(name: &str, target: &str) -> bool {
             "" | "." => (),
             ".." if !named && up > 0 => up -= 1,
             ".." => return false,
-            _ if cfg!(windows) && part.contains(':') => return false,
+            _ if kuvo_os::platform::ON_WINDOWS && part.contains(':') => return false,
             _ => named = true,
         }
     }
@@ -235,7 +233,7 @@ impl RestorePlan {
         for record in self.index.entries {
             let target = output(recovery, &record.name)?;
             match record.kind {
-                Kind::File { mode } => set_mode(&target, mode)?,
+                Kind::File { mode } => kuvo_os::files::set_permission_bits(&target, mode)?,
                 Kind::Directory { mode } => {
                     kuvo_store::files::create_private_dirs(&target)?;
                     folders.push((target, mode));
@@ -258,63 +256,18 @@ impl RestorePlan {
         }
         folders.sort_by_key(|(path, _)| std::cmp::Reverse(path.as_os_str().len()));
         for (target, mode) in folders {
-            set_mode(&target, mode)?;
+            kuvo_os::files::set_permission_bits(&target, mode)?;
             kuvo_store::files::sync_parent(&target)?;
         }
         Ok(self.index.omissions)
     }
 }
 
-#[cfg(unix)]
-fn mode(info: &fs::Metadata) -> u16 {
-    use std::os::unix::fs::PermissionsExt;
-    (info.permissions().mode() & 0o777) as u16
-}
-
-#[cfg(windows)]
-fn mode(info: &fs::Metadata) -> u16 {
-    if info.permissions().readonly() {
-        0o444
-    } else {
-        0o666
-    }
-}
-
-fn set_mode(path: &Path, mode: u16) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let file = fs::File::options()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)?;
-        file.set_permissions(fs::Permissions::from_mode(mode.into()))?;
-        file.sync_all()?;
-    }
-    #[cfg(windows)]
-    {
-        if !fs::symlink_metadata(path)?.is_symlink() {
-            let mut permissions = fs::metadata(path)?.permissions();
-            permissions.set_readonly(mode & 0o200 == 0);
-            fs::set_permissions(path, permissions)?;
-        }
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
+/// Windows makes a folder's link apart from a file's: one to a folder that's there is one.
 fn symlink(source: &Path, target: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(source, target)
-}
-
-#[cfg(windows)]
-fn symlink(source: &Path, target: &Path) -> std::io::Result<()> {
-    if target
-        .parent()
-        .is_some_and(|parent| parent.join(source).is_dir())
-    {
-        std::os::windows::fs::symlink_dir(source, target)
-    } else {
-        std::os::windows::fs::symlink_file(source, target)
-    }
+    let folder = kuvo_os::platform::ON_WINDOWS
+        && target
+            .parent()
+            .is_some_and(|parent| parent.join(source).is_dir());
+    kuvo_os::files::symlink(source, target, folder)
 }
