@@ -26,6 +26,7 @@ pub mod runtime;
 pub mod runtime_packages;
 pub mod session;
 pub mod session_runs;
+pub mod native_carry;
 pub mod session_store;
 pub mod session_view;
 pub mod subagent;
