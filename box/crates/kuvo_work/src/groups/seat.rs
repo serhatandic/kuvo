@@ -304,6 +304,13 @@ impl Seats {
             || self.source.has_message(seat, prompt).await?)
     }
 
+    pub(super) async fn has_work_prompt(&self, bot: &str, prompt: &str) -> io::Result<bool> {
+        let Some(bot) = self.bot(bot) else {
+            return Ok(false);
+        };
+        self.has_prompt(&bot.session, prompt).await
+    }
+
     pub async fn prompt(&self, seat: &str, id: &str, text: String) -> io::Result<()> {
         self.source
             .put_in_line(

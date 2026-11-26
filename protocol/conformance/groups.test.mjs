@@ -428,3 +428,45 @@ test("a seat explains when its coding agent is signed out",{timeout:90000,skip},
   assert.match(after.messages[1]?.text??"", /^Ada couldn’t answer: acp-test needs a sign-in(?: on this machine)?: sign in to Grok in Settings › Accounts, or choose another model\.$/);
   assert.deepEqual(readJSON(path.join(here.home,"groups",id,"group.json")).group.seats,{});
 });
+
+test("a peer finishes already accepted group work after restart without waiting for the host",{timeout:90000,skip},async t=>{
+  const {bench}=await import("./bench.mjs");
+  const {providers}=await import("./acp.mjs");
+  const {computer,leases}=await bench(t,{agents:true,presenceEvents:true});
+  const host=await computer("Work Host"),target=await computer("Work Restart");
+  const hostRun=host.start(),hostRecord=await hostRun.ready();
+  const ask=(method,route,body)=>request(hostRecord,method,route,body,headers,30000);
+  const setup=await ask("GET","kuvo/setup");
+  const invite=await ask("POST","kuvo/computers/add/code",{});
+  assert.equal(invite.status,201,invite.text);
+  await until(()=>leases.leaseFor(setup.json.setup),"Work host never claimed its setup lease.");
+  const joined=await target.join(invite.json.code);assert.equal(joined.code,0,joined.log);
+  await hostRun.stop();
+  const bot="bot_ben",session="ses_ben",task="gt_recoveredwork",prompt="msg_recoveredwork";
+  const folder=path.join(target.home,"bots",bot),dir=path.join(folder,"workspace");
+  fs.mkdirSync(dir,{recursive:true});
+  target.agents.seed(session,{directory:dir,title:"Ben",messages:[
+    {type:"user",id:prompt,text:"[Work from Team] Read the notes.",time:{created:1}},
+    {type:"assistant",id:"msg_recoveredanswer",content:[{type:"text",text:"Notes read."}],time:{created:2,completed:3}},
+    {type:"idle",id:"msg_recoveredidle",outcome:"done",time:{created:4}},
+  ]});
+  write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id:bot,name:"Ben",model:{providerID:providers.grok,id:"acp-test"},created:"2026-10-22T08:00:00Z"}));
+  for(const [file,content] of [["session",session],["via","bridge"],["directory",dir],["MEMORY.md",""]])write(path.join(folder,file),content);
+  write(path.join(target.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/src/shared/bot-words.json",import.meta.url)));
+  const journal=path.join(target.home,"groups/peer-work.json"),unreached="gt_worknotgiven";
+  const given={host:setup.json.you.key,chat:"grp_recoveryfixture",wrapUp:"gm_wrapfixture",bot,started:new Date().toISOString()};
+  write(journal,JSON.stringify({[task]:{...given,prompt,sent:true},[unreached]:{...given,sent:false}}));
+  const resident=target.start();await resident.ready();
+  const recovered=await until(()=>{
+    const record=readJSON(journal)[task];
+    return record?.done===true&&record;
+  },()=>resident.log(),15000,300);
+  assert.equal(recovered.result.ok,true,JSON.stringify(recovered));
+  assert.equal(recovered.result.text,"Notes read.");
+  const missed=await until(()=>{
+    const record=readJSON(journal)[unreached];
+    return record?.done===true&&record;
+  },()=>resident.log(),15000,300);
+  assert.deepEqual(missed.result,{ok:false,why:"Kuvo Code stopped before it reached the bot"});
+  assert.equal(target.agents.prompts().length,0,"Recovering a report must not run the work a second time.");
+});
