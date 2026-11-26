@@ -83,7 +83,7 @@ pub(super) fn run(
 
 /// A model as the agent last listed it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(super) struct Listed {
+pub(crate) struct Listed {
     pub id: String,
     pub name: String,
     #[serde(default)]
@@ -95,7 +95,7 @@ pub(super) struct Listed {
 /// The models an account's agent last listed, kept for the sign-in they're for, beside the box's
 /// other run files: read to list them without starting the agent.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub(super) struct Catalog {
+pub(crate) struct Catalog {
     pub credential: Option<String>,
     #[serde(default)]
     pub current: Option<String>,
@@ -163,7 +163,7 @@ pub(super) fn models(
 
 /// Before it has listed its models here: the one it picks itself, until a conversation's first
 /// turn lists them.
-pub(super) fn provisional(name: &str) -> Models {
+pub(crate) fn provisional(name: &str) -> Models {
     Models {
         generation: None,
         complete: false,
@@ -177,4 +177,4 @@ pub(super) fn provisional(name: &str) -> Models {
 }
 
 /// The model the agent picks itself: none is chosen for it.
-pub(super) const DEFAULT_MODEL: &str = "default";
+pub(crate) const DEFAULT_MODEL: &str = "default";

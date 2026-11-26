@@ -548,9 +548,11 @@ test("provider refresh holds folders with active work and settles them after the
   const { computer } = await bench(t);
   const here = await computer("engine-model-refresh");
   const quiet = path.join(here.home, "quiet");
-  const terminal = path.join(here.home, "terminal");
-  here.engine.open.add(quiet).add(terminal);
-  here.engine.terminals.add(terminal);
+  // (A command OpenCode runs there holds it: the app's terminals are the box's own since 4.7c, and
+  // closing an OpenCode project leaves them be.)
+  const busy = path.join(here.home, "busy");
+  here.engine.open.add(quiet).add(busy);
+  here.engine.shells = [{ id: "shl_busy", folder: busy, status: "running", command: "sleep 60" }];
   for (const id of ["gitlab", "github-copilot"]) {
     here.engine.providers.push({ id });
     here.engine.integrations.push({ id, methods: [], connections: [] });
@@ -565,19 +567,19 @@ test("provider refresh holds folders with active work and settles them after the
   assert.deepEqual(here.engine.closed, []);
   const local = await request(record, "POST", "kuvo/accounts/gitlab/refresh");
   assert.equal(local.status, 200, local.text);
-  assert.deepEqual(local.json, { waiting: [terminal] });
+  assert.deepEqual(local.json, { waiting: [busy] });
   assert.deepEqual(here.engine.closed, [quiet]);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(here.home, "run/models-due.json"), "utf8")).folders, [terminal]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(here.home, "run/models-due.json"), "utf8")).folders, [busy]);
 
-  here.engine.terminals.delete(terminal);
-  here.engine.emit({ type: "pty.exited", data: {} });
+  here.engine.shells = [];
+  here.engine.emit({ type: "shell.exited", data: { id: "shl_busy" } });
   await until(() => !fs.existsSync(path.join(here.home, "run/models-due.json")), "the deferred refresh to settle");
-  assert.deepEqual(here.engine.closed, [quiet, terminal]);
-  here.engine.open.add(quiet).add(terminal);
+  assert.deepEqual(here.engine.closed, [quiet, busy]);
+  here.engine.open.add(quiet).add(busy);
   const refreshed = await request(record, "POST", "kuvo/accounts/github-copilot/refresh");
   assert.equal(refreshed.status, 200, refreshed.text);
   assert.deepEqual(refreshed.json, { waiting: [] });
-  assert.deepEqual(here.engine.closed, [quiet, terminal, quiet, terminal]);
+  assert.deepEqual(here.engine.closed, [quiet, busy, quiet, busy]);
 });
 
 test("a replacement engine clears an older pending provider refresh without closing a folder", { timeout: 45000 }, async t => {

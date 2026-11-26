@@ -1,12 +1,11 @@
-//! Agents that speak ACP, the Agent Client Protocol (Grok's CLI, Antigravity's `agy`, OpenCode): one client
+//! Agents that speak ACP, the Agent Client Protocol (Grok's CLI and Antigravity's `agy`): one client
 //! for all of them, each a flavour of its own. A process carries several conversations, each one
 //! of its sessions, under one holder: conversations started the same way share it.
 
 mod antigravity;
 mod flavour;
 mod grok;
-mod local;
-mod opencode;
+pub(crate) mod local;
 pub mod opencode_history;
 mod projection;
 mod server;
@@ -43,11 +42,11 @@ use crate::{
 pub use antigravity::forget_old_releases as forget_old_antigravity;
 use flavour::Flavour;
 pub use grok::{GrokSecret, grok_installed, grok_secret};
-pub use opencode::OpenCodeProgram;
+pub use crate::opencode::OpenCodeProgram;
 use server::Shared;
 use thread::Conversation;
 
-/// Makes each Grok, Antigravity or OpenCode account's agent.
+/// Makes each Grok or Antigravity account's agent.
 #[derive(Clone)]
 pub struct AcpFactory {
     kind: AgentKind,
@@ -55,7 +54,6 @@ pub struct AcpFactory {
     holder_binary: PathBuf,
     relay: Option<ToolRelay>,
     feed: Option<crate::feed::Feed>,
-    opencode: Option<OpenCodeProgram>,
 }
 
 impl AcpFactory {
@@ -73,14 +71,7 @@ impl AcpFactory {
             holder_binary,
             relay,
             feed: None,
-            opencode: None,
         }
-    }
-
-    /// What OpenCode runs as here.
-    pub fn with_opencode(mut self, program: OpenCodeProgram) -> Self {
-        self.opencode = Some(program);
-        self
     }
 
     /// Where its accounts say their sign-in or models changed.
@@ -105,12 +96,6 @@ impl Factory for AcpFactory {
                 provider.clone(),
                 home,
                 self.holder_binary.clone(),
-                self.feed.clone(),
-            )),
-            AgentKind::OpenCode => Arc::new(opencode::OpenCode::new(
-                self.home.clone(),
-                provider.clone(),
-                self.opencode.clone(),
                 self.feed.clone(),
             )),
             other => {
@@ -192,9 +177,9 @@ impl Agent for Acp {
         true
     }
 
-    /// Grok and OpenCode summarize when asked; Antigravity can't be.
+    /// Grok summarizes when asked; Antigravity can't be.
     fn compacts(&self) -> bool {
-        matches!(self.flavour().kind(), AgentKind::Grok | AgentKind::OpenCode)
+        matches!(self.flavour().kind(), AgentKind::Grok)
     }
 
     fn sign_in(&self, request: Request) -> AdapterCall<'_, Arc<dyn Attempt>> {
