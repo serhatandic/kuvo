@@ -562,8 +562,12 @@ impl Runner {
                 let message =
                     Self::new_message(text, Kind::Message, None, named).map_err(unavailable)?;
                 self.append(message.clone()).map_err(unavailable)?;
+                // Only steer a turn that existed before this message. A new
+                // remote turn already receives it in the initial prompt.
+                let ongoing = self.turn.as_ref().map(|turn| turn.generation);
                 self.begin(false);
                 if let Some(turn) = &self.turn
+                    && ongoing == Some(turn.generation)
                     && !turn.cancel.is_cancelled()
                     && turn.split.is_none()
                     && !turn.wrap_up
@@ -582,6 +586,7 @@ impl Runner {
                     network.steer(remote.key, &remote.id, text, message.id.clone());
                 }
                 if let Some(turn) = &self.turn
+                    && ongoing == Some(turn.generation)
                     && !turn.cancel.is_cancelled()
                     && turn.remote.is_none()
                     && turn.split.is_none()
