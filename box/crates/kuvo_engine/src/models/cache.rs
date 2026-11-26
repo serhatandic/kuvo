@@ -174,7 +174,7 @@ fn remember(entries: &mut HashMap<Key, Entry>, key: Key, entry: Entry) {
 
 async fn load(engine: &Engine, key: &Key, refresh: bool) -> Option<Catalog> {
     let lease = engine
-        .acquire(Demand::Passive)
+        .opencode(Demand::Passive)
         .await
         .filter(|lease| lease.record.pid == key.pid && lease.record.port == key.port)?;
     if refresh {

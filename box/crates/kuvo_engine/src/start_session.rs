@@ -986,7 +986,7 @@ async fn start_unknown(engine: &Engine) -> Option<crate::lifetime::Lease> {
     if crate::models::kept::known(&engine.home) {
         return None;
     }
-    engine.acquire(crate::lifetime::Demand::Start).await
+    engine.opencode(crate::lifetime::Demand::Start).await
 }
 
 pub(crate) async fn create_on_agents(

@@ -1,10 +1,9 @@
 //! Your setup as the box says it (PROTOCOL.md, "Your setup"): first run, account readiness and
-//! merging two setups.
+//! who leads.
 
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::areas::ComputerInstallerCode;
 use crate::client::decode;
 use crate::client::BoxClient;
 use crate::error::Result;
@@ -21,28 +20,6 @@ struct Welcomed {
 pub enum SetupOffer {
     AddComputer,
     ReinstallLocal,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct SetupMergeTarget {
-    pub setup: String,
-    pub primary: String,
-    pub operation: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct SetupMergeReceipt {
-    pub operation: String,
-    pub setup: String,
-    pub primary: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct SetupMergeStatus {
-    pub can: bool,
-    pub why: Option<String>,
-    pub pending: Option<SetupMergeTarget>,
-    pub completed: Option<SetupMergeReceipt>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -134,26 +111,6 @@ impl BoxClient {
         let response = self.send(&Request::post(route, body))?;
         let position = decode(&response)?;
         Ok(if response.status == 202 { SetupLeadershipReply::Accepted(position) } else { SetupLeadershipReply::Ok(position) })
-    }
-
-    /// Ask the setup staying in charge for a code bound to the joining primary.
-    pub fn setup_merge_code(&self, source: &str, computer: &str) -> Result<ComputerInstallerCode> {
-        self.value(&Request::post("kuvo/computers/add/merge-code", json!({ "source": source, "computer": computer })))
-    }
-
-    /// Reissue a code for the same interrupted operation, including after a primary change.
-    pub fn resume_setup_merge_code(&self, source: &str, computer: &str, operation: &str) -> Result<ComputerInstallerCode> {
-        self.value(&Request::post("kuvo/computers/add/merge-code", json!({ "source": source, "computer": computer, "resume": operation })))
-    }
-
-    /// Read merge eligibility or the saved result on the joining computer.
-    pub fn setup_merge_status(&self) -> Result<SetupMergeStatus> {
-        self.get("kuvo/setup/merge")
-    }
-
-    /// Bring over the setup on this computer. Retrying an interrupted save uses the same code.
-    pub fn join_setup_merge(&self, code: &str) -> Result<SetupMergeReceipt> {
-        self.value(&Request::post("kuvo/setup/merge", json!({ "code": code })))
     }
 
     /// Whether a first run has anything to ask about your accounts on this box, as it says now.

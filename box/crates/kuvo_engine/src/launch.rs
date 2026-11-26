@@ -41,6 +41,11 @@ pub(crate) struct Record {
 }
 
 impl Record {
+    /// The OpenCode agent's server, as a lease names it.
+    pub(crate) fn of_server(pid: u32, port: u16, password: String, version: &str) -> Self {
+        Self { pid, port, password, version: Some(version.to_owned()), start_identity: None }
+    }
+
     pub(crate) fn identity(&self) -> Option<ProcessIdentity> {
         Some(ProcessIdentity {
             pid: self.pid,

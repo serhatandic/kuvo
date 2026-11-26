@@ -922,8 +922,9 @@ Notes on each area:
   in its true order: what was said, the latest last, then the steps. (The old check that it starts
   with the latest sentence held only because the stand-in engine handed rows back newest first.)
   The Rust box searches the coding agents' conversations as it keeps them, and the engine's only
-  while it runs (it isn't started for a search). One of OpenCode's older conversations is searched
-  once it's been opened: reading its text before then would take it in, which runs OpenCode.
+  while it runs (it isn't started for a search). One of OpenCode's older conversations not yet
+  opened is read from OpenCode's database, read-only, while a search runs: never taken in, and
+  OpenCode never started (agents-opencode-history, "search finds it before it's opened…").
 - **engine-typed.** Added: a conversation kept with an Autopilot mark opens and takes a message as
   any other (Autopilot is gone from the app). Left out:
   - "two retries recover a draft that never reached the engine before restart" and "a retry
@@ -1217,9 +1218,12 @@ Also on the Mac, Rust: engine-sessions 81/81.
 
 ## OpenCode as a coding agent (4.7b)
 
-New conversations on OpenCode's models run on the OpenCode agent: the pinned binary as `opencode
-acp`, the third flavour of the shared ACP client (`acp/opencode.rs`). One process carries every
-OpenCode conversation on the computer (one launch key) and stops when it's been idle. Existing
+New conversations on OpenCode's models run on the OpenCode agent: the pinned binary's own server,
+`opencode serve` (`kuvo_agents::opencode`: `server.rs` its one process, `thread.rs` a conversation,
+`events.rs` its events as the conversation's). It was first a flavour of the shared ACP client;
+the user moved it to the server on 11-26 (one process instead of two, native steering). One server
+carries every OpenCode conversation, sign-in and model list on the computer and stops when it's
+been idle; who uses it is counted in one place (`server::Use`). Existing
 conversations stay on the engine until 4.7d. The reference runs them all on its engine, so the
 `agents-opencode` cases assert only what the app reads, on the pinned OpenCode with a labelled
 stand-in model (`opencode-model.mjs`).
@@ -1230,8 +1234,9 @@ stand-in model (`opencode-model.mjs`).
   is on the computer (`launch::agent_here`), else on the engine, which still serves its
   conversations.
 - **What the agent is given.** Ask First on the tools Kuvo asks about (`OPENCODE_CONFIG_CONTENT`,
-  so the box's own rules decide), its questions as elicitation forms, compaction, and child
-  sessions. Kuvo's tools come over HTTP from the relay. The computer's MCP servers are read by
+  so the box's own rules decide). Kuvo's tools are one of its MCP servers, through the relay's
+  shared key, naming the calling conversation by its session ID (a conversation's session has the
+  conversation's ID). Kuvo's instructions go in the session's `kuvo` instructions entry. The computer's MCP servers are read by
   the box from the settings files (`tool_relay/settings_servers.rs`), never by asking OpenCode.
 - **Picker and accounts without starting it.** `models/kept.rs` keeps one compact list in
   `run/engine/catalog.json`, best first:
@@ -1297,14 +1302,20 @@ boxes.
 
 | Difference | Why |
 |---|---|
-| A message sent mid-turn waits for the turn's end, then goes as the next prompt | ACP refuses a second `session/prompt` during a turn; the engine injects it. The model still hears both (the steer case). |
+| A letter steers in at OpenCode's next step instead of stopping the step it's on | Native steering on its server, as on the engine (the ACP path stopped and resumed). Its case asks for the letter at the next step, the step it was on kept. |
 | The rows are the agents' (`{type, content}`), with their ids, step times and no `finish` | Every agent conversation's shape (4.1b); the app reads both. |
-| The conversation's total tokens leave out OpenCode's title request | ACP reports the turn; the engine's session total adds its title model's call. Usage (insights) counts both alike. |
+| The conversation's total tokens leave out OpenCode's title request | Its steps' tokens are the turn's; the engine's session total adds its title model's call. Usage (insights) counts both alike. |
 | No `model.variant: "default"` and no per-row `cost` | The engine's own fields; a turn's cost is the conversation's (`TurnEvent::Cost`). |
 | Efforts are absent for models in a list made from disk or from the agent | Only OpenCode's own answers have them; refreshed whenever it runs. After 4.7d it never runs for the picker, so 4.7d needs another source (the agent's `effort` option as each model is used). |
 | A subagent's asks aren't listed | Agents' subagents are 4.6's. |
 | A read-only run is refused; Plan goes in the normal mode | No Plan mode (user, 11-25); read-only runs are 4.6's. |
-| Settings can't list or connect OpenCode's providers against the Rust box | `kuvo/sign-in/*` isn't ported (6.1a). Signing in starts OpenCode's own server for the sign-in only. |
+| Settings' sign-in start, status and methods for OpenCode's providers aren't ported | `kuvo/sign-in/action` is (Add Key, external, complete, cancel: `kuvo_work` `sign_in.rs`), on OpenCode's one server, started for it; the rest of `kuvo/sign-in/*` for its providers is still only GitHub's (6.1a). |
+| Opening a picker never starts OpenCode | Every picker asks `refresh=1` as it opens: it's read live only while OpenCode runs, else from the kept list. The reference started its engine for it. |
+| A gone model is known once OpenCode next runs | After a restart the box starts nothing for its list, so its kept list stands until OpenCode runs again (its case runs a turn first). |
+| A provider refresh is held by OpenCode's own work in a project (a command it runs, a question), not by a terminal | The app's terminals are the box's own (4.7c) and closing an OpenCode project leaves them be; `engine-models`' case holds it with a running command, on both boxes. |
+| Stopped for good, the box stops OpenCode's server; on an update it goes on for the next box, which takes it up at once | Its server isn't one of the agents' holders; a box after one that was killed takes it up and lets it idle out. The live case checks nothing is left running. |
+| Custom subagents' settings (`agents`) are the whole server's | OpenCode takes them only in its settings, so the one server starts with a conversation's; a conversation wanting others starts it again only while nothing uses it (`server::starts_again`), else its turn runs on what's there. (The ACP path ran a process for each.) No conformance case covers OpenCode's yet. |
+| A turn under way isn't carried to the next box after an update | Its server goes on and the conversation is continued, but the turn's end is told as interrupted (`TurnKind::Recover` is refused). |
 | Bots on OpenCode's models still get engine conversations | They move to the agent with existing conversations in 4.7d, which rewrites the four `bots` cases that make one on the pinned OpenCode. |
 
 ### Differential runs
@@ -1403,6 +1414,27 @@ the agents first (`AgentSessionSource::stop_background`), then the engine. Its
 callers still look a conversation up in the engine only, so a coding agent's
 conversation reaches it once 5.1 counts those conversations as someone's work.
 Both boxes pass for Codex (agents-codex) and Claude Code (agents-claude-turns).
+
+### Listing models
+
+With no list kept and no usable `models_cache.json`, the first ask for a
+signed-in account starts the app-server, lists with `model/list` and keeps the
+list; it then stops when idle, as any other. Asks made while it starts share
+that one start. If it fails, the account is `unavailable` in the picker, as in
+the reference, and a later ask tries again.
+
+Deliberate difference, to cost nothing while idle: the app sends `refresh=1`
+each time a model picker opens (no button asks for a new list), and the
+reference then starts its app-server and removes Codex's `models_cache.json`.
+Rust lists afresh only where an app-server already runs, otherwise answers from
+the kept list or Codex's cache, and never removes that cache. agents-codex
+covers both boxes' first list; Rust only for a Codex that won't start (the
+reference also starts one to read the account) and for what opening a picker
+leaves alone.
+
+Seen once (11-26, Mac under load): agents-codex "Stop on a session someone
+started ends its turn and what it left running" on the TypeScript box timed out
+waiting for Codex to be told to end what it left running; it passed rerun.
 
 ### TypeScript scenarios
 
@@ -1668,7 +1700,8 @@ disposition before the receiving computer confirms it.
 - Claude Code and Codex hand the input to the running native turn, with the existing
   native receipt gate. A confirmed native refusal of Send Now uses its interrupt/resume
   fallback; an uncertain receipt is not sent twice.
-- Grok, Antigravity and OpenCode share ACP: a second active prompt is not supported
+- OpenCode on its own server steers natively (`delivery: "steer"`), heard at its next step.
+- Grok and Antigravity share ACP: a second active prompt is not supported
   ("Session already has an active ACP prompt"). Send Now cancels the active prompt
   and starts the selected input; a next-step request remains marked until a
   tool finishes or a step ends, then uses that same path. The adapter emits an
@@ -1690,7 +1723,7 @@ disposition before the receiving computer confirms it.
 | `agents/sessions.test.ts`: 261 message while working, 292 Stop holds, 324 idle queue, 368 program drain | `kuvo_agents/tests/inbox.rs`; new delivery flag remains a steer rather than being downgraded for a non-steering agent |
 | `agents/sessions.test.ts`: 1610 native steer, 1632 non-native steer waits for turn | `agents-steering.test.mjs` (Claude Code, Codex, Grok, Antigravity); the non-native case deliberately now fires at a reported boundary |
 | Queue Send Now and steer, stopped/held line, retry and reorder (`queue-items.test.ts`, `queue-stop.test.ts`) | Existing `engine-sessions`, new `agent-tools` case; `kuvo_agents/tests/inbox.rs` selected message goes first |
-| OpenCode ACP and engine next-step boundary | `agents-opencode.test.mjs`, `engine-steering.test.mjs` on the pinned engine and a labelled model |
+| OpenCode native steer and engine next-step boundary | `agents-opencode.test.mjs`, `engine-steering.test.mjs` on the pinned engine and a labelled model |
 
 The side-by-side synthetic busy-engine scenario compared the same three requests and
 both resulting homes. The new reply has only the added delivery field; the new queue

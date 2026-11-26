@@ -94,6 +94,52 @@ impl OpenCodeHistory {
         .await?
     }
 
+    /// One conversation's rows as OpenCode's server answers them, oldest first, read from its
+    /// database only (nothing taken in, OpenCode never started); none where it has no such
+    /// conversation. For a search: its words, before it's ever opened.
+    pub async fn transcript(&self, id: &str) -> io::Result<Option<Vec<Value>>> {
+        let (database, id) = (self.0.database.clone(), id.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let Some(db) = open(&database)? else {
+                return Ok(None);
+            };
+            let known = db
+                .query_row("SELECT 1 FROM session_v2 WHERE id = ?1", [&id], |_| Ok(()))
+                .optional()
+                .map_err(io::Error::other)?;
+            if known.is_none() {
+                return Ok(None);
+            }
+            let mut query = db
+                .prepare(
+                    "SELECT id, type, data FROM session_message WHERE session_id = ?1 ORDER BY seq",
+                )
+                .map_err(io::Error::other)?;
+            let rows = query
+                .query_map([&id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })
+                .map_err(io::Error::other)?
+                .filter_map(Result::ok)
+                .filter_map(|(id, kind, data)| {
+                    // (Its row is the message without its ID and type.)
+                    let Ok(Value::Object(mut row)) = serde_json::from_str::<Value>(&data) else {
+                        return None;
+                    };
+                    row.insert("id".into(), id.into());
+                    row.insert("type".into(), kind.into());
+                    Some(Value::Object(row))
+                })
+                .collect();
+            Ok(Some(rows))
+        })
+        .await?
+    }
+
     /// Takes `id` into the store, if it's one of OpenCode's and isn't there yet. False when
     /// OpenCode has no such conversation.
     pub async fn take(&self, id: &str) -> io::Result<bool> {

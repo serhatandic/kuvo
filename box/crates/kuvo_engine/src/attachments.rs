@@ -360,7 +360,7 @@ struct Capabilities {
 }
 
 async fn model_input(engine: &Engine, session: &str, headers: &HeaderMap) -> Option<Vec<String>> {
-    let lease = engine.acquire(Demand::Passive).await?;
+    let lease = engine.opencode(Demand::Passive).await?;
     let read = async {
         let route = crate::sessions::path(session);
         let record = &lease.record;
