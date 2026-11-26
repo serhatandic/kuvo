@@ -2,6 +2,13 @@
 # redirected console input can stall on a binary stream.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+if ([Security.Principal.WindowsIdentity]::GetCurrent().Name.Split('\')[-1] -ine 'kuvo') {
+    throw 'The Windows logon is not the disposable test account.'
+}
+if ($action -eq 'create') {
+    $active = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -in @('node.exe','kuvo-box.exe','bun.exe','opencode.exe') })
+    if ($active.Count) { $active | Select-Object ProcessId,Name | Format-Table; throw 'Another native test process is running.' }
+}
 $base = Join-Path $env:USERPROFILE 'kuvo-checks'
 if (Test-Path -LiteralPath $base) {
     if ((Get-Item -LiteralPath $base -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
