@@ -1,10 +1,11 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
-const { kind, files: filters, pattern } = JSON.parse(Buffer.from(process.argv[2], "base64"));
+const { kind, files: filters, pattern } = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const native = process.platform === "win32";
 if (kind === "conformance") {
   const repo = path.resolve("..");
@@ -72,8 +73,8 @@ if (kind === "conformance") {
   const failed = [], skippedAreas = [];
   for (const area of areas) {
     console.log(`\n=== ${area} ===`);
-    const result = spawnSync("node", ["--test", "--test-reporter=tap", path.join(runner, files.get(area))], {
-      cwd: repo, encoding: "utf8", maxBuffer: 64 * 1024 * 1024,
+    const child = spawn("node", ["--test", "--test-reporter=tap", ...(pattern ? [pattern] : []), path.join(runner, files.get(area))], {
+      cwd: repo, stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...process.env, KUVO_BOX_BIN: binary, KUVO_CONFORMANCE_AREA: area,
         KUVO_CONFORMANCE_BUN: "bun", KUVO_CONFORMANCE_AGENT_FIXTURE: "1",
@@ -81,17 +82,26 @@ if (kind === "conformance") {
         ...(engine ? { KUVO_CONFORMANCE_OPENCODE: engine, KUVO_CONFORMANCE_ENGINE: engine } : {}),
       },
     });
-    const output = (result.stdout ?? "") + (result.stderr ?? "");
-    process.stdout.write(output);
-    if (result.error) console.error(result.error);
-    for (const match of output.matchAll(/^# (pass|fail|skipped) (\d+)\r?$/gm)) tally[match[1]] += Number(match[2]);
-    if (result.status !== 0) failed.push(area);
-    else if (/^# tests 0\r?$/m.test(output) && /# SKIP\b/.test(output)) skippedAreas.push(area);
+    const lines = createInterface({ input: child.stdout });
+    let empty = false, skipped = false;
+    lines.on("line", line => {
+      console.log(line);
+      const match = /^# (pass|fail|skipped) (\d+)$/.exec(line);
+      if (match) tally[match[1]] += Number(match[2]);
+      if (line === "# tests 0") empty = true;
+      if (/# SKIP\b/.test(line)) skipped = true;
+    });
+    child.stderr.pipe(process.stderr, { end: false });
+    child.on("error", error => console.error(error));
+    const status = await new Promise(resolve => child.once("close", resolve));
+    if (status !== 0) failed.push(area);
+    else if (empty && skipped) skippedAreas.push(area);
   }
   console.log(`Conformance (${native ? "Windows" : "WSL"}): ${tally.pass} pass, ${tally.fail} fail, ${tally.skipped} skip; ${failed.length} failed areas of ${areas.length}`);
   for (const area of failed) console.log(`Failed area: ${area}`);
   for (const area of skippedAreas) console.log(`Entire area skipped: ${area}`);
   if (preparationFailed) console.log("One or more fixture preparations failed.");
+  await new Promise(resolve => process.stdout.write("", resolve));
   process.exit(failed.length || preparationFailed ? 1 : 0);
 }
 

@@ -51,4 +51,4 @@ trap 'exit 143' TERM
 mkdir "$run/repo"
 tar -xzf - -C "$run/repo"
 [ -f "$run/repo/.windows-checks/ready" ] || { echo "Checkout staging failed." >&2; exit 1; }
-bash "$run/repo/.windows-checks/wsl.sh" "$run" "$base/tools" "$2"
+bash "$run/repo/.windows-checks/wsl.sh" "$run" "$base/tools"

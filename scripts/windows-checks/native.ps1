@@ -1,4 +1,4 @@
-param([string]$run, [string]$tools, [string]$config)
+param([string]$run, [string]$tools)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $active = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -in @('kuvo-box.exe','node.exe','bun.exe','opencode.exe') })
@@ -81,7 +81,8 @@ $status = 1
 $baselineEmpty = $false
 $powershell = Join-Path $system 'WindowsPowerShell\v1.0\powershell.exe'
 $credentials = Join-Path $repo 'box\bridge-tests\windows-test-credentials.ps1'
-$selection = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($config)) | ConvertFrom-Json
+$config = Join-Path $repo '.windows-checks\selection.json'
+$selection = Get-Content -Raw -LiteralPath $config | ConvertFrom-Json
 if ([Security.Principal.WindowsIdentity]::GetCurrent().Name.Split('\')[-1] -ine $env:KUVO_TEST_DISPOSABLE_ACCOUNT) {
     throw 'The Windows logon is not the disposable test account.'
 }

@@ -4,7 +4,7 @@ umask 077
 
 if [ "$1" = --inside ]; then
     shift
-    run=$1 tools=$2 config=$3
+    run=$1 tools=$2
     cd /
     mount --bind "$tools" /opt
     mount -o remount,bind,ro /opt
@@ -17,8 +17,8 @@ if [ "$1" = --inside ]; then
     mount --bind /dev/null /init
     cd /tmp/repo/box
     test_home=/home/$(id -un)
-    bun=/opt/bun-$4/bun
-    node=/opt/node-$5/bin/node
+    bun=/opt/bun-$3/bun
+    node=/opt/node-$4/bin/node
     # The parent is PID 1 of the new namespace. All descendants, even detached holders,
     # are terminated by the kernel when it exits. Capabilities are only used for setup.
     exec setpriv --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
@@ -29,10 +29,10 @@ if [ "$1" = --inside ]; then
         BUN_INSTALL_CACHE_DIR="$test_home/cache/bun" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
         npm_config_cache="$test_home/cache/npm" UV_CACHE_DIR="$test_home/cache/uv" \
         GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-        /usr/bin/time -f 'Peak RSS (largest process): %M KiB' "$bun" /tmp/repo/.windows-checks/run.mjs "$config"
+        /usr/bin/time -f 'Peak RSS (largest process): %M KiB' "$bun" /tmp/repo/.windows-checks/run.mjs /tmp/repo/.windows-checks/selection.json
 fi
 
-run=$1 tools=$2 config=$3
+run=$1 tools=$2
 if ps -eo pid,comm | awk '$2 ~ /^(kuvo-box|node|bun|opencode|MainThread)$/ { print; found=1 } END { exit !found }'; then
     echo 'Another WSL test process is running.' >&2
     exit 1
@@ -83,4 +83,4 @@ install_tool node "$node" tar.xz "https://nodejs.org/dist/v$node/node-v$node-lin
 # The bootstrap can stop this exact namespace if its SSH transport is lost.
 printf '%s\n' "$$" > "$run/namespace.pid"
 exec unshare --map-current-user --keep-caps --mount --pid --fork --kill-child --mount-proc \
-    /bin/bash "$repo/.windows-checks/wsl.sh" --inside "$run" "$tools" "$config" "$bun" "$node"
+    /bin/bash "$repo/.windows-checks/wsl.sh" --inside "$run" "$tools" "$bun" "$node"
