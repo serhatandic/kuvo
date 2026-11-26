@@ -1421,6 +1421,10 @@ covers both boxes' first list; Rust only for a Codex that won't start (the
 reference also starts one to read the account) and for what opening a picker
 leaves alone.
 
+Seen once (11-26, Mac under load): agents-codex "Stop on a session someone
+started ends its turn and what it left running" on the TypeScript box timed out
+waiting for Codex to be told to end what it left running; it passed rerun.
+
 ### TypeScript scenarios
 
 Numbers follow source order in [codex.test.ts](../../box/test/agents/codex.test.ts): its 121
