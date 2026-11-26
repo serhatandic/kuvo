@@ -85,7 +85,7 @@ impl<'a> Staging<'a> {
         let Some(relative) = member(self.label, name) else {
             return Ok(false);
         };
-        let path = checked_path(self.root, Path::new(relative))?;
+        let path = checked_path(self.root, relative)?;
         if !self.kept.insert(path.clone()) {
             return Err(invalid_tree());
         }
@@ -109,7 +109,7 @@ impl<'a> Staging<'a> {
                     .to_str()
                     .and_then(|link| member(self.label, link))
                     .ok_or_else(invalid_tree)?;
-                let target = checked_path(self.root, Path::new(target))?;
+                let target = checked_path(self.root, target)?;
                 self.links.push(Link::Hard { path, target });
             }
         } else {

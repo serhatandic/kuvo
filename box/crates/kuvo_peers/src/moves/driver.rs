@@ -2564,7 +2564,7 @@ impl Driver {
                 .expect("resident has a home")
                 .join("attachments");
             for file in &payloads.sessions {
-                if let Ok(target) = session_files::checked_path(&root, Path::new(&file.relative)) {
+                if let Ok(target) = session_files::checked_path(&root, &file.relative) {
                     words.push_str(&format!(
                         " The attachment at {} is at {} now.",
                         file.from,
@@ -3303,6 +3303,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn carried_records_use_the_portable_session_path_on_every_platform() {
+        let home = tempfile::tempdir().unwrap();
+        let id = "ses_nativeRead";
+        let root = home.path().join("sessions").join(id);
+        files::write_atomic(
+            &root.join("session.json"),
+            serde_json::to_vec(&json!({"id":id})).unwrap().as_slice(),
+        )
+        .unwrap();
+        files::write_atomic(&root.join("messages.json"), b"[]").unwrap();
+        let rows = carry_records(home.path(), &[id.into()]).unwrap();
+        assert_eq!(rows, vec![json!({"info":{"id":id},"messages":[]})]);
+    }
+
+    #[test]
     fn a_waiting_badge_has_one_deadline_until_new_mail() {
         let row = new_chat_journal(
             "mov_waiting01".into(),
@@ -3428,7 +3443,7 @@ mod tests {
 fn carry_records(folder: &Path, ids: &[String]) -> io::Result<Vec<Value>> {
     let mut records = Vec::new();
     for id in ids {
-        let root = session_files::checked_path(folder, &Path::new("sessions").join(id))?;
+        let root = session_files::checked_path(folder, &format!("sessions/{id}"))?;
         let info: Value =
             serde_json::from_reader(files::open_payload(&root.join("session.json"))?)?;
         let messages: Vec<Value> =

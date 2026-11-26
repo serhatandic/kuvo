@@ -2061,6 +2061,20 @@ passes on both boxes (session header and existing SQLite transcript).
 
 All eight cases in the preceding table pass against both binaries on Mac. The initial Rust Undo rerun under heavy load timed out waiting for the first Codex turn to start (before the steered snapshot was reached), and the immediate repeat passed 3/3. Seen once: `agents-undo`, “Undo from a steered message restores the repository as it was before that message”; the fixture now dumps the agent log and its last native messages on failure. The Mac shared guards were engine-sessions 54/54, agents 12/12 and agent-tools 4/4.
 
+The full Mac moves run passed 76, with one previously declared skip; the
+adapter guards passed Claude turns 60, Codex 97, Cursor 11, steering 12,
+Grok 10 and Antigravity 15. The optimized musl WSL run (dev optimization
+level 1, stripped symbols, no debug information) passed all 35 selected
+cases: Undo 3, children 9, side questions 1, custom subagents 4, reads 11,
+and native moves 7. Native Windows passed the same five agent areas (28
+cases, including Undo 3), with the held-move write fence passing too. The
+other six native move cases initially refused the attachment inventory:
+`carry_records` used a native path join where the portable member reader
+required slash-separated names. The reader now accepts a portable string,
+not a native `Path`, at every caller, with a real-folder regression test.
+Native Windows move re-verification remains pending. These platform runs
+used the pre-8.2-merge checkpoint binary; the merged workspace check passed.
+
 ## Native Windows machine proof (8.2)
 
 The Rust-only native runner uses disposable homes, the real native process
