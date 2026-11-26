@@ -2717,7 +2717,11 @@ test("Rust prepares its target without changing the selected release and its kee
   const executable = process.platform === "win32" ? "bin/kuvo-box.exe" : "bin/kuvo-box";
   const packRoot = path.join(release, "source");
   const version = "0.8.0";
-  const members = { [executable]: fs.readFileSync(binary.file), "bin/box-version": Buffer.from(version + "\n"), ...windowsRuntimeFiles(binary) };
+  const runtime = windowsRuntimeFiles(binary);
+  const members = { [executable]: fs.readFileSync(binary.file), "bin/box-version": Buffer.from(version + "\n"), ...runtime };
+  const writeRuntime = folder => {
+    for (const [name, bytes] of Object.entries(runtime)) write(path.join(folder, name), bytes, { mode: 0o700 });
+  };
   for (const [name, bytes] of Object.entries(members)) write(path.join(packRoot, name), bytes, { mode: 0o700 });
   const engine = await engineFeed(t, release);
   const metadata = path.join(packRoot, "box.json");
@@ -2768,11 +2772,13 @@ test("Rust prepares its target without changing the selected release and its kee
   for (const folder of [unused, used, unrelated, priorRetirement]) write(path.join(folder, "marker"), "kept data");
   const olderProgram = path.join(used, executable);
   write(olderProgram, members[executable], { mode: 0o700 });
+  writeRuntime(used);
   const accountEntries = fs.readdirSync(env.HOME).sort();
   const tempEntries = fs.readdirSync(env.TMPDIR).sort();
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, initial, "box.json"), encode({ kuvo: "box/1", version: "0.8.0-beta.1", launch: "rust" }));
   write(path.join(home, initial, executable), members[executable], { mode: 0o700 });
+  writeRuntime(path.join(home, initial));
   keep("select", `${initial}/bin`);
   let offer;
   let keeperEnv = env;
@@ -2819,6 +2825,7 @@ test("Rust prepares its target without changing the selected release and its kee
     const broken = process.platform === "win32" ? fs.readFileSync(process.execPath) : Buffer.from("#!/bin/sh\nexit 1\n");
     write(path.join(brokenRoot, executable), broken, { mode: 0o700 });
     write(path.join(brokenRoot, "bin/box-version"), members["bin/box-version"]);
+    writeRuntime(brokenRoot);
     const contents = readJSON(metadata);
     contents.files[executable] = digest(broken);
     write(path.join(brokenRoot, "box.json"), encode(contents));
