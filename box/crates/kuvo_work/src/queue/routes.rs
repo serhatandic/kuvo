@@ -73,6 +73,8 @@ pub async fn register(
     let sign_in_directory = sign_in_directory
         .canonicalize()
         .unwrap_or(sign_in_directory);
+    let sign_in_directory = kuvo_os::platform::windows_conventional_path(&sign_in_directory)
+        .unwrap_or(sign_in_directory);
     github::sign_in::SignIn::new(
         store.root.with_file_name("github-sign-in"),
         sign_in_directory,

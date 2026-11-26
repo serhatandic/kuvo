@@ -1,7 +1,7 @@
 // Generate from the link bundles shipped inside the tagged apps.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isolatedEnv, readJSON, scratch, write } from "../adapter.mjs";
@@ -26,6 +26,16 @@ export function runSync(command, args, env, cwd, input = "", timeout = 30000) {
 export async function withTag(tag, use) {
   assert.ok(tags.includes(tag));
   const root = scratch();
+  const staged = process.env.KUVO_CONFORMANCE_TAGGED_ROOT;
+  if (staged) {
+    const tree = path.join(staged, tag);
+    try {
+      return await use({ root, tree, script: path.join(tree, asset),
+        commit: readFileSync(path.join(tree, ".commit"), "utf8").trim() });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
   const tree = path.join(root, "tree");
   const env = isolatedEnv(root);
   try {
