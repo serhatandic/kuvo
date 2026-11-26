@@ -461,6 +461,7 @@ impl Network {
         if !network.pending_letters().is_empty() {
             network.follow_letters();
         }
+        network.resume_kept_work();
         network
     }
 
@@ -583,7 +584,7 @@ impl Network {
             Mail::Turn { turn } => self.take_turn(key, turn),
             Mail::Stop { id } => self.take_stop(key, &id),
             Mail::Steer { id, text, message } => self.take_steer(key, &id, text, message),
-            Mail::Work { work } => self.take_work(key, work, letter),
+            Mail::Work { work } => self.take_work(key, work, letter, false),
             Mail::Held { ref task, .. } | Mail::Report { ref task, .. } => {
                 let send = self.0.outgoing.lock().ok().and_then(|out| {
                     out.get(task)
@@ -760,7 +761,45 @@ impl Network {
         kuvo_store::files::write_secret(&file, &serde_json::to_vec_pretty(&all)?)?;
         Ok(result)
     }
-    fn take_work(&self, key: ComputerKey, work: WorkGiven, letter: Option<String>) {
+    /// Already admitted work is an obligation even if the group host is
+    /// offline. There is no idle worker: only saved unfinished parts spawn.
+    fn resume_kept_work(&self) {
+        let file = self.0.home.join("groups/peer-work.json");
+        let Ok(Some(bytes)) = kuvo_store::files::read(&file) else {
+            return;
+        };
+        let Ok(all) = serde_json::from_slice::<BTreeMap<String, KeptWork>>(&bytes) else {
+            return;
+        };
+        for (task, work) in all {
+            if work.done == Some(true) {
+                continue;
+            }
+            let Some(key) = kuvo_wire::keys::decode_exact(&work.host) else {
+                continue;
+            };
+            self.take_work(
+                key,
+                WorkGiven {
+                    task,
+                    chat: work.chat,
+                    wrap_up: work.wrap_up,
+                    bot: work.bot,
+                    started: work.started,
+                    text: String::new(),
+                },
+                None,
+                true,
+            );
+        }
+    }
+    fn take_work(
+        &self,
+        key: ComputerKey,
+        work: WorkGiven,
+        letter: Option<String>,
+        recovering: bool,
+    ) {
         if !group_id(&work.chat) || !bot_id(&work.bot) || !valid_letter(&work.task) {
             return;
         }
@@ -773,6 +812,9 @@ impl Network {
                 network.receipt(key, letter, false).await;
                 return;
             };
+            if recovering && known.is_none() {
+                return;
+            }
             if known.as_ref().is_some_and(|kept| {
                 kept.host != host || kept.chat != work.chat || kept.bot != work.bot
             }) {
@@ -814,7 +856,22 @@ impl Network {
                 finished: None,
             });
             let result = async {
-                let send = kept.prompt.is_none() || kept.sent == Some(false);
+                let mut send = kept.prompt.is_none() || kept.sent == Some(false);
+                if recovering && send {
+                    // The resident may have died between durable prompt
+                    // admission and recording that the prompt was sent.
+                    // Follow it if it is present; never invent a new prompt.
+                    if let Some(prompt) = kept.prompt.as_deref()
+                        && network.0.seats.has_work_prompt(&work.bot, prompt).await?
+                    {
+                        kept.sent = Some(true);
+                        send = false;
+                    } else {
+                        return Err(io::Error::other(
+                            "Kuvo Code stopped before it reached the bot",
+                        ));
+                    }
+                }
                 let prompt = match kept.prompt.clone() {
                     Some(prompt) => prompt,
                     None => network.0.seats.message_id()?,
