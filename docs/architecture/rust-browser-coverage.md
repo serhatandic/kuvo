@@ -85,6 +85,8 @@ temporary homes and the Linux container were removed.
 ### Native Windows (8.2)
 
 Windows uses the win64 Chrome for Testing pin and the shared installer.
+The pin's platform is one typed choice rather than independent Mac/Linux
+flags; the same installation actor and retry clock select its sources.
 The installed-build selector is an atomically published version file, so no
 symlink privilege is needed. Only the verified public executable tree has
 Chrome's documented AppContainer read/execute permissions, not the private
@@ -98,6 +100,7 @@ idle clock, page handling, view and asks run on all three systems.
 | Native Windows x64, Rust | 13 passed, 2 Mac-only skips | 0 / 0 / 10 / 0 |
 | macOS, frozen TypeScript | 15 passed | 0 / 0 / 9 / 0 |
 | macOS, Rust | 15 passed | 0 / 0 / 9 / 0 |
+| WSL Ubuntu 24.04, static musl | 13 passed, 2 Mac-only skips | 0 / 0 / 12 / 0 |
 
 The real Chrome fixture proved download filename collisions, uploads, PDF
 and PNG output, view frames, asks and page restoration after keeper
@@ -105,6 +108,22 @@ replacement. Windows Chrome cancels a download if its CDP download folder
 has a mixture of forward and backslashes; two otherwise identical real
 local transfers isolated this, and using native path components restored
 both download cases. Nothing opened the user's browser or profile.
+
+The real-view scenario also exposed a capture/navigation timing problem on
+Mac and WSL: after a synchronous page dialog the next navigation could wait
+behind a capture of the changing document. The view sends an action after
+the current bounded capture and starts no new capture during that action.
+Dialog answers and frame credit remain independent of the action queue.
+The exact Mac case and the complete Mac, native Windows and WSL browser
+areas passed after this change. The WSL fixture uses the production installer
+in a disposable home to fetch the pinned Chrome and its bundled libraries,
+without installing system packages.
+
+The final native and WSL reruns also passed 13/13 applicable cases each.
+The installer now parses its platform once into `BrowserSystem` instead
+of carrying independent Mac/Linux flags; the shared pin and unpack paths
+use that type. Windows inherits its two child pipe handles through the
+existing process creation/job ownership seam, not a second Chrome manager.
 
 ## TypeScript case map and gaps
 
@@ -163,10 +182,9 @@ this server rewrite.
 | `browser-keeper.test.js`, `browser-review.test.js`: exact raw Mac editing-key translations and raw geometry/input | Named view commands and the client's existing platform key mapping, not raw DevTools commands. |
 | `browser-review.test.js`, `browser-rereview.test.js`: raw screencast and raw DevTools cases | Native capture, frame credit, named view events and shared frame-policy clock. |
 
-On native Windows the resident's info omits `browser.view`. The desktop's
-new-tab menu only offers Browser when that feature is advertised, so a fresh
-panel has no unusable Browser control. The install route reports the platform
-is unsupported; browser support itself remains row 8.2.
+Before 8.2, the native Windows resident omitted `browser.view` and reported
+the installation platform as unsupported. The desktop's new-tab menu still
+uses that advertised feature, now available from the native resident.
 
 The shared page scripts and frame policy are reused as files. A current
 performance cost is the isolated-world lookup and policy evaluation on each
