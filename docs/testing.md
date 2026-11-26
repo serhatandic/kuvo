@@ -153,6 +153,24 @@ KUVO_BOX_BIN_A=box/dist/kuvo-link.js KUVO_BOX_BIN_B=box/target/debug/kuvo-box no
 
 Run the tagged-home and holder cases with `KUVO_CONFORMANCE_AREA=compat` and `KUVO_CONFORMANCE_AREA=holder`; see [fixture generation and reproduction](../protocol/conformance/compat/README.md).
 
+For native Windows and WSL, cross-build unsigned Rust binaries with
+`--features agent-runtime-fixture`. Keep the native gnullvm build's
+`libunwind.dll` beside `kuvo-box.exe`. Then run:
+
+```sh
+scripts/windows-box-check.sh "$PWD" rust-conformance --conformance \
+  box/target/x86_64-pc-windows-gnullvm/debug/kuvo-box.exe \
+  box/target/x86_64-unknown-linux-musl/debug/kuvo-box
+```
+
+This takes the PC lane separately for each platform, runs every indexed
+conformance area (and any additional test files) once, and prints both
+summaries. Append area names to select only those cases. It stages the
+generated vectors, compatibility fixtures and pinned public runtimes in
+disposable test directories; account credentials and live-model inputs do
+not travel to the test machine. Set `KUVO_HEAVY_SH` to the shared checkout's
+`scripts/heavy.sh` when running from a linked worktree.
+
 For the differential runner, use an offline scratch home with synthetic data and no process
 records. A sequence is a JSON array such as `[{"method":"GET","path":"kuvo/info"}]`. Use
 `{{home}}` in a body or query to refer to each run's copy. The runner returns 0 for a match,
