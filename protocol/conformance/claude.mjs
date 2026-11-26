@@ -137,6 +137,10 @@ export function twoReleases(binary, home, env, relay) {
     fs.mkdirSync(path.dirname(installed), { recursive: true });
     try { fs.linkSync(binary.file, installed); }
     catch { fs.copyFileSync(binary.file, installed); }
+    if (process.platform === "win32") {
+      const dll = path.join(path.dirname(binary.file), "libunwind.dll");
+      if (fs.existsSync(dll)) fs.copyFileSync(dll, path.join(path.dirname(installed), "libunwind.dll"));
+    }
   }
   const control = async args => {
     const command = boxCommand(binary, home, env, relay, ["keep", ...args]);

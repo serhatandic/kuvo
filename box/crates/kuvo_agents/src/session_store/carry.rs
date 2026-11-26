@@ -297,51 +297,36 @@ impl Carrying {
             Ok::<_, io::Error>((manifest, left))
         })
         .await??;
-        // Only Claude's `default` is an account-specific alias. Ask once per account.
+        // Ask once per provider/model. Ordinary IDs need no native catalog work.
         let roster = self.agents.roster();
         let mut aliases = BTreeMap::new();
         for session in &mut manifest.sessions {
             let Some(header) = self.store.read(&session.id).await? else {
                 continue;
             };
-            let fields = header.into_fields();
-            let Some(model) = selected_model(&fields) else {
+            let Some(model) = selected_model(&header.into_fields()) else {
                 continue;
             };
-            let Some(provider) = Provider::of_model(&model.provider)
-                .filter(|provider| provider.kind == crate::accounts::AgentKind::Claude)
-            else {
+            let Some(provider) = Provider::of_model(&model.provider) else {
                 continue;
             };
-            if model.id != "default" {
-                continue;
-            }
-            if !aliases.contains_key(&provider.to_string()) {
+            let key = (model.provider.clone(), model.id.clone());
+            if !aliases.contains_key(&key) {
                 let concrete = if let Some(entry) = roster.find(&provider) {
-                    entry.agent.models(false).await.ok().and_then(|models| {
-                        models
-                            .models
-                            .into_iter()
-                            .find(|model| {
-                                !model.provisional
-                                    && model.id != "default"
-                                    && model.aliases.iter().any(|alias| alias == "default")
-                            })
-                            .map(|model| model.id)
-                    })
+                    entry.agent.concrete_model(&model.id).await.ok().flatten()
                 } else {
                     None
                 };
-                aliases.insert(provider.to_string(), concrete);
+                aliases.insert(key.clone(), concrete);
             }
-            if let Some(id) = aliases.get(&provider.to_string()).and_then(Option::as_ref) {
+            if let Some(id) = aliases.get(&key).and_then(Option::as_ref) {
                 session.model = Some(ModelSelection {
                     provider: model.provider,
                     id: id.clone(),
                 });
             }
         }
-        if !aliases.is_empty() {
+        if aliases.values().any(Option::is_some) {
             files::write_atomic(&out.join("carry.json"), &serde_json::to_vec(&manifest)?)?;
         }
         Ok(Packed {
@@ -403,6 +388,7 @@ impl Carrying {
         root: &str,
         sessions: &[String],
         rewritten: BTreeMap<String, Vec<Value>>,
+        chat: bool,
     ) -> io::Result<Placement> {
         let placing = self.placement.clone().lock_owned().await;
         let (path, id) = (from.to_owned(), root.to_owned());
@@ -480,7 +466,7 @@ impl Carrying {
         );
         let placed = placement_work(placing, move || {
             let result = place_now(
-                &store, &roster, &hosts, &manifest, &from, &keep, &directory, &rewritten,
+                &store, &roster, &hosts, &manifest, &from, &keep, &directory, &rewritten, chat,
             );
             if result.is_err() {
                 let _ = undo_now(&store, &keep);
@@ -1105,6 +1091,7 @@ fn place_now(
     keep: &Path,
     directory: &Path,
     rewritten: &BTreeMap<String, Vec<Value>>,
+    chat: bool,
 ) -> io::Result<Placement> {
     files::private_folder(keep)?;
     if keep.join("placed.json").exists() {
@@ -1140,7 +1127,16 @@ fn place_now(
             came = selected_model(&header);
         }
         header["location"]["directory"] = json!(directory);
-        header.entry("metadata").or_insert_with(|| json!({}))["kuvo"]["chat"] = json!(directory);
+        if chat {
+            header.entry("metadata").or_insert_with(|| json!({}))["kuvo"]["chat"] =
+                json!(directory);
+        } else if let Some(kuvo) = header
+            .get_mut("metadata")
+            .and_then(|metadata| metadata.get_mut("kuvo"))
+            .and_then(Value::as_object_mut)
+        {
+            kuvo.remove("chat");
+        }
         header.insert(
             "projectID".into(),
             format!(
@@ -1579,6 +1575,7 @@ mod tests {
             &keep,
             &dest,
             &BTreeMap::new(),
+            true,
         )
         .unwrap();
         assert_eq!(placed.sessions, ids);

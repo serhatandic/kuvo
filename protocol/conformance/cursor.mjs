@@ -223,6 +223,7 @@ export const Agent = {
       autoReview: options?.local?.autoReview,
       sandbox: options?.local?.sandboxOptions?.enabled,
       cwd: options?.local?.cwd,
+      agents: options?.agents,
     });
     return makeAgent(agentId, options);
   },
@@ -230,6 +231,7 @@ export const Agent = {
     log({
       op: "resume",
       agentId: id,
+      agents: options?.agents,
       mode: options?.mode,
       autoReview: options?.local?.autoReview,
       sandbox: options?.local?.sandboxOptions?.enabled,

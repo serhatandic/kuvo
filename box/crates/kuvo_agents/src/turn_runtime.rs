@@ -76,6 +76,8 @@ pub trait TurnWriter: Send {
 enum State {
     Starting,
     Active(Arc<dyn ActiveTurn>),
+    /// The agent ended; its transcript and repository files are being finalized.
+    Finishing,
     /// How the turn ended, as its agent said; none when it stopped without
     /// saying.
     Done(Result<Option<Outcome>, Arc<io::Error>>),
@@ -138,7 +140,7 @@ impl RunningTurn {
             .wait_for(|state| !matches!(state, State::Starting))
             .await;
         match latest.as_deref() {
-            Ok(State::Active(_) | State::Done(Ok(_))) => Ok(()),
+            Ok(State::Active(_) | State::Finishing | State::Done(Ok(_))) => Ok(()),
             Ok(State::Done(Err(error))) => Err(io::Error::new(error.kind(), error.to_string())),
             _ => Err(io::Error::new(
                 ErrorKind::BrokenPipe,
@@ -175,6 +177,10 @@ impl RunningTurn {
 
     /// Whether the turn has ended (its end written), though the resident may
     /// not have heard yet.
+    pub(crate) fn is_finishing(&self) -> bool {
+        matches!(*self.state.borrow(), State::Finishing | State::Done(_))
+    }
+
     pub fn is_done(&self) -> bool {
         matches!(*self.state.borrow(), State::Done(_))
     }
@@ -255,6 +261,7 @@ async fn run<F, Fut>(
                     TurnEvent::Finished(result) => Some(result.outcome.clone()),
                     _ => None,
                 };
+                if last.is_some(){publish.send_replace(State::Finishing);}
                 let step = !native_steer && matches!(&update.event.event, TurnEvent::StepBoundary);
                 foreground.heard(&update.event.event);
                 moments.heard(&update.event.event);

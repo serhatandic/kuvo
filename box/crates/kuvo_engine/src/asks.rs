@@ -1,7 +1,7 @@
 //! Live questions and permissions from a conversation and its local descendants.
 
 use kuvo_os::timer_fires::{self, Timer};
-use std::{collections::BTreeSet, io, time::Duration};
+use std::{borrow::Cow, collections::BTreeSet, io, time::Duration};
 
 use http::{Method, StatusCode};
 use kuvo_protocol::routes::{
@@ -410,14 +410,22 @@ fn gone() -> Refusal {
     Refusal::new(StatusCode::NOT_FOUND, "It isn't waiting any more.")
 }
 
-fn relative<'a>(folder: &str, file: &'a str) -> &'a str {
-    if folder.is_empty() {
-        file
-    } else {
-        file.strip_prefix(folder.trim_end_matches('/'))
+fn relative<'a>(folder: &str, file: &'a str) -> Cow<'a, str> {
+    if !folder.is_empty() {
+        #[cfg(windows)]
+        if let Ok(rest) = std::path::Path::new(file).strip_prefix(folder)
+            && !rest.as_os_str().is_empty()
+        {
+            return Cow::Owned(rest.to_string_lossy().replace('\\', "/"));
+        }
+        if let Some(rest) = file
+            .strip_prefix(folder.trim_end_matches('/'))
             .and_then(|rest| rest.strip_prefix('/'))
-            .unwrap_or(file)
+        {
+            return Cow::Borrowed(rest);
+        }
     }
+    Cow::Borrowed(file)
 }
 
 fn outside(pattern: &str, home: &str) -> String {
@@ -601,11 +609,10 @@ impl Permission {
         command: Option<String>,
         for_conversation: bool,
     ) -> Ask {
-        let mut subject = self
-            .resources
-            .first()
-            .map_or("this", |first| relative(folder, first))
-            .to_owned();
+        let mut subject = self.resources.first().map_or_else(
+            || "this".into(),
+            |first| relative(folder, first).into_owned(),
+        );
         if self.resources.len() > 1 {
             subject.push_str(&format!(" and {} more", self.resources.len() - 1));
         }
