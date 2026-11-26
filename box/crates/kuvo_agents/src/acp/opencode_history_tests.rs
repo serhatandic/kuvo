@@ -65,3 +65,31 @@ async fn one_of_its_conversations_needs_opencode_to_be_taken() {
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
     assert!(store.read("ses_old").await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn its_words_are_read_in_order_without_taking_it_in() {
+    let home = home_with_two();
+    {
+        let db = Connection::open(home.path().join("data/opencode/opencode.db")).unwrap();
+        db.execute_batch(
+            "DELETE FROM session_message;
+             INSERT INTO session_message (id, session_id, type, seq, data) VALUES
+               ('msg_b', 'ses_old', 'assistant', 2, '{\"content\":[{\"type\":\"text\",\"text\":\"An answer.\"}]}'),
+               ('msg_a', 'ses_old', 'user', 1, '{\"text\":\"A question.\"}'),
+               ('msg_x', 'ses_old', 'user', 3, 'not json');",
+        )
+        .unwrap();
+    }
+    let store = SessionStore::new(home.path().join("agents/sessions"));
+    let history = OpenCodeHistory::new(home.path(), None, store.clone());
+    let rows = history.transcript("ses_old").await.unwrap().unwrap();
+    assert_eq!(
+        Value::Array(rows),
+        json!([
+            { "id": "msg_a", "type": "user", "text": "A question." },
+            { "id": "msg_b", "type": "assistant", "content": [{ "type": "text", "text": "An answer." }] },
+        ])
+    );
+    assert!(history.transcript("ses_unknown").await.unwrap().is_none());
+    assert!(store.read("ses_old").await.unwrap().is_none());
+}
