@@ -584,6 +584,7 @@ impl Listener {
     async fn adopt_child(&mut self, native: &str, call: &str) -> io::Result<()> {
         let input = self.projection_input(call);
         let task = Task {
+            requested_model: None,
             call: call.to_owned(),
             title: input["description"]
                 .as_str()

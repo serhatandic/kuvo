@@ -11,6 +11,7 @@ use std::{
 };
 
 mod activity;
+mod branch;
 pub mod carry;
 mod handover;
 mod line;
@@ -81,7 +82,11 @@ pub struct SessionStore {
     own_turns: crate::session::OwnTurns,
     /// The conversations an earlier resident may have left mid-turn, each repaired as its
     /// messages are first needed (`repair_when_needed`), not before.
-    unrepaired: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
+    unrepaired: std::sync::Arc<
+        std::sync::Mutex<
+            std::collections::BTreeMap<String, std::sync::Arc<tokio::sync::OnceCell<()>>>,
+        >,
+    >,
 }
 
 impl SessionStore {
@@ -109,20 +114,39 @@ impl SessionStore {
     /// The conversations `ids`, each repaired (`repair`) and its Codex citations read when its
     /// messages are first read or written: one nobody opens stays as it was.
     pub fn repair_when_needed(&self, ids: impl IntoIterator<Item = String>) {
-        self.unrepaired.lock().expect("unrepaired").extend(ids);
+        let mut pending = self.unrepaired.lock().expect("unrepaired");
+        for id in ids {
+            pending.entry(id).or_default();
+        }
     }
 
     /// The conversation `id`, if it's still waiting for that, repaired and its Codex citations
     /// read (`codex::read_kept_citations`), before its messages are used.
     async fn prepare(&self, id: &str) {
-        if !self.unrepaired.lock().expect("unrepaired").remove(id) {
+        let pending = self.unrepaired.lock().expect("unrepaired").get(id).cloned();
+        let Some(pending) = pending else {
             return;
-        }
-        if let Err(error) = self.repair(id).await {
-            eprintln!("Kuvo could not close the unfinished turn in {id}: {error}");
-        }
-        if let Err(error) = crate::codex::read_kept_citations(self, id).await {
-            eprintln!("Kuvo could not read Codex's citations in {id}: {error}");
+        };
+        pending
+            .get_or_init(|| async {
+                // Determine recency before repair writes an idle row and changes the file time.
+                if let Err(error) = self.recover_snapshots(id).await {
+                    eprintln!("Kuvo could not close the unfinished snapshots in {id}: {error}");
+                }
+                if let Err(error) = self.repair(id).await {
+                    eprintln!("Kuvo could not close the unfinished turn in {id}: {error}");
+                }
+                if let Err(error) = crate::codex::read_kept_citations(self, id).await {
+                    eprintln!("Kuvo could not read Codex's citations in {id}: {error}");
+                }
+            })
+            .await;
+        let mut pending_repairs = self.unrepaired.lock().expect("unrepaired");
+        if pending_repairs
+            .get(id)
+            .is_some_and(|current| std::sync::Arc::ptr_eq(current, &pending))
+        {
+            pending_repairs.remove(id);
         }
     }
 
@@ -410,8 +434,7 @@ impl SessionStore {
     }
 
     pub async fn delete(&self, id: &str) -> io::Result<bool> {
-        self.mutate_existing(id, sqlite::retire_agent_session)
-            .await
+        self.mutate_existing(id, sqlite::retire_agent_session).await
     }
 
     async fn mutate_existing(

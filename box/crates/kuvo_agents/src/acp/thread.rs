@@ -110,6 +110,10 @@ impl Conversation {
             },
         );
         let handed = Arc::new(Plain::new(Vec::new()));
+        let records = shared
+            .flavour
+            .record_brain()
+            .map(super::records::Records::new);
         tokio::spawn(
             Actor {
                 shared,
@@ -128,6 +132,7 @@ impl Conversation {
                 busy,
                 handed: handed.clone(),
                 active: None,
+                records,
                 own: None,
                 tasks: Vec::new(),
                 asks: JoinSet::new(),
@@ -377,6 +382,7 @@ struct Actor {
     busy: Arc<AtomicBool>,
     handed: Arc<Plain<Vec<Arc<dyn TurnSink>>>>,
     active: Option<Active>,
+    records: Option<super::records::Records>,
     own: Option<Own>,
     /// What it keeps going in the background, with when each started and its order.
     tasks: Vec<(Task, u64, WorkOrder)>,
@@ -444,7 +450,11 @@ impl Actor {
             }
         }
         self.shared.routes().remove(&self.session);
-        if let Some(process) = &self.process { process.touch(); } else { self.shared.note_activity(); }
+        if let Some(process) = &self.process {
+            process.touch();
+        } else {
+            self.shared.note_activity();
+        }
     }
 
     fn next_deadline(&self) -> Option<Instant> {
@@ -465,7 +475,11 @@ impl Actor {
     fn set_busy(&self) {
         let busy = self.active.is_some() || !self.tasks.is_empty();
         if self.busy.swap(busy, Ordering::Relaxed) != busy {
-            if let Some(process) = &self.process { process.touch(); } else { self.shared.note_activity(); }
+            if let Some(process) = &self.process {
+                process.touch();
+            } else {
+                self.shared.note_activity();
+            }
         }
     }
 
@@ -644,7 +658,11 @@ impl Actor {
                     model.to_owned(),
                 );
                 self.shared
-                    .process(&key, move || flavour.launch(&mode, &directory, &model), cancel)
+                    .process(
+                        &key,
+                        move || flavour.launch(&mode, &directory, &model),
+                        cancel,
+                    )
                     .await?
             }
         };
@@ -781,7 +799,9 @@ impl Actor {
         let mut mode = Self::mode(&input);
         let custom = sink.custom_subagents().await?;
         let flavour = self.shared.flavour.clone();
-        mode.custom = tokio::task::spawn_blocking(move || flavour.custom_subagents(&custom)).await?.unwrap_or_default();
+        mode.custom = tokio::task::spawn_blocking(move || flavour.custom_subagents(&custom))
+            .await?
+            .unwrap_or_default();
         let model = (self.shared.flavour).model_value(&input.model.provider, &input.model.id);
         let previous = self.native.clone();
         if let Err(error) = self.ensure_open(&model, &mode, &input.start_cancel).await {
@@ -928,7 +948,7 @@ impl Actor {
         if let Some(meta) = meta {
             params["_meta"] = meta;
         }
-        if let Some(mark) = flavour.record_mark(&native) {
+        if let Some(mark) = self.records.as_mut().map(|records| records.begin(&native)) {
             active.record = Some(Record {
                 mark,
                 sent: now(),
@@ -1011,7 +1031,11 @@ impl Actor {
             ..Active::new(input, sink, process.clone(), projection)
         });
         if let (Some(active), Some(sent)) = (self.active.as_mut(), note.sent_at)
-            && self.shared.flavour.record_mark(&native).is_some()
+            && self
+                .records
+                .as_mut()
+                .map(|records| records.begin(&native))
+                .is_some()
         {
             active.record = Some(Record {
                 mark: -1,
@@ -1044,6 +1068,15 @@ impl Actor {
         .await?;
         self.active = Some(Active {
             own: true,
+            record: self.records.as_mut().map(|records| {
+                records.begin(self.native.as_deref().unwrap_or_default());
+                Record {
+                    mark: i64::MAX,
+                    sent: now(),
+                    candidate: None,
+                    next: Instant::now() + RECORD_LOOK,
+                }
+            }),
             quiet: Some(Instant::now() + OWN_QUIET),
             ..Active::new(&input, sink, process, Projection::new(own.started, false))
         });
@@ -1140,7 +1173,9 @@ impl Actor {
         };
         if ours {
             match &update.update {
-                crate::acp::wire::Update::ConfigOptions(options) => self.setup.set("configOptions", options.clone()),
+                crate::acp::wire::Update::ConfigOptions(options) => {
+                    self.setup.set("configOptions", options.clone())
+                }
                 crate::acp::wire::Update::Mode(mode) => self.setup.set("kuvoMode", mode.clone()),
                 _ => {}
             }
@@ -1169,19 +1204,44 @@ impl Actor {
             let native = update.session.as_deref().unwrap_or("");
             let mut events = active.projection.child(native, &update.update);
             for event in &mut events {
-                if let TurnEvent::Tool { id, state: crate::session::ToolState::Running { input }, metadata, .. } = event {
-                    let handle = active.sink.subagent(crate::subagent::Task {
-                        call: id.clone(),
-                        title: input["description"].as_str().unwrap_or("A subagent's task").into(),
-                        prompt: input["prompt"].as_str().map(str::to_owned),
-                        agent: None,
-                        model: crate::session::ModelRef { provider: active.provider.clone(), id: active.model.clone(), variant: active.variant.clone() },
-                        background: false,
-                        messages: crate::subagent::Messages::unavailable(&active.provider),
-                    }).await?;
+                if let TurnEvent::Tool {
+                    id,
+                    state: crate::session::ToolState::Running { input },
+                    metadata,
+                    ..
+                } = event
+                {
+                    let handle = active
+                        .sink
+                        .subagent(crate::subagent::Task {
+                            requested_model: None,
+                            call: id.clone(),
+                            title: input["description"]
+                                .as_str()
+                                .unwrap_or("A subagent's task")
+                                .into(),
+                            prompt: input["prompt"].as_str().map(str::to_owned),
+                            agent: None,
+                            model: crate::session::ModelRef {
+                                provider: active.provider.clone(),
+                                id: active.model.clone(),
+                                variant: active.variant.clone(),
+                            },
+                            background: false,
+                            messages: crate::subagent::Messages::unavailable(&active.provider),
+                        })
+                        .await?;
                     metadata.insert("sessionID".into(), json!(handle.id()));
-                    active.projection.associate_child(native, handle.id().into());
-                    active.children.insert(native.into(), ChildLane { handle, projection: Projection::new(now(), false) });
+                    active
+                        .projection
+                        .associate_child(native, handle.id().into());
+                    active.children.insert(
+                        native.into(),
+                        ChildLane {
+                            handle,
+                            projection: Projection::new(now(), false),
+                        },
+                    );
                 }
             }
             if let Some(child) = active.children.get_mut(native) {
@@ -1723,7 +1783,12 @@ impl Actor {
         let name = self.shared.name();
         let outcome = match answer {
             Ok(result) => {
-                let usage = self.shared.flavour.answers_usage().then(|| wire::prompt_usage(&result)).flatten();
+                let usage = self
+                    .shared
+                    .flavour
+                    .answers_usage()
+                    .then(|| wire::prompt_usage(&result))
+                    .flatten();
                 if let Some(active) = &mut self.active {
                     active.answered = true;
                     active.projection.turn = usage;
@@ -1941,27 +2006,44 @@ impl Actor {
         Ok(())
     }
 
-    /// The agent's own record says this prompt is answered, twice running, though ACP hasn't (its
-    /// answer can go missing): the turn is over, and the next starts in another process.
+    /// The same reader discovers child steps and the prompt's own durable answer.
+    async fn read_children(&mut self) -> io::Result<()> {
+        let (Some(records), Some(active)) = (&mut self.records, &mut self.active) else {
+            return Ok(());
+        };
+        let native = self.native.as_deref().unwrap_or_default();
+        let model = crate::session::ModelRef {
+            provider: active.provider.clone(),
+            id: active.model.clone(),
+            variant: active.variant.clone(),
+        };
+        if records.poll(native, active.sink.as_ref(), &model).await? {
+            active.projection.external_tool();
+        }
+        Ok(())
+    }
     async fn look_at_record(&mut self) -> io::Result<()> {
-        let flavour = self.shared.flavour.clone();
-        let native = self.native.clone().unwrap_or_default();
-        let Some(active) = self.active.as_mut() else {
+        if let Some(record) = self
+            .active
+            .as_mut()
+            .and_then(|active| active.record.as_mut())
+        {
+            record.next = Instant::now() + RECORD_LOOK;
+        }
+        self.read_children().await?;
+        let (Some(active), Some(records)) = (&mut self.active, &self.records) else {
             return Ok(());
         };
         let Some(record) = active.record.as_mut() else {
             return Ok(());
         };
-        record.next = Instant::now() + RECORD_LOOK;
-        if active.stopping {
+        if active.stopping || active.own {
             return Ok(());
         }
-        let said = active.projection.said.clone();
-        let candidate = flavour.record_answer(
-            &native,
+        let candidate = records.answer(
             record.mark,
             record.sent,
-            &said,
+            &active.projection.said,
             active.projection.said_length,
         );
         if candidate.is_none() || candidate != record.candidate {
@@ -2010,6 +2092,15 @@ impl Actor {
         if matches!(outcome, Outcome::Interrupted) && self.carry_on().await? {
             return Ok(());
         }
+        // A fast native prompt may finish before its first record deadline.
+        if let Err(error) = self.read_children().await {
+            eprintln!("Reading Antigravity's child records: {error}");
+        }
+        if let Some(records) = self.records.as_mut()
+            && let Err(error) = records.end(&outcome).await
+        {
+            eprintln!("Finishing Antigravity's child records: {error}");
+        }
         let Some(mut active) = self.active.take() else {
             return Ok(());
         };
@@ -2039,13 +2130,23 @@ impl Actor {
             known: &self.known,
         };
         for (native, mut child) in active.children.drain() {
-            let cx = Context { native: &native, ..cx };
+            let cx = Context {
+                native: &native,
+                ..cx
+            };
             for event in child.projection.end(&cx) {
                 child.handle.event(event).await?;
             }
-            child.handle.finish(if !active.stopping && matches!(outcome, Outcome::Succeeded) {
-                Outcome::Succeeded
-            } else { Outcome::Interrupted }).await?;
+            child
+                .handle
+                .finish(
+                    if !active.stopping && matches!(outcome, Outcome::Succeeded) {
+                        Outcome::Succeeded
+                    } else {
+                        Outcome::Interrupted
+                    },
+                )
+                .await?;
         }
         let mut events = active.projection.end(&cx);
         if let Some(title) = self.own_title(&active.process).await {
@@ -2081,7 +2182,11 @@ impl Actor {
         }
         let native = self.native.clone()?;
         let params = json!({"cwd": self.directory});
-        let answer = process.rpc.request("session/list", Some(params), Some(STOP)).await.ok()?;
+        let answer = process
+            .rpc
+            .request("session/list", Some(params), Some(STOP))
+            .await
+            .ok()?;
         let title = wire::listed_title(&answer, &native)?;
         self.titled = true;
         Some(title)

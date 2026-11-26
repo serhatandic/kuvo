@@ -577,6 +577,15 @@ pub trait TurnSink: Send + Sync {
         Box::pin(async { Err(std::io::ErrorKind::Unsupported.into()) })
     }
 
+    fn resume_subagent<'a>(
+        &'a self,
+        _id: &'a str,
+        _turn: String,
+        _background: bool,
+    ) -> AdapterCall<'a, crate::subagent::ChildTurn> {
+        Box::pin(async { Err(std::io::ErrorKind::Unsupported.into()) })
+    }
+
     /// Apply resident policy before the adapter applies its native policy.
     /// This never creates an interactive ask. Set `native_plan` if the
     /// adapter enforces plan mode on its own.

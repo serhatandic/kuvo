@@ -225,9 +225,13 @@ impl Thread for Conversation {
             let conversation = self.clone();
             let send: crate::subagent::ChildSender = Box::new(move |prompt, resume| {
                 Box::pin(async move {
+                    let (reply, answer) = oneshot::channel();
                     conversation
-                        .send(|reply| Command::ChildPrompt(native, prompt, resume, reply))
+                        .commands
+                        .send(Command::ChildPrompt(native, prompt, resume, reply))
                         .await
+                        .map_err(|_| stopped())?;
+                    Ok(answer)
                 })
             });
             Ok(Some(send))
@@ -1706,6 +1710,7 @@ impl Actor {
         let handle = active
             .sink
             .subagent(crate::subagent::Task {
+                requested_model: None,
                 call: call.clone(),
                 title: input["description"]
                     .as_str()
