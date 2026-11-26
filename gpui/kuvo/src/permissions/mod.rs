@@ -110,11 +110,6 @@ impl HeadsUp {
         self.facts.as_ref().and_then(|facts| facts.name.clone()).unwrap_or_else(|| "Kuvo Helper".into()).into()
     }
 
-    /// Whether the box has answered at all.
-    pub fn read_yet(&self) -> bool {
-        self.facts.is_some()
-    }
-
     /// The permission System Settings was opened for, while it's asked for.
     pub fn asking(&self) -> Option<&str> {
         self.asking.as_deref()
@@ -492,7 +487,6 @@ impl HeadsUp {
 /// The step's body: each permission's row, and what went wrong, where something did.
 impl gpui::Render for HeadsUp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = cx.theme().colors.clone();
         let list: Vec<Permission> = self.list().to_vec();
         let rows: Vec<AnyElement> = list.iter().map(|permission| self.row(permission, cx)).collect();
         div()

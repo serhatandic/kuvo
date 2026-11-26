@@ -79,11 +79,6 @@ impl Relay {
         }
     }
 
-    /// Ends every connection.
-    pub fn drop_all(&self) {
-        self.state().at.clear();
-    }
-
     fn tell_gone(state: &mut RelayState, address: &Address, heard: HashSet<Address>, replaced: bool) {
         for device in heard {
             if let Some(other) = state.at.get_mut(&device) {

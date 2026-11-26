@@ -11,7 +11,7 @@ use gpui::{
     actions, div, px,
 };
 use kuvo_ui::{
-    ActiveTheme, Appearance, Button, IconName, StyledType, Theme, TypeSize,
+    ActiveTheme, Button, IconName, StyledType, Theme, TypeSize,
     backdrop::backdrop,
     theme::{radius, space},
 };
@@ -283,10 +283,6 @@ pub fn bind_keys(cx: &mut App) {
 /// Opens a gallery view showing one block.
 pub fn new_gallery(block: Block, chrome: bool, window: &mut Window, cx: &mut App) -> Entity<Gallery> {
     cx.new(|cx| Gallery::new(block, chrome, window, cx))
-}
-
-pub fn current_appearance(cx: &App) -> Appearance {
-    cx.theme().appearance
 }
 
 /// A page: a title and a line under it, then sections, centred like a settings page.

@@ -373,10 +373,6 @@ impl BotsView {
         (&self.line, &self.details)
     }
 
-    pub fn new_name_field(&self) -> &Entity<TextField> {
-        &self.new_name
-    }
-
     pub fn set_now(&mut self, now: f64) {
         self.now = Some(now);
     }

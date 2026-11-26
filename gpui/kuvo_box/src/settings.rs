@@ -1,8 +1,7 @@
 //! A box's settings, as each computer keeps its own (PROTOCOL.md): its engine's settings document
 //! (`kuvo/config`, changed a path at a time), what approval it starts conversations with
-//! (`kuvo/approval`), its sandbox (`kuvo/sandbox`) and the folders its agents may also write to
-//! (`kuvo/sandbox/allowed`), its browser's settings (`kuvo/browser/settings`), and the usage panel's
-//! settings shared by your computers, the usage notices among them
+//! (`kuvo/approval`), its sandbox (`kuvo/sandbox`), its browser's settings (`kuvo/browser/settings`),
+//! and the usage panel's settings shared by your computers, the usage notices among them
 //! (`kuvo/agents/api/kuvo/usage/settings`). This reads and changes them; the box decides what each
 //! means.
 
@@ -11,7 +10,6 @@ use serde_json::{Value, json};
 
 use crate::client::BoxClient;
 use crate::error::Result;
-use crate::paths::segment;
 use crate::transport::Request;
 
 fn with_method(method: &str, path: impl Into<String>, body: Value) -> Request {
@@ -139,32 +137,6 @@ impl Sandbox {
     }
 }
 
-/// Whose a folder the sandbox also lets agents write to is.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct AllowedOwner {
-    #[serde(default)]
-    pub kind: String,
-    #[serde(default)]
-    pub name: String,
-}
-
-/// A folder agents may also write to.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Allowed {
-    pub id: String,
-    pub path: String,
-    #[serde(default)]
-    pub project: Option<String>,
-    #[serde(default)]
-    pub owner: Option<AllowedOwner>,
-    /// When it was given (ms).
-    #[serde(default)]
-    pub at: Option<f64>,
-    /// The folder's gone since.
-    #[serde(default)]
-    pub gone: bool,
-}
-
 // MARK: The browser
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -239,36 +211,8 @@ impl BoxClient {
         self.get("kuvo/approval")
     }
 
-    /// Whether your other computers may start work here.
-    pub fn set_other_computers(&self, allowed: bool) -> Result<Approval> {
-        self.value(&with_method("PATCH", "kuvo/approval", json!({ "otherComputers": allowed })))
-    }
-
     pub fn sandbox(&self) -> Result<Sandbox> {
         self.get("kuvo/sandbox")
-    }
-
-    /// Does what the sandbox's button says, at the route the box named for it, then reads it again.
-    pub fn sandbox_action(&self, method: &str, path: &str) -> Result<Sandbox> {
-        self.done(&with_method(method, path, json!({})))?;
-        self.sandbox()
-    }
-
-    pub fn also_allowed(&self) -> Result<Vec<Allowed>> {
-        #[derive(Deserialize)]
-        struct Answer {
-            #[serde(default, deserialize_with = "crate::accounts::readable")]
-            allowed: Vec<Allowed>,
-        }
-        self.get::<Answer>("kuvo/sandbox/allowed").map(|answer| answer.allowed)
-    }
-
-    pub fn remove_allowed(&self, id: &str) -> Result<()> {
-        self.done(&Request::delete(format!("kuvo/sandbox/allowed/{}", segment(id))))
-    }
-
-    pub fn browser_settings(&self) -> Result<BrowserSettings> {
-        self.get("kuvo/browser/settings")
     }
 
     /// Changes some of the browser's settings (`{"searchEngine": "kagi"}`), answered whole.

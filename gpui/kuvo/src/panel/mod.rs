@@ -327,13 +327,9 @@ impl SidePanel {
         &self.search
     }
 
-    /// The conversation in view, and its folder (none: a session with no folder, or none open).
-    pub fn set_conversation(&mut self, key: Option<String>, place: Option<Place>, cx: &mut Context<Self>) {
-        self.set_conversation_on(key, place, None, cx);
-    }
-
-    /// The same, for a session on another of your computers: its tabs use `client`, that
-    /// computer's box.
+    /// The conversation in view, and its folder (none: a session with no folder, or none open),
+    /// on whichever of your computers it is: its tabs use `client`, that computer's box (none:
+    /// this window's own).
     pub fn set_conversation_on(&mut self, key: Option<String>, place: Option<Place>, client: Option<BoxClient>, cx: &mut Context<Self>) {
         let same_client = |conversation: Option<&Conversation>| match (conversation.and_then(|conversation| conversation.client.as_ref()), client.as_ref()) {
             (None, None) => true,

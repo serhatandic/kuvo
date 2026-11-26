@@ -25,16 +25,6 @@ pub struct HomeFolder {
     pub speaker: Speaker,
 }
 
-/// The app's own folder for its box (macOS).
-pub fn app_box_folder(home: &Path) -> PathBuf {
-    home.join("Library/Application Support/run.kuvo.code/box")
-}
-
-/// The home of its own a box keeps on any computer.
-pub fn own_home_folder(home: &Path) -> PathBuf {
-    home.join(".kuvo-code")
-}
-
 /// The kind a box in a home of its own recorded (`box/kind`: `mac` once this Mac's box moved
 /// there; none, or another word, is a machine's).
 pub fn recorded_kind(folder: &Path) -> Option<String> {

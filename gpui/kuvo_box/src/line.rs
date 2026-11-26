@@ -162,12 +162,6 @@ impl Line {
         self.silence().is_some_and(|silence| silence >= long)
     }
 
-    /// Whether the box is on a release from before the line (it's updating, or will catch up by
-    /// itself): what follows keeps what it had, and the computer is drawn as updating.
-    pub fn is_before_the_line(&self) -> bool {
-        self.state().before_the_line
-    }
-
     /// Whether it's been heard within `recent`.
     pub fn heard_within(&self, recent: Duration) -> bool {
         let state = self.state();
