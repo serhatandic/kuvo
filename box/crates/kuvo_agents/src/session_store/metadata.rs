@@ -333,7 +333,7 @@ impl SessionStore {
         tokio::task::spawn_blocking(move || {
             let transcript = folder.join(TRANSCRIPT);
             if transcript.try_exists()? {
-                let db = sqlite::open_index(&transcript, Duration::from_secs(1))
+                let db = sqlite::open_agent_index(&transcript, Duration::from_secs(1))
                     .map_err(io::Error::other)?;
                 let mut query = db
                     .prepare("SELECT body FROM message WHERE instr(body, ?1) > 0 ORDER BY position")
@@ -370,7 +370,7 @@ impl SessionStore {
             }
             let transcript = folder.join(TRANSCRIPT);
             if transcript.try_exists()? {
-                let db = sqlite::open_index(&transcript, Duration::from_secs(1))
+                let db = sqlite::open_agent_index(&transcript, Duration::from_secs(1))
                     .map_err(io::Error::other)?;
                 return db
                     .query_row(
@@ -408,7 +408,7 @@ impl SessionStore {
             };
             let transcript = folder.join(TRANSCRIPT);
             if transcript.try_exists()? {
-                let db = sqlite::open_index(&transcript, Duration::from_secs(1))
+                let db = sqlite::open_agent_index(&transcript, Duration::from_secs(1))
                     .map_err(io::Error::other)?;
                 let mut statement = db
                     .prepare("SELECT body FROM message WHERE instr(body, ?1) > 0")
@@ -444,7 +444,7 @@ impl SessionStore {
             if !file.try_exists()? {
                 return Ok(Vec::new());
             }
-            let db = sqlite::open_index(&file, Duration::from_secs(1)).map_err(io::Error::other)?;
+            let db = sqlite::open_agent_index(&file, Duration::from_secs(1)).map_err(io::Error::other)?;
             let mut statement = db.prepare(
                 "SELECT body FROM message WHERE substr(id, 1, length(?1)) = ?1 ORDER BY position",
             ).map_err(io::Error::other)?;

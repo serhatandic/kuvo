@@ -1997,6 +1997,39 @@ The portable transcript is streamed when packing: its hash is independent of
 SQLite layout. An origin missing in an older row is filled in a bounded page
 through the usual transcript projection, once per source computer.
 
+### Transcript retirement and account close ordering
+
+The Windows path-separator fix made five of the seven native move cases pass;
+the remaining two arrived but could not retire the source. A live diagnostic
+of the old binary identified the source resident itself holding the SQLite
+transcript file (not the native agent or its holder), with the handle released
+within about 160–220 ms. The old failure left the SQLite database, WAL and SHM
+files behind. A one-off diagnostic rerun reproduced the Codex case.
+
+All platforms now use one shared/exclusive transcript lease. History, header
+activity, Insights, Library/artifacts, backup export and the move export hold
+the shared lease for the SQLite connection's lifetime. Retirement drains those
+readers under an exclusive lease before removing the tree; new readers cannot
+open it while held. The lease files are runtime bookkeeping beside the session
+folders, not part of a portable conversation or backup. Move rollback uses the
+same retirement operation. A carry export opens its transcript read-only, not
+with the writer's migration path. Windows' existing bounded sharing-error
+retry also covers trees, for brief external file locks after the resident's
+readers are gone.
+
+Codex and ACP now close the particular native thread through their existing
+actors before the carry inventory is captured. Ordinary deletion also closes
+the conversation's native thread before retiring its records. The Codex
+round-trip move now asserts the source's native unsubscribe; the assertion
+passed on the reference and failed on the earlier Rust binary.
+
+Exact macOS guard on local main c139ce56d plus this change: workspace check
+(all targets), Bun check, engine-sessions 54/54, agents 12/12, agent-tools 4/4,
+session reads 11/11, children 9/9, repository Undo 3/3, seven native move cases
+7/7, Library transcript regression 1/1 and Insights transcript regressions 3/3.
+The optimized native Windows rebuild and direct storage lease test were
+queued; their results are recorded separately after running.
+
 The real side-answer case, separate from the deterministic reference comparison,
 passed on Mac on both Haiku 5.5 and GPT-6-Luna: the model read the exact codename
 from a saved transcript, and the original rows compared equal; Claude
