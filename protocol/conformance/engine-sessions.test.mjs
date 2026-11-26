@@ -1499,6 +1499,9 @@ for (const takes of [true, false]) {
       assert.deepEqual(pictures, [], JSON.stringify(parts));
       assert.ok(saved, words);
       assert.equal(fs.readFileSync(saved, "utf8"), "png");
+      // (Its note says to open the file, not that what's in it came with the message.)
+      assert.match(words, /Open these attached files with your tools if you need them:/, words);
+      assert.doesNotMatch(words, /in this message already/, words);
     }
   });
 }
