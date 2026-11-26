@@ -92,6 +92,17 @@ async function play(threadId, turnId, steps) {
     if (step === "stop") { await new Promise((resolve) => (running.stop = resolve)); return; }
     if (step.until) { await wait(step.until); continue; }
     if (step.end) { end = step.end; break; }
+    if (step.spawn) {
+      send({ method: "thread/started", params: { thread: { id: step.spawn, source: { subAgent: { thread_spawn: { parent_thread_id: threadId, depth: 1 } } }, canAcceptDirectInput: step.direct === true } } });
+      continue;
+    }
+    if (step.background) {
+      // The spawned thread can keep reporting after the parent's turn completes.
+      void wait(step.afterFile).then(() => {
+        for (const [method, params] of step.background) send({ method, params: fill(params) });
+      });
+      continue;
+    }
     // {terminals: [...], failsUntil?: file, endsWith?: file}: listed while the turn goes on and after.
     if (step.terminals) { terminals.set(threadId, step); continue; }
     const q = quirk(threadId);

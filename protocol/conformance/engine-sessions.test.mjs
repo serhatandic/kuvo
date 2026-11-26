@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { boxBinary, isolatedEnv, openLine, readJSON, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { git, sessionOf } from "./engine.mjs";
+import { allowFixtureGit, git, sessionOf } from "./engine.mjs";
 
 const vectors = JSON.parse(fs.readFileSync(new URL("../vectors/message-parts.json", import.meta.url)));
 
@@ -1177,6 +1177,7 @@ test("linked worktrees and their subfolders are filed under their project", { ti
   const linked = path.join(here.home, "linked-tree");
   const nested = path.join(linked, "nested");
   const env = isolatedEnv(path.dirname(here.home));
+  allowFixtureGit(env, here.env);
   write(path.join(project, "nested", "note.txt"), "Tracked.");
   git(env, project, "init", "-q");
   git(env, project, "add", "nested/note.txt");

@@ -91,11 +91,13 @@ part of the switch.
 - **MCP servers for other agents.** The box reads `box/opencode.json` and each project's own file
   itself, instead of asking OpenCode (`engine_servers.rs`). OAuth for a remote MCP server still
   goes through OpenCode, which starts only for that sign-in (decision 3).
-- **Bun.** Cursor's sidecar, package installs (`runtime_packages.rs:33,139`) and the released-Mac
-  stand-in run the pinned OpenCode binary as Bun (`BUN_BE_BUN=1`). Any of the three downloads the
-  pin on first need, through the agents' install route (`kuvo/agents/api/integration/:id/install`).
-  `kuvo_keeper::provision_pinned_engine` (`engine_pack.rs:38`) is exported (`lib.rs:24`) but
-  never called. It becomes that install step, or it goes.
+- **Bun.** Cursor no longer uses the 232 MB OpenCode binary as Bun (row 4.7f, done in 4.5): it
+  downloads its own small pinned Bun (`1.4.5`, 38–52 MB compressed per platform) on first Cursor
+  set-up or use, verified by SHA-256 and staged side by side under
+  `<home>/run/agents/programs/bun/v_<version>/` with OS file leases. Nothing downloads or starts
+  until Cursor is set up or used. Package installs for OpenCode and the released-Mac stand-in remain
+  as before; `kuvo_keeper::provision_pinned_engine` (`engine_pack.rs:38`) is exported (`lib.rs:24`)
+  but never called. It becomes that install step, or it goes.
 - **Usage and limits** stay in `kuvo_services` (5.4). OpenCode's usage and OpenCode Go limits are
   read from its database without starting it (`box/src/usage/usage.ts:943`,
   `engine-limits.ts:65`). ACP usage events from OpenCode turns aren't counted again.

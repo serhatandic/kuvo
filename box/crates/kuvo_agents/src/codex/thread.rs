@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::{
     sync::{Notify, mpsc, oneshot},
@@ -75,6 +76,9 @@ enum Command {
     Steer(String, Prompt, Reply<Steer>),
     Interrupt(String, Reply<()>),
     Resolve(SteerReceipt, Reply<Option<bool>>),
+    ChildRoute(String, Reply<Option<String>>),
+    ChildStop(String, Reply<bool>),
+    ChildPrompt(String, Prompt, crate::subagent::ResumeChild, Reply<bool>),
     Handover(Reply<()>),
     LetGo(TurnNote, Reply<()>),
     /// `signed_out`: its account signed out (a turn under way fails, as Codex stopped);
@@ -138,6 +142,7 @@ impl Conversation {
                 current,
                 handed,
                 active: None,
+                children: HashMap::new(),
                 asks: HashMap::new(),
                 replies: JoinSet::new(),
                 cards: HashMap::new(),
@@ -202,6 +207,32 @@ impl Thread for Conversation {
         })
     }
 
+    fn stop_child<'a>(&'a self, child: &'a str) -> AdapterCall<'a, bool> {
+        Box::pin(self.send(move |reply| Command::ChildStop(child.into(), reply)))
+    }
+
+    fn child_input<'a>(
+        &'a self,
+        child: &'a str,
+    ) -> AdapterCall<'a, Option<crate::subagent::ChildSender>> {
+        Box::pin(async move {
+            let Some(native) = self
+                .send(|reply| Command::ChildRoute(child.into(), reply))
+                .await?
+            else {
+                return Ok(None);
+            };
+            let conversation = self.clone();
+            let send: crate::subagent::ChildSender = Box::new(move |prompt, resume| {
+                Box::pin(async move {
+                    conversation
+                        .send(|reply| Command::ChildPrompt(native, prompt, resume, reply))
+                        .await
+                })
+            });
+            Ok(Some(send))
+        })
+    }
     /// Codex keeps a steered message's client ID in its thread once it takes it.
     fn resolve_steer(&self, receipt: SteerReceipt) -> AdapterCall<'_, Option<bool>> {
         Box::pin(self.send(|reply| Command::Resolve(receipt, reply)))
@@ -245,6 +276,7 @@ struct Loaded {
     tools: Option<String>,
     servers: String,
     compaction: String,
+    subagents: Map<String, Value>,
 }
 
 /// A turn under way: one of yours, and the native turns it takes (your answers to its questions
@@ -253,6 +285,7 @@ struct Active {
     id: String,
     sink: Arc<dyn TurnSink>,
     lane: Lane,
+    spawning: Vec<String>,
     input: TurnStart,
     /// Codex's turn, once it says.
     turn: Option<String>,
@@ -273,12 +306,67 @@ struct Active {
 /// What a turn starts with, for the native turns your answers start too.
 #[derive(Clone)]
 struct TurnStart {
+    provider: String,
     model: String,
     effort: Option<String>,
     plan: bool,
     auto: bool,
     approve_all: bool,
     compact: bool,
+}
+
+struct ChildLane {
+    call: String,
+    parent_turn: String,
+    turn_id: Option<String>,
+    handle: crate::subagent::ChildTurn,
+    lane: Lane,
+}
+
+fn child_messages(direct: Option<bool>, heard: bool) -> crate::subagent::Messages {
+    if direct == Some(true) {
+        return crate::subagent::Messages::Direct;
+    }
+    let note = match (direct, heard) {
+        (Some(false), _) => {
+            "Codex agents of this kind take messages only from the agent that started them."
+        }
+        (_, false) => "Codex hasn't said yet whether this agent takes messages.",
+        _ => {
+            "This Codex doesn't say whether its agents take messages: write to the conversation that started it."
+        }
+    };
+    crate::subagent::Messages::None { note: note.into() }
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct KnownSpawn {
+    call: String,
+    title: String,
+    #[serde(rename = "sessionID")]
+    session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    direct: Option<bool>,
+}
+fn known_spawn(state: &VendorState, native: &str) -> Option<KnownSpawn> {
+    serde_json::from_value(state.get("codexSubagents")?.get(native)?.clone()).ok()
+}
+fn remember_spawn(state: &mut VendorState, native: &str, known: KnownSpawn) -> io::Result<bool> {
+    let knowns = state.entry("codexSubagents").or_insert_with(|| json!({}));
+    if !knowns.is_object() {
+        *knowns = json!({});
+    }
+    let knowns = knowns.as_object_mut().expect("spawned agents");
+    let value = serde_json::to_value(known)?;
+    if knowns.get(native) == Some(&value) {
+        return Ok(false);
+    }
+    if !knowns.contains_key(native) && knowns.len() >= 100 {
+        if let Some(old) = knowns.keys().next().cloned() {
+            knowns.remove(&old);
+        }
+    }
+    knowns.insert(native.into(), value);
+    Ok(true)
 }
 
 struct Ask {
@@ -349,6 +437,7 @@ struct Actor {
     current: Arc<Plain<Option<(String, String)>>>,
     handed: Arc<Plain<Vec<Arc<dyn TurnSink>>>>,
     active: Option<Active>,
+    children: HashMap<String, ChildLane>,
     /// Codex's asks under way, by app-server and ID.
     asks: HashMap<(u64, String), Ask>,
     replies: JoinSet<Settled>,
@@ -475,6 +564,46 @@ impl Actor {
             Command::Resolve(receipt, reply) => {
                 let _ = reply.send(self.resolve(receipt).await);
             }
+            Command::ChildStop(child, reply) => {
+                let stop = if let Some((native, lane)) = self
+                    .children
+                    .iter()
+                    .find(|(_, lane)| lane.handle.id() == child)
+                    && let Some(turn) = lane.turn_id.as_ref()
+                    && let Some(server) = self.server.as_ref().filter(|server| !server.closed())
+                {
+                    server
+                        .rpc
+                        .request(
+                            "turn/interrupt",
+                            Some(json!({"threadId":native,"turnId":turn})),
+                            Some(STOP),
+                        )
+                        .await
+                        .is_ok()
+                } else {
+                    false
+                };
+                let _ = reply.send(Ok(stop));
+            }
+            Command::ChildRoute(child, reply) => {
+                let native = self
+                    .state
+                    .get("codexSubagents")
+                    .and_then(Value::as_object)
+                    .and_then(|map| {
+                        map.iter().find_map(|(native, value)| {
+                            let known = serde_json::from_value::<KnownSpawn>(value.clone()).ok()?;
+                            (known.session_id == child && known.direct == Some(true))
+                                .then(|| native.clone())
+                        })
+                    });
+                let _ = reply.send(Ok(native));
+            }
+            Command::ChildPrompt(native, prompt, resume, reply) => {
+                let result = self.child_prompt(&native, prompt, resume).await;
+                let _ = reply.send(result);
+            }
             Command::Handover(reply) => {
                 if let Some(server) = &self.server {
                     server
@@ -555,7 +684,12 @@ impl Actor {
             .collect::<Vec<_>>()
             .join("\n\n");
         let compaction = Compaction::read(self.shared.program.home.root());
-        let mut config = Map::new();
+        let subagents = sink.custom_subagents().await?;
+        let home = self.shared.program.home.root().to_owned();
+        let subagents = tokio::task::spawn_blocking(move || subagents.codex(&home))
+            .await?
+            .unwrap_or_default();
+        let mut config = subagents.clone();
         // Codex caps this at 90% of the model window. Without it, Codex chooses its limit.
         if let Compaction::At(tokens) = compaction {
             config.insert("model_auto_compact_token_limit".into(), json!(tokens));
@@ -629,6 +763,7 @@ impl Actor {
             tools: tools_key,
             servers: servers_key,
             compaction: compaction.id(),
+            subagents,
         };
         if self.native.is_some() && self.loaded && self.loaded_with.as_ref() == Some(&loaded) {
             return Ok(server);
@@ -705,6 +840,7 @@ impl Actor {
             ));
         }
         let start = TurnStart {
+            provider: input.model.provider.clone(),
             model: input.model.id.clone(),
             effort: input.model.variant.clone(),
             plan: input.plan,
@@ -769,6 +905,7 @@ impl Actor {
             id: id.clone(),
             sink,
             lane: Lane::new(&id, &start.model, start.compact),
+            spawning: Vec::new(),
             input: start,
             turn: None,
             from: None,
@@ -960,6 +1097,7 @@ impl Actor {
             id,
             sink,
             lane,
+            spawning: Vec::new(),
             input: start,
             turn,
             from: Some(note.from),
@@ -1035,6 +1173,9 @@ impl Actor {
                 self.loaded = false;
                 self.server = None;
                 self.terminals.reset();
+                for (_, child) in self.children.drain() {
+                    child.handle.finish(Outcome::Interrupted).await?;
+                }
                 self.route();
                 if self.active.as_ref().is_some_and(|active| active.stopping) {
                     return self.finish(Outcome::Interrupted).await;
@@ -1397,8 +1538,14 @@ impl Actor {
                     each.heard = true;
                 }
             }
-            "commandExecution" | "fileChange" | "mcpToolCall" | "dynamicToolCall" | "webSearch"
-            | "imageGeneration" | "imageView" | "collabAgentToolCall" => {
+            "commandExecution"
+            | "fileChange"
+            | "mcpToolCall"
+            | "dynamicToolCall"
+            | "webSearch"
+            | "imageGeneration"
+            | "imageView"
+            | "collabAgentToolCall" => {
                 self.turned_down = 0;
                 // (Reasoning doesn't let it go: it's what comes before the sleep that needs ending.)
                 self.answered.retain(|each| !each.heard);
@@ -1462,13 +1609,320 @@ impl Actor {
         self.native_turn(Some((text, files, message))).await
     }
 
+    async fn spawn_item(&mut self, method: &str, params: &Value) -> io::Result<()> {
+        let item = &params["item"];
+        let Some(id) = item["id"].as_str() else {
+            return Ok(());
+        };
+        let Some(active) = &mut self.active else {
+            return Ok(());
+        };
+        if item["type"] == "collabAgentToolCall" && item["tool"] == "spawnAgent" {
+            if !active.lane.has_tool(id) {
+                active.lane.notification("item/started", params);
+            }
+            if !active.spawning.iter().any(|call| call == id)
+                && !self
+                    .children
+                    .values()
+                    .any(|child| child.call == id && child.parent_turn == active.id)
+            {
+                active.spawning.push(id.into());
+            }
+            if let Some(native) = item["receiverThreadIds"]
+                .as_array()
+                .and_then(|list| list.first())
+                .and_then(Value::as_str)
+            {
+                self.link_spawned(native, Some(id)).await?;
+            }
+        } else if item["type"] == "subAgentActivity" {
+            let Some(native) = item["agentThreadId"].as_str() else {
+                return Ok(());
+            };
+            match item["kind"].as_str() {
+                Some("started") => {
+                    if !active.lane.has_tool(id) {
+                        active.lane.tool_start(
+                            id,
+                            "subagent",
+                            json!({"description":"A spawned agent's task","background":true}),
+                        );
+                    }
+                    self.link_spawned(native, Some(id)).await?;
+                    if let Some(active) = &mut self.active {
+                        active.lane.tool_succeeded(
+                            id,
+                            vec![crate::session::ToolOutput::Text("Started.".into())],
+                            None,
+                        );
+                    }
+                }
+                Some("completed" | "interrupted") => {
+                    if let Some(child) = self.children.remove(native) {
+                        child
+                            .handle
+                            .finish(if item["kind"] == "completed" {
+                                Outcome::Succeeded
+                            } else {
+                                Outcome::Interrupted
+                            })
+                            .await?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let _ = method;
+        Ok(())
+    }
+
+    async fn link_spawned(&mut self, native: &str, call: Option<&str>) -> io::Result<()> {
+        if self.children.contains_key(native) {
+            return Ok(());
+        }
+        let Some(active) = &mut self.active else {
+            return Ok(());
+        };
+        let Some(call) = call
+            .map(str::to_owned)
+            .or_else(|| active.spawning.first().cloned())
+        else {
+            return Ok(());
+        };
+        if let Some(known) = known_spawn(&self.state, native) {
+            active.spawning.retain(|waiting| waiting != &call);
+            active.lane.child_link(&call, &known.session_id);
+            return Ok(());
+        }
+        let Some(input) = active.lane.tool_input(&call).cloned() else {
+            return Ok(());
+        };
+        let model = crate::session::ModelRef {
+            provider: active.input.provider.clone(),
+            id: active.input.model.clone(),
+            variant: active.input.effort.clone(),
+        };
+        let handle = active
+            .sink
+            .subagent(crate::subagent::Task {
+                call: call.clone(),
+                title: input["description"]
+                    .as_str()
+                    .unwrap_or("A spawned agent's task")
+                    .into(),
+                prompt: input["prompt"].as_str().map(str::to_owned),
+                agent: None,
+                model,
+                background: true,
+                messages: child_messages(None, false),
+            })
+            .await?;
+        active.spawning.retain(|waiting| waiting != &call);
+        active.lane.child_link(&call, handle.id());
+        let lane = Lane::new(handle.id(), &active.input.model, false);
+        let known = KnownSpawn {
+            call: call.clone(),
+            title: input["description"]
+                .as_str()
+                .unwrap_or("A spawned agent's task")
+                .into(),
+            session_id: handle.id().into(),
+            direct: None,
+        };
+        if remember_spawn(&mut self.state, native, known)? {
+            active.sink.save_state(self.state.clone()).await?;
+        }
+        self.children.insert(
+            native.into(),
+            ChildLane {
+                call,
+                parent_turn: active.id.clone(),
+                turn_id: None,
+                handle,
+                lane,
+            },
+        );
+        self.set_busy();
+        Ok(())
+    }
+
+    async fn child_prompt(
+        &mut self,
+        native: &str,
+        prompt: Prompt,
+        resume: crate::subagent::ResumeChild,
+    ) -> io::Result<bool> {
+        let Some(known) =
+            known_spawn(&self.state, native).filter(|known| known.direct == Some(true))
+        else {
+            return Ok(false);
+        };
+        let Some(parent) = self.native.clone() else {
+            return Ok(false);
+        };
+        let server = match self.server.clone().filter(|server| !server.closed()) {
+            Some(server) => server,
+            None => self.shared.server().await?,
+        };
+        self.server = Some(server.clone());
+        self.route();
+        server.child_of(native, &parent);
+        let items = codex_input(&prompt.text, &prompt.files);
+        if let Some(turn) = self
+            .children
+            .get(native)
+            .and_then(|child| child.turn_id.as_ref())
+        {
+            match server.rpc.request("turn/steer",Some(json!({"threadId":native,"expectedTurnId":turn,"input":items,"clientUserMessageId":prompt.id})),Some(STEER)).await {
+                Ok(_)=>return Ok(true),
+                Err(Failure::Refused(_))=>{},
+                Err(_)=>return Ok(false),
+            }
+        }
+        let params = json!({"threadId":native,"input":items,"clientUserMessageId":prompt.id});
+        let turn = match server
+            .rpc
+            .request("turn/start", Some(params.clone()), Some(STEER))
+            .await
+        {
+            Ok(reply) => reply,
+            Err(Failure::Refused(_)) => {
+                if server
+                    .rpc
+                    .request(
+                        "thread/resume",
+                        Some(json!({"threadId":native,"excludeTurns":true})),
+                        Some(LOAD),
+                    )
+                    .await
+                    .is_err()
+                {
+                    return Ok(false);
+                }
+                match server
+                    .rpc
+                    .request("turn/start", Some(params), Some(STEER))
+                    .await
+                {
+                    Ok(reply) => reply,
+                    Err(_) => return Ok(false),
+                }
+            }
+            Err(_) => return Ok(false),
+        };
+        if let Some(old) = self.children.remove(native) {
+            old.handle.finish(Outcome::Succeeded).await?;
+        }
+        let handle = resume.start(prompt.id.clone()).await?;
+        let model = resume
+            .store
+            .read(handle.id())
+            .await?
+            .and_then(|header| {
+                header.into_fields()["model"]["id"]
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
+        let lane = Lane::new(handle.id(), &model, false);
+        self.children.insert(
+            native.into(),
+            ChildLane {
+                call: known.call,
+                parent_turn: self
+                    .active
+                    .as_ref()
+                    .map(|active| active.id.clone())
+                    .unwrap_or_default(),
+                turn_id: turn["turn"]["id"].as_str().map(str::to_owned),
+                handle,
+                lane,
+            },
+        );
+        self.set_busy();
+        Ok(true)
+    }
+    async fn child_notification(
+        &mut self,
+        native: &str,
+        method: &str,
+        params: &Value,
+    ) -> io::Result<()> {
+        let Some(child) = self.children.get_mut(native) else {
+            return Ok(());
+        };
+        if let Some(turn) = params["turn"]["id"]
+            .as_str()
+            .or_else(|| params["turnId"].as_str())
+        {
+            child.turn_id = Some(turn.into());
+        }
+        if method == "turn/started" {
+            child.lane.start_step();
+        } else {
+            child.lane.notification(method, params);
+        }
+        for event in child.lane.take() {
+            child.handle.event(event).await?;
+        }
+        if method == "turn/completed" {
+            let outcome = match params["turn"]["status"].as_str() {
+                Some("failed") => Outcome::Failed(failure(
+                    params["turn"]["error"]["message"]
+                        .as_str()
+                        .unwrap_or("The agent stopped with an error."),
+                )),
+                Some("interrupted") => Outcome::Interrupted,
+                _ => Outcome::Succeeded,
+            };
+            if let Some(child) = self.children.remove(native) {
+                child.handle.finish(outcome).await?;
+            }
+            self.set_busy();
+        }
+        Ok(())
+    }
+
     async fn notification(
         &mut self,
         method: &str,
         params: &Value,
         sequence: u64,
     ) -> io::Result<()> {
+        if method == "thread/started" {
+            if let Some(native) = params["thread"]["id"].as_str() {
+                if !self.children.contains_key(native) {
+                    self.link_spawned(native, None).await?;
+                }
+                if let Some(child) = self.children.get(native) {
+                    let direct = params["thread"]["canAcceptDirectInput"].as_bool();
+                    child.handle.messages(child_messages(direct, true)).await?;
+                    if let Some(mut known) = known_spawn(&self.state, native) {
+                        known.direct = direct;
+                        if remember_spawn(&mut self.state, native, known)? {
+                            if let Some(active) = &self.active {
+                                active.sink.save_state(self.state.clone()).await?;
+                            } else {
+                                child
+                                    .handle
+                                    .save_parent_state(
+                                        &self.session,
+                                        &self.shared.program.provider,
+                                        self.state.clone(),
+                                    )
+                                    .await?;
+                            }
+                        }
+                    }
+                }
+            }
+            return self.flush().await;
+        }
         let thread = params["threadId"].as_str();
+        if let Some(native) = thread.filter(|native| self.native.as_deref() != Some(*native)) {
+            return self.child_notification(native, method, params).await;
+        }
         if thread.is_none_or(|thread| self.native.as_deref() == Some(thread)) {
             self.terminals.heard(method, params, sequence);
         }
@@ -1544,6 +1998,7 @@ impl Actor {
             }
         }
         if matches!(method, "item/started" | "item/completed") {
+            self.spawn_item(method, params).await?;
             self.answers_on_item(method, &params["item"]).await?;
         }
         let Some(active) = self.active.as_mut() else {
@@ -1716,6 +2171,19 @@ impl Actor {
             self.set_busy();
             return Ok(());
         };
+        if !matches!(outcome, Outcome::Succeeded) {
+            let interrupted: Vec<_> = self
+                .children
+                .iter()
+                .filter(|(_, child)| child.parent_turn == active.id)
+                .map(|(native, _)| native.clone())
+                .collect();
+            for native in interrupted {
+                if let Some(child) = self.children.remove(&native) {
+                    child.handle.finish(Outcome::Interrupted).await?;
+                }
+            }
+        }
         if let (Some(server), Some(native)) = (&self.server, &self.native)
             && !server.closed()
         {
@@ -1993,8 +2461,11 @@ impl Actor {
     /// Its app-server is kept on for its turn, and for what it left running.
     fn set_busy(&self) {
         let open = self.server.as_ref().is_some_and(|server| !server.closed());
-        let working = self.active.is_some() || open && self.terminals.keeps_working();
-        if self.busy.swap(working, Ordering::Relaxed) != working { self.shared.note_activity(); }
+        let working = self.active.is_some()
+            || open && (self.terminals.keeps_working() || !self.children.is_empty());
+        if self.busy.swap(working, Ordering::Relaxed) != working {
+            self.shared.note_activity();
+        }
     }
 
     /// Lists what it left running again (after a turn, `initial`: never during one otherwise); while

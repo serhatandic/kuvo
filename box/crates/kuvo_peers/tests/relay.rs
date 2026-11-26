@@ -372,6 +372,25 @@ async fn the_relay_disappearing_is_reported_and_the_client_reconnects() {
 }
 
 #[tokio::test]
+async fn a_quiet_computer_sends_activity_well_before_the_relays_idle_window() {
+    let (_relay, mut wire) = TestRelay::connect().await;
+    // The relay checks for activity every 30 seconds. Do not send WebSocket pings here:
+    // a delayed pong (for example while local input is paused) must not be the only
+    // thing keeping this socket alive. Advance the clock without waiting in real time.
+    let expected = frames::relay_send(&keys::address_of(&RUST_SECRET), &[]);
+    for _ in 0..3 {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(12)).await;
+        tokio::time::resume();
+        // Only the loopback socket I/O uses real time; the heartbeat deadline has passed.
+        let echo = tokio::time::timeout(Duration::from_secs(3), wire.binary())
+            .await.expect("the quiet computer must send activity before the relay's 30-second check");
+        assert_eq!(echo, expected);
+        wire.send(echo).await;
+    }
+}
+
+#[tokio::test]
 async fn a_full_relay_event_queue_pauses_input_without_stopping_the_connection() {
     tokio::time::timeout(Duration::from_secs(10), async {
         let (mut relay, mut wire) = TestRelay::connect().await;

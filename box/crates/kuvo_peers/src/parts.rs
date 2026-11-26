@@ -31,6 +31,7 @@ pub struct Parts(VecDeque<Assembly>);
 
 struct Assembly {
     digest: String,
+    letter: String,
     pieces: Vec<Option<String>>,
     remaining: usize,
 }
@@ -47,7 +48,7 @@ impl Parts {
         let before = self
             .0
             .iter()
-            .position(|current| current.digest == part.whole);
+            .position(|current| current.digest == part.whole && current.letter == part.s);
         let index = match before {
             Some(index) if self.0[index].pieces.len() == part.of => index,
             _ => {
@@ -59,6 +60,7 @@ impl Parts {
                 }
                 self.0.push_back(Assembly {
                     digest: part.whole,
+                    letter: part.s,
                     pieces: vec![None; part.of],
                     remaining: part.of,
                 });
@@ -149,6 +151,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn durable_seat_mail_keeps_its_sender_and_letter_on_every_part() {
+        let value =
+            json!({"kind":"memory","memory":{"chat":"grp_a","transcript":"word ".repeat(35000)}});
+        let first = seat_mails(value.clone(), 42, Some("letter_one")).unwrap();
+        let second = seat_mails(value.clone(), 42, Some("letter_two")).unwrap();
+        assert!(first.len() > 1);
+        assert_eq!(first.len(), second.len());
+        let mut received = SeatParts::default();
+        assert!(received.take("peer_a", &first[0]).is_none());
+        assert!(received.take_with_id("peer_a", &first[0]).is_none());
+        for frame in &first[1..] {
+            assert!(received.take_with_id("peer_b", frame).is_none());
+        }
+        // Another letter may carry the same content. It cannot complete the
+        // other letter's partial assembly and acknowledge the wrong id.
+        for frame in &second[1..] {
+            assert!(received.take_with_id("peer_a", frame).is_none());
+        }
+        let mut complete = None;
+        for frame in &first[1..] {
+            if let Some(mail) = received.take_with_id("peer_a", frame) {
+                complete = Some(mail);
+            }
+        }
+        assert_eq!(complete, Some((value.clone(), Some("letter_one".into()))));
+        assert_eq!(
+            received.take_with_id("peer_a", &second[0]),
+            Some((value, Some("letter_two".into())))
+        );
+        let small = json!({"kind":"drop","seat":"ses_seat"});
+        let frame = seat_mails(small.clone(), 42, Some("letter_one"))
+            .unwrap()
+            .remove(0);
+        assert!(received.take("peer_a", &frame).is_none());
+        assert_eq!(
+            received.take_with_id("peer_a", &frame),
+            Some((small, Some("letter_one".into())))
+        );
+    }
+
+    #[test]
     fn quiet_work_queue_parts_mark_each_frame_and_keep_an_independent_assembly() {
         let small = json!({"act":{"method":"GET"}});
         let one = memory_work_queue_mails(small.clone(), 42).unwrap();
@@ -236,25 +279,56 @@ impl SeatParts {
         self.0.retain(|key, _| keep(key));
     }
     pub fn take(&mut self, sender: &str, envelope: &Envelope) -> Option<Value> {
-        if let Some(value) = envelope.0.get("seat") {
-            return value.is_object().then(|| value.clone());
-        }
-        let part: Part = serde_json::from_value(envelope.0.get("seatPart")?.clone()).ok()?;
-        // 18 base64url frames cover 512 KiB. An ordinary nondurable usage mail
-        // has no delivered-letter id.
-        if part.of > 18 || !part.s.is_empty() {
+        if envelope.0.contains_key("seatID") {
             return None;
         }
-        let bytes = self.0.entry(sender.into()).or_default().add(part)?;
+        if envelope
+            .0
+            .get("seatPart")
+            .and_then(|p| p.get("s"))
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.is_empty())
+        {
+            return None;
+        }
+        self.take_with_id(sender, envelope).map(|(value, _)| value)
+    }
+    pub fn take_with_id(
+        &mut self,
+        sender: &str,
+        envelope: &Envelope,
+    ) -> Option<(Value, Option<String>)> {
+        if let Some(value) = envelope.0.get("seat") {
+            let id = envelope
+                .0
+                .get("seatID")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            return value.is_object().then(|| (value.clone(), id));
+        }
+        let part: Part = serde_json::from_value(envelope.0.get("seatPart")?.clone()).ok()?;
+        if part.of > 18 {
+            return None;
+        }
+        let id = (!part.s.is_empty()).then(|| part.s.clone());
+        let scope = sender.to_owned();
+        let bytes = self.0.entry(scope).or_default().add(part)?;
         if bytes.len() > 512 * 1024 {
             return None;
         }
-        serde_json::from_slice::<Value>(&bytes)
-            .ok()
-            .filter(Value::is_object)
+        Some((
+            serde_json::from_slice::<Value>(&bytes)
+                .ok()
+                .filter(Value::is_object)?,
+            id,
+        ))
     }
 }
+
 pub fn usage_seat_mails(payload: Value, at: i64) -> Option<Vec<Envelope>> {
+    seat_mails(payload, at, None)
+}
+pub fn seat_mails(payload: Value, at: i64, id: Option<&str>) -> Option<Vec<Envelope>> {
     let json = ordinary(&payload);
     if json.len() > 512 * 1024 {
         return None;
@@ -267,13 +341,23 @@ pub fn usage_seat_mails(payload: Value, at: i64) -> Option<Vec<Envelope>> {
         )
     };
     if json.len() <= 48_000 {
-        return Some(vec![mail("seat", payload)]);
+        let mut envelope = mail("seat", payload);
+        if let Some(id) = id {
+            envelope.0.insert("seatID".into(), id.into());
+        }
+        return Some(vec![envelope]);
     }
     let parts = split(json.as_bytes())?;
     Some(
         parts
             .iter()
-            .map(|part| mail("seatPart", serde_json::to_value(part).expect("seat part")))
+            .map(|part| {
+                let mut value = serde_json::to_value(part).expect("seat part");
+                if let Some(id) = id {
+                    value["s"] = id.into();
+                }
+                mail("seatPart", value)
+            })
             .collect(),
     )
 }

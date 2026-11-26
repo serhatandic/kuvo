@@ -11,6 +11,7 @@ use kuvo_agents::{
     acp::AcpFactory,
     claude::{ClaudeFactory, adopt_console_folder},
     codex::CodexFactory,
+    cursor::CursorFactory,
     resident::ResidentAgents,
     roster::Factory,
     runtime::Runtime,
@@ -39,6 +40,7 @@ pub(super) mod rows;
 pub(super) mod sessions;
 pub(super) mod shells;
 pub(super) mod tools;
+pub(super) mod side_questions;
 pub(super) mod turns;
 
 /// What a resident making way leaves for the next about the coding agents'
@@ -108,11 +110,16 @@ pub(super) async fn factories(
     let opencode: Arc<dyn Factory> = Arc::new(
         kuvo_agents::opencode::OpenCodeFactory::new(home.clone(), opencode).with_feed(feed.clone()),
     );
+    let cursor: Arc<dyn Factory> = Arc::new(
+        CursorFactory::new(home.clone(), binary.clone(), Some(relay.clone()))
+            .with_feed(feed.clone()),
+    );
     let claude: Arc<dyn Factory> =
         Arc::new(ClaudeFactory::new(home, binary).with_feed(feed.clone()));
     HashMap::from([
         (AgentKind::Claude, claude),
         (AgentKind::Codex, codex),
+        (AgentKind::Cursor, cursor),
         (AgentKind::Grok, grok),
         (AgentKind::Antigravity, antigravity),
         (AgentKind::OpenCode, opencode),

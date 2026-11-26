@@ -1,6 +1,7 @@
 //! Claude Code's command line and stream-json protocol.
 
 mod diagnostic;
+mod generate;
 mod grants;
 mod model;
 mod owned_paths;
@@ -171,6 +172,67 @@ impl Claude {
 }
 
 impl Agent for Claude {
+    fn conversation_files(
+        &self,
+        directory: &std::path::Path,
+        metadata: &serde_json::Value,
+        state: &crate::session::VendorState,
+    ) -> crate::native_carry::Inventory {
+        self.program
+            .config_home(directory)
+            .map_or(crate::native_carry::Inventory::Missing, |home| {
+                crate::native_carry::claude_files(&home, directory, metadata, state)
+            })
+    }
+    fn conversation_item(
+        &self,
+        directory: &std::path::Path,
+        _: &serde_json::Value,
+        state: &crate::session::VendorState,
+        name: &str,
+    ) -> Option<std::path::PathBuf> {
+        let native = state.get("claudeSession")?.as_str()?;
+        if name.strip_suffix(".jsonl").unwrap_or(name) != native {
+            return None;
+        }
+        crate::native_carry::claude_place(&self.program.config_home(directory)?, directory, name)
+    }
+    fn conversation_roots(&self, directory: &std::path::Path) -> Vec<std::path::PathBuf> {
+        self.program
+            .config_home(directory)
+            .into_iter()
+            .map(|home| home.join("projects"))
+            .collect()
+    }
+    fn conversation_memory(
+        &self,
+        directory: &std::path::Path,
+        metadata: &serde_json::Value,
+        _: &crate::session::VendorState,
+    ) -> Option<(std::path::PathBuf, bool)> {
+        Some(crate::native_carry::claude_memory(
+            &self.program.config_home(directory)?,
+            directory,
+            metadata,
+        ))
+    }
+
+    fn can_generate(&self) -> bool {
+        true
+    }
+
+    fn generate<'a>(
+        &'a self,
+        prompt: &'a str,
+        model: Option<&'a crate::session::ModelRef>,
+    ) -> AdapterCall<'a, String> {
+        Box::pin(generate::answer(
+            self.program.clone(),
+            prompt.to_owned(),
+            model.cloned(),
+        ))
+    }
+
     fn plan_sign_in(&self) -> BoxFuture<'_, Option<(String, String)>> {
         Box::pin(self.program.plan_sign_in())
     }
@@ -347,6 +409,25 @@ impl Agent for Claude {
                 self.models.clear().await;
             }
             Ok(status)
+        })
+    }
+
+    fn concrete_model<'a>(&'a self, model: &'a str) -> AdapterCall<'a, Option<String>> {
+        Box::pin(async move {
+            if model != "default" {
+                return Ok(None);
+            }
+            let models = self.models.refresh(self.program.clone()).await?;
+            if models.models.iter().any(|candidate| candidate.id == model) {
+                return Ok(None);
+            }
+            Ok(models
+                .models
+                .into_iter()
+                .find(|candidate| {
+                    !candidate.provisional && candidate.aliases.iter().any(|alias| alias == model)
+                })
+                .map(|candidate| candidate.id))
         })
     }
 
@@ -531,9 +612,10 @@ impl Adoption for Claude {
                 &record.program,
             );
             let program = (!outdated).then_some(self.program.updates());
-            threads
-                .held
-                .insert(session.into(), thread::Recovery::new(controller, note, program));
+            threads.held.insert(
+                session.into(),
+                thread::Recovery::new(controller, note, program),
+            );
             Ok(())
         })
     }

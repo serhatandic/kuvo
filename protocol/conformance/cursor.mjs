@@ -1,0 +1,366 @@
+// A scripted stand-in for `@cursor/sdk` that both boxes run: accounts, browser sign-in, API key
+// sign-in, model catalog, streaming turns, tools, Stop, model switch, steering and asks.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  boxBinary, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, until, write,
+} from "./adapter.mjs";
+import { headers, settingsEngine, startClaudeBridge, stopFixtureHolders, transcript } from "./claude.mjs";
+
+export const CURSOR_PROVIDER = "cursor";
+export const CURSOR_SDK_VERSION = "1.0.35";
+
+/** Resolve a real Bun binary when available, or write a small Node shim for environments without Bun. */
+export function resolveCursorBun(binDir) {
+  if (process.env.KUVO_CURSOR_BUN && fs.existsSync(process.env.KUVO_CURSOR_BUN)) {
+    return process.env.KUVO_CURSOR_BUN;
+  }
+  const homeBun = path.join(os.homedir(), ".bun", "bin", process.platform === "win32" ? "bun.exe" : "bun");
+  if (fs.existsSync(homeBun)) return homeBun;
+  for (const dir of (process.env.PATH || "").split(path.delimiter)) {
+    if (!dir) continue;
+    const candidate = path.join(dir, process.platform === "win32" ? "bun.exe" : "bun");
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  fs.mkdirSync(binDir, { recursive: true });
+  if (process.platform === "win32") {
+    const shim = path.join(binDir, "cursor-bun-shim.cmd");
+    fs.writeFileSync(
+      shim,
+      `@echo off\r\n:loop\r\nif "%~1"=="" goto run\r\nif /I "%~1"=="--config" (shift & shift & goto loop)\r\nif /I "%~1"=="--no-env-file" (shift & goto loop)\r\necho %~1 | findstr /B /C:"--config=" >nul && (shift & goto loop)\r\n:run\r\n"${process.execPath}" "%~1"\r\n`,
+    );
+    return shim;
+  }
+  const shim = path.join(binDir, "cursor-bun-shim");
+  fs.writeFileSync(
+    shim,
+    `#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in --config=*|--no-env-file) shift ;; *) break ;; esac; done\nexec '${process.execPath.replace(/'/g, "'\\''")}' "$@"\n`,
+    { mode: 0o755 },
+  );
+  return shim;
+}
+
+/**
+ * Stand-in `@cursor/sdk` written into `<home>/agents/runtime/cursor/node_modules/@cursor/sdk/`.
+ * Both the TypeScript reference (`deps.ts`) and the Rust box (`RuntimePackages`) load it directly.
+ */
+export function writeStandInCursorSdk(home, controlDir) {
+  const sdkDir = path.join(home, "agents", "runtime", "cursor", "node_modules", "@cursor", "sdk");
+  fs.mkdirSync(sdkDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(sdkDir, "package.json"),
+    JSON.stringify({ name: "@cursor/sdk", version: CURSOR_SDK_VERSION, type: "module", main: "index.js" }),
+  );
+  const rootLit = JSON.stringify(controlDir);
+  const code = `import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+const root = ${rootLit};
+const heardFile = join(root, "cursor-heard.jsonl");
+const scriptFile = join(root, "cursor-script.json");
+const log = (entry) => {
+  mkdirSync(root, { recursive: true });
+  appendFileSync(heardFile, JSON.stringify({ pid: process.pid, ...entry }) + "\\n");
+};
+const readJson = (file, fallback) => {
+  try { return JSON.parse(readFileSync(file, "utf8")); } catch { return fallback; }
+};
+const waitFile = (name, signal) => new Promise((resolve) => {
+  const check = () => {
+    if (signal?.aborted) return resolve("aborted");
+    if (existsSync(join(root, name))) return resolve("ready");
+    setTimeout(check, 20);
+  };
+  check();
+});
+
+log({ loaded: true });
+
+export class AuthenticationError extends Error {
+  constructor(message = "Invalid API key") {
+    super(message);
+    this.name = "AuthenticationError";
+    this.status = 401;
+  }
+}
+
+export class InMemoryCredentialStore {
+  #creds = null;
+  async load() { return this.#creds; }
+  async save(creds) { this.#creds = creds; }
+}
+
+export class FileCredentialStore {
+  constructor(file) { this.file = file; }
+  async load() {
+    try { return JSON.parse(readFileSync(this.file, "utf8")); } catch { return undefined; }
+  }
+  async save(creds) {
+    mkdirSync(dirname(this.file), { recursive: true });
+    writeFileSync(this.file, JSON.stringify(creds, null, 2));
+  }
+}
+
+export class JsonlLocalAgentStore {
+  constructor(storeRoot) { this.root = storeRoot; }
+}
+
+export const Cursor = {
+  async me({ apiKey }) {
+    log({ op: "me", apiKey });
+    if (apiKey === "bad-key") throw new AuthenticationError("Cursor rejected that API key.");
+    return { userEmail: apiKey === "key-browser-1" ? "browser@cursor.test" : "fixture@cursor.test" };
+  },
+  models: {
+    async list({ apiKey }) {
+      log({ op: "models", apiKey });
+      if (apiKey === "bad-key") throw new AuthenticationError("Unauthorized");
+      return [
+        { id: "default", displayName: "Auto" },
+        {
+          id: "composer-2",
+          displayName: "Composer 2",
+          parameters: [{ id: "reasoning_effort", values: [{ value: "low" }, { value: "high" }] }],
+        },
+        {
+          id: "cursor-fast",
+          displayName: "Cursor Fast",
+          parameters: [{ id: "effort", values: [{ value: "medium" }] }],
+        },
+      ];
+    },
+  },
+  auth: {
+    async login({ openBrowser, store, signal, apiKeyName, onLoginUrl }) {
+      log({ op: "login", openBrowser: Boolean(openBrowser), apiKeyName });
+      onLoginUrl?.("https://cursor.example.test/login?kuvo=1");
+      const why = await waitFile("login-complete", signal);
+      if (why === "aborted") {
+        log({ op: "login-cancelled" });
+        throw new Error("Cancelled.");
+      }
+      await store.save({
+        version: 1,
+        backendUrl: "https://api2.cursor.sh",
+        apiKey: "key-browser-1",
+        createdAtMs: Date.now(),
+      });
+    },
+  },
+};
+
+export async function createAgentPlatform() {
+  return { prewarmLocalWorkspace: async () => undefined };
+}
+
+let nextAgent = 1;
+const makeAgent = (agentId, options) => ({
+  agentId,
+  close() { log({ op: "close", agentId }); },
+  async send(message, sendOptions) {
+    const text = typeof message === "string" ? message : message?.text ?? "";
+    log({
+      op: "send",
+      agentId,
+      text,
+      hasImages: Array.isArray(message?.images) ? message.images.length : 0,
+      model: sendOptions?.model,
+      mode: sendOptions?.mode,
+      autoReview: options?.local?.autoReview,
+      sandbox: options?.local?.sandboxOptions?.enabled,
+    });
+    const scripts = readJson(scriptFile, {});
+    const entry = Object.entries(scripts).find(([key]) => text.includes(key))?.[1];
+    const spec = Array.isArray(entry) ? { steps: entry } : (entry ?? {
+      steps: [{ type: "text-delta", text: "Cursor reply." }],
+      result: { status: "finished" },
+    });
+    let cancelled = false;
+    let releaseHang = null;
+    const cancelSignal = { get aborted() { return cancelled; } };
+    const runPromise = (async () => {
+      for (const step of spec.steps ?? []) {
+        if (cancelled) return { status: "cancelled" };
+        if (step === "hang") {
+          await new Promise((resolve) => { releaseHang = resolve; });
+          if (cancelled) return { status: "cancelled" };
+          continue;
+        }
+        if (step?.until) {
+          const res = await waitFile(step.until, cancelSignal);
+          if (res === "aborted") return { status: "cancelled" };
+          continue;
+        }
+        if (step?.wait) {
+          await new Promise((resolve) => setTimeout(resolve, step.wait));
+          continue;
+        }
+        await sendOptions.onDelta({ update: step });
+      }
+      if (cancelled) return { status: "cancelled" };
+      return spec.result ?? { status: "finished" };
+    })();
+    return {
+      wait: () => runPromise,
+      cancel: async () => {
+        cancelled = true;
+        log({ op: "cancel", agentId });
+        releaseHang?.();
+      },
+    };
+  },
+});
+
+export const Agent = {
+  async create(options) {
+    const agentId = "cursor-agent-" + nextAgent++;
+    log({
+      op: "create",
+      agentId,
+      mode: options?.mode,
+      autoReview: options?.local?.autoReview,
+      sandbox: options?.local?.sandboxOptions?.enabled,
+      cwd: options?.local?.cwd,
+      agents: options?.agents,
+    });
+    return makeAgent(agentId, options);
+  },
+  async resume(id, options) {
+    log({
+      op: "resume",
+      agentId: id,
+      agents: options?.agents,
+      mode: options?.mode,
+      autoReview: options?.local?.autoReview,
+      sandbox: options?.local?.sandboxOptions?.enabled,
+    });
+    return makeAgent(id, options);
+  },
+};
+`;
+  fs.writeFileSync(path.join(sdkDir, "index.js"), code);
+}
+
+export function seedCursorAuth(home, apiKey = "key-fixture-1") {
+  write(
+    path.join(home, "agents", "cursor", "auth.json"),
+    JSON.stringify({ version: 1, backendUrl: "https://api2.cursor.sh", apiKey, createdAtMs: Date.now() }),
+  );
+}
+
+export function seedCursorSession(home, id, { directory = home, model = "composer-2", variant, permissions, state } = {}) {
+  write(
+    path.join(home, "agents/sessions", id, "session.json"),
+    JSON.stringify({
+      id,
+      title: "Cursor fixture",
+      projectID: "fixture",
+      agent: "build",
+      ...(permissions && { permissions }),
+      location: { directory },
+      model: { providerID: CURSOR_PROVIDER, id: model, ...(variant && { variant }) },
+      time: { created: 1, updated: 1 },
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    }),
+  );
+  if (state) {
+    write(
+      path.join(home, "agents/sessions", id, "agent.json"),
+      JSON.stringify({ threads: { [CURSOR_PROVIDER]: { state } } }),
+    );
+  }
+}
+
+/** One resident (and, for the TS reference, its bridge) running against the stand-in Cursor SDK. */
+export async function scriptedCursor({ signedIn = true, installSdk = true, extraEnv = {} } = {}) {
+  const binary = boxBinary();
+  const root = scratch();
+  const home = path.join(root, "box");
+  const relay = await localRelay();
+  privateHome(home);
+  const base = isolatedEnv(root);
+  const control = path.join(root, "control");
+  fs.mkdirSync(control, { recursive: true });
+  if (installSdk) writeStandInCursorSdk(home, control);
+  if (signedIn) seedCursorAuth(home);
+  const bunPath = resolveCursorBun(path.join(root, "bin"));
+  const system = process.platform === "win32" ? path.join(base.SystemRoot, "System32") : "/usr/bin:/bin";
+  const env = {
+    ...base,
+    CODEX_HOME: path.join(base.HOME, ".codex"),
+    GROK_HOME: path.join(base.HOME, ".grok"),
+    CLAUDE_CONFIG_DIR: path.join(base.HOME, ".claude"),
+    KUVO_CURSOR_BUN: bunPath,
+    KUVO_TEST_PRICE_FEEDS: "off",
+    KUVO_TEST_PATH_ONLY: "1",
+    KUVO_SANDBOX: "off",
+    PATH: system,
+    ...extraEnv,
+  };
+  write(path.join(home, "folder-version.json"), '{"version":23}\n');
+  write(path.join(home, "box", "opencode.json"), "{}\n");
+  const engine = binary.typescript ? await settingsEngine(home) : undefined;
+  const heardFile = path.join(control, "cursor-heard.jsonl");
+  const scriptFile = path.join(control, "cursor-script.json");
+  const scripts = {};
+  let bridge, resident, listener;
+  const fixture = {
+    binary, home, env, root: base.HOME, control, bunPath,
+    get listener() { return listener; },
+    async start() {
+      bridge = await startClaudeBridge(binary, home, env, { engine });
+      resident = startBox({ binary, home, env, relay });
+      listener = await resident.ready();
+      return listener;
+    },
+    async stop() {
+      await resident?.stop();
+      await bridge?.stop();
+      resident = bridge = undefined;
+    },
+    async close() {
+      await fixture.stop();
+      await stopFixtureHolders(home);
+      await relay.close();
+      await engine?.close();
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    },
+    log: () => [resident?.log(), bridge?.log()].filter(Boolean).join("\n"),
+    script(matchText, spec) {
+      scripts[matchText] = spec;
+      write(scriptFile, JSON.stringify(scripts));
+    },
+    go: (name) => write(path.join(control, name), ""),
+    heard: () => (fs.existsSync(heardFile)
+      ? fs.readFileSync(heardFile, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line))
+      : []),
+    sent: () => fixture.heard().filter((e) => e.op === "send"),
+    cancels: () => fixture.heard().filter((e) => e.op === "cancel"),
+    seed: (id, options) => seedCursorSession(home, id, options),
+    route: (id) => `kuvo/agents/api/session/${id}`,
+    async prompt(id, text) {
+      const answer = await request(listener, "POST", fixture.route(id) + "/prompt", {
+        id: `msg_${id.replace(/^ses_/, "")}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+        text,
+      }, headers, 45000);
+      assert.equal(answer.status, 200, answer.text);
+    },
+    rows: (id) => transcript(listener, fixture.route(id)),
+    async idles(id, count = 1, why = "Cursor turn never ended.") {
+      let rows = [];
+      return until(async () => {
+        rows = await fixture.rows(id);
+        return rows.filter((row) => row.type === "idle").length >= count && rows;
+      }, () => [why, JSON.stringify(rows.slice(-4)), JSON.stringify(fixture.heard().slice(-8)), fixture.log()].join("\n"), 25000);
+    },
+    async interrupt(id) {
+      const answer = await request(listener, "POST", fixture.route(id) + "/interrupt", {}, headers, 20000);
+      assert.equal(answer.status, 200, answer.text);
+    },
+    saved: (id) => readJSON(path.join(home, "agents/sessions", id, "session.json")),
+  };
+  return fixture;
+}

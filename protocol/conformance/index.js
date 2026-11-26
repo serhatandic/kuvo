@@ -16,6 +16,7 @@ const areas = new Map([
   ["agents-claude-turns", "./agents-claude-turns.test.mjs"],
   ["agents-codex", "./agents-codex.test.mjs"],
   ["agents-codex-live", "./agents-codex-live.test.mjs"],
+  ["agents-cursor", "./agents-cursor.test.mjs"],
   ["agents-grok", "./agents-grok.test.mjs"],
   ["agents-antigravity", "./agents-antigravity.test.mjs"],
   ["agents-antigravity-live", "./agents-antigravity-live.test.mjs"],
@@ -28,6 +29,10 @@ const areas = new Map([
   ["agents-updates", "./agents-updates.test.mjs"],
   ["agents-session-reads", "./agents-session-reads.test.mjs"],
   ["agents-subagents", "./agents-subagents.test.mjs"],
+  ["agents-custom-subagents", "./agents-custom-subagents.test.mjs"],
+  ["agents-side-questions", "./agents-side-questions.test.mjs"],
+  ["agents-side-questions-live", "./agents-side-questions-live.test.mjs"],
+  ["agents-undo", "./agents-undo.test.mjs"],
   ["agent-accounts", "./agent-accounts.test.mjs"],
   ["agent-sessions", "./agent-sessions.test.mjs"],
   ["agent-turn-fixture", "./agent-turn-fixture.test.mjs"],
@@ -64,6 +69,8 @@ const areas = new Map([
   // Bots, wake-ups and work: their route scenarios (`bots.json` and `wakes.json`).
   ["bots", "./routes.test.mjs"],
   ["bots-held", "./bots-held.test.mjs"],
+  ["groups", "./groups.test.mjs"],
+  ["groups-live", "./groups-live.test.mjs"],
 ]);
 const area = process.env.KUVO_CONFORMANCE_AREA;
 if (!area) {

@@ -7,7 +7,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { isolatedEnv, readJSON, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { git } from "./engine.mjs";
+import { allowFixtureGit, git } from "./engine.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const model = { providerID: "grok-cli", id: "acp-test" };
@@ -17,6 +17,7 @@ async function computerFor(t, name) {
   const { computer } = await bench(t, { agents: true });
   const here = await computer(name);
   const env = isolatedEnv(path.dirname(here.home));
+  allowFixtureGit(env, here.env);
   let record;
   const tools = {
     here, env, home: here.home,

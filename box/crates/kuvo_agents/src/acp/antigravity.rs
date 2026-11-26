@@ -832,11 +832,16 @@ impl Flavour for Antigravity {
             .map(|secret| local::fingerprint(&secret))
     }
 
-    fn launch_key(&self, _mode: &Mode, _directory: &Path, _model: &str) -> io::Result<String> {
-        Ok(
-            json!({"runtime": format!("{:?}", self.runtime()), "credential": self.credential()})
-                .to_string(),
-        )
+    fn custom_subagents(&self, subagents: &crate::custom_subagents::Subagents) -> io::Result<super::flavour::CustomLaunch> {
+        let stamps = subagents.antigravity(&self.profile())?;
+        let key = if stamps.is_empty() { String::new() } else { serde_json::to_string(&stamps)? };
+        Ok(super::flavour::CustomLaunch { key, plugin: None, config: None })
+    }
+
+    fn launch_key(&self, mode: &Mode, _directory: &Path, _model: &str) -> io::Result<String> {
+        let mut key = json!({"runtime": format!("{:?}", self.runtime()), "credential": self.credential()});
+        if !mode.custom.key.is_empty() { key["subagents"] = json!(mode.custom.key); }
+        Ok(key.to_string())
     }
 
     fn launch(&self, _mode: &Mode, _directory: &Path, _model: &str) -> io::Result<Launch> {

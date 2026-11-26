@@ -48,11 +48,13 @@ export function isolatedEnv(root) {
   }
   const account = path.join(root, "account");
   const tmp = path.join(root, "tmp");
-  for (const folder of [account, tmp]) fs.mkdirSync(folder, { recursive: true });
+  const appdata = path.join(account, "AppData", "Roaming"), localappdata = path.join(account, "AppData", "Local");
+  for (const folder of [account, tmp, ...(process.platform === "win32" ? [appdata, localappdata] : [])]) fs.mkdirSync(folder, { recursive: true });
   const gitConfig = path.join(account, "gitconfig");
   write(gitConfig, "");
   return {
     ...env, HOME: account, USERPROFILE: account, TMPDIR: tmp, TEMP: tmp, TMP: tmp, TZ: "UTC",
+    ...(process.platform === "win32" ? { APPDATA: appdata, LOCALAPPDATA: localappdata } : {}),
     GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0",
     GIT_AUTHOR_NAME: "Tests", GIT_AUTHOR_EMAIL: "tests@example.com",
     GIT_COMMITTER_NAME: "Tests", GIT_COMMITTER_EMAIL: "tests@example.com",
@@ -107,6 +109,14 @@ export async function until(check, why, timeout = 10000, interval = 15) {
     if (performance.now() >= deadline) throw new Error(typeof why === "function" ? why() : why);
     await delay(interval);
   }
+}
+
+/** The runtime belongs beside the native Windows executable in every release fixture. */
+export function windowsRuntimeFiles(binary) {
+  if (process.platform !== "win32" || binary.typescript) return {};
+  const file = path.join(path.dirname(binary.file), "libunwind.dll");
+  // Older test binaries linked it statically; the unsigned gnullvm suite stages the real DLL.
+  return { "bin/libunwind.dll": fs.existsSync(file) ? fs.readFileSync(file) : Buffer.from("static runtime fixture") };
 }
 
 export function boxBinary(value = process.env.KUVO_BOX_BIN) {

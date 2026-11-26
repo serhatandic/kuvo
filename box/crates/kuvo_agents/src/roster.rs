@@ -9,7 +9,13 @@ use crate::{
     sign_in::{Attempt, Request},
 };
 use futures_util::future::BoxFuture;
-use std::{collections::HashMap, io, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::sync::Mutex;
 
 pub trait Agent: Adoption {
@@ -40,6 +46,55 @@ pub trait Agent: Adoption {
 
     fn probe_account(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>>;
     fn models(&self, refresh: bool) -> AdapterCall<'_, Models>;
+
+    /// A tool-free answer outside any saved conversation.
+    fn can_generate(&self) -> bool {
+        false
+    }
+    fn generate<'a>(
+        &'a self,
+        _prompt: &'a str,
+        _model: Option<&'a crate::session::ModelRef>,
+    ) -> AdapterCall<'a, String> {
+        Box::pin(async { Err(std::io::ErrorKind::Unsupported.into()) })
+    }
+
+    /// A model alias whose actual model can differ on another account. Only explicit movement
+    /// asks the maker to resolve it; ordinary catalog reads stay cheap.
+    fn concrete_model<'a>(&'a self, _model: &'a str) -> AdapterCall<'a, Option<String>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Files the native agent can take to the next computer. Others receive
+    /// the portable history when their next turn starts.
+    fn conversation_files(
+        &self,
+        _directory: &Path,
+        _metadata: &serde_json::Value,
+        _state: &crate::session::VendorState,
+    ) -> crate::native_carry::Inventory {
+        crate::native_carry::Inventory::Handover
+    }
+    fn conversation_item(
+        &self,
+        _directory: &Path,
+        _metadata: &serde_json::Value,
+        _state: &crate::session::VendorState,
+        _name: &str,
+    ) -> Option<PathBuf> {
+        None
+    }
+    fn conversation_memory(
+        &self,
+        _directory: &Path,
+        _metadata: &serde_json::Value,
+        _state: &crate::session::VendorState,
+    ) -> Option<(PathBuf, bool)> {
+        None
+    }
+    fn conversation_roots(&self, _directory: &Path) -> Vec<PathBuf> {
+        vec![]
+    }
 
     /// Open or resume the conversation identified by this Kuvo session. After
     /// adoption this returns the thread associated with any recovered holder.

@@ -44,6 +44,9 @@ pub struct Record {
     pub password: String,
     pub version: String,
     start_identity: String,
+    /// The subagents' settings it was started with (`agents`), none where it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agents: Option<Value>,
 }
 
 impl Record {
@@ -391,12 +394,29 @@ impl Server {
         })
     }
 
-    /// Used, started first where it isn't running.
+    /// Used, started first where it isn't running (a sign-in, or a list nothing is kept of).
     pub async fn use_it(&self) -> io::Result<Use> {
+        self.use_for(None).await
+    }
+
+    /// Used for a conversation whose subagents' settings are `agents`: started with them where it
+    /// isn't running, and started again with them where it runs with others and nothing uses it.
+    /// (Used meanwhile, it goes on as it is: its settings are the whole server's.)
+    pub async fn use_with(&self, agents: Option<Value>) -> io::Result<Use> {
+        self.use_for(Some(agents)).await
+    }
+
+    async fn use_for(&self, wanted: Option<Option<Value>>) -> io::Result<Use> {
         let mut state = self.0.state.lock().await;
         self.0.adopt(&mut state).await;
+        if let (Some(agents), Some(running)) = (&wanted, &state.running)
+            && starts_again(&running.record.agents, agents, state.users)
+        {
+            state.epoch += 1;
+            self.0.stop_running(&mut state).await;
+        }
         if state.running.is_none() {
-            let running = self.0.start().await?;
+            let running = self.0.start(wanted.flatten()).await?;
             state.running = Some(running);
         }
         let record = state
@@ -493,7 +513,7 @@ impl Inner {
         }
     }
 
-    async fn start(self: &Arc<Self>) -> io::Result<Running> {
+    async fn start(self: &Arc<Self>, agents: Option<Value>) -> io::Result<Running> {
         if !self.program.executable.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -516,7 +536,7 @@ impl Inner {
         }
         env.insert(
             "OPENCODE_CONFIG_CONTENT".into(),
-            self.config().await.to_string().into(),
+            self.config(agents.as_ref()).await.to_string().into(),
         );
         let mut spawn = Spawn::new(self.program.executable.clone(), env);
         spawn.priority = Priority::Background;
@@ -546,6 +566,7 @@ impl Inner {
             password,
             version: self.program.version(),
             start_identity: identity.start_identity,
+            agents,
         };
         // (Kept at once: a box replaced while it starts takes it up.)
         kuvo_store::files::write_atomic(&self.record_file(), &serde_json::to_vec(&record)?)?;
@@ -583,8 +604,11 @@ impl Inner {
 
     /// Its settings for the box's conversations: it asks before the tools Ask First is about (the
     /// box answers by the conversation's rules), and Kuvo's tools are one of its MCP servers.
-    async fn config(&self) -> Value {
+    async fn config(&self, agents: Option<&Value>) -> Value {
         let mut config = serde_json::json!({"permission": super::asks()});
+        if let Some(agents) = agents {
+            config["agents"] = agents.clone();
+        }
         let relay = self
             .relay
             .lock()
@@ -719,6 +743,12 @@ impl Inner {
     }
 }
 
+/// Whether it starts again for a conversation's subagents' settings: only where they differ, and
+/// nothing uses it now.
+fn starts_again(running: &Option<Value>, wanted: &Option<Value>, users: usize) -> bool {
+    running != wanted && users == 0
+}
+
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
@@ -782,6 +812,15 @@ mod tests {
         );
         assert_eq!(event.data["delta"], "Hi");
         assert!(parse(b": heartbeat\n\n").is_none());
+    }
+
+    #[test]
+    fn it_starts_again_for_other_subagents_only_while_nothing_uses_it() {
+        let general = Some(serde_json::json!({"general": {"model": "opencode-go/x"}}));
+        assert!(starts_again(&None, &general, 0));
+        assert!(!starts_again(&None, &general, 1), "in use: it goes on as it is");
+        assert!(!starts_again(&general, &general.clone(), 0));
+        assert!(starts_again(&general, &None, 0));
     }
 
     #[test]

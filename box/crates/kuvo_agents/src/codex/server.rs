@@ -45,6 +45,7 @@ pub(super) struct Server {
     compaction: String,
     /// The turns under way in it, by Codex thread, as its holder keeps them for a next resident.
     turns: Plain<serde_json::Map<String, Value>>,
+    children: Plain<HashMap<String, String>>,
     /// The conversations with commands left running in it, as its holder keeps them.
     background: Plain<serde_json::Map<String, Value>>,
     /// Taken up from its holder: what it says waits until the turns taken up in it are ready.
@@ -53,6 +54,9 @@ pub(super) struct Server {
 }
 
 impl Server {
+    pub(super) fn child_of(&self, child: &str, parent: &str) {
+        lock(&self.children).insert(child.into(), parent.into());
+    }
     pub fn closed(&self) -> bool {
         self.rpc.is_closed()
     }
@@ -185,7 +189,10 @@ impl Shared {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    pub(super) fn note_activity(&self) { self.idle_changes.send_modify(|change| *change = change.wrapping_add(1)); }
+    pub(super) fn note_activity(&self) {
+        self.idle_changes
+            .send_modify(|change| *change = change.wrapping_add(1));
+    }
 
     /// Whether something uses `server`: a turn, work kept going, a sign-in.
     fn busy(&self, server: u64) -> bool {
@@ -441,6 +448,7 @@ impl Shared {
             signed_in_as: Plain::new(identity),
             compaction,
             turns: Plain::new(turns),
+            children: Plain::default(),
             background: Plain::new(background),
             waiting: Plain::new(waiting),
             gate,
@@ -468,11 +476,71 @@ impl Shared {
                 params,
                 sequence,
             } => {
+                if method == "thread/started" {
+                    let thread = &params["thread"];
+                    if let (Some(child), Some(parent)) = (
+                        thread["id"].as_str(),
+                        thread
+                            .pointer("/source/subAgent/thread_spawn/parent_thread_id")
+                            .and_then(Value::as_str),
+                    ) {
+                        let root = {
+                            let mut children = lock(&server.children);
+                            let root = children
+                                .get(parent)
+                                .cloned()
+                                .unwrap_or_else(|| parent.to_owned());
+                            children.insert(child.to_owned(), root.clone());
+                            root
+                        };
+                        if let Some(route) = self
+                            .routes()
+                            .values()
+                            .find(|route| route.native.as_deref() == Some(&root))
+                        {
+                            let _ = route.events.send(Event::Notification {
+                                server: server.id,
+                                method,
+                                params,
+                                sequence,
+                            });
+                        }
+                        return;
+                    }
+                }
                 let heard = self.account.heard(self, server, &method, &params).await;
                 if matches!(heard, Heard::Taken) {
                     return;
                 }
-                let thread = params["threadId"].as_str();
+                let native = params["threadId"].as_str();
+                let thread = native.map(|native| {
+                    lock(&server.children)
+                        .get(native)
+                        .cloned()
+                        .unwrap_or_else(|| native.to_owned())
+                });
+                // A spawn result can identify a child before its thread/started notification.
+                if matches!(method.as_str(), "item/started" | "item/completed")
+                    && let Some(parent) = &thread
+                {
+                    let item = &params["item"];
+                    let mut children = lock(&server.children);
+                    if item["type"] == "collabAgentToolCall" && item["tool"] == "spawnAgent" {
+                        for child in item["receiverThreadIds"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                        {
+                            children.insert(child.into(), parent.clone());
+                        }
+                    } else if item["type"] == "subAgentActivity"
+                        && item["kind"] == "started"
+                        && let Some(child) = item["agentThreadId"].as_str()
+                    {
+                        children.insert(child.into(), parent.clone());
+                    }
+                }
                 // For whoever's at work: each conversation with a turn under way hears it.
                 let everyone = matches!(heard, Heard::Everyone)
                     || thread.is_none()
@@ -486,7 +554,9 @@ impl Shared {
                         );
                 let routes = self.routes();
                 for route in routes.values() {
-                    if everyone || (thread.is_some() && route.native.as_deref() == thread) {
+                    if everyone
+                        || (thread.is_some() && route.native.as_deref() == thread.as_deref())
+                    {
                         let _ = route.events.send(Event::Notification {
                             server: server.id,
                             method: method.clone(),
@@ -509,6 +579,10 @@ impl Shared {
                     .or_else(|| params["conversationId"].as_str())
                     .map(str::to_owned);
                 let route = thread.and_then(|thread| {
+                    let thread = lock(&server.children)
+                        .get(&thread)
+                        .cloned()
+                        .unwrap_or(thread);
                     self.routes()
                         .values()
                         .find(|route| route.native.as_deref() == Some(&thread))
@@ -622,32 +696,47 @@ impl Shared {
 
     /// Sleep to the actual idle deadline; a busy or attached server has no idle timer.
     fn watch_idle(self: &Arc<Self>) {
-        if self.idle_check.swap(true, Ordering::Relaxed) { return; }
+        if self.idle_check.swap(true, Ordering::Relaxed) {
+            return;
+        }
         let shared = Arc::downgrade(self);
         let mut changes = self.idle_changes.subscribe();
         tokio::spawn(async move {
             let mut using = None;
             loop {
-                let Some(here) = shared.upgrade() else { return; };
+                let Some(here) = shared.upgrade() else {
+                    return;
+                };
                 here.restart_if_quiet(None, None).await;
                 here.stop_quiet_retired().await;
                 let (due, stop) = {
                     let mut slot = here.slot.lock().await;
                     if let Some(server) = slot.server.clone() {
-                        let on_it = here.routes().values().any(|route| route.server == Some(server.id));
+                        let on_it = here
+                            .routes()
+                            .values()
+                            .any(|route| route.server == Some(server.id));
                         if here.busy(server.id) || on_it {
                             using = Some(server.id);
                             (None, None)
                         } else {
-                            if using.take() == Some(server.id) { slot.last_use = Some(Instant::now()); }
-                            let due = slot.last_use.get_or_insert_with(Instant::now).to_owned() + IDLE;
+                            if using.take() == Some(server.id) {
+                                slot.last_use = Some(Instant::now());
+                            }
+                            let due =
+                                slot.last_use.get_or_insert_with(Instant::now).to_owned() + IDLE;
                             if due <= Instant::now() {
                                 slot.stops += 1;
                                 slot.server = None;
                                 (None, Some(server))
-                            } else { (Some(due), None) }
+                            } else {
+                                (Some(due), None)
+                            }
                         }
-                    } else { using = None; (None, None) }
+                    } else {
+                        using = None;
+                        (None, None)
+                    }
                 };
                 if let Some(server) = stop {
                     eprintln!("Stopping Codex app-server: idle");

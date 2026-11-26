@@ -13,7 +13,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { gzipSync } from "node:zlib";
 
-import { boxBinary, boxCommand, isolatedEnv, launch, localRelay, openLine, readJSON, relayAddress, request, scratch, startBox, typescriptRuntime, until, write } from "./adapter.mjs";
+import { boxBinary, boxCommand, isolatedEnv, launch, localRelay, openLine, readJSON, relayAddress, request, scratch, startBox, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
@@ -1134,7 +1134,7 @@ test("the local app's exact signed target offer survives restart and is used wit
   write(path.join(home, "active-release"), old);
   write(path.join(home, "run/engine.json"), encode({ ...here.engine.record, version: engineVersion }));
   const release = path.join(here.env.HOME, "release-material"), tree = path.join(release, "tree");
-  const files = { [`bin/${program}`]: native, "bin/box-version": Buffer.from(version + "\n") };
+  const files = { [`bin/${program}`]: native, "bin/box-version": Buffer.from(version + "\n"), ...windowsRuntimeFiles(binary) };
   if (process.platform !== "win32") {
     for (const name of ["kuvo-start", "kuvo-setsid"]) files[`bin/${name}`] = fs.readFileSync(new URL(`../../box/src/keeper/${name}`, import.meta.url));
   }
@@ -1340,7 +1340,7 @@ test("a six-hour release round survives restart and Update Now admits a fresh re
   write(path.join(home, "run/engine.json"), encode({ ...here.engine.record, version: engineVersion }));
   const release = path.join(here.env.HOME, "release");
   const tree = path.join(release, "tree");
-  const files = { [`bin/${program}`]: native, "bin/box-version": Buffer.from(version + "\n") };
+  const files = { [`bin/${program}`]: native, "bin/box-version": Buffer.from(version + "\n"), ...windowsRuntimeFiles(binary) };
   if (process.platform !== "win32") {
     for (const name of ["kuvo-start", "kuvo-setsid"]) files[`bin/${name}`] = fs.readFileSync(new URL(`../../box/src/keeper/${name}`, import.meta.url));
   }
@@ -2250,7 +2250,7 @@ setInterval(() => { if (fs.existsSync(path.join(__dirname, "fixture-stop"))) pro
     assert.ok(engine.running.has(session));
     const tree = path.join(release, "tree");
     const oldBinary = fs.readFileSync(binary.file);
-    const members = { [`bin/${program}`]: rollback ? engineBytes : oldBinary, "bin/box-version": Buffer.from(targetVersion + "\n") };
+    const members = { [`bin/${program}`]: rollback ? engineBytes : oldBinary, "bin/box-version": Buffer.from(targetVersion + "\n"), ...windowsRuntimeFiles(binary) };
     for (const [file, bytes] of Object.entries(members)) write(path.join(tree, file), bytes, { mode: 0o700 });
     write(path.join(tree, "box.json"), encode({ kuvo: "box/1", launch: "rust", version: targetVersion, engine: newVersion,
       downgradeSafe: true, engines: [...new Set([oldVersion, newVersion])],
@@ -2636,7 +2636,7 @@ test("a signed release without rollback compatibility leaves the earlier engine 
   write(path.join(home, "run/engine.json"), encode(before));
   const tree = path.join(release, "tree");
   const program = process.platform === "win32" ? "kuvo-box.exe" : "kuvo-box";
-  const members = { [`bin/${program}`]: Buffer.from("fixture never runs"), "bin/box-version": Buffer.from(body.version + "\n") };
+  const members = { [`bin/${program}`]: Buffer.from("fixture never runs"), "bin/box-version": Buffer.from(body.version + "\n"), ...windowsRuntimeFiles(binary) };
   for (const [file, bytes] of Object.entries(members)) write(path.join(tree, file), bytes, { mode: 0o700 });
   write(path.join(tree, "box.json"), encode({ kuvo: "box/1", launch: "rust", version: body.version, engine: body.engine,
     downgradeSafe: true, engines: [body.engine], files: Object.fromEntries(Object.entries(members).map(([file, bytes]) => [file, digest(bytes)])) }));
@@ -2670,6 +2670,7 @@ test("a failed engine download can retry preparation for the same signed release
   const files = {
     [`bin/${executable}`]: fs.readFileSync(binary.file),
     "bin/box-version": Buffer.from(version + "\n"),
+    ...windowsRuntimeFiles(binary),
   };
   const tree = path.join(root, "tree");
   for (const [file, data] of Object.entries(files)) {
@@ -2716,7 +2717,11 @@ test("Rust prepares its target without changing the selected release and its kee
   const executable = process.platform === "win32" ? "bin/kuvo-box.exe" : "bin/kuvo-box";
   const packRoot = path.join(release, "source");
   const version = "0.8.0";
-  const members = { [executable]: fs.readFileSync(binary.file), "bin/box-version": Buffer.from(version + "\n") };
+  const runtime = windowsRuntimeFiles(binary);
+  const members = { [executable]: fs.readFileSync(binary.file), "bin/box-version": Buffer.from(version + "\n"), ...runtime };
+  const writeRuntime = folder => {
+    for (const [name, bytes] of Object.entries(runtime)) write(path.join(folder, name), bytes, { mode: 0o700 });
+  };
   for (const [name, bytes] of Object.entries(members)) write(path.join(packRoot, name), bytes, { mode: 0o700 });
   const engine = await engineFeed(t, release);
   const metadata = path.join(packRoot, "box.json");
@@ -2767,11 +2772,13 @@ test("Rust prepares its target without changing the selected release and its kee
   for (const folder of [unused, used, unrelated, priorRetirement]) write(path.join(folder, "marker"), "kept data");
   const olderProgram = path.join(used, executable);
   write(olderProgram, members[executable], { mode: 0o700 });
+  writeRuntime(used);
   const accountEntries = fs.readdirSync(env.HOME).sort();
   const tempEntries = fs.readdirSync(env.TMPDIR).sort();
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, initial, "box.json"), encode({ kuvo: "box/1", version: "0.8.0-beta.1", launch: "rust" }));
   write(path.join(home, initial, executable), members[executable], { mode: 0o700 });
+  writeRuntime(path.join(home, initial));
   keep("select", `${initial}/bin`);
   let offer;
   let keeperEnv = env;
@@ -2818,6 +2825,7 @@ test("Rust prepares its target without changing the selected release and its kee
     const broken = process.platform === "win32" ? fs.readFileSync(process.execPath) : Buffer.from("#!/bin/sh\nexit 1\n");
     write(path.join(brokenRoot, executable), broken, { mode: 0o700 });
     write(path.join(brokenRoot, "bin/box-version"), members["bin/box-version"]);
+    writeRuntime(brokenRoot);
     const contents = readJSON(metadata);
     contents.files[executable] = digest(broken);
     write(path.join(brokenRoot, "box.json"), encode(contents));
@@ -3050,7 +3058,7 @@ for (const appOffer of [false, true]) test(appOffer
   const program = process.platform === "win32" ? "kuvo-box.exe" : "kuvo-box";
   const release = path.join(here.env.HOME, "release");
   const tree = path.join(release, "tree");
-  const files = { [`bin/${program}`]: fs.readFileSync(binary.file), "bin/box-version": Buffer.from(version + "\n") };
+  const files = { [`bin/${program}`]: fs.readFileSync(binary.file), "bin/box-version": Buffer.from(version + "\n"), ...windowsRuntimeFiles(binary) };
   if (process.platform !== "win32") {
     for (const name of ["kuvo-start", "kuvo-setsid"]) files[`bin/${name}`] = fs.readFileSync(new URL(`../../box/src/keeper/${name}`, import.meta.url));
   }
@@ -3211,6 +3219,7 @@ async function fleetRun(t, { failover, returningTypescript, shellKeepers, bridge
   const files = {
     [`bin/${program}`]: executable,
     "bin/box-version": Buffer.from(version + "\n"),
+    ...windowsRuntimeFiles(binary),
     ...(!windows && { "bin/kuvo-start": starter, "bin/kuvo-setsid": setsid }),
   };
   for (const [file, bytes] of Object.entries(files)) write(path.join(packRoot, file), bytes, { mode: 0o700 });
