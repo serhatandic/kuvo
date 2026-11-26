@@ -2,6 +2,8 @@
 //! `box/projects.json` keeps it, and the project each worktree's folder and each project's other
 //! folders are filed under.
 
+// Whether a folder is named by a full path, as Node's `path.isAbsolute` reads it here.
+pub(super) use kuvo_os::platform::node_absolute as absolute;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -158,22 +160,6 @@ pub(super) fn put(
         }
         project
     })
-}
-
-/// Whether a folder is named by a full path, as Node's `path.isAbsolute` reads it here: on Windows,
-/// one that starts at a drive's top (`\\work`, `/work`) is too.
-pub(super) fn absolute(folder: &str) -> bool {
-    if cfg!(windows) {
-        let bytes = folder.as_bytes();
-        let separator = |byte: u8| byte == b'/' || byte == b'\\';
-        bytes.first().is_some_and(|byte| separator(*byte))
-            || (bytes.len() > 2
-                && bytes[0].is_ascii_alphabetic()
-                && bytes[1] == b':'
-                && separator(bytes[2]))
-    } else {
-        Path::new(folder).is_absolute()
-    }
 }
 
 fn directory(project: &Map<String, Value>) -> &str {

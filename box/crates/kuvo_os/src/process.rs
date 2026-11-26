@@ -86,6 +86,20 @@ impl ProcessIdentity {
 
 /// Recognize legacy PID-only records kept by the TypeScript box. Never signal
 /// the process and never infer a match from a PID alone where it can be reused.
+/// A program's exit code as a shell says it: 128 and the signal that stopped it, -1 for neither.
+pub fn exit_code(status: ExitStatus) -> i32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status
+            .code()
+            .or(status.signal().map(|signal| 128 + signal))
+            .unwrap_or(-1)
+    }
+    #[cfg(not(unix))]
+    status.code().unwrap_or(-1)
+}
+
 pub fn legacy_process_runs(pid: u32, name: &str) -> bool {
     if pid <= 1 || matches!(ProcessIdentity::read(pid), Ok(None)) {
         return false;
@@ -155,7 +169,45 @@ pub(crate) fn candidate_arguments(
     Ok(Some((identity, args)))
 }
 
-/// Whether a process is using an executable in this installation directory.
+/// Whether a process runs a program from this folder: here, one whose command line names a path
+/// in it; on Windows, one whose executable is in it. When the processes can't be listed, one is.
+#[cfg(unix)]
+pub fn program_running_in(folder: &Path) -> bool {
+    let prefix = format!(
+        "{}/",
+        folder
+            .canonicalize()
+            .unwrap_or_else(|_| folder.to_owned())
+            .display()
+    );
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_dir("/proc").map_or(true, |entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .bytes()
+                        .all(|b| b.is_ascii_digit())
+                })
+                .any(|e| {
+                    std::fs::read(e.path().join("cmdline"))
+                        .is_ok_and(|b| String::from_utf8_lossy(&b).contains(&prefix))
+                })
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::process::Command::new("/bin/ps")
+            .args(["-axww", "-o", "command="])
+            .output()
+            .map_or(true, |o| {
+                !o.status.success() || String::from_utf8_lossy(&o.stdout).contains(&prefix)
+            })
+    }
+}
+
 #[cfg(windows)]
 pub fn program_running_in(folder: &Path) -> bool {
     let Ok(folder) = folder.canonicalize() else {

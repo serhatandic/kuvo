@@ -223,9 +223,9 @@ struct Folder {
 impl Folder {
     fn new(home: &Path, account: &Path) -> io::Result<Self> {
         let own = home.join("run/ssh-agents");
-        let limit = if cfg!(target_os = "macos") { 103 } else { 107 };
+        let limit = kuvo_os::platform::SOCKET_PATH_LIMIT;
         let fits = |path: &Path| path.as_os_str().as_bytes().len() + 34 <= limit;
-        let path = if !cfg!(target_os = "macos") || fits(&own) {
+        let path = if !kuvo_os::platform::ON_MAC || fits(&own) {
             own
         } else {
             let id = digest(home.as_os_str().as_bytes());
@@ -283,8 +283,7 @@ impl Drop for Folder {
 }
 
 fn uid() -> u32 {
-    // SAFETY: getuid reads the current process's identity and takes no arguments.
-    unsafe { libc::getuid() }
+    kuvo_os::platform::user_id().unwrap_or_default()
 }
 
 fn private(path: &Path) -> io::Result<()> {
@@ -506,7 +505,7 @@ impl Source {
                     return Ok(Vec::new());
                 }
                 let mut grants = local.vault.grants()?;
-                if !cfg!(target_os = "macos") {
+                if !kuvo_os::platform::ON_MAC {
                     grants.retain(|grant| {
                         matches!(grant.who, super::Who::Everyone { everyone: true })
                     });
@@ -609,7 +608,7 @@ impl Source {
         let Some(mut who) = self.caller.caller(&self.resident).await else {
             return Ok(false);
         };
-        if !cfg!(target_os = "macos") {
+        if !kuvo_os::platform::ON_MAC {
             // Linux's fence cannot isolate sockets by conversation. Offer only
             // keys granted to everyone and ask without inheriting its identity.
             who = Identity {

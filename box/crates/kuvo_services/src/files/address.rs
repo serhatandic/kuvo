@@ -111,7 +111,15 @@ fn file_url_path(uri: &str) -> Option<PathBuf> {
     if url.scheme() != "file" {
         return None;
     }
-    platform::file_url_path(url.host_str().unwrap_or(""), url.path())
+    let separators: &[&str] = if kuvo_os::platform::ON_WINDOWS {
+        &["%2f", "%5c"]
+    } else {
+        &["%2f"]
+    };
+    if escapes_separator(url.path(), separators) {
+        return None;
+    }
+    kuvo_os::platform::file_url_place(url.host_str().unwrap_or(""), &percent_decoded(url.path())?)
 }
 
 /// `%XX` escapes decoded, refusing a malformed one or bytes that aren't UTF-8.
@@ -135,36 +143,6 @@ fn percent_decoded(text: &str) -> Option<String> {
 fn escapes_separator(path: &str, separators: &[&str]) -> bool {
     let lower = path.to_ascii_lowercase();
     separators.iter().any(|escaped| lower.contains(escaped))
-}
-
-#[cfg(not(windows))]
-mod platform {
-    use std::path::PathBuf;
-
-    pub(super) fn file_url_path(host: &str, path: &str) -> Option<PathBuf> {
-        if !host.is_empty() || super::escapes_separator(path, &["%2f"]) {
-            return None;
-        }
-        super::percent_decoded(path).map(PathBuf::from)
-    }
-}
-
-#[cfg(windows)]
-mod platform {
-    use std::path::PathBuf;
-
-    pub(super) fn file_url_path(host: &str, path: &str) -> Option<PathBuf> {
-        if super::escapes_separator(path, &["%2f", "%5c"]) {
-            return None;
-        }
-        let path = super::percent_decoded(path)?.replace('/', "\\");
-        if !host.is_empty() {
-            return Some(PathBuf::from(format!("\\\\{host}{path}")));
-        }
-        let bytes = path.as_bytes();
-        let drive = bytes.len() >= 3 && bytes[1].is_ascii_alphabetic() && bytes[2] == b':';
-        drive.then(|| PathBuf::from(&path[1..]))
-    }
 }
 
 #[cfg(test)]

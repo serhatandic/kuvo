@@ -193,21 +193,8 @@ impl Resident {
 
 /// The user's shell, as a login shell, or Git for Windows' Bash.
 fn shell(environment: kuvo_os::platform::Environment, folder: &Path, command: &str) -> Result<Spawn> {
-    #[cfg(windows)]
-    return kuvo_os::platform::git_bash_spawn(environment, folder, command)
-        .map_err(|error| Error::refused(503, error.to_string()));
-    #[cfg(unix)]
-    {
-        let shell = environment
-            .get(std::ffi::OsStr::new("SHELL"))
-            .map(PathBuf::from)
-            .filter(|file| file.is_absolute() && file.is_file())
-            .unwrap_or_else(|| PathBuf::from("/bin/sh"));
-        let mut spawn = Spawn::new(shell, environment);
-        spawn.args = vec!["-lc".into(), command.into()];
-        spawn.cwd = Some(folder.to_owned());
-        Ok(spawn)
-    }
+    kuvo_os::platform::user_shell_spawn(environment, folder, command)
+        .map_err(|error| Error::refused(503, error.to_string()))
 }
 
 fn valid_variable(name: &str) -> bool {

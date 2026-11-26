@@ -151,8 +151,7 @@ fn file(value: &mut Value, resolve: &mut Resolve<'_>) -> Result<()> {
     }
     if let Some(target) = resolve(&path)?.filter(|target| *target != path) {
         let replacement = if let Some(parsed) = parsed {
-            #[cfg(windows)]
-            let target = kuvo_os::platform::windows_conventional_path(&target).unwrap_or(target);
+            let target = kuvo_os::platform::conventional_path(target);
             let Ok(mut url) = reqwest::Url::from_file_path(target) else {
                 return Ok(());
             };

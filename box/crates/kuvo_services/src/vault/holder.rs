@@ -49,8 +49,9 @@ impl Holder {
                 None
             }
         };
-        #[cfg(windows)]
-        kuvo_store::files::create_private_dirs(&home.join("run/ssh-for"))?;
+        if kuvo_os::platform::ON_WINDOWS {
+            kuvo_store::files::create_private_dirs(&home.join("run/ssh-for"))?;
+        }
         let bound = tokio::task::spawn_blocking(move || {
             let abandoned = run.join("vault-run");
             if let Err(error) = fs::remove_dir_all(abandoned)

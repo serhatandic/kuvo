@@ -209,18 +209,14 @@ fn keeper(machine: &Path) -> Keeper {
     }
 }
 
-#[cfg(unix)]
+/// Legacy kuvo-start's shell PID is only recognized on Unix.
 fn keeper_running(pid: u32) -> bool {
-    std::process::Command::new("/bin/ps")
-        .args(["-ww", "-p", &pid.to_string(), "-o", "command="])
-        .output()
-        .is_ok_and(|reply| {
-            reply.status.success() && String::from_utf8_lossy(&reply.stdout).contains("kuvo-start")
-        })
-}
-
-#[cfg(windows)]
-fn keeper_running(_pid: u32) -> bool {
-    // Legacy kuvo-start's shell PID is only recognized on Unix.
-    false
+    !kuvo_os::platform::ON_WINDOWS
+        && std::process::Command::new("/bin/ps")
+            .args(["-ww", "-p", &pid.to_string(), "-o", "command="])
+            .output()
+            .is_ok_and(|reply| {
+                reply.status.success()
+                    && String::from_utf8_lossy(&reply.stdout).contains("kuvo-start")
+            })
 }

@@ -248,7 +248,7 @@ pub(super) fn output(base: &Path, name: &str) -> Result<PathBuf> {
         if components.next() != Some(Component::Normal(part.as_ref()))
             || components.next().is_some()
             || part.contains(['\\', '\0'])
-            || (cfg!(windows) && (part.contains(':') || part.ends_with(['.', ' '])))
+            || (kuvo_os::platform::ON_WINDOWS && (part.contains(':') || part.ends_with(['.', ' '])))
         {
             return Err(Error::Message("Invalid recovery path."));
         }

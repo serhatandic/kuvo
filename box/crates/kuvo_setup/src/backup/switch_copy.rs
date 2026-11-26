@@ -89,17 +89,12 @@ fn copy_entry(from: &Path, to: &Path) -> Result<()> {
 #[cfg(not(target_os = "macos"))]
 fn copy_entry(from: &Path, to: &Path) -> Result<()> {
     let meta = fs::symlink_metadata(from)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::FileTypeExt;
-
-        // Sockets name live IPC endpoints and carry no files to restore.
-        if meta.file_type().is_socket() {
-            return Ok(());
-        }
+    // Sockets name live IPC endpoints and carry no files to restore.
+    if kuvo_os::files::is_socket(&meta) {
+        return Ok(());
     }
     if meta.is_symlink() {
-        copy_link(from, to, &meta)?;
+        kuvo_os::files::copy_link(from, to, &meta)?;
     } else if meta.is_dir() {
         copy_directory(from, to, None)?;
     } else if meta.is_file() {
@@ -118,20 +113,4 @@ fn copy_entry(from: &Path, to: &Path) -> Result<()> {
         )));
     }
     Ok(())
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn copy_link(from: &Path, to: &Path, _: &fs::Metadata) -> io::Result<()> {
-    std::os::unix::fs::symlink(fs::read_link(from)?, to)
-}
-
-#[cfg(windows)]
-fn copy_link(from: &Path, to: &Path, meta: &fs::Metadata) -> io::Result<()> {
-    use std::os::windows::fs::{FileTypeExt, symlink_dir, symlink_file};
-    let link = fs::read_link(from)?;
-    if meta.file_type().is_symlink_dir() {
-        symlink_dir(link, to)
-    } else {
-        symlink_file(link, to)
-    }
 }

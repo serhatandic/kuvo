@@ -108,7 +108,7 @@ fn boundary(home: &Path) -> io::Result<Option<PathBuf>> {
 
 pub(crate) fn supports_member(home: &Path) -> io::Result<bool> {
     // A Windows member's erase isn't handed to a copy outside its folder yet.
-    if cfg!(windows) {
+    if kuvo_os::platform::ON_WINDOWS {
         return Ok(false);
     }
     #[cfg(target_os = "macos")]
@@ -898,15 +898,8 @@ fn private(path: &Path, directory: bool) -> io::Result<bool> {
     }
 }
 
-#[cfg(unix)]
 fn closed(path: &Path, info: &fs::Metadata) -> io::Result<bool> {
-    use std::os::unix::fs::MetadataExt as _;
-    Ok(info.mode() & 0o077 == 0 && info.uid() == fs::metadata(parent(path)?)?.uid())
-}
-
-#[cfg(windows)]
-fn closed(path: &Path, _info: &fs::Metadata) -> io::Result<bool> {
-    kuvo_os::windows::is_private(path)
+    kuvo_os::files::closed_to_others(path, info, parent(path)?)
 }
 
 fn parent(path: &Path) -> io::Result<&Path> {

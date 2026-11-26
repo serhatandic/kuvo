@@ -108,7 +108,7 @@ fn real(path: &Path) -> PathBuf {
 }
 fn within(path: &Path, root: &Path) -> bool {
     // These systems conventionally use case-insensitive home paths.
-    if cfg!(any(target_os = "macos", windows)) {
+    if kuvo_os::platform::ON_MAC || kuvo_os::platform::ON_WINDOWS {
         PathBuf::from(path.to_string_lossy().to_lowercase())
             .starts_with(PathBuf::from(root.to_string_lossy().to_lowercase()))
     } else {

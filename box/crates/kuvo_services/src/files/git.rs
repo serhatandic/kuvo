@@ -41,8 +41,9 @@ pub(crate) struct Listed {
 /// many as `limit`, git stopped once there are enough. None where git failed (outside a repository).
 pub(crate) async fn names(folder: &Path, limit: usize) -> Option<Listed> {
     let mut git = Command::new("git");
-    #[cfg(windows)]
-    git.args(["-c", "core.longpaths=true"]);
+    if kuvo_os::platform::ON_WINDOWS {
+        git.args(["-c", "core.longpaths=true"]);
+    }
     let mut child = git
         .args(["-c", "core.quotepath=off"])
         .args(OWN)

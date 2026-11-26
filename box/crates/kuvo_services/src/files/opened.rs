@@ -117,52 +117,13 @@ pub(crate) fn open_regular(path: &Path) -> Result<Opened, Unopened> {
     if !std::fs::metadata(path)?.is_file() {
         return Err(Unopened::Missing);
     }
-    let file = platform::open_without_waiting(path)?;
+    let file = kuvo_os::files::open_without_waiting(path)?;
     let metadata = file.metadata().map_err(Unopened::from)?;
     if !metadata.is_file() {
         return Err(Unopened::Missing);
     }
     Ok(Opened { file, metadata })
 }
-
-#[cfg(unix)]
-mod platform {
-    use std::fs::{File, OpenOptions};
-    use std::io;
-    use std::os::unix::fs::OpenOptionsExt;
-    use std::path::Path;
-
-    pub(super) fn open_without_waiting(path: &Path) -> io::Result<File> {
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(path)
-    }
-
-    /// Whether anyone may run it.
-    pub(crate) fn executable(metadata: &std::fs::Metadata) -> bool {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.permissions().mode() & 0o111 != 0
-    }
-}
-
-#[cfg(not(unix))]
-mod platform {
-    use std::fs::File;
-    use std::io;
-    use std::path::Path;
-
-    pub(super) fn open_without_waiting(path: &Path) -> io::Result<File> {
-        File::open(path)
-    }
-
-    /// Windows files have no execute bits to keep.
-    pub(crate) fn executable(_metadata: &std::fs::Metadata) -> bool {
-        false
-    }
-}
-
-pub(crate) use platform::executable;
 
 #[cfg(test)]
 mod tests {

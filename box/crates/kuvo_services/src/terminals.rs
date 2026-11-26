@@ -191,7 +191,7 @@ impl Terminals {
         let folder = named.unwrap_or_else(|| self.0.workspace.to_string_lossy().into_owned());
         let real = std::fs::canonicalize(&folder)
             .ok()
-            .filter(|_| cfg!(unix))
+            .filter(|_| !kuvo_os::platform::ON_WINDOWS)
             .map_or_else(
                 || folder.clone(),
                 |real| real.to_string_lossy().into_owned(),
@@ -404,10 +404,11 @@ impl Terminal {
             }
         })
         .await;
-        let code = tokio::task::spawn_blocking(move || child.wait().map(exit_code))
-            .await
-            .ok()
-            .and_then(Result::ok);
+        let code =
+            tokio::task::spawn_blocking(move || child.wait().map(kuvo_os::process::exit_code))
+                .await
+                .ok()
+                .and_then(Result::ok);
         self.ended(Some(code.unwrap_or(-1)));
     }
 
@@ -537,7 +538,7 @@ fn is_posix_shell(program: &Path) -> bool {
 
 /// Where its shell starts: the folder asked for, as a path here, else the home folder.
 fn start_folder(cwd: &str) -> PathBuf {
-    let native = if cfg!(windows) {
+    let native = if kuvo_os::platform::ON_WINDOWS {
         kuvo_os::platform::windows_native_path(cwd)
             .map_or_else(|| PathBuf::from(cwd), PathBuf::from)
     } else {
@@ -551,20 +552,6 @@ fn start_folder(cwd: &str) -> PathBuf {
     Account::current()
         .and_then(|account| account.home_folder(platform, &env))
         .unwrap_or_else(|_| std::env::temp_dir())
-}
-
-#[cfg(unix)]
-fn exit_code(status: std::process::ExitStatus) -> i32 {
-    use std::os::unix::process::ExitStatusExt;
-    status
-        .code()
-        .or(status.signal().map(|signal| 128 + signal))
-        .unwrap_or(-1)
-}
-
-#[cfg(windows)]
-fn exit_code(status: std::process::ExitStatus) -> i32 {
-    status.code().unwrap_or(-1)
 }
 
 /// An ID in OpenCode's ascending shape (`pty_` + time + random).

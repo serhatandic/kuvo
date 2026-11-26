@@ -429,7 +429,7 @@ fn quote(path: &Path) -> String {
 }
 
 fn null_file() -> &'static str {
-    if cfg!(windows) { "NUL" } else { "/dev/null" }
+    kuvo_os::platform::NULL_DEVICE
 }
 
 fn host_key(line: &str) -> Option<HostKey> {

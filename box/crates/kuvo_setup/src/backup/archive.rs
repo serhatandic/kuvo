@@ -66,17 +66,7 @@ pub(super) fn valid_name(name: &str) -> bool {
 
 pub(super) fn regular(path: &Path) -> Result<File> {
     let mut options = File::options();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
-    }
+    kuvo_os::files::not_through_link(options.read(true));
     let file = options.open(path)?;
     if !file.metadata()?.is_file() || !fs::symlink_metadata(path)?.is_file() {
         return Err(Error::Message("Backup needs regular files."));
