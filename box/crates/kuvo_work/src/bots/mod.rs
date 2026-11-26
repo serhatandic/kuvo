@@ -174,6 +174,37 @@ impl Bots {
         )
     }
 
+    /// The group's seats are told the same personalities and held-back rules as bots.
+    /// None while the box cannot establish its own kit or rules.
+    pub fn group_settings(&self) -> Option<crate::groups::settings::Settings> {
+        let kit = self.kit()?;
+        let denies = self
+            .inner
+            .approvals
+            .permissions_here()?
+            .into_iter()
+            .filter(crate::approval::Rule::holds_back)
+            .collect();
+        let mut personalities = BTreeMap::new();
+        for personality in kit.personalities(&self.inner.setup.personalities()) {
+            personalities
+                .entry(personality.id)
+                .or_insert(personality.instruction);
+        }
+        Some(crate::groups::settings::Settings {
+            personalities,
+            identity_note: kit.identity_note().to_owned(),
+            ask_first: self
+                .inner
+                .approvals
+                .default_approval()
+                .asks_before_commands(),
+            denies,
+            box_time_zone: self.inner.setup.time_zone().map(|(zone, _)| zone),
+            ..Default::default()
+        })
+    }
+
     /// The zone files a bot's folder has here.
     fn zone_files(&self) -> ZoneFiles {
         ZoneFiles::of(self.inner.setup.time_zone(), self.inner.is_mac)
