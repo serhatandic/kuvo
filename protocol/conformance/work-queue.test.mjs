@@ -7,7 +7,7 @@ import * as fsPromises from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { boxBinary, boxCommand, isolatedEnv, localRelay, openLine, privateHome, request, scratch, startBox, until, write } from "./adapter.mjs";
+import { boxBinary, boxCommand, isolatedEnv, localRelay, openLine, privateHome, relayAddress, request, scratch, startBox, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { recordRelayLease } from "../../box/bridge-tests/relay-lease-stand-in.js";
 import { seedPeerSetup } from "./peer-fixture.mjs";
@@ -716,10 +716,8 @@ test("a paired device changes an item another computer keeps, decided once for e
   timeout: 150000, skip: !hasWire() && "Build the reference Noise fixture",
 }, async t => {
   const { computer, leases, relay } = await bench(t);
-  // (Rust says it takes these only once every area does; the test lets it say so now.)
-  const scoped = () => ({ KUVO_TEST_SCOPED_FORWARD: "1" });
-  const studio = await computer("Studio", boxBinary(), scoped);
-  const lab = await computer("Lab", boxBinary(), scoped);
+  const studio = await computer("Studio");
+  const lab = await computer("Lab");
   const main = studio.connect(await studio.start().ready());
   const setup = await main("GET", "kuvo/setup");
   const app = { "x-kuvo-from": "app" };
@@ -770,10 +768,58 @@ test("a paired device changes an item another computer keeps, decided once for e
   assert.deepEqual(decision.forward.submitter, { kind: "paired", key: laptop.key, pairing: laptop.pairing });
   assert.deepEqual(decision.forward.ref, { kind: "queueItems", id, queue: added.json.item.owner });
   assert.equal(decision.answer.status, 200);
+  const decisionOf = operation => path.join(lab.home, "run", "owned-data", "mutations",
+    createHash("sha256").update(JSON.stringify(["scoped-forward", setup.json.setup, operation])).digest("base64url") + ".json");
+  // A decision begun and never finished is not made again: the owner says it claimed it.
+  const { answer: _answer, at: _at, ...begun } = decision;
+  write(decisionOf("laptop-priority"), JSON.stringify(begun));
+  const claimed = await laptop.ask("PATCH", route, { priority: "high" }, operation);
+  assert.equal(claimed.status, 409, JSON.stringify(claimed.json));
+  assert.equal(claimed.json.message, "The owner has claimed this operation. Check the record before trying again.");
+  assert.equal((await kept()).events.length, events);
+  // Two devices sending one operation at once: it's bound to one change only.
+  const tablet = await relayDesktop(t, relay, studio, main, Buffer.alloc(32, 92), 415, "Tablet");
+  await until(async () => (await member("GET", "kuvo/phones")).json.phones
+    ?.some(phone => phone.key === tablet.key), "Lab did not hear of the second paired desktop.", 30000);
+  const race = { "x-kuvo-operation": "laptop-race" };
+  const raced = await Promise.all([
+    laptop.ask("PATCH", route, { priority: "low" }, race),
+    tablet.ask("PATCH", route, { priority: "medium" }, race),
+  ]);
+  assert.deepEqual(raced.map(answer => answer.status).sort(), [200, 409], JSON.stringify(raced.map(answer => answer.json)));
+  assert.equal(raced.find(answer => answer.status === 409).json.message, "That operation id is already bound to another change or owner.");
   // A change named by nothing goes as its own operation.
   const deleted = await laptop.ask("DELETE", route);
   assert.equal(deleted.status, 200, JSON.stringify(deleted.json));
   await until(async () => (await member("GET", route)).json.item?.removed, "Lab did not delete its item.", 15000);
+  // The keeper hears first that a device lost access, before the computer it reached does: the
+  // keeper decides the change once, as refused.
+  const ours = await main("POST", items, { operation: "kept-on-studio", title: "Studio's own item" }, app);
+  assert.equal(ours.status, 200, ours.text);
+  const studioRoute = `${items}/${ours.json.item.id}`;
+  await until(async () => (await member("GET", "kuvo/work-queue?owner=all&glance=1&counts=1")).json.items?.some(item => item.id === ours.json.item.id),
+    "Lab did not receive the Studio queue.", 30000);
+  const phone = await relayDesktop(t, relay, lab, member, Buffer.alloc(32, 93), 416, "Phone", { pairOn: main });
+  const secretOf = home => Buffer.from(JSON.parse(readFileSync(path.join(home, "run", "link.json"), "utf8")).secret, "base64url");
+  const resume = relay.intercept(relayAddress(secretOf(studio.home)), relayAddress(secretOf(lab.home)), () => true);
+  const studioDecision = path.join(studio.home, "run", "owned-data", "mutations",
+    createHash("sha256").update(JSON.stringify(["scoped-forward", setup.json.setup, "phone-revoked"])).digest("base64url") + ".json");
+  let late;
+  try {
+    const removed = await main("POST", "kuvo/phones/remove", { phones: [{ key: phone.key, pairing: phone.pairing }] }, app);
+    assert.equal(removed.status, 200, removed.text);
+    assert.ok((await member("GET", "kuvo/phones")).json.phones.some(each => each.key === phone.key));
+    phone.ask("PATCH", studioRoute, { priority: "low" }, { "x-kuvo-operation": "phone-revoked" }).then(answer => { late = answer; }, error => { late = error; });
+    await until(() => existsSync(studioDecision) && JSON.parse(readFileSync(studioDecision, "utf8")).answer,
+      "Studio did not decide the revoked device's change.", 30000);
+  } finally {
+    resume();
+  }
+  const refusal = JSON.parse(readFileSync(studioDecision, "utf8"));
+  assert.equal(refusal.forward.kind, "forwardedQueueDecisions");
+  assert.equal(refusal.answer.status, 409, JSON.stringify(late));
+  assert.equal(refusal.answer.value.message, "The submitting device no longer has access. Check the record before sending again.");
+  assert.notEqual((await main("GET", studioRoute)).json.item.priority, "low");
 });
 
 test("closed Work Queue counts include items older than the peer's recent list", {

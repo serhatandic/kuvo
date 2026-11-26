@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use kuvo_wire::keys::{decode_exact, encode};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{sync::oneshot, time::Instant};
 
@@ -23,6 +24,8 @@ pub(super) struct Handover {
     token: String,
     expires: Instant,
     submitter: edits::Submitter,
+    /// Then the new main unlinks the old one, wiping it when true.
+    unlink: Option<bool>,
     reply: HandoverReply,
 }
 
@@ -88,6 +91,7 @@ impl Owner {
                         target.into(),
                         epoch,
                         submitter,
+                        unlink_of(value),
                         HandoverReply::Member {
                             key: from.into(),
                             request: request.into(),
@@ -126,6 +130,19 @@ impl Owner {
                     && !self.link.disabled(&self.roster()?, &self.own()?.public)
                     && self.link.leadership.contains_key(&setup.position.epoch) =>
             {
+                // (Asked to unlink the main once it leads here, this computer keeps that first.)
+                if let Some(wipe) = unlink_of(value) {
+                    let mut next = self.link.clone();
+                    let position = &self.link.setup()?.position;
+                    let intent = UnlinkAfterHandover {
+                        setup: position.id.clone(),
+                        epoch: position.epoch,
+                        key: from.to_owned(),
+                        wipe,
+                    };
+                    next.extra.insert(UNLINK_AFTER.into(), json!(intent));
+                    self.commit(next).await?;
+                }
                 self.send_authority(from, json!({"kind": "handover-confirm", "token": value["token"], "sign": self.own()?.sign})).await;
             }
             Some("handover-confirm")
@@ -145,7 +162,8 @@ impl Owner {
                 }) && let Some(pending) = self.pending_handover.take()
                 {
                     let result = if pending.submitter.current(&self.link) {
-                        self.finish_handover(&pending.target, pending.epoch).await
+                        self.finish_handover(&pending.target, pending.epoch, pending.unlink.is_some())
+                            .await
                     } else {
                         Ok(handover_denied())
                     };
@@ -208,11 +226,12 @@ impl Owner {
         target: String,
         expected_epoch: Option<u64>,
         submitter: edits::Submitter,
+        unlink: Option<bool>,
         reply: HandoverReply,
     ) {
         let epoch = self.link.setup().map_or(0, |setup| setup.position.epoch);
         let result = self
-            .prepare_handover(&target, expected_epoch, &submitter)
+            .prepare_handover(&target, expected_epoch, &submitter, unlink)
             .await;
         match result {
             Ok(HandoverStart::Answer(response)) => {
@@ -230,6 +249,7 @@ impl Owner {
                     token,
                     expires,
                     submitter,
+                    unlink,
                     reply,
                 };
                 if forwarded {
@@ -247,12 +267,14 @@ impl Owner {
         target: &str,
         expected_epoch: Option<u64>,
         submitter: &edits::Submitter,
+        unlink: Option<bool>,
     ) -> Result<HandoverStart, Error> {
         let setup = self.link.setup()?;
         if !submitter.current(&self.link) {
             return Ok(HandoverStart::Answer(handover_denied()));
         }
-        if target == setup.position.primary {
+        let unlink = unlink.map(|wipe| json!({"wipe": wipe}));
+        if target == setup.position.primary && unlink.is_none() {
             return Ok(HandoverStart::Answer(Response::ok(
                 json!({"primary": target, "epoch": setup.position.epoch}),
             )));
@@ -267,7 +289,11 @@ impl Owner {
                 return Err(Error::Conflict);
             }
             let primary = &setup.position.primary;
-            if !self.send_authority(primary, json!({"kind": "handover-request", "token": token, "primary": target, "submitter": submitter})).await {
+            let mut request = json!({"kind": "handover-request", "token": token, "primary": target, "submitter": submitter});
+            if let Some(unlink) = &unlink {
+                request["unlink"] = unlink.clone();
+            }
+            if !self.send_authority(primary, request).await {
                 return Err(Error::Fenced);
             }
             primary.clone()
@@ -288,9 +314,11 @@ impl Owner {
                     value: json!({"message": "Choose a member of this setup."}),
                 }));
             }
-            if !self
-                .send_authority(target, json!({"kind": "handover-ready", "token": token}))
-                .await
+            let mut ready = json!({"kind": "handover-ready", "token": token});
+            if let Some(unlink) = unlink {
+                ready["unlink"] = unlink;
+            }
+            if !self.send_authority(target, ready).await
             {
                 return Err(Error::Fenced);
             }
@@ -303,7 +331,12 @@ impl Owner {
         })
     }
 
-    async fn finish_handover(&mut self, target: &str, epoch: u64) -> Result<Response, Error> {
+    async fn finish_handover(
+        &mut self,
+        target: &str,
+        epoch: u64,
+        unlinking: bool,
+    ) -> Result<Response, Error> {
         self.can_write()?;
         let setup = self.link.setup()?;
         if epoch != setup.position.epoch {
@@ -327,10 +360,11 @@ impl Owner {
             self.refresh();
             let epoch = setup.position.epoch + 1;
             self.announce_lease().await;
-            return Ok(Response {
-                status: 202,
-                value: json!({"primary": target, "epoch": epoch}),
-            });
+            let mut value = json!({"primary": target, "epoch": epoch});
+            if unlinking {
+                value["unlinking"] = json!(true);
+            }
+            return Ok(Response { status: 202, value });
         }
         Err(Error::Fenced)
     }
@@ -349,5 +383,59 @@ fn handover_denied() -> Response {
     Response {
         status: 403,
         value: json!({"message": "Use a client paired with this setup to change its leadership."}),
+    }
+}
+
+/// Where the computer taking over keeps the old main's unlink until it leads
+/// (TypeScript `unlinkAfterHandover`).
+pub(super) const UNLINK_AFTER: &str = "unlinkAfterHandover";
+
+#[derive(Deserialize, Serialize)]
+pub(super) struct UnlinkAfterHandover {
+    pub setup: String,
+    pub epoch: u64,
+    pub key: String,
+    pub wipe: bool,
+}
+
+/// The unlink a handover asks for: whether the old main is wiped.
+fn unlink_of(value: &Value) -> Option<bool> {
+    value
+        .get("unlink")
+        .filter(|unlink| unlink.is_object())
+        .map(|unlink| unlink["wipe"] == true)
+}
+
+impl Owner {
+    /// The old main's unlink, once this computer leads at the next epoch; dropped once the setup
+    /// moves on otherwise (TypeScript `unlinkPreviousMain`).
+    pub(super) async fn unlink_previous_main(&mut self) -> Result<(), Error> {
+        let Some(intent) = self
+            .link
+            .extra
+            .get(UNLINK_AFTER)
+            .and_then(|value| serde_json::from_value::<UnlinkAfterHandover>(value.clone()).ok())
+        else {
+            return Ok(());
+        };
+        let setup = self.link.setup()?.clone();
+        let same = setup.position.id == intent.setup;
+        if same && setup.position.epoch == intent.epoch {
+            return Ok(());
+        }
+        if same && setup.position.epoch == intent.epoch + 1 && setup.role == Role::Primary {
+            if self.can_write().is_err() {
+                return Ok(());
+            }
+            let done = self
+                .unlink_computer(intent.key, super::Unlink::wiping(intent.wipe), edits::Submitter::Computer)
+                .await?;
+            if done.status >= 300 && done.status != 404 {
+                return Ok(());
+            }
+        }
+        let mut next = self.link.clone();
+        next.extra.remove(UNLINK_AFTER);
+        self.commit(next).await
     }
 }

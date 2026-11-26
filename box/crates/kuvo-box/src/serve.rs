@@ -449,7 +449,7 @@ pub async fn run(
     if memory_reads.is_some() {
         peers.advertise_conversation_search().await?;
     }
-    let setup_routes = setup.handle();
+    let setup_routes = setup.handle().with_peers(peers.reader());
     // Outside a setup, a released beta.1 Mac that enrolled this machine can be let go here.
     let setup_routes = if managed {
         setup_routes
