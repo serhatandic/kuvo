@@ -211,6 +211,8 @@ struct Active {
     start_cancel: CancellationToken,
     sink: Arc<dyn TurnSink>,
     projection: Projection,
+    children: std::collections::HashMap<String, ChildLane>,
+    provider: String,
     process: Arc<Process>,
     model: String,
     variant: Option<String>,
@@ -239,6 +241,11 @@ struct Active {
     record: Option<Record>,
 }
 
+struct ChildLane {
+    handle: crate::subagent::ChildTurn,
+    projection: Projection,
+}
+
 impl Active {
     /// `input`'s turn on `process`, nothing yet sent, told or answered.
     fn new(
@@ -252,6 +259,8 @@ impl Active {
             start_cancel: input.start_cancel.clone(),
             sink,
             projection,
+            children: Default::default(),
+            provider: input.model.provider.clone(),
             process,
             model: input.model.id.clone(),
             variant: input.model.variant.clone(),
@@ -765,11 +774,17 @@ impl Actor {
         self.own = None;
         let mode = Self::mode(&input);
         let model = (self.shared.flavour).model_value(&input.model.provider, &input.model.id);
+        let previous = self.native.clone();
         if let Err(error) = self.ensure_open(&model, &mode, &input.start_cancel).await {
             if input.start_cancel.is_cancelled() {
                 return Err(error);
             }
             return unsent(sink.as_ref(), error).await;
+        }
+        // A new native session is known before sending the prompt, even when there
+        // are no app instructions to checkpoint at the end of the turn.
+        if previous != self.native {
+            sink.save_state(self.state.clone()).await?;
         }
         let process = self
             .process
@@ -796,7 +811,18 @@ impl Actor {
         }
         let compact = matches!(input.kind, TurnKind::Compact);
         let (content, instructed) = match &input.kind {
-            TurnKind::Prompt(prompt) => self.prompt_content(prompt, &input.instructions).await,
+            TurnKind::Prompt(prompt) => {
+                let images = process.capabilities().images;
+                let mut prompt = prompt.clone();
+                if let Some(history) = sink
+                    .handover(&prompt.id, previous.is_none() || previous != self.native)
+                    .await?
+                {
+                    prompt.text = format!("{history}\n\nUser message:\n{}", prompt.text);
+                }
+                self.prompt_content(&prompt, &input.instructions, images)
+                    .await
+            }
             _ => (vec![json!({"type": "text", "text": "/compact"})], None),
         };
         sink.event(envelope(TurnEvent::StepStarted {
@@ -817,16 +843,18 @@ impl Actor {
     }
 
     /// The prompt a message makes: its words (with the app's instructions when they're new or
-    /// changed), its pictures, and the paths of its other files.
+    /// changed), its pictures (to an agent that takes them), and the paths of its other files.
     async fn prompt_content(
         &mut self,
         prompt: &Prompt,
         instructions: &str,
+        images: bool,
     ) -> (Vec<Value>, Option<String>) {
         let mut content = Vec::new();
         let mut others = Vec::new();
         for file in &prompt.files {
-            if let Some(data) = picture(file).await {
+            let data = if images { picture(file).await } else { None };
+            if let Some(data) = data {
                 content.push(json!({"type": "image", "data": data, "mimeType": file.mime}));
             } else if let Some(path) = &file.path {
                 others.push(path.to_string_lossy().into_owned());
@@ -1091,18 +1119,17 @@ impl Actor {
         if update.replay {
             return Ok(());
         }
-        // (What it offers changed: the next turn chooses from that.)
-        match &update.update {
-            crate::acp::wire::Update::ConfigOptions(options) => {
-                self.setup.set("configOptions", options.clone())
-            }
-            crate::acp::wire::Update::Mode(mode) => self.setup.set("kuvoMode", mode.clone()),
-            _ => {}
-        }
         let ours = match (&update.session, &self.native) {
             (Some(session), Some(native)) => session == native,
             _ => true,
         };
+        if ours {
+            match &update.update {
+                crate::acp::wire::Update::ConfigOptions(options) => self.setup.set("configOptions", options.clone()),
+                crate::acp::wire::Update::Mode(mode) => self.setup.set("kuvoMode", mode.clone()),
+                _ => {}
+            }
+        }
         let Some(active) = self.active.as_mut() else {
             if ours && self.native.is_some() {
                 self.own_update(update).await;
@@ -1124,9 +1151,37 @@ impl Actor {
             };
             active.projection.update(&update.update, &cx)
         } else {
-            active
-                .projection
-                .child(update.session.as_deref().unwrap_or(""), &update.update)
+            let native = update.session.as_deref().unwrap_or("");
+            let mut events = active.projection.child(native, &update.update);
+            for event in &mut events {
+                if let TurnEvent::Tool { id, state: crate::session::ToolState::Running { input }, metadata, .. } = event {
+                    let handle = active.sink.subagent(crate::subagent::Task {
+                        call: id.clone(),
+                        title: input["description"].as_str().unwrap_or("A subagent's task").into(),
+                        prompt: input["prompt"].as_str().map(str::to_owned),
+                        agent: None,
+                        model: crate::session::ModelRef { provider: active.provider.clone(), id: active.model.clone(), variant: active.variant.clone() },
+                        background: false,
+                        messages: crate::subagent::Messages::unavailable(&active.provider),
+                    }).await?;
+                    metadata.insert("sessionID".into(), json!(handle.id()));
+                    active.projection.associate_child(native, handle.id().into());
+                    active.children.insert(native.into(), ChildLane { handle, projection: Projection::new(now(), false) });
+                }
+            }
+            if let Some(child) = active.children.get_mut(native) {
+                let cx = Context {
+                    flavour: self.shared.flavour.as_ref(),
+                    directory: &self.directory,
+                    model: &active.model,
+                    native,
+                    known: &self.known,
+                };
+                for event in child.projection.update(&update.update, &cx) {
+                    child.handle.event(event).await?;
+                }
+            }
+            events
         };
         self.emit(events).await
     }
@@ -1810,7 +1865,8 @@ impl Actor {
             .await
     }
 
-    /// Stop: it's told to cancel; a turn that hasn't ended a while later ends as stopped.
+    /// Stop: what it asks is withdrawn (it hears each was cancelled) and it's told to cancel; a
+    /// turn that hasn't ended a while later ends as stopped.
     async fn interrupt(&mut self, turn: &str) -> io::Result<()> {
         let restarts = self.shared.flavour.restarts_after_stop();
         let Some(active) = self.active.as_mut().filter(|active| active.id == turn) else {
@@ -1824,6 +1880,7 @@ impl Actor {
             self.stale = true;
             active.process.retire();
         }
+        let _ = active.sink.cancel_asks().await;
         self.cancel_native().await;
         Ok(())
     }
@@ -1943,6 +2000,7 @@ impl Actor {
         };
         let native = self.native.clone().unwrap_or_default();
         if !active.process.closed() {
+            active.process.close_children(&self.session);
             active.process.note_turn(&native, None).await;
             active.process.touch();
         }
@@ -1965,6 +2023,15 @@ impl Actor {
             native: &native,
             known: &self.known,
         };
+        for (native, mut child) in active.children.drain() {
+            let cx = Context { native: &native, ..cx };
+            for event in child.projection.end(&cx) {
+                child.handle.event(event).await?;
+            }
+            child.handle.finish(if !active.stopping && matches!(outcome, Outcome::Succeeded) {
+                Outcome::Succeeded
+            } else { Outcome::Interrupted }).await?;
+        }
         let mut events = active.projection.end(&cx);
         if let Some(title) = self.own_title(&active.process).await {
             events.push(TurnEvent::Titled(title));

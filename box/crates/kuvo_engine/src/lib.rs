@@ -67,8 +67,9 @@ pub use agent_models::{
     AgentCatalog, AgentModel, AgentModelSource, AutoModel, CatalogRead, ModelAccount,
 };
 pub use agent_sessions::{
-    AgentCall, AgentEvent, AgentLinePrompt, AgentPrompt, AgentSessionPatch, AgentSessionRead,
-    AgentSessionRow, AgentSessionSource, AgentTakeBack, NewAgentSession,
+    AgentAsk, AgentCall, AgentEvent, AgentLinePrompt, AgentPrompt, AgentSessionPatch,
+    AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
+    NewAgentSession,
 };
 pub use attachment_retention::{AttachmentConversation, AttachmentRead, AttachmentSource};
 pub use external_asks::{
@@ -100,7 +101,7 @@ pub use transcript::{TranscriptError, TranscriptScope, folded};
 pub use waiting::PeerWaiting;
 pub use bot_port::BotEngine;
 pub use wake_port::{BoxMessage, Delivered as WakeDelivered, Unreachable, WAKE_FROM, WAKE_MARKER, WakeEngine};
-pub use worktree_notes::WorktreeConversation;
+pub use worktree_notes::{WorktreeConversation, WorktreeGit};
 
 impl Engine {
     pub fn register(&self, routes: &mut Registry) -> LocalSessions {

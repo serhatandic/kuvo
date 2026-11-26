@@ -149,6 +149,8 @@ pub struct TurnAsks {
 }
 
 impl TurnAsks {
+    pub(crate) fn turn(&self) -> &str { &self.turn }
+
     pub(crate) fn is_ended(&self) -> bool {
         self.ended.load(Ordering::Acquire)
     }
@@ -188,6 +190,14 @@ impl TurnAsks {
     pub async fn cancel(&self, id: &str) -> io::Result<()> {
         self.book
             .call(|answer| Command::Cancel(self.key(id), answer))
+            .await
+    }
+
+    /// Withdraw every ask of the turn still waiting (it's stopping), keeping the turn open for
+    /// what its agent says as it stops.
+    pub async fn cancel_all(&self) -> io::Result<()> {
+        self.book
+            .call(|reply| Command::End(self.session.clone(), self.turn.clone(), reply))
             .await
     }
 
