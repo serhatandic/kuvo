@@ -29,6 +29,10 @@ pub(super) struct Backup {
     pub trash: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ran_at: Option<Millis>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lane: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<kuvo_agents::session_store::carry::LeftOf>,
     #[serde(flatten)]
     extra: Map<String, Value>,
 }
@@ -116,6 +120,8 @@ pub(super) fn keep(run: &Path, record: &mut Journal, backup: &Path, at: Millis) 
         sessions: record.sessions.clone(),
         trash: Some(target),
         ran_at: None,
+        lane: record.lane,
+        left: record.left_of.clone(),
         extra: Default::default(),
     });
     save(run, rows)

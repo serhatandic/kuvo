@@ -156,6 +156,18 @@ impl Codex {
 }
 
 impl Agent for Codex {
+    fn conversation_files(&self, _: &std::path::Path, _: &serde_json::Value, state: &crate::session::VendorState) -> crate::native_carry::Inventory {
+        self.shared.program.codex_home().map_or(crate::native_carry::Inventory::Missing, |home| crate::native_carry::codex_files(&home,state))
+    }
+    fn conversation_roots(&self,_directory:&std::path::Path)->Vec<std::path::PathBuf>{
+        self.shared.program.codex_home().map(|home|vec![home.join("sessions"),home.join("archived_sessions")]).unwrap_or_default()
+    }
+    fn conversation_item(&self, _: &std::path::Path, _: &serde_json::Value, state: &crate::session::VendorState, name: &str) -> Option<std::path::PathBuf> {
+        let native = state.get("codexThread")?.as_str()?;
+        if !name.ends_with(&format!("-{native}.jsonl")) { return None; }
+        crate::native_carry::codex_place(&self.shared.program.codex_home()?,name)
+    }
+
     fn can_generate(&self) -> bool { true }
 
     fn generate<'a>(&'a self, prompt: &'a str, model: Option<&'a crate::session::ModelRef>) -> AdapterCall<'a, String> {
