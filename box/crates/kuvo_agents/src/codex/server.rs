@@ -99,10 +99,16 @@ impl Server {
 
     /// Where the earliest turn under way in it began: what the next resident replays from.
     pub fn earliest_turn(&self) -> Option<u64> {
-        lock(&self.turns)
+        let parent = lock(&self.turns)
             .values()
             .filter_map(|note| note["from"].as_u64())
-            .min()
+            .min();
+        let children = lock(&self.background)
+            .values()
+            .flat_map(super::thread::child_checkpoints)
+            .map(|child| child.from)
+            .min();
+        parent.into_iter().chain(children).min()
     }
 
     /// A turn taken up in it is ready for its lines (or let go): once all are, they come.

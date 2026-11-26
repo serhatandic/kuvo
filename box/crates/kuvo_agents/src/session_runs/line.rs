@@ -89,6 +89,11 @@ pub(super) enum Stopping {
     Nothing,
 }
 
+#[derive(Clone)]
+pub(super) struct Relay {
+    child: String,
+    provider: String,
+}
 pub(super) struct Steered {
     session: String,
     input: Input,
@@ -618,7 +623,77 @@ impl Service {
                 .as_object()
                 .cloned(),
         });
-        Box::pin(self.enqueue(state, parent, relay, None)).await
+        let id = relay.id.clone();
+        state.conversation(parent).relays.insert(
+            id.clone(),
+            Relay {
+                child: session.into(),
+                provider: provider.into(),
+            },
+        );
+        let queued = Box::pin(self.enqueue(state, parent, relay, None)).await;
+        if queued.is_err() {
+            state.conversation(parent).relays.remove(&id);
+        }
+        queued
+    }
+    async fn relay_held(&self, state: &mut State, session: &str, id: &str, cancelled: bool) {
+        let relay = if cancelled {
+            state.conversation(session).relays.remove(id)
+        } else {
+            state.conversation(session).relays.get(id).cloned()
+        };
+        if let Some(relay) = relay {
+            let child = crate::subagent::ResumeChild {
+                store: self.store.clone(),
+                feed: self.agents.feed().clone(),
+                id: relay.child,
+            };
+            let text = if cancelled {
+                "Your message wasn't passed on: it was taken back."
+            } else {
+                "Your message hasn't been passed on yet: it waits in the conversation that started it."
+            };
+            let _ = child.notice(text.into()).await;
+        }
+    }
+    pub(super) async fn settle_relays(
+        &self,
+        state: &mut State,
+        session: &str,
+        live: Option<&Live>,
+    ) {
+        let ids = state
+            .conversation(session)
+            .relays
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        for id in ids {
+            if !self.store.has_message(session, &id).await.unwrap_or(false) {
+                continue;
+            }
+            let Some(relay) = state.conversation(session).relays.remove(&id) else {
+                continue;
+            };
+            let passed = match live {
+                Some(live) if live.provider == relay.provider => {
+                    live.thread.passed_on(&relay.child).await.unwrap_or(false)
+                }
+                _ => false,
+            };
+            if !passed {
+                let name = crate::accounts::Provider::of_model(&relay.provider)
+                    .map(|provider| provider.kind.display_name())
+                    .unwrap_or("Its agent");
+                let child = crate::subagent::ResumeChild {
+                    store: self.store.clone(),
+                    feed: self.agents.feed().clone(),
+                    id: relay.child,
+                };
+                let _=child.notice(format!("{name} didn't pass your message on: write to the conversation that started it.")).await;
+            }
+        }
     }
 
     /// Hand a message to the turn under way, at its next step. One the agent
@@ -794,6 +869,7 @@ impl Service {
                 let _ = self
                     .set_delivery(state, &session, &id, Delivery::Queue, false, false)
                     .await;
+                self.relay_held(state, &session, &id, false).await;
             }
             return;
         }
@@ -1110,6 +1186,7 @@ impl Service {
             .await?
             .unwrap_or(Cancelled::Missing);
         if outcome == Cancelled::Removed {
+            self.relay_held(state, session, id, true).await;
             let _ = self.events.send(InboxEvent::Cancelled {
                 session: session.to_owned(),
                 id: id.to_owned(),
@@ -1524,12 +1601,39 @@ impl Service {
         let Ok(headers) = self.store.headers().await else {
             return;
         };
+        // Children of a recovered parent are replayed by that parent's own journal.
+        // Their portable rows must stay open until that replay has caught up.
+        let mut going_on = resumed.clone();
+        if !resumed.is_empty() {
+            let mut children = std::collections::BTreeMap::<String, Vec<String>>::new();
+            for header in &headers {
+                if let Some(parent) = header.parent() {
+                    children
+                        .entry(parent.into())
+                        .or_default()
+                        .push(header.id().into());
+                }
+            }
+            let mut pending = resumed
+                .iter()
+                .cloned()
+                .collect::<std::collections::VecDeque<_>>();
+            while let Some(parent) = pending.pop_front() {
+                if let Some(next) = children.remove(&parent) {
+                    for child in next {
+                        if going_on.insert(child.clone()) {
+                            pending.push_back(child);
+                        }
+                    }
+                }
+            }
+        }
         for header in headers {
             let session = header.id().to_owned();
             // (Closed, and Codex's replies an older bridge kept with its directives as words read,
             // as its messages are first needed: one nobody opens stays as it was. One whose turn
             // goes on here has them read now.)
-            if !resumed.contains(&session) {
+            if !going_on.contains(&session) && !self.store.background().has_child(&session) {
                 self.store.repair_when_needed([session.clone()]);
             } else if let Err(error) =
                 crate::codex::read_kept_citations(&self.store, &session).await
@@ -1539,6 +1643,29 @@ impl Service {
             let Ok(Some(line)) = self.store.line(&session).await else {
                 continue;
             };
+            for input in &line {
+                let Some(child) = input
+                    .synthetic
+                    .as_ref()
+                    .and_then(|note| note.metadata.as_ref())
+                    .and_then(|metadata| metadata.get("kuvo"))
+                    .and_then(|kuvo| kuvo["relayedTo"].as_str())
+                else {
+                    continue;
+                };
+                if let Ok(Some(header)) = self.store.read(child).await {
+                    let fields = header.into_fields();
+                    if let Some(provider) = fields["model"]["providerID"].as_str() {
+                        state.conversation(&session).relays.insert(
+                            input.id.clone(),
+                            Relay {
+                                child: child.into(),
+                                provider: provider.into(),
+                            },
+                        );
+                    }
+                }
+            }
             if line
                 .iter()
                 .any(|input| input.can_steer_now() && input.delivery == Delivery::Steer)

@@ -422,9 +422,10 @@ impl Actor {
             io::Error::new(io::ErrorKind::NotFound, "No recovered Cursor holder.")
         })?;
         let run = note
-            .turn
-            .as_deref()
-            .and_then(|s| s.parse::<u64>().ok())
+            .state
+            .as_ref()
+            .and_then(|state| state["cursorRun"].as_u64())
+            .or_else(|| note.turn.as_deref().and_then(|s| s.parse::<u64>().ok()))
             .ok_or_else(|| io::Error::other("Recovered Cursor turn has no run ID."))?;
         let request_id = match note.request {
             Some(RequestId::Number(n)) => u64::try_from(n).ok(),
@@ -564,7 +565,7 @@ impl Actor {
         w.next_run = run.saturating_add(1);
         let started = projection.started();
         let mut note = Metadata::new();
-        note.insert("turns".into(), json!({ &agent_id: { "session": self.session_id, "turn": run.to_string(), "from": from_seq } }));
+        note.insert("turns".into(),json!({&agent_id:{"session":self.session_id,"turn":prompt.id,"from":from_seq,"state":{"cursorRun":run,"model":model}}}));
         w.rpc.note(note).await;
 
         let params = json!({ "agent": agent_id, "run": run, "message": message, "options": { "model": selection, "mode": "agent" } });
@@ -890,8 +891,15 @@ impl Actor {
     }
 
     async fn prepare_replacement(&mut self) -> io::Result<()> {
-        if let (Some(w), Some(live)) = (self.worker.as_ref(), self.live.as_ref()) {
-            let _ = w.rpc.prepare(live.from_seq).await;
+        if let (Some(w), Some(live)) = (self.worker.as_ref(), self.live.as_mut()) {
+            if !w.rpc.prepare(live.from_seq).await {
+                return Err(io::Error::other(
+                    "Cursor's turn no longer fits in the holder journal.",
+                ));
+            }
+            for (_, child) in live.children.drain() {
+                child.handle.detach().await;
+            }
             self.handed_over.push(live.sink.clone());
         }
         Ok(())

@@ -110,6 +110,7 @@ impl Factory for ClaudeFactory {
             provider: account.provider().to_string(),
             threads: Mutex::new(Threads::default()),
             grants: grants::Reader::default(),
+            feed: self.feed.clone(),
             models,
         }))
     }
@@ -140,6 +141,7 @@ struct Claude {
     provider: String,
     threads: Mutex<Threads>,
     grants: grants::Reader,
+    feed: Option<crate::feed::Feed>,
 }
 
 #[derive(Default)]
@@ -620,21 +622,37 @@ impl Adoption for Claude {
         })
     }
 
+    fn background_replay(&self, record: &Record) -> Option<u64> {
+        thread::child_checkpoints(&record.meta)
+            .iter()
+            .map(|child| child.from)
+            .min()
+    }
+
     fn restore_idle<'a>(
         &'a self,
         store: &'a crate::session_store::SessionStore,
         record: &'a Record,
     ) -> AdapterCall<'a, ()> {
         Box::pin(async move {
-            if record
-                .meta
-                .get("claudeTasks")
-                .is_none_or(serde_json::Value::is_null)
-                || !record.turns()?.is_empty()
-            {
+            let Some(session) = holder_session(record) else {
                 return Ok(());
+            };
+            let children = !thread::child_checkpoints(&record.meta).is_empty();
+            if children {
+                let mut threads = self.threads.lock().await;
+                if let Some(recovery) = threads.held.get_mut(session) {
+                    recovery
+                        .restore_children(store, self.feed.clone(), session)
+                        .await?;
+                }
             }
-            if let Some(session) = holder_session(record)
+            if record.turns()?.is_empty()
+                && (children
+                    || record
+                        .meta
+                        .get("claudeTasks")
+                        .is_some_and(|tasks| !tasks.is_null()))
                 && let Some(context) = store.context(session, &self.provider).await?
             {
                 self.open_thread(context).await?;

@@ -56,11 +56,13 @@ impl OwnTurns {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ModelRef {
     /// Model provider ID, including any account suffix.
+    #[serde(rename = "providerID")]
     pub provider: String,
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
 }
 
@@ -159,6 +161,11 @@ pub trait Thread: Send + Sync {
         _running: bool,
     ) -> AdapterCall<'a, Option<String>> {
         Box::pin(async { Ok(None) })
+    }
+
+    /// The parent's maker tells whether it passed a relayed message on.
+    fn passed_on<'a>(&'a self, _child: &'a str) -> AdapterCall<'a, bool> {
+        Box::pin(async { Ok(false) })
     }
 
     /// Look for a previously uncertain delivery in the native conversation.

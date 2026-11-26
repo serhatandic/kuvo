@@ -3,9 +3,9 @@
 //! every conversation on an account, each one of its threads.
 
 mod account;
-mod generate;
 mod asks;
 mod citations;
+mod generate;
 mod program;
 mod projection;
 mod server;
@@ -126,6 +126,7 @@ impl Factory for CodexFactory {
         Ok(Arc::new(Codex {
             shared,
             relay: self.relay.clone(),
+            feed: self.feed.clone(),
             threads: Mutex::default(),
         }))
     }
@@ -134,6 +135,7 @@ impl Factory for CodexFactory {
 struct Codex {
     shared: Arc<Shared>,
     relay: Option<ToolRelay>,
+    feed: Option<crate::feed::Feed>,
     threads: Mutex<HashMap<String, thread::Conversation>>,
 }
 
@@ -156,21 +158,49 @@ impl Codex {
 }
 
 impl Agent for Codex {
-    fn conversation_files(&self, _: &std::path::Path, _: &serde_json::Value, state: &crate::session::VendorState) -> crate::native_carry::Inventory {
-        self.shared.program.codex_home().map_or(crate::native_carry::Inventory::Missing, |home| crate::native_carry::codex_files(&home,state))
+    fn conversation_files(
+        &self,
+        _: &std::path::Path,
+        _: &serde_json::Value,
+        state: &crate::session::VendorState,
+    ) -> crate::native_carry::Inventory {
+        self.shared
+            .program
+            .codex_home()
+            .map_or(crate::native_carry::Inventory::Missing, |home| {
+                crate::native_carry::codex_files(&home, state)
+            })
     }
-    fn conversation_roots(&self,_directory:&std::path::Path)->Vec<std::path::PathBuf>{
-        self.shared.program.codex_home().map(|home|vec![home.join("sessions"),home.join("archived_sessions")]).unwrap_or_default()
+    fn conversation_roots(&self, _directory: &std::path::Path) -> Vec<std::path::PathBuf> {
+        self.shared
+            .program
+            .codex_home()
+            .map(|home| vec![home.join("sessions"), home.join("archived_sessions")])
+            .unwrap_or_default()
     }
-    fn conversation_item(&self, _: &std::path::Path, _: &serde_json::Value, state: &crate::session::VendorState, name: &str) -> Option<std::path::PathBuf> {
+    fn conversation_item(
+        &self,
+        _: &std::path::Path,
+        _: &serde_json::Value,
+        state: &crate::session::VendorState,
+        name: &str,
+    ) -> Option<std::path::PathBuf> {
         let native = state.get("codexThread")?.as_str()?;
-        if !name.ends_with(&format!("-{native}.jsonl")) { return None; }
-        crate::native_carry::codex_place(&self.shared.program.codex_home()?,name)
+        if !name.ends_with(&format!("-{native}.jsonl")) {
+            return None;
+        }
+        crate::native_carry::codex_place(&self.shared.program.codex_home()?, name)
     }
 
-    fn can_generate(&self) -> bool { true }
+    fn can_generate(&self) -> bool {
+        true
+    }
 
-    fn generate<'a>(&'a self, prompt: &'a str, model: Option<&'a crate::session::ModelRef>) -> AdapterCall<'a, String> {
+    fn generate<'a>(
+        &'a self,
+        prompt: &'a str,
+        model: Option<&'a crate::session::ModelRef>,
+    ) -> AdapterCall<'a, String> {
         Box::pin(generate::answer(self.shared.clone(), prompt, model))
     }
 
@@ -468,6 +498,16 @@ impl Agent for Codex {
         Box::pin(async {
             // Withdraw a not-yet-started app-server before handing over the existing ones.
             self.shared.halt();
+            let threads = self
+                .threads
+                .lock()
+                .await
+                .values()
+                .cloned()
+                .collect::<Vec<_>>();
+            for thread in &threads {
+                thread.prepare_children().await?;
+            }
             for server in self.shared.all_running().await {
                 if let Some(from) = server.earliest_turn()
                     && !server.rpc.prepare(from).await
@@ -551,6 +591,17 @@ impl Adoption for Codex {
         })
     }
 
+    fn background_replay(&self, record: &Record) -> Option<u64> {
+        record
+            .meta
+            .get("backgroundSessions")?
+            .as_object()?
+            .values()
+            .flat_map(thread::child_checkpoints)
+            .map(|child| child.from)
+            .min()
+    }
+
     fn restore_idle<'a>(
         &'a self,
         store: &'a crate::session_store::SessionStore,
@@ -567,7 +618,8 @@ impl Adoption for Codex {
             let result = async {
                 let active = record.turns()?;
                 for (session, snapshot) in saved {
-                    if active.values().any(|turn| &turn.session == session) {
+                    let parent_active = active.values().any(|turn| &turn.session == session);
+                    if parent_active && thread::child_checkpoints(snapshot).is_empty() {
                         continue;
                     }
                     let Some(context) = store
@@ -589,7 +641,14 @@ impl Adoption for Codex {
                             })
                             .clone()
                     };
-                    thread.restore_idle(snapshot.clone()).await?;
+                    thread
+                        .restore_idle(
+                            snapshot.clone(),
+                            store.clone(),
+                            self.feed.clone(),
+                            parent_active,
+                        )
+                        .await?;
                 }
                 Ok(())
             }

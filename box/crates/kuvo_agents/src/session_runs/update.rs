@@ -1,16 +1,12 @@
 //! Through a resident update: what the resident being replaced hands to the
 //! next, and how the next takes up the turns its agents went on with.
 
-use kuvo_os::timer_fires::{self, Timer};
 use super::{Doing, Service, State};
 use crate::{
-    accounts::Provider,
-    live_asks::AskKey,
-    permissions::Allowance,
-    runtime::AdoptedTurn,
-    session::TurnKind,
-    turn_setup::turn_setup,
+    accounts::Provider, live_asks::AskKey, permissions::Allowance, runtime::AdoptedTurn,
+    session::TurnKind, turn_setup::turn_setup,
 };
+use kuvo_os::timer_fires::{self, Timer};
 use kuvo_store::files;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -137,12 +133,16 @@ impl Service {
         let roster = self.agents.roster();
         let mut resumed = BTreeSet::new();
         for adopted in update.adopted {
-            let Some(turn) = adopted.note.turn.clone() else {
-                continue;
-            };
             let session = adopted.note.session.clone();
-            let setup = match self.resumable(&session, &turn, &adopted.provider).await {
-                Some((folder, header)) if !resumed.contains(&session) => turn_setup(
+            let resumed_turn = self
+                .resumable(&session, &adopted.note, &adopted.provider)
+                .await;
+            let turn = resumed_turn
+                .as_ref()
+                .map(|(_, _, turn)| turn.clone())
+                .unwrap_or_default();
+            let setup = match resumed_turn {
+                Some((folder, header, _)) if !resumed.contains(&session) => turn_setup(
                     &self.settings.home,
                     folder,
                     &header,
@@ -184,10 +184,7 @@ impl Service {
             resumed.insert(session);
         }
         if !self.restoring.borrow().is_empty() {
-            tokio::spawn(follow_replays(
-                self.restoring.clone(),
-                self.asks.pending(),
-            ));
+            tokio::spawn(follow_replays(self.restoring.clone(), self.asks.pending()));
         }
         resumed
     }
@@ -197,25 +194,54 @@ impl Service {
     async fn resumable(
         &self,
         session: &str,
-        turn: &str,
+        note: &crate::hold::TurnNote,
         provider: &Provider,
-    ) -> Option<(PathBuf, Map<String, Value>)> {
+    ) -> Option<(PathBuf, Map<String, Value>, String)> {
         let header = self.store.read(session).await.ok()??;
         let folder = header.directory().map(PathBuf::from)?;
-        let fields = header.into_fields();
-        let runs_on = fields
-            .get("model")
-            .and_then(|model| model.get("providerID"))
-            .and_then(Value::as_str);
-        if fields.get("parentID").is_some_and(|parent| !parent.is_null())
-            || runs_on != Some(provider.to_string().as_str())
+        let mut fields = header.into_fields();
+        if fields
+            .get("parentID")
+            .is_some_and(|parent| !parent.is_null())
         {
             return None;
         }
         let open = self.store.open_turn(session).await.ok()??;
-        let began = open.start["id"].as_str() == Some(turn)
-            && matches!(open.start["type"].as_str(), Some("user" | "synthetic"));
-        began.then_some((folder, fields))
+        let turn = open.start["id"].as_str()?.to_owned();
+        let old_cursor = provider.kind == crate::accounts::AgentKind::Cursor
+            && note
+                .turn
+                .as_deref()
+                .is_some_and(|turn| turn.parse::<u64>().is_ok());
+        if (!old_cursor && note.turn.as_deref() != Some(&turn))
+            || !matches!(open.start["type"].as_str(), Some("user" | "synthetic"))
+        {
+            return None;
+        }
+        // Its maker and model are the ones that accepted this prompt, not the selected model for
+        // the next turn. Older holder records can use the actual step they already reported.
+        let named = provider.to_string();
+        let fits = |model: &Value| {
+            model["providerID"].as_str() == Some(named.as_str())
+                && model["id"].as_str().is_some_and(|id| !id.is_empty())
+        };
+        let model = note
+            .state
+            .as_ref()
+            .and_then(|state| state.get("model"))
+            .filter(|model| fits(model))
+            .or_else(|| {
+                open.rows
+                    .iter()
+                    .rev()
+                    .filter(|row| row["type"] == "assistant")
+                    .filter_map(|row| row.get("model"))
+                    .find(|model| fits(model))
+            })
+            .or_else(|| fields.get("model").filter(|model| fits(model)))?
+            .clone();
+        fields.insert("model".into(), model);
+        Some((folder, fields, turn))
     }
 
     /// A recovered turn that didn't go on after all: its agent is let go of.
@@ -246,8 +272,16 @@ impl Service {
             .iter()
             .filter(|(_, conversation)| !matches!(conversation.doing, Doing::Idle))
             .map(|(session, conversation)| {
-                let handing = conversation.handing.keys().cloned().collect::<BTreeSet<_>>();
-                (session.clone(), conversation.doing.live().map(|live| live.id.clone()), handing)
+                let handing = conversation
+                    .handing
+                    .keys()
+                    .cloned()
+                    .collect::<BTreeSet<_>>();
+                (
+                    session.clone(),
+                    conversation.doing.live().map(|live| live.id.clone()),
+                    handing,
+                )
             })
             .collect::<Vec<_>>();
         for (session, turn, handing) in busy {
