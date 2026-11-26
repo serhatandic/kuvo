@@ -8,6 +8,7 @@ pub mod background;
 pub mod catalog;
 pub mod claude;
 pub mod codex;
+pub mod cursor;
 pub mod custom_auto;
 pub mod custom_subagents;
 pub mod feed;

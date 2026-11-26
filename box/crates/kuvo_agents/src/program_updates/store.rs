@@ -155,6 +155,88 @@ pub fn stage_current(
     Ok(dir)
 }
 
+/// Install or reuse a named immutable version directory (`v_<version>`) under
+/// `<home>/run/agents/programs/<program>/`, holding a shared OS lease while the caller uses it.
+/// `populate` runs under `install.lock` only when the version is missing or incomplete.
+pub fn install_version(
+    home_root: &Path,
+    program: &str,
+    version: &str,
+    relative_entry: &Path,
+    populate: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<Staged> {
+    let key = if version.starts_with(VERSION_PREFIX) {
+        version.to_owned()
+    } else {
+        format!("{VERSION_PREFIX}{version}")
+    };
+    let program_dir = program_root(home_root, program);
+    files::create_private_dirs(&program_dir)?;
+    let version_dir = program_dir.join(&key);
+    let staged_exe = version_dir.join(relative_entry);
+    let lease = Lease::acquire(&program_dir, &key)?;
+    if !version_dir.join(READY_MARKER).is_file() || !staged_exe.is_file() {
+        let _install = lock_exclusive(&program_dir.join(INSTALL_LOCK))?;
+        if !version_dir.join(READY_MARKER).is_file() || !staged_exe.is_file() {
+            let staging = tempfile::Builder::new()
+                .prefix(STAGING_PREFIX)
+                .tempdir_in(&program_dir)?;
+            populate(staging.path())?;
+            if !staging.path().join(relative_entry).is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("Staged {program} is missing {}.", relative_entry.display()),
+                ));
+            }
+            fs::write(staging.path().join(READY_MARKER), b"")?;
+            if version_dir.exists()
+                && let Ok(aside) = tempfile::Builder::new()
+                    .prefix(RETIRED_PREFIX)
+                    .tempdir_in(&program_dir)
+            {
+                let aside = aside.keep();
+                let _ = fs::rename(&version_dir, aside.join("incomplete"));
+                remove_tree(&aside);
+            }
+            fs::rename(staging.keep(), &version_dir)?;
+        }
+    }
+    let published = {
+        let _leases = lock_exclusive(&program_dir.join(LEASES_LOCK))?;
+        if read_current(&program_dir).as_deref() != Some(key.as_str()) {
+            let _ = files::write_atomic(&program_dir.join(CURRENT_FILE), key.as_bytes());
+            true
+        } else {
+            false
+        }
+    };
+    if published {
+        sweep_program(&program_dir);
+    }
+    Ok(Staged {
+        executable: staged_exe,
+        version_dir: Some(version_dir),
+        _lease: Some(lease),
+    })
+}
+
+/// Whether the named version is already staged and ready on disk, without downloading or locking.
+pub fn ready_version(
+    home_root: &Path,
+    program: &str,
+    version: &str,
+    relative_entry: &Path,
+) -> Option<PathBuf> {
+    let key = if version.starts_with(VERSION_PREFIX) {
+        version.to_owned()
+    } else {
+        format!("{VERSION_PREFIX}{version}")
+    };
+    let dir = program_root(home_root, program).join(key);
+    let exe = dir.join(relative_entry);
+    (dir.join(READY_MARKER).is_file() && exe.is_file()).then_some(exe)
+}
+
 /// Whether an adopted holder's executable belongs to a version superseded by `current`.
 pub fn is_outdated_executable(home_root: &Path, program: &str, executable: &Path) -> bool {
     let Some((dir, version_name)) = staged_location(executable) else {
@@ -359,7 +441,9 @@ impl StagePlan {
         if let Some(package) = npm_package
             && let Some(prefix) = npm_global_prefix(&real.to_string_lossy(), package)
         {
-            let pkg_root = PathBuf::from(&prefix).join("lib/node_modules").join(package);
+            let pkg_root = PathBuf::from(&prefix)
+                .join("lib/node_modules")
+                .join(package);
             if let Ok(rel_entry) = real.strip_prefix(&pkg_root)
                 && pkg_root.is_dir()
             {
@@ -423,7 +507,10 @@ impl StagePlan {
                 hash_file(&mut hasher, &pkg_dir.join(rel))?;
             }
         }
-        Ok(format!("{VERSION_PREFIX}{}", &hex::encode(hasher.finalize())[..16]))
+        Ok(format!(
+            "{VERSION_PREFIX}{}",
+            &hex::encode(hasher.finalize())[..16]
+        ))
     }
 
     fn copy_into(&self, staging_dir: &Path) -> io::Result<()> {
