@@ -111,6 +111,7 @@ fn a_bots_page_shows_who_it_is_what_its_doing_and_its_sessions(cx: &mut TestAppC
     let order: Vec<Pixels> = ["work-ses_signup", "work-ses_cms", "work-ses_dark", "work-ses_lighthouse"].iter().map(|row| bounds(cx, row).unwrap_or_else(|| panic!("{row}")).top()).collect();
     assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "in the box's order");
     assert!(shown(cx, "work-working-ses_signup") && shown(cx, "work-asking-ses_cms"), "one at work spins, one waiting on you is marked");
+    assert!(shown(cx, "work-ses_signup-ago-"), "one at work says no time beside its spinner (#5071)");
 
     // A bot with nothing under way and no sessions says so, and claims nothing of now.
     click(cx, "bot-bot_release");
