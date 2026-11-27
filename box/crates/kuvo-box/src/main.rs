@@ -812,6 +812,8 @@ fn refused_install_attempt(home: &Home) -> bool {
     false
 }
 
+/// What the Mac and Linux install moves answer while a wipe is under way.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const WIPE_WAIT: &str = "This computer’s wipe hasn’t finished.";
 
 fn wipe_waiting_status(home: &Home, message: &str) -> serde_json::Value {
