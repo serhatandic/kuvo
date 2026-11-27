@@ -188,9 +188,7 @@ struct Status {
     message: Option<String>,
     retry_at: Option<i64>,
 }
-fn now() -> i64 {
-    jiff::Timestamp::now().as_millisecond()
-}
+use kuvo_store::now_ms as now;
 fn at_least(a: &str, b: &str) -> bool {
     let a: Vec<_> = a
         .split('.')

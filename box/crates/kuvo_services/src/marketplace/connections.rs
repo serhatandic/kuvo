@@ -3,7 +3,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    fs, net::SocketAddr, path::PathBuf, sync::{Arc, Mutex}, time::{Duration, SystemTime, UNIX_EPOCH},
+    fs, net::SocketAddr, path::PathBuf, sync::{Arc, Mutex}, time::Duration,
 };
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -48,7 +48,7 @@ fn app_key(key: &str, app: &InstalledApp) -> String {
     mac.update(format!("{}\0{}", app.id, app.url).as_bytes());
     URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
 }
-fn now_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
+fn now_ms() -> u64 { kuvo_store::now_ms() as u64 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RelayRecord { port: u16, key: String }

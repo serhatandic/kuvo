@@ -588,5 +588,5 @@ impl Service {
     }
 }
 pub fn now() -> u64 {
-    jiff::Timestamp::now().as_millisecond().max(0) as u64
+    kuvo_store::now_ms().max(0) as u64
 }

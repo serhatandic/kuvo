@@ -71,9 +71,7 @@ fn error(e: Error) -> Refusal {
         Error::Disk(e) => refused(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
-fn now() -> i64 {
-    jiff::Timestamp::now().as_millisecond()
-}
+use kuvo_store::now_ms as now;
 async fn kept(ctx: &Context) -> Result<Saved, Refusal> {
     let home = ctx.settings.home.clone();
     tokio::task::spawn_blocking(move || Store::new(&home).read(now()))

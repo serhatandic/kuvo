@@ -6,17 +6,7 @@ use std::{
 };
 pub(crate) const DRAFT_PREFIX: &str = ".kuvo-write-";
 
-pub(crate) fn parent(path: &Path) -> io::Result<&Path> {
-    path.parent()
-        .map(|parent| {
-            if parent.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                parent
-            }
-        })
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))
-}
+pub(crate) use kuvo_os::files::parent;
 
 pub fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match fs::read(path) {
