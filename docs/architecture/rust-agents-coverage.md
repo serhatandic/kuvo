@@ -2850,3 +2850,32 @@ and the stand-in's private PATH includes the Windows Git directory.
   The shared-code merge passes the Mac guard: idle 9/9, holder 12/12,
   Claude 22/22, Codex 102/102, Antigravity 16/16, native children 17/17,
   custom children 7/7 and engine-sessions 54/54. Workspace check is clean.
+
+### Desktop transcript parity audit (11-27)
+
+The two-turn Claude fixture was rerun on local main `76714c479`. The first
+attempt did not reach its first completed turn; the second, with diagnostics,
+completed and compared all six request answers and both stopped homes. It found
+31 differing request fields, rather than the earlier run's 34. The three earlier
+field paths are not recorded in the previous report, so they cannot be identified
+from the old count alone. All 31 current differences are deliberate:
+
+| Request | JSON fields under `data` | Count | Reason |
+|---|---|---:|---|
+| 2 | `0.metadata`, `0.text` | 2 | Phone prompt decoration is retired. |
+| 4 | `0.metadata`, `0.text`, `4.metadata`, `4.text` | 4 | Same phone cut. |
+| 2 | `1.id`, `2.id`, `3.id` | 3 | IDs derive from the turn and row number so a recovered turn can find the same rows. |
+| 4 | `1.id`, `2.id`, `3.id`, `5.id`, `6.id` | 5 | Same stable ID scheme; no client depends on generated ID spelling. |
+| 2 | `0.time.origin`, `1.time.origin`, `2.time.origin` | 3 | Not read by the desktop's transcript `Time` type. The owner stamps a missing origin on portable rows before a move; Insights defaults an unstamped local row to the local computer. |
+| 4 | `0.time.origin`, `1.time.origin`, `2.time.origin`, `4.time.origin`, `5.time.origin` | 5 | Same origin behavior. |
+| 2 | `0.time.order` | 1 | Not read by the desktop; the transcript comes in resident order. |
+| 4 | `0.time.order`, `4.time.order` | 2 | Same order behavior. |
+| 2 | `2.content.0.time`, `2.time.streamed` | 2 | Desktop text blocks read text only; the step's `Time` reads `created` and `completed`, not `streamed`. Rust retains per-part times for recovered projections. |
+| 4 | `2.content.0.time`, `2.time.streamed`, `5.content.0.time`, `5.time.streamed` | 4 | Same text block behavior. |
+
+The desktop readers are `gpui/kuvo_box/src/messages.rs` (`Time`, `Step`,
+`Content::deserialize`). Reasoning completion reads `time.completed`, not either
+of the two text-part fields here. No transcript consumer reads `time.origin`,
+`time.order`, or `time.streamed`; `order` on a Work Queue item is unrelated.
+This conclusion covers the six HTTP answers, not byte identity of the homes;
+the latter still have the runtime and file-layout differences listed above.

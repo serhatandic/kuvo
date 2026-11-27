@@ -1,0 +1,13 @@
+{
+  "GET kuvo/box/permissions": "Pending route audit: the Mac's permission facts (6.1).",
+  "POST kuvo/box/permissions": "Pending route audit: the Mac's Not Now decision (6.1).",
+  "GET kuvo/sessions/:param/mentions": "Pending route audit: conversation file and agent suggestions (4.6).",
+  "GET kuvo/work/subagents/:param": "Pending route audit: the conversation's subagents (4.6).",
+  "GET kuvo/work/subagents/:param/events": "Pending route audit: live subagent panel (4.6).",
+  "POST kuvo/accounts/:param/forget": "4.7: replace the old provider-account removal with the OpenCode agent's account action.",
+  "POST kuvo/agents/api/integration/:param/connect/external": "Compatibility only: sign_in_action takes its legacy callback only when the computer lacks sign-in.action. Rust advertises the common action route; external credentials are an engine provider method.",
+  "POST kuvo/agents/start": "Compatibility only: the pre-Rust resident can offer Try Again to start a separate agents bridge. Rust owns the agents itself and never offers this route.",
+  "POST kuvo/computers/:param/allow-devices": "Compatibility only: an action named by an older computer listing. Rust's device pairing and computer actions do not advertise allow-devices.",
+  "POST kuvo/computers/:param/setup": "Compatibility only: Set Up Again on older SSH-managed computers. Rust's keeper repairs itself (rust-adding-coverage.md).",
+  "POST kuvo/computers/:param/update": "Compatibility only: the old per-computer SSH update. Rust uses the fleet update route (rust-adding-coverage.md)."
+}
