@@ -4,7 +4,7 @@ use crate::{
     live_asks::TurnAsks,
     runtime::AdapterCall,
     session::{
-        Answer, Decision, EventEnvelope, PermissionAsk, Preflight, QuestionAsk, TurnSink,
+        Answer, AskSink, Decision, EventEnvelope, PermissionAsk, Preflight, QuestionAsk, TurnSink,
         VendorState,
     },
     session_store::SessionStore,
@@ -18,6 +18,21 @@ pub trait TurnPolicy: Send + Sync {
     /// Leave the decision to the person when the current policy calls for
     /// interaction. A caller can also apply a previous decision here.
     fn permission(&self, ask: &PermissionAsk) -> AdapterCall<'_, Option<Decision>>;
+
+    /// Approval is decided against the current policy even if the parent has since ended.
+    fn verify_reply<'a>(&'a self, ask: &'a PermissionAsk) -> AdapterCall<'a, ()> {
+        Box::pin(async move {
+            if self.permission(ask).await? == Some(Decision::Reject) {
+                Err(io::ErrorKind::PermissionDenied.into())
+            } else {
+                Ok(())
+            }
+        })
+    }
+    fn remember(&self, _ask: &PermissionAsk) {}
+    fn for_role(&self, _rules: Vec<crate::permissions::Rule>) -> Option<Arc<dyn TurnPolicy>> {
+        None
+    }
 
     /// The card you're shown for an ask the policy leaves to you: the ask as
     /// it is, unless the policy asks it as something else.
@@ -44,10 +59,9 @@ pub struct ResidentSink {
     provider: String,
     store: SessionStore,
     roster: Option<Arc<crate::roster::Roster>>,
-    asks: TurnAsks,
+    port: Arc<AskPort>,
     feed: Option<crate::feed::Feed>,
     subagents: Option<crate::custom_subagents::Source>,
-    policy: Arc<dyn TurnPolicy>,
     events: mpsc::Sender<EventWrite>,
 }
 
@@ -68,28 +82,27 @@ impl ResidentSink {
             provider,
             store,
             roster,
-            asks,
+            port: Arc::new(AskPort { asks, policy }),
             feed,
             subagents,
-            policy,
             events,
         };
         (Arc::new(sink), writes)
     }
 
     pub async fn retire(&self) -> io::Result<()> {
-        self.asks.end().await
+        self.port.asks.end().await
     }
 
     pub(crate) fn retirement(&self) -> TurnAsks {
-        self.asks.clone()
+        self.port.asks.clone()
     }
 }
 
 impl TurnSink for ResidentSink {
     fn event(&self, event: EventEnvelope) -> AdapterCall<'_, ()> {
         Box::pin(async move {
-            if self.asks.is_ended() {
+            if self.port.asks.is_ended() {
                 return Err(closed());
             }
             let (committed, confirmed) = oneshot::channel();
@@ -103,7 +116,7 @@ impl TurnSink for ResidentSink {
 
     fn save_state(&self, state: VendorState) -> AdapterCall<'_, ()> {
         Box::pin(async move {
-            if !self.asks.is_ended()
+            if !self.port.asks.is_ended()
                 && self
                     .store
                     .save_state(&self.session, &self.provider, state)
@@ -144,13 +157,18 @@ impl TurnSink for ResidentSink {
     }
 
     fn subagent(&self, task: crate::subagent::Task) -> AdapterCall<'_, crate::subagent::ChildTurn> {
-        Box::pin(crate::subagent::ChildTurn::start(
-            self.store.clone(),
-            self.feed.clone(),
-            &self.session,
-            self.asks.turn(),
-            task,
-        ))
+        Box::pin(async move {
+            let child = crate::subagent::ChildTurn::start(
+                self.store.clone(),
+                self.feed.clone(),
+                &self.session,
+                self.port.asks.turn(),
+                task,
+            )
+            .await?;
+            child.attach_parent_asks(&self.port);
+            Ok(child)
+        })
     }
 
     fn resume_subagent<'a>(
@@ -159,15 +177,32 @@ impl TurnSink for ResidentSink {
         turn: String,
         background: bool,
     ) -> AdapterCall<'a, crate::subagent::ChildTurn> {
-        Box::pin(crate::subagent::ResumeChild::start_for(
-            self.store.clone(),
-            self.feed.clone(),
-            id,
-            turn,
-            background,
-        ))
+        Box::pin(async move {
+            let child = crate::subagent::ResumeChild::start_for(
+                self.store.clone(),
+                self.feed.clone(),
+                id,
+                turn,
+                background,
+            )
+            .await?;
+            child.attach_parent_asks(&self.port);
+            Ok(child)
+        })
     }
+}
 
+pub(crate) struct AskPort {
+    pub asks: TurnAsks,
+    pub policy: Arc<dyn TurnPolicy>,
+}
+impl AskSink for AskPort {
+    fn for_role(&self, rules: Vec<crate::permissions::Rule>) -> Option<Arc<dyn AskSink>> {
+        Some(Arc::new(Self {
+            asks: self.asks.clone(),
+            policy: self.policy.for_role(rules)?,
+        }))
+    }
     fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight> {
         if self.asks.is_ended() {
             Box::pin(async { Ok(Preflight::Deny) })
@@ -189,7 +224,9 @@ impl TurnSink for ResidentSink {
                 });
             }
             let ask = self.policy.card(ask).await?;
-            self.asks.permission(ask).await
+            self.asks
+                .permission_with_policy(ask, self.policy.clone())
+                .await
         })
     }
 
@@ -203,6 +240,26 @@ impl TurnSink for ResidentSink {
 
     fn cancel_asks(&self) -> AdapterCall<'_, ()> {
         Box::pin(self.asks.cancel_all())
+    }
+}
+impl AskSink for ResidentSink {
+    fn for_role(&self, rules: Vec<crate::permissions::Rule>) -> Option<Arc<dyn AskSink>> {
+        self.port.for_role(rules)
+    }
+    fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight> {
+        self.port.preflight(ask, native_plan)
+    }
+    fn permission(&self, ask: PermissionAsk) -> AdapterCall<'_, Decision> {
+        self.port.permission(ask)
+    }
+    fn question(&self, ask: QuestionAsk) -> AdapterCall<'_, Answer> {
+        self.port.question(ask)
+    }
+    fn cancel_ask<'a>(&'a self, id: &'a str) -> AdapterCall<'a, ()> {
+        self.port.cancel_ask(id)
+    }
+    fn cancel_asks(&self) -> AdapterCall<'_, ()> {
+        self.port.cancel_asks()
     }
 }
 

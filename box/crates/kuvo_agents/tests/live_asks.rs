@@ -2,8 +2,8 @@ use kuvo_agents::{
     live_asks::{AskKey, LiveAsks, Reply},
     runtime::AdapterCall,
     session::{
-        Answer, Decision, Delivery, EventEnvelope, PermissionAsk, Position, Preflight, QuestionAsk,
-        TurnEvent, TurnSink,
+        Answer, AskSink, Decision, Delivery, EventEnvelope, PermissionAsk, Position, Preflight,
+        QuestionAsk, TurnEvent, TurnSink,
     },
     session_store::SessionStore,
     turn_sink::{ResidentSink, TurnPolicy},

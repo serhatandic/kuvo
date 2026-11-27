@@ -5,7 +5,7 @@
 //! `run/work/background.json`, which the work routes read.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
@@ -382,6 +382,27 @@ impl Background {
                 child.background = background;
             }
         });
+    }
+
+    pub(crate) fn child_parents(&self) -> BTreeSet<String> {
+        self.read(|state| {
+            state
+                .children
+                .values()
+                .map(|child| child.parent.clone())
+                .collect()
+        })
+    }
+
+    pub(crate) fn children_of(&self, parent: &str) -> BTreeSet<String> {
+        self.read(|state| {
+            state
+                .children
+                .iter()
+                .filter(|(_, child)| child.parent == parent)
+                .map(|(id, _)| id.clone())
+                .collect()
+        })
     }
 
     pub(crate) fn stop_children(&self, parent: &str) {

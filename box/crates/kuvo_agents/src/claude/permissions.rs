@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 
 use crate::file_change::file_change;
 use crate::session::{
-    Answer, Decision, Field, FieldKind, FormOption, PermissionAsk, Preflight, QuestionAsk, TurnSink,
+    Answer, AskSink, Decision, Field, FieldKind, FormOption, PermissionAsk, Preflight, QuestionAsk,
 };
 
 #[derive(Deserialize)]
@@ -19,6 +19,10 @@ pub(super) enum Request {
         permission_suggestions: Vec<Value>,
         title: Option<String>,
         description: Option<String>,
+        #[serde(default, alias = "agentID")]
+        agent_id: Option<String>,
+        #[serde(default, alias = "agentType")]
+        agent_type: Option<String>,
     },
     HookCallback {
         callback_id: String,
@@ -35,9 +39,36 @@ pub(super) struct Hook {
     tool_name: Option<String>,
     tool_input: Option<Value>,
     tool_use_id: Option<String>,
+    #[serde(default, alias = "agentID")]
+    agent_id: Option<String>,
+    #[serde(default, alias = "agentType")]
+    agent_type: Option<String>,
 }
 
 impl Request {
+    pub fn agent_type(&self) -> Option<&str> {
+        match self {
+            Self::CanUseTool { agent_type, .. } => agent_type.as_deref(),
+            Self::HookCallback { input, .. } => input.agent_type.as_deref(),
+            Self::Other => None,
+        }
+    }
+    pub fn tool_id(&self) -> Option<&str> {
+        match self {
+            Self::CanUseTool { tool_use_id, .. } => tool_use_id.as_deref(),
+            Self::HookCallback {
+                tool_use_id, input, ..
+            } => tool_use_id.as_deref().or(input.tool_use_id.as_deref()),
+            Self::Other => None,
+        }
+    }
+    pub fn agent_id(&self) -> Option<&str> {
+        match self {
+            Self::CanUseTool { agent_id, .. } => agent_id.as_deref(),
+            Self::HookCallback { input, .. } => input.agent_id.as_deref(),
+            Self::Other => None,
+        }
+    }
     pub fn stable_id<'a>(&'a self, request: &'a str) -> &'a str {
         match self {
             Self::CanUseTool {
@@ -70,7 +101,7 @@ impl Request {
 
     pub async fn answer(
         self,
-        sink: Option<Arc<dyn TurnSink>>,
+        sink: Option<Arc<dyn AskSink>>,
         id: String,
         native_plan: bool,
     ) -> io::Result<Value> {
@@ -122,6 +153,7 @@ impl Request {
                 permission_suggestions,
                 title,
                 description,
+                ..
             } => {
                 let Some(sink) = sink else {
                     return Ok(deny("There's no turn under way for this.", tool_use_id));
@@ -284,7 +316,7 @@ struct Choice {
 }
 
 async fn answer_question(
-    sink: Arc<dyn TurnSink>,
+    sink: Arc<dyn AskSink>,
     id: String,
     mut input: Value,
     tool_call_id: Option<String>,
