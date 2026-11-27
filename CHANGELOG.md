@@ -6,6 +6,13 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The + at Projects opens Create project: name the project and add several source folders, all on one computer you pick (this one or another of yours).
+- A Work Queue item's chip in a conversation step no longer overlaps the step's own text.
+- Sessions at work no longer show a time beside their spinner; the time comes back when they stop, counted from then.
+- Settings comes back as you left it: the Settings button and ⌘, reopen the settings you last had open (yours or a computer's), each page keeps its scroll, each computer keeps its own page, and the place survives a restart. Sidebars keep their scroll when you switch areas.
+- Reopening the app with another computer's bot open waits for that computer's bots instead of showing a different bot.
+- Use a reset on a usage card asks in place in the card, and Use Reset now uses it and shows what's left.
+
 - Quiet conversations release their coding agents after 15 minutes, freeing memory without interrupting background work or losing the conversation.
 
 - Moving a group chat between computers keeps its bots’ discussion conversations and their history intact, without leaving a second recap in their memory.
