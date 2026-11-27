@@ -129,6 +129,7 @@ async function play(sessionId, id, steps) {
       if (step.update) send({ method: "session/update", params: { sessionId, update: step.update } });
       if (step.ext) send({ method: step.ext[0], params: { sessionId, ...step.ext[1] } });
     }
+    heard({ownTurn:sessionId});
   }
 }
 let buffer = "";

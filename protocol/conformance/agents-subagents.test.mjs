@@ -1,10 +1,12 @@
 // A native spawned agent is a conversation under the one that started it.
 // Real: the resident, bridge, session store and message routes. ACP stand-in.
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { boxBinary, request, until, write } from "./adapter.mjs";
-import { headers, toolCalls, texts } from "./claude.mjs";
+import { askFirst, headers, toolCalls, texts, scriptedClaude, streams, toolResult, result } from "./claude.mjs";
+import { scriptedCodex } from "./codex.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
 
 const skip = boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
@@ -187,6 +189,9 @@ test("Claude Code keeps a background Agent's transcript after its parent has ans
     assert.ok(child, JSON.stringify(toolCalls(parentRows)));
     const active = await request(claude.listener, "GET", "kuvo/agents/api/session/active", undefined, headers);
     assert.equal(Boolean(active.json.data?.[child]), true);
+    const summarized = await claude.compact(child);
+    assert.equal(summarized.status, 400, summarized.text);
+    assert.match(summarized.text, /summarize the conversation that started it/);
     claude.go("background-finish");
     const rows = await claude.idles(child);
     assert.equal(rows[0].text, "Review the diff");
@@ -363,4 +368,147 @@ test("a Claude child is told when its parent fails to pass the user's message on
     assert.equal(notice.metadata.kuvo.notice,true);
     assert.ok((await claude.rows(child)).some(row=>row.id==="msg_relayMissed"));
   }finally{await claude.close();}
+});
+
+test("a Codex child's permission stays on the parent after the parent's turn ends",{skip,timeout:90000},async()=>{
+  const codex=await scriptedCodex();const parent="ses_childAsk",native="native-child-ask",childTurn="child-ask-turn";
+  const call={type:"collabAgentToolCall",id:"spawn-ask",tool:"spawnAgent",prompt:"Check the notes",receiverThreadIds:[native],status:"inProgress"};
+  try{
+    codex.seed(parent,{permissions:askFirst});
+    codex.script("Delegate with approval",[
+      ["item/started",{item:call}],{spawn:native},["turn/started",{threadId:native,turn:{id:childTurn}}],
+      ["item/started",{threadId:native,turnId:childTurn,item:{type:"commandExecution",id:"child-cmd",command:"printf notes"}}],
+      {backgroundAsk:["item/commandExecution/requestApproval",{threadId:native,turnId:childTurn,itemId:"child-cmd",command:"printf notes"}],afterFile:"ask-child",then:[
+        ["item/completed",{threadId:native,turnId:childTurn,item:{type:"commandExecution",id:"child-cmd",command:"printf notes",status:"completed",exitCode:0,aggregatedOutput:"notes"}}],
+        ["turn/completed",{threadId:native,turn:{id:childTurn,status:"completed"}}]
+      ]},
+      ["item/completed",{item:{...call,status:"completed"}}],
+      ["item/completed",{item:{type:"agentMessage",id:"parent-finished",text:"Reader started."}}]
+    ]);
+    await codex.start();await codex.prompt(parent,"Delegate with approval");
+    const parentRows=await codex.idles(parent);const child=toolCalls(parentRows).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID;assert.ok(child);
+    codex.go("ask-child");
+    const permission=await until(async()=>(await codex.permissions(parent)).find(card=>card.resources?.[0]==="printf notes"),()=>["No child approval on its parent.",JSON.stringify(codex.heard().slice(-7)),codex.log()].join("\n"),15000);
+    assert.equal(permission.action,"shell");
+    assert.deepEqual(await codex.permissions(child),[]);
+    await codex.replyPermission(parent,permission.id,"once");
+    assert.deepEqual((await codex.answeredFor("child-cmd")).result,{decision:"accept"});
+    const rows=await codex.idles(child);assert.equal(rows.at(-1).outcome,"succeeded");
+    assert.deepEqual(await codex.rows(parent),parentRows);
+  }finally{await codex.close();}
+});
+
+test("Codex's parent can give a completed native child more work in the same conversation", {skip,timeout:90000},async()=>{
+  const codex=await scriptedCodex();const parent="ses_parentResumesCodex",native="native-continued-child";
+  const call={type:"collabAgentToolCall",id:"spawn-reuse",tool:"spawnAgent",prompt:"Count the notes",receiverThreadIds:[native],status:"inProgress"};
+  const reports=(turn,text)=>[
+    ["turn/started",{threadId:native,turn:{id:turn}}],
+    ["item/completed",{threadId:native,turnId:turn,item:{type:"agentMessage",id:"answer-"+turn,text}}],
+    ["turn/completed",{threadId:native,turn:{id:turn,status:"completed"}}]
+  ];
+  try{
+    codex.seed(parent);
+    codex.script("Start a reader",[["item/started",{item:call}],{spawn:native},...reports("child-first","Three notes."),["item/completed",{item:{...call,status:"completed"}}],["item/completed",{item:{type:"agentMessage",id:"done-first",text:"Reader finished."}}]]);
+    const send={type:"collabAgentToolCall",id:"send-more",tool:"sendInput",prompt:"Read a fourth",receiverThreadIds:[native],status:"inProgress"};
+    codex.script("Use the same reader",[["item/started",{item:send}],...reports("child-next","Four notes."),["item/completed",{item:{...send,status:"completed"}}],["item/completed",{item:{type:"agentMessage",id:"done-next",text:"Reader finished again."}}]]);
+    await codex.start();await codex.prompt(parent,"Start a reader");
+    const parentRows=await codex.idles(parent);const child=toolCalls(parentRows).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID;assert.ok(child);
+    assert.match(texts(await codex.idles(child)).join(""),/Three notes/);
+    await codex.prompt(parent,"Use the same reader");await codex.idles(parent,2);
+    const rows=await codex.idles(child,2);assert.match(texts(rows).join(""),/Three notes\..*Four notes\./s);
+    assert.equal(rows.filter(row=>row.type==="user").length,1);
+  }finally{await codex.close();}
+});
+
+test("Claude's parent can resume a completed Agent with SendMessage in its original conversation", {skip,timeout:90000},async()=>{
+  const claude=await scriptedClaude();const parent="ses_parentResumesClaude",call="toolu_initial_child",native="agResume",send="toolu_resume_child";
+  const childText=text=>streams("$UUID",[{type:"text",text}]).map(frame=>({...frame,parent_tool_use_id:call}));
+  const done={type:"system",subtype:"task_notification",task_id:native,tool_use_id:call,status:"completed",summary:"Done."};
+  try{
+    claude.seed(parent,{model:"default"});
+    claude.script("Start a reader",[
+      ...streams("$UUID",[{type:"tool_use",id:call,name:"Agent",input:{description:"Reader",prompt:"Count the notes",subagent_type:"reader",run_in_background:true}}]),
+      {type:"system",subtype:"task_started",task_id:native,task_type:"local_agent",description:"Reader",tool_use_id:call,is_backgrounded:true},
+      toolResult(call,"Async agent launched successfully."),...childText("Three notes."),done,
+      ...streams("$UUID",[{type:"text",text:"Reader finished."}]),result(["$UUID"])
+    ]);
+    claude.script("Use the same reader",[
+      ...streams("$UUID",[{type:"tool_use",id:send,name:"SendMessage",input:{to:native,message:"Read a fourth"}}]),
+      {type:"system",subtype:"task_started",task_id:native,task_type:"local_agent",description:"Reader",tool_use_id:send,is_backgrounded:true},
+      toolResult(send,"Message sent."),...childText("Four notes."),done,
+      ...streams("$UUID",[{type:"text",text:"Reader finished again."}]),result(["$UUID"])
+    ]);
+    await claude.start();await claude.prompt(parent,"Start a reader");
+    const parentRows=await claude.idles(parent);const child=toolCalls(parentRows).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID;assert.ok(child);
+    assert.match(texts(await claude.idles(child)).join(""),/Three notes/);
+    await claude.prompt(parent,"Use the same reader");await claude.idles(parent,2);
+    const rows=await claude.idles(child,2);assert.match(texts(rows).join(""),/Three notes\..*Four notes\./s);
+    assert.equal(rows.filter(row=>row.type==="user").length,1);
+  }finally{await claude.close();}
+});
+
+test("a Claude Agent's own Agent has separate steps in its own conversation",{skip,timeout:90000},async()=>{
+  const claude=await scriptedClaude();const parent="ses_nestedChild",outer="toolu_outer",inner="toolu_inner";
+  const below=(call,frames)=>frames.map(frame=>({...frame,parent_tool_use_id:call}));
+  try{
+    claude.seed(parent,{model:"default"});
+    claude.script("Delegate twice",[
+      ...streams("$UUID",[{type:"tool_use",id:outer,name:"Agent",input:{description:"Reader",prompt:"Read the notes",subagent_type:"reader",run_in_background:false}}]),
+      {type:"system",subtype:"task_started",task_id:"agOuter",task_type:"local_agent",tool_use_id:outer,is_backgrounded:false},
+      ...below(outer,streams("$UUID",[{type:"tool_use",id:inner,name:"Agent",input:{description:"Counter",prompt:"Count the notes",subagent_type:"reader",run_in_background:false}}])),
+      {type:"system",subtype:"task_started",task_id:"agInner",task_type:"local_agent",tool_use_id:inner,is_backgrounded:false},
+      ...below(inner,streams("$UUID",[{type:"text",text:"Four notes."}])),
+      {...toolResult(inner,"Counter finished."),parent_tool_use_id:outer},
+      ...below(outer,streams("$UUID",[{type:"text",text:"Reader checked them."}])),
+      toolResult(outer,"Reader finished."),
+      ...streams("$UUID",[{type:"text",text:"Done."}]),result(["$UUID"])
+    ]);
+    await claude.start();await claude.prompt(parent,"Delegate twice");
+    const parentRows=await claude.idles(parent);
+    const child=toolCalls(parentRows).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID;assert.ok(child);
+    const childRows=await claude.idles(child);
+    const saved=JSON.parse(fs.readFileSync(path.join(claude.home,"agents/sessions",parent,"agent.json")));
+    const nested=(saved.threads?.["claude-code"]?.state??saved).claudeSubagents?.[inner]?.sessionID;assert.ok(nested,JSON.stringify(childRows));
+    const nestedRows=await claude.idles(nested);
+    assert.match(texts(nestedRows).join(""),/Four notes/);
+    assert.match(texts(childRows).join(""),/Reader checked them/);
+    assert.doesNotMatch(texts(childRows).join(""),/Four notes/);
+    assert.doesNotMatch(texts(parentRows).join(""),/Four notes|Reader checked/);
+  }finally{await claude.close();}
+});
+
+test("Stop on an idle Claude parent reaches its still-running native child", {skip,timeout:90000},async()=>{
+  const claude=await scriptedClaude();const parent="ses_idleParentStop",call="toolu_idle_parent_stop",native="agIdleStop";
+  try{
+    claude.seed(parent,{model:"default"});
+    claude.script("Delegate while idle",[
+      ...streams("$UUID",[{type:"tool_use",id:call,name:"Agent",input:{description:"Keep reviewing",prompt:"Review the file",subagent_type:"reviewer",run_in_background:true}}]),
+      {type:"system",subtype:"task_started",task_id:native,task_type:"local_agent",description:"Keep reviewing",tool_use_id:call,is_backgrounded:true},
+      toolResult(call,"Async agent launched successfully."),
+      ...streams("$UUID",[{type:"text",text:"Reviewer started."}]),result(["$UUID"]),
+    ]);
+    await claude.start();await claude.prompt(parent,"Delegate while idle");const before=await claude.idles(parent);
+    const child=toolCalls(before).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID;assert.ok(child);
+    await claude.interrupt(parent);
+    await until(()=>claude.heard().some(line=>line.type==="control_request"&&line.request?.subtype==="stop_task"&&line.request?.task_id===native),"Claude Code never got the child's native task Stop.");
+    const final=await claude.idles(child);assert.equal(final.at(-1).outcome,"interrupted");
+    assert.deepEqual(await claude.rows(parent),before);
+  }finally{await claude.close();}
+});
+test("Stop on an idle Codex parent reaches its still-running native child", {skip,timeout:90000},async()=>{
+  const codex=await scriptedCodex();const parent="ses_idleCodexParentStop",native="native-idle-stop",childTurn="child-idle-stop-turn";
+  const call={type:"collabAgentToolCall",id:"spawn-stop",tool:"spawnAgent",prompt:"Check the notes",receiverThreadIds:[native],status:"inProgress"};
+  try{
+    codex.seed(parent);codex.script("Delegate while idle",[
+      ["item/started",{item:call}],{spawn:native},["turn/started",{threadId:native,turn:{id:childTurn}}],
+      ["item/completed",{item:{...call,status:"completed"}}],
+      ["item/completed",{item:{type:"agentMessage",id:"parent-finished",text:"Reader started."}}]
+    ]);
+    await codex.start();await codex.prompt(parent,"Delegate while idle");
+    const before=await codex.idles(parent);const child=toolCalls(before).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID;assert.ok(child);
+    await codex.interrupt(parent);
+    await until(()=>codex.sent("turn/interrupt").some(each=>each.params?.threadId===native),"Codex never got the child's native turn Stop.");
+    const final=await codex.idles(child);assert.equal(final.at(-1).outcome,"interrupted");
+    assert.deepEqual(await codex.rows(parent),before);
+  }finally{await codex.close();}
 });

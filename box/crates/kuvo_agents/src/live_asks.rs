@@ -5,7 +5,7 @@ use std::{
     collections::BTreeMap,
     io::{self, ErrorKind},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -46,7 +46,14 @@ pub enum Reply {
 type ResultSender<T> = oneshot::Sender<io::Result<T>>;
 
 enum Command {
-    Ask(AskKey, Ask, Arc<AtomicBool>, ResultSender<Reply>),
+    Ask(
+        AskKey,
+        Ask,
+        Arc<AtomicBool>,
+        Option<Arc<dyn crate::turn_sink::TurnPolicy>>,
+        ResultSender<Reply>,
+    ),
+    Policy(AskKey, ResultSender<Arc<dyn crate::turn_sink::TurnPolicy>>),
     Answer(AskKey, Reply, ResultSender<()>),
     Cancel(AskKey, ResultSender<()>),
     End(String, String, ResultSender<()>),
@@ -55,6 +62,7 @@ enum Command {
 
 struct Pending {
     ask: Ask,
+    policy: Option<Arc<dyn crate::turn_sink::TurnPolicy>>,
     answer: ResultSender<Reply>,
 }
 
@@ -77,11 +85,14 @@ pub struct Ended {
     pub reply: Option<Reply>,
 }
 
+type Allowances = watch::Sender<Vec<crate::permissions::Allowance>>;
+
 #[derive(Clone)]
 pub struct LiveAsks {
     commands: mpsc::Sender<Command>,
     pending: watch::Receiver<Arc<BTreeMap<AskKey, Ask>>>,
     ended: broadcast::Sender<Ended>,
+    remembered: Arc<Mutex<BTreeMap<String, Allowances>>>,
 }
 
 impl LiveAsks {
@@ -94,7 +105,32 @@ impl LiveAsks {
             commands,
             pending,
             ended,
+            remembered: Default::default(),
         }
+    }
+
+    /// One conversation's remembered approvals, shared by its parent and every native child.
+    pub(crate) fn remembered(&self, session: &str) -> Allowances {
+        self.remembered
+            .lock()
+            .expect("remembered approvals")
+            .entry(session.into())
+            .or_insert_with(|| watch::channel(vec![]).0)
+            .clone()
+    }
+    pub(crate) fn saved_allowances(&self, session: &str) -> Vec<crate::permissions::Allowance> {
+        self.remembered
+            .lock()
+            .expect("remembered approvals")
+            .get(session)
+            .map(|each| each.borrow().clone())
+            .unwrap_or_default()
+    }
+    pub(crate) fn forget_allowances(&self, session: &str) {
+        self.remembered
+            .lock()
+            .expect("remembered approvals")
+            .remove(session);
     }
 
     /// Each ask as it stops waiting.
@@ -117,6 +153,12 @@ impl LiveAsks {
         }
     }
 
+    pub(crate) async fn policy(
+        &self,
+        key: AskKey,
+    ) -> io::Result<Arc<dyn crate::turn_sink::TurnPolicy>> {
+        self.call(|reply| Command::Policy(key, reply)).await
+    }
     pub async fn reply(&self, key: AskKey, answer: Reply) -> io::Result<()> {
         self.call(|reply| Command::Answer(key, answer, reply)).await
     }
@@ -149,7 +191,9 @@ pub struct TurnAsks {
 }
 
 impl TurnAsks {
-    pub(crate) fn turn(&self) -> &str { &self.turn }
+    pub(crate) fn turn(&self) -> &str {
+        &self.turn
+    }
 
     pub(crate) fn is_ended(&self) -> bool {
         self.ended.load(Ordering::Acquire)
@@ -164,10 +208,35 @@ impl TurnAsks {
     }
 
     pub async fn permission(&self, ask: PermissionAsk) -> io::Result<Decision> {
+        self.permission_with(ask, None).await
+    }
+    pub(crate) fn child(&self, turn: String) -> Self {
+        self.book.for_turn(self.session.clone(), turn)
+    }
+    pub(crate) async fn permission_with_policy(
+        &self,
+        ask: PermissionAsk,
+        policy: Arc<dyn crate::turn_sink::TurnPolicy>,
+    ) -> io::Result<Decision> {
+        self.permission_with(ask, Some(policy)).await
+    }
+    async fn permission_with(
+        &self,
+        ask: PermissionAsk,
+        policy: Option<Arc<dyn crate::turn_sink::TurnPolicy>>,
+    ) -> io::Result<Decision> {
         let key = self.key(&ask.id);
         match self
             .book
-            .call(|answer| Command::Ask(key, Ask::Permission(ask), self.ended.clone(), answer))
+            .call(|answer| {
+                Command::Ask(
+                    key,
+                    Ask::Permission(ask),
+                    self.ended.clone(),
+                    policy,
+                    answer,
+                )
+            })
             .await?
         {
             Reply::Permission(decision) => Ok(decision),
@@ -179,7 +248,7 @@ impl TurnAsks {
         let key = self.key(&ask.id);
         match self
             .book
-            .call(|answer| Command::Ask(key, Ask::Question(ask), self.ended.clone(), answer))
+            .call(|answer| Command::Ask(key, Ask::Question(ask), self.ended.clone(), None, answer))
             .await?
         {
             Reply::Question(answer) => Ok(answer),
@@ -235,12 +304,26 @@ async fn run(
         };
         let mut answered = None;
         let reply = match command {
-            Command::Ask(key, ask, retired, answer) => {
+            Command::Policy(key, reply) => {
+                let _ = reply.send(
+                    pending
+                        .get(&key)
+                        .and_then(|entry| entry.policy.clone())
+                        .ok_or_else(gone),
+                );
+                continue;
+            }
+            Command::Ask(key, ask, retired, policy, answer) => {
                 if answer.is_closed() {
                     continue;
                 }
                 if retired.load(Ordering::Acquire) {
-                    Pending { ask, answer }.cancel();
+                    Pending {
+                        ask,
+                        policy,
+                        answer,
+                    }
+                    .cancel();
                     continue;
                 }
                 if pending
@@ -253,7 +336,14 @@ async fn run(
                     )));
                     continue;
                 }
-                pending.insert(key, Pending { ask, answer });
+                pending.insert(
+                    key,
+                    Pending {
+                        ask,
+                        policy,
+                        answer,
+                    },
+                );
                 None
             }
             Command::Answer(key, reply, result) => {
