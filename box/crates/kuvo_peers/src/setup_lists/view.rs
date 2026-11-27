@@ -1,0 +1,527 @@
+//! What this computer shows of the others' lists, merged.
+use super::*;
+
+#[derive(Clone)]
+pub struct View {
+    pub roster: Arc<Roster>,
+    pub local: Arc<Local>,
+    pub(crate) local_lists: Option<Arc<Lists>>,
+    pub(crate) reach: Arc<Reach>,
+    pub(crate) announced: Arc<Announcements>,
+    pub(crate) lists: BTreeMap<ComputerKey, Arc<Copy<Lists>>>,
+    pub(crate) notice_copies: BTreeMap<ComputerKey, Arc<Copy<History>>>,
+    pub(super) local_archives: Option<Arc<Archives>>,
+    pub(super) archive_copies: BTreeMap<ComputerKey, Arc<Copy<Archives>>>,
+    pub(crate) notices: Arc<History>,
+    pub(crate) move_notices: Arc<crate::moves::Notices>,
+    pub(crate) move_waiting: Arc<BTreeSet<String>>,
+    pub(crate) activities: BTreeMap<ComputerKey, Arc<activity::Saved>>,
+    pub relay_connected: bool,
+    pub(super) bridge: Option<Arc<BridgeAdmission>>,
+    pub(super) update: Arc<UpdatePublication>,
+    pub(super) work_calls: bool,
+    pub(super) transfers: bool,
+    pub(super) agent_moves: bool,
+    pub(super) submission_recovery: bool,
+    pub(super) conversation_search: bool,
+    pub(super) backup_receiver: bool,
+    pub(crate) endpoint: Option<Arc<relay::Endpoint>>,
+    pub(crate) system: Option<Arc<str>>,
+    pub(crate) versions: LocalVersions,
+    /// The released beta.1 Macs that enrolled this machine (none in a setup).
+    pub(crate) legacy_macs: Arc<Vec<ComputerKey>>,
+    /// Computers a client asked to reach again (Connect), by key, and when.
+    pub(crate) reaching: Arc<BTreeMap<ComputerKey, Millis>>,
+}
+
+impl View {
+    pub(crate) fn local_running_version(&self) -> Option<&str> {
+        self.update
+            .facts
+            .kuvo
+            .as_deref()
+            .or(self.versions.running.as_deref())
+    }
+
+    pub(crate) fn in_bridge_handoff(&self, peer: &str) -> bool {
+        self.bridge.as_ref().is_some_and(|bridge| {
+            self.announced
+                .get(peer)
+                .and_then(|entry| entry.computer.as_ref())
+                .is_some_and(|computer| computer.in_bridge_handoff(&bridge.release))
+        })
+    }
+
+    pub(crate) fn local_work_admitted(&self) -> bool {
+        self.bridge.as_ref().is_none_or(|bridge| {
+            !bridge.local_trial
+                || self
+                    .update
+                    .facts
+                    .kuvo
+                    .as_deref()
+                    .is_some_and(|version| version != bridge.release.version)
+        })
+    }
+
+    pub(crate) fn work_admitted(&self, peer: &str) -> bool {
+        self.local_work_admitted() && !self.in_bridge_handoff(peer)
+    }
+
+    pub(crate) fn local_update_row(&self) -> Option<&FleetRow> {
+        self.update.local_row.as_ref()
+    }
+
+    pub(crate) fn peer_update_row(&self, key: &ComputerKey) -> Option<&FleetRow> {
+        self.update.peer_rows.get(key)
+    }
+
+    pub(crate) fn fleet_summary(&self) -> Option<&GetKuvoComputersStatus200FleetUpdate> {
+        self.update.summary.as_ref()
+    }
+
+    /// Check for Updates uses the already persisted observation even while the
+    /// receiver is still publishing its new in-memory view.
+    pub fn kept_peer_is_away(&self, run: &Path, key: &ComputerKey, now: Millis) -> bool {
+        let key = encode(key);
+        let heard = self.announced.get(&key).and_then(|entry| entry.heard);
+        Reach::load(run).peer_is_away(&key, heard, now)
+    }
+
+    pub fn peer_updates(&self, key: &ComputerKey, now: Millis) -> (bool, UpdateFacts) {
+        let (presence, facts) = self.peer_update(key, now);
+        (presence.away_for.is_some(), facts.unwrap_or_default())
+    }
+
+    pub fn peer_update(
+        &self,
+        key: &ComputerKey,
+        now: Millis,
+    ) -> (UpdatePresence, Option<UpdateFacts>) {
+        let key = encode(key);
+        let announcement = self.announced.get(&key);
+        let presence =
+            self.reach
+                .update_presence(&key, announcement.and_then(|entry| entry.heard), now);
+        let facts = announcement
+            .and_then(|entry| entry.computer.as_ref())
+            .map(|computer| computer.updates());
+        (presence, facts)
+    }
+
+    pub fn archives(&self, now: Millis) -> Vec<RemoteArchives> {
+        self.roster
+            .members
+            .iter()
+            .filter_map(|peer| {
+                let copy = self.archive_copies.get(&peer.key)?;
+                Some(RemoteArchives {
+                    computer: Computer {
+                        id: encode(&peer.key),
+                        name: peer.name.clone(),
+                    },
+                    standing: self.copy_standing(peer.key, copy.seen, now),
+                    copy: Arc::new(copy.value.clone()),
+                })
+            })
+            .collect()
+    }
+
+    pub fn pending_archives(&self) -> Vec<Computer> {
+        self.pending(ARCHIVE_FEATURE, |key| self.archive_copies.contains_key(key))
+    }
+
+    pub fn archive_moved(&self, key: &str, session: &str) -> bool {
+        self.local
+            .ownership
+            .journal
+            .get(&(RecordScope::Session, session.into()))
+            .is_some_and(|owner| {
+                encode(
+                    self.local
+                        .ownership
+                        .replacements
+                        .get(&owner.key)
+                        .unwrap_or(&owner.key),
+                ) != key
+            })
+    }
+
+    pub fn pending(&self, feature: &str, kept: impl Fn(&ComputerKey) -> bool) -> Vec<Computer> {
+        self.roster
+            .pending(&self.reach, &self.announced, feature, kept)
+    }
+
+    /// The agents a computer last told this one of.
+    pub fn told_agents(&self, key: &ComputerKey) -> Vec<AnnouncedAgent> {
+        self.announced
+            .get(&encode(key))
+            .map(|copy| copy.list.clone())
+            .unwrap_or_default()
+    }
+
+    /// Whether the relay says a computer isn't there now.
+    pub fn away(&self, key: &ComputerKey) -> bool {
+        self.reach.away_since(&encode(key)).is_some()
+    }
+
+    /// A peer has announced itself on the wire, including older peers without features.
+    pub fn has_announcement(&self, key: &ComputerKey) -> bool {
+        self.announced.contains_key(&encode(key))
+    }
+
+    pub fn advertises(&self, key: &ComputerKey, feature: &str) -> bool {
+        self.announced
+            .get(&encode(key))
+            .and_then(|announcement| announcement.features.as_ref())
+            .is_some_and(|features| features.iter().any(|name| name == feature))
+    }
+
+    pub fn announcing(&self, scope: RecordScope, id: &str) -> Vec<ComputerKey> {
+        self.roster
+            .members
+            .iter()
+            .filter(|member| {
+                self.announced
+                    .get(&encode(&member.key))
+                    .is_some_and(|copy| copy.announces(scope, id))
+            })
+            .map(|member| member.key)
+            .collect()
+    }
+
+    pub fn peer_session_name(&self, key: &ComputerKey, session: &str) -> Option<&str> {
+        self.announced
+            .get(&encode(key))
+            .and_then(|copy| copy.list.iter().find(|agent| agent.session == session))
+            .map(|agent| agent.name.as_str())
+            .or_else(|| {
+                self.lists
+                    .get(key)?
+                    .value
+                    .sessions
+                    .iter()
+                    .find(|row| row.id == session)?
+                    .facts
+                    .title
+                    .as_deref()
+            })
+    }
+
+    pub fn peer_bot_named(&self, name: &str) -> Option<&AnnouncedAgent> {
+        let lowered = name.to_lowercase();
+        let mut candidates = self
+            .roster
+            .members
+            .iter()
+            .filter_map(|member| self.announced.get(&encode(&member.key)))
+            .flat_map(|copy| &copy.list)
+            .filter(|agent| agent.kind == AgentKind::Bot && agent.name.to_lowercase() == lowered);
+        let found = candidates.next()?;
+        candidates
+            .all(|agent| agent.session == found.session)
+            .then_some(found)
+    }
+
+    pub fn announced_sessions(&self) -> Vec<String> {
+        self.roster
+            .members
+            .iter()
+            .filter_map(|member| self.announced.get(&encode(&member.key)))
+            .flat_map(|copy| copy.list.iter().map(|agent| agent.session.clone()))
+            .filter(|session| session.starts_with("ses_"))
+            .collect()
+    }
+
+    pub fn standing(&self, key: ComputerKey, now: Millis) -> Standing {
+        self.copy_standing(key, self.lists.get(&key).map(|copy| copy.seen), now)
+    }
+
+    pub(crate) fn copy_standing(
+        &self,
+        key: ComputerKey,
+        seen: impl Into<Option<Millis>>,
+        now: Millis,
+    ) -> Standing {
+        let key = encode(&key);
+        let release = self.announced.get(&key).and_then(Announcement::release);
+        self.reach.copy_standing(&key, seen.into(), release, now)
+    }
+
+    /// Compare routing evidence, not timestamps or an agent's activity.
+    /// This avoids re-reading a queue merely because an unchanged peer heartbeat arrived.
+    pub fn same_ownership_routes(&self, other: &Self) -> bool {
+        if !Arc::ptr_eq(&self.local, &other.local) && self.local.ownership != other.local.ownership {
+            return false;
+        }
+        if Arc::ptr_eq(&self.announced, &other.announced) { return true; }
+        self.roster.members.iter().all(|peer| {
+            let key = encode(&peer.key);
+            match (self.announced.get(&key), other.announced.get(&key)) {
+                (None, None) => true,
+                (Some(before), Some(after)) => {
+                    before.owns == after.owns && before.groups == after.groups
+                        && (before.owns.is_some() || before.list.iter()
+                            .map(|agent| (&agent.session, &agent.kind, &agent.id))
+                            .eq(after.list.iter().map(|agent| (&agent.session, &agent.kind, &agent.id))))
+                }
+                _ => false,
+            }
+        })
+    }
+
+    pub fn next_standing_change(&self, now: Millis) -> Option<Millis> {
+        self.roster.members.iter().filter_map(|peer| {
+            let key = encode(&peer.key);
+            let announcement = self.announced.get(&key);
+            self.reach.next_standing_change(
+                &key, self.lists.get(&peer.key).map(|copy| copy.seen),
+                announcement.and_then(|said| said.heard), announcement.and_then(Announcement::release), now,
+            )
+        }).min()
+    }
+
+    pub fn owner_of(&self, scope: RecordScope, id: &str, now: Millis) -> Option<Owner> {
+        let mut ownership = self.local.ownership.clone();
+        if scope == RecordScope::Session && self.local.holds(id) {
+            ownership.held.insert((scope, id.into()));
+        }
+        ownership.owner_of(scope, id, &self.roster, &self.announced, &self.reach, now)
+    }
+
+    /// What `key` (one of your other computers) last told this box of its agents.
+    pub fn announcement(&self, key: &str) -> Option<&crate::directory::Announcement> {
+        self.announced.get(key)
+    }
+
+    pub(crate) fn features(&self) -> Vec<&'static str> {
+        let mut features = crate::routes::FEATURES.to_vec();
+        features.push("box.atWork");
+        // (Edits held for a bot here are taken, its effort and its job's two fields too.)
+        features.extend(["bots.held", "bots.effort", "bots.job-fields", "groups.seats"]);
+        // (A paired device's change for a record kept here, sent on by another computer with its
+        // grant, is decided here once for its operation.)
+        features.extend(["data.queued-device-authority", "data.scoped-forward"]);
+        // Peer-only capability: this computer keeps Library and Outputs copies until a change,
+        // and marks them away from reach, not from the age of their content.
+        features.extend([
+            "library",
+            "line.merged-library",
+            "line.merged-outputs",
+            "data.library-change-copy",
+        ]);
+        if self.backup_receiver {
+            features.push("box.backups.relay");
+        }
+        if self.work_calls {
+            features.extend([crate::calls::FEATURE, "work.elsewhere.start"]);
+        }
+        if self.transfers {
+            features.extend([
+                "moves",
+                "moves.check",
+                "moves.two-computers",
+                "letters-read",
+                "data.session-notes",
+                "data.forward-evidence",
+            ]);
+        }
+        if self.agent_moves { features.push("moves.agents"); }
+        if self.submission_recovery {
+            features.push("typed.submission-recovery");
+        }
+        if self.conversation_search {
+            features.extend([
+                crate::memory_read::FEATURE,
+                crate::memory_read::SEARCH_FEATURE,
+                crate::owner_read::FEATURE,
+            ]);
+        }
+        if self
+            .local_lists
+            .as_ref()
+            .is_some_and(|lists| lists.bots.is_some())
+        {
+            features.push(lists::BOT_FEATURE);
+        }
+        features
+    }
+
+    pub(crate) fn at_work(&self) -> Vec<GetKuvoComputersStatus200ComputersItemAtWorkItem> {
+        self.local
+            .list
+            .as_ref()
+            .into_iter()
+            .flat_map(lists::LocalList::working)
+            .map(
+                |(id, facts)| GetKuvoComputersStatus200ComputersItemAtWorkItem {
+                    id: id.clone(),
+                    title: facts
+                        .title
+                        .as_deref()
+                        .and_then(crate::directory::work_title),
+                },
+            )
+            .collect()
+    }
+
+    pub(crate) fn announced_agents(&self) -> Vec<AnnouncedAgent> {
+        let mut agents = vec![];
+        if let Some(lists) = &self.local_lists {
+            let mut sessions: Vec<_> = lists
+                .sessions
+                .iter()
+                .filter(|row| {
+                    row.facts.parent.is_none()
+                        && row.facts.archived != Some(true)
+                        && !row.actions.is_empty()
+                })
+                .collect();
+            sessions.sort_by(|a, b| {
+                b.facts
+                    .updated
+                    .as_f64()
+                    .unwrap_or_default()
+                    .total_cmp(&a.facts.updated.as_f64().unwrap_or_default())
+            });
+            agents = sessions
+                .into_iter()
+                .filter_map(|row| {
+                    // (A bot by its id and what this box has of it: its look and job.)
+                    let bot = (row.facts.kind == lists::Kind::Bot)
+                        .then(|| {
+                            self.local
+                                .bots
+                                .as_ref()?
+                                .iter()
+                                .find(|(_, bot)| bot.session == row.id)
+                        })
+                        .flatten();
+                    let id = row
+                        .facts
+                        .bot
+                        .clone()
+                        .or_else(|| bot.map(|(id, _)| id.clone()));
+                    let bot = bot.map(|(_, bot)| bot);
+                    let is_bot = row.facts.kind == lists::Kind::Bot;
+                    Some(AnnouncedAgent {
+                        session: row.id.clone(),
+                        name: match &row.facts.title {
+                            Some(title) => title.clone(),
+                            None if is_bot => return None,
+                            None => "New session".into(),
+                        },
+                        kind: if is_bot {
+                            AgentKind::Bot
+                        } else {
+                            AgentKind::Session
+                        },
+                        id,
+                        look: bot
+                            .and_then(|bot| bot.look.as_ref())
+                            .and_then(crate::directory::Look::of),
+                        about: bot
+                            .and_then(|bot| bot.job.clone())
+                            .filter(|job| !job.is_empty()),
+                        project: (!is_bot).then(|| project_name(lists, &row.facts)).flatten(),
+                        machine: None,
+                        marketplace_agent: None,
+                    })
+                })
+                .take(120)
+                .collect();
+        }
+        agents
+    }
+
+    pub(crate) fn moved(&self, id: &str, now: Millis) -> Option<String> {
+        self.moved_with(id, now, &self.local.ownership)
+    }
+
+    pub(crate) fn moved_with(
+        &self,
+        id: &str,
+        now: Millis,
+        ownership: &Ownership,
+    ) -> Option<String> {
+        self.move_address(id, now, ownership).map(|(key, _)| key)
+    }
+
+    pub(crate) fn move_address(
+        &self,
+        id: &str,
+        now: Millis,
+        ownership: &Ownership,
+    ) -> Option<(String, Option<Millis>)> {
+        let recorded = ownership.journal.get(&(RecordScope::Session, id.into()));
+        let recorded_key = || {
+            recorded.map(|location| {
+                let key = &location.key;
+                (
+                    encode(ownership.replacements.get(key).unwrap_or(key)),
+                    location.departed_at,
+                )
+            })
+        };
+        if self.local.holds(id) || recorded.is_some_and(|location| location.departed_at.is_none()) {
+            return recorded_key();
+        }
+        let since = recorded.and_then(|location| location.departed_at);
+        self.roster
+            .members
+            .iter()
+            .filter_map(|peer| self.announced.get(&encode(&peer.key)))
+            .flat_map(|entry| &entry.moved)
+            .filter(|hint| {
+                hint.session == id
+                    && since.is_none_or(|at| hint.at >= at)
+                    && now.saturating_sub(hint.at) < crate::moves::ROUTING_FOR
+            })
+            .max_by_key(|hint| hint.at)
+            .map(|hint| (hint.key.clone(), Some(hint.at)))
+            .or_else(recorded_key)
+    }
+
+    pub(crate) fn lists_owner(&self, id: &str, computer: &str, now: Millis) -> bool {
+        self.moved(id, now).is_none_or(|owner| owner == computer)
+    }
+}
+
+pub(super) fn system_name() -> Option<Arc<str>> {
+    match std::env::consts::OS {
+        "macos" => {
+            let plist = fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist").ok();
+            let version = plist.as_deref().and_then(|text| {
+                text.split_once("<key>ProductVersion</key>")?
+                    .1
+                    .trim_start()
+                    .strip_prefix("<string>")?
+                    .split_once("</string>")
+                    .map(|(version, _)| version)
+                    .filter(|version| {
+                        !version.is_empty() && version.len() <= 40 && !version.contains('<')
+                    })
+            });
+            Some(version.map_or_else(
+                || "macOS".into(),
+                |version| format!("macOS {version}").into(),
+            ))
+        }
+        "linux" => {
+            let release = fs::read_to_string("/etc/os-release").ok();
+            let name = release.as_deref().and_then(|text| {
+                let value = text
+                    .lines()
+                    .find_map(|line| line.strip_prefix("PRETTY_NAME="))?;
+                let value = value
+                    .strip_prefix('"')
+                    .and_then(|value| value.strip_suffix('"'))
+                    .unwrap_or(value);
+                (!value.is_empty() && value.encode_utf16().count() <= 80 && !value.contains('"'))
+                    .then_some(value)
+            });
+            Some(name.unwrap_or("Linux").into())
+        }
+        _ => None,
+    }
+}

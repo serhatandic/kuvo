@@ -1,7 +1,7 @@
 //! The shell installer hands signed Rust media to the existing released-app move.
 
 use std::{
-    ffi::OsString,
+    ffi::OsStr,
     fs,
     io::{self, Write},
     path::Path,
@@ -18,8 +18,13 @@ use kuvo_os::platform::{Account, Platform};
 use kuvo_store::{files, home::Home, locks};
 use serde_json::json;
 
-pub fn run(args: &[OsString]) -> ExitCode {
-    match move_app(args) {
+pub fn run(source: &OsStr, root: &OsStr, bundle: &OsStr, restart: bool) -> ExitCode {
+    match move_app(
+        Path::new(source),
+        Path::new(root),
+        Path::new(bundle),
+        restart,
+    ) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
             println!(
@@ -31,20 +36,12 @@ pub fn run(args: &[OsString]) -> ExitCode {
     }
 }
 
-fn move_app(args: &[OsString]) -> Result<u8, Box<dyn std::error::Error>> {
-    let (restart, media_args) = match args.split_last() {
-        Some((last, paths)) if last == "--start" => (true, paths),
-        _ => (false, args),
-    };
-    let [source, root, bundle] = media_args else {
-        return Err(io::Error::other(
-            "Usage: kuvo-box install-media <release folder> <home name> <app> [--start]",
-        )
-        .into());
-    };
-    let root = Path::new(root);
-    let source = Path::new(source);
-    let bundle = Path::new(bundle);
+fn move_app(
+    source: &Path,
+    root: &Path,
+    bundle: &Path,
+    restart: bool,
+) -> Result<u8, Box<dyn std::error::Error>> {
     if root.file_name() != Some(root.as_os_str()) || !source.is_absolute() || !bundle.is_absolute()
     {
         return Err(io::Error::other("The release, app or Kuvo home has an invalid path.").into());

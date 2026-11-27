@@ -49,8 +49,9 @@ impl Holder {
                 None
             }
         };
-        #[cfg(windows)]
-        kuvo_store::files::create_private_dirs(&home.join("run/ssh-for"))?;
+        if kuvo_os::platform::ON_WINDOWS {
+            kuvo_store::files::create_private_dirs(&home.join("run/ssh-for"))?;
+        }
         let bound = tokio::task::spawn_blocking(move || {
             let abandoned = run.join("vault-run");
             if let Err(error) = fs::remove_dir_all(abandoned)
@@ -162,7 +163,7 @@ async fn connection(
         return incompatible(&mut writer).await;
     }
 
-    let nonce = URL_SAFE_NO_PAD.encode(&*crypto::random::<18>().map_err(io::Error::other)?);
+    let nonce = URL_SAFE_NO_PAD.encode(*crypto::random::<18>().map_err(io::Error::other)?);
     let mut answer = json!({ "formatVersion": 1, "nonce": nonce });
     if !hello.hello.is_empty() {
         let hello: String = hello.hello.chars().take(100).collect();

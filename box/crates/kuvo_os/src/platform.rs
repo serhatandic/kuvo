@@ -10,6 +10,47 @@ use std::{
 
 pub type Environment = BTreeMap<OsString, OsString>;
 
+/// What this build runs on, for choices that are values rather than code.
+pub const ON_MAC: bool = cfg!(target_os = "macos");
+pub const ON_WINDOWS: bool = cfg!(windows);
+pub const ON_LINUX: bool = cfg!(target_os = "linux");
+
+/// The longest path a Unix socket takes: macOS's address holds 104 bytes, Linux's 108, with a NUL.
+pub const SOCKET_PATH_LIMIT: usize = if ON_MAC { 103 } else { 107 };
+
+/// The file that reads empty and takes every write.
+pub const NULL_DEVICE: &str = if ON_WINDOWS { "NUL" } else { "/dev/null" };
+
+/// Whether a path is a full one, as Node's `path.isAbsolute` reads it here: on Windows, one
+/// that starts at a drive's top (`\\work`, `/work`) is too.
+pub fn node_absolute(path: &str) -> bool {
+    Path::new(path).is_absolute() || (ON_WINDOWS && path.starts_with(['/', '\\']))
+}
+
+/// On Windows, the conventional spelling of a path canonicalization gave as an extended one.
+pub fn conventional_path(path: PathBuf) -> PathBuf {
+    if ON_WINDOWS {
+        windows_conventional_path(&path).unwrap_or(path)
+    } else {
+        path
+    }
+}
+
+/// The file a `file:` URL names here, its path's escapes decoded: on Windows a drive's
+/// (`/C:/a`) or a share's (a host); elsewhere only a local one.
+pub fn file_url_place(host: &str, path: &str) -> Option<PathBuf> {
+    if !ON_WINDOWS {
+        return host.is_empty().then(|| PathBuf::from(path));
+    }
+    let path = path.replace('/', "\\");
+    if !host.is_empty() {
+        return Some(PathBuf::from(format!("\\\\{host}{path}")));
+    }
+    let bytes = path.as_bytes();
+    let drive = bytes.len() >= 3 && bytes[1].is_ascii_alphabetic() && bytes[2] == b':';
+    drive.then(|| PathBuf::from(&path[1..]))
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Platform {
     Mac,
@@ -66,6 +107,18 @@ pub fn env_value<'a>(platform: Platform, env: &'a Environment, key: &str) -> Opt
                 .map(|(_, value)| value)
         })
         .map(OsString::as_os_str)
+}
+
+/// The account this process acts as, where the system numbers accounts (Unix).
+pub fn effective_user_id() -> Option<u32> {
+    #[cfg(unix)]
+    {
+        Some(rustix::process::geteuid().as_raw())
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
 }
 
 /// This process's user ID, where the system has one (Unix).
@@ -547,6 +600,29 @@ pub fn git_bash(env: &Environment) -> io::Result<PathBuf> {
         })
 }
 
+/// Run shell source in the user's shell: `$SHELL` (else `/bin/sh`) as a login shell, or on
+/// Windows Git for Windows' Bash.
+pub fn user_shell_spawn(
+    env: Environment,
+    folder: &Path,
+    source: &str,
+) -> io::Result<crate::process::Spawn> {
+    #[cfg(windows)]
+    return git_bash_spawn(env, folder, source);
+    #[cfg(unix)]
+    {
+        let shell = env
+            .get(OsStr::new("SHELL"))
+            .map(PathBuf::from)
+            .filter(|file| file.is_absolute() && file.is_file())
+            .unwrap_or_else(|| PathBuf::from("/bin/sh"));
+        let mut spawn = crate::process::Spawn::new(shell, env);
+        spawn.args = vec!["-lc".into(), source.into()];
+        spawn.cwd = Some(folder.to_owned());
+        Ok(spawn)
+    }
+}
+
 /// Run shell source through Git for Windows. Git Bash takes its working
 /// directory from the process, so a Windows path never becomes shell source.
 #[cfg(windows)]
@@ -823,25 +899,6 @@ fn capture_output<T>(
 }
 
 /// Free bytes available to the current account on the filesystem containing a folder.
-#[cfg(unix)]
 pub fn available_space(folder: &Path) -> io::Result<u64> {
-    let stats = rustix::fs::statvfs(folder)?;
-    Ok(stats.f_bavail.saturating_mul(stats.f_frsize))
-}
-
-#[cfg(windows)]
-pub fn available_space(folder: &Path) -> io::Result<u64> {
-    use std::{os::windows::ffi::OsStrExt, ptr};
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-
-    let path: Vec<_> = folder.as_os_str().encode_wide().chain([0]).collect();
-    let mut bytes = 0;
-    // SAFETY: path is NUL-terminated and bytes points to a writable u64. The
-    // other output parameters are optional.
-    let ok =
-        unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut bytes, ptr::null_mut(), ptr::null_mut()) };
-    if ok == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(bytes)
+    crate::files::disk_space(folder).map(|space| space.available)
 }

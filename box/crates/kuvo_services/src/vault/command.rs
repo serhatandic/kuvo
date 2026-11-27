@@ -170,7 +170,7 @@ impl Resident {
                     None,
                 )?;
             }
-            let mut spawn = shell(environment, &folder, command)?;
+            let mut spawn = shell(environment, folder, command)?;
             spawn.stdout = Stdio::Pipe;
             spawn.stderr = Stdio::Pipe;
             Ok((spawn, scratch, hidden, credentials))
@@ -179,11 +179,10 @@ impl Resident {
         let output = tokio::task::spawn_blocking(move || {
             let _scratch = scratch;
             let outcome = run(spawn, &variables, Duration::from_secs_f64(seconds), &cancel);
-            let answer = match outcome {
+            match outcome {
                 Ok(ended) => ended.answer(&hidden, seconds),
                 Err(_) => Answer::failure("The vault command couldn't be started or read."),
-            };
-            answer
+            }
         })
         .await
         .map_err(|_| Error::refused(503, "The vault's command worker stopped."))?;
@@ -193,21 +192,8 @@ impl Resident {
 
 /// The user's shell, as a login shell, or Git for Windows' Bash.
 fn shell(environment: kuvo_os::platform::Environment, folder: &Path, command: &str) -> Result<Spawn> {
-    #[cfg(windows)]
-    return kuvo_os::platform::git_bash_spawn(environment, folder, command)
-        .map_err(|error| Error::refused(503, error.to_string()));
-    #[cfg(unix)]
-    {
-        let shell = environment
-            .get(std::ffi::OsStr::new("SHELL"))
-            .map(PathBuf::from)
-            .filter(|file| file.is_absolute() && file.is_file())
-            .unwrap_or_else(|| PathBuf::from("/bin/sh"));
-        let mut spawn = Spawn::new(shell, environment);
-        spawn.args = vec!["-lc".into(), command.into()];
-        spawn.cwd = Some(folder.to_owned());
-        Ok(spawn)
-    }
+    kuvo_os::platform::user_shell_spawn(environment, folder, command)
+        .map_err(|error| Error::refused(503, error.to_string()))
 }
 
 fn valid_variable(name: &str) -> bool {

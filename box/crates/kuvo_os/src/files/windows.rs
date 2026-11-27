@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File, Metadata, OpenOptions},
     io,
     mem::{offset_of, size_of},
     os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
@@ -22,15 +22,118 @@ use windows_sys::Win32::{
     },
 };
 
+/// Windows has no flag to fail on a link at the leaf.
+pub fn no_follow(options: &mut OpenOptions) -> &mut OpenOptions {
+    options
+}
+
+/// Windows has no pipes in folders to wait on.
+pub fn no_wait(options: &mut OpenOptions) -> &mut OpenOptions {
+    options
+}
+
+pub fn no_follow_no_wait(options: &mut OpenOptions) -> &mut OpenOptions {
+    options
+}
+
+/// The open never reads through a link: the link itself opens.
+pub fn not_through_link(options: &mut OpenOptions) -> &mut OpenOptions {
+    options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT)
+}
+
+/// The account's Kuvo home gives files their private access list.
+pub fn private_on_create(options: &mut OpenOptions) -> &mut OpenOptions {
+    options
+}
+
+/// Windows keeps no Unix mode.
+pub fn mode(_info: &Metadata) -> Option<u32> {
+    None
+}
+
+pub fn set_mode(_file: &File, _mode: u32) -> io::Result<()> {
+    Ok(())
+}
+
+pub fn set_mode_at(_path: &Path, _mode: u32) -> io::Result<()> {
+    Ok(())
+}
+
+/// The read and write bits a backup keeps: read-only or not.
+pub fn permission_bits(info: &Metadata) -> u16 {
+    if info.permissions().readonly() {
+        0o444
+    } else {
+        0o666
+    }
+}
+
+/// Restores [`permission_bits`] on the entry itself; a link is left as it is.
+pub fn set_permission_bits(path: &Path, bits: u16) -> io::Result<()> {
+    if !fs::symlink_metadata(path)?.is_symlink() {
+        let mut permissions = fs::metadata(path)?.permissions();
+        permissions.set_readonly(bits & 0o200 == 0);
+        fs::set_permissions(path, permissions)?;
+    }
+    Ok(())
+}
+
+/// Windows says no account number for a file.
+pub fn owner(_info: &Metadata) -> Option<u32> {
+    None
+}
+
+/// Whether a folder is closed to other accounts, as its access list says.
+pub fn closed_to_others(path: &Path, _info: &Metadata, _parent: &Path) -> io::Result<bool> {
+    crate::windows::is_private(path)
+}
+
+/// Windows has no inode.
+pub fn inode(_info: &Metadata) -> u64 {
+    0
+}
+
+/// Windows keeps no inode change time.
+pub fn changed_ms(_info: &Metadata) -> Option<i64> {
+    None
+}
+
+/// When the file was last written, in nanoseconds since 1970.
+pub fn modified_ns(info: &Metadata) -> i128 {
+    info.modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos() as i128)
+}
+
+/// Windows has no execute bit: a file that's there may run.
+pub fn may_run(file: &Path) -> bool {
+    file.exists()
+}
+
+/// Whether a folder may be written in: whether it isn't read-only.
+pub fn may_write(_folder: &Path, info: &Metadata) -> bool {
+    !info.permissions().readonly()
+}
+
+pub fn is_socket(_info: &Metadata) -> bool {
+    false
+}
+
+pub(super) fn link_to_folder(info: &Metadata) -> bool {
+    use std::os::windows::fs::FileTypeExt;
+    info.file_type().is_symlink_dir()
+}
+
 pub fn private_dirs(folder: &Path) -> io::Result<()> {
     fs::create_dir_all(folder)
 }
 
-pub fn restore_symbolic_link(path: &Path, relative: &Path, directory: bool) -> io::Result<()> {
-    if directory {
-        std::os::windows::fs::symlink_dir(relative, path)
+pub fn symlink(target: &Path, link: &Path, folder: bool) -> io::Result<()> {
+    if folder {
+        std::os::windows::fs::symlink_dir(target, link)
     } else {
-        std::os::windows::fs::symlink_file(relative, path)
+        std::os::windows::fs::symlink_file(target, link)
     }
 }
 
@@ -40,7 +143,7 @@ pub fn private_file(_: &File) -> io::Result<()> {
     Ok(())
 }
 pub fn restrict_folder(folder: &Path) -> io::Result<()> {
-    kuvo_os::windows::private_folder(folder)
+    crate::windows::private_folder(folder)
 }
 
 // Windows exposes no equivalent of fsync on a directory.
@@ -53,7 +156,7 @@ fn wide(path: &Path) -> io::Result<Vec<u16>> {
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing file name"))?;
-    let parent = super::super::files::parent(path)?;
+    let parent = super::parent(path)?;
     let mut wide: Vec<_> = parent
         .canonicalize()?
         .join(name)
@@ -175,7 +278,7 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
 
 pub fn launcher_runs(pid: u32) -> io::Result<bool> {
     // Legacy shell owners never ran natively. Leave any live PID alone.
-    Ok(kuvo_os::process::ProcessIdentity::read(pid)?.is_some())
+    Ok(crate::process::ProcessIdentity::read(pid)?.is_some())
 }
 
 pub fn directory_conflict(error: &io::Error) -> bool {
@@ -203,7 +306,7 @@ pub fn directory_id(path: &Path) -> Option<u64> {
     .ok()
 }
 
-pub fn file_stamp(path: &Path) -> io::Result<crate::files::FileStamp> {
+pub fn file_stamp(path: &Path) -> io::Result<super::FileStamp> {
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
     };
@@ -241,7 +344,7 @@ pub fn open_payload(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-pub fn opened_file_stamp(file: &File) -> io::Result<crate::files::FileStamp> {
+pub fn opened_file_stamp(file: &File) -> io::Result<super::FileStamp> {
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_BASIC_INFO, FILE_ID_INFO, FileBasicInfo, FileIdInfo, GetFileInformationByHandleEx,
     };
@@ -267,7 +370,7 @@ pub fn opened_file_stamp(file: &File) -> io::Result<crate::files::FileStamp> {
     }
     // FILETIME counts 100ns intervals since 1601.
     let nanos = |ticks| (i128::from(ticks) - 116_444_736_000_000_000) * 100;
-    Ok(crate::files::FileStamp {
+    Ok(super::FileStamp {
         device: id.VolumeSerialNumber,
         file: u128::from_le_bytes(id.FileId.Identifier),
         created_ns: Some(nanos(times.CreationTime)),
@@ -293,4 +396,45 @@ pub fn remove_tree(path: &Path) -> io::Result<()> {
             fs::remove_file(path)
         }
     })
+}
+
+/// How Node reads an error's kind: libuv takes ERROR_INVALID_NAME (a name too long, a bad
+/// character) for one that isn't there.
+pub fn node_error_kind(error: &io::Error) -> io::ErrorKind {
+    if error.raw_os_error() == Some(123) {
+        io::ErrorKind::NotFound
+    } else {
+        error.kind()
+    }
+}
+
+/// libuv's message for the error libuv maps a Windows error code to (`uv_translate_sys_error`).
+pub fn libuv_words(error: &std::io::Error) -> Option<&'static str> {
+    Some(match error.raw_os_error()? {
+        1921 => "too many symbolic links encountered", // ERROR_CANT_RESOLVE_FILENAME
+        206 => "name too long",                        // ERROR_FILENAME_EXCED_RANGE
+        32 | 33 | 170 => "resource busy or locked",    // sharing, lock, busy
+        8 | 14 => "not enough memory",
+        4 => "too many open files",
+        121 => "connection timed out", // ERROR_SEM_TIMEOUT
+        87 | 1004 => "invalid argument",
+        21 | 23 | 31 | 1117 => "i/o error", // not ready, CRC, general failure, device
+        50 => "operation not supported on socket",
+        _ => return None,
+    })
+}
+
+pub fn disk_space(folder: &Path) -> io::Result<super::DiskSpace> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let path: Vec<_> = folder.as_os_str().encode_wide().chain([0]).collect();
+    let (mut available, mut total) = (0, 0);
+    // SAFETY: path is NUL-terminated and both outputs point to writable u64s. The last output
+    // parameter is optional.
+    let ok =
+        unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut available, &mut total, ptr::null_mut()) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(super::DiskSpace { available, total })
 }

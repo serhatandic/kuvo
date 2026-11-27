@@ -171,7 +171,6 @@ fn name_of(file: &Path) -> String {
     if let Some(name) = file.file_name() {
         return name.to_string_lossy().into_owned();
     }
-    #[cfg(windows)]
     if let Some(std::path::Component::Prefix(prefix)) = file.components().next()
         && let std::path::Prefix::UNC(_, share) | std::path::Prefix::VerbatimUNC(_, share) =
             prefix.kind()
@@ -363,7 +362,7 @@ fn bytes(query: &Query) -> Result<Download, Refusal> {
     // The source's mode on the same answer as its bytes, where asked (a copy to another computer).
     let content_type = match (
         query.get("withMode") == Some("1"),
-        opened::executable(&metadata),
+        kuvo_os::files::mode(&metadata).is_some_and(|mode| mode & 0o111 != 0),
     ) {
         (true, true) => "application/vnd.kuvo.file; executable=1",
         (true, false) => "application/vnd.kuvo.file; executable=0",

@@ -135,20 +135,10 @@ impl ArtifactIndex {
 
 fn ensure_private_file(file: &Path) -> io::Result<()> {
     let mut opts = OpenOptions::new();
-    opts.create(true).append(true);
-    #[cfg(unix)]
-    { use std::os::unix::fs::OpenOptionsExt; opts.mode(0o600); }
+    kuvo_os::files::private_on_create(opts.create(true).append(true));
     opts.open(file).map(|_| ())
 }
 
-#[cfg(unix)]
 fn file_stamp_parts(meta: &fs::Metadata) -> (u64, u64, i128) {
-    use std::os::unix::fs::MetadataExt;
-    (meta.ino(), meta.size(), i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec()))
-}
-
-#[cfg(not(unix))]
-fn file_stamp_parts(meta: &fs::Metadata) -> (u64, u64, i128) {
-    let mtime_ns = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i128);
-    (0, meta.len(), mtime_ns)
+    (kuvo_os::files::inode(meta), meta.len(), kuvo_os::files::modified_ns(meta))
 }

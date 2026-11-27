@@ -1041,7 +1041,6 @@ impl FirstRun {
     /// agents restarting, quietly, as they're read again; down, a warning, with the box's Try
     /// Again where it offers one (PROTOCOL.md, "The coding agents' state").
     fn down(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let c = cx.theme().colors.clone();
         let Reading::Ready(accounts) = &self.accounts else { return Vec::new() };
         [&accounts.agents_down, &accounts.engine_down]
             .into_iter()

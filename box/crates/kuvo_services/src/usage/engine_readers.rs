@@ -286,6 +286,7 @@ pub(super) fn title(v: &Value) -> Option<String> {
             .join(" "),
     )
 }
+#[allow(clippy::too_many_arguments)]
 pub(super) fn window(
     id: &str,
     used: f64,
@@ -593,17 +594,12 @@ impl Reader {
                 if body["rate_limit_reset_credits"]["available_count"]
                     .as_f64()
                     .is_some_and(|n| n > 0.)
+                    && let Some(headers) = reset_headers(sign_in)
+                    && let Ok(list) = self.get(Endpoint::ChatgptResets, None, headers, now).await
+                    && let Some(extra) = reset_extra(&list, now)
                 {
-                    if let Some(headers) = reset_headers(sign_in) {
-                        if let Ok(list) =
-                            self.get(Endpoint::ChatgptResets, None, headers, now).await
-                        {
-                            if let Some(extra) = reset_extra(&list, now) {
-                                facts.extras.retain(|e| !matches!(e, Extra::Resets { .. }));
-                                facts.extras.push(extra);
-                            }
-                        }
-                    }
+                    facts.extras.retain(|e| !matches!(e, Extra::Resets { .. }));
+                    facts.extras.push(extra);
                 }
                 Ok((windows, facts, who))
             }
@@ -889,18 +885,19 @@ fn chatgpt(body: &Value, now: u64) -> (Vec<Window>, Facts, Option<String>) {
     }
     let mut extras = vec![];
     let credits = &body["credits"];
-    if credits.is_object() && credits["unlimited"] != true {
-        if let Some(left) = number(&credits["balance"]).or_else(|| {
+    if credits.is_object()
+        && credits["unlimited"] != true
+        && let Some(left) = number(&credits["balance"]).or_else(|| {
             (credits["has_credits"] == false || credits["hasCredits"] == false).then_some(0.)
-        }) {
-            extras.push(Extra::Left {
-                id: "credits".into(),
-                name: "Extra Usage".into(),
-                amount: left.max(0.).floor(),
-                unit: Unit::Credits,
-                resets_at: None,
-            });
-        }
+        })
+    {
+        extras.push(Extra::Left {
+            id: "credits".into(),
+            name: "Extra Usage".into(),
+            amount: left.max(0.).floor(),
+            unit: Unit::Credits,
+            resets_at: None,
+        });
     }
     if let Some(extra) = reset_extra(&body["rate_limit_reset_credits"], now) {
         extras.push(extra);

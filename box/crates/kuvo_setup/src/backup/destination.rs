@@ -107,11 +107,8 @@ impl DiskStore {
 
 impl DestinationStore for DiskStore {
     fn check_export_projects(&self, projects: &[PathBuf]) -> Result<()> {
-        let disk = self.selected.as_path();
-        #[cfg(windows)]
-        let conventional = kuvo_os::platform::windows_conventional_path(disk);
-        #[cfg(windows)]
-        let disk = conventional.as_deref().unwrap_or(disk);
+        let disk = kuvo_os::platform::conventional_path(self.selected.clone());
+        let disk = disk.as_path();
         if projects
             .iter()
             .any(|project| project.starts_with(disk) || disk.starts_with(project))
@@ -199,7 +196,7 @@ impl SshStore {
         files::private_folder(&scratch)?;
         Ok(Self {
             scratch,
-            program: if cfg!(target_os = "macos") {
+            program: if kuvo_os::platform::ON_MAC {
                 "/usr/bin/ssh".into()
             } else {
                 "ssh".into()

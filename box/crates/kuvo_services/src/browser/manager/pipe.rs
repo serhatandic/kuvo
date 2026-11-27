@@ -130,11 +130,10 @@ impl Drop for Pending {
 
 mod platform {
     use super::*;
+    use kuvo_os::platform::{ON_MAC, ON_WINDOWS, SOCKET_PATH_LIMIT};
     use kuvo_os::process::{ChildGroup, Spawn, Stdio};
     use kuvo_store::files;
-    use std::fs;
-    #[cfg(unix)]
-    use std::path::PathBuf;
+    use std::{fs, path::PathBuf};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     const MAX_FRAME: usize = 80 << 20;
     pub async fn launch(home: &Path, build: &Path, sandbox: bool) -> io::Result<Pipe> {
@@ -170,7 +169,7 @@ mod platform {
             "--mute-audio".into(),
             "--disable-smooth-scrolling".into(),
         ];
-        if cfg!(target_os = "macos") {
+        if ON_MAC {
             args.extend([
                 "--use-mock-keychain".into(),
                 "--disable-features=MediaRouter,DialMediaRouteProvider".into(),
@@ -198,16 +197,15 @@ mod platform {
             };
             spawn.env.insert(name.into(), path.into_os_string());
         }
-        #[cfg(unix)]
-        if temporary.as_os_str().len() + "/org.chromium.Chromium.XXXXXX/SingletonSocket".len()
-            <= if cfg!(target_os = "macos") { 103 } else { 107 }
+        if !ON_WINDOWS
+            && temporary.as_os_str().len() + "/org.chromium.Chromium.XXXXXX/SingletonSocket".len()
+                <= SOCKET_PATH_LIMIT
         {
             spawn
                 .env
-                .insert("TMPDIR".into(), temporary.into_os_string());
+                .insert("TMPDIR".into(), temporary.clone().into_os_string());
         }
-        #[cfg(unix)]
-        {
+        if !ON_WINDOWS {
             let lib = build.join("lib");
             let lib_env = std::env::join_paths(
                 std::iter::once(lib.clone()).chain(
@@ -236,15 +234,16 @@ mod platform {
                 .env
                 .insert("FONTCONFIG_FILE".into(), font_config.into_os_string());
         }
-        #[cfg(windows)]
-        for (name, path) in [
-            ("USERPROFILE", &own_home),
-            ("LOCALAPPDATA", &own_home),
-            ("APPDATA", &own_home),
-            ("TEMP", &temporary),
-            ("TMP", &temporary),
-        ] {
-            spawn.env.insert(name.into(), path.clone().into_os_string());
+        if ON_WINDOWS {
+            for (name, path) in [
+                ("USERPROFILE", &own_home),
+                ("LOCALAPPDATA", &own_home),
+                ("APPDATA", &own_home),
+                ("TEMP", &temporary),
+                ("TMP", &temporary),
+            ] {
+                spawn.env.insert(name.into(), path.clone().into_os_string());
+            }
         }
         spawn.env.remove(std::ffi::OsStr::new("BUN_BE_BUN"));
         files::write_secret(&home.join("run/browser.log"), b"")?;

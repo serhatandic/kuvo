@@ -14,10 +14,8 @@ use kuvo_ui::{
 };
 
 use crate::area::{Area, Back, Forward};
-use crate::areas::computer_line;
 use crate::session_menu::{ActivePopover, title_anchored_popover};
 use crate::workspace::Workspace;
-use kuvo_box::boxes::{Reach, Row};
 
 /// How tall it is.
 pub const HEIGHT: f32 = 44.;
@@ -267,32 +265,6 @@ fn session_more_menu(workspace: &Workspace, session: &str, cx: &Context<Workspac
 /// A press in here is its buttons', never the title bar's window move.
 fn buttons(child: impl IntoElement) -> impl IntoElement {
     div().flex_none().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(child)
-}
-
-/// How this app stands with one of your computers, in the switcher's words.
-pub fn reach_line(row: &Row) -> String {
-    match &row.reach {
-        // (This app's own fact, not a box's: which computer the app itself runs on. No box can
-        // say it for the app, so the words are drawn here.)
-        Reach::Nearest => "This computer".into(),
-        Reach::Connected => {
-            let mut computer = row.computer.clone();
-            // (As this app found it: reached.)
-            computer.reach = "connected".into();
-            computer.here = false;
-            computer_line(&computer)
-        }
-        Reach::Connecting => row.computer.reach_title("connecting"),
-        Reach::Held { .. } => row.computer.reach_title("held"),
-        Reach::Away(_) => row.computer.reach_title("away"),
-        Reach::NotPaired => row.computer.reach_title("notPaired"),
-        Reach::Waiting(message) => message.clone(),
-        Reach::Readd(said) => said.message.clone(),
-        // The list itself says why where it can (it's away, it's older); else that this app has no
-        // way to it.
-        Reach::Unreached if row.computer.is_older() || row.computer.reach == "away" => computer_line(&row.computer),
-        Reach::Unreached => row.computer.reach_title("unreached"),
-    }
 }
 
 /// The update chip's words: short, as the card's title names the computer.

@@ -419,10 +419,6 @@ impl TextField {
         cx.notify();
     }
 
-    pub fn is_masked(&self) -> bool {
-        self.masked
-    }
-
     /// Drawn without its own border and fill, for use inside a card such as the composer.
     pub fn bare(mut self) -> Self {
         self.bare = true;

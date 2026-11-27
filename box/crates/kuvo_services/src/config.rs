@@ -33,7 +33,7 @@ pub fn in_test_folder(home: &Path, account_home: &Path) -> bool {
 
 pub fn shown_root(home: &Path) -> String {
     let raw = home.to_string_lossy();
-    if let Some(u) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).filter(|v| !v.is_empty()) {
+    if let Some(u) = std::env::var_os(if kuvo_os::platform::ON_WINDOWS { "USERPROFILE" } else { "HOME" }).filter(|v| !v.is_empty()) {
         let p = u.to_string_lossy();
         if let Some(rest) = raw.strip_prefix(p.trim_end_matches(['/', '\\'])) && (rest.starts_with('/') || rest.starts_with('\\')) {
             return format!("~{rest}");
