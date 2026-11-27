@@ -1440,7 +1440,10 @@ test("a conversation's summary is titled on its message page", { timeout: 45000 
 
 // (A released 0.7 Mac's raw prompt with inline attachments is agents-opencode's: on the pinned
 // OpenCode, the one server both boxes pass it on to.)
-test("attachment expiry leaves fresh files and files retained for moves and transcripts", { timeout: 45000 }, async t => {
+// (The reference keeps the moves' and transcripts' files only for its engine's conversations: a send
+// to a coding agent's expires them too, and its engine's went with the engine place.)
+const expiresAll = boxBinary().typescript && "The reference's send to a coding agent expires moves' and transcripts' files too.";
+test("attachment expiry leaves fresh files and files retained for moves and transcripts", { timeout: 45000, skip: expiresAll }, async t => {
   const session = "ses_now";
   const { here } = await onAgents(t, "agent-attachment-expiry", [session], { start: false });
   const attachments = path.join(here.home, "attachments");
