@@ -94,6 +94,8 @@ pub struct GroupsView {
     now: Option<f64>,
     focus: FocusHandle,
     tasks: Vec<Task<()>>,
+    /// Where its form is scrolled: kept while it's hidden.
+    form_scroll: gpui::ScrollHandle,
 }
 
 impl EventEmitter<GroupsEvent> for GroupsView {}
@@ -122,7 +124,7 @@ impl GroupsView {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> GroupsView {
         let name = cx.new(|cx| TextField::new(cx).placeholder("Name"));
         let purpose = cx.new(|cx| TextField::new(cx).placeholder("Optional"));
-        GroupsView { client, moves: None, this_box: "This Mac".into(), live, shown: Shown::Nothing, groups: Vec::new(), bots: Vec::new(), chats: HashMap::new(), joinable: Reading::NotYet, name, purpose, form: Form::default(), listed: false, on_screen: false, now: None, focus: cx.focus_handle(), tasks: Vec::new() }
+        GroupsView { client, moves: None, this_box: "This Mac".into(), live, shown: Shown::Nothing, groups: Vec::new(), bots: Vec::new(), chats: HashMap::new(), joinable: Reading::NotYet, name, purpose, form: Form::default(), listed: false, on_screen: false, now: None, focus: cx.focus_handle(), tasks: Vec::new(), form_scroll: gpui::ScrollHandle::new() }
     }
 
     pub fn shown(&self) -> &Shown {
@@ -662,6 +664,7 @@ impl GroupsView {
             .debug_selector(|| "group-form".into())
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.form_scroll)
             .flex()
             .justify_center()
             .px(space::S8)

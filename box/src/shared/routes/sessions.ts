@@ -475,7 +475,10 @@ export const SESSION_ROUTES: RouteShape[] = [
   { route: "POST kuvo/sessions/:id/archive", feature: "sessions.actions", answers: { 200: SESSION_CHANGED, 400: REFUSED, 404: REFUSED, 405: REFUSED, 409: LIVES_ELSEWHERE, 502: REFUSED, 503: REFUSED } },
   // Pin or unpin (`pinned`); with `was`, refused (409) if it changed since it was read.
   { route: "POST kuvo/sessions/:id/pin", feature: "sessions.actions", answers: { 200: SESSION_CHANGED, 400: REFUSED, 404: REFUSED, 405: REFUSED, 409: LIVES_ELSEWHERE, 502: REFUSED, 503: REFUSED } },
-  { route: "POST kuvo/sessions/:id/rename", feature: "sessions.actions", answers: { 200: SESSION_CHANGED, 400: REFUSED, 404: REFUSED, 405: REFUSED, 409: LIVES_ELSEWHERE, 502: REFUSED, 503: REFUSED } },
+  // Read up to where its last turn ended, as a client opens it, wherever it lives on this box;
+  // `read` false where there was nothing new. What it asks still waits on you.
+  { route: "POST kuvo/sessions/:id/read", feature: "sessions.actions", answers: { 200: object({ read: bool }), 404: REFUSED, 405: REFUSED, 503: REFUSED } },
+  { route: "POST kuvo/sessions/:id/rename", feature: "sessions.actions",answers: { 200: SESSION_CHANGED, 400: REFUSED, 404: REFUSED, 405: REFUSED, 409: LIVES_ELSEWHERE, 502: REFUSED, 503: REFUSED } },
   // Delete a session where it runs, with its wake-ups and watches; one already gone counts as done.
   { route: "DELETE kuvo/sessions/:id", feature: "sessions.actions", answers: { 200: object({ session: string }), 400: REFUSED, 405: REFUSED, 409: LIVES_ELSEWHERE, 502: REFUSED, 503: REFUSED } },
   // Start a session here, with a task or empty for your first message; Runs on asks the chosen box.

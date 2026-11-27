@@ -179,6 +179,9 @@ pub struct MarketplaceView {
     /// A sheet's action asked first, in the box's words, over its sheet.
     confirming: Option<MarketAction>,
     confirm_focus: FocusHandle,
+    /// Where its page and its categories are scrolled: kept while it's hidden.
+    page_scroll: gpui::ScrollHandle,
+    categories_scroll: gpui::ScrollHandle,
 }
 
 impl MarketplaceView {
@@ -198,6 +201,8 @@ impl MarketplaceView {
         })
         .detach();
         Self {
+            page_scroll: gpui::ScrollHandle::new(),
+            categories_scroll: gpui::ScrollHandle::new(),
             client,
             model_menu: Default::default(),
             visible: false,
@@ -1014,7 +1019,7 @@ impl MarketplaceView {
                     .child(div().px(px(8.)).pb(space::S1).text_role(TextRole::Meta).text_color(c.text_faint).child("Categories"))
                     // (Room round the rows inside the scroll, so the picked one's edge and shadow aren't
                     // cut by it; the rows stay lined up with those above.)
-                    .child(div().id("market-categories").debug_selector(|| "market-categories".into()).flex_1().min_h_0().overflow_y_scroll().mx(px(-4.)).px(px(4.)).mt(px(-2.)).pt(px(2.)).pb(px(4.)).flex().flex_col().gap(px(2.)).children(picks))
+                    .child(div().id("market-categories").debug_selector(|| "market-categories".into()).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.categories_scroll).mx(px(-4.)).px(px(4.)).mt(px(-2.)).pt(px(2.)).pb(px(4.)).flex().flex_col().gap(px(2.)).children(picks))
             })
             .into_any_element()
     }
@@ -2171,6 +2176,7 @@ impl Render for MarketplaceView {
                     .id("market-scroll")
                     .size_full()
                     .overflow_y_scroll()
+                    .track_scroll(&self.page_scroll)
                     .child(
                         div().w_full().flex().justify_center().px(px(36.)).pt(space::S6).pb(px(48.)).child(
                             div()

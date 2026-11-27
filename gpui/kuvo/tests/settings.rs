@@ -67,16 +67,25 @@ fn side(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, side: Side) -
     let area = workspace.read_with(cx, |workspace, _| workspace.area());
     let showing = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Computers).is_some_and(|view| view.read(cx).settings().is_some()));
     match side {
-        Side::Yours if area != Area::Settings => click(cx, "rail-settings"),
+        Side::Yours if area != Area::Settings => your_settings(workspace, cx),
         Side::Computer if !(area == Area::Computers && showing) => {
             if area != Area::Settings {
-                click(cx, "rail-settings");
+                your_settings(workspace, cx);
             }
             click(cx, "settings-foot");
         }
         _ => {}
     }
     settings(workspace, cx)
+}
+
+/// Your settings: the Settings button opens the settings last shown (a computer's, under
+/// Computers), and pressed there, your own.
+fn your_settings(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    click(cx, "rail-settings");
+    if workspace.read_with(cx, |workspace, _| workspace.area()) != Area::Settings {
+        click(cx, "rail-settings");
+    }
 }
 
 /// The settings of the computer shown, on `name`, picked in its sidebar.
@@ -153,8 +162,97 @@ fn settings_opens_on_your_own_and_the_foot_row_goes_to_the_computers(cx: &mut Te
     assert!(shown(cx, "row-search-engine"));
     click(cx, "settings-foot");
     assert!(shown(cx, "computer-settings") && !shown(cx, "settings-computer"), "This Mac's page, with its Settings row");
+    // The Settings button opens the settings last shown: This Mac's Browser, under Computers.
+    click(cx, "rail-settings");
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Computers);
+    assert!(shown(cx, "row-search-engine"), "This Mac's Browser, as it was left");
+    // Pressed there, your own, where you were.
     click(cx, "rail-settings");
     assert!(shown(cx, "settings-yours-title") && shown(cx, "placeholder"), "Keyboard Shortcuts, as it was left");
+}
+
+/// The user's (#997): "the settings view is reset when I switch to another tab and get back."
+/// Settings comes back as it was left, to the page and where it was scrolled: your own, or a
+/// computer's (under Computers, at its section). A computer's Settings row opens the section
+/// last open in its settings; Settings' "Computer settings" row goes to the computer's
+/// settings as Computers has them.
+#[gpui::test]
+fn settings_comes_back_as_it_was_left_after_another_area(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    // A computer's settings, at Browser; then Sessions; then the Settings button.
+    section(&workspace, cx, "Browser");
+    click(cx, "rail-sessions");
+    click(cx, "rail-settings");
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Computers, "the rail lights Computers");
+    assert!(shown(cx, "row-search-engine"), "its Browser, as it was left");
+    // Pressed again: your own; ⌘, from elsewhere comes back to them.
+    click(cx, "rail-settings");
+    assert!(shown(cx, "settings-yours-title"));
+    // Your settings' Computer settings row: the computer's settings as Computers has them.
+    click(cx, "settings-foot");
+    assert!(shown(cx, "row-search-engine"), "Browser, not Clock");
+    // Back to the computer's page, and its Settings row: the section last open there.
+    click(cx, "settings-foot");
+    assert!(shown(cx, "computer-settings"));
+    click(cx, "computer-settings");
+    assert!(shown(cx, "row-search-engine"), "its last section, not its first");
+    // The rail's Computers, pressed in a computer's settings, folds the sidebar and nothing else.
+    click(cx, "rail-computers");
+    assert!(shown(cx, "row-search-engine"));
+}
+
+/// A computer's settings are its own (#997): a flaky connection to it doesn't reset its page
+/// (what was read stays, and isn't asked for all over again), and its sections are kept while
+/// another computer's settings are shown.
+#[gpui::test]
+fn a_computers_settings_stay_through_a_flaky_connection_and_another_computers(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "Permissions");
+    click(cx, "settings-computer");
+    click(cx, "menu-item-devbox");
+    assert!(shown(cx, "row-allowed-alw_srv"));
+    let view = settings(&workspace, cx);
+    let sections_read = devbox.seen_at("GET", "kuvo/settings").len();
+    let listed = workspace.read_with(cx, |workspace, _| match workspace.computers() {
+        kuvo::areas::Reading::Ready(computers) => computers.clone(),
+        _ => panic!("your computers read"),
+    });
+    let mut flaky = listed.clone();
+    flaky.iter_mut().filter(|computer| computer.key == "key_devbox").for_each(|computer| computer.reach = "connecting".into());
+    for computers in [flaky, listed] {
+        view.update(cx, |view, cx| view.set_computers(kuvo::areas::Reading::Ready(computers), cx));
+        cx.run_until_parked();
+    }
+    assert!(shown(cx, "row-allowed-alw_srv"), "devbox's page, as it was");
+    assert_eq!(devbox.seen_at("GET", "kuvo/settings").len(), sections_read, "its sections kept, not read all over again");
+    // This Mac's settings, then devbox's again: devbox's sections as they were left.
+    click(cx, "settings-computer");
+    click(cx, "menu-item-This Mac");
+    assert!(shown(cx, "row-allowed-alw_1"));
+    click(cx, "settings-computer");
+    click(cx, "menu-item-devbox");
+    assert!(shown(cx, "row-allowed-alw_srv"));
+    assert_eq!(devbox.seen_at("GET", "kuvo/settings").len(), sections_read, "kept while This Mac's were shown");
+}
+
+/// A page's scroll comes back with it: each page opens where it was scrolled as it was left.
+#[gpui::test]
+fn each_settings_page_opens_where_it_was_scrolled(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "Permissions");
+    // (A short window, so the page scrolls.)
+    cx.simulate_resize(size(px(1280.), px(560.)));
+    cx.run_until_parked();
+    view.update(cx, |view, _| view.scroll_page_to(3));
+    cx.run_until_parked();
+    section(&workspace, cx, "Browser");
+    assert_eq!(view.read_with(cx, |view, _| view.page_scrolled_to()), 0, "another page opens at its top");
+    section(&workspace, cx, "Permissions");
+    assert_eq!(view.read_with(cx, |view, _| view.page_scrolled_to()), 3, "where it was left");
 }
 
 #[gpui::test]

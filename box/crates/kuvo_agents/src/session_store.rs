@@ -27,7 +27,7 @@ pub use projection::legacy_insight;
 pub use repair::OpenTurn;
 pub(crate) use repair::close_rows;
 
-pub use metadata::{NewSession, SessionPatch};
+pub use metadata::{NewSession, SessionPatch, Viewed};
 
 const FORMAT: ObjectFormat = ObjectFormat::additive("Coding-agent session");
 const TRANSCRIPT: &str = "messages-v1.sqlite";

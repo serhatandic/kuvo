@@ -280,6 +280,28 @@ fn a_project_shows_the_boxs_sums_of_who_waits_and_who_works(cx: &mut TestAppCont
     assert!(bounds(cx, "project-asking-Website").is_some() && bounds(cx, "project-working-Website").is_none());
 }
 
+/// The user's sidebar (#5071): sessions at work said "3m" beside their spinner. A session at work
+/// shows no time; once it stops, the time comes back, from when it stopped (its box's `updated`).
+#[gpui::test]
+fn a_session_at_work_shows_no_time_and_its_time_comes_back_once_it_stops(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_facts("ses_signup", |facts| {
+        facts["running"] = serde_json::json!(true);
+        facts["updated"] = serde_json::json!(NOW - 3.0 * 60_000.0);
+        facts.as_object_mut().unwrap().remove("asked");
+    });
+    let (workspace, cx) = open(cx, stand_in.clone());
+    assert!(bounds(cx, "session-said-ses_signup-").is_some(), "at work: no time");
+    assert!(bounds(cx, "session-said-ses_signup-3m").is_none());
+    stand_in.set_facts("ses_signup", |facts| {
+        facts["running"] = serde_json::json!(false);
+        facts["updated"] = serde_json::json!(NOW - 60_000.0);
+    });
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "session-said-ses_signup-1m").is_some(), "stopped: the time since it stopped");
+}
+
 /// A bot's row is drawn from what the box says it's doing now (`now`): its face in the box's
 /// state, and no spinner or count beside it (the bot says it; the rail keeps its count).
 #[gpui::test]

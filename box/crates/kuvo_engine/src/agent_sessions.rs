@@ -127,6 +127,13 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
+    /// Read up to `idle` (ms; none: where its last turn ended), on every client, as a client
+    /// does as it shows it (`time.viewed`, never moved back). `None` when it isn't here;
+    /// `Some(false)` when there was nothing new.
+    fn view<'a>(&'a self, _id: &'a str, _idle: Option<u64>) -> AgentCall<'a, Option<bool>> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+    }
+
     /// Stop its turn and remove it. False when it wasn't here.
     fn delete<'a>(&'a self, _id: &'a str) -> AgentCall<'a, bool> {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
