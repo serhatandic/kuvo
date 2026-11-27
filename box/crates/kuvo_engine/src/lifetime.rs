@@ -60,7 +60,9 @@ pub struct Engine {
     pub(crate) attachment_source: Option<std::sync::Arc<dyn crate::AttachmentSource>>,
     pub(crate) legacy_attachments: Option<PathBuf>,
     pub(crate) agent_models: Option<std::sync::Arc<dyn crate::AgentModelSource>>,
-    pub(crate) agent_sessions: Option<std::sync::Arc<dyn crate::AgentSessionSource>>,
+    /// The coding agents' conversations, once they're attached: shared, so a handle taken before
+    /// (the peers', as the box starts) has them too.
+    pub(crate) agent_sessions: crate::agent_sessions::Attached,
     pub(crate) worktree_git: Option<std::sync::Arc<dyn crate::WorktreeGit>>,
     pub(crate) model_stars: Option<std::sync::Arc<dyn crate::ModelStarSource>>,
     pub(crate) opencode_server: Option<std::sync::Arc<dyn crate::OpenCodeServer>>,
@@ -210,7 +212,7 @@ impl Engine {
             attachment_source: None,
             legacy_attachments: None,
             agent_models: None,
-            agent_sessions: None,
+            agent_sessions: Default::default(),
             worktree_git: None,
             model_stars: None,
             opencode_server: None,

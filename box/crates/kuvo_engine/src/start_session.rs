@@ -482,7 +482,7 @@ async fn create_as(
         .and_then(|provider| provider.split('@').next())
     {
         Some("auto" | "claude-code" | "codex-cli" | "cursor" | "grok-cli" | "antigravity") => {
-            Some(engine.agent_sessions.clone().ok_or_else(|| {
+            Some(engine.agent_sessions.get().cloned().ok_or_else(|| {
                 Refusal::new(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "The coding agents aren't running on this computer.",
@@ -491,7 +491,7 @@ async fn create_as(
         }
         // OpenCode's own providers: the OpenCode agent, where this box runs the coding agents and
         // its program is here; else the engine, which still serves its conversations.
-        Some(_) if crate::launch::agent_here(&engine.home) => engine.agent_sessions.clone(),
+        Some(_) if crate::launch::agent_here(&engine.home) => engine.agent_sessions.get().cloned(),
         Some(_) | None => None,
     };
 
@@ -1654,7 +1654,7 @@ async fn store_tree(engine: &Engine, tree: &Tree, keep: bool) -> std::io::Result
 }
 
 async fn tree_unused(engine: &Engine, lease: &Lease, tree: &Tree) -> bool {
-    if let Some(source) = &engine.agent_sessions {
+    if let Some(source) = engine.agent_sessions.get() {
         let Ok(rows) = source.worktree_inventory().await else {
             return false;
         };

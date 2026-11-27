@@ -121,7 +121,7 @@ test("a lead on another computer starts a session here as if it lived here, then
   await until(() => lab.agents.sent("session/cancel").length === 2, "Stop All never reached Lab.", 30000, 250);
 });
 
-test("a conversation writes to one on another computer and reads its conversation there", { timeout: 180000, skip: skip || (!boxBinary().typescript && "Rust gap: letter to a never-run agent conversation") }, async t => {
+test("a conversation writes to one on another computer and reads its conversation there", { timeout: 180000, skip: skip || (!boxBinary().typescript && "Rust gap: reading an agent conversation from another computer (the 4.7 removal)") }, async t => {
   const { lab, tool } = await joined(t, ({ lab }) => {
     lab.agents.seed("ses_docs", { title: "Docs", directory: path.join(lab.home, "..", "app"), updated: 5, messages: [
       { id: "msg_1", type: "user", text: "Write the release notes.", time: { created: 1 } },
@@ -152,7 +152,7 @@ async function begin(computer, call, id, text, steps) {
   await until(() => computer.agents.prompts().some(prompt => prompt.includes(text)), `The agent never heard ${text}.`, 20000);
 }
 test("a letter from another computer honors now and explicitly queued delivery", {
-  timeout: 120000, skip: skip || lead?.typescript || boxBinary().typescript || "Rust gap: remote Send Now to a running agent conversation",
+  timeout: 120000, skip: skip || ((lead?.typescript || boxBinary().typescript) && "Send Now from another computer is the Rust box's (KUVO_LEAD_BIN to a Rust box)."),
 }, async t => {
   const { lab, labCall, tool } = await joined(t, ({ lab }) => {
     lab.agents.seed("ses_docs", { title: "Docs", directory: path.join(lab.home, "..", "app") });
