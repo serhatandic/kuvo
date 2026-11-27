@@ -500,6 +500,40 @@ stop_clients() {
     fi
   done
 }
+# This process and the ones that started it (the beta's updater runs `stop --switch`).
+ancestors() {
+  local p=$$
+  while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; do
+    printf '%s\n' "$p"
+    if [ -r "/proc/$p/stat" ]; then p=$(sed 's/^.*) [A-Za-z] \([0-9]*\) .*/\1/' "/proc/$p/stat")
+    else p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' '); fi
+  done
+}
+# Processes running this home's TypeScript link bundle, but this one's own line. Once bin names
+# the Rust release that path is its delegate, which runs briefly and hands its verb to kuvo-box,
+# so a beta process found then began before the switch.
+beta_requests() {
+  local bundle mine pid
+  bundle=$(printf '%s ' "$K/bin/kuvo-link.js" | tr -s /)
+  mine=" $(ancestors | tr '\n' ' ')"
+  if [ -d /proc/self ]; then
+    for pid in /proc/[0-9]*; do
+      pid=${pid#/proc/}
+      tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | tr -s / | grep -Fq -- "$bundle" && printf '%s\n' "$pid"
+    done
+  else
+    ps -ax -ww -o pid=,command= 2>/dev/null | sed 's/$/ /' | tr -s / | grep -F -- "$bundle" | awk '{print $1}'
+  fi | while read -r pid; do
+    case "$mine" in *" $pid "*) ;; *) printf '%s\n' "$pid" ;; esac
+  done
+}
+# The beta's requests still running at the switch, each ended by its own pid (told, then made to).
+retire_beta() {
+  local pid
+  for pid in $(beta_requests); do
+    stop_worker "$pid" "$K/bin/kuvo-link.js" || return 1
+  done
+}
 # A bridge or service bundle can change while the engine keeps its port, data and turns.
 keep_engine_for_switch() {
   local target=$1 before after running
@@ -1108,6 +1142,13 @@ stop)
       fi
     fi
     if ! rust_release && rust_manifest "$K/${target%/bin}/box.json" 2>/dev/null; then
+      # The Rust box opens the beta's home as it lies: one it can't open yet (a setup the
+      # beta hasn't converted, a layout step under way) stays on the beta, nothing stopped,
+      # and the update comes back to it.
+      if ! KUVO_HOME="$K" "$K/$target/kuvo-box" preserve-before-rust --check; then
+        rm -f "$R/previous"
+        exit 1
+      fi
       # Stop the beta's writers while bin still points at the beta. The saved
       # home stays available for manual restoration if the Rust launch fails.
       owners=$(held_owners)
@@ -1116,10 +1157,15 @@ stop)
         rm -f "$R/previous"
         exit 1
       fi
+      select_bin "$target" || exit 1
+      # From here a new request runs Rust. One the beta took before (over SSH, its whole box in
+      # that process) still writes as the beta: it ends before the Rust box starts, so one of
+      # them writes the link and the setup at a time.
+      retire_beta || echo "Kuvo couldn’t stop an earlier request on this computer." >&2
     else
       stop_for_switch "$target" "$mode" || exit 1
+      select_bin "$target" || exit 1
     fi
-    select_bin "$target" || exit 1
     unlock
     exec sh "$(keeper_path)" start --switch
   fi

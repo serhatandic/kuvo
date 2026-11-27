@@ -31,6 +31,7 @@ pub use destination::{Destination, DestinationStore, DiskStore, SshStore};
 pub use pending::QueueReview;
 pub use receipts::ReceiptOwner;
 pub use recovery::{Authority, RecoveryResult, Standalone};
+pub use switch_copy::ready_for_rust;
 pub use wipe::WipeExport;
 pub(crate) use wipe::{
     ConfiguredPoint, pre_wipe_backup_enabled, prepare_configured_disk, uses_automatic_relay_backup,

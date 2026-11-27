@@ -1,7 +1,8 @@
 //! Repair only the selected installed release, never another version or an
 //! unsigned file supplied by a visiting Mac.
 use super::{
-    Contents, DigestFile, MAX_ENVELOPE, MAX_EXPANDED, MAX_PACK, contents, names, read_release,
+    Contents, DigestFile, MAX_ENVELOPE, MAX_EXPANDED, MAX_PACK, contents, has_programs, names,
+    read_release,
 };
 use crate::{
     fleet,
@@ -301,8 +302,7 @@ fn packed_files(
         let expected = names(&given)?;
         let version_hash = manifest::sha256(format!("{}\n", reference.version).as_bytes());
         let plain_hash = manifest::sha256(reference.version.as_bytes());
-        if !expected.contains_key(&format!("bin/kuvo-box{}", std::env::consts::EXE_SUFFIX))
-            || (cfg!(windows) && !expected.contains_key("bin/libunwind.dll"))
+        if !has_programs(&expected)
             || expected
                 .get("bin/box-version")
                 .is_none_or(|hash| hash != &version_hash && hash != &plain_hash)

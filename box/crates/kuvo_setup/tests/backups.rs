@@ -7,6 +7,7 @@ use std::{
 
 use kuvo_setup::backup::{
     Backups, DestinationStore, DiskStore, PointId, Reason, RecoveryKey, Source, Standalone,
+    ready_for_rust,
 };
 use kuvo_store::home::Home;
 
@@ -683,6 +684,7 @@ async fn wipe_exports_match_the_selected_bytes_before_recording_verification() {
 fn the_beta_copy_is_complete_before_publication_and_unchanged_on_retry() {
     let scratch = tempfile::tempdir().unwrap();
     let home = directory(scratch.path(), "source");
+    write(&home, "folder-version.json", br#"{"version":23}"#);
     let beta_archive = "backups/beta/archive.kuvo";
     let beta_config = "backup/configuration.json";
     let wrapped_key = "box/vault/key.json";
@@ -718,6 +720,41 @@ fn the_beta_copy_is_complete_before_publication_and_unchanged_on_retry() {
         fs::read(copy.join(beta_config)).unwrap(),
         b"the beta recovery configuration"
     );
+}
+
+#[test]
+fn a_beta_home_the_rust_box_cannot_open_is_neither_copied_nor_switched() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = directory(scratch.path(), "source");
+    let setup = |managed: bool, checkpointed: bool| {
+        serde_json::to_vec(&serde_json::json!({"setup": {
+            "id": "set_beta", "epoch": 1, "primary": "key", "sign": "sign", "role": "primary",
+            "managed": managed, "checkpointed": checkpointed,
+        }}))
+        .unwrap()
+    };
+    let refused = |home: &Path| {
+        let message = ready_for_rust(&Home::new(home.to_owned()).unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("tries again on its own"), "{message}");
+        let copy = service(home).preserve_before_rust().unwrap_err().to_string();
+        assert_eq!(copy, message);
+        assert!(!home.join("backups/before-rust").exists());
+    };
+    // A setup the beta hasn't converted yet: the beta converts it, the update comes back.
+    write(&home, "folder-version.json", br#"{"version":23}"#);
+    write(&home, "run/link.json", &setup(true, false));
+    refused(&home);
+    write(&home, "run/link.json", &setup(false, false));
+    refused(&home);
+    // A layout step the beta has under way.
+    write(&home, "run/link.json", &setup(true, true));
+    write(&home, "folder-version.json", br#"{"version":22,"upgradingTo":23}"#);
+    refused(&home);
+    write(&home, "folder-version.json", br#"{"version":23}"#);
+    ready_for_rust(&Home::new(home.clone()).unwrap()).unwrap();
+    assert!(service(&home).preserve_before_rust().unwrap().is_dir());
 }
 
 #[test]

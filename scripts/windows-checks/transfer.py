@@ -122,6 +122,9 @@ def snapshot(output, root, runner, config, wsl, binary=None):
             if not wsl:
                 dll = binary.with_name("libunwind.dll")
                 tar.add(dll, arcname=".windows-checks/libunwind.dll", recursive=False)
+                starter = binary.with_name("kuvo-starter.exe")
+                if starter.is_file():
+                    tar.add(starter, arcname=".windows-checks/kuvo-starter.exe", recursive=False)
         tar.addfile(tarfile.TarInfo(".windows-checks/ready"))
 
 
