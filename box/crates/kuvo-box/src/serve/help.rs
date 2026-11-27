@@ -126,16 +126,41 @@ struct Seen {
     seen: String,
 }
 
-/// Whether What's New is due for `version`: once after an update. A computer with no record
-/// yet (a first run) takes this version as seen; a build that isn't a release never shows it.
-fn due(file: &Path, version: Option<&str>) -> io::Result<bool> {
+/// How this computer's Kuvo came to the version it runs, for a home with no What's New record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Arrival {
+    /// A fresh install: its first run is still to come, or under way now.
+    FirstRun,
+    /// From an earlier version: moved from Kuvo Code 0.7, or a release before What's New.
+    Updated,
+}
+
+/// A home moved from 0.7 has the move's record, done, and its first run marked had by the move;
+/// one an earlier release ran had its first run before this box started. A fresh install has
+/// neither (its first run comes, or came, while this box runs).
+fn arrival(home: &Home, started_ms: u64) -> io::Result<Arrival> {
+    if kuvo_move::rehome_status(home)["state"] == "done" {
+        return Ok(Arrival::Updated);
+    }
+    let Some(bytes) = files::read(&home.run().join("welcomed.json"))? else { return Ok(Arrival::FirstRun) };
+    let welcomed: serde_json::Value = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+    let earlier = welcomed["moved"] == true || welcomed["at"].as_u64().is_none_or(|at| at < started_ms);
+    Ok(if earlier { Arrival::Updated } else { Arrival::FirstRun })
+}
+
+/// Whether What's New is due for `version`: once after an update. A fresh install with no
+/// record yet takes this version as seen; a build that isn't a release never shows it.
+fn due(file: &Path, version: Option<&str>, arrival: impl FnOnce() -> io::Result<Arrival>) -> io::Result<bool> {
     let Some(version) = version else { return Ok(false) };
     match files::read(file)? {
         Some(bytes) => Ok(serde_json::from_slice::<Seen>(&bytes).map_err(io::Error::other)?.seen != version),
-        None => {
-            mark_seen(file, version)?;
-            Ok(false)
-        }
+        None => match arrival()? {
+            Arrival::Updated => Ok(true),
+            Arrival::FirstRun => {
+                mark_seen(file, version)?;
+                Ok(false)
+            }
+        },
     }
 }
 
@@ -147,6 +172,8 @@ fn mark_seen(file: &Path, version: &str) -> io::Result<()> {
 struct Help {
     home: Home,
     peers: Reader,
+    /// When this box started, ms since 1970: a first run had before it was an earlier version's.
+    started_ms: u64,
 }
 
 impl Help {
@@ -164,18 +191,12 @@ impl Help {
 
     fn answer(&self) -> serde_json::Value {
         let version = self.version();
-        let show = due(&self.seen_file(), version.as_deref()).unwrap_or_else(|error| {
+        let show = due(&self.seen_file(), version.as_deref(), || arrival(&self.home, self.started_ms)).unwrap_or_else(|error| {
             eprintln!("What's New can't tell whether it was shown: {error}");
             false
         });
         let view = self.peers.view();
-        let said = view.systems();
-        // (A Windows computer doesn't say its system: this one knows its own.)
-        let here_unsaid = said.first().is_some_and(|(_, said)| said.is_none());
-        let mut systems: Vec<System> = said.into_iter().filter_map(|(kind, said)| System::of(kind, said)).collect();
-        if cfg!(windows) && here_unsaid {
-            systems.push(System::Windows);
-        }
+        let systems: Vec<System> = view.systems().into_iter().filter_map(|(kind, said)| System::of(kind, said)).collect();
         let shown = version.clone().unwrap_or_else(|| "dev".to_owned());
         json!({
             "version": shown,
@@ -198,7 +219,8 @@ fn internal(error: impl std::fmt::Display) -> Refusal {
 }
 
 pub fn register(home: &Path, peers: Reader, routes: &mut Registry) -> io::Result<()> {
-    let help = Help { home: Home::new(home.to_owned())?, peers };
+    let started_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+    let help = Help { home: Home::new(home.to_owned())?, peers, started_ms };
     let reading = help.clone();
     routes.register::<get_kuvo_help::Spec, _, _>(Access::Any, move |_| {
         let answer = serde_json::from_value(reading.answer()).map(RouteReply::json::<200>).map_err(internal);
@@ -264,6 +286,7 @@ mod tests {
         );
         assert_eq!(System::of(ComputerKind::Machine, Some("Ubuntu 24.04 LTS")), Some(System::Linux));
         assert_eq!(System::of(ComputerKind::Machine, Some("macOS 26.1")), Some(System::Mac));
+        assert_eq!(System::of(ComputerKind::Machine, Some("Windows")), Some(System::Windows));
         assert_eq!(System::of(ComputerKind::Machine, None), None);
     }
 
@@ -271,13 +294,56 @@ mod tests {
     fn what_s_new_shows_once_after_an_update_and_never_on_a_first_run() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join(SEEN);
-        assert!(!due(&file, Some("0.8.0")).unwrap(), "a first run");
-        assert!(!due(&file, Some("0.8.0")).unwrap(), "the same version again");
-        assert!(due(&file, Some("0.8.1")).unwrap(), "after an update");
-        assert!(due(&file, Some("0.8.1")).unwrap(), "until it's shown");
+        let fresh = || Ok(Arrival::FirstRun);
+        assert!(!due(&file, Some("0.8.0"), fresh).unwrap(), "a first run");
+        assert!(!due(&file, Some("0.8.0"), fresh).unwrap(), "the same version again");
+        assert!(due(&file, Some("0.8.1"), fresh).unwrap(), "after an update");
+        assert!(due(&file, Some("0.8.1"), fresh).unwrap(), "until it's shown");
         mark_seen(&file, "0.8.1").unwrap();
-        assert!(!due(&file, Some("0.8.1")).unwrap(), "shown once");
-        assert!(!due(&folder.path().join("other.json"), None).unwrap(), "a build that isn't a release");
+        assert!(!due(&file, Some("0.8.1"), fresh).unwrap(), "shown once");
+        assert!(!due(&folder.path().join("other.json"), None, fresh).unwrap(), "a build that isn't a release");
         assert!(!folder.path().join("other.json").exists());
+    }
+
+    #[test]
+    fn a_home_from_an_earlier_version_sees_what_s_new_on_its_first_launch() {
+        let file = |home: &Home| home.settings().join(SEEN);
+        let home = |name: &str| {
+            let folder = tempfile::tempdir().unwrap().keep().join(name);
+            std::fs::create_dir_all(folder.join("run")).unwrap();
+            std::fs::create_dir_all(folder.join("box")).unwrap();
+            Home::new(folder).unwrap()
+        };
+        let started = 2_000;
+        let shows = |home: &Home| due(&file(home), Some("0.8.0"), || arrival(home, started)).unwrap();
+
+        let fresh = home("fresh");
+        assert_eq!(arrival(&fresh, started).unwrap(), Arrival::FirstRun);
+        assert!(!shows(&fresh), "a fresh install's first run");
+        let welcomed_now = home("welcomed-now");
+        std::fs::write(welcomed_now.run().join("welcomed.json"), r#"{"formatVersion":1,"at":3000}"#).unwrap();
+        assert!(!shows(&welcomed_now), "a fresh install whose first run ended while this box runs");
+
+        let beta = home("beta");
+        std::fs::write(beta.run().join("welcomed.json"), r#"{"formatVersion":1,"at":1000}"#).unwrap();
+        assert!(shows(&beta), "an earlier beta's home");
+        assert!(shows(&beta), "until it's shown");
+        mark_seen(&file(&beta), "0.8.0").unwrap();
+        assert!(!shows(&beta), "shown once");
+
+        let moved = home("moved");
+        std::fs::write(moved.run().join("welcomed.json"), r#"{"moved":true,"formatVersion":1}"#).unwrap();
+        assert!(shows(&moved), "a home moved from 0.7");
+        let moved_record = home("moved-record");
+        std::fs::create_dir_all(moved_record.updates().join("rehome")).unwrap();
+        std::fs::write(
+            moved_record.updates().join("rehome/state.json"),
+            r#"{"state":"done","way":"move","formatVersion":1}"#,
+        )
+        .unwrap();
+        assert!(shows(&moved_record), "the move's record, done");
+        for home in [fresh, welcomed_now, beta, moved, moved_record] {
+            std::fs::remove_dir_all(home.root().parent().unwrap()).unwrap();
+        }
     }
 }

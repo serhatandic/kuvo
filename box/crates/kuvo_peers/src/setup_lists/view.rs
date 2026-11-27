@@ -539,6 +539,8 @@ pub(super) fn system_name() -> Option<Arc<str>> {
             });
             Some(name.unwrap_or("Linux").into())
         }
+        // (Said plainly, so your other computers name it too: Computers, a feedback form.)
+        "windows" => Some("Windows".into()),
         _ => None,
     }
 }

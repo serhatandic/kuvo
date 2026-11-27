@@ -5,7 +5,6 @@ use http::{Method, StatusCode};
 use kuvo_protocol::{
     json::{Null, Nullable},
     routes::types::{
-        GetKuvoInfoStatus200MacFeaturesItem254 as Kind,
         GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemPermissionChoicesItem as Choice,
         GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemPermissionChoicesItemAnswer4 as ChoiceAnswer,
         GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemVaultNeed3 as Need,
@@ -193,6 +192,12 @@ fn gone() -> Error {
     )
 }
 
+/// A vault card's `kind`, by its word: the generator shares that one-word type with every route
+/// that says "vault" and names it by position only, which moves as routes are added.
+fn vault_kind<T: serde::de::DeserializeOwned>() -> T {
+    serde_json::from_value(serde_json::Value::from("vault")).expect("a vault card's kind is \"vault\"")
+}
+
 fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[Item]) -> VaultCard {
     let asker = ask
         .bot_name
@@ -288,7 +293,7 @@ fn card(ask: &Question, session: String, client: bool, locked: bool, items: &[It
     };
     VaultCard {
         id: ask.id.clone(),
-        kind: Kind::Vault,
+        kind: vault_kind(),
         session,
         need,
         title,
@@ -386,6 +391,7 @@ mod tests {
         assert_eq!(list[0].caller.session.as_deref(), Some("ses_child"));
         assert_eq!(list[0].caller.bot.as_deref(), Some("bot_fixture"));
         assert_eq!(list[0].card.session, "ses_root");
+        assert_eq!(serde_json::to_value(&list[0].card).unwrap()["kind"], "vault");
         assert_eq!(list[0].card.choices.len(), 2);
         assert!(!resident.cancel_session_ask("ses_child", &id));
 
