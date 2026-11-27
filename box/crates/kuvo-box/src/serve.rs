@@ -236,6 +236,7 @@ pub async fn run(
     let mut carrying = None;
     let mut side_questions = None;
     let mut routes = Registry::new();
+    kuvo_services::mac_permissions::register(&mut routes, home, kind == ComputerKind::Mac);
     crate::box_app::register(
         &mut routes,
         update_home.clone(),

@@ -1,6 +1,4 @@
 {
-  "GET kuvo/box/permissions": "Pending route audit: the Mac's permission facts (6.1).",
-  "POST kuvo/box/permissions": "Pending route audit: the Mac's Not Now decision (6.1).",
   "GET kuvo/sessions/:param/mentions": "Pending route audit: conversation file and agent suggestions (4.6).",
   "GET kuvo/work/subagents/:param": "Pending route audit: the conversation's subagents (4.6).",
   "GET kuvo/work/subagents/:param/events": "Pending route audit: live subagent panel (4.6).",

@@ -12,6 +12,8 @@ pub(super) fn advertised(
         "engine.restart",
         "box.backups.status",
         "box.atWork",
+        "box.permissions",
+        "box.permissions.list",
         super::found::FEATURE,
     ];
     if !is_mac {

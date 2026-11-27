@@ -11,6 +11,7 @@ pub mod integrations;
 pub mod library;
 pub mod limits_menu;
 pub mod mac_app;
+pub mod mac_permissions;
 pub mod marketplace;
 pub mod programs;
 pub mod settings;
