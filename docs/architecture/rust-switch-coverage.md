@@ -60,12 +60,11 @@ and the plugin). The Cursor worker and the browser's page scripts are built into
 ## The update gate
 
 `sandbox.needsYou`, `sandbox.opens`, `sandbox.report` and `sandbox.words` are out of
-`gate-required.txt` (PROTOCOL.md, "The update gate"). The Rust box still lacks four gate names,
-each with an owning row in `rust-feature-exceptions.json`: `git.status` (6.3), `names.titles`
-(5.4), `sessions.mentions` and `work.subagents` (4.6). Until they're served, a Rust computer
-reports `behind`. A TypeScript beta judges a Rust peer's row with its own built-in list, so
-during the switch window it shows that row as behind as well. This is display only, ends when
-it switches, and its code is frozen.
+`gate-required.txt` (PROTOCOL.md, "The update gate"). With the route audit's names ported
+(`git.status`, `names.titles`, `sessions.mentions`, `work.subagents`), a Rust computer reports
+`open`, as a machine and as a Mac. A TypeScript beta judges a Rust peer's row with its own
+built-in list, which still requires the sandbox's names, so during the switch window it shows that
+row as behind. This is display only, ends when the beta switches, and its code is frozen.
 
 ## Not proven here
 
@@ -74,5 +73,7 @@ it switches, and its code is frozen.
 - The real user's computers: row 9.3's rehearsal.
 - Native Windows never ran the TypeScript beta, so the switch cases skip there. Its packaging
   runs in the Windows update cases.
+- `updates` "a differing engine finishes its turn…" and "…restores waiting work…" fail at
+  `updates.test.mjs:2444` on every platform: known before this row, row 4.7's engine removal.
 - Seen once: `kuvo_move` `mac_stage::saved_sign_ins_remove_only_the_password_verified_in_the_vault`
   hit `EAGAIN` in its helper thread while other lanes were busy. It passed on the rerun.
