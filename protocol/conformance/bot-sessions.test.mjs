@@ -181,10 +181,11 @@ describe("a bot and the sessions it starts", { skip }, () => {
       result: "Claude AI usage limit reached|" + Math.floor(Date.now() / 1000 + 3600), errors: ["Claude AI usage limit reached"] };
     const session = await start("Hit the limit", [say("Starting."), { type: "system", subtype: "api_error", error: { type: "rate_limit_error", message: "usage limit reached" }, session_id: "$SESSION" }, limited]);
     await claude.idles(session, 1);
+    let last = "";
     const listed = await until(async () => {
-      const text = (await tool("list_sessions", {})).text;
-      return /stopped at a usage limit/.test(text) && text;
-    }, async () => `Never listed at its limit:\n${(await tool("list_sessions", {})).text}`, 20000, 200);
+      last = (await tool("list_sessions", {})).text;
+      return /stopped at a usage limit/.test(last) && last;
+    }, () => `Never listed at its limit:\n${last}`, 20000, 200);
     assert.doesNotMatch(listed, /paused/);
     const message = await tool("send_message", { to: session, text: "Go on." });
     assert.doesNotMatch(message.text, /user paused/);

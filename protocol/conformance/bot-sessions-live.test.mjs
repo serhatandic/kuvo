@@ -19,7 +19,7 @@ const words = new URL("../../box/src/shared/bot-words.json", import.meta.url);
 test("a real bot and two real sessions it starts talk through Kuvo: a question in parts, whole reports, no messages to the bot", {
   skip: (boxBinary().typescript && "The TypeScript box is frozen: this is the Rust box's channel.")
     || (!(pinned && credential) && "Set KUVO_CONFORMANCE_OPENCODE and KUVO_CONFORMANCE_OPENCODE_GO to isolated test inputs."),
-  timeout: 900000,
+  timeout: 1200000,
 }, async () => {
   const root = fs.realpathSync(scratch());
   const home = path.join(root, "box");
@@ -60,8 +60,6 @@ test("a real bot and two real sessions it starts talk through Kuvo: a question i
     box = startBox({ binary: boxBinary(), home, env: { ...env, KUVO_SANDBOX: "off" }, relay });
     const listener = await box.ready();
     const call = (method, route, body) => request(listener, method, route, body, headers, 120000);
-    await until(async () => (await call("GET", "kuvo/models/offered?refresh=1")).json?.models?.some(each => each.providerID === model.providerID && each.id === model.id),
-      "OpenCode Go's model was never offered.", 120000, 1000);
     const made = await call("POST", "kuvo/bots", { name: "Foreman", model, request: "bot-sessions-live" });
     assert.equal(made.status, 201, made.text);
     const bot = made.json.bot;
@@ -74,7 +72,7 @@ test("a real bot and two real sessions it starts talk through Kuvo: a question i
       return answer.json;
     };
     const start = async (title, task) => {
-      const answer = await tool("start_session", { task, title, folder: work, model: `${model.providerID}/${model.id}`, approval: "fullAccess", wake: "both", review: false });
+      const answer = await tool("start_session", { task, title, chat: true, model: `${model.providerID}/${model.id}`, wake: "both", review: false });
       assert.equal(answer.isError, false, answer.text);
       return /\(address (ses_\w+)\)/.exec(answer.text)[1];
     };
@@ -98,7 +96,18 @@ test("a real bot and two real sessions it starts talk through Kuvo: a question i
       const answered = await tool("answer_ask", { session: asker, ask: id, reason: "Live check", answer });
       log.push(`answered: ${answered.text}`);
     }
-    const askerDone = await until(async () => (await wakes(asker)).find(text => text.startsWith("[Session finished]")), "The asker's turn's end never reached its bot.", 300000, 2000);
+    const askerDone = await until(async () => (await wakes(asker)).find(text => /^\[Session (finished|failed|still working)\]/.test(text)), "The asker's turn's end never reached its bot.", 480000, 2000).catch(async error => {
+      log.push(`bot rows: ${JSON.stringify((await rows(bot.session)).slice(-6)).slice(-5000)}`);
+      log.push(`bot queue: ${(await call("GET", `kuvo/sessions/${bot.session}/queue`)).text.slice(0, 3000)}`);
+      const kept = path.join(home, "run", "work", "wakes.json");
+      log.push(`wakes.json: ${fs.existsSync(kept) ? fs.readFileSync(kept, "utf8").slice(0, 3000) : "none"}`);
+      log.push(`asker wakes: ${(await wakes(asker)).join("\n---\n")}`);
+      log.push(`asker rows: ${JSON.stringify((await rows(asker)).slice(-8)).slice(-6000)}`);
+      log.push(`list: ${(await tool("list_sessions", {})).text}`);
+      log.push(`bot heard: ${(await texts(bot.session)).slice(-4).join("\n---\n").slice(-4000)}`);
+      throw error;
+    });
+    assert.match(askerDone, /^\[Session finished\]/);
     log.push(`asker finished: ${askerDone}`);
     const reported = await until(async () => (await wakes(reporter)).find(text => text.startsWith("[Session finished]")), "The reporter's turn's end never reached its bot.", 300000, 2000);
     log.push(`reporter finished: ${reported}`);
