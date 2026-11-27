@@ -973,6 +973,104 @@
    ]
   },
   {
+   "name": "a session's starter hears it failed, and why",
+   "steps": [
+    {
+     "send": "GET kuvo/work/asks",
+     "why": "The box running, following its conversations.",
+     "expect": {
+      "status": 200
+     }
+    },
+    {
+     "given": {
+      "session": {
+       "id": "ses_lead",
+       "title": "Lead",
+       "directory": "{{work}}/app"
+      }
+     }
+    },
+    {
+     "given": {
+      "session": {
+       "id": "ses_broke",
+       "title": "Broke",
+       "directory": "{{work}}/app",
+       "metadata": {
+        "kuvo": {
+         "startedBy": "ses_lead",
+         "wake": [
+          "finished",
+          "asks"
+         ]
+        }
+       }
+      }
+     }
+    },
+    {
+     "given": {
+      "messages": {
+       "session": "ses_broke",
+       "rows": [
+        {
+         "id": "msg_1",
+         "type": "user",
+         "text": "[Message from Lead · ses_lead] (To answer, use send_message to ses_lead.)\n\nBuild it.",
+         "time": {
+          "created": 10
+         }
+        },
+        {
+         "id": "msg_2",
+         "type": "idle",
+         "outcome": "failed",
+         "error": {
+          "message": "The model is overloaded right now"
+         },
+         "time": {
+          "created": 20
+         }
+        }
+       ]
+      }
+     }
+    },
+    {
+     "given": {
+      "engineEvent": {
+       "type": "session.execution.failed",
+       "data": {
+        "sessionID": "ses_broke",
+        "error": {
+         "message": "The model is overloaded right now"
+        }
+       }
+      }
+     }
+    },
+    {
+     "engineGot": {
+      "method": "POST",
+      "path": "/api/session/ses_lead/prompt",
+      "json": {
+       "text": {
+        "<contains>": "[Session failed] \"Broke\" in app (address ses_broke) stopped with an error: The model is overloaded right now. Read it with read_conversation"
+       },
+       "metadata": {
+        "kuvo": {
+         "note": {
+          "line": "“Broke” stopped with an error"
+         }
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
    "name": "a session's starter hears it failed, and an account whose paid models can't answer is held back",
    "steps": [
     {
