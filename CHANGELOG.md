@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Moving your sessions from Kuvo Code 0.7 again, after reinstalling Kuvo, no longer stops at "Handing over your keys": keys an earlier installation left in your Keychain are reused, or kept under an "earlier" name.
 - Quiet conversations release their coding agents after 15 minutes, freeing memory without interrupting background work or losing the conversation.
 
 - Moving a group chat between computers keeps its bots’ discussion conversations and their history intact, without leaving a second recap in their memory.

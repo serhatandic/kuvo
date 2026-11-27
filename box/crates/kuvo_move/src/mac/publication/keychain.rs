@@ -26,6 +26,11 @@ struct Reply {
     exit: Option<i32>,
     #[serde(default)]
     unreadable: Vec<String>,
+    /// What the helper set aside for an earlier box, and the dated name it went under.
+    #[serde(default)]
+    aside: String,
+    #[serde(default, rename = "setAside")]
+    set_aside: Vec<String>,
 }
 
 pub(super) fn copy(plan: &Plan, account: &Path, complete: impl FnOnce()) -> Result<(), Error> {
@@ -49,7 +54,15 @@ pub(super) fn copy(plan: &Plan, account: &Path, complete: impl FnOnce()) -> Resu
         } else {
             "uncopy"
         };
-        if helper_command(&helper, action, plan, account)?.0 {
+        let (cleared, said) = helper_command(&helper, action, plan, account)?;
+        if !said.set_aside.is_empty() {
+            eprintln!(
+                "Kuvo Helper set aside an earlier box's keys under {}: {}",
+                said.aside,
+                said.set_aside.join(", ")
+            );
+        }
+        if cleared {
             (copied, reply) = call(keys, &arguments, account, COPY_TIMEOUT)?;
         }
     }
