@@ -32,6 +32,12 @@ pub trait Adoption: Send + Sync {
         controller: Controller,
     ) -> AdapterCall<'a, ()>;
 
+    /// Native children may outlive the parent turn; an adapter that keeps their
+    /// protocol state supplies the oldest relevant holder position as well.
+    fn background_replay(&self, _record: &Record) -> Option<u64> {
+        None
+    }
+
     /// Restore idle background work from the attached process, without starting a turn.
     fn restore_idle<'a>(
         &'a self,
@@ -47,6 +53,12 @@ pub trait Adoption: Send + Sync {
     /// taken up in it still runs.
     fn let_go<'a>(&'a self, _turn: &'a TurnNote) -> AdapterCall<'a, ()> {
         Box::pin(async { Ok(()) })
+    }
+
+    /// Turns it carries across a resident replacement itself, outside a holder: as the resident
+    /// making way hands them over, the ones under way; as the next starts, the ones the last left.
+    fn carried_turns(&self) -> AdapterCall<'_, Vec<TurnNote>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
 }
 
@@ -179,6 +191,11 @@ impl Runtime {
                 Err(error) => failed.push(RecoveryFailure { holder, error }),
             }
         }
+        for (provider, adapter) in adapters {
+            if let Ok(turns) = adapter.carried_turns().await {
+                adopted.extend(turns.into_iter().map(|note| AdoptedTurn { provider: provider.clone(), note }));
+            }
+        }
         Ok((failed, adopted))
     }
 
@@ -192,18 +209,23 @@ impl Runtime {
         if !adapter.accepts(&record, &turns) {
             return Ok(BTreeMap::new());
         }
-        let replay = turns.values().map(|turn| turn.from).min().map_or_else(
-            || {
-                if record.meta.contains_key("claudeTasks")
-                    || record.meta.contains_key("backgroundSessions")
-                {
-                    Replay::Acknowledged
-                } else {
-                    Replay::Idle
-                }
-            },
-            Replay::Complete,
-        );
+        let replay = turns
+            .values()
+            .map(|turn| turn.from)
+            .chain(adapter.background_replay(&record))
+            .min()
+            .map_or_else(
+                || {
+                    if record.meta.contains_key("claudeTasks")
+                        || record.meta.contains_key("backgroundSessions")
+                    {
+                        Replay::Acknowledged
+                    } else {
+                        Replay::Idle
+                    }
+                },
+                Replay::Complete,
+            );
         let controller = self.holders.adopt(&record, replay).await?;
         record.meta = controller.welcome.meta.clone();
         adapter

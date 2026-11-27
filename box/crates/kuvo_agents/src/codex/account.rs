@@ -102,6 +102,7 @@ impl Account {
     ) -> Heard {
         match method {
             "account/login/completed" => {
+                let _used = shared.using();
                 let login = params["loginId"]
                     .as_str()
                     .and_then(|id| lock(&self.logins).remove(id));
@@ -269,6 +270,7 @@ impl Account {
         shared: &Arc<Shared>,
         request: Request,
     ) -> io::Result<Arc<dyn Attempt>> {
+        let _used = shared.using();
         let server = shared.server().await?;
         // On another device: a code to enter on ChatGPT's page, as `codex login --device-auth`.
         let device = request.remote && !request.browser_return;
@@ -315,6 +317,7 @@ impl Account {
     }
 
     pub async fn sign_in_with_key(&self, shared: &Arc<Shared>, key: String) -> io::Result<()> {
+        let _used = shared.using();
         let server = shared.server().await?;
         server
             .rpc
@@ -339,6 +342,7 @@ impl Account {
         {
             return Ok(cached.models);
         }
+        let _used = shared.using();
         if let Some(server) = shared.current().await
             && *lock(&server.signed_in_as) == identity
             && let Ok(models) = self.refresh_models(shared, &server).await
@@ -393,6 +397,7 @@ impl Account {
                 // A task of its own: an ask given up (a read's deadline) doesn't cut the start short.
                 let task = tokio::spawn(async move {
                     let listed = async {
+                        let _used = shared.using();
                         let server = shared.server().await?;
                         // (One still busy under the sign-in before would list that one's.)
                         if *lock(&server.signed_in_as) != identity {
@@ -565,6 +570,7 @@ impl Account {
             {
                 return Some(Limit {
                     scope: LimitScope::Model,
+                    brief: false,
                     resets_at: resets(snapshot),
                 });
             }
@@ -573,11 +579,13 @@ impl Account {
         if info == "rateLimitExceeded" && !reached(&plan) {
             return Some(Limit {
                 scope: LimitScope::Model,
+                brief: true,
                 resets_at: None,
             });
         }
         Some(Limit {
             scope: LimitScope::Provider,
+            brief: false,
             resets_at: resets(&plan),
         })
     }
@@ -731,13 +739,16 @@ impl Attempt for Login {
     }
 
     fn cancel(&self) {
-        if let Some(shared) = self.account.upgrade() {
+        let used = self.account.upgrade().map(|shared| {
+            let used = shared.using();
             lock(&shared.account.logins).remove(&self.id);
             shared.note_activity();
-        }
+            used
+        });
         let rpc = self.server.rpc.clone();
         let id = self.id.clone();
         tokio::spawn(async move {
+            let _used = used;
             let _ = rpc
                 .request(
                     "account/login/cancel",

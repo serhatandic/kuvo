@@ -17,6 +17,7 @@ use crate::{
     turn_runtime::RunningTurn,
     turn_sink::ResidentSink,
 };
+use kuvo_os::timer_fires::{self, Timer};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -28,9 +29,13 @@ use std::{
 use tokio::{
     sync::{broadcast, mpsc, oneshot, watch},
     task::JoinSet,
+    time::Instant,
 };
 
+mod auto;
+pub use auto::Checkpoint as AutoCheckpoint;
 mod line;
+pub(crate) use auto::{AutoRun, Next as AutoNext};
 mod update;
 
 pub use update::{HandedTurn, Handover, Update};
@@ -65,12 +70,6 @@ pub enum Cancelled {
 
 enum Command {
     Start(Box<Start>),
-    Find {
-        session: String,
-        reply: Reply<Option<Live>>,
-    },
-    /// Refuse new turns while the conversation is deleted, and hand back the
-    /// turn to stop first.
     Retire {
         session: String,
         reply: Reply<Option<Live>>,
@@ -86,6 +85,10 @@ enum Command {
     },
     /// A message handed to a turn: what its agent said.
     Steered(Box<line::Steered>),
+    ChildInputFinished {
+        parent: String,
+        id: String,
+    },
     StepBoundary {
         session: String,
         turn: String,
@@ -117,9 +120,6 @@ struct Start {
 struct Live {
     turn: RunningTurn,
     id: String,
-    rules: Arc<TurnRules>,
-    thread: Arc<dyn Thread>,
-    provider: String,
     directory: PathBuf,
     snapshots: crate::session_store::TurnSnapshots,
     /// A summary you asked for, not a turn of its own work.
@@ -134,7 +134,7 @@ enum Doing {
     /// Its agent is getting ready for message `id`. `stop` once asked to
     /// stop meanwhile.
     Starting {
-        stop: bool,
+        stop: tokio_util::sync::CancellationToken,
         id: String,
     },
     Running(Live),
@@ -155,6 +155,7 @@ impl Doing {
 #[derive(Default)]
 struct Conversation {
     doing: Doing,
+    idle_at: Option<Instant>,
     /// A Send Now or Resume waiting for the conversation to be free.
     go: bool,
     /// Its agent's process ended under the last turn: what waits goes on, in
@@ -163,6 +164,9 @@ struct Conversation {
     /// Messages being handed to the running turn, and whether each was
     /// taken back meanwhile.
     handing: BTreeMap<String, Arc<AtomicBool>>,
+    /// Native child input sent, before the agent acknowledges it and opens its child writer.
+    child_inputs: BTreeSet<String>,
+    relays: BTreeMap<String, line::Relay>,
     retired: bool,
     waiting_files: Vec<Command>,
     checking: bool,
@@ -173,17 +177,31 @@ struct Conversation {
     immediate: BTreeSet<String>,
     /// The turn an earlier resident left under way, being taken up here.
     recovered: Option<AdoptedTurn>,
+    auto_resume: Option<AutoCheckpoint>,
     /// A turn its agent began on its own, taken: it starts before what waits in line.
     own: Option<line::OwnStart>,
 }
 
-/// How long a turn asked to stop is waited for before its conversation goes
-/// without it.
+/// How long a quiet conversation keeps its agent threads.
+const IDLE_CLOSE: Duration = Duration::from_secs(15 * 60);
+
+fn idle_close() -> Duration {
+    if std::env::var_os("KUVO_TEST_PATH_ONLY").as_deref() == Some(std::ffi::OsStr::new("1"))
+        && let Ok(ms) = std::env::var("KUVO_TEST_AGENT_IDLE_MS")
+        && let Ok(ms) = ms.parse::<u64>()
+    {
+        return Duration::from_millis(ms.max(1));
+    }
+    IDLE_CLOSE
+}
+
+/// How long a turn asked to stop is waited for before its conversation goes without it.
 const STOP_GRACE: Duration = Duration::from_secs(8);
 
 #[derive(Clone)]
 pub struct SessionRuns {
     agents: ResidentAgents,
+    home: PathBuf,
     stop_grace: Duration,
     asks: LiveAsks,
     store: SessionStore,
@@ -280,22 +298,32 @@ impl SessionRuns {
             }
         });
         let (events, _) = broadcast::channel(256);
-        let asks = LiveAsks::start();
-        let restoring = Arc::new(watch::channel(update::expected_asks(&update)).0);
+        let asks = store.ask_book();
+        update::restore_allowances(&update, &store, &asks);
+        store.set_child_settings(Settings {
+            home: home.clone(),
+            location,
+        });
+        let restoring = Arc::new(watch::channel(update::expected_asks(&update, &store)).0);
         let service = Service {
             limits,
+            idle_close: idle_close(),
             restoring: restoring.clone(),
             agents: agents.clone(),
             store: store.clone(),
             asks: asks.clone(),
             identities,
-            settings: Settings { home, location },
+            settings: Settings {
+                home: home.clone(),
+                location,
+            },
             events: events.clone(),
             commands: commands.downgrade(),
         };
         tokio::spawn(service.run(requests, update));
         Self {
             agents,
+            home,
             stop_grace: STOP_GRACE,
             asks,
             store,
@@ -310,7 +338,18 @@ impl SessionRuns {
     /// Make way for the next resident: start nothing more, keep what waits
     /// behind turns that won't go on, and say what goes on. `held`: the
     /// conversations whose turns go on in held agents.
-    pub async fn hand_over(&self, held: BTreeSet<String>) -> io::Result<Handover> {
+    pub async fn hand_over(&self, mut held: BTreeSet<String>) -> io::Result<Handover> {
+        let roster = self.agents.roster();
+        for entry in roster.all() {
+            if let Ok(notes) = entry.agent.carried_turns().await {
+                held.extend(
+                    notes
+                        .into_iter()
+                        .filter(|note| note.turn.is_some())
+                        .map(|note| note.session),
+                );
+            }
+        }
         self.call(|reply| Command::HandOver { held, reply }).await
     }
 
@@ -357,12 +396,8 @@ impl SessionRuns {
                 _ => return Err(ErrorKind::NotFound.into()),
             }
         };
-        let live = self
-            .find(key.session.clone())
-            .await?
-            .filter(|live| live.id == key.turn)
-            .ok_or(ErrorKind::NotFound)?;
-        live.rules.verify_reply(&ask).await?;
+        let policy = self.asks.policy(key.clone()).await?;
+        policy.verify_reply(&ask).await?;
         if cancelled() {
             return Err(ErrorKind::Interrupted.into());
         }
@@ -373,24 +408,14 @@ impl SessionRuns {
             return Ok(());
         }
         let saved = remember(&ask);
-        live.rules.remembered.send_if_modified(|allowed| {
-            if allowed.contains(&saved) {
-                return false;
-            }
-            allowed.push(saved.clone());
-            true
-        });
+        policy.remember(&ask);
         let others = {
             let watched = self.asks.pending();
             let pending = watched.borrow();
             pending
                 .iter()
                 .filter_map(|(other, ask)| match ask {
-                    Ask::Permission(ask)
-                        if other.session == key.session
-                            && other.turn == key.turn
-                            && covers(&saved, ask) =>
-                    {
+                    Ask::Permission(ask) if other.session == key.session && covers(&saved, ask) => {
                         Some((other.clone(), ask.clone()))
                     }
                     _ => None,
@@ -398,7 +423,10 @@ impl SessionRuns {
                 .collect::<Vec<_>>()
         };
         for (other, ask) in others {
-            if live.rules.verify_reply(&ask).await.is_ok() {
+            if let Ok(other_policy) = self.asks.policy(other.clone()).await
+                && other_policy.verify_reply(&ask).await.is_ok()
+            {
+                other_policy.remember(&ask);
                 let _ = self
                     .asks
                     .reply(other, AskReply::Permission(Decision::Once))
@@ -463,6 +491,22 @@ impl SessionRuns {
             reply,
         })
         .await
+    }
+
+    /// An app note in the same durable line, for the next turn only.
+    pub async fn synthetic(
+        &self,
+        session: String,
+        text: String,
+        description: Option<String>,
+    ) -> io::Result<()> {
+        let id = SessionStore::make_id("msg")?;
+        let mut input = Input::new(id, text, vec![], crate::inbox::Delivery::Steer);
+        input.synthetic = Some(crate::inbox::Synthetic {
+            description,
+            metadata: None,
+        });
+        self.prompt(session, input, None).await
     }
 
     /// Whether the conversation's transcript has this message.
@@ -580,10 +624,23 @@ impl SessionRuns {
         model: Value,
         agents: &ResidentAgents,
     ) -> io::Result<Option<Option<Value>>> {
-        let connected = model["providerID"]
-            .as_str()
-            .and_then(Provider::of_model)
-            .is_some_and(|provider| agents.roster().find(&provider).is_some());
+        let connected = if model["providerID"] == crate::custom_auto::PROVIDER {
+            if !crate::custom_auto::Store::new(&self.home)
+                .has_models(model["id"].as_str().unwrap_or_default())
+                .await?
+            {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidInput,
+                    crate::custom_auto::EMPTY,
+                ));
+            }
+            true
+        } else {
+            model["providerID"]
+                .as_str()
+                .and_then(Provider::of_model)
+                .is_some_and(|provider| agents.roster().find(&provider).is_some())
+        };
         self.store.select_model(session, model, connected).await
     }
 
@@ -624,6 +681,16 @@ impl SessionRuns {
             line::Stopping::Starting | line::Stopping::Child => Ok(true),
             line::Stopping::Nothing => Ok(false),
         }
+    }
+
+    /// Stop the native children, commands and helper tasks left by this conversation, not its turn.
+    pub async fn stop_background(&self, session: String) -> io::Result<bool> {
+        self.line(|reply| line::Request::StopBackground { session, reply })
+            .await
+    }
+
+    pub async fn branch(&self, session: &str, before: &str) -> io::Result<Value> {
+        self.store.branch(session, before).await
     }
 
     pub async fn stage_revert(&self, session: String, message: String) -> io::Result<Value> {
@@ -712,10 +779,6 @@ impl SessionRuns {
         deleted
     }
 
-    async fn find(&self, session: String) -> io::Result<Option<Live>> {
-        self.call(|reply| Command::Find { session, reply }).await
-    }
-
     async fn line<T>(&self, request: impl FnOnce(Reply<T>) -> line::Request) -> io::Result<T> {
         self.call(|reply| Command::Line(request(reply))).await
     }
@@ -732,6 +795,7 @@ impl SessionRuns {
 
 #[derive(Clone)]
 struct Service {
+    idle_close: Duration,
     limits: Arc<dyn crate::PlanLimits>,
     agents: ResidentAgents,
     store: SessionStore,
@@ -750,7 +814,8 @@ type KeptFiles = (String, bool, io::Result<Value>, Reply<Value>);
 /// waits on.
 struct State {
     conversations: BTreeMap<String, Conversation>,
-    approvals: BTreeMap<String, watch::Sender<Vec<Allowance>>>,
+    /// Only conversations with open threads have deadlines; the first is the next wake.
+    idle: BTreeSet<(Instant, String)>,
     preparations: JoinSet<Prepared>,
     files: JoinSet<KeptFiles>,
     handover_waiting: Vec<(BTreeSet<String>, Reply<Handover>)>,
@@ -760,6 +825,12 @@ struct State {
 }
 
 impl State {
+    fn disarm_idle(&mut self, session: &str) {
+        if let Some(at) = self.conversation(session).idle_at.take() {
+            self.idle.remove(&(at, session.to_owned()));
+        }
+    }
+
     fn conversation(&mut self, session: &str) -> &mut Conversation {
         self.conversations.entry(session.to_owned()).or_default()
     }
@@ -769,17 +840,35 @@ impl Service {
     async fn run(self, mut commands: mpsc::Receiver<Command>, update: Update) {
         let mut state = State {
             conversations: BTreeMap::new(),
-            approvals: BTreeMap::new(),
+            idle: BTreeSet::new(),
             preparations: JoinSet::new(),
             files: JoinSet::new(),
             handover_waiting: Vec::new(),
             turns: JoinSet::new(),
             closing: false,
         };
+        for entry in self.agents.roster().all() {
+            if let Ok(sessions) = entry.agent.open_sessions().await {
+                for session in sessions {
+                    self.arm_idle(&mut state, &session);
+                }
+            }
+        }
         let resumed = self.take_up(&mut state, update).await;
         self.wake_saved(&mut state, &resumed).await;
         loop {
+            let deadline = state
+                .idle
+                .first()
+                .map(|(at, _)| *at)
+                .filter(|_| !state.closing);
             tokio::select! {
+                _ = async {
+                    match deadline {
+                        Some(at) => timer_fires::sleep_until(Timer::AgentConversationExpiry, at).await,
+                        None => std::future::pending().await,
+                    }
+                } => self.close_idle(&mut state).await,
                 next = commands.recv() => {
                     let Some(command) = next else { break };
                     self.handle(&mut state, command).await;
@@ -837,19 +926,7 @@ impl Service {
                     }
                     return;
                 }
-                conversation.doing = Doing::Starting {
-                    stop: false,
-                    id: input.id.clone(),
-                };
                 self.spawn_start(state, session, input, policy, note, shown, reply);
-            }
-            Command::Find { session, reply } => {
-                let live = state
-                    .conversations
-                    .get(&session)
-                    .and_then(|conversation| conversation.doing.live())
-                    .cloned();
-                let _ = reply.send(Ok(live));
             }
             Command::Retire { session, reply } => {
                 if matches!(state.conversation(&session).doing, Doing::Files) {
@@ -859,7 +936,8 @@ impl Service {
                         .push(Command::Retire { session, reply });
                     return;
                 }
-                state.approvals.remove(&session);
+                state.disarm_idle(&session);
+                self.asks.forget_allowances(&session);
                 let conversation = state.conversation(&session);
                 conversation.retired = true;
                 let _ = reply.send(Ok(conversation.doing.live().cloned()));
@@ -916,6 +994,15 @@ impl Service {
             }
             Command::Line(request) => self.line_request(state, request).await,
             Command::Steered(steered) => self.steered(state, *steered).await,
+            Command::ChildInputFinished { parent, id } => {
+                if state
+                    .conversations
+                    .get_mut(&parent)
+                    .is_some_and(|conversation| conversation.child_inputs.remove(&id))
+                {
+                    self.arm_idle(state, &parent);
+                }
+            }
             Command::StepBoundary { session, turn } => {
                 self.step_boundary(state, &session, &turn).await
             }
@@ -947,15 +1034,25 @@ impl Service {
         shown: Option<Prompt>,
         reply: Option<Reply<RunningTurn>>,
     ) {
-        let remembered = state
-            .approvals
-            .entry(session.clone())
-            .or_insert_with(|| watch::channel(Vec::new()).0)
-            .clone();
+        state.disarm_idle(&session);
+        state.conversation(&session).doing = Doing::Starting {
+            stop: input.start_cancel.clone(),
+            id: input.id.clone(),
+        };
+        let remembered = self.asks.remembered(&session);
+        let auto_resume = state.conversation(&session).auto_resume.take();
         let service = self.clone();
         state.preparations.spawn(async move {
             let outcome = service
-                .begin(&session, input, policy, remembered, note, shown)
+                .begin(
+                    &session,
+                    input,
+                    policy,
+                    remembered,
+                    note,
+                    shown,
+                    auto_resume,
+                )
                 .await;
             (session, outcome, reply)
         });
@@ -987,7 +1084,8 @@ impl Service {
                 .await;
         }
         let conversation = state.conversation(&session);
-        let stop = matches!(conversation.doing, Doing::Starting { stop: true, .. });
+        let stop =
+            matches!(&conversation.doing, Doing::Starting { stop, .. } if stop.is_cancelled());
         if conversation.retired
             && let Ok(live) = &outcome
         {
@@ -1032,6 +1130,7 @@ impl Service {
                 }
                 let conversation = state.conversation(&session);
                 if !conversation.retired {
+                    self.settle_relays(state, &session, None).await;
                     self.advance(state, &session, None).await;
                     self.emit_idle(state, &session);
                 }
@@ -1084,6 +1183,7 @@ impl Service {
             }
         }
         self.advance(state, &session, None).await;
+        self.arm_idle(state, &session);
     }
 
     async fn turn_ended(
@@ -1093,6 +1193,7 @@ impl Service {
         result: io::Result<Option<Outcome>>,
     ) {
         let conversation = state.conversation(session);
+        let live = conversation.doing.live().cloned();
         let stopped = matches!(conversation.doing, Doing::Stopping(_));
         let resuming = stopped && conversation.go;
         conversation.doing = Doing::Idle;
@@ -1125,6 +1226,7 @@ impl Service {
         if conversation.retired {
             return;
         }
+        self.settle_relays(state, session, live.as_ref()).await;
         for command in std::mem::take(&mut state.conversation(session).waiting_files) {
             self.handle(state, command).await;
         }
@@ -1132,7 +1234,59 @@ impl Service {
         self.emit_idle(state, session);
     }
 
+    fn arm_idle(&self, state: &mut State, session: &str) {
+        let conversation = state.conversation(session);
+        if !conversation.retired && matches!(conversation.doing, Doing::Idle) {
+            state.disarm_idle(session);
+            let at = Instant::now() + self.idle_close;
+            state.conversation(session).idle_at = Some(at);
+            state.idle.insert((at, session.to_owned()));
+        }
+    }
+
+    async fn close_idle(&self, state: &mut State) {
+        // Return to the command loop between deadlines, even if many expire together.
+        let Some((_, session)) = state.idle.pop_first() else {
+            return;
+        };
+        let conversation = state.conversation(&session);
+        conversation.idle_at = None;
+        if conversation.retired || !matches!(conversation.doing, Doing::Idle) {
+            return;
+        }
+        if conversation.checking
+            || !conversation.handing.is_empty()
+            || !conversation.child_inputs.is_empty()
+            || self.store.background().keeps_working(&session)
+        {
+            self.arm_idle(state, &session);
+            return;
+        }
+        let roster = self.agents.roster();
+        for entry in roster.all() {
+            if entry.agent.keeps_working(&session).await.unwrap_or(true) {
+                self.arm_idle(state, &session);
+                return;
+            }
+        }
+        if self.store.background().keeps_working(&session) {
+            self.arm_idle(state, &session);
+            return;
+        }
+        let outcomes = futures_util::future::join_all(
+            roster
+                .all()
+                .iter()
+                .map(|entry| entry.agent.close_thread(&session)),
+        )
+        .await;
+        for error in outcomes.into_iter().filter_map(Result::err) {
+            eprintln!("Kuvo could not close idle conversation {session}: {error}");
+        }
+    }
+
     fn emit_idle(&self, state: &mut State, session: &str) {
+        self.arm_idle(state, session);
         if matches!(state.conversation(session).doing, Doing::Idle) {
             let _ = self.events.send(InboxEvent::Idle {
                 session: session.to_owned(),
@@ -1183,6 +1337,79 @@ impl Service {
         entry.agent.open_thread(context).await
     }
 
+    async fn make_attempt(
+        &self,
+        session: &str,
+        mut input: TurnInput,
+        policy: Policy,
+        remembered: watch::Sender<Vec<Allowance>>,
+    ) -> io::Result<crate::turn_runtime::Attempt> {
+        let thread = self.thread(session, &input.model.provider).await?;
+        let rules = Arc::new(TurnRules {
+            settings: self.settings.clone(),
+            current: policy,
+            plan: input.plan,
+            thread: thread.clone(),
+            remembered,
+            store: self.store.clone(),
+            session: session.into(),
+        });
+        input.permissions = if rules.approves_all().await {
+            PermissionMode::ApproveAll
+        } else {
+            PermissionMode::AskFirst
+        };
+        let asks = self.asks.for_turn(session.into(), input.id.clone());
+        let provider = input.model.provider.clone();
+        let (sink, writes) = ResidentSink::channel(
+            session.into(),
+            provider,
+            self.store.clone(),
+            Some(self.agents.roster()),
+            asks,
+            Some(self.agents.feed().clone()),
+            self.agents.subagents().cloned(),
+            rules.clone(),
+        );
+        Ok(crate::turn_runtime::Attempt {
+            thread,
+            input,
+            sink,
+            writes,
+        })
+    }
+
+    async fn capture_snapshot(
+        &self,
+        session: &str,
+        input: &TurnInput,
+        directory: &std::path::Path,
+    ) -> crate::session_store::TurnSnapshots {
+        let marks = match &input.kind {
+            kind if matches!(kind, TurnKind::AgentStarted)
+                || matches!(kind, TurnKind::Prompt(prompt) if !prompt.synthetic) =>
+            {
+                match self
+                    .store
+                    .snapshot_start(session, &input.id, &directory)
+                    .await
+                {
+                    Ok(true) => vec![input.id.clone()],
+                    Ok(false) => vec![],
+                    Err(error) => {
+                        eprintln!("Kuvo could not note the repository snapshot: {error}");
+                        vec![]
+                    }
+                }
+            }
+            TurnKind::Recover { .. } => {
+                self.store.open_snapshots(session).await.unwrap_or_default()
+            }
+            _ => vec![],
+        };
+        crate::session_store::TurnSnapshots::new(marks)
+    }
+
     async fn begin(
         &self,
         session: &str,
@@ -1191,6 +1418,7 @@ impl Service {
         remembered: watch::Sender<Vec<Allowance>>,
         note: Option<crate::inbox::RowDetails>,
         shown: Option<Prompt>,
+        auto_resume: Option<AutoCheckpoint>,
     ) -> io::Result<Live> {
         let agent = if input.plan { "plan" } else { "build" };
         let header = self.store.read(session).await?.ok_or(ErrorKind::NotFound)?;
@@ -1220,7 +1448,11 @@ impl Service {
         }
         // Its account signed out of: said at once, rather than fail only after its agent started
         // and tried. (A turn taken up goes on where it is.)
-        if !matches!(input.kind, TurnKind::Recover { .. })
+        if input.model.provider != "auto"
+            && !matches!(
+                input.kind,
+                TurnKind::Recover { .. } | TurnKind::AgentStarted
+            )
             && let Some(name) = self.signed_out(&input.model.provider).await
         {
             // (Each computer signs in on its own: the one it runs on is named.)
@@ -1251,46 +1483,93 @@ impl Service {
             }
             return Err(io::Error::new(ErrorKind::PermissionDenied, message));
         }
-        let thread = match self.thread(session, &input.model.provider).await {
-            Ok(thread) => thread,
-            Err(error) => {
-                if shown.is_some() || matches!(input.kind, TurnKind::Recover { .. }) {
-                    let _ = record_failed_start(
-                        self.store.clone(),
-                        session.into(),
-                        agent.into(),
-                        &input,
-                        shown.as_ref(),
-                        note,
-                        &error,
-                    )
-                    .await;
-                }
-                return Err(error);
-            }
-        };
         let cwd = directory.to_string_lossy().into_owned();
         policy.directory = directory.clone();
         policy.own_folders.extend([
             self.settings.home.join("agents"),
             self.settings.home.join("tmp"),
         ]);
-        let policy = Arc::new(TurnRules {
-            settings: self.settings.clone(),
-            current: policy,
-            plan: input.plan,
-            thread: thread.clone(),
-            remembered,
-            store: self.store.clone(),
-            session: session.into(),
-        });
-        // As the reference's sessions say (`approvesAll`): from its rules and Blocks.
-        input.permissions = if policy.approves_all().await {
-            PermissionMode::ApproveAll
+        let recovering_auto = auto_resume.is_some();
+        let (attempt, auto, notices) = if let Some(saved) = auto_resume {
+            input.auto = true;
+            let auto = AutoRun::resume(
+                self.clone(),
+                session.into(),
+                input.clone(),
+                policy.clone(),
+                remembered.clone(),
+                saved,
+            )
+            .await?;
+            let attempt = self
+                .make_attempt(session, input.clone(), policy, remembered)
+                .await?;
+            (attempt, Some(auto), vec![])
+        } else if input.model.provider == "auto" && matches!(input.kind, TurnKind::Prompt(_)) {
+            let mut auto = AutoRun::open(
+                self.clone(),
+                session.into(),
+                input.clone(),
+                policy,
+                remembered,
+            )
+            .await?;
+            match auto.first(&input.start_cancel).await {
+                AutoNext::Run(attempt, notices) => (attempt, Some(auto), notices),
+                AutoNext::End(result, notices) => {
+                    auto.complete().await;
+                    let mut writer = Projection::start(
+                        self.store.clone(),
+                        session.into(),
+                        agent.into(),
+                        &input,
+                        shown.as_ref(),
+                        note,
+                    )
+                    .await?;
+                    writer = writer
+                        .with_snapshots(self.capture_snapshot(session, &input, &directory).await);
+                    for notice in notices {
+                        writer.notice(notice).await?;
+                    }
+                    writer.finish(result).await?;
+                    return Err(io::Error::other(
+                        "No model in the Custom Auto list can run now.",
+                    ));
+                }
+            }
         } else {
-            PermissionMode::AskFirst
+            if !matches!(input.kind, TurnKind::Recover { .. })
+                && input.model.provider != "auto"
+                && matches!(input.kind, TurnKind::Prompt(_))
+            {
+                self.store.keep_auto_held(session, None).await?;
+            }
+            let attempt = match self
+                .make_attempt(session, input.clone(), policy, remembered)
+                .await
+            {
+                Ok(attempt) => attempt,
+                Err(error) => {
+                    if shown.is_some() || matches!(input.kind, TurnKind::Recover { .. }) {
+                        let _ = record_failed_start(
+                            self.store.clone(),
+                            session.into(),
+                            agent.into(),
+                            &input,
+                            shown.as_ref(),
+                            note,
+                            &error,
+                        )
+                        .await;
+                    }
+                    return Err(error);
+                }
+            };
+            (attempt, None, vec![])
         };
-        let writer = Projection::start(
+        let input = &attempt.input;
+        let mut writer = Projection::start(
             self.store.clone(),
             session.into(),
             agent.into(),
@@ -1300,6 +1579,16 @@ impl Service {
         )
         .await?
         .with_limits(self.limits.clone());
+        if auto.is_some() {
+            if recovering_auto {
+                writer.auto_recovered();
+            } else {
+                writer.auto();
+            }
+        }
+        for notice in notices {
+            writer.notice(notice).await?;
+        }
         // The user row now durably confirms the handoff. Until that write,
         // the selected input remains in the saved line. The agent hasn't
         // received the prompt, so the repository capture is still before it.
@@ -1312,38 +1601,8 @@ impl Service {
                 })
                 .await?;
         }
-        let marks = match &input.kind {
-            TurnKind::Prompt(prompt) if !prompt.synthetic => match self
-                .store
-                .snapshot_start(session, &input.id, &directory)
-                .await
-            {
-                Ok(true) => vec![input.id.clone()],
-                Ok(false) => vec![],
-                Err(error) => {
-                    eprintln!("Kuvo could not note the repository snapshot: {error}");
-                    vec![]
-                }
-            },
-            TurnKind::Recover { .. } => {
-                self.store.open_snapshots(session).await.unwrap_or_default()
-            }
-            _ => vec![],
-        };
-        let snapshots = crate::session_store::TurnSnapshots::new(marks);
+        let snapshots = self.capture_snapshot(session, input, &directory).await;
         let writer = writer.with_snapshots(snapshots.clone());
-        let asks = self.asks.for_turn(session.into(), input.id.clone());
-        let provider = input.model.provider.clone();
-        let (sink, writes) = ResidentSink::channel(
-            session.into(),
-            provider.clone(),
-            self.store.clone(),
-            Some(self.agents.roster()),
-            asks,
-            Some(self.agents.feed().clone()),
-            self.agents.subagents().cloned(),
-            policy.clone(),
-        );
         let id = input.id.clone();
         let compacting = matches!(input.kind, TurnKind::Compact);
         // Stop on a command it waits on stops the turn, as Stop does.
@@ -1385,21 +1644,16 @@ impl Service {
             }
         };
         let turn = RunningTurn::launch(
-            thread.clone(),
-            input,
-            sink,
-            writes,
+            attempt,
             writer,
             foreground,
             crate::turn_runtime::Moments::new(session, self.events.clone()),
             boundary,
+            auto,
         );
         Ok(Live {
             turn,
             id,
-            rules: policy,
-            thread,
-            provider,
             directory,
             snapshots,
             compacting,

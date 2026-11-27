@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, write } from "./adapter.mjs";
-import { result, scriptedClaude, streams } from "./claude.mjs";
+import { boxBinary, until, write } from "./adapter.mjs";
+import { result, scriptedClaude, streams, hook, canUse } from "./claude.mjs";
 import { scriptedCodex } from "./codex.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
 
@@ -127,4 +127,61 @@ test("Antigravity writes just its own custom-agent files and maps a native model
     assert.equal(fs.existsSync(role), false);
     assert.equal(fs.readFileSync(unrelated, "utf8"), "My own file.");
   } finally { await acp.close(); }
+});
+
+test("Claude child tools use custom role rules with the parent session's rules over them", {skip,timeout:90000},async()=>{
+  const claude=await scriptedClaude();const parent="ses_roleAsk",override="ses_roleOverride";
+  const role=(id,name,input,tool)=>{const frame=hook(id,name,input,tool);Object.assign(frame.request.input,{agent_id:"agRole",agent_type:"reviewer"});return frame;};
+  const response=id=>claude.heard().find(line=>line.type==="control_response"&&line.response?.request_id===id)?.response?.response;
+  try{
+    settings(claude.home,undefined,{reviewer:definition("Review the file.","Do not edit.",{permissions:[
+      {action:"edit",resource:"*",effect:"deny"},
+      {action:"shell",resource:"*",effect:"ask"},
+      {action:"shell",resource:"git diff *",effect:"allow"}
+    ]})});
+    claude.seed(parent,{model:"default"});claude.seed(override,{model:"default",permissions:[{action:"*",resource:"*",effect:"allow"}]});
+    claude.script("Check role",[
+      role("review-edit","Edit",{file_path:path.join(claude.home,"a.ts"),old_string:"a",new_string:"b"},"tool-edit"),{reply:"review-edit"},
+      role("review-read","Bash",{command:"git diff HEAD"},"tool-read"),{reply:"review-read"},
+      role("review-ask","Bash",{command:"printf notes"},"tool-ask"),{reply:"review-ask"},
+      canUse("review-confirm","Bash",{command:"printf notes"},"tool-ask",{agentID:"agRole"}),{reply:"review-confirm"},
+      result(["$UUID"])
+    ]);
+    claude.script("Parent allows",[
+      role("override-edit","Edit",{file_path:path.join(claude.home,"a.ts"),old_string:"a",new_string:"b"},"tool-override"),{reply:"override-edit"},
+      result(["$UUID"])
+    ]);
+    await claude.start();await claude.prompt(parent,"Check role");
+    const edit=await until(()=>response("review-edit"),"The role's edit hook did not return.");
+    assert.equal(edit.hookSpecificOutput?.permissionDecision,"deny");
+    const read=await until(()=>response("review-read"),"The role's read hook did not return.");
+    assert.equal(read.hookSpecificOutput?.permissionDecision,undefined);
+    const ask=await until(()=>response("review-ask"),"The role's command hook did not return.");
+    assert.equal(ask.hookSpecificOutput?.permissionDecision,"ask");
+    const card=await until(async()=>(await claude.permissions(parent)).find(each=>each.resources?.[0]==="printf notes"),"The parent was not asked.");
+    await claude.replyPermission(parent,card.id,"reject");
+    assert.equal((await until(()=>response("review-confirm"),"No native decision.")).behavior,"deny");
+    await claude.idles(parent);
+    await claude.prompt(override,"Parent allows");await claude.idles(override);
+    assert.equal(response("override-edit")?.hookSpecificOutput?.permissionDecision,undefined);
+  }finally{await claude.close();}
+});
+
+test("Codex omits the foreign default subagent model when the native role is still configured",{skip,timeout:90000},async()=>{
+ const codex=await scriptedCodex();const id="ses_foreignCodexRole";
+ try{
+  settings(codex.home,"anthropic/claude-haiku-4-5",{reviewer:definition("Review the change.","Review it.")});codex.seed(id);
+  await codex.start();await codex.prompt(id,"Review now");await codex.idles(id);
+  const config=codex.sent("thread/start").at(-1).params.config;assert.equal(config["agents.default_subagent_model"],undefined);assert.equal(config["agents.reviewer.description"],"Review the change.");
+ }finally{await codex.close();}
+});
+test("Cursor uses only native models for its custom roles and updates them on the next conversation turn",{skip,timeout:120000},async()=>{
+ const {scriptedCursor}=await import("./cursor.mjs");const cursor=await scriptedCursor();const id="ses_cursorRoleModels";
+ try{
+  cursor.seed(id,{model:"composer-2"});settings(cursor.home,"cursor/composer-2",{reviewer:definition("Review it.","Review."),research:definition("Research it.","Research.",{model:"anthropic/claude-haiku-4-5"}),fixer:definition("Fix it.","Fix.",{model:"cursor/composer-1"})});
+  cursor.script("Check roles",{steps:[{type:"text-delta",text:"Checked."}]});await cursor.start();await cursor.prompt(id,"Check roles");await cursor.idles(id);
+  const made=()=>cursor.heard().filter(row=>row.op==="create"||row.op==="resume");const first=made().at(-1);assert.deepEqual(first.agents.reviewer.model,{id:"composer-2"});assert.equal(first.agents.research.model,"inherit");assert.deepEqual(first.agents.fixer.model,{id:"composer-1"});
+  settings(cursor.home,undefined,{});cursor.script("Check again",{steps:[{type:"text-delta",text:"Checked again."}]});await cursor.prompt(id,"Check again");await cursor.idles(id,2);
+  assert.equal(made().length,2,JSON.stringify(made()));assert.ok(!made().at(-1).agents||Object.keys(made().at(-1).agents).length===0,JSON.stringify(made()));
+ }finally{await cursor.close();}
 });

@@ -65,7 +65,7 @@ if (kind === "conformance") {
     if (dependencies.status !== 0) preparationFailed = true;
   }
   if (areas.some(area => area.startsWith("engine-") || area.startsWith("agents-opencode")
-      || ["compat-shim", "worktree-live", "bots-opencode"].includes(area))) {
+      || ["compat-shim", "worktree-live", "bots-opencode", "agents-idle"].includes(area))) {
     try { engine = await pinnedEngine(); }
     catch (error) { console.error("OpenCode fixture:", error.message); preparationFailed = true; }
   }

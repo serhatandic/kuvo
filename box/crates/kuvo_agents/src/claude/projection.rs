@@ -66,6 +66,8 @@ const SYSTEM: &[&str] = &[
 #[derive(Default)]
 pub(super) struct Projection {
     streamed: HashSet<String>,
+    passed: HashSet<String>,
+    backgrounded: HashSet<String>,
     calls: HashMap<String, Call>,
     /// The streamed message's tool calls, by their block's index.
     block_tools: HashMap<u64, String>,
@@ -161,13 +163,47 @@ impl Projection {
     }
 
     pub fn child_is_background(&self, id: &str) -> bool {
-        self.calls.get(id).is_some_and(|call| call.raw["run_in_background"] == true)
+        self.calls
+            .get(id)
+            .is_some_and(|call| call.raw["run_in_background"] == true)
     }
 
     /// Why the turn the `result` ends failed, or none: it went through.
     /// The model the conversation's last request ran on, as Claude Code said.
     pub fn context_model(&self) -> Option<&str> {
         self.context_model.as_deref()
+    }
+
+    /// Custom Auto need not wait through a maker's retry once it has said it is limited.
+    pub fn auto_limit(&mut self, frame: &Value) -> Option<TurnError> {
+        if frame["type"] == "system" && frame["subtype"] == "api_retry" {
+            match frame["error"].as_str() {
+                Some("billing_error") => {
+                    self.limit.get_or_insert(Limit {
+                        scope: LimitScope::Provider,
+                        resets_at: None,
+                        brief: false,
+                    });
+                }
+                Some("rate_limit") => {
+                    self.limit.get_or_insert(Limit {
+                        scope: LimitScope::Model,
+                        resets_at: None,
+                        brief: true,
+                    });
+                }
+                _ => {}
+            }
+        }
+        self.limit.clone().map(|limit| TurnError {
+            kind: "limit".into(),
+            message: self
+                .problem
+                .clone()
+                .unwrap_or_else(|| "Claude's API is rate limiting this model.".into()),
+            status: None,
+            limit: Some(limit),
+        })
     }
 
     pub fn failure(&self, frame: &Value) -> Option<TurnError> {
@@ -192,6 +228,7 @@ impl Projection {
                 .map(|seconds| seconds.saturating_mul(1000));
             let limit = limit.get_or_insert(Limit {
                 scope: LimitScope::Provider,
+                brief: false,
                 resets_at: None,
             });
             limit.resets_at = limit.resets_at.or(resets_at);
@@ -465,6 +502,12 @@ impl Projection {
         });
     }
 
+    pub fn take_backgrounded(&mut self) -> HashSet<String> {
+        std::mem::take(&mut self.backgrounded)
+    }
+    pub fn take_passed(&mut self) -> HashSet<String> {
+        std::mem::take(&mut self.passed)
+    }
     fn tools_done(&mut self, frame: &Value, out: &mut Vec<TurnEvent>) {
         let results = items(&frame["message"]["content"])
             .iter()
@@ -481,6 +524,32 @@ impl Projection {
             let Some(call) = self.calls.get(id) else {
                 continue;
             };
+            if call.name == "subagent"
+                && result["is_error"] != true
+                && structured.is_some_and(|native| native["status"] == "async_launched")
+            {
+                self.backgrounded.insert(id.into());
+            }
+            if call.native == "SendMessage" && result["is_error"] != true {
+                let text = results::tool_text(&result["content"]);
+                let said = serde_json::from_str::<Value>(&text)
+                    .ok()
+                    .unwrap_or_default();
+                if said["success"] != false
+                    && structured.is_none_or(|said| said["success"] != false)
+                {
+                    for id in [
+                        call.raw["to"].as_str().or(call.input["to"].as_str()),
+                        said["resumedAgentId"].as_str(),
+                        said["pin"]["id"].as_str(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        self.passed.insert(id.into());
+                    }
+                }
+            }
             let (state, metadata) =
                 results::outcome(&call.native, &call.raw, &call.input, result, structured);
             out.push(TurnEvent::Tool {
@@ -611,6 +680,7 @@ impl Projection {
         };
         self.limit = Some(Limit {
             scope,
+            brief: false,
             resets_at: info["resetsAt"]
                 .as_f64()
                 .map(|seconds| (seconds * 1000.0) as u64),

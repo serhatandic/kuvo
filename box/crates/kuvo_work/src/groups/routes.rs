@@ -228,7 +228,7 @@ pub fn register(routes: &mut Registry, groups: Groups) {
         let here = here.clone();
         async move {
             Ok(RouteReply::json_as_kept::<200>(
-                json!({"bots":here.members()}),
+                json!({"bots":here.members().into_iter().filter(|member|member.joinable).collect::<Vec<_>>()}),
             ))
         }
     });

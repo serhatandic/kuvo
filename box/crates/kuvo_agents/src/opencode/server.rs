@@ -26,8 +26,6 @@ use tokio::sync::{Mutex, broadcast};
 
 use super::OpenCodeProgram;
 
-/// As long as the engine kept OpenCode running unused.
-pub const IDLE: Duration = Duration::from_secs(600);
 /// How long it may take to answer once started.
 const READY: Duration = Duration::from_secs(30);
 /// A request's longest wait, unless it says otherwise.
@@ -183,7 +181,6 @@ struct Inner {
     program: OpenCodeProgram,
     /// Where Kuvo's tools are, given to it as one of its MCP servers when it starts.
     relay: Plain<Option<crate::tool_relay::ToolRelay>>,
-    idle: Duration,
     client: reqwest::Client,
     state: Mutex<State>,
     events: broadcast::Sender<Arc<Event>>,
@@ -192,10 +189,17 @@ struct Inner {
 #[derive(Default)]
 struct State {
     running: Option<Running>,
-    /// Who uses it now.
+    /// Active operations, and conversations holding it between turns.
     users: usize,
+    threads: usize,
     /// Bumped each time it's used or let go, so a stop planned earlier doesn't happen.
     epoch: u64,
+}
+
+#[derive(Clone, Copy)]
+enum UserKind {
+    Operation,
+    Thread,
 }
 
 struct Running {
@@ -254,7 +258,19 @@ impl Drop for Use {
     fn drop(&mut self) {
         let server = self.server.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move { server.0.let_go().await });
+            runtime.spawn(async move { server.0.let_go(UserKind::Operation).await });
+        }
+    }
+}
+
+/// The server's hold by an open conversation, including its time between turns.
+pub(super) struct ThreadUse(Server);
+
+impl Drop for ThreadUse {
+    fn drop(&mut self) {
+        let server = self.0.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move { server.0.let_go(UserKind::Thread).await });
         }
     }
 }
@@ -281,6 +297,13 @@ impl Caller {
 }
 
 impl Use {
+    pub(super) async fn keep_thread(&self) -> ThreadUse {
+        let mut state = self.server.0.state.lock().await;
+        state.threads += 1;
+        state.epoch += 1;
+        ThreadUse(self.server.clone())
+    }
+
     pub fn server(&self) -> &Server {
         &self.server
     }
@@ -334,10 +357,6 @@ impl Use {
 impl Server {
     /// `root`: the box's home, where the pinned program and its folders are.
     pub fn new(root: &Path, program: OpenCodeProgram) -> Self {
-        Self::with_idle(root, program, IDLE)
-    }
-
-    pub fn with_idle(root: &Path, program: OpenCodeProgram, idle: Duration) -> Self {
         let client = reqwest::Client::builder()
             .no_proxy()
             .build()
@@ -348,7 +367,6 @@ impl Server {
             root: root.to_owned(),
             program,
             relay: Plain::new(None),
-            idle,
             client,
             state: Mutex::new(State::default()),
             events,
@@ -503,7 +521,7 @@ impl Inner {
                 });
                 state.epoch += 1;
                 // (Nothing here uses it yet: it stops in a while unless something does.)
-                if state.users == 0 {
+                if state.users == 0 && state.threads == 0 {
                     self.plan_stop(state.epoch);
                 }
             }
@@ -633,12 +651,15 @@ impl Inner {
         config
     }
 
-    /// One user fewer: with none left, it stops after its idle time unless used again meanwhile.
-    async fn let_go(self: Arc<Self>) {
+    /// One user fewer: with none left, it stops after a short grace unless used again meanwhile.
+    async fn let_go(self: Arc<Self>, kind: UserKind) {
         let mut state = self.state.lock().await;
-        state.users = state.users.saturating_sub(1);
+        match kind {
+            UserKind::Operation => state.users = state.users.saturating_sub(1),
+            UserKind::Thread => state.threads = state.threads.saturating_sub(1),
+        }
         state.epoch += 1;
-        if state.users == 0 {
+        if state.users == 0 && state.threads == 0 {
             self.plan_stop(state.epoch);
         }
     }
@@ -646,9 +667,9 @@ impl Inner {
     fn plan_stop(self: &Arc<Self>, epoch: u64) {
         let inner = self.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(inner.idle).await;
+            tokio::time::sleep(crate::process_users::RELEASE_GRACE).await;
             let mut state = inner.state.lock().await;
-            if state.epoch == epoch && state.users == 0 {
+            if state.epoch == epoch && state.users == 0 && state.threads == 0 {
                 inner.stop_running(&mut state).await;
             }
         });

@@ -232,6 +232,7 @@ pub async fn run(
         .map(|(_, accounts)| accounts.feed().clone());
     let mut agent_handover = None;
     let mut carrying = None;
+    let mut side_questions = None;
     let mut routes = Registry::new();
     crate::box_app::register(
         &mut routes,
@@ -251,12 +252,6 @@ pub async fn run(
             .ok()
             .map(|(executable, env)| kuvo_agents::acp::OpenCodeProgram { executable, env }),
         sessions.clone(),
-    );
-    agents::sessions::register(
-        sessions.clone(),
-        Some(opencode_history.clone()),
-        engine.clone(),
-        &mut routes,
     );
     let agent_background = sessions.background().clone();
     let shell_commands = agent_background.clone();
@@ -299,14 +294,13 @@ pub async fn run(
             accounts.clone(),
             runs.clone(),
         ));
-        agents::side_questions::register(
-            kuvo_agents::side_questions::SideQuestions::start(
-                home,
-                sessions.clone(),
-                accounts.clone(),
-            ),
-            &mut routes,
+        let questions = kuvo_agents::side_questions::SideQuestions::start(
+            home,
+            sessions.clone(),
+            accounts.clone(),
         );
+        agents::side_questions::register(questions.clone(), &mut routes);
+        side_questions = Some(questions);
         agents::asks::register(runs.clone(), sessions.clone(), &mut routes);
         agents::asks::follow(runs.clone(), sessions.clone(), accounts.feed().clone());
         let inventory = agents::sessions::Inventory {
@@ -330,13 +324,20 @@ pub async fn run(
     } else {
         found::register(None, home, &mut routes);
         engine.with_agent_sessions(Arc::new(agents::sessions::Inventory {
-            store: sessions,
+            store: sessions.clone(),
             running: None,
             home: home.to_owned(),
             agents: None,
-            opencode: Some(opencode_history),
+            opencode: Some(opencode_history.clone()),
         }))
     };
+    // The native background-stop route uses the same attached agent-session source as bot work.
+    agents::sessions::register(
+        sessions,
+        Some(opencode_history),
+        engine.clone(),
+        &mut routes,
+    );
     if let (Some(carrying), Some(sessions)) = (carrying, engine.agent_move()) {
         peers
             .bind_agent_moves(kuvo_peers::moves::AgentMoves {
@@ -988,6 +989,9 @@ pub async fn run(
             }
         })
         .await;
+    if let Some(questions) = side_questions {
+        questions.stop();
+    }
     if let Some((runs, runtime)) = agent_handover {
         // Making way for the next resident, its coding agents go on for it to take up; stopping
         // for good (turned off, paused, or with no keeper to start another), they stop with it.
@@ -1191,6 +1195,7 @@ fn info(
     features.extend_from_slice(kuvo_work::wakes::FEATURES);
     features.extend_from_slice(kuvo_work::groups::FEATURES);
     features.extend_from_slice(kuvo_work::asks::FEATURES);
+    features.extend_from_slice(kuvo_work::queue::SIGN_IN_FEATURES);
     features.push("shell.stop");
     features.push("usage.settings");
     if permits_pairing {

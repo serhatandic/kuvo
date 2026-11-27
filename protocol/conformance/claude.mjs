@@ -65,7 +65,7 @@ export async function transcript(listener, route) {
   return answer.json.data;
 }
 
-function holderRecords(home) {
+export function holderRecords(home) {
   const folder = path.join(home, "run", "agents", "hold");
   if (!fs.existsSync(folder)) return [];
   // A holder removes its own record as it exits, so one listed may be gone when read.
@@ -160,7 +160,9 @@ export async function settingsEngine(home) {
     if (incoming.method === "GET" && ["/api/config", "/api/agent"].includes(url.pathname)) {
       let settings = {};
       try { settings = readJSON(path.join(home, "box", "opencode.json")); } catch {}
-      const listed = Object.entries(settings.agents ?? {}).map(([id, entry]) => {
+      // The real engine always lists its built-in agents, even with no custom roles.
+      // An empty list means the folder has not loaded yet, not that its roles were removed.
+      const listed = Object.entries({ build: { mode: "primary", permissions: [] }, plan: { mode: "primary", permissions: [] }, ...settings.agents }).map(([id, entry]) => {
         const model = typeof entry.model === "string" && entry.model.includes("/") ? {
           providerID: entry.model.slice(0, entry.model.indexOf("/")), id: entry.model.slice(entry.model.indexOf("/") + 1),
         } : entry.model;
