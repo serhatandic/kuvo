@@ -25,6 +25,9 @@ pub(super) mod lineage;
 mod peers;
 #[path = "insight_summary.rs"]
 mod summary;
+
+/// A model ID rendered with the same words used in usage and work views.
+pub fn display_model_name(id: &str) -> String { summary::model_name(Some(id)).1 }
 #[path = "insight_scan.rs"]
 mod scan;
 #[path = "insight_native.rs"]

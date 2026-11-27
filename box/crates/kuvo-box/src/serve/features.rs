@@ -12,6 +12,10 @@ pub(super) fn advertised(
         "engine.restart",
         "box.backups.status",
         "box.atWork",
+        "box.permissions",
+        "box.permissions.list",
+        "sessions.mentions",
+        "names.titles",
         super::found::FEATURE,
     ];
     if !is_mac {
@@ -202,6 +206,7 @@ pub(super) fn advertised(
         "work",
         "work.background.items",
         "work.background.output",
+        "work.subagents",
         "work.elsewhere",
         "work.elsewhere.start",
         "work.projects",

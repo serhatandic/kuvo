@@ -149,6 +149,31 @@ pub(super) async fn branches(home: &Path, directory: &Path) -> Result<Value, Ref
     }
     Ok(answer)
 }
+/// Whether anything in the repository would be left behind on removal, including
+/// ignored-by-config submodule changes. A bare repository has no checkout.
+pub(super) async fn status(directory: &Path) -> Result<kuvo_protocol::routes::post_kuvo_git_status::Status200, Refusal> {
+    use kuvo_protocol::{
+        json::{BoolLiteral, Null, Nullable},
+        routes::types::{PostKuvoGitChangesStatus200Object, PostKuvoGitStatusStatus200 as Status, PostKuvoGitStatusStatus200Object2},
+    };
+    let root = root_of(directory).await;
+    if root.is_none() && read(directory, &["rev-parse", "--git-dir"]).await.is_none() {
+        return Ok(Status::Object(PostKuvoGitChangesStatus200Object { repository: BoolLiteral }));
+    }
+    let uncommitted = match &root {
+        None => false,
+        Some(root) => !read(root, &["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"])
+            .await
+            .ok_or_else(|| changes::no(StatusCode::INTERNAL_SERVER_ERROR, "git couldn’t say."))?
+            .is_empty(),
+    };
+    Ok(Status::Object2(PostKuvoGitStatusStatus200Object2 {
+        repository: BoolLiteral,
+        root: root.map_or(Nullable::Null(Null), |path| Nullable::Value(path.to_string_lossy().into_owned())),
+        uncommitted,
+    }))
+}
+
 pub(super) async fn switch(directory: &Path, body: &Value) -> Result<Value, Refusal> {
     let name = body["branch"].as_str().unwrap_or("");
     let bad = |msg| changes::no(StatusCode::BAD_REQUEST, msg);
