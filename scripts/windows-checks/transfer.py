@@ -107,6 +107,8 @@ def snapshot(output, root, runner, config, wsl, binary=None):
             engine = "Packages/OpenCodeKit/Sources/OpenCodeKit/Engine/RemoteEngine.swift"
             for tag in ("v0.7.2", "v0.8.0-beta.1"):
                 tagged_files = [link, engine]
+                if tag == "v0.7.2":
+                    tagged_files.append("KuvoCode/Stores/PhoneLink.swift")
                 if tag == "v0.8.0-beta.1":
                     tagged_files += ["Packages/OpenCodeKit/Sources/OpenCodeKit/OpenCodeKit.swift",
                                      "KuvoCode/Stores/MachineBox.swift"]
