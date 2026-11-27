@@ -116,6 +116,33 @@ impl Engine {
             .map_err(|error| error.to_string())
     }
 
+    /// OpenCode's answer while it runs, never started for it, for the folder `directory` names
+    /// (its own where none): what another part of the box asks of its server, its MCP servers,
+    /// sign-ins and skills. `start` starts it first, for a change you asked for.
+    pub async fn call_opencode(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        directory: Option<&str>,
+        start: bool,
+    ) -> Result<Value, String> {
+        let demand = if start { Demand::Start } else { Demand::Existing };
+        let lease = self
+            .opencode(demand)
+            .await
+            .ok_or_else(|| "OpenCode isn't running.".to_owned())?;
+        let headers = directory.map(folder_header).unwrap_or_default();
+        self.call_with_headers(&lease, method, path, body, WAIT, headers)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Whether OpenCode's server is running now (it's never started to say).
+    pub async fn opencode_running(&self) -> bool {
+        self.opencode(Demand::Existing).await.is_some()
+    }
+
     /// Accounts as listed now, without starting a stopped engine or using a saved copy.
     pub async fn live_opencode_accounts(&self) -> Option<Vec<Value>> {
         let lease = self.opencode(Demand::Passive).await?;

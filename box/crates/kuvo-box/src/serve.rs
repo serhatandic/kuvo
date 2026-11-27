@@ -309,7 +309,7 @@ pub async fn run(
             opencode: Some(opencode_history.clone()),
         };
         let rows = kuvo_agents::account_rows::AccountRows::new(home.to_owned(), accounts.clone());
-        found::register(Some(rows.clone()), home, &mut routes);
+        found::register(Some(rows.clone()), engine.clone(), &mut routes);
         agents::rows::register(rows, Some(runs.clone()), sessions.clone(), &mut routes);
         agents::sessions::register_reads(inventory.clone(), &mut routes);
         agents::turns::register(runs, accounts.feed().clone(), engine.clone(), &mut routes);
@@ -320,7 +320,7 @@ pub async fn run(
             }))
             .with_agent_sessions(Arc::new(inventory))
     } else {
-        found::register(None, home, &mut routes);
+        found::register(None, engine.clone(), &mut routes);
         engine.with_agent_sessions(Arc::new(agents::sessions::Inventory {
             store: sessions.clone(),
             running: None,
@@ -533,8 +533,9 @@ pub async fn run(
         kind == ComputerKind::Mac,
         setup.handle(),
         browser_sites,
+        Some(engine.clone()),
     );
-    let skills = kuvo_services::skills::ResidentSkills::start(&mut routes, home, &account);
+    let skills = kuvo_services::skills::ResidentSkills::start(&mut routes, home, &account, Some(engine.clone()));
     let resident_marketplace = kuvo_services::marketplace::ResidentMarketplace::start(
         &mut routes,
         home,

@@ -1,7 +1,8 @@
 // The actual settings routes, with a private home and the same stored records on both boxes.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { test } from "node:test";
 import { bench } from "./bench.mjs";
@@ -11,6 +12,39 @@ import { sessionOf } from "./engine.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
 
 const row = (page, id) => page.groups.flatMap(g => g.rows).find(r => r.id === id);
+// (The Rust box has no engine: OpenCode is a coding agent that starts on first use, and Settings
+// reads what's on disk without starting it. The pinned one is installed where it's given, so a
+// start would be possible.)
+const rust = !boxBinary().typescript;
+const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
+function installOpenCode(home) {
+  if (!rust || !pinned) return;
+  const pin = JSON.parse(readFileSync(new URL("../../box/src/shared/engine-pin.json", import.meta.url), "utf8"));
+  const program = path.join(home, "engine", pin.version, process.platform === "win32" ? "opencode.exe" : "opencode");
+  mkdirSync(path.dirname(program), { recursive: true });
+  if (process.platform === "win32") copyFileSync(realpathSync(pinned), program);
+  else symlinkSync(realpathSync(pinned), program);
+}
+/** The OpenCode processes under `pid`. */
+function openCodeUnder(pid) {
+  if (process.platform === "win32") {
+    const rows = JSON.parse(execFileSync("powershell.exe", ["-NoProfile", "-Command",
+      "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name | ConvertTo-Json"], { encoding: "utf8" }))
+      .map(row => ({ pid: row.ProcessId, ppid: row.ParentProcessId, name: row.Name }));
+    return descendants(pid, rows);
+  }
+  const rows = execFileSync("ps", ["-axo", "pid=,ppid=,comm="], { encoding: "utf8" }).trim().split("\n")
+    .map(line => line.trim().split(/\s+/)).map(([p, pp, ...name]) => ({ pid: +p, ppid: +pp, name: name.join(" ") }));
+  return descendants(pid, rows);
+}
+function descendants(pid, rows) {
+  const ours = new Set([pid]);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const row of rows) if (!ours.has(row.pid) && ours.has(row.ppid)) { ours.add(row.pid); grew = true; }
+  }
+  return rows.filter(row => ours.has(row.pid) && /opencode/i.test(path.basename(row.name)));
+}
 // A coding agent's conversations here, as their store keeps them.
 const kept = (box, id) => JSON.parse(readFileSync(path.join(box.home,"agents","sessions",id,"session.json"),"utf8"));
 const keptAll = box => { const root=path.join(box.home,"agents","sessions"); return existsSync(root) ? readdirSync(root).filter(id=>existsSync(path.join(root,id,"session.json"))).map(id=>kept(box,id)) : []; };
@@ -511,6 +545,30 @@ test("a paired device's change to an archived conversation on another computer i
   assert.equal(decision.answer.status,200);
 });
 
+// A tiny MCP server over stdio: it answers starting up and lists no tools.
+const sampleServer=`let rest="";process.stdin.on("data",d=>{rest+=d;let at;while((at=rest.indexOf("\\n"))>=0){const line=rest.slice(0,at);rest=rest.slice(at+1);if(!line.trim())continue;const m=JSON.parse(line);if(m.id===undefined)continue;const result=m.method==="initialize"?{protocolVersion:m.params?.protocolVersion??"2024-11-05",capabilities:{tools:{}},serverInfo:{name:"sample",version:"1"}}:m.method==="tools/list"?{tools:[]}:{};process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:m.id,result})+"\\n");}});`;
+
+test("MCP shows how a server is doing while OpenCode runs, and no status otherwise", {timeout:90000,skip:(!rust&&"The reference's engine always runs: the case below covers it.")||(!pinned&&"Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode.")}, async t => {
+  const {computer}=await bench(t);
+  const box=await computer("Live MCP");
+  const script=path.join(box.home,"sample-mcp.cjs");
+  write(script,sampleServer);
+  write(path.join(box.home,"box/opencode.json"),JSON.stringify({mcp:{servers:{sample:{type:"local",command:[process.execPath,script]}}}}));
+  installOpenCode(box.home);
+  const started=box.start(undefined,{OPENCODE_DISABLE_MODELS_FETCH:"1"});
+  const ask=box.connect(await started.ready());
+  const sample=async()=>allRows((await ask("GET","kuvo/settings/mcp")).json).find(r=>r.title==="sample");
+  const before=await sample();
+  assert.deepEqual([before.value,before.badge,before.notice],[true,undefined,undefined]);
+  assert.deepEqual(openCodeUnder(started.child.pid),[],"Settings started no OpenCode");
+  const start=await ask("POST","kuvo/engine/start",{});
+  assert.equal(start.status,202,start.text);
+  let shown;
+  await until(async()=>(shown=await sample())?.badge?.words==="Connected",()=>`The server never showed as connected: ${JSON.stringify(shown)}`,60000,500);
+  assert.deepEqual(shown.badge,{words:"Connected",tone:"good"});
+  assert.notDeepEqual(openCodeUnder(started.child.pid),[]);
+});
+
 test("Agents and MCP read the running engine's catalog rather than inventing unavailable state", async t => {
   const {computer}=await bench(t);
   const box=await computer("Live Settings");
@@ -519,13 +577,21 @@ test("Agents and MCP read the running engine's catalog rather than inventing una
   box.engine.providers=[{id:"lab",name:"Lab"}];
   box.engine.models=[{id:"fast",providerID:"lab",name:"Fast"}];
   box.engine.mcpServers=[{name:"sample",status:{status:"connected"}}];
-  const ask=box.connect(await box.start().ready());
+  installOpenCode(box.home);
+  const started=box.start();
+  const ask=box.connect(await started.ready());
   const agents=await ask("GET","kuvo/settings/agents");
   assert.equal(agents.status,200,agents.text);
   const model=action(row(agents.json,"agents"),"add").form.fields.find(f=>f.id==="model");
   assert.deepEqual(model.choices.map(c=>c.id),["","lab/fast"]);
   const mcp=await ask("GET","kuvo/settings/mcp");
   assert.equal(mcp.status,200,mcp.text);
+  if (rust) {
+    // (OpenCode isn't running: its models as kept, the server as configured, with no status.)
+    assert.deepEqual(allRows(mcp.json).find(r=>r.title==="sample").badge,undefined,mcp.text);
+    assert.deepEqual(openCodeUnder(started.child.pid),[],"Settings started no OpenCode");
+    return;
+  }
   assert.ok(allRows(mcp.json).some(r=>r.title==="sample" && r.badge?.words==="Connected"),mcp.text);
   if (!boxBinary().typescript) {
     const catalogReads=()=>box.engine.asked.filter(r=>r.method==="GET"&&r.path==="/api/model").length;
@@ -603,8 +669,11 @@ const mcpBox = async (t,name,settings={mcp:{servers:mcpServers}}) => {
   const {computer}=await bench(t);
   const box=await computer(name);
   write(path.join(box.home,"box/opencode.json"),JSON.stringify(settings));
+  installOpenCode(box.home);
   const app={"x-kuvo-from":"app"};
-  const record=await box.start().ready();
+  const started=box.start();
+  const record=await started.ready();
+  box.pid=started.child.pid;
   const plain=box.connect(record);
   const ask=(method,route,body,headers=app)=>plain(method,route,body,headers);
   const page=async()=>{const r=await ask("GET","kuvo/settings/mcp");assert.equal(r.status,200,r.text);return r.json;};
@@ -628,6 +697,19 @@ test("MCP lists your servers with how each is doing, and Try Again connects a fa
   assert.deepEqual([servers.add.id,servers.add.title,servers.add.form.title,servers.add.form.submit],["add","Add Server…","Add Server","Add Server"]);
   const files=item(shown,"server-files");
   assert.deepEqual([files.kind,files.value,files.can,files.line],["switch",true,true,'sh -c "serve files"']);
+  if (rust) {
+    // As the settings have them, how each is doing only while OpenCode runs: none started for it, no warning.
+    assert.equal(files.badge,undefined);
+    assert.equal(files.notice,undefined);
+    assert.deepEqual(files.actions.map(a=>a.title),["Edit…","Remove…"]);
+    assert.deepEqual([files.actions[1].style,files.actions[1].confirm],["destructive",{title:"Remove files?",body:"The agent loses its tools.",button:"Remove"}]);
+    const tracker=item(shown,"server-tracker");
+    assert.deepEqual([tracker.line,tracker.badge],["https://tracker.example.com/mcp",undefined]);
+    assert.deepEqual([row(shown,"timeout-startup").title,shown.groups.at(-1).title],["Time to start, in milliseconds","Timeouts"]);
+    assert.equal(shown.notes,undefined);
+    assert.deepEqual(openCodeUnder(box.pid),[],"Settings started no OpenCode");
+    return;
+  }
   assert.deepEqual(files.badge,{words:"Couldn’t connect",tone:"failed"});
   assert.deepEqual(files.notice,{words:"spawn serve ENOENT",tone:"warning"});
   assert.deepEqual(files.actions.map(a=>a.title),["Try Again","Edit…","Remove…"]);
@@ -784,8 +866,11 @@ const agentsBox=async(t,name,settings=agentSettings,{app=true}={})=>{
   box.engine.agents=[...agentBuiltIns,{id:"reviewer",name:"reviewer",mode:"subagent"}];
   box.engine.providers=[{id:"lab"}];
   box.engine.models=[{id:"fast",providerID:"lab",name:"Lab Fast"},{id:"big",providerID:"lab",name:"Lab Big"},{id:"off",providerID:"elsewhere",name:"No Account"}];
+  installOpenCode(box.home);
   const headers=app?{"x-kuvo-from":"app"}:{};
-  const plain=box.connect(await box.start().ready());
+  const started=box.start();
+  const plain=box.connect(await started.ready());
+  box.pid=started.child.pid;
   const ask=(method,route,body)=>plain(method,route,body,headers);
   const page=async()=>{const r=await ask("GET","kuvo/settings/agents");assert.equal(r.status,200,r.text);return r.json;};
   const config=()=>JSON.parse(readFileSync(path.join(box.home,"box/opencode.json"),"utf8"));
@@ -816,6 +901,12 @@ test("Agents lists the built-in agents, then yours, each with how it's used, and
   assert.deepEqual([reviewer.actions[1].id,reviewer.actions[1].title,reviewer.actions[1].confirm],["delete","Delete Agent…",
     {title:"Delete reviewer?",body:`It's removed from ${process.platform==="darwin"?"this Mac":"this computer"}'s settings.`,button:"Delete"}]);
   assert.equal(shown.notes,undefined);
+  if (rust) {
+    // OpenCode isn't running, and isn't started: the agents as its settings have them, its models as kept.
+    assert.deepEqual(field(item(shown,"agent-reviewer"),"edit","model").choices.map(c=>c.id),["","lab/fast","lab/big"]);
+    assert.deepEqual(openCodeUnder(box.pid),[],"Settings started no OpenCode");
+    return;
+  }
   await box.engine.close();
   const down=await page();
   assert.deepEqual(row(down,"agents").items.map(i=>i.id),["agent-build","agent-plan","agent-general","agent-explore","agent-reviewer"]);
@@ -967,7 +1058,10 @@ const skillsBox=async(t,name)=>{
   const {computer}=await bench(t);
   const box=await computer(name);
   write(path.join(box.home,"box/opencode.json"),"{}");
-  const record=await box.start().ready();
+  installOpenCode(box.home);
+  const started=box.start();
+  const record=await started.ready();
+  box.pid=started.child.pid;
   const ask=box.connect(record);
   const folder=(await ask("GET","kuvo/skills")).json.folder;
   assert.ok(folder);
@@ -1064,11 +1158,17 @@ test("Skills follows its files and settings, checks install links as it submits,
 test("Skills lists the engine's own with search, deleted ones with theirs, and skips folders it can't read", async t => {
   const {box,ask,folder,page}=await skillsBox(t,"Skills Found");
   box.engine.skills=Array.from({length:7},(_,i)=>({id:`found-${i}`,name:`Found ${i}`,description:`Use found ${i}`,path:`/builtin/found-${i}/SKILL.md`}));
+  // (OpenCode's built-in skills show while it runs; the Rust box doesn't start it for the page: the
+  // skills an agent finds by itself are read from their folders.)
+  const account=box.env.HOME??box.env.USERPROFILE;
+  if (rust) for (let i=0;i<7;i++) write(path.join(account,".agents","skills",`found-${i}`,"SKILL.md"),skillText(`Found ${i}`,`Use found ${i}`,"Text"));
   const shown=await page();
   const list=row(shown,"skills");
   assert.equal(list.search.placeholder,"Search skills");
   const found=item(shown,"skill-found-0");
-  assert.deepEqual([found.title,found.line,found.badge],["Found 0","Use found 0",{words:"Built in",tone:"quiet"}]);
+  assert.deepEqual([found.title,found.line],["Found 0","Use found 0"]);
+  if (!rust) assert.deepEqual(found.badge,{words:"Built in",tone:"quiet"});
+  if (rust) assert.deepEqual(openCodeUnder(box.pid),[],"Settings started no OpenCode");
   for (let i=0;i<7;i++) {
     const name=`deleted-${i}`;
     assert.equal((await ask("PUT",`kuvo/skills/${name}`,{text:skillText(name,"For testing","Text"),new:true})).status,200);

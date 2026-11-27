@@ -82,7 +82,7 @@ fn working(connection: &Value) -> bool {
 }
 
 async fn list(rows: Option<&AccountRows>, engine: &EngineClient) -> Value {
-    let target = engine.target();
+    let target = engine.target().await;
     let (engine_list, agent_list) = tokio::join!(integrations(engine, target.as_ref()), async {
         match rows {
             Some(rows) => Some(rows.list(true).await),
@@ -139,7 +139,8 @@ async fn copy(id: &str, engine: &EngineClient) -> Result<(), (StatusCode, &'stat
         .and_then(|name| kept(auth_file().as_deref()).into_iter().find(|each| each.integration == name))
         .ok_or((StatusCode::NOT_FOUND, "That key isn’t in opencode’s sign-ins any more."))?;
     let key = entry.key.ok_or((StatusCode::CONFLICT, "This is a sign-in, not a key: sign in to it here instead."))?;
-    let target = engine.target().ok_or((StatusCode::SERVICE_UNAVAILABLE, "The engine isn’t running."))?;
+    // (Brought over as you asked: OpenCode starts for it where it isn't running.)
+    let target = engine.started().ok_or((StatusCode::SERVICE_UNAVAILABLE, "OpenCode isn’t set up on this computer yet."))?;
     // Brought over already (a second tap, the phone too): once is enough.
     let listed = engine.call(&target, Method::GET, "/api/integration", None).await;
     let known = listed.as_ref().and_then(Value::as_array).and_then(|all| all.iter().find(|each| each["id"] == entry.integration.as_str()));
@@ -156,8 +157,8 @@ async fn copy(id: &str, engine: &EngineClient) -> Result<(), (StatusCode, &'stat
 
 pub const FEATURE: &str = "accounts.found";
 
-pub fn register(rows: Option<AccountRows>, home: &Path, routes: &mut Registry) {
-    let engine = EngineClient::for_home(home);
+pub fn register(rows: Option<AccountRows>, engine: kuvo_engine::Engine, routes: &mut Registry) {
+    let engine = EngineClient::new(Some(engine));
     let reading = engine.clone();
     routes.register::<found::Spec, _, _>(Access::Any, move |_| {
         let (rows, engine) = (rows.clone(), reading.clone());

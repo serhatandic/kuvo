@@ -630,11 +630,14 @@ pub struct SettingsModel {
 }
 
 impl Engine {
-    /// The engine models used by its own Agents settings, from the shared catalog
-    /// of an existing engine. Reading Settings never starts it.
+    /// The engine models used by its own Agents settings: from the shared catalog while OpenCode
+    /// runs, else as it's kept from its last run (the picker's). Reading Settings never starts it;
+    /// none where it never ran here.
     pub async fn settings_models(&self) -> Option<Vec<SettingsModel>> {
-        let lease = self.opencode(Demand::Passive).await?;
-        let catalog = self.catalogs.get(self, &lease, "", false).await;
+        let catalog = match self.opencode(Demand::Passive).await {
+            Some(lease) => self.catalogs.get(self, &lease, "", false).await,
+            None => Some(std::sync::Arc::new(Catalog::kept(self).await?)),
+        };
         Some(
             catalog
                 .as_ref()
