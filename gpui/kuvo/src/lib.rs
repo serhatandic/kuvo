@@ -23,7 +23,7 @@ pub mod entries;
 pub mod first_run;
 pub mod fleet;
 pub mod groups;
-pub mod help_draft;
+pub mod help;
 pub mod home;
 pub mod image_viewer;
 pub mod insights;
