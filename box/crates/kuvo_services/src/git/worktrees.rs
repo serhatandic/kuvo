@@ -1045,7 +1045,6 @@ impl Owner {
 }
 
 fn watch(owner: Owner) {
-    let mut events = owner.engine.events();
     let mut states = owner.engine.states();
     let mut agents = owner.engine.agent_events();
     tokio::spawn(async move {
@@ -1053,9 +1052,6 @@ fn watch(owner: Owner) {
             let _ = owner.sweep().await;
             loop {
                 let kind = tokio::select! {
-                    event = events.recv() => match event {
-                        Ok(event) => event.kind.clone(), Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break, Err(_) => return,
-                    },
                     change = states.changed() => { if change.is_err() { return; } break; },
                     event = async {
                         match &mut agents { Some(events) => events.recv().await, None => std::future::pending().await }

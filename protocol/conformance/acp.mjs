@@ -253,6 +253,11 @@ export function agentsOn(home, env) {
       scripts[text] = steps;
       write(path.join(root, "acp-script.json"), JSON.stringify(scripts));
     },
+    /** Its script for `text` dropped, so a later prompt with those words plays its own. */
+    forget(text) {
+      delete scripts[text];
+      write(path.join(root, "acp-script.json"), JSON.stringify(scripts));
+    },
     go: (name) => write(path.join(root, name), ""),
     /** What it says it can do besides, from its next start (`{ promptCapabilities: { image: true } }`). */
     can: (capabilities) => write(path.join(root, "acp-capabilities.json"), JSON.stringify(capabilities)),
@@ -302,6 +307,12 @@ export function agentsOn(home, env) {
         return start >= 0 && rows.slice(start + 1).some(row => row.type === "idle");
       }, `The agent's held turn ${turn.token} did not finish.`, 20000);
       turns.delete(id);
+    },
+    /** Whether the agent was told to stop the turn held on conversation `id`. */
+    cancelled(id) {
+      const turn = turns.get(id);
+      const prompt = turn && agents.sent("session/prompt").find((message) => message.params.prompt.some((part) => part.text?.includes(turn.token)));
+      return Boolean(prompt) && agents.sent("session/cancel").some((message) => message.params.sessionId === prompt.params.sessionId);
     },
     started: () => agents.heard().filter((line) => line.argv && line.argv[0] !== "models"),
     /** The conversation's rows as `listener` shows them, oldest first. */

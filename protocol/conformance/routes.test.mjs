@@ -23,12 +23,14 @@ const pin = readJSON(new URL("../../box/src/shared/engine-pin.json", import.meta
 // Scenarios that watch what the stand-in engine was sent: the Rust box has no engine, and each
 // is proven on agent conversations where it says.
 const onAgents = new Map([
-  ["what Edit Bot changes reaches the bot's conversation: its name, personality and model",
-    "The Rust box has no engine: a bot's conversation renamed and told who it is is agents-bots' (its agent's session.json and instructions)."],
-  ["Wake Up Now sends it to the conversation as its time would, and takes a one-off off the schedule",
-    "The Rust box has no engine: Wake Up Now reaching a conversation is agents-opencode's (\"its wake-ups are its own\")."],
   ["what can't answer now: an account's paid models and one model held, until its account changes or a session on it answers",
     "The Rust box hears credential and turn events from OpenCode's own server, which this stand-in isn't (rust-engine-coverage.md, a gap)."],
+  ["a session's starter hears it failed, and an account whose paid models can't answer is held back",
+    "The Rust box hears an account's paid models failing from OpenCode's own server, which this stand-in isn't (rust-engine-coverage.md, a gap)."],
+  ["a message reaches its conversation",
+    "COMPAT(0.7 raw prompt): the Rust box passes a released Mac's raw prompt to OpenCode's one server: agents-opencode's \"a released Mac's raw prompt keeps its inline attachments as files, and is sent once\"."],
+  ["Stop on a session someone started ends what it left running",
+    "The scripted Grok leaves nothing running: Stop ending what a session left running is agents-codex's (\"Stop on a session someone started ends its turn and what it left running\")."],
   ["a provider's models asked of again",
     "The Rust box asks OpenCode's own server, which this stand-in isn't: Refresh Models on it is agents-opencode-models'."],
 ]);
@@ -79,7 +81,8 @@ async function run(t, scenario, kind, features, opencode) {
     write(path.join(root, ".kuvo-code-adding"), "");
   }
   // (The Rust box has no engine: its conversations are the scripted Grok's, its coding agent here.)
-  if (!binary.typescript) Object.assign(env, agentsOn(home, env).env);
+  const agents = binary.typescript ? undefined : agentsOn(home, env);
+  if (agents) Object.assign(env, agents.env);
   if (opencode) {
     const program = path.join(home, "engine", pin.version, process.platform === "win32" ? "opencode.exe" : "opencode");
     fs.mkdirSync(path.dirname(program), { recursive: true });
@@ -88,10 +91,20 @@ async function run(t, scenario, kind, features, opencode) {
     else fs.symlinkSync(fs.realpathSync(pinned), program);
     env.OPENCODE_DISABLE_MODELS_FETCH = "1";
   }
-  const { fixtures, vars } = routeFixtures({ binary, home, root, env, engine, children });
+  let record;
+  // The resident, started at the first step that needs it running.
+  const live = async () => {
+    if (!record) {
+      const box = startBox({ binary, home, env: { ...env, KUVO_SANDBOX: "off" }, relay, mac });
+      children.push(box);
+      record = await box.ready();
+    }
+    return record;
+  };
+  live.running = () => Boolean(record);
+  const { fixtures, vars } = routeFixtures({ binary, home, root, env, engine, children, agents, live, scenario });
   // The old runner injected this name. The resident announces the computer's actual hostname.
   vars.computer = os.hostname();
-  let record;
   for (const [index, step] of scenario.steps.entries()) {
     if (!isOurs(step.only, kind)) continue;
     const where = `step ${index + 1}${step.send ? ` (${step.send})` : ""}`;
@@ -101,14 +114,11 @@ async function run(t, scenario, kind, features, opencode) {
         await fixtures[key](filled(value, vars), vars);
       }
     } else if (step.send) {
-      if (!record) {
-        const box = startBox({ binary, home, env: { ...env, KUVO_SANDBOX: "off" }, relay, mac });
-        children.push(box);
-        record = await box.ready();
-      }
+      await live();
       const [method, rawRoute] = step.send.split(" ");
       const route = filled(rawRoute, vars);
-      const expectation = step.expect[kind] ?? step.expect;
+      // (`rust`: what the Rust box answers instead, where its run differs by design, as said.)
+      const expectation = (!binary.typescript && step.expect.rust) || (step.expect[kind] ?? step.expect);
       const expect = filled(expectation, vars);
       if (features && !binary.typescript) {
         const { cut, pending, conditional } = rustExceptions;
@@ -162,7 +172,7 @@ async function run(t, scenario, kind, features, opencode) {
         assert.equal(answer.text, "", where);
       } else if (expect.json !== undefined) {
         const why = mismatch(expect.json, answer.json) ?? (expect.whole ? unnamed(expect.json, answer.json) : null);
-        assert.equal(why, null, where);
+        assert.equal(why, null, `${where}: ${answer.text.slice(0, 600)}`);
       }
       for (const [name, dotted] of Object.entries(step.save ?? {})) {
         const value = pathIn(answer.json, dotted);
@@ -173,18 +183,32 @@ async function run(t, scenario, kind, features, opencode) {
       // (The Rust box has no engine: what it was to be sent is looked for where the conversation
       // keeps it, the coding agents' store.)
       const wanted = filled(step.engineGot, vars);
+      // (Whether it was queued or steered isn't kept with the message: it differs only for a
+      // conversation at work, which the scenario's lead isn't.)
+      if (wanted.json) delete wanted.json.delivery;
       const [, id, action] = wanted.path.match(/^\/api\/session\/([^/]+)(?:\/(\w+))?$/) ?? [];
-      const folder = id && path.join(home, "agents", "sessions", id);
-      const kept = () => {
+      const [, instructed, entry] = wanted.path.match(/^\/api\/experimental\/session\/([^/]+)\/instructions\/entries\/([^/]+)$/) ?? [];
+      const folder = path.join(home, "agents", "sessions", id ?? instructed ?? "");
+      // A turn stopped: its agent was told to cancel it.
+      if (wanted.method === "POST" && action === "interrupt") {
+        await until(() => agents.cancelled(id), `${where}: ${id}'s turn was never stopped.`, 30000, 100);
+        continue;
+      }
+      let seen = [];
+      const kept = async () => {
         if (wanted.method === "PATCH" && !action) return [readJSON(path.join(folder, "session.json"))];
-        if (wanted.method === "POST" && action === "prompt") {
-          const rows = fs.existsSync(path.join(folder, "messages.json")) ? readJSON(path.join(folder, "messages.json")) : [];
-          return rows.filter(row => row.type === "user");
+        if (wanted.method === "POST" && action === "model") return [{ model: readJSON(path.join(folder, "session.json")).model }];
+        // (Kuvo Code's instructions for it, kept with its agent's.)
+        if (wanted.method === "PUT" && entry) {
+          const agent = fs.existsSync(path.join(folder, "agent.json")) ? readJSON(path.join(folder, "agent.json")) : {};
+          return [{ value: agent.kuvoInstructions?.[entry] }];
         }
+        // (Its messages, as the box shows the conversation.)
+        if (wanted.method === "POST" && action === "prompt") return (await agents.rows(record, id)).filter(row => row.type === "user");
         assert.fail(`${where}: the Rust box keeps no ${wanted.method} ${wanted.path}`);
       };
-      const found = () => kept().find(each => mismatch(wanted.json ?? {}, each, "kept") === null);
-      await until(found, () => `${where}: ${wanted.method} ${wanted.path} isn't kept: ${JSON.stringify(kept()).slice(-1500)}\n`
+      const found = async () => (seen = await kept()).find(each => mismatch(wanted.json ?? {}, each, "kept") === null);
+      await until(found, () => `${where}: ${wanted.method} ${wanted.path} isn't kept: ${JSON.stringify(seen).slice(-1500)}\n`
         + children.map(child => child.log?.() ?? "").join("\n").slice(-3000), 30000, 100);
     } else if (step.engineGot) {
       const wanted = filled(step.engineGot, vars);

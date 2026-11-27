@@ -123,8 +123,9 @@ impl Work {
         self
     }
 
-    /// Follows the engine's events for what they change here: which models can't answer, and what
-    /// each conversation hears of the sessions it started (the work watcher).
+    /// Follows the coding agents' conversations for what they change here: which models can't
+    /// answer, what's news, and what each conversation hears of the sessions it started (the work
+    /// watcher).
     pub fn watch(&self) -> tokio::task::JoinHandle<()> {
         struct Stops(Option<tokio::task::JoinHandle<()>>);
         impl Drop for Stops {
@@ -134,32 +135,26 @@ impl Work {
         }
         let added = self.added.lock().expect("added").take();
         let watcher = added.map(|added| watch::Watcher::new(self.clone()).start(added));
-        let (work, mut events) = (self.clone(), self.list.engine().events());
-        // The coding agents' conversations' turns that ended: news as the engine's are.
-        let agents = self.list.engine().agent_events().map(|mut agents| {
-            let work = self.clone();
-            tokio::spawn(async move {
-                loop {
-                    match agents.recv().await {
-                        Ok(event) => work.news(event.kind, event.data, Value::Null),
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                        Err(_) => return,
-                    }
-                }
-            })
-        });
+        let (work, events) = (self.clone(), self.list.engine().agent_events());
         tokio::spawn(async move {
             let _watcher = Stops(watcher);
-            let _agents = Stops(agents);
+            let Some(mut events) = events else {
+                return std::future::pending().await;
+            };
             loop {
                 let event = match events.recv().await {
                     Ok(event) => event,
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(_) => return,
+                    Err(_) => return std::future::pending().await,
                 };
                 let engine = work.list.engine().bot_engine();
-                work.unanswering.follow(&event, engine.as_ref()).await;
-                work.news(&event.kind, event.data.clone(), event.location.clone());
+                let heard = kuvo_engine::EngineEvent {
+                    kind: event.kind.to_owned(),
+                    data: event.data,
+                    location: Value::Null,
+                };
+                work.unanswering.follow(&heard, engine.as_ref()).await;
+                work.news(&heard.kind, heard.data, Value::Null);
             }
         })
     }

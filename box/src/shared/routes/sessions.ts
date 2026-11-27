@@ -245,10 +245,14 @@ export type ModelAction = Infer<typeof MODEL_ACTION>;
 const MODEL_REF = object({ providerID: string, id: string, "variant?": string });
 const STARRED = object({ providerID: string, id: string });
 const SPEED = object({ id: string, name: string, "description?": string });
+/** Which of your accounts with a coding agent a provider is (`models.offered.accounts`): its agent
+ * (`claude`), the account's id with it (`default` for the agent's own sign-in), the agent's name,
+ * the account's to show ("Work", "sam@example.com"), and its plan where it's been read. */
+const OFFERED_ACCOUNT = object({ agent: string, id: string, agentName: string, name: string, "plan?": string });
 export const MODELS_OFFERED = object({
   models: list(object({ providerID: string, id: string, name: string, side: words("engine", "agents"), efforts: list(string), aliases: list(string), "retiring?": bool, "hidden?": bool, "free?": bool, "speeds?": list(SPEED) })),
   known: object({ engine: bool, agents: bool }),
-  "providers?": list(object({ id: string, name: string, "label?": string, "speed?": string })),
+  "providers?": list(object({ id: string, name: string, "label?": string, "account?": OFFERED_ACCOUNT, "speed?": string })),
   "starred?": list(STARRED),
   "listing?": list(string),
   "unavailable?": list(object({ id: string })),

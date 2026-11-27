@@ -663,21 +663,44 @@ impl AgentSessionSource for Inventory {
     }
 
     fn events(&self) -> Option<broadcast::Receiver<AgentEvent>> {
-        let mut line = self.running.as_ref()?.events();
+        let runs = self.running.as_ref()?;
+        let mut line = runs.events();
+        // (What they ask too, as it's asked: `permission.asked`, and a question's `form.created`.)
+        let mut pending = runs.asks().pending();
+        let mut known: BTreeSet<AskKey> = pending.borrow().keys().cloned().collect();
+        let store = self.store.clone();
         let (words, heard) = broadcast::channel(256);
         tokio::spawn(async move {
             loop {
-                match line.recv().await {
-                    Ok(event) => {
-                        let (session, kind, data) = event.engine_words();
-                        let _ = words.send(AgentEvent {
-                            session: session.to_owned(),
-                            kind,
-                            data,
-                        });
+                tokio::select! {
+                    event = line.recv() => match event {
+                        Ok(event) => {
+                            let (session, kind, data) = event.engine_words();
+                            let _ = words.send(AgentEvent {
+                                session: session.to_owned(),
+                                kind,
+                                data,
+                            });
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    },
+                    changed = pending.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        let now = pending.borrow_and_update().clone();
+                        for (key, ask) in now.iter().filter(|(key, _)| !known.contains(*key)) {
+                            let mut card = super::asks::card(key, ask);
+                            super::asks::with_sources(&store, &key.session, std::slice::from_mut(&mut card)).await;
+                            let (kind, data) = match ask {
+                                Ask::Permission(_) => ("permission.asked", card),
+                                Ask::Question(_) => ("form.created", serde_json::json!({ "form": card })),
+                            };
+                            let _ = words.send(AgentEvent { session: key.session.clone(), kind, data });
+                        }
+                        known = now.keys().cloned().collect();
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
         });
