@@ -10,7 +10,7 @@ use super::{Caller, Said, calls::RowsThere, refused, said};
 use crate::work::{
     Work,
     asks::{folder_name, project_place},
-    projects::{cloneable, is_empty_folder, named_place, shown_path},
+    projects::{cloneable, named_place, shown_path, taken},
 };
 
 /// A count as the app writes it, with commas.
@@ -242,17 +242,8 @@ impl Work {
                     "There's a project at {shown} already: {called}. Start sessions in it with start_session."
                 ));
             }
-            if place.exists() && !is_empty_folder(place) {
-                let then = if named.is_some() {
-                    format!(
-                        "To work on what's there, start sessions in it with start_session (folder: \"{shown}\")."
-                    )
-                } else {
-                    "Pick another name.".into()
-                };
-                return refused(format!(
-                    "There's a folder at {shown} already, with files in it. {then}"
-                ));
+            if let Some(why) = taken(place, named.is_some(), clone.is_some(), &shown) {
+                return refused(why);
             }
         }
         let bot = caller.bot.as_ref();
