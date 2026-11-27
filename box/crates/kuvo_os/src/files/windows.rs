@@ -151,6 +151,10 @@ pub fn sync_dir(_: &Path) -> io::Result<()> {
     Ok(())
 }
 
+pub fn sync_file_system(_: &Path) -> io::Result<bool> {
+    Ok(false)
+}
+
 fn wide(path: &Path) -> io::Result<Vec<u16>> {
     // Canonicalize the parent only. The leaf may be new or a reparse point to replace.
     let name = path

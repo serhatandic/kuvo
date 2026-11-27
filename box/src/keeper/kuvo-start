@@ -1149,6 +1149,12 @@ stop)
         rm -f "$R/previous"
         exit 1
       fi
+      # Most of the copy is made while the beta still answers (kept for the next try if this
+      # one is cut short): stopped, it waits only for what changed since.
+      if ! KUVO_HOME="$K" "$K/$target/kuvo-box" preserve-before-rust --prepare; then
+        rm -f "$R/previous"
+        exit 1
+      fi
       # Stop the beta's writers while bin still points at the beta. The saved
       # home stays available for manual restoration if the Rust launch fails.
       owners=$(held_owners)

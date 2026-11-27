@@ -241,6 +241,17 @@ pub fn sync_tree(root: &Path, through: &Path) -> io::Result<()> {
     sync_directories(folder, through)
 }
 
+/// `sync_tree` for a large tree: the whole file system flushed in one call where it can be, as
+/// thousands of small files each waiting for the disk take minutes.
+pub fn sync_large_tree(root: &Path, through: &Path) -> io::Result<()> {
+    if !platform::sync_file_system(root).map_err(|error| at("syncing", root, error))? {
+        return sync_tree(root, through);
+    }
+    let folder = parent(root)?;
+    check_ancestor(folder, through)?;
+    sync_directories(folder, through)
+}
+
 fn sync_entry(path: &Path, meta: Metadata) -> io::Result<()> {
     if meta.is_dir() {
         for entry in fs::read_dir(path)? {
