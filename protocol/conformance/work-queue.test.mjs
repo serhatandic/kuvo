@@ -5580,7 +5580,12 @@ test("live session links do not set status; an agent can start, stop and close l
   assert.equal(linked.isError,false,linked.text);
   await studio.agents.finishTurn(worker.id);
   const view=async()=>{const response=await ask("GET","kuvo/work-queue?owner="+worker.id+"&glance=1");assert.equal(response.status,200,response.text);return Object.fromEntries(response.json.items.map(row=>[row.title,row]));};
-  let items=await until(async()=>{const saved=await view();return saved["Write the tests"]?.number && saved["Only linked"]?.number && saved;},"The two items did not receive numbers.",30000);
+  let items=await until(async()=>{
+    const saved=await view();
+    // The idle transcript can be durable before the session-list projection has caught up.
+    return saved["Write the tests"]?.number && saved["Only linked"]?.number &&
+      saved["Write the tests"].sessions.some(row=>row.session===worker.id && !row.working) && saved;
+  },"The two items did not receive numbers and the worker's idle state.",30000);
   const first=items["Write the tests"], second=items["Only linked"];
   assert.equal(first.status,"in-progress");
   assert.deepEqual([first.priority,first.assignee?.id,first.due,first.owner],["urgent",botId,"2026-12-24",worker.id]);
