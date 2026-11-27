@@ -10,9 +10,11 @@ use std::net::TcpStream;
 use crate::transport::Socket;
 
 /// How long the handshake may take: the box answers once its engine's socket is open.
+#[cfg_attr(not(unix), allow(dead_code))]
 const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// What came of asking a box's server for a socket: open, or its status and words.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) enum Opened {
     Open(Socket),
     Declined { status: u16, body: Vec<u8> },
