@@ -39,6 +39,8 @@ engine alone did there went with it:
 | Route scenarios that watched what the stand-in engine was sent (Edit Bot reaching its conversation, Wake Up Now, a provider's models asked of again) | Reference only on the Rust box, each with where it's proven on agent conversations. |
 | work: what can't answer now, cleared by OpenCode's credential and turn events | Gap: the Rust box hears those from OpenCode's own server, which the route scenarios don't run. To prove on the pinned OpenCode. |
 | tools: start_session holds a bot's work to its limits (one at once) | Gap until a seeded conversation can be held in a turn (`agentsOn.holdTurn`, coming from the Work Queue fixtures). |
+| work-elsewhere: a lead on another computer lists, stops, summarizes and answers its sessions here | On agent conversations: its stop and summary through the agent, its asks as the agent asks them, one at a time (a denial, then a question). |
+| work-elsewhere: a start from another computer, a letter to a conversation that never ran a turn, Send Now to a busy one | On agent conversations. A conversation that names no model takes the box's starting model before its turn (`queue::Target::prompt`). |
 
 Phase 3.1 ran OpenCode from the installed pin, owned its process, and routed
 the engine's API through the resident. The stand-in scenarios are in

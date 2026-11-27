@@ -907,6 +907,9 @@ impl std::fmt::Display for Made {
 
 /// The model a new conversation starts on here with none named: OpenCode's by its kept list, else
 /// the coding agents' first.
+/// Said where OpenCode's server, which makes checkouts, can't be started here.
+const OPENCODE_DOWN: &str = "OpenCode couldn't be started on this computer to make its checkout. Try again in a moment.";
+
 pub(crate) async fn starting_model(engine: &Engine) -> Option<Value> {
     if let Some(Some(model)) = crate::models::starting_here(engine, None, "").await {
         return Some(model);
@@ -1292,13 +1295,12 @@ pub(crate) async fn linked_location(folder: &Path) -> Option<PathBuf> {
 
 impl Engine {
     /// The same creation path used by a session starter, without starting a session.
+    /// A checkout made for `project` by OpenCode's one server, started for it where it isn't
+    /// running (OpenCode keeps its checkouts, where a released Mac looks for them).
     pub async fn create_worktree(&self, project: &Path) -> Result<Value, Refusal> {
-        let lease = self
-            .acquire(crate::lifetime::Demand::Existing)
-            .await
-            .ok_or_else(|| {
-                Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running.")
-            })?;
+        let lease = self.acquire(crate::lifetime::Demand::Start).await.ok_or_else(|| {
+            Refusal::new(StatusCode::SERVICE_UNAVAILABLE, OPENCODE_DOWN)
+        })?;
         let config = if self.is_mac_box().await {
             "config/opencode/opencode.json"
         } else {
@@ -1314,7 +1316,7 @@ impl Engine {
             .map(|tree| tree.record)
     }
 
-    /// Remove a checkout the engine created. The owner has already checked the inventory.
+    /// Remove a checkout OpenCode made, starting its server for it. The owner has already checked the inventory.
     pub async fn remove_worktree(
         &self,
         project: &Path,
@@ -1322,9 +1324,9 @@ impl Engine {
         force: bool,
     ) -> Result<(), String> {
         let lease = self
-            .acquire(crate::lifetime::Demand::Existing)
+            .acquire(crate::lifetime::Demand::Start)
             .await
-            .ok_or_else(|| "The engine isn't running.".to_owned())?;
+            .ok_or_else(|| OPENCODE_DOWN.to_owned())?;
         let header = api::segment(&project.to_string_lossy());
         let send = |method, path| {
             lease.request(method, path)

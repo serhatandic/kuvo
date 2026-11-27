@@ -18,6 +18,8 @@ const files = [...fs.readdirSync(vectors).filter(name => name.endsWith(".json"))
 const binary = boxBinary();
 const rustExceptions = readJSON(new URL("./rust-feature-exceptions.json", import.meta.url));
 const isOurs = (only, kind) => only === undefined || only === kind;
+const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
+const pin = readJSON(new URL("../../box/src/shared/engine-pin.json", import.meta.url));
 // Scenarios that watch what the stand-in engine was sent: the Rust box has no engine, and each
 // is proven on agent conversations where it says.
 const onAgents = new Map([
@@ -43,16 +45,20 @@ test("routes", { concurrency: 3 }, async t => {
     for (const scenario of readJSON(source).scenarios) {
       for (const kind of ["machine", ...(macFiles.has(file) ? ["mac"] : [])]) {
         const name = `${file.slice(0, -5)} [${kind}] ${scenario.name}`;
+        // (The Rust box's checkouts are OpenCode's, made by its one server: the pinned one here.)
+        const opencode = !binary.typescript && file === "worktrees.json";
         const skip = !isOurs(scenario.only, kind) ? scenario.why
-          : binary.typescript ? referenceGaps.get(name) : rustExceptions.scenarios[name] ?? onAgents.get(scenario.name);
-        runs.push(t.test(name, { skip, timeout: 60000 }, t => run(t, scenario, kind, file === "features.json")));
+          : binary.typescript ? referenceGaps.get(name)
+          : rustExceptions.scenarios[name] ?? onAgents.get(scenario.name)
+            ?? (opencode && !pinned && "The Rust box's checkouts are made by OpenCode: set KUVO_CONFORMANCE_OPENCODE to the pinned one.");
+        runs.push(t.test(name, { skip, timeout: 60000 }, t => run(t, scenario, kind, file === "features.json", opencode)));
       }
     }
   }
   await Promise.all(runs);
 });
 
-async function run(t, scenario, kind, features) {
+async function run(t, scenario, kind, features, opencode) {
   const root = fs.realpathSync(scratch());
   const home = path.join(root, "box");
   const env = isolatedEnv(root);
@@ -74,6 +80,14 @@ async function run(t, scenario, kind, features) {
   }
   // (The Rust box has no engine: its conversations are the scripted Grok's, its coding agent here.)
   if (!binary.typescript) Object.assign(env, agentsOn(home, env).env);
+  if (opencode) {
+    const program = path.join(home, "engine", pin.version, process.platform === "win32" ? "opencode.exe" : "opencode");
+    fs.mkdirSync(path.dirname(program), { recursive: true });
+    // (Windows links only with a privilege: a copy there.)
+    if (process.platform === "win32") fs.copyFileSync(fs.realpathSync(pinned), program);
+    else fs.symlinkSync(fs.realpathSync(pinned), program);
+    env.OPENCODE_DISABLE_MODELS_FETCH = "1";
+  }
   const { fixtures, vars } = routeFixtures({ binary, home, root, env, engine, children });
   // The old runner injected this name. The resident announces the computer's actual hostname.
   vars.computer = os.hostname();

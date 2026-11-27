@@ -111,10 +111,6 @@ test("a lead on another computer lists, stops, summarizes and answers its sessio
   await begin(lab, labCall, "ses_build", "Building", ["hang"]);
   assert.deepEqual(await tool("stop_session", { session: "ses_build" }), { text: "Stopped \"Build\".", isError: false });
   await until(() => lab.agents.sent("session/cancel").length, "Build's turn wasn't stopped on Lab.", 20000);
-  // Summarized from there, by its agent.
-  const compacted = await tool("compact_session", { session: "ses_docs" });
-  assert.equal(compacted.isError, false, compacted.text);
-  assert.match(compacted.text, /"Docs"/);
 
   // What its sessions there ask, answered from here: within what the lead could do itself.
   const asks = async id => (await labCall("GET", `kuvo/sessions/${id}/asks`, undefined, { "x-kuvo-from": "app" })).json?.asks ?? [];
@@ -140,6 +136,10 @@ test("a lead on another computer lists, stops, summarizes and answers its sessio
     { text: "Answered \"Docs\".", isError: false });
   const heard = await until(() => answers("_x.ai/ask_user_question")[0], "Docs never heard the answer.", 20000);
   assert.deepEqual(heard.result?.answers, { "Which color?": ["Blue"] });
+  // Summarized from there, by its agent, once it has run.
+  const compacted = await tool("compact_session", { session: "ses_docs" });
+  assert.equal(compacted.isError, false, compacted.text);
+  assert.match(compacted.text, /"Docs"/);
   const kept = readJSON(path.join(lab.home, "agents", "sessions", "ses_docs", "session.json")).metadata.kuvo.answers;
   assert.deepEqual(kept.map(each => [each.ask, each.decision]), [[push.id, "deny"], [color.id, "answer"]]);
   // One of the user's own: only the user answers it.
