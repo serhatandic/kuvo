@@ -292,6 +292,9 @@ struct Inner {
     deferred: Option<Spot>,
     /// Whether the pointer has moved far enough since the press to be a drag, not a click.
     moved: bool,
+    /// Whether the press a double or triple click began with was off the text: the clicks after
+    /// it are the same gesture, wherever they land (a step's row that opens moves under them).
+    began_off_text: bool,
     order: Order,
     laid: Vec<Laid>,
     /// Whether the selection is the one in use (its transcript has the keyboard).
@@ -965,7 +968,14 @@ impl Element for SelectionArea {
                 return;
             }
             let Some(spot) = state.spot_at(event.position) else { return };
-            let on_text = state.0.borrow().laid.iter().any(|laid| laid.visible.contains(&event.position));
+            let on_text = {
+                let mut inner = state.0.borrow_mut();
+                let here = inner.laid.iter().any(|laid| laid.visible.contains(&event.position));
+                if event.click_count <= 1 {
+                    inner.began_off_text = !here;
+                }
+                here && !inner.began_off_text
+            };
             {
                 let mut inner = state.0.borrow_mut();
                 inner.origin = Some(event.position);
