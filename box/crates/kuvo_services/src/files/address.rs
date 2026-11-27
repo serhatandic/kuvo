@@ -149,6 +149,7 @@ fn escapes_separator(path: &str, separators: &[&str]) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(not(windows))]
     fn named(query: &str, accepts_path: bool) -> Result<PathBuf, Unnamed> {
         named_file(&Query::of(&format!("kuvo/file?{query}")), accepts_path)
     }
