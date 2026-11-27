@@ -2,7 +2,7 @@
 // Each scenario uses freshly generated test signing keys and isolated local packs.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createHash, createHmac, generateKeyPairSync, sign } from "node:crypto";
+import { createHash, createHmac, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import fs from "node:fs";
@@ -4240,7 +4240,11 @@ if [ "\${1:-}" = box ] && [ ! -f "$HOME/.kuvo-code/run/keeper-start-refused" ]; 
 fi
 `);
   const returned = seedReleasedMachine(root, "v0.7.2", path.join(cache, "v0.7.2"));
-  const home = path.join(environment.HOME, ".kuvo-code");
+  // (Its update brings it into the main's setup too, which the main writes under its relay lease.)
+  const fleet = await bench(t);
+  const env = { KUVO_TEST_RELEASE_KEY: key.key };
+  const mac = await fleet.computer("main", binary, () => env);
+  const home = mac.home;
   const selected = `versions/${version}-${pack.sha256.slice(0, 12)}`;
   fs.cpSync(tree, path.join(home, selected), { recursive: true });
   fs.copyFileSync(path.join(media, "boxes.json"), path.join(home, selected, "boxes.json"));
@@ -4264,10 +4268,9 @@ exec /bin/sh -c "$command"
   });
   releaseFeed.listen(0, "127.0.0.1");
   await once(releaseFeed, "listening");
-  const env = { ...environment, KUVO_TEST_SSH: fake, KC_ONLINE: online,
-    KC_REACHED: reached, KC_REMOTE_HOME: returned.account, KUVO_TEST_RELEASE_KEY: key.key,
-    KUVO_TEST_RELEASE_FEED: `http://127.0.0.1:${releaseFeed.address().port}/boxes.json` };
-  const main = startBox({ binary, home, env, relay: { url: "ws://127.0.0.1:1" } });
+  const main = mac.start(binary, { KUVO_TEST_SSH: fake, KC_ONLINE: online,
+    KC_REACHED: reached, KC_REMOTE_HOME: returned.account,
+    KUVO_TEST_RELEASE_FEED: `http://127.0.0.1:${releaseFeed.address().port}/boxes.json` });
   let workers;
   try {
     assert.equal((await request(await main.ready(), "GET", "kuvo/info")).status, 200);
@@ -4321,6 +4324,177 @@ exec /bin/sh -c "$command"
       assert.equal(stopped.status, 0, stopped.stderr);
     }
   }
+});
+
+// A released Mac's own machines come along with its move: the signed released-machine update
+// that reaches each over SSH also makes it a member of the moved Mac's setup, by the trust it
+// already had in that Mac, keeping its own work. The main here is a moved Mac's: the main of its
+// own setup, with its installed release, machines.json and phone-link.json as the move leaves them.
+// A link's public key, from the private key it keeps (X25519, as the link's keys are).
+const linkPublic = raw => createPublicKey(createPrivateKey({
+  key: Buffer.concat([Buffer.from("302e020100300506032b656e04220420", "hex"), Buffer.from(raw, "base64url")]),
+  format: "der", type: "pkcs8",
+})).export({ format: "der", type: "spki" }).subarray(12).toString("base64url");
+
+async function broughtAlong(t, { tag = "v0.7.2", phone = false, online = true, trusted = false } = {}) {
+  const binary = boxBinary();
+  const cache = process.env.KUVO_CONFORMANCE_RELEASED_MACHINES;
+  if (binary.typescript || process.platform !== "linux" || !cache) {
+    t.skip("Supply the released machine fixture for the Linux SSH installer.");
+    return undefined;
+  }
+  const root = fs.realpathSync(scratch());
+  // (Its machine stopped before its folder goes.)
+  const stops = [];
+  t.after(() => {
+    for (const stop of stops) stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const environment = isolatedEnv(root);
+  const key = keypair();
+  const { media, tree, version, pack, bytes } = await linuxInstallMedia(t, binary, root, key);
+  const returned = seedReleasedMachine(root, tag, path.join(cache, tag));
+  // (A 0.7.2 Mac with no phones never linked its machines: no link there.)
+  if (tag === "v0.7.2" && !phone) fs.rmSync(returned.link);
+  // (`trusted`: the beta.1 machine's Mac is this one: its link names this Mac's key, which the
+  // moved Mac's setup is led by.)
+  const macKey = Buffer.alloc(32, 9).toString("base64url");
+  if (trusted) {
+    const before = readJSON(returned.link);
+    write(returned.link, JSON.stringify(before).replaceAll(before.mac, linkPublic(macKey)));
+  }
+  const reached = path.join(root, "reached");
+  const reachable = path.join(root, "online");
+  if (online) write(reachable, "");
+  const fake = path.join(root, "ssh-fixture");
+  write(fake, `#!/bin/sh
+printf 'ssh\\n' >> "$KC_REACHED"
+[ -f "$KC_ONLINE" ] || exit 255
+for command do :; done
+export HOME="$KC_REMOTE_HOME"
+exec /bin/sh -c "$command"
+`, { mode: 0o700 });
+  const releaseFeed = createServer((request, response) => {
+    if (request.url !== "/boxes.json") return response.writeHead(404).end();
+    response.end(fs.readFileSync(path.join(media, "boxes.json")));
+  });
+  releaseFeed.listen(0, "127.0.0.1");
+  await once(releaseFeed, "listening");
+  stops.push(() => { releaseFeed.close(); releaseFeed.closeAllConnections(); });
+  const fleet = await bench(t);
+  const mac = await fleet.computer("mac", binary, () => ({
+    KUVO_TEST_SSH: fake, KC_ONLINE: reachable, KC_REACHED: reached, KC_REMOTE_HOME: returned.account,
+    KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_RELEASE_FEED: `http://127.0.0.1:${releaseFeed.address().port}/boxes.json`,
+  }));
+  if (trusted) {
+    write(path.join(mac.home, "run/link.json"), JSON.stringify({ phones: [], name: "mac", key: macKey,
+      secret: Buffer.alloc(32, 10).toString("base64url") }));
+  }
+  const selected = `versions/${version}-${pack.sha256.slice(0, 12)}`;
+  fs.cpSync(tree, path.join(mac.home, selected), { recursive: true });
+  fs.copyFileSync(path.join(media, "boxes.json"), path.join(mac.home, selected, "boxes.json"));
+  write(path.join(mac.home, selected, "pack"), bytes);
+  fs.symlinkSync(selected + "/bin", path.join(mac.home, "bin"));
+  write(path.join(mac.home, "machines.json"), encode([{ destination: "released-lab", identity: returned.identity }]));
+  if (phone) {
+    write(path.join(mac.home, "phone-link.json"), encode({
+      machines: { "released-lab": { name: "released-lab", key: linkPublic(returned.before.key), anotherMac: false } }, phones: [],
+    }));
+  }
+  stops.push(() => {
+    if (fs.lstatSync(path.join(returned.home, "bin"), { throwIfNoEntry: false })?.isSymbolicLink()) {
+      spawnSync("/bin/sh", [returned.legacyBin, "off"], {
+        cwd: returned.home, env: { ...environment, HOME: returned.account, TMPDIR: path.join(returned.account, "tmp") },
+        encoding: "utf8", timeout: 15000,
+      });
+    }
+  });
+  const main = mac.start();
+  const server = await main.ready();
+  const computers = async record => {
+    const listed = await request(record, "GET", "kuvo/computers");
+    assert.equal(listed.status, 200, listed.text);
+    return listed.json.computers;
+  };
+  const setupOf = async record => (await request(record, "GET", "kuvo/setup")).json;
+  const machine = () => {
+    try { return readJSON(path.join(returned.home, "run/serve.json")); } catch { return undefined; }
+  };
+  return { main, server, returned, reachable, reached, computers, setupOf, machine, selected };
+}
+
+async function bothListed(scene) {
+  const { main, server, returned, computers, machine } = scene;
+  const record = await until(machine, () => `the machine should answer from its new keeper\n${main.log()}`, 90000);
+  let seen = [];
+  await until(async () => {
+    seen = [await computers(server), await computers(record).catch(error => error.message)];
+    return seen[0].length === 2 && seen[1].length === 2;
+  }, () => `both computers should list both\n${JSON.stringify(seen)}\n${main.log()}`, 60000);
+  const link = readJSON(returned.link);
+  assert.equal(link.setup.role, "member");
+  assert.equal(link.setup.id, (await scene.setupOf(server)).setup);
+  assert.equal(fs.readFileSync(path.join(returned.home, "workspace/notes"), "utf8"), "work kept on the released machine");
+  return { record, link };
+}
+
+test("a moved 0.7.2 Mac brings its SSH machine with no phone along: both linked and listed, its work kept", { timeout: 240000 }, async t => {
+  const scene = await broughtAlong(t);
+  if (!scene) return;
+  const { record } = await bothListed(scene);
+  const names = (await scene.computers(scene.server)).map(row => row.name ?? row.title);
+  assert.ok(names.some(name => /released-lab/.test(name ?? "")), JSON.stringify(names));
+  assert.equal(fs.readlinkSync(path.join(scene.returned.home, "bin")), scene.selected + "/bin");
+  assert.equal((await request(record, "GET", "kuvo/info")).status, 200);
+});
+
+test("a moved 0.7.2 Mac brings its phone-linked machine along once, by the key it knew", { timeout: 240000 }, async t => {
+  const scene = await broughtAlong(t, { phone: true });
+  if (!scene) return;
+  const { link } = await bothListed(scene);
+  assert.equal(link.key, scene.returned.before.key);
+  assert.equal(link.secret, scene.returned.before.secret);
+  const keys = (await scene.computers(scene.server)).map(row => row.key);
+  assert.equal(new Set(keys).size, 2, JSON.stringify(keys));
+  assert.ok(keys.includes(linkPublic(scene.returned.before.key)), JSON.stringify(keys));
+});
+
+test("a moved Mac's machine that was off is brought along when it's back, quietly until then", { timeout: 240000 }, async t => {
+  const scene = await broughtAlong(t, { online: false });
+  if (!scene) return;
+  await until(() => fs.existsSync(scene.reached), () => `the main should try the saved SSH address\n${scene.main.log()}`, 30000);
+  const listed = await request(scene.server, "GET", "kuvo/computers");
+  const unwelcome = /can.t (be )?reach|couldn.t be (read|checked)|released machine|fail/i;
+  for (const words of [listed.json.fleetUpdate?.title, listed.json.fleetUpdate?.detail,
+    ...listed.json.computers.flatMap(row => [row.title, row.fleetUpdate?.line?.words])]) {
+    assert.doesNotMatch(words ?? "", unwelcome, listed.text);
+  }
+  assert.equal(listed.json.computers.length, 1, listed.text);
+  write(scene.reachable, "");
+  await bothListed(scene);
+});
+
+test("a moved beta.1 Mac brings along its machine, which trusts that Mac", { timeout: 240000 }, async t => {
+  const scene = await broughtAlong(t, { tag: "v0.8.0-beta.1", trusted: true });
+  if (!scene) return;
+  const before = readJSON(scene.returned.link);
+  const { link } = await bothListed(scene);
+  assert.equal(link.key, before.key);
+});
+
+test("a machine that trusts another Mac is updated but not brought into this Mac's setup", { timeout: 240000 }, async t => {
+  const scene = await broughtAlong(t, { tag: "v0.8.0-beta.1" });
+  if (!scene) return;
+  const before = readJSON(scene.returned.link);
+  assert.ok(before.mac || before.macs?.length, "the beta.1 machine trusts its own Mac");
+  const record = await until(scene.machine, () => `the machine should answer from its new keeper\n${scene.main.log()}`, 90000);
+  assert.equal((await request(record, "GET", "kuvo/info")).status, 200);
+  // Rounds after its update find nothing more to do there.
+  await new Promise(resolve => setTimeout(resolve, 5000));
+  assert.equal((await scene.computers(scene.server)).length, 1);
+  const link = readJSON(scene.returned.link);
+  assert.notEqual(link.setup?.id, (await scene.setupOf(scene.server)).setup);
+  assert.equal(link.key, before.key);
 });
 
 function macInstallerBundle(profile, identifier) {

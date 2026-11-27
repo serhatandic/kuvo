@@ -893,6 +893,129 @@ impl Owner {
         Ok(())
     }
 
+    /// Bring a released Mac's own machine into this setup as its signed update reaches it over
+    /// SSH (`installer::brought`). Only a machine saved here under that identity, trusting no Mac
+    /// or this one, and (for one the phone link knew) by the key it knew; never a key the setup
+    /// can't take. The same machine asking again gets the same membership.
+    pub(super) async fn bring_machine(
+        &mut self,
+        destination: &str,
+        identity: &str,
+        computer: crate::BroughtComputer,
+    ) -> Result<Response, Error> {
+        let allowed = self.ssh_admission(&Submitter::Computer)?;
+        if allowed.status != 200 {
+            return Ok(allowed);
+        }
+        let own_key = self.own()?.public.clone();
+        let stays = |why: &str| Ok(refused(403, why));
+        let saved = crate::ssh::saved_machines(&self.files)?;
+        if !saved
+            .iter()
+            .any(|row| row["destination"] == destination && row["identity"] == identity)
+        {
+            return stays("This computer didn't save that machine.");
+        }
+        if !computer.trusts.is_empty() && !computer.trusts.contains(&own_key) {
+            return stays("That machine trusts another Mac.");
+        }
+        if crate::ssh::saved_host_key(&self.files, destination)?
+            .is_some_and(|known| known != computer.key)
+        {
+            return stays("That machine isn't the one this computer knew there.");
+        }
+        if decode_exact::<32>(&computer.key).is_none()
+            || decode_exact::<32>(&computer.sign).is_none()
+            || decode_exact::<16>(&computer.address).is_none()
+        {
+            return stays("That machine sent keys that can't be used.");
+        }
+        let mut roster = self.roster()?;
+        let known = roster
+            .boxes
+            .iter()
+            .find(|peer| peer.key == computer.key)
+            .map(|peer| (peer.sign.clone(), peer.address.clone()));
+        if let Some((sign, address)) = known {
+            if sign.as_ref() != Some(&computer.sign) || address != computer.address {
+                return stays("That machine sent keys that can't be used.");
+            }
+        } else {
+            let sign = &computer.sign;
+            if computer.key == own_key
+                || roster.left.contains(&computer.key)
+                || roster.boxes.iter().any(|each| each.sign.as_ref() == Some(sign))
+                || roster
+                    .extra
+                    .get("computerHistory")
+                    .and_then(|h| h["retiredSigns"].as_array())
+                    .is_some_and(|rows| rows.iter().any(|old| old == sign))
+                || roster
+                    .extra
+                    .get("removals")
+                    .and_then(Value::as_object)
+                    .is_some_and(|rows| rows.values().any(|old| old["peer"]["sign"] == *sign))
+            {
+                return stays("That machine sent keys that can't be used.");
+            }
+            if roster.boxes.len() >= 65 {
+                return Ok(refused(
+                    409,
+                    "The setup already has the maximum number of computers.",
+                ));
+            }
+            let name = computer
+                .name
+                .as_deref()
+                .map(|name| crate::preferences::short_name(name, 100))
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| crate::preferences::short_name(destination, 100));
+            let mut extra = serde_json::Map::new();
+            extra.insert("id".into(), json!(destination));
+            let peer = Peer {
+                key: computer.key.clone(),
+                sign: Some(computer.sign.clone()),
+                address: computer.address.clone(),
+                kind: crate::model::ComputerKind::Machine,
+                name,
+                extra,
+            };
+            let setup = self.link.setup()?.position.id.clone();
+            let history = roster.extra.entry("computerHistory").or_insert_with(|| {
+                json!({"setup": setup, "slots": [], "retiredSigns": []})
+            });
+            if let Some(slots) = history["slots"].as_array_mut() {
+                for each in roster_keys(&roster.boxes, &own_key).chain(std::iter::once(peer.key.clone())) {
+                    if !slots.iter().any(|slot| slot["key"] == each) {
+                        slots.push(json!({"key": each}));
+                    }
+                }
+            }
+            crate::ssh::keep_ssh_host(&self.files, destination, &peer)?;
+            roster.boxes.push(peer);
+            let mut next = self.link.clone();
+            next.put(
+                self.own()?,
+                SharedKind::MembershipAndAccess,
+                serde_json::to_value(roster).expect("roster serializes"),
+                None,
+                None,
+            )?;
+            self.commit(next).await?;
+        }
+        let mut next = self.link.clone();
+        let (exports, changed) = document::published(&mut next, self.own()?)?;
+        if changed {
+            self.commit(next).await?;
+        }
+        let Some((_, doc)) = exports.into_iter().find(|(kind, _)| *kind == Kind::Peers) else {
+            return Ok(refused(503, "The setup's roster couldn't be signed now."));
+        };
+        let relay = self.link.relay.clone().ok_or(Error::Invalid("relay"))?;
+        self.publish(false).await?;
+        Ok(Response::ok(json!({"doc": doc, "relay": relay})))
+    }
+
     async fn installer_membership(
         &mut self,
         to: &Host,
@@ -1006,4 +1129,8 @@ fn refused(status: u16, message: &str) -> Response {
         status,
         value: json!({"message": message}),
     }
+}
+
+fn roster_keys<'a>(boxes: &'a [Peer], own: &'a str) -> impl Iterator<Item = String> + 'a {
+    boxes.iter().map(|peer| peer.key.clone()).filter(move |key| key != own)
 }

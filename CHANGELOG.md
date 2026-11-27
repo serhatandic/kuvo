@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Computers on the last beta update all the way to the new version in the same update, with nothing to press, including one that was off and comes back.
+- A Mac updating from Kuvo Code 0.7 or the first 0.8 beta brings its machines along: each becomes one of its computers, listed on both, with its conversations kept and nothing to press, including one that was off and comes back.
 - Help in the rail opens a short menu: What's New, the changelog, the documentation, Keyboard Shortcuts and Send Feedback, with Kuvo's version at its foot. After an update, What's New shows the release's highlights once.
 - The + at Projects opens Create project: name the project and add several source folders, all on one computer you pick (this one or another of yours).
 - A Work Queue item's chip in a conversation step no longer overlaps the step's own text.

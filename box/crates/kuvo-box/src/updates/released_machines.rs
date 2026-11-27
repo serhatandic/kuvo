@@ -145,20 +145,77 @@ async fn upgrade(
         {
             return Ok(());
         }
-        let script = install_script(machine.identity(), &media);
+        // Its update brings it into this setup too, so it waits, quietly, until this computer can
+        // write its setup.
+        if !setup.may_bring_machines().await {
+            return Ok(());
+        }
+        let identity = machine.identity().to_owned();
+        let script = install_script(&identity, &media);
         let installed = machine
             .run(&script, media.archive, Duration::from_secs(1200))
             .await?;
-        if installed.status.success() || installed.status.code() == Some(4) {
+        if installed.status.code() == Some(4) {
             return Ok(());
         }
-        let reply: Value = serde_json::from_slice(&installed.stdout).unwrap_or_default();
-        let message = reply["message"]
-            .as_str()
-            .unwrap_or("The released machine couldn't install its signed update.");
-        Err(io::Error::other(message.to_owned()))
+        let reply = last_line(&installed.stdout);
+        if !installed.status.success() {
+            let message = reply["message"]
+                .as_str()
+                .unwrap_or("The released machine couldn't install its signed update.");
+            return Err(io::Error::other(message.to_owned()));
+        }
+        if reply["result"] != "held" {
+            return Ok(());
+        }
+        // Held before its new keeper starts: brought in, or, where it trusts another Mac, as it is.
+        let membership = match serde_json::from_value::<Option<kuvo_setup::BroughtComputer>>(
+            reply["computer"].clone(),
+        ) {
+            Ok(Some(computer)) => match setup.bring_machine(destination, &identity, computer).await {
+                Ok(brought) => serde_json::to_vec(&brought)?,
+                Err(error) => {
+                    eprintln!("Bringing {destination} into this setup: {error}");
+                    Vec::new()
+                }
+            },
+            _ => Vec::new(),
+        };
+        let started = machine
+            .run(&member_script(&identity), membership, Duration::from_secs(120))
+            .await?;
+        let reply = last_line(&started.stdout);
+        if !started.status.success() {
+            let message = reply["message"]
+                .as_str()
+                .unwrap_or("The released machine's new keeper couldn't start.");
+            return Err(io::Error::other(message.to_owned()));
+        }
+        if let Some(message) = reply["message"].as_str() {
+            eprintln!("Bringing {destination} into this setup: {message}");
+        }
+        Ok(())
     })
     .await
+}
+
+fn last_line(output: &[u8]) -> Value {
+    std::str::from_utf8(output)
+        .ok()
+        .and_then(|text| text.lines().rev().find(|line| !line.trim().is_empty()))
+        .and_then(|line| serde_json::from_str(line).ok())
+        .unwrap_or_default()
+}
+
+/// The held update's second half, from the release it installed: the membership on stdin.
+fn member_script(identity: &str) -> String {
+    format!(
+        r#"set -eu
+K="$HOME/.kuvo-code"
+[ ! -L "$K" ] || exit 78
+exec "$K/bin/kuvo-box" install-released-machine-member '{identity}'
+"#
+    )
 }
 
 async fn probe(machine: &mut SavedMachine) -> io::Result<Option<&'static str>> {
@@ -201,7 +258,7 @@ sum=$(sha256sum <"$T/{pack}")
 tar xOzf "$T/{pack}" bin/kuvo-box >"$T/kuvo-install-bin" 2>/dev/null ||
     tar xOzf "$T/{pack}" ./bin/kuvo-box >"$T/kuvo-install-bin"
 chmod 700 "$T/kuvo-install-bin"
-sh "$T/kuvo-install" released-machine --identity '{identity}'
+sh "$T/kuvo-install" released-machine --identity '{identity}' --hold
 "#,
         pack = media.pack_name,
         digest = media.pack_sha256,

@@ -150,6 +150,11 @@ pub enum Command<'a> {
     InstallReleased {
         source: &'a OsString,
         identity: &'a OsString,
+        hold: bool,
+    },
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    InstallReleasedMember {
+        identity: &'a OsString,
     },
     #[cfg(target_os = "linux")]
     InstallLinux {
@@ -212,6 +217,17 @@ impl<'a> Command<'a> {
             [Some("install-released-machine"), _, _] => Ok(Self::InstallReleased {
                 source: &args[1],
                 identity: &args[2],
+                hold: false,
+            }),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            [Some("install-released-machine"), _, _, Some("--hold")] => Ok(Self::InstallReleased {
+                source: &args[1],
+                identity: &args[2],
+                hold: true,
+            }),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            [Some("install-released-machine-member"), _] => Ok(Self::InstallReleasedMember {
+                identity: &args[1],
             }),
             #[cfg(target_os = "linux")]
             [Some("install-linux"), Some(verb), _, _] => Ok(Self::InstallLinux {

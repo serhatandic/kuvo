@@ -339,6 +339,16 @@ resident's own version.
     golden home checks). Of the 23 layout steps only step 1's work (the staged import) runs,
     inside the move: 11 and 17 rewrite setup records no public release wrote, and the user's
     computers are past them.
+  - **Its machines come along.** The moved Mac is the main of a new setup, and its machines
+    (`machines.json`, from the app's saved SSH machines, with the keys its phone link knew them by
+    in `phone-link.json`) join it in the signed released-machine update that reaches each over
+    SSH. The machine's installer holds before its new keeper starts and says who it is; the Mac
+    adds it to its roster and sends back the signed roster it adopts (the installer join's one
+    writer of a member link), then the keeper starts. Authorization is the trust the machine
+    already had in that Mac: the identity the Mac saved there, the key its phone link knew, and,
+    from beta.1, its own trust in the Mac's key. A machine trusting another Mac, or already in a
+    setup, is updated and stays as it is; its conversations and work stay either way. The update
+    waits, quietly, while the Mac can't write its setup, and while the machine is off.
 - **The user's four computers** are the only ones on a TypeScript 0.8 beta, and switch once:
   - **Bridge beta.** The four computers first take one final TypeScript beta through their
     normal updater. That beta still runs TypeScript and knows how to prepare and start the
