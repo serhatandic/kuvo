@@ -8,7 +8,7 @@ use kuvo_agents::{
     inbox::{Delivery, Input},
     live_asks::AskKey,
     resident::ResidentAgents,
-    session_store::{NewSession, SessionPatch},
+    session_store::{NewSession, SessionPatch, Viewed},
     session_view,
 };
 use kuvo_agents::{
@@ -380,6 +380,26 @@ impl AgentSessionSource for Inventory {
                 }
             }
             Ok(saved)
+        })
+    }
+
+    fn view<'a>(&'a self, id: &'a str, idle: Option<u64>) -> AgentCall<'a, Option<bool>> {
+        Box::pin(async move {
+            let viewed = self.store.view(id, idle).await?;
+            let Viewed::Read { idle } = viewed else {
+                return Ok((viewed == Viewed::Unchanged).then_some(false));
+            };
+            // Told to every client, as the bridge tells it.
+            if let Some(feed) = self.feed() {
+                let directory = self.store.read(id).await.ok().flatten();
+                let directory = directory.and_then(|header| header.directory().map(str::to_owned));
+                feed.emit_from(
+                    "session.viewed",
+                    serde_json::json!({ "sessionID": id, "idle": idle }),
+                    directory,
+                );
+            }
+            Ok(Some(true))
         })
     }
 

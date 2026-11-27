@@ -513,19 +513,27 @@ impl AreaView {
     }
 
     /// The box told what you've seen of the bot whose conversation shows: as it opens, and again as
-    /// it finishes or stops while you watch. What that clears is the box's to say. One that
-    /// couldn't be told is told again at the next chance.
+    /// it finishes or stops while you watch. What that clears is the box's to say: the box of the
+    /// computer the bot lives on. One that couldn't be told is told again at the next chance.
     fn tell_seen(&mut self, cx: &mut Context<Self>) {
         let (Some(open), Reading::Ready(bots)) = (&self.chat_open, &self.bots) else { return };
-        let Some(bot) = bots.bots.iter().find(|bot| &bot.id == open) else { return };
-        let told = (bot.id.clone(), bot.now.since.map(|since| since as u64));
-        let news = matches!(bot.now.state, kuvo_box::areas::BotState::Done | kuvo_box::areas::BotState::Blocked);
+        let (now, computer) = match bots.bots.iter().find(|bot| &bot.id == open) {
+            Some(bot) => (Some(&bot.now), None),
+            None => match bots.elsewhere.iter().find(|there| &there.id == open && !there.unlisted && !there.computer_key.is_empty()) {
+                Some(there) => (there.now.as_ref(), Some(there.computer_key.as_str())),
+                None => return,
+            },
+        };
+        let told = (open.clone(), now.and_then(|now| now.since).map(|since| since as u64));
+        let news = now.is_some_and(|now| matches!(now.state, kuvo_box::areas::BotState::Done | kuvo_box::areas::BotState::Blocked));
         match &self.seen_told {
             Some(before) if *before == told || (before.0 == told.0 && !news) => return,
             _ => {}
         }
+        // (Another computer's bot, told on that computer: none while this app can't reach it.)
+        let Some(client) = computer.map_or_else(|| Some(self.client.clone()), |key| self.client.peer(key)) else { return };
         self.seen_told = Some(told.clone());
-        let (client, id) = (self.client.clone(), bot.id.clone());
+        let id = open.clone();
         if !self.live {
             if client.bot_seen(&id).is_err() {
                 self.seen_told = None;

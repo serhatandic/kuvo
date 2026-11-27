@@ -57,6 +57,13 @@ impl BoxClient {
         self.change(session, "pin", json!({ "pinned": pinned }))
     }
 
+    /// Reads it up to where its last turn ended, as it's opened, on every client: its box says
+    /// what that clears (`POST kuvo/sessions/<id>/read`). Whether there was anything new.
+    pub fn read_session(&self, session: &str) -> Result<bool> {
+        let answer: Value = self.value(&Request::post(format!("kuvo/sessions/{}/read", segment(session)), json!({})))?;
+        Ok(answer["read"] == true)
+    }
+
     /// Archives it, or brings it back.
     pub fn archive_session(&self, session: &str, archived: bool) -> Result<Value> {
         self.change(session, "archive", json!({ "archived": archived }))

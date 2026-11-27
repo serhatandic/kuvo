@@ -3,14 +3,13 @@
 //! before is no longer Done, nor a hard stop Blocked, on any client. Kept in
 //! `run/bots-seen/seen.json` (`{"bots": {"<id>": <ms>}}`, written whole); a bot that no longer
 //! lives here is let go as it's next written. Its own conversation is read up to where its last
-//! turn ended, as a client reads the conversation it shows.
+//! turn ended, as a client reads the conversation it shows, on the engine or the coding agents.
 
 use std::time::Duration;
 
-use http::Method;
 use serde_json::{Map, Value, json};
 
-use super::{Bots, here::BotHere, reach::segment};
+use super::{Bots, here::BotHere};
 
 const GONE: &str = "That bot isn’t there any more.";
 
@@ -65,20 +64,13 @@ impl Bots {
         if own.is_null() || unread.is_null() || own["facts"]["away"] == true {
             return Ok(());
         }
-        // (It lives with the coding agents, whose bridge isn't in this box yet: nothing to read it on.)
-        if own["place"] == "bridge" {
+        // (The engine's only while it runs; the coding agents' always.)
+        if own["place"] != "bridge" && self.inner.engine.running_bot_engine().await.is_none() {
             return Ok(());
         }
-        let Some(engine) = self.inner.engine.running_bot_engine().await else {
-            return Ok(());
-        };
-        engine
-            .call(
-                Method::POST,
-                &format!("api/session/{}/view", segment(&bot.session)),
-                Some(&json!({ "idle": unread })),
-                Duration::from_secs(10),
-            )
+        self.inner
+            .engine
+            .mark_read(&bot.session, unread.as_u64())
             .await
             .map_err(|_| {
                 (
