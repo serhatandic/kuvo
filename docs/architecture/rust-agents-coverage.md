@@ -1259,9 +1259,13 @@ stand-in model (`opencode-model.mjs`).
 - **Usage counted once.** OpenCode keeps its turns in its database, which usage reads, so its
   agent's transcripts aren't counted again (`insights.rs`). The case failed on the old code (two
   calls, 220 tokens, against the reference's one call and 110).
-- **Title and tokens.** OpenCode titles its own sessions. As a turn ends, a conversation still
-  without a title takes it from `session/list` (placeholders aside). A turn's tokens are the
-  prompt answer's `usage` (`Flavour::answers_usage`), not how full the context is.
+- **Title and tokens.** OpenCode titles its own sessions. A title belongs to the conversation,
+  not the turn: the one server's `session.renamed` gives it to a conversation still without one
+  whenever it comes, turn or no turn (`opencode/titles.rs`). As a turn ends, the title is also
+  read from OpenCode's session, in case the event went unheard (placeholders aside). On native
+  Windows the title came after the turn's end; the turn's listener had stopped, so it was dropped.
+  The late-title case failed on the old code. A turn's tokens are the prompt answer's `usage`
+  (`Flavour::answers_usage`), not how full the context is.
 - **Light.** The app opened with no OpenCode conversation starts no OpenCode. Measured on debug
   builds, on a home holding a copy of this Mac's OpenCode database, after the app's opening
   requests (picker, conversation lists, accounts, feeds):
@@ -1290,6 +1294,7 @@ stand-in model (`opencode-model.mjs`).
 | Its wake-ups are its own: set by its tools or from the app, and Wake Up Now reaches it | yes | |
 | Its usage is counted once | yes | |
 | It's titled as OpenCode titles it, and its turn's tokens are what the model said | yes | |
+| A title OpenCode gives after its turn ended is the conversation's | yes | the stand-in holds the title until the turn is over |
 | Where OpenCode never ran, the picker offers it as an agent not yet listed | Rust only | the reference starts OpenCode to list |
 | Once a conversation ran, the picker and its accounts list what OpenCode offered it | Rust only | as above |
 
@@ -1309,13 +1314,13 @@ boxes.
 | Efforts are absent for models in a list made from disk or from the agent | Only OpenCode's own answers have them; refreshed whenever it runs. After 4.7d it never runs for the picker, so 4.7d needs another source (the agent's `effort` option as each model is used). |
 | A subagent's asks aren't listed | Agents' subagents are 4.6's. |
 | A read-only run is refused; Plan goes in the normal mode | No Plan mode (user, 11-25); read-only runs are 4.6's. |
-| Settings' sign-in start, status and methods for OpenCode's providers aren't ported | `kuvo/sign-in/action` is (Add Key, external, complete, cancel: `kuvo_work` `sign_in.rs`), on OpenCode's one server, started for it; the rest of `kuvo/sign-in/*` for its providers is still only GitHub's (6.1a). |
+| Settings › Accounts and its sign-ins, for OpenCode's providers and the coding agents | `kuvo/accounts/catalog` (advertised, `accounts.catalog`), `kuvo/sign-in/accounts`, `methods`, `start`, `status`, `action` and `return` (`kuvo_work` `queue/github/`: `sign_in.rs`, `providers.rs`, `account_facts.rs`, `returns.rs`), held to `protocol/vectors/sign-in.json` (`methods`, `codes`, `failures`, `accounts`, `states`) and `agents-opencode-models`' Accounts case on both boxes. OpenCode's providers sign in on its one server, started for it; their list is read live while it runs, else as kept, and started for only where it never ran (the picker's rule). A coding agent's (`agents=1`) goes to the agents' own `kuvo/agents/api/integration/…`. A client elsewhere pastes the address its page returns to (`pasteAddress`, `run/sign-in-returns`) or comes back to the box (`returnToBox`). Not ported: the box's record of an OpenCode sign-in that ended (`run/ended-sign-ins.json`, written as a turn is refused with it): its accounts never say "Sign-in ended" until it is. |
 | Opening a picker never starts OpenCode | Every picker asks `refresh=1` as it opens: it's read live only while OpenCode runs, else from the kept list. The reference started its engine for it. |
 | A gone model is known once OpenCode next runs | After a restart the box starts nothing for its list, so its kept list stands until OpenCode runs again (its case runs a turn first). |
 | A provider refresh is held by OpenCode's own work in a project (a command it runs, a question), not by a terminal | The app's terminals are the box's own (4.7c) and closing an OpenCode project leaves them be; `engine-models`' case holds it with a running command, on both boxes. |
 | Stopped for good, the box stops OpenCode's server; on an update it goes on for the next box, which takes it up at once | Its server isn't one of the agents' holders; a box after one that was killed takes it up and lets it idle out. The live case checks nothing is left running. |
 | Custom subagents' settings (`agents`) are the whole server's | OpenCode takes them only in its settings, so the one server starts with a conversation's; a conversation wanting others starts it again only while nothing uses it (`server::starts_again`), else its turn runs on what's there. (The ACP path ran a process for each.) No conformance case covers OpenCode's yet. |
-| A turn under way isn't carried to the next box after an update | Its server goes on and the conversation is continued, but the turn's end is told as interrupted (`TurnKind::Recover` is refused). |
+| A turn under way goes on through an update on the server, outside the agents' holders | The box making way leaves its turns under way in `run/agents/opencode/turns.json` (`opencode/carried.rs`, reported through `Adoption::carried_turns`); the next takes each up on the same server: what OpenCode has of it so far (its message rows) is told again from its start and written over the earlier box's rows, then heard on from its event stream; what it was asking (`/permission`, `/form`) is asked again, the same asks. One the next box doesn't go on with is interrupted there. `agents-opencode-updates` (Rust to Rust): mid-command, and waiting on its ask. |
 | Bots on OpenCode's models still get engine conversations | They move to the agent with existing conversations in 4.7d, which rewrites the four `bots` cases that make one on the pinned OpenCode. |
 
 ### Differential runs

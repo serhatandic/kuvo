@@ -6,7 +6,7 @@
 use std::{
     collections::{HashMap, HashSet},
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -28,6 +28,7 @@ use crate::{
 
 use super::{
     events::{Ended, Projection, model_ref},
+    carried::{Carried, Under},
     server::{self, Event, Kind, Server, ThreadUse, Use},
 };
 
@@ -52,6 +53,7 @@ struct Inner {
     state: Mutex<VendorState>,
     held: Mutex<Option<ThreadUse>>,
     after: AfterTurn,
+    carried: Arc<Carried>,
 }
 
 /// What's done with the server after each turn that ran (its models kept, say).
@@ -68,6 +70,7 @@ impl Conversation {
         provider: String,
         context: crate::session::SessionContext,
         after: AfterTurn,
+        carried: Arc<Carried>,
     ) -> Self {
         Self(Arc::new(Inner {
             server,
@@ -77,6 +80,7 @@ impl Conversation {
             state: Mutex::new(context.state),
             held: Mutex::new(None),
             after,
+            carried,
         }))
     }
 }
@@ -101,13 +105,15 @@ impl Inner {
         input: TurnInput,
         sink: Arc<dyn TurnSink>,
     ) -> io::Result<Arc<dyn ActiveTurn>> {
-        if matches!(
-            input.kind,
-            TurnKind::Recover { .. } | TurnKind::AgentStarted
-        ) {
-            return Err(io::Error::other(
-                "OpenCode's turns aren't carried from one box to the next.",
-            ));
+        match &input.kind {
+            TurnKind::AgentStarted => {
+                return Err(io::Error::other("OpenCode begins no turns of its own here."));
+            }
+            TurnKind::Recover { note } => {
+                let note = note.clone();
+                return self.take_up(input, &note, sink).await;
+            }
+            TurnKind::Prompt(_) | TurnKind::Compact => {}
         }
         // (Its subagents as the project's settings have them: in the server's own settings.)
         let custom = sink.custom_subagents().await?;
@@ -130,8 +136,12 @@ impl Inner {
             native: native.clone(),
             directory: self.directory.clone(),
             control,
+            session: self.session.clone(),
+            carried: self.carried.clone(),
         });
         let mut listener = Listener {
+            session: self.session.clone(),
+            carried: self.carried.clone(),
             _used: used,
             after,
             sink: sink.clone(),
@@ -148,9 +158,46 @@ impl Inner {
             turn: turn.clone(),
         };
         let first = match &input.kind {
+            TurnKind::Compact => format!("msg_kuvo{}", uuid::Uuid::new_v4().simple()),
+            TurnKind::Prompt(prompt) => prompt.id.clone(),
+            TurnKind::Recover { .. } | TurnKind::AgentStarted => unreachable!(),
+        };
+        // (Carried to the next resident, should this one make way while it runs.)
+        self.carried.begun(&Under {
+            session: self.session.clone(),
+            turn: input.id.clone(),
+            native: native.clone(),
+            directory: self.directory.to_string_lossy().into_owned(),
+            first: first.clone(),
+            sent: vec![first.clone()],
+            compact: matches!(input.kind, TurnKind::Compact),
+        });
+        let sent = self.send_first(&input, &sink, &turn, &mut listener, &native, &first, fresh).await;
+        if let Err(error) = sent {
+            self.carried.ended(&self.session);
+            return Err(error);
+        }
+        listener.first = first;
+        tokio::spawn(listener.run(events, controls));
+        Ok(turn)
+    }
+
+    /// Its first message (or summary) handed to it.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_first(
+        &self,
+        input: &TurnInput,
+        sink: &Arc<dyn TurnSink>,
+        turn: &Live,
+        listener: &mut Listener,
+        native: &str,
+        first: &str,
+        fresh: bool,
+    ) -> io::Result<()> {
+        match &input.kind {
             TurnKind::Compact => {
-                let id = format!("msg_kuvo{}", uuid::Uuid::new_v4().simple());
-                listener.note_sent(&id);
+                let id = first;
+                listener.note_sent(id);
                 sink.event(envelope(TurnEvent::CompactionStarted)).await?;
                 turn.caller
                     .call(
@@ -161,7 +208,6 @@ impl Inner {
                     )
                     .await
                     .map_err(io::Error::from)?;
-                id
             }
             TurnKind::Prompt(prompt) => {
                 let mut prompt = prompt.clone();
@@ -170,11 +216,90 @@ impl Inner {
                 }
                 listener.note_sent(&prompt.id);
                 turn.send(&prompt).await.map_err(io::Error::from)?;
-                prompt.id
             }
-            TurnKind::Recover { .. } | TurnKind::AgentStarted => unreachable!(),
+            TurnKind::Recover { .. } | TurnKind::AgentStarted => {}
+        }
+        Ok(())
+    }
+
+    /// A turn the resident before this one left under way: what OpenCode has of it so far told
+    /// again from its start (the resident writes the same rows over its own), then heard on as it
+    /// goes; what it was asking asked again, with the same asks.
+    async fn take_up(
+        self: Arc<Self>,
+        input: TurnInput,
+        note: &crate::hold::TurnNote,
+        sink: Arc<dyn TurnSink>,
+    ) -> io::Result<Arc<dyn ActiveTurn>> {
+        let under = Under::of(note).ok_or_else(|| io::Error::other("OpenCode's turn note is incomplete."))?;
+        let used = self.server.use_it().await?;
+        let events = self.server.events();
+        let native = under.native.clone();
+        let read = used
+            .call(Method::GET, &format!("api/session/{native}/message?limit=200&order=desc"), None, Some(&self.directory))
+            .await
+            .map_err(io::Error::from)?;
+        let mut rows = read["data"].as_array().cloned().unwrap_or_default();
+        rows.reverse();
+        let mut projection = Projection::default();
+        let (told, ended) = projection.replay(&rows, &under.first);
+        for event in told {
+            sink.event(EventEnvelope { position: None, delivery: Delivery::Replay, event }).await?;
+        }
+        sink.event(EventEnvelope { position: None, delivery: Delivery::Replay, event: TurnEvent::ReplayCaughtUp }).await?;
+        let (control, controls) = mpsc::unbounded_channel();
+        let after = (self.after)(&used);
+        let turn = Arc::new(Live {
+            caller: used.caller(),
+            native: native.clone(),
+            directory: self.directory.clone(),
+            control,
+            session: self.session.clone(),
+            carried: self.carried.clone(),
+        });
+        // (A message it took is in its rows.)
+        let delivered = under
+            .sent
+            .iter()
+            .filter(|id| rows.iter().any(|row| row["id"] == id.as_str()))
+            .cloned()
+            .collect();
+        let mut listener = Listener {
+            session: self.session.clone(),
+            carried: self.carried.clone(),
+            _used: used,
+            after,
+            sink,
+            native: native.clone(),
+            provider: self.provider.clone(),
+            model: input.model.clone(),
+            projection,
+            children: HashMap::new(),
+            pending_children: HashSet::new(),
+            delivered,
+            sent: under.sent.iter().cloned().collect(),
+            first: under.first.clone(),
+            asks: tokio::task::JoinSet::new(),
+            turn: turn.clone(),
         };
-        listener.first = first;
+        self.carried.begun(&under);
+        if let Some(ended) = ended {
+            tokio::spawn(listener.finish(ended.outcome(None)));
+            return Ok(turn);
+        }
+        for (path, key) in [("permission", "permission"), ("form", "form")] {
+            let open = turn
+                .caller
+                .call(Method::GET, &format!("api/session/{native}/{path}"), None, Some(&self.directory))
+                .await
+                .ok();
+            for ask in open.as_ref().and_then(|open| open["data"].as_array()).into_iter().flatten() {
+                match key {
+                    "permission" => listener.permission(ask.clone()),
+                    _ => listener.question(ask.clone()),
+                }
+            }
+        }
         tokio::spawn(listener.run(events, controls));
         Ok(turn)
     }
@@ -342,6 +467,8 @@ struct Live {
     native: String,
     directory: PathBuf,
     control: mpsc::UnboundedSender<Control>,
+    session: String,
+    carried: Arc<Carried>,
 }
 
 enum Control {
@@ -418,6 +545,7 @@ impl ActiveTurn for Live {
     fn steer(&self, prompt: Prompt) -> AdapterCall<'_, Steer> {
         Box::pin(async move {
             let _ = self.control.send(Control::Sent(prompt.id.clone()));
+            self.carried.sent(&self.session, &prompt.id);
             match self.send(&prompt).await {
                 Ok(()) => Ok(Steer::Accepted),
                 Err(_) => Ok(Steer::Declined),
@@ -446,6 +574,21 @@ impl ActiveTurn for Live {
     }
 }
 
+/// A turn the box before this one left under way on the server, which this one doesn't go on
+/// with: stopped there, if the server still runs.
+pub(super) async fn stop_left(server: &Server, under: &Under) {
+    if let Some(used) = server.use_running().await {
+        let _ = used
+            .call(
+                Method::POST,
+                &format!("api/session/{}/interrupt", under.native),
+                None,
+                Some(Path::new(&under.directory)),
+            )
+            .await;
+    }
+}
+
 /// A subagent's session, shown as its own conversation.
 struct Child {
     turn: ChildTurn,
@@ -454,6 +597,8 @@ struct Child {
 
 /// What hears the server for one turn, and tells the conversation.
 struct Listener {
+    session: String,
+    carried: Arc<Carried>,
     /// Holds the server while the turn runs: let go as it ends.
     _used: Use,
     /// Done once the turn ran.
@@ -490,7 +635,12 @@ impl Listener {
                     Ok(event) => match self.on(&event).await {
                         Ok(Some(outcome)) => break outcome,
                         Ok(None) => {}
-                        Err(_) => break Outcome::Interrupted,
+                        // (Its resident went, making way for the next, which takes the turn up:
+                        // nothing of it ends here, and its asks wait for that one.)
+                        Err(_) => {
+                            self.asks.abort_all();
+                            return;
+                        }
                     },
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         if let Some(outcome) = self.settled().await {
@@ -521,6 +671,11 @@ impl Listener {
             .or_else(|| data["form"]["sessionID"].as_str())
             .unwrap_or("");
         let ours = session == self.native;
+        // (Its title is the conversation's, not the turn's: `titles` takes it whenever it comes.
+        // A subagent's comes only in its turn, as the rest of it.)
+        if ours && event.kind == Kind::Renamed {
+            return Ok(None);
+        }
         let child = self.children.contains_key(session) || self.pending_children.contains(session);
         match event.kind {
             Kind::SessionCreated if data["parentID"].as_str() == Some(&self.native) => {
@@ -684,6 +839,7 @@ impl Listener {
     }
 
     async fn finish(mut self, outcome: Outcome) {
+        self.carried.ended(&self.session);
         let ended = match &outcome {
             Outcome::Succeeded => Ended::Succeeded,
             Outcome::Failed(error) => Ended::Failed(error.clone()),

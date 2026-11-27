@@ -86,7 +86,7 @@ describe("OpenCode conversations", { skip }, () => {
   });
 
   // Each case plays its own steps only.
-  beforeEach(() => { script.length = 0; });
+  beforeEach(() => { script.length = 0; delete script.title; });
 
   const call = (method, route, body, timeout = 30000) => request(listener, method, route, body, headers, timeout);
 
@@ -414,5 +414,26 @@ describe("OpenCode conversations", { skip }, () => {
       return session?.title === "Scripted title" && session;
     }, () => `Never titled: ${JSON.stringify(latest)}\nModel requests for this case: ${JSON.stringify(model.requests.slice(before).map(asked=>({model:asked.model,tools:asked.tools?.length??0,roles:asked.messages?.map(message=>message.role)})))}\n${box.log()}`, 30000, 500);
     assert.equal(titled.title, "Scripted title");
+  });
+
+  test("a title OpenCode gives after its turn ended is the conversation's", { timeout: 90000 }, async () => {
+    // (As on a slower computer: its title comes once the turn is over.)
+    script.title = { text: "Late title", wait: "title" };
+    script.push({ text: "Answered first." });
+    const id = await begin();
+    await send(id, "Name this later.");
+    await answered(id, "Answered first.");
+    const at = await prefix(id);
+    const before = await call("GET", `${at}api/session/${id}`);
+    assert.notEqual((before.json?.data ?? before.json)?.title, "Late title");
+    model.open("title");
+    let last = "";
+    const titled = await until(async () => {
+      const read = await call("GET", `${at}api/session/${id}`);
+      last = read.text;
+      const session = read.json?.data ?? read.json;
+      return session?.title === "Late title" && session;
+    }, () => `Never titled: ${last.slice(0, 600)}`, 30000, 500);
+    assert.equal(titled.title, "Late title");
   });
 });

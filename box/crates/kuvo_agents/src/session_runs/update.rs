@@ -266,9 +266,9 @@ impl Service {
         }
         // Its maker and model are the ones that accepted this prompt, not the selected model for
         // the next turn. Older holder records can use the actual step they already reported.
-        let named = provider.to_string();
+        // (One of OpenCode's models runs on its one account: `Provider::of_model`.)
         let fits = |model: &Value| {
-            model["providerID"].as_str() == Some(named.as_str())
+            model["providerID"].as_str().and_then(Provider::of_model).as_ref() == Some(provider)
                 && model["id"].as_str().is_some_and(|id| !id.is_empty())
         };
         let model = note
@@ -308,6 +308,14 @@ impl Service {
     /// turns go on in held agents.
     pub(super) async fn hand_over(&self, state: &mut State, held: &BTreeSet<String>) -> Handover {
         state.closing = true;
+        // (With those its agents carry on themselves, outside a holder: OpenCode's on its server.)
+        let mut held = held.clone();
+        for entry in self.agents.roster().all() {
+            if let Ok(turns) = entry.agent.carried_turns().await {
+                held.extend(turns.into_iter().map(|turn| turn.session));
+            }
+        }
+        let held = &held;
         if let Err(error) = self.asks.keep_unanswered().await {
             eprintln!("Kuvo could not keep the agents' asks for the next resident: {error}");
         }

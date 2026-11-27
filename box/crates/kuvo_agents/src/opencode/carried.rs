@@ -1,0 +1,149 @@
+//! OpenCode's turns under way, carried to the next resident: its server goes on through an update,
+//! and so do they. The resident making way leaves them in `run/agents/opencode/turns.json`; the
+//! next takes them up from there, once.
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+use serde_json::{Value, json};
+
+use crate::hold::TurnNote;
+
+pub(super) struct Carried {
+    file: PathBuf,
+    turns: Mutex<BTreeMap<String, TurnNote>>,
+}
+
+/// What a turn under way needs to go on in the next resident.
+pub(super) struct Under {
+    pub session: String,
+    pub turn: String,
+    pub native: String,
+    /// The folder it works in, as OpenCode knows the session by.
+    pub directory: String,
+    /// The message that began it, and those handed to it since.
+    pub first: String,
+    pub sent: Vec<String>,
+    pub compact: bool,
+}
+
+impl Carried {
+    /// The turns the last resident left, taken up once.
+    pub fn load(folder: &Path) -> Self {
+        let file = folder.join("turns.json");
+        let turns = std::fs::read(&file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Vec<TurnNote>>(&bytes).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|note| (note.session.clone(), note))
+            .collect();
+        let _ = std::fs::remove_file(&file);
+        Self { file, turns: Mutex::new(turns) }
+    }
+
+    fn turns(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, TurnNote>> {
+        self.turns.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn all(&self) -> Vec<TurnNote> {
+        self.turns().values().cloned().collect()
+    }
+
+    pub fn begun(&self, under: &Under) {
+        let note = TurnNote {
+            session: under.session.clone(),
+            from: 0,
+            turn: Some(under.turn.clone()),
+            request: None,
+            sent_at: None,
+            state: Some(json!({
+                "native": under.native, "directory": under.directory, "first": under.first, "sent": under.sent, "compact": under.compact,
+            })),
+        };
+        self.turns().insert(under.session.clone(), note);
+    }
+
+    /// Another message handed to the turn under way in `session`.
+    pub fn sent(&self, session: &str, id: &str) {
+        if let Some(state) = self.turns().get_mut(session).and_then(|note| note.state.as_mut())
+            && let Some(sent) = state["sent"].as_array_mut()
+        {
+            sent.push(id.into());
+        }
+    }
+
+    /// Its turn ended here: nothing to carry.
+    pub fn ended(&self, session: &str) {
+        self.turns().remove(session);
+    }
+
+    /// Left for the next resident.
+    pub fn keep(&self) -> std::io::Result<()> {
+        let turns = self.all();
+        if turns.is_empty() {
+            return Ok(());
+        }
+        if let Some(folder) = self.file.parent() {
+            kuvo_store::files::private_folder(folder)?;
+        }
+        kuvo_store::files::write_atomic(&self.file, &serde_json::to_vec(&turns)?)
+    }
+}
+
+impl Under {
+    /// A carried turn's, as its note says.
+    pub fn of(note: &TurnNote) -> Option<Self> {
+        let state = note.state.as_ref()?;
+        let text = |key: &str| state[key].as_str().map(str::to_owned);
+        Some(Self {
+            session: note.session.clone(),
+            turn: note.turn.clone()?,
+            native: text("native")?,
+            directory: text("directory")?,
+            first: text("first")?,
+            sent: state["sent"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+            compact: state["compact"] == true,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_turn_under_way_is_left_for_the_next_resident_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let carried = Carried::load(folder.path());
+        carried.begun(&Under {
+            session: "ses_a".into(),
+            turn: "msg_1".into(),
+            native: "ses_a".into(),
+            directory: "/work".into(),
+            first: "msg_1".into(),
+            sent: vec!["msg_1".into()],
+            compact: false,
+        });
+        carried.sent("ses_a", "msg_2");
+        carried.keep().unwrap();
+        let next = Carried::load(folder.path());
+        let notes = next.all();
+        assert_eq!(notes.len(), 1);
+        let note = &notes[0];
+        let under = Under::of(note).unwrap();
+        assert_eq!((under.turn.as_str(), under.sent), ("msg_1", vec!["msg_1".to_owned(), "msg_2".to_owned()]));
+        assert!(Carried::load(folder.path()).all().is_empty(), "taken up once");
+        next.ended("ses_a");
+        assert!(next.all().is_empty());
+    }
+}
