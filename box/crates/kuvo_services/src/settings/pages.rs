@@ -271,7 +271,11 @@ fn conversations(ctx: &Context) -> Value {
         })],
     );
     card["title"] = json!("Context");
-    page("conversations", "Conversations", vec![card])
+    page(
+        "conversations",
+        "Conversations",
+        vec![card, activity::rows(&ctx.settings.home)],
+    )
 }
 
 struct GitRow {
@@ -443,6 +447,16 @@ pub async fn change(
                 )
                 .await
                 .map(Some);
+        }
+        Section::Conversations if activity::is_row(at) => {
+            activity::change(&ctx.settings.home, at, value.as_bool().unwrap_or_default()).map_err(
+                |e| {
+                    refused(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("It couldn't be saved: {e}"),
+                    )
+                },
+            )?;
         }
         Section::Conversations => {
             let choice = CHOICES
