@@ -5,7 +5,7 @@ use std::{fs, io, os::unix::ffi::OsStrExt, path::Path, time::Duration};
 use kuvo_os::process::{AdoptedProcess, ProcessIdentity, ProcessState};
 use kuvo_store::home::Home;
 
-use super::{process_pid, running};
+use crate::install_checks::{process_pid, running};
 
 pub(super) struct Workers {
     supervisor: Option<AdoptedProcess>,
