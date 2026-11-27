@@ -823,30 +823,13 @@
    ]
   },
   {
-   "name": "a session's starter hears it finished, failed or asks",
+   "name": "a session's starter hears it finished or asks",
    "steps": [
     {
      "send": "GET kuvo/work/asks",
      "why": "The box running, following its engine.",
      "expect": {
       "status": 200
-     }
-    },
-    {
-     "given": {
-      "models": [
-       {
-        "id": "opus",
-        "providerID": "opencode",
-        "name": "Opus",
-        "cost": [
-         {
-          "input": 5,
-          "output": 25
-         }
-        ]
-       }
-      ]
      }
     },
     {
@@ -957,6 +940,76 @@
     },
     {
      "given": {
+      "engineEvent": {
+       "type": "permission.asked",
+       "data": {
+        "id": "per_1",
+        "sessionID": "ses_step",
+        "action": "edit",
+        "resources": [
+         "a.txt"
+        ]
+       }
+      }
+     }
+    },
+    {
+     "engineGot": {
+      "method": "POST",
+      "path": "/api/session/ses_lead/prompt",
+      "json": {
+       "text": "[Session asks] \"Build the app\" in app (address ses_step) asks to edit files: a.txt (ask {{per_1}}). Answer with answer_ask if it's yours to allow, or tell the user in a line and carry on.",
+       "delivery": "steer",
+       "metadata": {
+        "kuvo": {
+         "note": {
+          "line": "“Build the app” asks something"
+         }
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "a session's starter hears it failed, and an account whose paid models can't answer is held back",
+   "steps": [
+    {
+     "send": "GET kuvo/work/asks",
+     "why": "The box running, following its engine.",
+     "expect": {
+      "status": 200
+     }
+    },
+    {
+     "given": {
+      "models": [
+       {
+        "id": "opus",
+        "providerID": "opencode",
+        "name": "Opus",
+        "cost": [
+         {
+          "input": 5,
+          "output": 25
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "given": {
+      "session": {
+       "id": "ses_lead",
+       "title": "Lead",
+       "directory": "{{work}}/app"
+      }
+     }
+    },
+    {
+     "given": {
       "session": {
        "id": "ses_pick",
        "title": "Pick",
@@ -1054,38 +1107,6 @@
          "why": "Insufficient account funds"
         }
        ]
-      }
-     }
-    },
-    {
-     "given": {
-      "engineEvent": {
-       "type": "permission.asked",
-       "data": {
-        "id": "per_1",
-        "sessionID": "ses_step",
-        "action": "edit",
-        "resources": [
-         "a.txt"
-        ]
-       }
-      }
-     }
-    },
-    {
-     "engineGot": {
-      "method": "POST",
-      "path": "/api/session/ses_lead/prompt",
-      "json": {
-       "text": "[Session asks] \"Build the app\" in app (address ses_step) asks to edit files: a.txt (ask per_1). Answer with answer_ask if it's yours to allow, or tell the user in a line and carry on.",
-       "delivery": "steer",
-       "metadata": {
-        "kuvo": {
-         "note": {
-          "line": "“Build the app” asks something"
-         }
-        }
-       }
       }
      }
     }
@@ -1573,7 +1594,7 @@
    ]
   },
   {
-   "name": "Stop on a session someone started: what it left running and its wake-ups end, and its lead hears the user stopped it",
+   "name": "Stop on a session someone started: its wake-ups end, and its lead hears the user stopped it",
    "steps": [
     {
      "send": "GET kuvo/work/asks",
@@ -1591,6 +1612,75 @@
       "json": {
        "message": "There's no such conversation here."
       }
+     }
+    },
+    {
+     "given": {
+      "session": {
+       "id": "ses_lead",
+       "title": "Lead",
+       "directory": "{{work}}/app"
+      }
+     }
+    },
+    {
+     "given": {
+      "session": {
+       "id": "ses_step",
+       "title": "Build the app",
+       "directory": "{{work}}/app",
+       "metadata": {
+        "kuvo": {
+         "startedBy": "ses_lead",
+         "wake": [
+          "finished"
+         ]
+        }
+       }
+      }
+     }
+    },
+    {
+     "given": {
+      "wake": {
+       "session": "ses_step",
+       "in": 3600,
+       "letters": "abc",
+       "note": "Look again."
+      }
+     }
+    },
+    {
+     "send": "POST kuvo/sessions/ses_step/stop",
+     "body": {},
+     "expect": {
+      "status": 200,
+      "json": {
+       "paused": true
+      }
+     }
+    },
+    {
+     "engineGot": {
+      "method": "POST",
+      "path": "/api/session/ses_lead/prompt",
+      "json": {
+       "text": {
+        "<contains>": "[Session stopped] \"Build the app\" in app (address ses_step) was stopped by the user."
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "Stop on a session someone started ends what it left running",
+   "steps": [
+    {
+     "send": "GET kuvo/work/asks",
+     "why": "The box running, following its engine.",
+     "expect": {
+      "status": 200
      }
     },
     {
@@ -1643,16 +1733,6 @@
      }
     },
     {
-     "given": {
-      "wake": {
-       "session": "ses_step",
-       "in": 3600,
-       "letters": "abc",
-       "note": "Look again."
-      }
-     }
-    },
-    {
      "send": "POST kuvo/sessions/ses_step/stop",
      "body": {},
      "expect": {
@@ -1666,17 +1746,6 @@
      "engineGot": {
       "method": "DELETE",
       "path": "/api/shell/sh_1"
-     }
-    },
-    {
-     "engineGot": {
-      "method": "POST",
-      "path": "/api/session/ses_lead/prompt",
-      "json": {
-       "text": {
-        "<contains>": "[Session stopped] \"Build the app\" in app (address ses_step) was stopped by the user."
-       }
-      }
      }
     },
     {

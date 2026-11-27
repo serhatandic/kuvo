@@ -176,7 +176,7 @@ pub(crate) fn cards(runs: &SessionRuns, session: &str, questions: bool) -> Vec<V
 }
 
 /// One ask as clients see it: a permission's card, or a question's form.
-fn card(key: &AskKey, ask: &Ask) -> Value {
+pub(crate) fn card(key: &AskKey, ask: &Ask) -> Value {
     let session = &key.session;
     match ask {
         Ask::Permission(ask) => {

@@ -54,10 +54,8 @@ pub struct Engine {
     pub(crate) submission_turns: Turns,
     pub(crate) draft_turns: Turns,
     pub(crate) decision_writer: std::sync::Arc<tokio::sync::Semaphore>,
-    pub(crate) heard: tokio::sync::broadcast::Sender<std::sync::Arc<EngineEvent>>,
     pub(crate) work_stops:
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::WorkStops>>>,
-
     pub(crate) version: String,
     /// How OpenCode's one server is, as its events say.
     pub(crate) state: watch::Sender<State>,
@@ -65,8 +63,8 @@ pub struct Engine {
 
 pub(crate) use crate::turns::Turns;
 
-/// One of the engine's events: its type (`session.execution.succeeded`, `credential.updated`, ...)
-/// and what it says.
+/// An event of a conversation in the engine's words: its type (`session.execution.succeeded`,
+/// `credential.updated`, ...) and what it says.
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct EngineEvent {
     #[serde(rename = "type")]
@@ -116,7 +114,6 @@ impl Engine {
             submission_turns: Turns::new(),
             draft_turns: Turns::new(),
             decision_writer: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
-            heard: tokio::sync::broadcast::channel(256).0,
             work_stops: std::sync::Arc::default(),
             context_windows: crate::context::Windows::open(&home),
             catalogs: crate::models::CatalogCache::new(),
@@ -145,12 +142,6 @@ impl Engine {
 
     pub(crate) async fn turn(&self, session: &str) -> crate::turns::Turn {
         self.turns.acquire(session).await
-    }
-
-    /// The engine's events as its feed hears them, for those that follow what its sessions do
-    /// (one that falls behind misses some, and hears that it did).
-    pub fn events(&self) -> tokio::sync::broadcast::Receiver<std::sync::Arc<EngineEvent>> {
-        self.heard.subscribe()
     }
 
     /// The engine's state as it changes.

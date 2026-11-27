@@ -186,7 +186,8 @@ impl Watcher {
     /// it stopped is sent now.
     pub fn start(self, mut added: mpsc::UnboundedReceiver<String>) -> tokio::task::JoinHandle<()> {
         let engine = self.work().list.engine().clone();
-        let mut events = engine.events();
+        // (What the coding agents' conversations do, in the engine's words.)
+        let mut events = engine.agent_events();
         for starter in self.kept().waiting().keys() {
             self.soon(starter, GATHER);
         }
@@ -204,13 +205,23 @@ impl Watcher {
                         Some(starter) => self.soon(&starter, GATHER),
                         None => return,
                     },
-                    event = events.recv() => match event {
+                    event = async {
+                        match &mut events {
+                            Some(events) => events.recv().await,
+                            None => std::future::pending().await,
+                        }
+                    } => match event {
                         Ok(event) => {
+                            let event = Arc::new(EngineEvent {
+                                kind: event.kind.to_owned(),
+                                data: event.data,
+                                location: Value::Null,
+                            });
                             let watcher = self.clone();
                             tokio::spawn(async move { watcher.heard(event).await });
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                        Err(_) => return,
+                        Err(_) => events = None,
                     },
                 }
             }

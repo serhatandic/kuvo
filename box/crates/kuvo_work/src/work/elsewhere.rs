@@ -346,7 +346,7 @@ impl Work {
         let mut has_peers = !reader.view().roster.members.is_empty();
         let mut sessions = self.sessions.clone();
         let mut engine = self.list.engine().states();
-        let mut events = self.list.engine().events();
+        let mut events = self.list.engine().agent_events();
         let mut latest = None;
         let mut retry = None;
         let mut changed = true;
@@ -377,11 +377,14 @@ impl Work {
                 }
                 changed = sessions.changed() => if !changed { return } else { true },
                 changed = engine.changed() => if changed.is_err() { return } else { true },
-                event = events.recv() => match event {
-                    Ok(event) => super::watch::EVENTS.contains(&event.kind.as_str())
-                        || matches!(event.kind.as_str(), "session.created" | "session.updated" | "session.deleted"),
+                event = async { match &mut events {
+                    Some(events) => events.recv().await,
+                    None => std::future::pending().await,
+                } } => match event {
+                    Ok(event) => super::watch::EVENTS.contains(&event.kind)
+                        || matches!(event.kind, "session.created" | "session.updated" | "session.deleted"),
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => { events = None; false }
                 },
                 _ = async { match retry {
                     Some(at) => timer_fires::sleep_until(Timer::RemoteWorkRows, at).await,

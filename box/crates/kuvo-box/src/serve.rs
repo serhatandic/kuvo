@@ -423,7 +423,6 @@ pub async fn run(
             peers.reader(),
             peers.relay_handle(),
             memory.clone(),
-            engine.clone(),
             &mut routes,
         )
         .await,

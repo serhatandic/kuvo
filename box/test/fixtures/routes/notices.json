@@ -202,9 +202,8 @@
            "category": "permission",
            "data": {
             "session": "ses_mine",
-            "request": "per_1",
+            "request": "{{per_1}}",
             "answerable": "0",
-            "always": "<absent>",
             "alwaysTitle": "Always Allow npm test"
            }
           }
