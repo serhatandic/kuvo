@@ -194,6 +194,8 @@ fn repair(home: &Home, keys: &[&str], now: SystemTime) -> io::Result<Value> {
     if !safe_folder(home, &folder) {
         return Ok(none("noRelease"));
     }
+    // (Releases installed before it had none.)
+    super::keep_bridge_place(&folder.join("bin"))?;
     let envelope = folder.join("boxes.json");
     let pack = folder.join("pack");
     let Ok(signed) =
