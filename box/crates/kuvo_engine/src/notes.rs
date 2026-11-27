@@ -130,7 +130,7 @@ impl Engine {
     /// Kuvo's notes on a conversation changed wherever it's kept: with the coding agents, else on
     /// the engine. False when nothing changed.
     pub(crate) async fn edit_notes(&self, session: &str, edits: NoteEdits) -> Result<bool, Refusal> {
-        if self.agent_sessions.is_some() {
+        if self.agent_sessions.get().is_some() {
             let _turn = self.note_turn(session).await;
             let _write = crate::session_move::admit(self, session, None).await?;
             if let Some((source, header)) = self.agent_session(session).await? {
