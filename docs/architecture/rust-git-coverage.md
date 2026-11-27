@@ -360,3 +360,13 @@ exactly the seven pre-existing failures listed under 4.7g in
 Those failures remain owned by 4.7c+d step 5, not by the worktree port.
 The workspace and Bun checks are clean; no Windows path handling changed in
 the merge resolution.
+
+### Git status (desktop route audit, 11-27)
+
+`POST kuvo/git/status` uses the same repository discovery as the branch menu.
+It distinguishes a folder outside Git, the whole checkout containing a nested
+folder, and a bare repository with no checkout. It reads porcelain status with
+untracked files and explicitly includes submodule changes even when the local
+configuration ignores them. `git.test.mjs` exercises these states, ignored
+files, staged changes, and the missing-folder refusal on both residents.
+The `git.status` capability now names the implemented route.
