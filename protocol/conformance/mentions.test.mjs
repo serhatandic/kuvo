@@ -1,0 +1,53 @@
+// A conversation's @ and & suggestions through both real residents; the source
+// conversation inventory and project files are fixtures, not mocked route replies.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { bench } from "./bench.mjs";
+import { request, until, write } from "./adapter.mjs";
+import { sessionOf } from "./engine.mjs";
+import { offShape } from "./match.mjs";
+
+const headers = { "x-kuvo-from": "app" };
+test("a conversation suggests its project's files and other named conversations in order", async t => {
+  const { computer } = await bench(t);
+  const here = await computer("mention-files");
+  const app = path.join(here.home, "app"), api = path.join(here.home, "api");
+  for (const [file, at] of [["app/App.swift", 10], ["app/src/App.swift", 40], ["app/src/AppDelegate.swift", 30], ["app/docs/app-notes.md", 20], ["app/lib/map.ts", 50], ["api/README.md", 60]]) {
+    const full = path.join(here.home, file);
+    write(full, "");
+    fs.utimesSync(full, at, at);
+  }
+  write(path.join(here.home, "box/projects.json"), JSON.stringify({ version: 1, projects: [{ directory: app, folders: [api], name: "App" }] }));
+  for (const [id, title, updated] of [["ses_here", "Here", 100], ["ses_fix", "Fix login", 90], ["ses_fixture", "Fixture cleanup", 80], ["ses_word", "Login fix", 70], ["ses_prefix", "Prefix tests", 60], ["ses_cafe", "Café menu", 50]]) {
+    here.engine.sessions.push(sessionOf({ id, title, directory: app, updated }));
+  }
+  const fixes = path.join(here.home, "fixes");
+  fs.mkdirSync(fixes);
+  here.engine.sessions.push(sessionOf({ id: "ses_docs", title: "Docs", directory: fixes, updated: 40 }));
+  const record = await here.start().ready();
+  await until(async () => {
+    try {
+      const answer = await request(record, "GET", "kuvo/sessions/list", undefined, headers);
+      return answer.status === 200 && answer.json.sessions?.ses_here;
+    } catch { return false; }
+  }, "The conversation list has not arrived");
+  const route = "kuvo/sessions/ses_here/mentions";
+  const suggest = async query => {
+    const answer = await request(record, "GET", `${route}?${query}`, undefined, headers);
+    assert.equal(answer.status, 200, answer.text);
+    assert.equal(offShape("GET", route, answer), null);
+    return answer.json.mentions;
+  };
+  assert.deepEqual((await suggest("for=files&q=app")).map(each => each.text), ["@app/", "@App.swift", "@src/App.swift", "@docs/app-notes.md", "@src/AppDelegate.swift", "@lib/map.ts"]);
+  assert.deepEqual((await suggest("for=files&q=readme"))[0], { text: "@api/README.md", title: "README.md", detail: "api", kind: "file", session: null });
+  assert.equal((await suggest("for=files&q=swift&limit=2")).length, 2);
+  assert.deepEqual((await suggest("for=files&q=")).map(each => each.text), ["@app/", "@api/", "@api/README.md", "@lib/map.ts", "@src/App.swift", "@src/AppDelegate.swift", "@docs/app-notes.md", "@App.swift"]);
+  assert.deepEqual((await suggest("for=agents&q=FIX")).map(each => each.title), ["Fix login", "Fixture cleanup", "Login fix", "Prefix tests", "Docs"]);
+  assert.deepEqual((await suggest("for=agents&q=fix%20l")).map(each => each.title), ["Fix login"]);
+  assert.deepEqual((await suggest("for=agents&q=&limit=3")).map(each => each.session), ["ses_fix", "ses_fixture", "ses_word"]);
+  assert.deepEqual((await suggest("for=agents&q=cafe"))[0], { text: "&Café menu", title: "Café menu", detail: "App", kind: "session", session: "ses_cafe" });
+  assert.equal((await request(record, "GET", `${route}?q=a`, undefined, headers)).status, 400);
+  assert.equal((await request(record, "GET", "kuvo/sessions/ses_none/mentions?for=files", undefined, headers)).status, 404);
+});
