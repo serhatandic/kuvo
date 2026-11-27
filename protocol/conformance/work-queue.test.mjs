@@ -3290,7 +3290,10 @@ test("a busy status migration remains readable, refuses writes, and recovers wit
   }, "The stale migration did not recover.", 20000);
   assert.equal(changed.status, "done");
   assert.equal(JSON.parse(readFileSync(path.join(queue, "model.json"), "utf8")).model, 2);
-  assert.equal(existsSync(lock), false);
+  const lockStillPresent = existsSync(lock);
+  assert.equal(lockStillPresent, false, lockStillPresent ? "Migration lock after a successful edit: " + JSON.stringify({
+    files: readdirSync(queue), model: readFileSync(path.join(queue, "model.json"), "utf8"), item: changed,
+  }) : undefined);
   assert.equal(readFileSync(path.join(queue, "before-statuses", "queues", "usr_you.json"), "utf8"), original);
 });
 
