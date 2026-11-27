@@ -670,7 +670,7 @@ keeper.listen(0, "127.0.0.1", () => console.log(keeper.address().port));
     const prop = {
       composerDrafts: { "ses_one": "draft", "ses_two": "another draft" },
       botEditsWaiting: { "bot_one": {} }, botEditOutbox: { "bot_one": {} },
-      movesUnderWay: [{ stage: "switched" }, { stage: "copying" }],
+      movesUnderWay: [{ stage: "switched", from: "mini" }, { stage: "copying" }],
       machineSignOuts: { mini: {} }, "machines.waiting": { mini: {}, tower: {} },
       projectSettings: { "ssh://mini/work": { terminal: "make shell" } },
       projectFolders: ["ssh://mini/work"], worktrees: { "ssh://mini/work/tree": {} },
@@ -706,6 +706,29 @@ keeper.listen(0, "127.0.0.1", () => console.log(keeper.address().port));
     ]);
     assert.deepEqual(readJSON(path.join(app.K, "updates/rehome/state.json")).dropped, status.dropped);
     assert.equal(fs.readFileSync(path.join(app.S, "projects.unreadable-1.json"), "utf8"), "earlier data");
+  });
+
+  for (const real of [false, true]) await t.test(`a move that had switched away from this Mac lists its conversation only where it went${real ? ", on the pinned engine" : ""}`, t => {
+    if (binary.typescript) return t.skip("The TypeScript move left the original listed (rust-released-coverage.md, beta.1 mac-moves).");
+    if (real && !process.env.KUVO_TEST_ENGINE) return t.skip("Supply the verified engine executable to delete through it.");
+    reset();
+    if (real) fs.copyFileSync(process.env.KUVO_TEST_ENGINE, path.join(app.engine, readJSON(path.join(app.release, "box.json")).engine, "opencode"));
+    const preferences = path.join(app.home, "Library/Preferences", path.basename(app.S) + ".plist");
+    // beta.1's Moves.Record: from this Mac (no `from`) to a machine, switched, its original still here.
+    const gone = "ses_e1f290557ffeEzeWbOYhplyf1n";
+    const moves = [{ kind: "chat", id: gone, sessions: [gone], to: "mini", wasPaused: false, stage: "switched" }];
+    write(preferences, `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>movesUnderWay</key><data>${
+      Buffer.from(JSON.stringify(moves)).toString("base64")}</data></dict></plist>`);
+    const source = path.join(app.S, "opencode/data/opencode/opencode.db");
+    const before = fs.readFileSync(source);
+    const { status } = move(0);
+    const sessions = db => spawnSync("/usr/bin/sqlite3", [db, "SELECT id FROM session_v2 ORDER BY id;"], { env, encoding: "utf8" }).stdout.trim().split("\n");
+    const moved = sessions(path.join(app.K, "data/opencode/opencode.db"));
+    assert.equal(moved.includes(gone), false, "the original it left here is retired");
+    assert.ok(moved.length > 0, "the other conversations came along");
+    assert.ok(!status.dropped.some(line => line.includes("hadn't finished cleaning up")));
+    // The earlier app's folder still has it, as it was.
+    assert.deepEqual(fs.readFileSync(source), before);
   });
 
   await t.test("settling the copied keys and previously imported sign-ins asks for no passwords", () => {

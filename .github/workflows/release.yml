@@ -198,10 +198,15 @@ jobs:
           esac
           (cd box && rustup target add "$TARGET")
           ./scripts/build-built.sh
-          CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-target" ./scripts/cargo-box.sh build --locked --release -j 2 --target "$TARGET" -p kuvo-box --bin kuvo-box
+          programs=(--bin kuvo-box)
+          # Native Windows signs in through its starter (Task Scheduler runs it), so its pack carries it.
+          if [[ "$TARGET" == *-pc-windows-gnullvm ]]; then programs+=(--bin kuvo-starter); fi
+          CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-target" ./scripts/cargo-box.sh build --locked --release -j 2 --target "$TARGET" -p kuvo-box "${programs[@]}"
           program="$RUNNER_TEMP/cargo-target/$TARGET/release/$executable"
           if [[ "$TARGET" != *-pc-windows-gnullvm ]]; then
             "$program" selftest --engine "$(node -p 'require("./box/src/shared/engine-pin.json").version')"
+          else
+            cp "$RUNNER_TEMP/cargo-target/$TARGET/release/kuvo-starter.exe" "$out/"
           fi
           cp "$program" "$out/$executable"
 

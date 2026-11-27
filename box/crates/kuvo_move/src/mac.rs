@@ -22,6 +22,7 @@ mod new_install;
 mod notices;
 mod paths;
 mod preferences;
+mod retire;
 pub(crate) mod processes;
 mod publication;
 mod snapshots;
@@ -297,6 +298,13 @@ fn prepare(
     files::remove_tree_synced(&work)?;
     result?;
     let counts = counts::Comparison::new(before, counts::read(&staging)?)?;
+    let moved = retire::switched_away(&preferences::read(&source)?);
+    if !moved.is_empty() {
+        let result = retire::originals(&staged_engine, &data, &work, &moved);
+        files::remove_tree_synced(&work)?;
+        result?;
+        files::sync_tree(&staging, &disk.0)?;
+    }
     let leftovers = databases
         .iter()
         .map(|file| database::leftovers(file, &map))

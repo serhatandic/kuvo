@@ -235,9 +235,7 @@ fn unpack_checked(
     if expected != actual {
         return Err(damaged());
     }
-    let binary = format!("bin/kuvo-box{}", std::env::consts::EXE_SUFFIX);
-    if !actual.contains_key(&binary)
-        || (cfg!(windows) && !actual.contains_key("bin/libunwind.dll"))
+    if !has_programs(&actual)
         || fs::read_to_string(folder.join("bin/box-version"))
             .map_err(|_| damaged())?
             .trim()
@@ -525,6 +523,18 @@ fn contents(bytes: &[u8]) -> io::Result<Contents> {
         .decode(serde_json::from_slice(bytes)?)
         .map_err(io::Error::other)?;
     serde_json::from_value(serde_json::Value::Object(record.fields)).map_err(io::Error::other)
+}
+
+/// The programs this computer runs from a release: the box, and on native
+/// Windows its runtime library and the starter Task Scheduler launches.
+const PROGRAMS: &[&str] = if cfg!(windows) {
+    &["bin/kuvo-box.exe", "bin/libunwind.dll", "bin/kuvo-starter.exe"]
+} else {
+    &["bin/kuvo-box"]
+};
+
+fn has_programs(files: &BTreeMap<String, String>) -> bool {
+    PROGRAMS.iter().all(|name| files.contains_key(*name))
 }
 
 fn names(contents: &Contents) -> io::Result<BTreeMap<String, String>> {
