@@ -60,6 +60,14 @@ const server = Bun.serve({
       return Response.json({ data: rows.map(session), cursor: { previous: null, next: null } })
     }
     const one = /^\/api\/session\/([^/]+)$/.exec(url.pathname)
+    if (one && request.method === "DELETE") {
+      // (As the engine does, the session and every row kept for it.)
+      const writable = new Database(file)
+      writable.exec("PRAGMA foreign_keys = ON")
+      const gone = writable.query("DELETE FROM session_v2 WHERE id = ?").run(decodeURIComponent(one[1])).changes
+      writable.close()
+      return Response.json(gone > 0, { status: gone > 0 ? 200 : 404 })
+    }
     if (one) {
       const row = db.query("SELECT * FROM session_v2 WHERE id = ?").get(decodeURIComponent(one[1]))
       return row ? Response.json({ data: session(row) }) : new Response("", { status: 404 })
