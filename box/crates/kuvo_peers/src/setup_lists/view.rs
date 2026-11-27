@@ -35,6 +35,23 @@ pub struct View {
 }
 
 impl View {
+    /// The Kuvo version this computer runs, as Computers lists it.
+    pub fn running_version(&self) -> Option<&str> {
+        self.local_running_version()
+    }
+
+    /// Each computer in the setup, this one first: its kind, and its system as it said it (none
+    /// where it hasn't).
+    pub fn systems(&self) -> Vec<(crate::session::ComputerKind, Option<&str>)> {
+        use crate::session::ComputerKind;
+        let here = if self.versions.is_mac { ComputerKind::Mac } else { ComputerKind::Machine };
+        let peers = self.roster.members.iter().map(|peer| {
+            let said = self.announced.get(&encode(&peer.key)).and_then(|said| said.computer.as_ref());
+            (peer.kind, said.and_then(|facts| facts.system.as_deref()))
+        });
+        std::iter::once((here, self.system.as_deref())).chain(peers).collect()
+    }
+
     pub(crate) fn local_running_version(&self) -> Option<&str> {
         self.update
             .facts

@@ -1,6 +1,7 @@
 mod agents;
 mod found;
 mod features;
+mod help;
 mod library_artifacts;
 mod marketplace;
 mod usage;
@@ -860,6 +861,7 @@ pub async fn run(
         }, limits.subscribe())),
     );
     peers.register_moves(&mut routes, engine.clone());
+    help::register(home, peers.reader(), &mut routes)?;
     routes.register::<info::Spec, _, _>(Access::Any, move |_| {
         let engine = engine.clone();
         let info = info.clone();

@@ -28,6 +28,7 @@ pub mod follow;
 pub mod gate;
 pub use kuvo_protocol::FEATURES;
 pub mod git;
+pub mod help;
 pub mod groups;
 pub mod ids;
 pub mod library;
