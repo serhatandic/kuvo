@@ -380,6 +380,7 @@ enum Command {
     RelayNote(String, String, bool, Reply<Option<String>>),
     PassedOn(String, Reply<bool>),
     ChildTask(String, Reply<Option<String>>),
+    HelperTasks(Reply<Vec<String>>),
     /// A control request about its tasks (their output, Stop): its answer's `response`.
     TaskCall(Value, Reply<Value>),
 }
@@ -537,6 +538,17 @@ impl Thread for Conversation {
         })
     }
 
+    fn stop_helpers(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async move {
+            let tasks = self.send(Command::HelperTasks).await?;
+            let calls = Calls(self.commands.downgrade());
+            for task in tasks {
+                tasks::Calls::call(&calls, json!({"subtype":"stop_task","task_id":task})).await?;
+            }
+            Ok(())
+        })
+    }
+
     fn relay_note<'a>(
         &'a self,
         child: &'a str,
@@ -638,9 +650,28 @@ struct Running {
     steered: Vec<Steered>,
     explicit_compaction: bool,
     took_prompt: bool,
-    stopping: bool,
+    stop: StopRequest,
+    auto: bool,
     /// The instructions said ahead of its message, kept as told once it took it.
     told: Option<String>,
+}
+
+enum StopRequest {
+    Running,
+    User,
+    Limit(TurnError),
+}
+impl StopRequest {
+    fn stopping(&self) -> bool {
+        !matches!(self, Self::Running)
+    }
+    fn outcome(&self) -> Option<Outcome> {
+        match self {
+            Self::Running => None,
+            Self::User => Some(Outcome::Interrupted),
+            Self::Limit(error) => Some(Outcome::Failed(error.clone())),
+        }
+    }
 }
 
 struct ChildLane {
@@ -739,6 +770,14 @@ impl Actor {
             }
             Command::Resolve(receipt, reply) => {
                 let _ = reply.send(self.resolve(receipt).await);
+            }
+            Command::HelperTasks(reply) => {
+                let _ = reply.send(Ok(self
+                    .tasks
+                    .helpers()
+                    .into_iter()
+                    .map(|helper| helper.id)
+                    .collect()));
             }
             Command::ChildTask(child, reply) => {
                 let task = self
@@ -949,7 +988,8 @@ impl Actor {
                 steered,
                 explicit_compaction,
                 took_prompt: false,
-                stopping: false,
+                stop: StopRequest::Running,
+                auto: input.auto,
                 told: None,
             });
             return Ok(());
@@ -1055,9 +1095,7 @@ impl Actor {
                         .get("claudeSession")
                         .and_then(Value::as_str)
                         .is_none_or(|id| !is_uuid(id));
-                if let Some(history) = sink.handover(&prompt.id, fresh).await? {
-                    prompt.text = format!("{history}\n\nUser message:\n{}", prompt.text);
-                }
+                sink.handover(&prompt.id, fresh).await?.apply(&mut prompt);
                 if let Some(said) = instructions_note(
                     self.state.get("claudeTold").and_then(Value::as_str),
                     &input.instructions,
@@ -1103,7 +1141,8 @@ impl Actor {
             steered: Vec::new(),
             explicit_compaction,
             took_prompt: false,
-            stopping: false,
+            stop: StopRequest::Running,
+            auto: input.auto,
             told,
         });
         if let Err(error) = pipe.input.write(message.to_string()).await {
@@ -1225,7 +1264,7 @@ impl Actor {
         let Some(active) = &mut self.running else {
             return Ok(Steer::Declined);
         };
-        if active.id != turn || active.stopping {
+        if active.id != turn || active.stop.stopping() {
             return Ok(Steer::Declined);
         }
         let pipe = self.pipe.as_mut().ok_or_else(stopped)?;
@@ -1294,11 +1333,19 @@ impl Actor {
     }
 
     async fn interrupt(&mut self, turn: &str) -> io::Result<()> {
+        self.request_stop(turn, StopRequest::User).await
+    }
+    async fn request_stop(&mut self, turn: &str, reason: StopRequest) -> io::Result<()> {
         if let Some(active) = &mut self.running
             && active.id == turn
-            && !active.stopping
         {
-            active.stopping = true;
+            if active.stop.stopping() {
+                if matches!(reason, StopRequest::User) {
+                    active.stop = reason;
+                }
+                return Ok(());
+            }
+            active.stop = reason;
             self.deadline = Some(Instant::now() + MISSED_TIMEOUT);
             if let Some(pipe) = &mut self.pipe {
                 pipe.send(json!({ "subtype":"interrupt" })).await?;
@@ -1499,19 +1546,26 @@ impl Actor {
             {
                 self.resume_known_child(call, sequence).await?;
             }
-            let events = if let Some(child) = self
+            let (events, backgrounded) = if let Some(child) = self
                 .children
                 .get_mut(call)
                 .filter(|child| sequence > child.from)
             {
                 let mut frame = message.clone();
                 frame["parent_tool_use_id"] = Value::Null;
-                child
-                    .projection
-                    .frame(&frame, &child.model, &mut child.state, &mut child.noticed)
+                let events = child.projection.frame(
+                    &frame,
+                    &child.model,
+                    &mut child.state,
+                    &mut child.noticed,
+                );
+                (events, child.projection.take_backgrounded())
             } else {
                 return Ok(true);
             };
+            for id in backgrounded {
+                mark_child_background(&mut self.children, &mut self.child_tasks, &id);
+            }
             for mut event in events {
                 if let TurnEvent::Tool {
                     id, name, state, ..
@@ -1646,14 +1700,11 @@ impl Actor {
                 }
             }
             Some("task_updated") if message["patch"]["is_backgrounded"] == true => {
-                if let Some((call, background)) =
-                    task.and_then(|task| self.child_tasks.get_mut(task))
+                if let Some(call) = task
+                    .and_then(|task| self.child_tasks.get(task))
+                    .map(|(call, _)| call.clone())
                 {
-                    *background = true;
-                    if let Some(child) = self.children.get_mut(call) {
-                        child.background = true;
-                        child.handle.in_background(true);
-                    }
+                    mark_child_background(&mut self.children, &mut self.child_tasks, &call);
                 }
             }
             Some("task_notification") => {
@@ -1723,6 +1774,9 @@ impl Actor {
             turn.projection
                 .frame(message, &turn.model, &mut self.state, &mut self.noticed);
         self.passed.extend(turn.projection.take_passed());
+        for id in turn.projection.take_backgrounded() {
+            mark_child_background(&mut self.children, &mut self.child_tasks, &id);
+        }
         // A new conversation (its first, its /clear) or one just summarized has the
         // instructions it was started with.
         let main = !message["parent_tool_use_id"].is_string();
@@ -1861,13 +1915,23 @@ impl Actor {
             turn.took_prompt = true;
         }
         if message["type"] != "result" {
-            if self.deadline.is_some() && !turn.stopping {
+            if turn.auto
+                && !turn.stop.stopping()
+                && let Some(error) = turn.projection.auto_limit(message)
+            {
+                let id = turn.id.clone();
+                return self.request_stop(&id, StopRequest::Limit(error)).await;
+            }
+            if self.deadline.is_some() && !turn.stop.stopping() {
                 self.deadline = Some(Instant::now() + MISSED_TIMEOUT);
             }
             return Ok(());
         }
         let failure = turn.projection.failure(message);
-        if failure.is_none() && !turn.stopping && acknowledged.is_some() && !turn.steered.is_empty()
+        if failure.is_none()
+            && !turn.stop.stopping()
+            && acknowledged.is_some()
+            && !turn.steered.is_empty()
         {
             self.deadline = Some(Instant::now() + MISSED_TIMEOUT);
             return Ok(());
@@ -1875,11 +1939,10 @@ impl Actor {
         if acknowledged.is_none() {
             turn.steered.clear();
         }
-        let outcome = if turn.stopping {
-            Outcome::Interrupted
-        } else {
-            failure.map_or(Outcome::Succeeded, Outcome::Failed)
-        };
+        let outcome = turn
+            .stop
+            .outcome()
+            .unwrap_or_else(|| failure.map_or(Outcome::Succeeded, Outcome::Failed));
         turn.took_prompt = true;
         self.finish(
             outcome,
@@ -1906,13 +1969,13 @@ impl Actor {
         let (mut sink, plan, is_child) = if let Some(child) = child {
             (child.handle.asks(), false, true)
         } else {
-            self.running.as_ref().filter(|turn| !turn.stopping).map_or(
-                (None, false, false),
-                |turn| {
+            self.running
+                .as_ref()
+                .filter(|turn| !turn.stop.stopping())
+                .map_or((None, false, false), |turn| {
                     let sink: Arc<dyn crate::session::AskSink> = turn.sink.clone();
                     (Some(sink), turn.plan, false)
-                },
-            )
+                })
         };
         let role = request
             .agent_type()
@@ -2092,16 +2155,18 @@ impl Actor {
         self.pending.clear();
         self.replay_caught_up().await?;
         let last = self.pipe.take().and_then(|pipe| pipe.said.last());
-        let outcome = if self.running.as_ref().is_some_and(|turn| turn.stopping) {
-            Outcome::Interrupted
-        } else {
-            Outcome::AgentExited(last.map(|line| TurnError {
-                kind: "agent".into(),
-                message: format!("Claude Code stopped: {line}"),
-                status: None,
-                limit: None,
-            }))
-        };
+        let outcome = self
+            .running
+            .as_ref()
+            .and_then(|turn| turn.stop.outcome())
+            .unwrap_or_else(|| {
+                Outcome::AgentExited(last.map(|line| TurnError {
+                    kind: "agent".into(),
+                    message: format!("Claude Code stopped: {line}"),
+                    status: None,
+                    limit: None,
+                }))
+            });
         if let Some(reply) = self.prepare.take() {
             let _ = reply.send(Err(stopped()));
         }
@@ -2109,8 +2174,10 @@ impl Actor {
     }
 
     async fn expired(&mut self) -> io::Result<()> {
-        let stopped = self.running.as_ref().is_some_and(|turn| turn.stopping);
-        if stopped && let Some(pipe) = self.pipe.take() {
+        let ending = self.running.as_ref().and_then(|turn| turn.stop.outcome());
+        if ending.is_some()
+            && let Some(pipe) = self.pipe.take()
+        {
             let _ = pipe.stop().await;
             self.tasks.gone();
             self.child_tasks.clear();
@@ -2118,16 +2185,8 @@ impl Actor {
                 child.handle.finish(Outcome::Interrupted).await?;
             }
         }
-        self.finish(
-            if stopped {
-                Outcome::Interrupted
-            } else {
-                Outcome::Succeeded
-            },
-            None,
-            Delivery::Live,
-        )
-        .await
+        self.finish(ending.unwrap_or(Outcome::Succeeded), None, Delivery::Live)
+            .await
     }
 }
 
@@ -2454,6 +2513,21 @@ struct KnownChild {
     #[serde(rename = "agentID", default, skip_serializing_if = "Option::is_none")]
     agent_id: Option<String>,
 }
+fn mark_child_background(
+    children: &mut HashMap<String, ChildLane>,
+    tasks: &mut HashMap<String, (String, bool)>,
+    id: &str,
+) {
+    for (call, background) in tasks.values_mut() {
+        if call == id {
+            *background = true;
+        }
+    }
+    if let Some(child) = children.get_mut(id) {
+        child.background = true;
+        child.handle.in_background(true);
+    }
+}
 fn task_for(call: &str, input: &Value, model: ModelRef, background: bool) -> crate::subagent::Task {
     let messages = match input["agent"].as_str() {
         Some(kind @ ("Explore" | "Plan")) => crate::subagent::Messages::None {
@@ -2462,6 +2536,7 @@ fn task_for(call: &str, input: &Value, model: ModelRef, background: bool) -> cra
         _ => crate::subagent::Messages::Parent,
     };
     crate::subagent::Task {
+        native_id: None,
         requested_model: None,
         call: call.into(),
         title: input["description"]

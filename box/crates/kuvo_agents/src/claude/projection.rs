@@ -67,6 +67,7 @@ const SYSTEM: &[&str] = &[
 pub(super) struct Projection {
     streamed: HashSet<String>,
     passed: HashSet<String>,
+    backgrounded: HashSet<String>,
     calls: HashMap<String, Call>,
     /// The streamed message's tool calls, by their block's index.
     block_tools: HashMap<u64, String>,
@@ -173,6 +174,38 @@ impl Projection {
         self.context_model.as_deref()
     }
 
+    /// Custom Auto need not wait through a maker's retry once it has said it is limited.
+    pub fn auto_limit(&mut self, frame: &Value) -> Option<TurnError> {
+        if frame["type"] == "system" && frame["subtype"] == "api_retry" {
+            match frame["error"].as_str() {
+                Some("billing_error") => {
+                    self.limit.get_or_insert(Limit {
+                        scope: LimitScope::Provider,
+                        resets_at: None,
+                        brief: false,
+                    });
+                }
+                Some("rate_limit") => {
+                    self.limit.get_or_insert(Limit {
+                        scope: LimitScope::Model,
+                        resets_at: None,
+                        brief: true,
+                    });
+                }
+                _ => {}
+            }
+        }
+        self.limit.clone().map(|limit| TurnError {
+            kind: "limit".into(),
+            message: self
+                .problem
+                .clone()
+                .unwrap_or_else(|| "Claude's API is rate limiting this model.".into()),
+            status: None,
+            limit: Some(limit),
+        })
+    }
+
     pub fn failure(&self, frame: &Value) -> Option<TurnError> {
         let succeeded =
             frame["subtype"] == "success" && frame["is_error"] != true && !self.compact_failed;
@@ -195,6 +228,7 @@ impl Projection {
                 .map(|seconds| seconds.saturating_mul(1000));
             let limit = limit.get_or_insert(Limit {
                 scope: LimitScope::Provider,
+                brief: false,
                 resets_at: None,
             });
             limit.resets_at = limit.resets_at.or(resets_at);
@@ -468,6 +502,9 @@ impl Projection {
         });
     }
 
+    pub fn take_backgrounded(&mut self) -> HashSet<String> {
+        std::mem::take(&mut self.backgrounded)
+    }
     pub fn take_passed(&mut self) -> HashSet<String> {
         std::mem::take(&mut self.passed)
     }
@@ -487,6 +524,12 @@ impl Projection {
             let Some(call) = self.calls.get(id) else {
                 continue;
             };
+            if call.name == "subagent"
+                && result["is_error"] != true
+                && structured.is_some_and(|native| native["status"] == "async_launched")
+            {
+                self.backgrounded.insert(id.into());
+            }
             if call.native == "SendMessage" && result["is_error"] != true {
                 let text = results::tool_text(&result["content"]);
                 let said = serde_json::from_str::<Value>(&text)
@@ -637,6 +680,7 @@ impl Projection {
         };
         self.limit = Some(Limit {
             scope,
+            brief: false,
             resets_at: info["resetsAt"]
                 .as_f64()
                 .map(|seconds| (seconds * 1000.0) as u64),

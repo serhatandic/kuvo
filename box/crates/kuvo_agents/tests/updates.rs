@@ -408,6 +408,7 @@ async fn a_handover_without_its_held_agent_cannot_hold_up_the_conversations_appr
                 turn: TURN.into(),
                 asks: vec!["missing".into()],
                 always: Vec::new(),
+                auto: None,
             },
         )]),
         ..Default::default()
@@ -437,6 +438,7 @@ async fn a_turn_taken_up_shows_its_ask_again_once_and_keeps_what_you_approved() 
                     action: "edit".into(),
                     patterns: vec!["b.txt".into()],
                 }],
+                auto: None,
             },
         )]),
         ..Default::default()

@@ -392,6 +392,19 @@ struct KnownSpawn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     direct: Option<bool>,
 }
+fn agent_title(path: Option<&str>) -> Option<String> {
+    let last = path?
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .next_back()?;
+    let words = last
+        .split(['_', '-'])
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = words.trim().chars();
+    Some(chars.next()?.to_uppercase().chain(chars).collect())
+}
 fn known_spawn(state: &VendorState, native: &str) -> Option<KnownSpawn> {
     serde_json::from_value(state.get("codexSubagents")?.get(native)?.clone()).ok()
 }
@@ -955,12 +968,10 @@ impl Actor {
         self.ensure_thread(&start.model, &instructions, &sink, cancel)
             .await?;
         let mut prompt = prompt;
-        if let Some(prompt) = &mut prompt
-            && let Some(history) = sink
-                .handover(&prompt.id, previous.is_none() || previous != self.native)
+        if let Some(prompt) = &mut prompt {
+            sink.handover(&prompt.id, previous.is_none() || previous != self.native)
                 .await?
-        {
-            prompt.text = format!("{history}\n\nUser message:\n{}", prompt.text);
+                .apply(prompt);
         }
         let mut active = Active {
             id: id.clone(),
@@ -1731,10 +1742,15 @@ impl Actor {
                         active.lane.tool_start(
                             id,
                             "subagent",
-                            json!({"description":"A spawned agent's task","background":true}),
+                            json!({"description":agent_title(item["agentPath"].as_str()).unwrap_or_else(||"A spawned agent's task".into()),"background":true}),
                         );
                     }
                     self.link_spawned(native, Some(id), sequence).await?;
+                    if let Some(model) = item["model"].as_str().filter(|model| !model.is_empty())
+                        && let Some(child) = self.children.get(native)
+                    {
+                        child.handle.event(TurnEvent::RanOn(model.into())).await?;
+                    }
                     if let Some(active) = &mut self.active {
                         active.lane.tool_succeeded(
                             id,
@@ -1807,6 +1823,7 @@ impl Actor {
         let handle = active
             .sink
             .subagent(crate::subagent::Task {
+                native_id: None,
                 requested_model: None,
                 call: call.clone(),
                 title: input["description"]
