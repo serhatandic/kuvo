@@ -203,6 +203,21 @@ pub fn sync_dir(folder: &Path) -> io::Result<()> {
     File::open(folder)?.sync_all()
 }
 
+/// Flushes everything written to the file system `path` is on, in one call where the system has
+/// one (Linux's `syncfs`). False where it hasn't: the caller flushes each file instead.
+pub fn sync_file_system(path: &Path) -> io::Result<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        rustix::fs::syncfs(File::open(path)?)?;
+        Ok(true)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        Ok(false)
+    }
+}
+
 /// Kept for the old shell launcher protocol, which identifies owners by command line.
 pub fn launcher_runs(pid: u32) -> io::Result<bool> {
     let line = if cfg!(target_os = "linux") {

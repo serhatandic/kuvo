@@ -29,6 +29,29 @@ pub const MAX_PACK: u64 = 100_000_000;
 const MAX_EXPANDED: u64 = 500_000_000;
 const DAMAGED: &str = "The release's files aren't what it says.";
 
+/// COMPAT(0.7 files): a Kuvo Code 0.7 Mac whose phone link is on copies its own bridge over
+/// `bin/kuvo-link.js` (`cat >"$f.new" && mv -f "$f.new" "$f"`) and runs its `setup`, which points
+/// the computer's link at that Mac's relay and name and starts a bridge as this computer. With a
+/// folder in the copy's place, the copy fails before anything is written and the Mac goes no
+/// further; the rest of its visit is as before. Goes on the user's word, once no Mac from before
+/// 1.0 connects.
+#[cfg(unix)]
+pub(crate) fn keep_bridge_place(bin: &Path) -> io::Result<()> {
+    let place = bin.join("kuvo-link.js.new");
+    match fs::symlink_metadata(&place) {
+        Ok(meta) if meta.is_dir() => return Ok(()),
+        Ok(_) => files::remove_file_synced(&place)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    files::create_private_dirs(&place)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn keep_bridge_place(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Contents {
@@ -186,6 +209,7 @@ fn prepare_pack(
     if !bin.join(".kuvo-boot").exists() {
         files::write_secret(&bin.join(".kuvo-boot"), format!("{release}\n").as_bytes())?;
     }
+    keep_bridge_place(&bin)?;
     let receipt = json!({
         "formatVersion": 1,
         "version": reference.version,
@@ -235,9 +259,7 @@ fn unpack_checked(
     if expected != actual {
         return Err(damaged());
     }
-    let binary = format!("bin/kuvo-box{}", std::env::consts::EXE_SUFFIX);
-    if !actual.contains_key(&binary)
-        || (cfg!(windows) && !actual.contains_key("bin/libunwind.dll"))
+    if !has_programs(&actual)
         || fs::read_to_string(folder.join("bin/box-version"))
             .map_err(|_| damaged())?
             .trim()
@@ -525,6 +547,18 @@ fn contents(bytes: &[u8]) -> io::Result<Contents> {
         .decode(serde_json::from_slice(bytes)?)
         .map_err(io::Error::other)?;
     serde_json::from_value(serde_json::Value::Object(record.fields)).map_err(io::Error::other)
+}
+
+/// The programs this computer runs from a release: the box, and on native
+/// Windows its runtime library and the starter Task Scheduler launches.
+const PROGRAMS: &[&str] = if cfg!(windows) {
+    &["bin/kuvo-box.exe", "bin/libunwind.dll", "bin/kuvo-starter.exe"]
+} else {
+    &["bin/kuvo-box"]
+};
+
+fn has_programs(files: &BTreeMap<String, String>) -> bool {
+    PROGRAMS.iter().all(|name| files.contains_key(*name))
 }
 
 fn names(contents: &Contents) -> io::Result<BTreeMap<String, String>> {

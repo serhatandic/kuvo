@@ -67,7 +67,8 @@ pub(super) fn append(
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|value| value["stage"] == "switched")
+        // (One that left this Mac is finished by the move: its original goes, `retire`.)
+        .filter(|value| value["stage"] == "switched" && !value["from"].is_null())
         .count();
     match moves {
         0 => {}
@@ -148,4 +149,32 @@ pub(super) fn append(
         }
     }
     Ok(())
+}
+
+/// Sessions with a damaged detail (their model, summary, saved permissions or the like) that the
+/// move left out so the rest of each could come along.
+pub(super) fn damaged_sessions(names: &[String], dropped: &mut Vec<String>) {
+    match names {
+        [] => {}
+        [_] => dropped.push(format!("A session had damaged details (such as its model or summary), which were left out: {}. Its conversation comes along.", quoted(names))),
+        _ => dropped.push(format!("{} sessions had damaged details (such as their model or summary), which were left out: {}. Their conversations come along.", names.len(), quoted(names))),
+    }
+}
+
+/// Sessions Kuvo couldn't read at all, left in the earlier app's folder.
+pub(super) fn unreadable_sessions(names: &[String], dropped: &mut Vec<String>) {
+    match names {
+        [] => {}
+        [_] => dropped.push(format!("A session couldn't be read, so it wasn't brought along: {}. It's still in the earlier Kuvo Code's folder.", quoted(names))),
+        _ => dropped.push(format!("{} sessions couldn't be read, so they weren't brought along: {}. They're still in the earlier Kuvo Code's folder.", names.len(), quoted(names))),
+    }
+}
+
+/// Up to three names in quotes, and how many more.
+fn quoted(names: &[String]) -> String {
+    let shown: Vec<_> = names.iter().take(3).map(|name| format!("“{name}”")).collect();
+    match names.len().saturating_sub(shown.len()) {
+        0 => shown.join(", "),
+        more => format!("{} and {more} more", shown.join(", ")),
+    }
 }

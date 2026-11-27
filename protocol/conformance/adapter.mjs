@@ -111,12 +111,19 @@ export async function until(check, why, timeout = 10000, interval = 15) {
   }
 }
 
-/** The runtime belongs beside the native Windows executable in every release fixture. */
+/** The runtime and the starter belong beside the native Windows executable in every release fixture. */
 export function windowsRuntimeFiles(binary) {
   if (process.platform !== "win32" || binary.typescript) return {};
-  const file = path.join(path.dirname(binary.file), "libunwind.dll");
-  // Older test binaries linked it statically; the unsigned gnullvm suite stages the real DLL.
-  return { "bin/libunwind.dll": fs.existsSync(file) ? fs.readFileSync(file) : Buffer.from("static runtime fixture") };
+  // Older test binaries linked the runtime statically; the unsigned gnullvm suite stages the real
+  // files. Release fixtures never run the starter, so a stand-in is enough without one.
+  const beside = (name, standIn) => {
+    const file = path.join(path.dirname(binary.file), name);
+    return fs.existsSync(file) ? fs.readFileSync(file) : Buffer.from(standIn);
+  };
+  return {
+    "bin/libunwind.dll": beside("libunwind.dll", "static runtime fixture"),
+    "bin/kuvo-starter.exe": beside("kuvo-starter.exe", "starter fixture"),
+  };
 }
 
 export function boxBinary(value = process.env.KUVO_BOX_BIN) {

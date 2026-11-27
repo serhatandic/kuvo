@@ -1132,25 +1132,9 @@ impl BoxClient {
         Ok(ComputerRename::Legacy { name: crate::client::decode::<Named>(&response)?.name })
     }
 
-    /// Checks the signed rename receipt through a current Box in the same setup.
-    pub fn computer_name_save(&self, save: &ComputerNameSave) -> Result<ComputerNameSave> {
-        let response = self.send(&Request::post("kuvo/computers/name-save", serde_json::json!({ "save": save })))?;
-        if response.status == 409
-            && let Ok(receipt) = serde_json::from_slice::<ComputerNameSave>(&response.body)
-        {
-            return Ok(receipt);
-        }
-        crate::client::decode(&response)
-    }
-
     /// Reads backup health over either paired transport without disclosing local paths or keys.
     pub fn computer_backup_status(&self) -> Result<ComputerBackupStatus> {
         self.get("kuvo/box/backups/status")
-    }
-
-    /// Removes one of your machines, as `rename_computer` renames it.
-    pub fn remove_computer(&self, key: &str) -> Result<()> {
-        self.done(&Request::delete(format!("kuvo/computers/{}", segment(key))))
     }
 
     /// Removes one of your computers from your setup, as its `removal` allows: unlinked, or unlinked
@@ -1198,12 +1182,8 @@ impl BoxClient {
         Ok(self.value::<Tried>(&Request::post("kuvo/computers/add", serde_json::json!({ "destination": destination, "credentials": credentials })))?.tried)
     }
 
-    /// Creates a single-use installer code through the current primary.
-    pub fn computer_installer_code(&self) -> Result<ComputerInstallerCode> {
-        self.computer_installer_code_with_credentials(&[])
-    }
-
-    /// Creates a code that can copy the explicitly chosen sign-ins and keys.
+    /// Creates a single-use installer code through the current primary, one that can copy the
+    /// explicitly chosen sign-ins and keys (none: an empty list).
     pub fn computer_installer_code_with_credentials(&self, credentials: &[String]) -> Result<ComputerInstallerCode> {
         self.value(&Request::post("kuvo/computers/add/code", serde_json::json!({ "credentials": credentials })))
     }
@@ -1507,11 +1487,6 @@ mod computer_action_tests {
                 ("PATCH", "kuvo/computers/peer") => (202, pending),
                 ("PATCH", "kuvo/computers/old") => (200, json!({ "name": "Original Box" })),
                 ("PATCH", "kuvo/computers/refused") => (409, json!({ "message": "A rename is already waiting." })),
-                ("POST", "kuvo/computers/name-save") => {
-                    assert_eq!(request.body, Some(json!({ "save": pending })));
-                    (409, json!({ "setup": "setup", "epoch": 2, "operation": "operation", "proof": { "d": "document", "s": "signature" },
-                        "status": "interrupted", "message": "Leadership changed." }))
-                }
                 ("POST", "kuvo/setup/handover") => {
                     assert_eq!(request.body, Some(json!({ "primary": "peer", "epoch": 2 })));
                     (202, json!({ "primary": "peer", "epoch": 3 }))
@@ -1527,15 +1502,12 @@ mod computer_action_tests {
     }
 
     #[test]
-    fn computer_actions_keep_pending_and_interrupted_receipts() {
+    fn computer_actions_keep_pending_receipts() {
         let client = BoxClient::new(ActionBox);
         let ComputerRename::Shared { name: None, save } = client.rename_computer_with_receipt("peer", "New name").unwrap() else {
             panic!("expected pending shared rename");
         };
         assert_eq!(save.status, NameSaveStatus::Pending);
-        let interrupted = client.computer_name_save(&save).unwrap();
-        assert_eq!(interrupted.status, NameSaveStatus::Interrupted);
-        assert_eq!(interrupted.operation, save.operation);
         assert_eq!(client.rename_computer_with_receipt("old", "Original Box").unwrap(),
             ComputerRename::Legacy { name: "Original Box".into() });
         assert!(matches!(client.rename_computer_with_receipt("refused", "Refused"), Err(Error::Refused(_))));

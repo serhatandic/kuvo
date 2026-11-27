@@ -107,6 +107,8 @@ def snapshot(output, root, runner, config, wsl, binary=None):
             engine = "Packages/OpenCodeKit/Sources/OpenCodeKit/Engine/RemoteEngine.swift"
             for tag in ("v0.7.2", "v0.8.0-beta.1"):
                 tagged_files = [link, engine]
+                if tag == "v0.7.2":
+                    tagged_files.append("KuvoCode/Stores/PhoneLink.swift")
                 if tag == "v0.8.0-beta.1":
                     tagged_files += ["Packages/OpenCodeKit/Sources/OpenCodeKit/OpenCodeKit.swift",
                                      "KuvoCode/Stores/MachineBox.swift"]
@@ -122,6 +124,9 @@ def snapshot(output, root, runner, config, wsl, binary=None):
             if not wsl:
                 dll = binary.with_name("libunwind.dll")
                 tar.add(dll, arcname=".windows-checks/libunwind.dll", recursive=False)
+                starter = binary.with_name("kuvo-starter.exe")
+                if starter.is_file():
+                    tar.add(starter, arcname=".windows-checks/kuvo-starter.exe", recursive=False)
         tar.addfile(tarfile.TarInfo(".windows-checks/ready"))
 
 

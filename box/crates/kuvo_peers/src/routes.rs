@@ -52,6 +52,23 @@ const ENGINE_NOT_READY: &str = "The engine isn’t running.";
 const CONVERSATION_NOT_READY: &str = "The conversation’s engine isn’t answering.";
 const CONVERSATION_GONE: &str = "That conversation isn’t there any more.";
 
+/// Plan service IDs and their display titles, grouped by the owning computer.
+pub type LimitServices = std::collections::BTreeMap<String, Vec<(String, String)>>;
+
+#[derive(Clone)]
+pub struct ComputerLimits {
+    read: std::sync::Arc<dyn Fn() -> LimitServices + Send + Sync>,
+    changes: tokio::sync::watch::Receiver<u64>,
+}
+impl ComputerLimits {
+    pub fn new(read: impl Fn() -> LimitServices + Send + Sync + 'static, changes: tokio::sync::watch::Receiver<u64>) -> Self {
+        Self { read: std::sync::Arc::new(read), changes }
+    }
+    fn listed(source: Option<&Self>) -> LimitServices {
+        source.map(|source| (source.read)()).unwrap_or_default()
+    }
+}
+
 pub fn register(
     registry: &mut Registry,
     peers: Reader,
@@ -62,6 +79,7 @@ pub fn register(
     + Send
     + Sync
     + 'static,
+    limits: Option<ComputerLimits>,
 ) {
     crate::moves::register(registry, &peers);
     follow::<get_kuvo_setup_sessions_events::Spec>(
@@ -113,11 +131,13 @@ pub fn register(
         None,
     );
     let listed = listing.clone();
-    follow::<get_kuvo_computers_events::Spec>(
+    let plan_services = limits.clone();
+    follow_with_changes::<get_kuvo_computers_events::Spec>(
         registry,
         &peers,
-        move |view, now| Some(computers(view, now, listed())),
+        move |view, now| Some(computers(view, now, listed(), &ComputerLimits::listed(plan_services.as_ref()))),
         None,
+        limits.as_ref().map(|source| source.changes.clone()),
     );
     read::<get_kuvo_notices::Spec>(registry, &peers, |view, now| Some(view.notices(now)));
     let state = peers.clone();
@@ -134,7 +154,7 @@ pub fn register(
         },
     );
     read::<get_kuvo_computers::Spec>(registry, &peers, move |view, now| {
-        Some(computers(view, now, listing()))
+        Some(computers(view, now, listing(), &ComputerLimits::listed(limits.as_ref())))
     });
     read::<get_kuvo_setup_waiting_counts::Spec>(registry, &peers, View::waiting_counts);
 
@@ -233,6 +253,19 @@ pub(crate) fn follow<R>(
     R: JsonStatus<200> + kuvo_protocol::RouteSpec<Body = ()> + 'static,
     <R as JsonStatus<200>>::Body: Clone + PartialEq + Send + 'static,
 {
+    follow_with_changes::<R>(registry, peers, snapshot, refuse_initial, None);
+}
+
+fn follow_with_changes<R>(
+    registry: &mut Registry,
+    peers: &Reader,
+    snapshot: impl Fn(&View, Millis) -> Option<<R as JsonStatus<200>>::Body> + Clone + Send + Sync + 'static,
+    refuse_initial: Option<&'static str>,
+    changes: Option<tokio::sync::watch::Receiver<u64>>,
+) where
+    R: JsonStatus<200> + kuvo_protocol::RouteSpec<Body = ()> + 'static,
+    <R as JsonStatus<200>>::Body: Clone + PartialEq + Send + 'static,
+{
     let peers = peers.clone();
     registry.register::<R, _, _>(Access::Any, move |_| {
         let initial = snapshot(&peers.view(), peers.now());
@@ -241,16 +274,22 @@ pub(crate) fn follow<R>(
         } else {
             let snapshot = snapshot.clone();
             let states = stream::unfold(
-                (peers.clone(), Some(initial), None),
-                move |(mut peers, mut initial, mut before)| {
+                (peers.clone(), Some(initial), None, changes.clone()),
+                move |(mut peers, mut initial, mut before, mut changes)| {
                     let snapshot = snapshot.clone();
                     async move {
                         loop {
                             let next = if let Some(first) = initial.take() {
                                 first
                             } else {
-                                if peers.changed().await.is_err() {
-                                    return None;
+                                tokio::select! {
+                                    result = peers.changed() => if result.is_err() { return None; },
+                                    result = async {
+                                        match &mut changes {
+                                            Some(changes) => changes.changed().await,
+                                            None => std::future::pending().await,
+                                        }
+                                    } => if result.is_err() { changes = None; },
                                 }
                                 snapshot(&peers.view(), peers.now())
                             };
@@ -261,7 +300,7 @@ pub(crate) fn follow<R>(
                                 continue;
                             }
                             before = Some(next.clone());
-                            return Some((JsonLine::<R, 200>::new(next), (peers, initial, before)));
+                            return Some((JsonLine::<R, 200>::new(next), (peers, initial, before, changes)));
                         }
                     }
                 },
@@ -509,6 +548,7 @@ fn computers(
     view: &View,
     now: Millis,
     listing: crate::manage::Listing,
+    services: &LimitServices,
 ) -> get_kuvo_computers::Status200 {
     let crate::manage::Listing {
         wipe_pending: pending_wipes,
@@ -608,6 +648,11 @@ fn computers(
     }
     let manage = crate::manage::Manage::new(&manage, view, &here.name, now);
     for row in &mut rows {
+        let plans = if row.here.is_some() { services.get("here").or_else(|| services.get(&row.key)) } else { services.get(&row.key) };
+        if let Some(plans) = plans {
+            row.limits = plans.iter().map(|(id, _)| id.clone()).collect();
+            row.limit_services = plans.iter().map(|(id, title)| GetKuvoComputersStatus200ComputersItemLimitServicesItem { id: id.clone(), title: title.clone() }).collect();
+        }
         row.actions = manage.actions(
             &crate::manage::Row {
                 key: &row.key,
