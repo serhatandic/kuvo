@@ -1,7 +1,7 @@
 // The actual settings routes, with a private home and the same stored records on both boxes.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { bench } from "./bench.mjs";
@@ -11,6 +11,9 @@ import { sessionOf } from "./engine.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
 
 const row = (page, id) => page.groups.flatMap(g => g.rows).find(r => r.id === id);
+// A coding agent's conversations here, as their store keeps them.
+const kept = (box, id) => JSON.parse(readFileSync(path.join(box.home,"agents","sessions",id,"session.json"),"utf8"));
+const keptAll = box => { const root=path.join(box.home,"agents","sessions"); return existsSync(root) ? readdirSync(root).filter(id=>existsSync(path.join(root,id,"session.json"))).map(id=>kept(box,id)) : []; };
 const rev = fields => createHash("sha256").update(JSON.stringify(fields)).digest("base64url").slice(0,16);
 
 test("settings lists sections and keeps the conversation threshold with its own revision", async t => {
@@ -160,12 +163,11 @@ test("Permissions keeps a rule without rewriting an unrelated rule, and refuses 
 
 // The user's 0.8 scope changed after the TypeScript reference: Rust omits Auto everywhere.
 test("a saved Auto session reads as Ask First without changing its saved mode", {skip:boxBinary().typescript}, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await bench(t, { agents: true });
   const box = await computer("Auto postponed");
   write(path.join(box.home,"box","approval.json"),'{"last":"auto","fullAccess":false}');
   write(path.join(box.home,"box","opencode.json"),'{}');
-  const session = {...sessionOf({id:"ses_oldAuto",directory:box.home}),metadata:{kuvo:{approval:"auto",applied:"auto"}},permissions:[]};
-  box.engine.sessions.push(session);
+  box.agents.seed("ses_oldAuto",{directory:box.home,metadata:{kuvo:{approval:"auto",applied:"auto"}},permissions:[]});
   const ask = box.connect(await box.start().ready());
   const here=await ask("GET","kuvo/approval");
   assert.equal(here.status,200,here.text);
@@ -182,11 +184,11 @@ test("a saved Auto session reads as Ask First without changing its saved mode", 
   assert.equal(saved.json.approval,"askFirst");
   assert.equal(saved.json.effective,"askFirst");
   assert.equal(saved.json.held,undefined);
-  assert.equal(session.metadata.kuvo.approval,"auto");
+  assert.equal(kept(box,"ses_oldAuto").metadata.kuvo.approval,"auto");
   assert.equal(JSON.parse(readFileSync(path.join(box.home,"box","approval.json"),"utf8")).last,"auto");
   const created=await ask("POST","kuvo/sessions",{title:"New conversation",chat:true});
   assert.equal(created.status,200,created.text);
-  const newSession=box.engine.sessions.find(s=>s.title==="New conversation");
+  const newSession=keptAll(box).find(s=>s.title==="New conversation");
   assert.equal(newSession.metadata.kuvo.approval,"askFirst");
   assert.equal(newSession.metadata.kuvo.applied,"askFirst");
   const sandbox=await ask("GET","kuvo/sandbox");
@@ -429,7 +431,7 @@ test("Vault Settings forms never return values and edits keep the empty secret u
   }
 });
 test("Archived Sessions publishes owner menus and checks a remote change again on its computer", {timeout:90000}, async t => {
-  const {computer,leases}=await bench(t);
+  const {computer,leases}=await bench(t,{agents:true});
   const main = await computer("Studio");
   const peerBinary=process.env.KUVO_CONFORMANCE_SETTINGS_PEER_BIN?boxBinary(process.env.KUVO_CONFORMANCE_SETTINGS_PEER_BIN):boxBinary();
   const other = await computer("Lab",peerBinary);
@@ -442,9 +444,8 @@ test("Archived Sessions publishes owner menus and checks a remote change again o
   await until(()=>leases.leaseFor(original.json.setup),"The main computer did not claim a relay lease.");
   const joined=await other.join(invite.json.code);
   assert.equal(joined.code,0,joined.log);
-  const session=sessionOf({id:"ses_archive_owner",title:"Archived on Lab"});
-  session.metadata={"kuvo.archived":true};
-  other.engine.sessions.push(session);
+  const session={id:"ses_archive_owner",title:"Archived on Lab"};
+  other.agents.seed(session.id,{title:session.title,metadata:{"kuvo.archived":true}});
   const far = other.connect(await other.start().ready());
   const theirs=await far("GET","kuvo/setup");
   const peer=theirs.json.you.key;
@@ -476,7 +477,7 @@ test("Archived Sessions publishes owner menus and checks a remote change again o
 test("a paired device's change to an archived conversation on another computer is decided there once", {
   timeout:120000, skip:!hasWire()&&"Build the reference Noise fixture",
 }, async t => {
-  const {computer,leases,relay}=await bench(t);
+  const {computer,leases,relay}=await bench(t,{agents:true});
   const main=await computer("Studio");
   const other=await computer("Lab");
   const near=main.connect(await main.start().ready());
@@ -486,9 +487,8 @@ test("a paired device's change to an archived conversation on another computer i
   await until(()=>leases.leaseFor(setup),"The main computer did not claim a relay lease.");
   const joined=await other.join(invite.json.code);
   assert.equal(joined.code,0,joined.log);
-  const session=sessionOf({id:"ses_archive_paired",title:"Archived on Lab"});
-  session.metadata={"kuvo.archived":true};
-  other.engine.sessions.push(session);
+  const session={id:"ses_archive_paired",title:"Archived on Lab"};
+  other.agents.seed(session.id,{title:session.title,metadata:{"kuvo.archived":true}});
   const far=other.connect(await other.start().ready());
   const peer=(await far("GET","kuvo/setup")).json.you.key;
   await until(async()=>(await near("GET","kuvo/computers")).json.computers.find(each=>each.key===peer)?.features?.includes("data.scoped-forward"),
@@ -501,7 +501,7 @@ test("a paired device's change to an archived conversation on another computer i
   const operation={"x-kuvo-operation":"laptop-unarchive"};
   const restored=await perform(laptop.ask,"archived",copied,"unarchive",undefined,operation);
   assert.equal(restored.status,200,JSON.stringify(restored.json));
-  await until(()=>!other.engine.sessions.find(each=>each.id===session.id).metadata?.["kuvo.archived"],"Lab did not unarchive its conversation.");
+  await until(()=>!kept(other,session.id).metadata?.["kuvo.archived"],"Lab did not unarchive its conversation.");
   // Lab keeps its decision where a move carries it.
   const file=createHash("sha256").update(JSON.stringify(["scoped-forward",setup,"laptop-unarchive"])).digest("base64url")+".json";
   const decision=JSON.parse(readFileSync(path.join(other.home,"run","owned-data","mutations",file),"utf8"));
