@@ -1137,11 +1137,6 @@ impl BoxClient {
         self.get("kuvo/box/backups/status")
     }
 
-    /// Removes one of your machines, as `rename_computer` renames it.
-    pub fn remove_computer(&self, key: &str) -> Result<()> {
-        self.done(&Request::delete(format!("kuvo/computers/{}", segment(key))))
-    }
-
     /// Removes one of your computers from your setup, as its `removal` allows: unlinked, or unlinked
     /// and wiped (`wipe`: now where it's reached, else the next time it is). How that stands, as the
     /// box says it, with its reinstall offer where this computer's last setup is wiped.
@@ -1187,12 +1182,8 @@ impl BoxClient {
         Ok(self.value::<Tried>(&Request::post("kuvo/computers/add", serde_json::json!({ "destination": destination, "credentials": credentials })))?.tried)
     }
 
-    /// Creates a single-use installer code through the current primary.
-    pub fn computer_installer_code(&self) -> Result<ComputerInstallerCode> {
-        self.computer_installer_code_with_credentials(&[])
-    }
-
-    /// Creates a code that can copy the explicitly chosen sign-ins and keys.
+    /// Creates a single-use installer code through the current primary, one that can copy the
+    /// explicitly chosen sign-ins and keys (none: an empty list).
     pub fn computer_installer_code_with_credentials(&self, credentials: &[String]) -> Result<ComputerInstallerCode> {
         self.value(&Request::post("kuvo/computers/add/code", serde_json::json!({ "credentials": credentials })))
     }
