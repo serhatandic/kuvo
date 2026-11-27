@@ -473,6 +473,8 @@ function followRelease(options: FleetOptions): void {
     return;
   }
   if (!next) return repairPull(options, now);
+  // (One just kept is checked first, off the request loop: not fetched again meanwhile.)
+  if (next.onward && heldFolders.some(folder => packChecking.has(folder))) return;
   // (A main's own Rust pack: only its signed address has it.)
   const source = next.onward && !next.peer ? { ...next, peer: "" } : sourcesFor(next, now)[0];
   if (source && !tried.has(tryKey(source.peer, source.version, source.sha256))) beginPull(source, options, now);
