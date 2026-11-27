@@ -92,12 +92,13 @@ fn run() -> Outcome {
             args,
         )?)),
         #[cfg(unix)]
-        Command::PreserveBeforeRust { check: true } => {
-            kuvo_setup::backup::ready_for_rust(&named_home()?)?;
-            Ok(ExitCode::SUCCESS)
-        }
-        Command::PreserveBeforeRust { check: false } => {
-            kuvo_setup::backup::Backups::new(named_home()?).preserve_before_rust()?;
+        Command::PreserveBeforeRust { check } => {
+            let home = named_home()?;
+            if check {
+                kuvo_setup::backup::ready_for_rust(&home)?;
+            } else {
+                kuvo_setup::backup::Backups::new(home).preserve_before_rust()?;
+            }
             Ok(ExitCode::SUCCESS)
         }
         Command::Labels(args) => kuvo_work::label_restore::run(args),
