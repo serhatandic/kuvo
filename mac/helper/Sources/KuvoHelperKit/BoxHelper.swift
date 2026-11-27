@@ -221,7 +221,8 @@ public final class BoxHelper {
                 case "uncopy":
                     try move.uncopy()
                 case "clear":
-                    say(["kept": try move.clearLeftovers()])
+                    let cleared = try move.clearLeftovers()
+                    say(["aside": cleared.aside, "setAside": cleared.setAside, "kept": cleared.kept])
                     exit(0)
                 case "back":
                     // Kuvo Code itself is given every key: never one signed ad hoc (anything could be),
