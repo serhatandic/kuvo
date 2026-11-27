@@ -119,10 +119,9 @@ pub enum Command<'a> {
     HelperHandOver,
     /// `box labels …`, read by the label restore.
     Labels(&'a [OsString]),
-    /// The one switch from a TypeScript beta: `check` only asks whether this
-    /// home can be switched, before anything is stopped.
+    /// The one switch from a TypeScript beta: its rollback copy.
     #[cfg(unix)]
-    PreserveBeforeRust { check: bool },
+    PreserveBeforeRust(BeforeRust),
     /// A release checks that it carries the engine it names.
     Selftest {
         engine: &'a str,
@@ -172,6 +171,18 @@ pub enum Refusal {
     Plain(String),
 }
 
+/// The steps of the switch's rollback copy, in the order the keeper runs them.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BeforeRust {
+    /// Whether this home can be switched, before anything is stopped.
+    Check,
+    /// Most of the copy, made while the beta still answers.
+    Prepare,
+    /// The copy finished with the beta stopped, and published.
+    Copy,
+}
+
 const USAGE: &str = "usage: kuvo-box serve | keep [select <release> | handover | pause | off] | install --join | installer-recovery issue|apply | box seed | uninstall [--check] | wipe-member | route [--internal [path]] | route-to (set KUVO_HOME)";
 pub const REHOME_USAGE: &str = "usage: kuvo-box rehome <root> --status | --resume | --settle | --sign-ins | --back | --new [--check | --release <folder> [--keeps-awake on|off]] | --run --app <bundle> --release <folder> --engine <folder>";
 pub const INSTALL_STATUS_USAGE: &str =
@@ -214,10 +225,14 @@ impl<'a> Command<'a> {
                 name: &args[3],
             }),
             #[cfg(unix)]
-            [Some("preserve-before-rust")] => Ok(Self::PreserveBeforeRust { check: false }),
+            [Some("preserve-before-rust")] => Ok(Self::PreserveBeforeRust(BeforeRust::Copy)),
             #[cfg(unix)]
             [Some("preserve-before-rust"), Some("--check")] => {
-                Ok(Self::PreserveBeforeRust { check: true })
+                Ok(Self::PreserveBeforeRust(BeforeRust::Check))
+            }
+            #[cfg(unix)]
+            [Some("preserve-before-rust"), Some("--prepare")] => {
+                Ok(Self::PreserveBeforeRust(BeforeRust::Prepare))
             }
             [Some("box"), Some("labels"), ..] => Ok(Self::Labels(&args[2..])),
             [Some("selftest"), Some("--engine"), Some(engine)] => Ok(Self::Selftest { engine }),

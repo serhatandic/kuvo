@@ -1330,6 +1330,44 @@ fn browser_only_app_gets_a_home_without_copying_the_browser_profile() {
     assert_eq!(snapshot(&app.source), before);
 }
 
+/// The move says "Your history comes along": the panel's sites are the browser's, once.
+#[test]
+fn the_earlier_panel_browsers_history_comes_along() {
+    let root = tempfile::tempdir().unwrap();
+    let app = staged_release(root.path());
+    // Dates in seconds since 2001, as the app's encoder wrote them.
+    put(
+        &app.source.join("Browser/history.json"),
+        br#"[{"host":"github.com","url":"https://github.com/","title":"GitHub","visits":4,"lastVisit":785000000.5},
+            {"host":"","url":"https://broken/","title":"","visits":1,"lastVisit":1},
+            {"host":"docs.rs","url":"https://docs.rs/serde","title":"serde","visits":1.4,"lastVisit":785000100}]"#,
+    );
+    put(&app.source.join("Browser/Profile/Cookies"), b"never carried");
+    let outcome = publish(&app, |_| {});
+    assert_eq!(
+        outcome.exit_code(),
+        0,
+        "{}",
+        serde_json::to_value(outcome).unwrap()
+    );
+    let kept: serde_json::Value =
+        serde_json::from_slice(&fs::read(app.destination.join("browser/history.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        kept,
+        serde_json::json!({"sites": [
+            {"host":"github.com","url":"https://github.com/","title":"GitHub","visits":4,"lastVisit":1_763_307_200_500_i64},
+            {"host":"docs.rs","url":"https://docs.rs/serde","title":"serde","visits":1,"lastVisit":1_763_307_300_000_i64},
+        ]})
+    );
+    let took: serde_json::Value =
+        serde_json::from_slice(&fs::read(app.destination.join("browser/app-data-read")).unwrap())
+            .unwrap();
+    assert_eq!(took["sites"], 2);
+    assert_eq!(took["from"], app.source.to_str().unwrap());
+    assert!(!app.destination.join("browser/Profile").exists());
+}
+
 #[test]
 fn an_external_writer_is_named_and_left_running_until_it_closes_the_file() {
     let root = tempfile::tempdir().unwrap();
