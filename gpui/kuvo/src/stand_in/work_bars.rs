@@ -87,11 +87,13 @@ impl WorkBars {
     pub fn of(&self, session: &str) -> Value {
         let mut work = self.background.get(session).cloned().unwrap_or_else(|| json!({ "commands": [], "subagents": [] }));
         if let Some(rows) = work["subagents"].as_array().filter(|rows| !rows.is_empty()) {
-            let asking = rows.iter().filter(|row| row["asking"] == true).count();
-            let sessions = rows.iter().map(|row| json!({
+            // (Its subagents after the sessions it was given, as a box lists them together.)
+            let mut sessions = work["activity"]["sessions"].as_array().cloned().unwrap_or_default();
+            sessions.extend(rows.iter().map(|row| json!({
                 "session": row["session"], "title": row["title"].as_str().unwrap_or("Subagent"),
                 "state": if row["asking"] == true { "asking" } else { "working" }, "subagent": true,
-            })).collect::<Vec<_>>();
+            })));
+            let asking = sessions.iter().filter(|row| row["state"] == "asking").count();
             work["activity"] = json!({ "working": sessions.len() - asking, "asking": asking, "sessions": sessions });
         }
         work

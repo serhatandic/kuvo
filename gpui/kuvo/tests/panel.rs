@@ -741,7 +741,9 @@ fn a_side_chat_asks_aside_follows_up_in_its_thread_and_opens_again_from_the_outp
     let thread = view.read_with(cx, |view, _| view.thread().map(|thread| thread.questions.len()));
     assert_eq!(thread, Some(2));
 
-    // Closed, it's in the conversation's Outputs, and opens its tab again.
+    // Closed, it's in the conversation's activity card (Side chats chosen in it), and opens its
+    // tab again.
+    stand_in.set_activity_card(&[("side-chats", true)]);
     let tab = tab_of(&workspace, cx, &Kind::SideChat(Some("btw_1".into())));
     click(cx, &format!("panel-tab-close-{tab}"));
     click(cx, "conversation-activity-button");
@@ -863,7 +865,9 @@ fn a_bots_conversation_opens_the_panel_from_the_title_bar_and_its_side_chats_ope
     click(cx, "toggle-panel");
     assert!(bounds(cx, "side-panel").is_none());
 
-    // Its Outputs list the side chat; a click opens it in the panel, the bot's conversation still there.
+    // Its activity card lists the side chat (Side chats chosen in it); a click opens it in the
+    // panel, the bot's conversation still there.
+    stand_in.set_activity_card(&[("side-chats", true)]);
     click(cx, "conversation-activity-button");
     click(cx, "activity-side-chat-btw_1");
     assert!(bounds(cx, "side-panel").is_some(), "the side chat opens the panel");

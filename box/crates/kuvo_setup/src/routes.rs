@@ -397,6 +397,31 @@ impl SetupHandle {
         }
     }
 
+    /// Changes one unit of the setup's display settings (`setupUsageDisplay`) from this
+    /// computer, through the setup's edits: the main computer accepts it at once; a member's waits
+    /// in its outbox until the main computer does (`202`, pending).
+    pub async fn edit_usage_unit(&self, unit: &str, value: Value) -> Result<(u16, Value), Refusal> {
+        let target: crate::edits::Target = serde_json::from_value(json!({"kind": crate::SharedKind::SetupUsageDisplay}))
+            .map_err(|_| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "The display settings couldn't be named."))?;
+        let view = self.request(Command::ReadEdit(target)).await?;
+        if view.status != 200 {
+            return Err(response_refusal(view));
+        }
+        let operation = crate::random::<16>()
+            .map(|bytes| kuvo_wire::keys::encode(&bytes))
+            .map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        let edit = crate::edits::Edit::read(json!({
+            "ref": {"kind": crate::SharedKind::SetupUsageDisplay}, "operation": operation,
+            "baseRevision": view.value["revision"], "fields": {unit: value},
+        }))
+        .map_err(refusal)?;
+        let answer = self.request(Command::SubmitEdit(edit, crate::edits::Submitter::Computer)).await?;
+        match answer.status {
+            200 | 202 => Ok((answer.status, answer.value)),
+            _ => Err(response_refusal(answer)),
+        }
+    }
+
     pub(crate) async fn request(&self, command: Command) -> Result<Response, Refusal> {
         self.request_command(command).await.map_err(refusal)
     }
