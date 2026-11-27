@@ -86,7 +86,6 @@
   "queue.rs:acknowledge_removal POST format!(\"{path}&receipt={}\", paths::query_value(token))": "kuvo/sessions/:session/delivery/:item/ack",
   "queue.rs:change POST path": "kuvo/sessions/:session/delivery/:item/now kuvo/sessions/:session/delivery/:item/steer",
   "session_actions.rs:session_actions GET &route(session, \"actions\")": "kuvo/sessions/:session/actions",
-  "session_actions.rs:add_project PUT path": "kuvo/projects",
   "session_actions.rs:change POST route(session, action)": "kuvo/sessions/:session/pin kuvo/sessions/:session/archive kuvo/sessions/:session/rename",
   "session_context.rs:session_context_and_point GET &place.session_route(session, \"\")": "api/session/:id kuvo/agents/api/session/:id",
   "settings_pages.rs:settings_page GET &page_route(section)": "kuvo/settings/:section",

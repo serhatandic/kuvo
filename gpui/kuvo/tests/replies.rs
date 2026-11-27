@@ -236,3 +236,35 @@ fn a_finished_turn_says_nothing_after_the_reply(cx: &mut TestAppContext) {
     assert!(bounds(cx, "entry-msg_turn").is_some(), "the reply is drawn");
     assert!(bounds(cx, "entry-msg_done").is_none(), "no \"Worked for\" line under it");
 }
+
+/// The user's overlap (#5069): a step that added an item read "Added [○ #5068 Activity popover…]"
+/// with the step's own copy of the title drawn under the chip. The chip is the item's one
+/// rendering: it takes its own width, anything after it starts where it ends, and the row
+/// truncates once, at its edge.
+const LONG: &str = "Dark mode for the settings page, and every other page that still draws light, with the sheets, the popovers and the menus that open from them";
+
+fn chip_row_says(cx: &mut TestAppContext, step: serde_json::Value, said_after: bool) {
+    let (_workspace, _view, cx) = open(cx, with_turn(json!([step, text("Started on it.")])));
+    let row = bounds(cx, "tool-msg_turn:0-text").expect("the step's row");
+    let chip = bounds(cx, "row-item-chip-234").expect("its item's chip");
+    assert!(chip.left() >= row.left() && chip.right() <= row.right() + px(0.5), "the chip within its row: {row:?} / {chip:?}");
+    assert!(chip.size.width > px(240.), "the chip takes its own width while the row has room: {chip:?}");
+    let after = bounds(cx, "tool-after-msg_turn:0");
+    assert_eq!(after.is_some(), said_after, "only what the chip doesn't say follows it");
+    if let Some(after) = after {
+        assert!(after.left() >= chip.right() - px(0.5), "what follows starts where the chip ends: {chip:?} / {after:?}");
+    }
+    assert!(bounds(cx, "tool-msg_turn:0-secondary").is_none(), "the title said once, by the chip");
+}
+
+#[gpui::test]
+fn an_added_items_chip_is_its_title_said_once(cx: &mut TestAppContext) {
+    let step = json!({ "type": "tool", "id": "call_q1", "name": "kuvo-browser_queue_add", "state": { "status": "completed", "input": { "title": LONG }, "metadata": { "number": 234 } } });
+    chip_row_says(cx, step, false);
+}
+
+#[gpui::test]
+fn a_moved_items_chip_takes_its_own_width_and_its_status_follows(cx: &mut TestAppContext) {
+    let step = json!({ "type": "tool", "id": "call_q2", "name": "kuvo-browser_queue_update", "state": { "status": "completed", "input": { "item": "#234", "status": "in-progress", "title": LONG } } });
+    chip_row_says(cx, step, true);
+}

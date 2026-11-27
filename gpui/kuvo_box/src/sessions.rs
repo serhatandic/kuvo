@@ -169,6 +169,11 @@ impl Facts {
     pub fn is_running(&self) -> bool {
         self.running == Some(true)
     }
+    /// Since when a row says it's been still: none while it's at work (its spinner says that),
+    /// and when it last changed once it stops, its turn's end being its last change.
+    pub fn still_since(&self) -> Option<f64> {
+        (!self.is_running()).then_some(self.updated)
+    }
 }
 
 /// A project the lists show: its name where its list gives one, when its newest session changed

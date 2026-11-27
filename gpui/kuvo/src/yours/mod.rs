@@ -207,6 +207,10 @@ pub struct Spot {
     pub panel_open: bool,
     #[serde(deserialize_with = "or_default")]
     pub panel_width: Option<f32>,
+    /// The settings place last shown (`yours/…` or `box/<key>/<section>`), which the Settings
+    /// button opens.
+    #[serde(deserialize_with = "or_default")]
+    pub settings: Option<String>,
 }
 
 /// A conversation scrolled up from its latest: the row at the top of its view (by its key, as
