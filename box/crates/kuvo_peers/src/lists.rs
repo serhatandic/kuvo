@@ -814,13 +814,14 @@ impl View {
         now: Millis,
     ) -> Option<routes::get_kuvo_setup_waiting_counts::Status200> {
         let listing = self.sidebar(now)?;
-        let mut bots = BTreeSet::new();
+        // Each bot asking, with its own conversation.
+        let mut bots = BTreeMap::new();
         if let Some(local) = &self.local.bots {
             bots.extend(
                 local
                     .iter()
                     .filter(|(_, bot)| number(&bot.now.asking) > 0.0)
-                    .map(|(id, _)| id.clone()),
+                    .map(|(id, bot)| (id.clone(), &bot.session)),
             );
         }
         for (lists, origin) in self.list_origins(now) {
@@ -837,14 +838,14 @@ impl View {
                                 .and_then(|facts| facts.computer.as_ref())
                                 == Some(&origin.computer)
                     })
-                    .map(|(id, _)| id.clone()),
+                    .map(|(id, bot)| (id.clone(), &bot.session)),
             );
         }
-        let waiting: Vec<_> = listing
+        let (asking, waiting): (BTreeSet<_>, Vec<_>) = listing
             .sessions
-            .values()
-            .filter(|facts| waits(facts))
-            .collect();
+            .iter()
+            .filter(|(_, facts)| waits(facts))
+            .unzip();
         let counted: BTreeSet<_> = waiting
             .iter()
             .flat_map(|facts| {
@@ -857,7 +858,12 @@ impl View {
                 )
             })
             .collect();
-        let dock = waiting.len() + bots.iter().filter(|id| !counted.contains(id)).count();
+        // (A bot whose own conversation asks is counted with it.)
+        let dock = waiting.len()
+            + bots
+                .iter()
+                .filter(|(id, session)| !counted.contains(id) && !asking.contains(*session))
+                .count();
         let queue = self
             .local
             .queue_sessions
@@ -889,8 +895,11 @@ impl View {
                 .cmp(&b.name.to_lowercase())
                 .then(a.id.cmp(&b.id))
         });
+        // (Sessions counts chats and projects; a bot's own conversation asking is the bot's, under
+        // Bots, and the dock counts each once.)
+        let sessions = waiting.iter().filter(|facts| needs_you(facts)).count();
         Some(routes::get_kuvo_setup_waiting_counts::Status200 {
-            sessions: waiting.len().into(),
+            sessions: sessions.into(),
             bots: bots.len().into(),
             queue: queue.into(),
             dock: Some(dock.into()),
