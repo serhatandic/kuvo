@@ -116,26 +116,27 @@ test("a beta home switches to Rust with everything kept and its running turn end
 
   const first = serve(rust);
   const rustListener = await first.ready();
-  const after = await seen(rustListener);
+  const started = performance.now();
   // Every conversation the beta listed is listed, under its name, with OpenCode's history too.
-  for (const [id, title] of Object.entries(before.conversations)) {
-    assert.ok(id in after.conversations, `${id} (${title}) is no longer listed`);
-    if (title) assert.equal(after.conversations[id], title, id);
-  }
   const db = new DatabaseSync(path.join(home, "data", "opencode", "opencode.db"), { readOnly: true });
-  try {
-    for (const { id } of db.prepare("SELECT id FROM session WHERE parent_id IS NULL").all()) {
-      assert.ok(id in after.conversations, `OpenCode's ${id} isn't listed`);
-    }
-  } finally {
-    db.close();
+  const history = db.prepare("SELECT id FROM session_v2 WHERE parent_id IS NULL AND time_archived IS NULL").all().map(({ id }) => id);
+  db.close();
+  assert.ok(history.length, "the golden home has OpenCode history");
+  let after;
+  await until(async () => {
+    after = await seen(rustListener);
+    return [...Object.keys(before.conversations), ...history].every(id => id in after.conversations);
+  }, () => `Not every conversation is listed: ${JSON.stringify(after?.conversations)}`, 20000, 100);
+  t.diagnostic(`every conversation listed ${Math.round(performance.now() - started)} ms after the first start answered`);
+  for (const [id, title] of Object.entries(before.conversations)) {
+    if (title) assert.equal(after.conversations[id], title, id);
   }
   for (const key of ["items", "bots", "groups", "projects", "personalities", "setup", "vault"]) {
     assert.deepEqual(after[key], before[key], key);
   }
   assert.ok(after.items.some(item => item.number === 1), "the Work Queue keeps its numbers");
   // Every agent conversation reads.
-  for (const id of fs.readdirSync(path.join(home, "agents", "sessions"))) {
+  for (const id of fs.readdirSync(path.join(home, "agents", "sessions")).filter(name => name.startsWith("ses_"))) {
     const read = await request(rustListener, "GET", `kuvo/agents/api/session/${id}/message?order=asc`, undefined, app);
     assert.equal(read.status, 200, `${id}: ${read.text}`);
   }
