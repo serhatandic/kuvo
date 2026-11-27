@@ -1,0 +1,266 @@
+// The one switch from the TypeScript beta to the Rust box on one computer (rust-box.md §4): the
+// reference box runs the current beta's golden home with a coding agent's turn under way, the
+// switch stops it and saves the home, and the Rust box's first start takes the home over as it
+// lies. What the app sees is the same, the running turn ends once, and a cut-short first start
+// recovers. The keeper's cases run the real `kuvo-start stop --switch`.
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { agentsOn } from "./acp.mjs";
+import { boxBinary, isolatedEnv, launch, localRelay, readJSON, request, scratch, startBox, until, write } from "./adapter.mjs";
+import { settingsEngine, startClaudeBridge, stopFixtureHolders } from "./claude.mjs";
+import { generateCurrent } from "./compat/generate.mjs";
+import { standInEngine } from "./engine.mjs";
+
+const rust = boxBinary();
+const referenceFile = process.env.KUVO_CONFORMANCE_TS_BIN ?? fileURLToPath(new URL("../../box/dist/kuvo-link.js", import.meta.url));
+const skip = (rust.typescript && "The switch is the Rust box's first start; the reference is what it replaces.")
+  || (process.platform === "win32" && "No computer runs the TypeScript beta on native Windows.")
+  || (!fs.existsSync(referenceFile) && "Build the reference (scripts/build-built.sh): it runs the beta home.");
+const app = { "x-kuvo-from": "app" };
+const turnID = "ses_switchturn";
+
+/** What the app reads of a computer: every list it opens, without what moves by itself. */
+async function seen(listener) {
+  const get = async route => {
+    const reply = await request(listener, "GET", route, undefined, app, 20000);
+    assert.equal(reply.status, 200, `${route}: ${reply.text}`);
+    return reply.json;
+  };
+  const sessions = (await get("kuvo/sessions/list")).sessions;
+  const queue = await get("kuvo/work-queue?owner=all");
+  const items = (queue.items ?? []).map(({ id, number, title, status }) => ({ id, number, title, status }))
+    .sort((a, b) => a.id.localeCompare(b.id));
+  const setup = await get("kuvo/setup");
+  return {
+    sessions,
+    conversations: Object.fromEntries(Object.entries(sessions).map(([id, row]) => [id, row.title ?? null])),
+    items,
+    bots: (await get("kuvo/bots")).bots.map(({ id, name }) => ({ id, name })).sort((a, b) => a.id.localeCompare(b.id)),
+    groups: (await get("kuvo/groups")).groups?.map(({ id, name }) => ({ id, name })) ?? [],
+    projects: (await get("kuvo/projects")).projects,
+    personalities: (await get("kuvo/personalities")).personalities,
+    setup: { setup: setup.setup, computers: setup.computers.map(({ name, role }) => [name, role]) },
+    vault: (await get("kuvo/vault")).items?.map(({ id, name }) => ({ id, name })) ?? [],
+  };
+}
+
+/** Its rows from the turn the test began, oldest first. */
+async function turnRows(agents, listener, token) {
+  const rows = await agents.rows(listener, turnID);
+  const start = rows.findIndex(row => row.type === "user" && row.text?.includes(token));
+  assert.ok(start >= 0, `The turn's message is gone: ${JSON.stringify(rows).slice(-800)}`);
+  return rows.slice(start);
+}
+
+test("a beta home switches to Rust with everything kept and its running turn ended once", { skip, timeout: 240000 }, async t => {
+  const reference = boxBinary(referenceFile);
+  const root = fs.realpathSync(scratch());
+  const golden = path.join(root, "golden");
+  const { home, directory } = generateCurrent(golden, reference);
+  const env = { ...isolatedEnv(golden), KUVO_SANDBOX: "off" };
+  const agents = agentsOn(home, env);
+  Object.assign(env, agents.env);
+  agents.seed(turnID, { directory, title: "Working at the switch" });
+  const relay = await localRelay();
+  const engine = await standInEngine(golden, env);
+  const settings = await settingsEngine(home);
+  write(path.join(home, "run", "engine.json"), JSON.stringify(engine.record));
+  const children = [];
+  t.after(async () => {
+    for (const child of children.reverse()) await child.stop();
+    await stopFixtureHolders(home);
+    await Promise.all([relay.close(), engine.close(), settings.close()]);
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  });
+  const serve = binary => {
+    const box = startBox({ binary, home, env, relay });
+    children.push(box);
+    return box;
+  };
+
+  // The beta, as it runs on the user's computer: its resident and its coding agents' bridge.
+  const bridge = await startClaudeBridge(reference, home, env, { engine: settings });
+  children.push(bridge);
+  const beta = serve(reference);
+  const betaListener = await beta.ready();
+  await agents.holdTurn(turnID);
+  const token = (await agents.rows(betaListener, turnID)).filter(row => row.type === "user").at(-1).text;
+  const before = await seen(betaListener);
+  assert.equal(before.sessions[turnID]?.running, true, "the beta shows the turn under way");
+  const holders = fs.readdirSync(path.join(home, "run", "agents", "hold")).filter(name => name.endsWith(".json"));
+  assert.ok(holders.length, "the beta's agent runs under a holder");
+
+  // The switch, as the keeper does it: the beta's writers stopped (its holders by their own
+  // records), the home saved, then the Rust box.
+  const ready = spawnSync(rust.file, ["preserve-before-rust", "--check"], { env: { ...env, KUVO_HOME: home }, encoding: "utf8" });
+  assert.equal(ready.status, 0, ready.stderr);
+  await beta.stop();
+  await bridge.stop();
+  await stopFixtureHolders(home);
+  const saved = spawnSync(rust.file, ["preserve-before-rust"], { env: { ...env, KUVO_HOME: home }, encoding: "utf8", timeout: 60000 });
+  assert.equal(saved.status, 0, saved.stderr);
+  const copy = path.join(home, "backups", "before-rust");
+  assert.deepEqual(readJSON(path.join(copy, "agents", "sessions", turnID, "session.json")).id, turnID);
+  assert.deepEqual(fs.readFileSync(path.join(copy, "run", "link.json")), fs.readFileSync(path.join(home, "run", "link.json")));
+
+  // Its first start cut short (power off, a crash) before it read anything: nothing to undo.
+  const cut = serve(rust);
+  await cut.ready();
+  cut.child.kill("SIGKILL");
+  await cut.exited;
+
+  const first = serve(rust);
+  const rustListener = await first.ready();
+  const after = await seen(rustListener);
+  // Every conversation the beta listed is listed, under its name, with OpenCode's history too.
+  for (const [id, title] of Object.entries(before.conversations)) {
+    assert.ok(id in after.conversations, `${id} (${title}) is no longer listed`);
+    if (title) assert.equal(after.conversations[id], title, id);
+  }
+  const db = new DatabaseSync(path.join(home, "data", "opencode", "opencode.db"), { readOnly: true });
+  try {
+    for (const { id } of db.prepare("SELECT id FROM session WHERE parent_id IS NULL").all()) {
+      assert.ok(id in after.conversations, `OpenCode's ${id} isn't listed`);
+    }
+  } finally {
+    db.close();
+  }
+  for (const key of ["items", "bots", "groups", "projects", "personalities", "setup", "vault"]) {
+    assert.deepEqual(after[key], before[key], key);
+  }
+  assert.ok(after.items.some(item => item.number === 1), "the Work Queue keeps its numbers");
+  // Every agent conversation reads.
+  for (const id of fs.readdirSync(path.join(home, "agents", "sessions"))) {
+    const read = await request(rustListener, "GET", `kuvo/agents/api/session/${id}/message?order=asc`, undefined, app);
+    assert.equal(read.status, 200, `${id}: ${read.text}`);
+  }
+  // The running turn ended once, as Kuvo restarting, and nothing runs.
+  const ended = await until(async () => {
+    const rows = await turnRows(agents, rustListener, token);
+    return rows.some(row => row.type === "idle") && rows;
+  }, "The turn running at the switch never ended.", 20000);
+  assert.deepEqual(ended.filter(row => row.type === "idle").map(({ outcome, reason }) => ({ outcome, reason })),
+    [{ outcome: "interrupted", reason: "restart" }]);
+  assert.notEqual((await seen(rustListener)).sessions[turnID]?.running, true);
+  assert.equal(fs.existsSync(path.join(home, "run", "agents", "hold")) &&
+    fs.readdirSync(path.join(home, "run", "agents", "hold")).some(name => holders.includes(name)), false,
+    "no holder of the beta's is taken up");
+  await first.stop();
+
+  // Started again, nothing ends twice and everything stays.
+  const again = serve(rust);
+  const listener = await again.ready();
+  const rows = await turnRows(agents, listener, token);
+  assert.equal(rows.filter(row => row.type === "idle").length, 1);
+  const later = await seen(listener);
+  for (const key of ["conversations", "items", "bots", "groups", "projects", "personalities", "setup", "vault"]) {
+    assert.deepEqual(later[key], after[key], key);
+  }
+  // The beta's copy is the one kept for going back.
+  assert.deepEqual(readJSON(path.join(copy, "agents", "sessions", turnID, "session.json")).id, turnID);
+});
+
+// ---- The keeper's switch: `kuvo-start stop --switch <Rust target>` in a scratch account. ----
+
+const keeperSource = fileURLToPath(new URL("../../box/src/keeper/kuvo-start", import.meta.url));
+const betaBin = "versions/0.8.0-beta.48-000000000048/bin";
+const rustBin = "versions/0.8.0-123456789abc/bin";
+
+/** A beta computer about to take the Rust release: its home, the staged pack, and the updater's mark. */
+function betaComputer(root, { setup = { managed: true, checkpointed: true } } = {}) {
+  const env = isolatedEnv(root);
+  const home = path.join(env.HOME, ".kuvo-code");
+  const keeper = fs.readFileSync(keeperSource, "utf8").replaceAll("@ENGINE@", "2.2.6");
+  write(path.join(home, betaBin, "kuvo-start"), keeper, { mode: 0o700 });
+  write(path.join(home, betaBin, "kuvo-link.js"), "// the beta's link\n");
+  write(path.join(home, betaBin, "box-version"), "0.8.0-beta.48\n");
+  write(path.join(home, rustBin, "kuvo-start"), keeper, { mode: 0o700 });
+  fs.symlinkSync(rust.file, path.join(home, rustBin, "kuvo-box"));
+  write(path.join(home, rustBin, "..", "box.json"), JSON.stringify({ kuvo: "box/1", version: "0.8.0", launch: "rust" }));
+  fs.symlinkSync(betaBin, path.join(home, "bin"));
+  write(path.join(home, "folder-version.json"), '{"version":23}\n');
+  write(path.join(home, "run", "link.json"), JSON.stringify({ phones: [], name: "Beta",
+    setup: { id: "set_beta", epoch: 1, primary: "key", sign: "sign", role: "primary", ...setup } }));
+  write(path.join(home, "workspace", "notes.txt"), "saved before the switch");
+  // The updater notes the release it leaves, then runs the staged keeper (update.ts, activate).
+  write(path.join(home, "run", "previous"), betaBin + "\n");
+  // A switch leaves the keeper off here, so it stops after selecting.
+  write(path.join(home, "run", "off"), "");
+  return { env, home };
+}
+
+/** A process whose command line names `bundle`, as the beta's own SSH requests do. */
+function requestOf(bundle, env) {
+  return launch(process.execPath, ["-e", "process.on('SIGTERM', () => process.exit(0)); setInterval(() => {}, 1000)", bundle, "box", "route"], env, path.dirname(bundle));
+}
+
+/** The staged keeper's switch, run as the beta's updater runs it (a beta process of its own). */
+function switchTo(home, env) {
+  const updater = spawn(process.execPath, ["-e", `
+    const { spawnSync } = require("node:child_process");
+    const ran = spawnSync("sh", [process.argv[1], "stop", "--switch", process.argv[2], "restart"], { encoding: "utf8" });
+    process.stdout.write(JSON.stringify({ status: ran.status, out: ran.stdout + ran.stderr }));
+  `, path.join(home, rustBin, "kuvo-start"), rustBin, path.join(home, "bin", "kuvo-link.js"), "update", "--switch"],
+  { env, cwd: home, stdio: ["ignore", "pipe", "inherit"] });
+  let text = "";
+  updater.stdout.setEncoding("utf8").on("data", chunk => { text += chunk; });
+  return new Promise(resolve => updater.on("exit", () => resolve(JSON.parse(text))));
+}
+
+const alive = pid => {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+};
+
+test("the switch ends the beta's earlier requests before Rust starts, and nothing else", { skip, timeout: 60000 }, async t => {
+  const root = fs.realpathSync(scratch());
+  const { env, home } = betaComputer(root);
+  const other = path.join(root, "other", ".kuvo-code", "bin", "kuvo-link.js");
+  write(other, "// another account's beta\n");
+  const earlier = requestOf(path.join(home, "bin", "kuvo-link.js"), env);
+  const unrelated = requestOf(other, env);
+  t.after(async () => {
+    await earlier.stop();
+    await unrelated.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  await until(() => spawnSync("ps", ["-ww", "-o", "command=", "-p", String(earlier.child.pid)], { encoding: "utf8" })
+    .stdout.includes("kuvo-link.js box route"), "the beta's request is running");
+  const ran = await switchTo(home, env);
+  assert.equal(ran.status, 0, ran.out);
+  assert.equal(fs.readlinkSync(path.join(home, "bin")), rustBin);
+  // The beta's request ended (told to, by its own pid); another home's didn't.
+  await until(() => !alive(earlier.child.pid), "the beta's earlier request still runs");
+  assert.equal(alive(unrelated.child.pid), true);
+  // The home was saved as the beta left it, its selection with it.
+  const copy = path.join(home, "backups", "before-rust");
+  assert.equal(fs.readlinkSync(path.join(copy, "bin")), betaBin);
+  assert.equal(fs.readFileSync(path.join(copy, "workspace", "notes.txt"), "utf8"), "saved before the switch");
+});
+
+for (const [kind, setup, layout] of [
+  ["a setup the beta hasn't converted", { managed: true, checkpointed: false }, '{"version":23}\n'],
+  ["a layout step under way", { managed: true, checkpointed: true }, '{"version":22,"upgradingTo":23}\n'],
+]) {
+  test(`a beta home with ${kind} stays on the beta, nothing stopped`, { skip, timeout: 60000 }, async t => {
+    const root = fs.realpathSync(scratch());
+    const { env, home } = betaComputer(root, { setup });
+    write(path.join(home, "folder-version.json"), layout);
+    const earlier = requestOf(path.join(home, "bin", "kuvo-link.js"), env);
+    t.after(async () => {
+      await earlier.stop();
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+    const ran = await switchTo(home, env);
+    assert.equal(ran.status, 1, ran.out);
+    assert.match(ran.out, /tries again on its own/);
+    assert.equal(fs.readlinkSync(path.join(home, "bin")), betaBin);
+    assert.equal(fs.existsSync(path.join(home, "run", "previous")), false, "the updater tries again later");
+    assert.equal(fs.existsSync(path.join(home, "backups", "before-rust")), false);
+    assert.equal(alive(earlier.child.pid), true, "nothing of the beta's was stopped");
+  });
+}
