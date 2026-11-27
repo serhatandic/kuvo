@@ -66,6 +66,9 @@ pub(in crate::serve) async fn relay(
             mac,
         )?);
         relay.set_native(server.clone());
+        // OpenCode's one server reaches Kuvo's tools with this key, and one taken up from the box
+        // before keeps the key it was given: held from the start, it's kept for it.
+        relay.engine_tools().await?;
         Some(server)
     } else {
         None
