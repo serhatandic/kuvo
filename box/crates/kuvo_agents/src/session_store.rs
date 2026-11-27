@@ -177,19 +177,6 @@ impl SessionStore {
         &self.background
     }
 
-    /// What the conversation's agent left running besides its turn, stopped through that agent.
-    /// False for one not here.
-    pub async fn stop_background(&self, id: &str) -> io::Result<bool> {
-        if self.read(id).await?.is_none() {
-            return Ok(false);
-        }
-        self.background.stop_children(id);
-        for job in self.background.running(id, false) {
-            self.background.stop(&job.id).await;
-        }
-        Ok(true)
-    }
-
     pub async fn read(&self, id: &str) -> io::Result<Option<SessionHeader>> {
         let Some(folder) = self.folder(id) else {
             return Ok(None);
@@ -230,6 +217,43 @@ impl SessionStore {
 
     /// What a turn of `provider`'s agent opens the conversation with: its
     /// own slot of the saved state, beside the inbox and the other agents'.
+    /// On Custom Auto, the actual maker that wrote the last step holds the conversation.
+    pub async fn holding_model(
+        &self,
+        id: &str,
+        selected: Option<&Value>,
+    ) -> io::Result<Option<Value>> {
+        if !selected.is_some_and(|model| model["providerID"] == crate::custom_auto::PROVIDER) {
+            return Ok(selected.cloned());
+        }
+        let folder = self.folder(id).ok_or(ErrorKind::NotFound)?;
+        tokio::task::spawn_blocking(move || last_assistant_model(&folder, None)).await?
+    }
+
+    pub(crate) async fn maker_model(
+        &self,
+        id: &str,
+        provider: &str,
+    ) -> io::Result<Option<crate::session::ModelRef>> {
+        let folder = self.folder(id).ok_or(ErrorKind::NotFound)?;
+        let provider = provider.to_owned();
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let Some(header) = read_header(&folder, &id)? else {
+                return Ok(None);
+            };
+            let model = last_assistant_model(&folder, Some(&provider))?.or_else(|| {
+                header
+                    .fields
+                    .get("model")
+                    .filter(|model| model["providerID"].as_str() == Some(&provider))
+                    .cloned()
+            });
+            Ok(model.and_then(|model| serde_json::from_value(model).ok()))
+        })
+        .await?
+    }
+
     pub async fn context(&self, id: &str, provider: &str) -> io::Result<Option<SessionContext>> {
         self.prepare(id).await;
         let Some(folder) = self.folder(id) else {
@@ -610,7 +634,8 @@ fn legacy_state(agent: &Map<String, Value>) -> VendorState {
 /// The agent that wrote the conversation's replies (the session's model may
 /// have moved since), or its model's for one without replies.
 fn legacy_owner(folder: &Path, header: &SessionHeader) -> io::Result<Option<String>> {
-    let replied = last_assistant_provider(folder)?;
+    let replied = last_assistant_model(folder, None)?
+        .and_then(|model| model["providerID"].as_str().map(str::to_owned));
     let owner = replied.or_else(|| {
         header
             .fields
@@ -647,22 +672,24 @@ fn last_message_id(folder: &Path) -> io::Result<Option<String>> {
         .map(str::to_owned))
 }
 
-fn last_assistant_provider(folder: &Path) -> io::Result<Option<String>> {
+fn last_assistant_model(folder: &Path, provider: Option<&str>) -> io::Result<Option<Value>> {
     let db = folder.join(TRANSCRIPT);
     if db.try_exists()? {
         let db = sqlite::open_agent_index(&db, Duration::from_secs(1)).map_err(io::Error::other)?;
         let mut query = db
             .prepare(
-                "SELECT body FROM message WHERE json_extract(body, '$.type') = 'assistant'
-                 ORDER BY position DESC LIMIT 1",
+                "SELECT json_extract(body, '$.model') FROM message WHERE json_extract(body, '$.type') = 'assistant'
+                 AND (?1 IS NULL OR json_extract(body, '$.model.providerID')=?1) ORDER BY position DESC LIMIT 1",
             )
             .map_err(io::Error::other)?;
-        let mut rows = query.query([]).map_err(io::Error::other)?;
+        let mut rows = query.query([provider]).map_err(io::Error::other)?;
         return match rows.next().map_err(io::Error::other)? {
             Some(row) => {
-                let body: String = row.get(0).map_err(io::Error::other)?;
-                let body: Value = serde_json::from_str(&body)?;
-                Ok(body["model"]["providerID"].as_str().map(str::to_owned))
+                let model: Option<String> = row.get(0).map_err(io::Error::other)?;
+                model
+                    .map(|body| serde_json::from_str(&body))
+                    .transpose()
+                    .map_err(io::Error::other)
             }
             None => Ok(None),
         };
@@ -674,8 +701,12 @@ fn last_assistant_provider(folder: &Path) -> io::Result<Option<String>> {
     Ok(rows
         .iter()
         .rev()
-        .find(|row| row["type"] == "assistant")
-        .and_then(|row| row["model"]["providerID"].as_str().map(str::to_owned)))
+        .find(|row| {
+            row["type"] == "assistant"
+                && provider
+                    .is_none_or(|provider| row["model"]["providerID"].as_str() == Some(provider))
+        })
+        .and_then(|row| row.get("model").cloned()))
 }
 
 fn query_messages(

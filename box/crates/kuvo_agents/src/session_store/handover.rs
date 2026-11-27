@@ -304,7 +304,8 @@ fn handover(before: &[Value], partway: &[Value], names: &Names) -> Option<String
 fn after(folder: &Path, seen: Option<&str>) -> io::Result<Vec<Value>> {
     let file = folder.join(TRANSCRIPT);
     if file.try_exists()? {
-        let db = sqlite::open_agent_index(&file, Duration::from_secs(1)).map_err(io::Error::other)?;
+        let db =
+            sqlite::open_agent_index(&file, Duration::from_secs(1)).map_err(io::Error::other)?;
         let mut query = db.prepare(
             "SELECT body FROM message WHERE position > COALESCE((SELECT position FROM message WHERE id = ?1 ORDER BY position DESC LIMIT 1), -1) ORDER BY position"
         ).map_err(io::Error::other)?;
@@ -325,6 +326,67 @@ fn after(folder: &Path, seen: Option<&str>) -> io::Result<Vec<Value>> {
     Ok(rows.into_iter().skip(start).collect())
 }
 
+// This is needed only for another attempt of the same prompt (the usual next input is
+// in the unseen suffix). A missing/retired cursor is never treated as having taken it.
+fn saw_prompt(folder: &Path, seen: &str, prompt: &str) -> io::Result<bool> {
+    let db = folder.join(TRANSCRIPT);
+    if db.try_exists()? {
+        let db = sqlite::open_agent_index(&db, Duration::from_secs(1)).map_err(io::Error::other)?;
+        return db.query_row("SELECT EXISTS(SELECT 1 FROM message p JOIN message s ON s.id=?1 WHERE p.id=?2 AND p.position<=s.position)",[seen,prompt],|row|row.get(0)).map_err(io::Error::other);
+    }
+    let rows = after(folder, None)?;
+    let position = |id: &str| rows.iter().position(|row| row["id"] == id);
+    Ok(position(prompt)
+        .zip(position(seen))
+        .is_some_and(|(prompt, seen)| prompt <= seen))
+}
+
+impl SessionStore {
+    pub(crate) async fn auto_held(&self, id: &str) -> io::Result<Vec<String>> {
+        Ok(self
+            .mutate_existing_with(id, |folder| {
+                let agent = read_agent(folder)?;
+                Ok(agent
+                    .get("autoHeld")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect())
+            })
+            .await?
+            .unwrap_or_default())
+    }
+    /// A different explicit model clears the previous Auto reset notice. No write when unchanged.
+    pub(crate) async fn keep_auto_held(
+        &self,
+        id: &str,
+        held: Option<Vec<String>>,
+    ) -> io::Result<()> {
+        self.mutate_existing_with(id, move |folder| {
+            let mut agent = read_agent(folder)?;
+            let changed = if let Some(held) = held {
+                let held = json!(held);
+                if agent.get("autoHeld") == Some(&held) {
+                    false
+                } else {
+                    agent.insert("autoHeld".into(), held);
+                    true
+                }
+            } else {
+                agent.remove("autoHeld").is_some()
+            };
+            if changed {
+                files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
+            }
+            Ok(())
+        })
+        .await?;
+        Ok(())
+    }
+}
+
 impl SessionStore {
     pub(crate) async fn handover(
         &self,
@@ -333,11 +395,11 @@ impl SessionStore {
         prompt: &str,
         fresh: bool,
         roster: Option<&Roster>,
-    ) -> io::Result<Option<String>> {
+    ) -> io::Result<crate::session::Handover> {
         let provider = Provider::slot(provider);
         let prompt = prompt.to_owned();
         let session = id.to_owned();
-        let Some((rows, at)) = self
+        let Some((rows, at, has_prompt)) = self
             .mutate_existing_with(id, move |folder| {
                 let header = read_header(folder, &session)?.ok_or(io::ErrorKind::NotFound)?;
                 let mut agent = read_agent(folder)?;
@@ -367,15 +429,30 @@ impl SessionStore {
                 if changed {
                     files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
                 }
-                Ok((rows, at))
+                let has_prompt = if !fresh && at.is_none() {
+                    seen.as_deref()
+                        .map(|seen| saw_prompt(folder, seen, &prompt))
+                        .transpose()?
+                        .unwrap_or(false)
+                } else {
+                    false
+                };
+                Ok((rows, at, has_prompt))
             })
             .await?
         else {
-            return Ok(None);
+            return Ok(Default::default());
         };
-        let (before, rest) = at.map_or((&rows[..], &[][..]), |at| (&rows[..at], &rows[at + 1..]));
+        let (before, rest) = if has_prompt {
+            (&[][..], &rows[..])
+        } else {
+            at.map_or((&rows[..], &[][..]), |at| (&rows[..at], &rows[at + 1..]))
+        };
         let names = names(&rows, roster).await;
-        Ok(handover(before, rest, &names))
+        Ok(crate::session::Handover {
+            history: handover(before, rest, &names),
+            has_prompt,
+        })
     }
 
     /// A saved native conversation may exist before it has seen this transcript.
@@ -407,6 +484,7 @@ impl SessionStore {
         turn: &str,
         final_row: &str,
         result: &TurnResult,
+        worked_in_attempt: Option<bool>,
     ) -> io::Result<()> {
         let provider = Provider::slot(provider);
         let session = id.to_owned();
@@ -422,18 +500,23 @@ impl SessionStore {
             let Some(slot) = slot.as_object_mut() else {
                 return Ok(());
             };
-            let failed = matches!(result.outcome, crate::session::Outcome::Failed(_));
+            let failed = matches!(
+                result.outcome,
+                crate::session::Outcome::Failed(_) | crate::session::Outcome::AgentExited(_)
+            );
             let seen = if result.missed.is_empty() && (!failed || result.took_prompt) {
                 Some(final_row.clone())
             } else {
                 let rows = after(folder, Some(&turn))?;
-                let worked = rows.iter().any(|row| {
-                    row["type"] == "assistant"
-                        && list(&row["content"]).any(|part| {
-                            part["type"] == "tool"
-                                || (part["type"] == "text"
-                                    && !text(&part["text"]).trim().is_empty())
-                        })
+                let worked = worked_in_attempt.unwrap_or_else(|| {
+                    rows.iter().any(|row| {
+                        row["type"] == "assistant"
+                            && list(&row["content"]).any(|part| {
+                                part["type"] == "tool"
+                                    || (part["type"] == "text"
+                                        && !text(&part["text"]).trim().is_empty())
+                            })
+                    })
                 });
                 if failed && !result.took_prompt && !worked {
                     return Ok(());

@@ -76,7 +76,11 @@ if (args[0] === "auth") {
 }
 if (!args.includes("stream-json")) process.exit(1);
 const models = ${JSON.stringify(models)};
-const send = message => process.stdout.write(JSON.stringify(message) + "\\n");
+let backgroundTasks = [];
+const send = message => {
+  if (message.type === "system" && message.subtype === "background_tasks_changed") backgroundTasks = message.tasks ?? [];
+  process.stdout.write(JSON.stringify(message) + "\\n");
+};
 const answer = (request_id, said) => send({ type: "control_response", response: { request_id, ...said } });
 const flag = name => args.find(arg => arg.startsWith(name + "="))?.slice(name.length + 1)
   ?? (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
@@ -267,10 +271,10 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     const output = (fs.existsSync(outputs) ? JSON.parse(fs.readFileSync(outputs, "utf8")) : {})[message.request.task_id] ?? "";
     answer(message.request_id, { subtype: "success", response: { output, total_bytes: Buffer.byteLength(output) } });
   } else if (scriptedTurns && subtype === "stop_task") {
-    // Stopped: it says so, and that nothing's left going.
+    // Stopping one task must not imply unrelated tasks also stopped.
     answer(message.request_id, { subtype: "success", response: {} });
     send({ type: "system", subtype: "task_notification", task_id: message.request.task_id, status: "stopped", summary: "stopped", session_id: native });
-    send({ type: "system", subtype: "background_tasks_changed", tasks: [], session_id: native });
+    send({ type: "system", subtype: "background_tasks_changed", tasks: backgroundTasks.filter(task => task.task_id !== message.request.task_id), session_id: native });
   } else if (scriptedTurns && ["set_model", "set_permission_mode", "apply_flag_settings", "interrupt"].includes(subtype)) {
     answer(message.request_id, { subtype: "success", response: {} });
     if (held && subtype === "interrupt") { finish(held, true); held = undefined; }

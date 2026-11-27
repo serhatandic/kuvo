@@ -333,25 +333,27 @@ impl Tasks {
     }
 
     /// What it keeps going that's neither a command (in the bar) nor a subagent's session.
-    fn tell_tasks(&self) {
-        let tasks = {
-            let known = self.known();
-            let mut tasks: Vec<Helper> = known
-                .live
-                .iter()
-                .filter_map(|id| {
-                    let task = known.tasks.get(id)?;
-                    (task.shell.is_none() && task.kind != "local_bash" && task.kind != "local_agent").then(|| Helper {
+    pub fn helpers(&self) -> Vec<Helper> {
+        let known = self.known();
+        let mut tasks: Vec<Helper> = known
+            .live
+            .iter()
+            .filter_map(|id| {
+                let task = known.tasks.get(id)?;
+                (task.shell.is_none() && task.kind != "local_bash" && task.kind != "local_agent")
+                    .then(|| Helper {
                         id: id.clone(),
                         since: task.since,
                         order: task.order.clone(),
                     })
-                })
-                .collect();
-            tasks.sort_by_key(|task| task.since);
-            tasks
-        };
-        self.background.set_tasks(&self.session, tasks);
+            })
+            .collect();
+        tasks.sort_by_key(|task| task.since);
+        tasks
+    }
+
+    fn tell_tasks(&self) {
+        self.background.set_tasks(&self.session, self.helpers());
     }
 
     /// Claude Code stopped (or crashed): what it left running went with it.

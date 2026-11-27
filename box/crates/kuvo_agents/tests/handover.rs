@@ -58,7 +58,12 @@ async fn a_message_added_while_another_agent_works_is_still_part_of_the_request(
         None,
         Arc::new(Policy),
     );
-    let context = sink.handover("msg_current", false).await.unwrap().unwrap();
+    let context = sink
+        .handover("msg_current", false)
+        .await
+        .unwrap()
+        .history
+        .unwrap();
     assert_eq!(
         context,
         "Another agent started on the message below before it stopped. What it did is already done; what the user added while it worked is part of what they ask:\n\n[Agent]\n(Claude Code, haiku)\nCreated the parser.\n\n[File change]\nparser.rs\n\n[You, while it worked]\nUse tabs too."

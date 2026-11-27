@@ -126,6 +126,7 @@ struct Requested {
 impl Requested {
     fn task(&self, id: &str, model: &ModelRef) -> Task {
         Task {
+            native_id: None,
             call: format!("agy-subagent:{id}"),
             title: self
                 .role

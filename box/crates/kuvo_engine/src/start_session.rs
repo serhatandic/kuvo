@@ -475,19 +475,13 @@ async fn create_as(
         if model.id.is_empty() || model.provider.is_empty() {
             return Err(bad("Choose a model by its provider and id."));
         }
-        if model.provider.split('@').next() == Some("auto") {
-            return Err(Refusal::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "The coding agents aren't running on this computer.",
-            ));
-        }
     }
     let agents = match model
         .as_ref()
         .and_then(|model| model["providerID"].as_str())
         .and_then(|provider| provider.split('@').next())
     {
-        Some("claude-code" | "codex-cli" | "cursor" | "grok-cli" | "antigravity") => {
+        Some("auto" | "claude-code" | "codex-cli" | "cursor" | "grok-cli" | "antigravity") => {
             Some(engine.agent_sessions.clone().ok_or_else(|| {
                 Refusal::new(
                     StatusCode::SERVICE_UNAVAILABLE,

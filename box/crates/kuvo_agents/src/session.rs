@@ -91,6 +91,7 @@ pub enum PermissionMode {
     ApproveAll,
 }
 
+#[derive(Clone)]
 pub enum TurnKind {
     Prompt(Prompt),
     Compact,
@@ -103,6 +104,7 @@ pub enum TurnKind {
     },
 }
 
+#[derive(Clone)]
 pub struct TurnInput {
     pub id: String,
     pub kind: TurnKind,
@@ -143,6 +145,11 @@ pub trait Thread: Send + Sync {
     /// Stop a spawned native task, not the conversation that launched it.
     fn stop_child<'a>(&'a self, _child: &'a str) -> AdapterCall<'a, bool> {
         Box::pin(async { Ok(false) })
+    }
+
+    /// Other native background tasks, distinct from child turns and commands, stopped in place.
+    fn stop_helpers(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async { Ok(()) })
     }
 
     /// A direct message port for a child native thread the parent still knows.
@@ -209,6 +216,25 @@ pub struct SteerReceipt {
     pub thread: String,
     pub turn: String,
     pub message: String,
+}
+
+/// What a native maker needs before the original user prompt. A maker that took the same
+/// message on an earlier Auto attempt is asked to carry on, not to run it twice.
+#[derive(Default)]
+pub struct Handover {
+    pub history: Option<String>,
+    pub has_prompt: bool,
+}
+impl Handover {
+    pub fn apply(self, prompt: &mut Prompt) {
+        if self.has_prompt {
+            prompt.text="Carry on with my last message from where you left off: you're on another model now.".into();
+            prompt.files.clear();
+        }
+        if let Some(history) = self.history {
+            prompt.text = format!("{history}\n\nUser message:\n{}", prompt.text);
+        }
+    }
 }
 
 /// Events are sent in adapter order. When a holder frame generates several
@@ -314,6 +340,8 @@ pub enum LimitScope {
 pub struct Limit {
     pub scope: LimitScope,
     pub resets_at: Option<u64>,
+    /// Requests too close together, rather than the plan's allowance.
+    pub brief: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -599,8 +627,8 @@ pub trait TurnSink: AskSink {
     fn save_state(&self, state: VendorState) -> AdapterCall<'_, ()>;
 
     /// The prior conversation this agent hasn't seen; a fresh native thread sees none of it yet.
-    fn handover<'a>(&'a self, _prompt: &'a str, _fresh: bool) -> AdapterCall<'a, Option<String>> {
-        Box::pin(async { Ok(None) })
+    fn handover<'a>(&'a self, _prompt: &'a str, _fresh: bool) -> AdapterCall<'a, Handover> {
+        Box::pin(async { Ok(Handover::default()) })
     }
 
     fn custom_subagents(&self) -> AdapterCall<'_, crate::custom_subagents::Subagents> {

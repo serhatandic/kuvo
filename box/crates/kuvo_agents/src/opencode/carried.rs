@@ -8,6 +8,7 @@ use std::{
     sync::Mutex,
 };
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::hold::TurnNote;
@@ -28,6 +29,13 @@ pub(super) struct Under {
     pub first: String,
     pub sent: Vec<String>,
     pub compact: bool,
+    pub children: Vec<ChildNote>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(super) struct ChildNote {
+    pub native: String,
+    pub call: String,
 }
 
 impl Carried {
@@ -42,11 +50,16 @@ impl Carried {
             .map(|note| (note.session.clone(), note))
             .collect();
         let _ = std::fs::remove_file(&file);
-        Self { file, turns: Mutex::new(turns) }
+        Self {
+            file,
+            turns: Mutex::new(turns),
+        }
     }
 
     fn turns(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, TurnNote>> {
-        self.turns.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.turns
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub fn all(&self) -> Vec<TurnNote> {
@@ -61,7 +74,7 @@ impl Carried {
             request: None,
             sent_at: None,
             state: Some(json!({
-                "native": under.native, "directory": under.directory, "first": under.first, "sent": under.sent, "compact": under.compact,
+                "native": under.native, "directory": under.directory, "first": under.first, "sent": under.sent, "compact": under.compact, "children": under.children,
             })),
         };
         self.turns().insert(under.session.clone(), note);
@@ -69,10 +82,29 @@ impl Carried {
 
     /// Another message handed to the turn under way in `session`.
     pub fn sent(&self, session: &str, id: &str) {
-        if let Some(state) = self.turns().get_mut(session).and_then(|note| note.state.as_mut())
+        if let Some(state) = self
+            .turns()
+            .get_mut(session)
+            .and_then(|note| note.state.as_mut())
             && let Some(sent) = state["sent"].as_array_mut()
         {
             sent.push(id.into());
+        }
+    }
+
+    pub fn child(&self, session: &str, native: &str, call: &str) {
+        let mut turns = self.turns();
+        let Some(state) = turns.get_mut(session).and_then(|note| note.state.as_mut()) else {
+            return;
+        };
+        let mut children: Vec<ChildNote> =
+            serde_json::from_value(state["children"].clone()).unwrap_or_default();
+        if !children.iter().any(|child| child.native == native) {
+            children.push(ChildNote {
+                native: native.into(),
+                call: call.into(),
+            });
+            state["children"] = json!(children);
         }
     }
 
@@ -113,6 +145,7 @@ impl Under {
                 .map(str::to_owned)
                 .collect(),
             compact: state["compact"] == true,
+            children: serde_json::from_value(state["children"].clone()).unwrap_or_default(),
         })
     }
 }
@@ -133,6 +166,7 @@ mod tests {
             first: "msg_1".into(),
             sent: vec!["msg_1".into()],
             compact: false,
+            children: vec![],
         });
         carried.sent("ses_a", "msg_2");
         carried.keep().unwrap();
@@ -141,8 +175,14 @@ mod tests {
         assert_eq!(notes.len(), 1);
         let note = &notes[0];
         let under = Under::of(note).unwrap();
-        assert_eq!((under.turn.as_str(), under.sent), ("msg_1", vec!["msg_1".to_owned(), "msg_2".to_owned()]));
-        assert!(Carried::load(folder.path()).all().is_empty(), "taken up once");
+        assert_eq!(
+            (under.turn.as_str(), under.sent),
+            ("msg_1", vec!["msg_1".to_owned(), "msg_2".to_owned()])
+        );
+        assert!(
+            Carried::load(folder.path()).all().is_empty(),
+            "taken up once"
+        );
         next.ended("ses_a");
         assert!(next.all().is_empty());
     }

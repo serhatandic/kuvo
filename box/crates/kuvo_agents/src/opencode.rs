@@ -98,7 +98,8 @@ impl OpenCodeFactory {
     pub fn new(home: Home, server: Option<Server>) -> Self {
         let carried = Arc::new(carried::Carried::load(&home.run().join("agents/opencode")));
         let titles = server.clone().map(|server| {
-            let store = crate::session_store::SessionStore::new(home.root().join("agents/sessions"));
+            let store =
+                crate::session_store::SessionStore::new(home.root().join("agents/sessions"));
             titles::Titles::follow(server, store)
         });
         Self {
@@ -210,6 +211,39 @@ impl Agent for OpenCode {
         })
     }
 
+    fn choice_models(&self) -> AdapterCall<'_, Models> {
+        Box::pin(async move {
+            let file = self.catalog_file();
+            let provider = self.provider.clone();
+            tokio::task::spawn_blocking(move || {
+                let catalog = Catalog::read(&file, Some(CATALOG));
+                let complete = catalog.is_some();
+                let mut models = catalog
+                    .into_iter()
+                    .flat_map(|catalog| catalog.models)
+                    .map(|model| crate::catalog::Model {
+                        id: model.id,
+                        name: model.name,
+                        efforts: model.efforts,
+                        ..Default::default()
+                    })
+                    .collect::<Vec<_>>();
+                // A previously saved choice of the maker's default remains usable.
+                models.push(crate::catalog::Model {
+                    id: format!("{provider}/default"),
+                    name: "OpenCode (its default model)".into(),
+                    ..Default::default()
+                });
+                Ok(Models {
+                    complete,
+                    models,
+                    ..Default::default()
+                })
+            })
+            .await?
+        })
+    }
+
     fn open_thread(&self, context: SessionContext) -> AdapterCall<'_, Arc<dyn Thread>> {
         Box::pin(async move {
             let server = self.installed().cloned().ok_or_else(not_set_up)?;
@@ -291,7 +325,20 @@ impl Agent for OpenCode {
     fn prepare_replacement(&self) -> AdapterCall<'_, ()> {
         Box::pin(async {
             if let Some(server) = &self.server {
+                let threads = self
+                    .threads
+                    .lock()
+                    .await
+                    .values()
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let frozen =
+                    futures_util::future::join_all(threads.iter().map(|thread| thread.freeze()))
+                        .await;
                 self.carried.keep()?;
+                for each in frozen.into_iter().flatten() {
+                    each.commit().await;
+                }
                 server.hand_over().await;
             }
             Ok(())
