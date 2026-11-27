@@ -361,6 +361,8 @@ pub struct Workspace {
     resizing: Option<(Pixels, Pixels)>,
     sidebar_drag: Option<SidebarDrag>,
     quick_search: Option<quick_search::QuickSearch>,
+    /// Create Project's sheet, while it's open, and what follows what it says.
+    create_project: Option<(Entity<crate::create_project::CreateProject>, Subscription)>,
     /// Keep the bot strip beside a session opened with the compact sidebar's search.
     session_with_bot_strip: bool,
     /// The area open, the other areas' sidebars (kept while hidden), and the accounts' rings.
@@ -618,6 +620,7 @@ impl Workspace {
             resizing: None,
             sidebar_drag: None,
             quick_search: None,
+            create_project: None,
             session_with_bot_strip: false,
             area: Area::Sessions,
             areas,
@@ -3945,50 +3948,34 @@ impl Workspace {
         }
     }
 
-    /// Add Project (the + at Projects, File › Open Folder…): the system's folder picker, then the
-    /// folder picked kept as a project by this Mac's box (`PUT kuvo/projects`); the list shows it
-    /// as the box says. Another computer's folders can't be picked here: see
-    /// [`Workspace::can_add_project`].
+    /// Create Project (the + at Projects, File › Open Folder…): its sheet, with the project's name
+    /// and its folders, all on one computer (see [`crate::create_project`]); made, the list shows
+    /// it as the box says.
     pub fn add_project(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_add_project() {
+        if !self.can_add_project() || self.create_project.is_some() {
             return;
         }
-        let picked = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Add Project".into()) });
-        self.tasks.push(cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else { return };
-            let Some(folder) = paths.into_iter().next() else { return };
-            this.update(cx, |this, cx| this.add_project_folder(folder.to_string_lossy().into_owned(), cx)).ok();
-        }));
-    }
-
-    /// Whether Add Project can pick a folder: the system's picker shows this Mac's folders, so only
-    /// while the window shows this Mac's own sessions.
-    pub fn can_add_project(&self) -> bool {
-        self.client.here() && !self.client.gate().is_held()
-    }
-
-    fn add_project_folder(&mut self, directory: String, cx: &mut Context<Self>) {
-        self.session_menu.action_error = None;
-        let client = self.client.clone();
-        if !self.live {
-            match client.add_project(&directory) {
-                Ok(()) => self.refresh_list_now(cx),
-                Err(error) => self.session_menu.action_error = Some(format!("The project wasn’t added: {}", kuvo_box::accounts::said(&error))),
+        let (client, live, computers) = (self.client.clone(), self.live, self.runs_on.clone());
+        let sheet = cx.new(|cx| crate::create_project::CreateProject::new(client, live, computers, cx));
+        let events = cx.subscribe(&sheet, |this: &mut Self, _, event: &crate::create_project::CreateProjectEvent, cx| {
+            if let crate::create_project::CreateProjectEvent::Created = event {
+                this.refresh_list_after_action(cx);
             }
+            this.create_project = None;
             cx.notify();
-            return;
-        }
-        self.session_menu.action_tasks.push(cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { client.add_project(&directory) }).await;
-            this.update(cx, |this, cx| {
-                match result {
-                    Ok(()) => this.refresh_list_after_action(cx),
-                    Err(error) => this.session_menu.action_error = Some(format!("The project wasn’t added: {}", kuvo_box::accounts::said(&error))),
-                }
-                cx.notify();
-            })
-            .ok();
-        }));
+        });
+        self.create_project = Some((sheet, events));
+        cx.notify();
+    }
+
+    /// Create Project's sheet, while it's open.
+    pub fn create_project(&self) -> Option<&Entity<crate::create_project::CreateProject>> {
+        self.create_project.as_ref().map(|(sheet, _)| sheet)
+    }
+
+    /// Whether Create Project can open: while the window's box takes changes.
+    pub fn can_add_project(&self) -> bool {
+        !self.client.gate().is_held()
     }
 
     fn refresh_list_after_action(&mut self, cx: &mut Context<Self>) {
@@ -4723,6 +4710,7 @@ impl Render for Workspace {
                 ),
             )
             .children(self.render_quick_search(cx))
+            .children(self.create_project.as_ref().map(|(sheet, _)| sheet.clone()))
             .child(self.moves.clone())
             .child(self.image_viewer.clone())
     }

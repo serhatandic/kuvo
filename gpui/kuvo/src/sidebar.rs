@@ -440,15 +440,14 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
                 .into_any_element()
         }
         Line::Header("Projects") => {
-            // Add Project: this Mac's folders, through its own picker; another computer's can't be
-            // picked here yet.
-            let here = workspace.can_add_project();
-            let add = Button::icon_only("add-project", IconName::Plus, "Add Project")
+            // Create Project: its sheet, with folders on any one of your computers.
+            let can = workspace.can_add_project();
+            let add = Button::icon_only("add-project", IconName::Plus, "Create Project")
                 .ghost()
                 .size(ButtonSize::Small)
                 .icon_size(IconSize::Medium)
-                .tooltip(if here { "Add Project" } else { "Projects are added on the computer they’re on" })
-                .disabled(!here)
+                .tooltip("Create Project")
+                .disabled(!can)
                 .on_click(cx.listener(|this, _, window, cx| this.add_project(window, cx)));
             div()
                 .debug_selector(|| "header-Projects".into())
