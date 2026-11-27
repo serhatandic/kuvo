@@ -2851,3 +2851,64 @@ and the stand-in's private PATH includes the Windows Git directory.
   The shared-code merge passes the Mac guard: idle 9/9, holder 12/12,
   Claude 22/22, Codex 102/102, Antigravity 16/16, native children 17/17,
   custom children 7/7 and engine-sessions 54/54. Workspace check is clean.
+
+### Desktop transcript parity audit (11-27)
+
+The two-turn Claude fixture was rerun on local main `76714c479`. The first
+attempt did not reach its first completed turn; the second, with diagnostics,
+completed and compared all six request answers and both stopped homes. It found
+31 differing request fields, rather than the earlier run's 34. The three earlier
+field paths are not recorded in the previous report, so they cannot be identified
+from the old count alone. All 31 current differences are deliberate:
+
+| Request | JSON fields under `data` | Count | Reason |
+|---|---|---:|---|
+| 2 | `0.metadata`, `0.text` | 2 | Phone prompt decoration is retired. |
+| 4 | `0.metadata`, `0.text`, `4.metadata`, `4.text` | 4 | Same phone cut. |
+| 2 | `1.id`, `2.id`, `3.id` | 3 | IDs derive from the turn and row number so a recovered turn can find the same rows. |
+| 4 | `1.id`, `2.id`, `3.id`, `5.id`, `6.id` | 5 | Same stable ID scheme; no client depends on generated ID spelling. |
+| 2 | `0.time.origin`, `1.time.origin`, `2.time.origin` | 3 | Not read by the desktop's transcript `Time` type. The owner stamps a missing origin on portable rows before a move; Insights defaults an unstamped local row to the local computer. |
+| 4 | `0.time.origin`, `1.time.origin`, `2.time.origin`, `4.time.origin`, `5.time.origin` | 5 | Same origin behavior. |
+| 2 | `0.time.order` | 1 | Not read by the desktop; the transcript comes in resident order. |
+| 4 | `0.time.order`, `4.time.order` | 2 | Same order behavior. |
+| 2 | `2.content.0.time`, `2.time.streamed` | 2 | Desktop text blocks read text only; the step's `Time` reads `created` and `completed`, not `streamed`. Rust retains per-part times for recovered projections. |
+| 4 | `2.content.0.time`, `2.time.streamed`, `5.content.0.time`, `5.time.streamed` | 4 | Same text block behavior. |
+
+The desktop readers are `gpui/kuvo_box/src/messages.rs` (`Time`, `Step`,
+`Content::deserialize`). Reasoning completion reads `time.completed`, not either
+of the two text-part fields here. No transcript consumer reads `time.origin`,
+`time.order`, or `time.streamed`; `order` on a Work Queue item is unrelated.
+This conclusion covers the six HTTP answers, not byte identity of the homes;
+the latter still have the runtime and file-layout differences listed above.
+
+### Conversation mentions (desktop route audit, 11-27)
+
+`GET kuvo/sessions/:id/mentions` now ranks the owning computer's file tree and
+named sessions/bots, using the same folder listing and shared group naming
+code. It reads the current session inventory, rather than starting the old
+engine just to find a conversation. Project roots come from the project record
+and the session's filed project; a session in one of the other named folders
+works there alone. The five-second, twenty-entry file cache keeps one shared
+listing per roots/date request. A caller that stops waiting leaves the listing
+running for other callers, and the last caller cancels it. Nothing runs until
+someone asks for suggestions.
+
+`mentions.test.mjs` covers the reference's file names and paths, extra project
+folder, newest-file order, limit, exact/prefix/word/project name ranks, accents,
+space handling, exclusion of the current conversation, malformed kind and
+missing conversation. This scenario passed on both residents on macOS; the
+preceding Rust resident answered 404. The existing group-creation/mentions
+scenario also passed after the shared naming code was extracted. This uses
+existing inventory and folder services rather than changing the old engine or
+OpenCode agent implementation.
+
+### The desktop subagent panel
+
+`subagents-panel.test.mjs` runs the real resident against the same session feed on
+both boxes. It covers an active child from the background watcher, nested
+completed children, failed and stopped outcomes, requested and actual model
+names, hidden review parts, and the live panel's transition to completed work.
+Rust reads the existing session inventory and background file, follows changes
+rather than polling, and shares the display model-name formatter. The legacy
+review/seat/engine children have no work record in the Rust inventory and are
+not counted as finished subagents. No engine changes are needed for this read.

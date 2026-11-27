@@ -38,6 +38,7 @@ pub const FEATURES: &[&str] = &[
     "git.pull-request",
     "git.pull-request.draft",
     "git.push",
+    "git.status",
     "worktrees",
     "worktrees.events",
     "worktrees.where",

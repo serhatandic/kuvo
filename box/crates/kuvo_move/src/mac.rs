@@ -11,6 +11,7 @@ use std::{
 };
 
 mod artifacts;
+mod browser;
 mod check;
 mod counts;
 mod database;
@@ -22,6 +23,7 @@ mod new_install;
 mod notices;
 mod paths;
 mod preferences;
+mod retire;
 pub(crate) mod processes;
 mod publication;
 mod snapshots;
@@ -213,7 +215,8 @@ fn prepare(
         files::remove_file_synced(&path)?;
         clone(&release_plugin, &path, true)?;
     }
-    let dropped = preferences::take(&source, &staging_disk, account, destination.root())?;
+    let mut dropped = preferences::take(&source, &staging_disk, account, destination.root())?;
+    browser::take(&source, &staging_disk)?;
     let welcome = staging_disk.path("run/welcomed.json")?;
     if metadata(&welcome)?.is_none() {
         files::write_new(&welcome, br#"{"moved":true,"formatVersion":1}"#)?;
@@ -247,10 +250,15 @@ fn prepare(
             ),
     );
     let databases = engine::databases(&data)?;
-    let changes = databases
+    let mut changes = databases
         .iter()
         .map(|file| database::rewrite(file, &map))
         .collect::<Result<Vec<_>, _>>()?;
+    let mended: Vec<_> = changes
+        .iter_mut()
+        .flat_map(|change| std::mem::take(&mut change.mended))
+        .collect();
+    notices::damaged_sessions(&mended, &mut dropped);
     let folders = history::folders(&source, &changes)?;
     history::rewrite(&staging_disk, &map, &folders)?;
     let history = history::External::plan(account, &map, &folders)?;
@@ -295,8 +303,16 @@ fn prepare(
     completed(AppStep::Rewrite);
     let result = check::validate(&staged_engine, &data, &work);
     files::remove_tree_synced(&work)?;
-    result?;
-    let counts = counts::Comparison::new(before, counts::read(&staging)?)?;
+    let left_out = result?;
+    notices::unreadable_sessions(&left_out.sessions, &mut dropped);
+    let counts = counts::Comparison::new(before, counts::read(&staging)?, &left_out)?;
+    let moved = retire::switched_away(&preferences::read(&source)?);
+    if !moved.is_empty() {
+        let result = retire::originals(&staged_engine, &data, &work, &moved);
+        files::remove_tree_synced(&work)?;
+        result?;
+        files::sync_tree(&staging, &disk.0)?;
+    }
     let leftovers = databases
         .iter()
         .map(|file| database::leftovers(file, &map))

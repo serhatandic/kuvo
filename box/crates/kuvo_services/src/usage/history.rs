@@ -605,7 +605,11 @@ pub fn view(
         let cursor = (service == "cursor").then_some(pricing);
         service_totals.insert(service, json!(days(&slots.days(now, &zone)?, cursor)));
     }
-    let mut data = json!({"zone":zone.iana_name().unwrap_or("UTC"),"services":SERVICES.map(|(id,_)|id),"serviceTitles":SERVICES.into_iter().collect::<BTreeMap<_,_>>(),
+    let mut titles: BTreeMap<_, _> = SERVICES.into_iter().map(|(id, title)| (id.to_owned(), title.to_owned())).collect();
+    for service in service_totals.keys() {
+        titles.entry(service.clone()).or_insert_with(|| crate::account_names::spend_title(service));
+    }
+    let mut data = json!({"zone":zone.iana_name().unwrap_or("UTC"),"services":SERVICES.map(|(id,_)|id),"serviceTitles":titles,
         "rows":rows,"totals":service_totals,"pricing":{"codex":{"fallback":fallback,"chosen":chosen,"choices":pricing.fallback_choices("codex")}}});
     if let Some(at) = scanned {
         data["scanned"] = json!(at);

@@ -122,6 +122,9 @@ pub(super) fn register(registry: &mut Registry, home: PathBuf, is_mac: bool) {
             .map_err(|why| changes::no(StatusCode::UNPROCESSABLE_ENTITY, why))?;
         Ok(RouteReply::json_as_kept::<200>(json!({})))
     });
+    registry.register::<post_kuvo_git_status::Spec, _, _>(Access::Any, |call| async move {
+        Ok(RouteReply::json::<200>(branches::status(&directory(&body(&call.request.body))?).await?))
+    });
     registry.register::<post_kuvo_git_switch::Spec, _, _>(Access::Any, |call| async move {
         let body = body(&call.request.body);
         Ok(RouteReply::json_as_kept::<200>(

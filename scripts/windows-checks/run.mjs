@@ -69,6 +69,18 @@ if (kind === "conformance") {
     try { engine = await pinnedEngine(); }
     catch (error) { console.error("OpenCode fixture:", error.message); preparationFailed = true; }
   }
+  // The released machine homes the updates area's Linux installer cases start from, made from the
+  // staged tags as the coverage map says.
+  if (!native && areas.includes("updates") && !process.env.KUVO_CONFORMANCE_RELEASED_MACHINES) {
+    const cache = fs.mkdtempSync(path.join(process.env.TEMP, "released-machines-"));
+    const generator = pathToFileURL(path.join(runner, "compat", "generate.mjs")).href;
+    const made = spawnSync("node", ["--input-type=module", "-e",
+      `const { generateRelease } = await import(${JSON.stringify(generator)});
+       for (const tag of ["v0.7.2", "v0.8.0-beta.1"]) await generateRelease(tag, ${JSON.stringify(cache)} + "/" + tag, { app: false });`],
+    { cwd: repo, stdio: "inherit", env: { ...process.env, KUVO_CONFORMANCE_TAGGED_ROOT: path.join(repo, ".windows-checks", "tagged") } });
+    if (made.status === 0) process.env.KUVO_CONFORMANCE_RELEASED_MACHINES = cache;
+    else { console.error("Released machine fixtures could not be made."); preparationFailed = true; }
+  }
   const tally = { pass: 0, fail: 0, skipped: 0 };
   const failed = [], skippedAreas = [];
   for (const area of areas) {

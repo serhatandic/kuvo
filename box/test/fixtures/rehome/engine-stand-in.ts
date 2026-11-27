@@ -20,7 +20,7 @@ const file = `${process.env.XDG_DATA_HOME}/opencode/opencode.db`
   const mark = before.query("SELECT count(*) || ' ' || max(id) AS mark FROM migration").get() as { mark: string }
   before.close()
   if (mark.mark === "50 20261010180456_project_time_archived") {
-    const { S, home, rootCommit, cannotMigrate } = JSON.parse(readFileSync(process.env.STAND_IN_WORLD!, "utf8")) as { S: string; home: string; rootCommit: string; cannotMigrate?: boolean }
+    const { S, home, rootCommit, cannotMigrate, damage = [] } = JSON.parse(readFileSync(process.env.STAND_IN_WORLD!, "utf8")) as { S: string; home: string; rootCommit: string; cannotMigrate?: boolean; damage?: string[] }
     // (One that can't, for a test: it stops as it starts, as an engine that failed to migrate would.)
     if (cannotMigrate) { console.error("migration failed"); process.exit(1) }
     const sql = readFileSync(join(import.meta.dir, "engine-2.0.32-migrated.sql"), "utf8")
@@ -39,13 +39,26 @@ const file = `${process.env.XDG_DATA_HOME}/opencode/opencode.db`
     made.exec(`ATTACH DATABASE '${file}.was' AS was`)
     for (const table of ["credential", "account", "permission"]) made.exec(`INSERT OR IGNORE INTO main."${table}" SELECT * FROM was."${table}"`)
     made.exec("DETACH DATABASE was")
+    // (Damage the earlier database held, for a test: the real engine carries it as it is.)
+    for (const statement of damage) made.exec(statement)
     made.close()
     for (const suffix of ["", "-wal", "-shm"]) rmSync(`${file}.was${suffix}`, { force: true })
   }
 }
 const db = new Database(file, { readonly: true })
 const authorization = "Basic " + Buffer.from(`opencode:${process.env.OPENCODE_PASSWORD}`).toString("base64")
-const session = (row: any) => ({ id: row.id, projectID: row.project_id, location: { directory: row.directory } })
+// A session as the engine reads it: like the real one, it can't answer for a session whose JSON
+// field isn't the JSON it keeps there, or whose count or time isn't a number (the request fails).
+const shapes: Record<string, string> = { model: "object", metadata: "object", revert: "object", summary_diffs: "array", permission: "array", fork_boundary: "object" }
+const session = (row: any) => {
+  for (const [column, shape] of Object.entries(shapes)) {
+    if (row[column] === null) continue
+    const value = JSON.parse(row[column])
+    if ((shape === "array") !== Array.isArray(value) || typeof value !== "object" || value === null) throw new Error(`session ${row.id}: ${column}`)
+  }
+  for (const column of ["cost", "tokens_input", "tokens_output", "time_created", "time_updated"]) if (typeof row[column] !== "number") throw new Error(`session ${row.id}: ${column}`)
+  return { id: row.id, projectID: row.project_id, location: { directory: row.directory } }
+}
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -60,6 +73,14 @@ const server = Bun.serve({
       return Response.json({ data: rows.map(session), cursor: { previous: null, next: null } })
     }
     const one = /^\/api\/session\/([^/]+)$/.exec(url.pathname)
+    if (one && request.method === "DELETE") {
+      // (As the engine does, the session and every row kept for it.)
+      const writable = new Database(file)
+      writable.exec("PRAGMA foreign_keys = ON")
+      const gone = writable.query("DELETE FROM session_v2 WHERE id = ?").run(decodeURIComponent(one[1])).changes
+      writable.close()
+      return Response.json(gone > 0, { status: gone > 0 ? 200 : 404 })
+    }
     if (one) {
       const row = db.query("SELECT * FROM session_v2 WHERE id = ?").get(decodeURIComponent(one[1]))
       return row ? Response.json({ data: session(row) }) : new Response("", { status: 404 })

@@ -2741,6 +2741,9 @@ test("peer transfer keeps its checked progress after the first holder times out"
   t => fleetRun(t, { aheadMember: true, pullProgress: true, secondSource: true }));
 test("a slow member can catch up after the main's preparation deadline", { timeout: 180000 }, t => fleetRun(t, { shellKeepers: true, stageDeadline: true }));
 test("a TypeScript beta computer that missed the switch catches up to Rust", { timeout: 240000 }, t => fleetRun(t, { returningTypescript: true }));
+test("a computer back while its main is away waits quietly, then catches up when the main returns", { timeout: 240000 }, t => fleetRun(t, { mainAway: true }));
+test("a TypeScript beta back while the Rust main is away waits quietly, then catches up", { timeout: 300000 }, t => fleetRun(t, { returningTypescript: true, mainAway: true }));
+test("the deployed beta back while the Rust main is away waits, then takes the bridge and Rust", { timeout: bridgeTestMs + 60000 }, t => fleetRun(t, { returningTypescript: true, bridgeBeta: true, mainAway: true }));
 test("the deployed beta refuses a direct Rust pack", { timeout: 240000 }, t => fleetRun(t, { returningTypescript: true, expectRefusal: true }));
 test("the deployed beta takes the bridge before joining a Rust fleet", { timeout: bridgeTestMs }, t => fleetRun(t, { returningTypescript: true, bridgeBeta: true }));
 
@@ -2788,7 +2791,7 @@ if [ -e "$KUVO_FIXTURE_CLOCK" ]; then echo 1121; else touch "$KUVO_FIXTURE_CLOCK
   }
 });
 
-async function fleetRun(t, { failover, returningTypescript, shellKeepers, bridgeBeta, expectRefusal, aheadMember, stageDeadline, pullProgress, secondSource }) {
+async function fleetRun(t, { failover, returningTypescript, shellKeepers, bridgeBeta, expectRefusal, aheadMember, stageDeadline, pullProgress, secondSource, mainAway }) {
   const binary = boxBinary();
   const windows = process.platform === "win32";
   if (binary.typescript || (windows && !failover && !aheadMember)) {
@@ -3310,7 +3313,55 @@ Buffer.from = function (value, encoding, ...args) {
     }
     t.diagnostic(`online member confirmed ${Math.round(performance.now() - released)} ms after its download resumed`);
 
+    if (mainAway) {
+      // The main goes away, and only then does the computer that was off come back: it waits for
+      // the main, quietly, though the member it hears runs the new release.
+      control(main, "off");
+      await keepers.get(main).exited;
+      keepers.delete(main);
+      const attempts = downloads + refusedPacks + refusedBridges;
+      start(away);
+      const heard = path.join(away.home, "run/peer-agents.json");
+      await until(() => fs.existsSync(heard) && Object.values(readJSON(heard)).some(entry => entry.computer?.kuvo === version),
+        () => `the returning computer must hear the updated member\n${diagnose()}`, 60000);
+      const unwelcome = /can.t|couldn.t|fail|error/i;
+      const quiet = async () => {
+        assert.equal(active(away), initial(away));
+        assert.equal(downloads + refusedPacks + refusedBridges, attempts, "it asks nobody but its main for the release");
+        assert.equal(fs.existsSync(path.join(away.home, "run/fleet-cannot.json")), false);
+        assert.equal(fs.existsSync(path.join(away.home, "run/fleet-ready.json")), false);
+        const update = await request(readJSON(path.join(away.home, "run/serve.json")), "GET", "kuvo/update");
+        assert.equal(update.status, 200, update.text);
+        // (Nothing it tried: no update under way and no outcome. The fixture's homes aren't in an
+        // account's own folder, which `blocked` says on every computer here.)
+        assert.deepEqual([update.json.updating, update.json.last], [null, null], update.text);
+        for (const [peer, name] of [[away, "Away"], [member, "Away"], [away, "Lab"]]) {
+          const { rows, summary } = await computers(peer);
+          const row = rows[name];
+          if (row) {
+            assert.notEqual(row.state, "off", JSON.stringify(row));
+            assert.doesNotMatch(row.line?.words ?? "", unwelcome, JSON.stringify(row));
+            assert.ok(!["warning", "blocked"].includes(row.line?.tone), JSON.stringify(row));
+          }
+          for (const words of [summary?.title, summary?.detail]) assert.doesNotMatch(words ?? "", unwelcome, JSON.stringify(summary));
+        }
+      };
+      // (Several of its update rounds, well inside the main's lease, so the member never takes over.)
+      for (let round = 0; round < 8; round += 1) {
+        await quiet();
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+      const seen = (await computers(member)).rows.Away;
+      assert.ok(seen, "the member lists the returning computer's update");
+      t.diagnostic(`the returning computer waited quietly while its main was away; its row on Lab: ${seen.line?.words}`);
+    }
     const returned = performance.now();
+    // The one that was away comes back: the computer, or with mainAway its main.
+    const comeBack = () => {
+      if (!mainAway) return start(away);
+      fs.rmSync(path.join(main.home, "run/off"));
+      start(main);
+    };
     retryDownload = Boolean(shellKeepers);
     peerOnly = Boolean(failover || returningTypescript);
     const bridgeBin = bridgeBeta ? `versions/${bridgeVersion}-${bridgeHash.slice(0, 12)}/bin` : undefined;
@@ -3319,7 +3370,8 @@ Buffer.from = function (value, encoding, ...args) {
       const source = path.join(leader.home, "run/peer-agents.json");
       const to = readJSON(path.join(away.home, "run/link.json"));
       const targetAddress = relayAddress(Buffer.from(to.secret, "base64url"));
-      const resident = readJSON(path.join(leader.home, "run/serve.json"));
+      // (With its main away, the member lists it.)
+      const resident = readJSON(path.join((mainAway ? member : leader).home, "run/serve.json"));
       const roster = await request(resident, "GET", "kuvo/computers");
       const awayKey = roster.json?.computers?.find(row => row.name === "Away")?.key;
       assert.ok(awayKey, "the Rust main should know the returning computer");
@@ -3341,7 +3393,7 @@ Buffer.from = function (value, encoding, ...args) {
         for (const packet of held[phase].splice(0)) relay.replay(packet);
       };
       try {
-        start(away);
+        comeBack();
         for (const [phase, prior] of [["bridge", previousVersion], ["rust", bridgeVersion]]) {
           await until(() => held[phase].length > 0 && readJSON(source)[awayKey]?.computer?.kuvo === prior,
             () => `the returning beta must ask for its ${phase} release at ${prior}\n${diagnose()}`, peerTransferMs);
@@ -3362,7 +3414,7 @@ Buffer.from = function (value, encoding, ...args) {
         release("rust");
       }
     } else {
-      start(away);
+      comeBack();
     }
     const refused = () => {
       const cannot = path.join(away.home, "run/fleet-cannot.json");
@@ -4206,6 +4258,19 @@ exec /bin/sh -c "$command"
     assert.equal((await request(await main.ready(), "GET", "kuvo/info")).status, 200);
     await until(() => fs.existsSync(reached), () => `the main should try the saved SSH address\n${main.log()}`, 15000);
     assert.equal(fs.existsSync(path.join(returned.home, "folder-version.json")), false);
+    // While it can't be reached, the main waits for it quietly: nothing it shows reads as an error.
+    const server = await main.ready();
+    const unwelcome = /can.t (be )?reach|couldn.t be (read|checked)|released machine|fail/i;
+    const listed = await request(server, "GET", "kuvo/computers");
+    assert.equal(listed.status, 200, listed.text);
+    const shown = [listed.json.fleetUpdate?.title, listed.json.fleetUpdate?.detail,
+      ...listed.json.computers.flatMap(row => [row.title, row.fleetUpdate?.line?.words])];
+    for (const words of shown) assert.doesNotMatch(words ?? "", unwelcome, listed.text);
+    assert.equal(listed.json.fleetUpdate?.failed ?? 0, 0, listed.text);
+    const update = await request(server, "GET", "kuvo/update");
+    assert.equal(update.status, 200, update.text);
+    assert.notEqual(update.json.last?.result, "failed", update.text);
+    assert.doesNotMatch(update.json.message ?? "", unwelcome, update.text);
     if (process.env.KUVO_CONFORMANCE_RELEASED_ENGINE) {
       workers = await startReleasedWorkers(returned, process.env.KUVO_CONFORMANCE_RELEASED_ENGINE, environment);
     }

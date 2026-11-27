@@ -1,5 +1,10 @@
 // Node's directory entry for `node --test protocol/conformance`.
 const areas = new Map([
+  ["app-routes", "./app-routes.test.mjs"],
+  ["permissions", "./permissions.test.mjs"],
+  ["mentions", "./mentions.test.mjs"],
+  ["subagents-panel", "./subagents-panel.test.mjs"],
+  ["names-titles", "./names-titles.test.mjs"],
   ["resident", "./resident.test.mjs"],
   ["peers", "./peers.test.mjs"],
   ["removal", "./removal.test.mjs"],
@@ -70,6 +75,7 @@ const areas = new Map([
   ["library", "./library.test.mjs"],
   ["usage", "./usage.test.mjs"],
   ["updates", "./updates.test.mjs"],
+  ["switch", "./switch.test.mjs"],
   ["vault", "./vault.test.mjs"],
   // Bots, wake-ups and work: their route scenarios (`bots.json` and `wakes.json`).
   ["bots", "./routes.test.mjs"],

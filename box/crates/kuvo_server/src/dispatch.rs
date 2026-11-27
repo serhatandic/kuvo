@@ -658,6 +658,21 @@ impl WeakDispatcher {
 }
 
 impl Dispatcher {
+    /// The exact method/path pairs installed in this resident, including the line hub.
+    /// Used by the desktop route conformance check in a disposable home.
+    #[cfg(debug_assertions)]
+    pub fn route_inventory(&self) -> Vec<(&'static str, &'static str)> {
+        self.0
+            .entries
+            .iter()
+            .map(|entry| (entry.route.method, entry.route.path))
+            .chain(self.0.named_sockets.iter().map(|(path, _)| ("GET", *path)))
+            .chain(self.0.own_api.iter().map(|(prefix, _)| ("API", *prefix)))
+            .chain(self.0.socket.as_ref().map(|_| ("SOCKET", "")))
+            .chain(self.0.engine.as_ref().map(|_| ("ENGINE", "api")))
+            .collect()
+    }
+
     pub fn downgrade(&self) -> WeakDispatcher {
         WeakDispatcher(Arc::downgrade(&self.0))
     }
