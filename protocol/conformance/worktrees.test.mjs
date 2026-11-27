@@ -249,8 +249,11 @@ test("removing and restoring a checkout preserves a commit on detached HEAD", { 
   assert.equal(fs.readFileSync(path.join(root,"file"),"utf8"),"Detached edit\n");
 });
 
-test("project removal archives its filed conversations and keeps the project on a refused archive", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+// (On the Rust box the refused archive is its agents' store refusing the change: a folder it can't
+// write, which Windows doesn't refuse.)
+const refusesWrites = rust && process.platform === "win32" && "Windows doesn't refuse a write to a read-only folder.";
+test("project removal archives its filed conversations and keeps the project on a refused archive", { timeout: 45000, skip: refusesWrites }, async t => {
+  const { computer } = await bench(t, { agents: rust });
   const here = await computer("archive-project");
   const project = path.join(here.home,"project");
   const other = path.join(here.home,"other-folder");
@@ -263,28 +266,34 @@ test("project removal archives its filed conversations and keeps the project on 
   for (const [id,directory] of [["ses_project",project],["ses_otherFolder",other],["ses_removedTree",oldTree],["ses_filed",filedFolder],["ses_unrelated",unrelated]]) {
     const row=sessionOf({id,directory});
     if (id==="ses_filed") row.metadata={kuvo:{filed:{folder:filedFolder,project}}};
-    here.engine.sessions.push(row);
+    if (rust) here.agents.seed(id,{directory,...(row.metadata?{metadata:row.metadata}:{})});
+    else here.engine.sessions.push(row);
   }
   const record=await here.start().ready();
   const route="kuvo/projects?directory="+encodeURIComponent(project);
-  here.engine.holdSessionPatch={id:"ses_removedTree",accepted(){},release:Promise.resolve(),status:503};
+  const held=path.join(here.home,"agents","sessions","ses_removedTree");
+  if (rust) fs.chmodSync(held,0o555);
+  else here.engine.holdSessionPatch={id:"ses_removedTree",accepted(){},release:Promise.resolve(),status:503};
   const refused=await request(record,"DELETE",route);
   assert.equal(refused.status,409,refused.text);
   assert.equal(refused.json.archived,3);
   assert.equal(refused.json.kept,1);
   assert.deepEqual(refused.json.sessions.toSorted(),["ses_filed","ses_otherFolder","ses_project"]);
   assert.equal((await request(record,"GET","kuvo/projects")).json.projects[0].removed,undefined);
-  here.engine.holdSessionPatch=null;
+  if (rust) fs.chmodSync(held,0o755);
+  else here.engine.holdSessionPatch=null;
   const retry=await request(record,"DELETE",route);
   assert.equal(retry.status,200,retry.text);
   assert.deepEqual(retry.json,{archived:1,sessions:["ses_removedTree"]});
   assert.equal((await request(record,"GET","kuvo/projects")).json.projects[0].removed,true);
-  assert.equal(here.engine.sessions.find(row=>row.id==="ses_unrelated").metadata?.["kuvo.archived"],undefined);
+  const unrelatedNow=rust?JSON.parse(fs.readFileSync(path.join(here.home,"agents","sessions","ses_unrelated","session.json"),"utf8")):here.engine.sessions.find(row=>row.id==="ses_unrelated");
+  assert.equal(unrelatedNow.metadata?.["kuvo.archived"],undefined);
 });
 
-test("a shared checkout stays for its open or working sessions and when the run list cannot be read", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+test("a shared checkout stays for its open or working sessions and when the run list cannot be read", { timeout: 90000, skip: noOpenCode }, async t => {
+  const { computer } = await bench(t, { agents: rust });
   const here=await computer("shared-worktree");
+  installOpenCode(here.home);
   const env=isolatedEnv(path.dirname(here.home));
   const project=path.join(here.home,"project");
   write(path.join(project,"file"),"First\n");
@@ -292,11 +301,17 @@ test("a shared checkout stays for its open or working sessions and when the run 
   git(env,project,"add","-A");
   git(env,project,"commit","-qm","First");
   const record=await here.start().ready();
-  await until(()=>here.engine.subscribers()>0,"the engine event follower");
-  const made=await request(record,"POST","kuvo/worktrees",{project});
+  await following(here);
+  const made=await request(record,"POST","kuvo/worktrees",{project},{},45000);
   assert.equal(made.status,200,made.text);
   const {root,folder}=made.json;
+  let made_=0;
   const create=async title=>{
+    if (rust) {
+      const id="ses_shared"+(++made_);
+      here.agents.seed(id,{title,directory:folder});
+      return id;
+    }
     const answer=await request(record,"POST","api/session",{title,location:{directory:folder}});
     assert.equal(answer.status,200,answer.text);
     return answer.json.data.id;
@@ -313,17 +328,22 @@ test("a shared checkout stays for its open or working sessions and when the run 
   await archive(first);
   assert.equal(fs.statSync(root).isDirectory(),true);
   fs.writeFileSync(path.join(root,"draft.txt"),"Second session's edit\n");
-  here.engine.running.add(second);
+  if (rust) await here.agents.holdTurn(second);
+  else here.engine.running.add(second);
   await archive(second);
   const busy=await request(record,"POST","kuvo/worktrees/remove",{path:root});
   assert.equal(busy.status,409,busy.text);
-  here.engine.running.delete(second);
-  here.engine.refuseActive=true;
-  const unknown=await request(record,"POST","kuvo/worktrees/remove",{path:root});
-  assert.equal(unknown.status,503,unknown.text);
-  assert.equal(fs.readFileSync(path.join(root,"draft.txt"),"utf8"),"Second session's edit\n");
-  here.engine.refuseActive=false;
-  here.engine.emit({type:"session.execution.succeeded",data:{sessionID:second}});
+  // (The Rust box's coding agents run inside it: who's at work can always be said there.)
+  if (!rust) {
+    here.engine.running.delete(second);
+    here.engine.refuseActive=true;
+    const unknown=await request(record,"POST","kuvo/worktrees/remove",{path:root});
+    assert.equal(unknown.status,503,unknown.text);
+    assert.equal(fs.readFileSync(path.join(root,"draft.txt"),"utf8"),"Second session's edit\n");
+    here.engine.refuseActive=false;
+  }
+  if (rust) await here.agents.finishTurn(second);
+  else here.engine.emit({type:"session.execution.succeeded",data:{sessionID:second}});
   await until(()=>!fs.existsSync(root)&&records().restorable.some(row=>row.root===root&&row.snapshot),"the last turn to end before keeping the checkout");
 });
 
