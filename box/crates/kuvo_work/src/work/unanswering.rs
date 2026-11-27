@@ -26,8 +26,9 @@ const MODEL_LIMITS: &[&str] = &[
     "provider.model-budget-limit",
     "limit",
 ];
-// What the engine says when an account's sign-in or key changes.
+// What OpenCode and the coding agents say when an account's sign-in or key changes.
 const ACCOUNT_CHANGES: &[&str] = &[
+    "kuvo.agent.account.changed",
     "credential.updated",
     "credential.switched",
     "credential.removed",

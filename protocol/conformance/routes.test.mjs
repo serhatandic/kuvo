@@ -24,9 +24,9 @@ const pin = readJSON(new URL("../../box/src/shared/engine-pin.json", import.meta
 // is proven on agent conversations where it says.
 const onAgents = new Map([
   ["what can't answer now: an account's paid models and one model held, until its account changes or a session on it answers",
-    "The Rust box hears credential and turn events from OpenCode's own server, which this stand-in isn't (rust-engine-coverage.md, a gap)."],
+    "The stand-in's credential and turn events are its engine's: on a coding agent's conversations, holding an account back until it changes is work-held's."],
   ["a session's starter hears it failed, and an account whose paid models can't answer is held back",
-    "The Rust box hears an account's paid models failing from OpenCode's own server, which this stand-in isn't (rust-engine-coverage.md, a gap)."],
+    "The stand-in's quota failure is its engine's: on a coding agent's conversations, a lead hearing its session failed at its account, held back, is work-held's."],
   ["a message reaches its conversation",
     "COMPAT(0.7 raw prompt): the Rust box passes a released Mac's raw prompt to OpenCode's one server: agents-opencode's \"a released Mac's raw prompt keeps its inline attachments as files, and is sent once\"."],
   ["Stop on a session someone started ends what it left running",

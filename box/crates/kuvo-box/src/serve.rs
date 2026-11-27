@@ -472,7 +472,7 @@ pub async fn run(
         peers.reader(),
         engine.clone(),
         sessions.clone(),
-        agent_settings_feed,
+        agent_settings_feed.clone(),
         work_queue.archive_forward(),
     );
     kuvo_services::files::register(
@@ -626,6 +626,27 @@ pub async fn run(
     )
     .with_limits(limits.clone())
     .with_resets(resets.clone());
+    // (A model held back at its account answers again once that account changes: a sign-in, a
+    // key, as the coding agents say it.)
+    if let Some(feed) = &agent_settings_feed {
+        let (mut heard, work) = (feed.subscribe(), work.clone());
+        tokio::spawn(async move {
+            loop {
+                match heard.recv().await {
+                    Ok(event) => {
+                        let event = kuvo_engine::EngineEvent {
+                            kind: event.kind,
+                            data: event.data,
+                            location: serde_json::Value::Null,
+                        };
+                        work.unanswering.follow(&event, None).await;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        });
+    }
     work.attach_start_link(work_queue.start_link());
     // (What it tells, read again for the clients that follow it.)
     let (told_peers, told_run) = (peers.clone(), home.join("run"));
