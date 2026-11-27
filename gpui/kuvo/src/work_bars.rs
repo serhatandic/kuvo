@@ -2830,7 +2830,7 @@ impl Render for ActivityCard {
         let c = &theme.colors;
         // Keep the popover compact and strictly below its header trigger button so `anchor::place`
         // never clamps upward over the button itself.
-        let cap = if self.preview.is_some() { px(560.) } else { px(480.) };
+        let cap = px(640.);
         let max_h = cap.min((window.viewport_size().height - px(120.)).max(px(160.)));
         let content = self.content(bars, cx);
         div()

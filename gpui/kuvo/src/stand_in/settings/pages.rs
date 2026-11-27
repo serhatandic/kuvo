@@ -220,7 +220,7 @@ impl Settings {
 
     /// The activity card's switches, as a box keeps them: what's live and Outputs until chosen.
     fn activity_card(&self) -> Value {
-        const SECTIONS: [(&str, &str, bool); 7] = [("context", "Context", true), ("wake-ups", "Wake-ups", true), ("outputs", "Outputs", true), ("sessions", "Sessions", true), ("subagents", "Subagents", true), ("side-chats", "Side chats", false), ("processes", "Processes", true)];
+        const SECTIONS: [(&str, &str, bool); 7] = [("context", "Context", true), ("wake-ups", "Wake-ups & Watches", true), ("outputs", "Outputs", true), ("sessions", "Sessions", true), ("subagents", "Subagents", true), ("side-chats", "Side chats", false), ("processes", "Processes", true)];
         let rows: Vec<Value> = SECTIONS.iter().map(|(id, title, shown)| {
             row(json!({ "id": format!("activity-{id}"), "title": title, "kind": "switch", "value": self.activity_card.get(*id).copied().unwrap_or(*shown), "can": true }))
         }).collect();
