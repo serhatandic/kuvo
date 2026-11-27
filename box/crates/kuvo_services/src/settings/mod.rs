@@ -1,5 +1,6 @@
 //! Settings pages are projections of the computer's own routes. Changes to a
 //! section run in order, against the revision of the affected row or form.
+mod activity;
 mod agents;
 mod archived;
 mod claude;
@@ -125,7 +126,7 @@ impl Settings {
     fn watch_files(&self, section: Section, set: &mut FileSet) {
         let paths = match section {
             Section::Clock => vec![],
-            Section::Conversations => vec!["box/conversation-compaction.json"],
+            Section::Conversations => vec!["box/conversation-compaction.json", activity::FILE],
             Section::Git => vec![],
             Section::Permissions => vec!["box/approval.json", "box/sandbox.json"],
             Section::Agents => vec!["run/engine.json"],
