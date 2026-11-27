@@ -1,0 +1,26 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "kuvo-account",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "observability": { "enabled": true },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "kuvo-account",
+      // Local only until the service is first deployed: `wrangler d1 create` gives the real id.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // Holds that run out free their units and the waitlist hears about it.
+  "triggers": { "crons": ["* * * * *"] },
+  "vars": {
+    // Where the service is served from: a custom domain or workers.dev, not settled yet.
+    "PUBLIC_BASE_URL": "http://localhost:8787",
+    // "console" prints mail to the local log (wrangler dev only); "cloudflare" is the real sender (later slice).
+    "MAILER": "console",
+    "MAIL_FROM": "Kuvo <no-reply@localhost>"
+  }
+  // Secrets, from .dev.vars locally (see .dev.vars.example): SIGNIN_SECRET, ADMIN_KEY.
+}
