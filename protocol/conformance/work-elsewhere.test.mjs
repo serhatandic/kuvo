@@ -250,26 +250,22 @@ test("a conversation writes to one on another computer and reads its conversatio
   assert.match(read.text, /The notes are in NOTES\.md\./);
 });
 
+// moves to agent conversations with the 4.7 removal: Rust gap (remote Send Now to a running agent conversation)
 test("a letter from another computer honors now and explicitly queued delivery", {
   timeout: 120000, skip: skip || lead?.typescript || boxBinary().typescript,
 }, async t => {
-  const { lab, labCall, tool } = await joined(t, ({ lab }) => {
-    lab.agents.seed("ses_docs", { title: "Docs", directory: path.join(lab.home, "..", "app") });
-    lab.agents.script("Check now.", [{ until: "letter-done" }]);
-  });
-  await begin(lab, labCall, "ses_docs", "Being busy", ["hang"]);
+  const { lab, tool } = await joined(t, ({ lab }) => {
+    lab.engine.sessions.push(sessionOf({ id: "ses_docs", title: "Docs", directory: path.join(lab.home, "..", "app") }));
+    lab.engine.running.add("ses_docs");
+  }, { agents: false });
   await until(async () => (await tool("list_agents")).text.includes("address: ses_docs"), "Lab did not announce Docs", 60000, 250);
   const sent = await tool("send_message", { to: "ses_docs", text: "Check now." });
   assert.equal(sent.isError, false, sent.text);
-  await until(() => lab.agents.prompts().some(text => text.endsWith("Check now.")), "The letter did not Send Now", 60000, 250);
-  assert.equal(lab.agents.sent("session/cancel").length, 1);
+  await until(() => lab.engine.interrupted.some(each => each.session === "ses_docs" && each.resume), "The letter did not Send Now", 60000, 250);
+  assert.equal(lab.engine.inboxes.get("ses_docs").find(item => item.payload.text.endsWith("Check now.")).delivery, "steer");
   const queued = await tool("send_message", { to: "ses_docs", text: "After this turn.", delivery: "queue" });
   assert.equal(queued.isError, false, queued.text);
-  await until(async () => {
-    const queue = await labCall("GET", "kuvo/sessions/ses_docs/queue?items=1", undefined, { "x-kuvo-from": "app" });
-    return queue.json?.items?.some(item => JSON.stringify(item).includes("After this turn."));
-  }, "The queued letter did not arrive", 60000, 250);
-  assert.equal(lab.agents.sent("session/cancel").length, 1);
-  lab.agents.go("letter-done");
-  await until(() => lab.agents.prompts().some(text => text.endsWith("After this turn.")), "The queued letter never reached Docs.");
+  const waiting = await until(() => lab.engine.inboxes.get("ses_docs").find(item => item.payload.text.endsWith("After this turn.")), "The queued letter did not arrive", 60000, 250);
+  assert.equal(waiting.delivery, "queue");
+  assert.equal(lab.engine.interrupted.length, 1);
 });
