@@ -126,7 +126,6 @@ impl Reference {
             .id(id.clone())
             .debug_selector(move || number.map_or_else(|| "row-item-chip".into(), |number| format!("row-item-chip-{number}")))
             .flex()
-            .flex_none()
             .items_center()
             .gap(space::S1)
             .h(TypeSize::Small.line_height())

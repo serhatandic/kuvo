@@ -182,6 +182,9 @@ pub struct AreaView {
     chat_open: Option<String>,
     seen_told: Option<(String, Option<u64>)>,
     followed_meanwhile: Option<FollowedDuringRead>,
+    /// Where its list is scrolled (full, and the compact strip of faces): kept while the area is hidden.
+    list_scroll: gpui::ScrollHandle,
+    strip_scroll: gpui::ScrollHandle,
 }
 
 struct FollowedDuringRead {
@@ -350,7 +353,7 @@ impl AreaView {
             });
             (follow, task)
         });
-        AreaView { moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, queue: Reading::NotYet, computers: Reading::NotYet, this_box: "This Mac".into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_adds: adds, _settings_opens: opens, _settings_changes: changes, computer_settings, _computer_settings: computer_settings_subscriptions }
+        AreaView { moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, queue: Reading::NotYet, computers: Reading::NotYet, this_box: "This Mac".into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_adds: adds, _settings_opens: opens, _settings_changes: changes, computer_settings, _computer_settings: computer_settings_subscriptions, list_scroll: gpui::ScrollHandle::new(), strip_scroll: gpui::ScrollHandle::new() }
     }
 
     /// Settings' view, in the Settings area; a computer's settings, in Computers while they're
@@ -817,11 +820,16 @@ impl AreaView {
             (Area::Bots, "bot" | "elsewhere" | "group") => match &self.bots {
                 Reading::NotYet => None,
                 Reading::Failed(_) => Some(true),
-                Reading::Ready(bots) => Some(match kind {
-                    "bot" => bots.bots.iter().any(|bot| bot.id == id),
-                    "elsewhere" => bots.elsewhere.iter().any(|bot| bot.id == id),
-                    _ => bots.groups.iter().any(|group| group.id == id),
-                }),
+                Reading::Ready(bots) => {
+                    let listed = match kind {
+                        "bot" => bots.bots.iter().any(|bot| bot.id == id) || bots.elsewhere.iter().any(|bot| bot.id == id),
+                        "elsewhere" => bots.elsewhere.iter().any(|bot| bot.id == id) || bots.bots.iter().any(|bot| bot.id == id),
+                        _ => bots.groups.iter().any(|group| group.id == id),
+                    };
+                    // (A bot not listed while another computer's first copy is still coming
+                    // isn't known to be gone yet.)
+                    if !listed && kind != "group" && !bots.pending_computers.is_empty() { None } else { Some(listed) }
+                }
             },
             (Area::Queue, "item" | "status" | "label") => match &self.queue {
                 Reading::NotYet => None,
@@ -993,6 +1001,7 @@ impl Render for AreaView {
                     .id(SharedString::from(if compact { "bot-avatars".into() } else { format!("area-{}", self.area.slug()) }))
                     .size_full()
                     .overflow_y_scroll()
+                    .track_scroll(if compact { &self.strip_scroll } else { &self.list_scroll })
                     .px(if compact { space::S1 } else { space::S2 })
                     .pt(space::S2)
                     .pb(space::S4)

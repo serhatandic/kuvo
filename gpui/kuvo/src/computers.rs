@@ -881,7 +881,8 @@ impl ComputersView {
         // Its settings, kept on it: under Computers › it, not in Settings (your own there).
         items.push(Item::Group("Settings".into()));
         let key = if computer.here { String::new() } else { computer.key.clone() };
-        items.push(Item::Settings { place: crate::settings::box_key(&key, "computer") });
+        // (No section named: its settings open on the one last open there.)
+        items.push(Item::Settings { place: crate::settings::box_key(&key, "") });
         items.push(Item::End);
         items
     }

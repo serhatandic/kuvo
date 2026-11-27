@@ -364,6 +364,8 @@ pub struct Workspace {
     resizing: Option<(Pixels, Pixels)>,
     sidebar_drag: Option<SidebarDrag>,
     quick_search: Option<quick_search::QuickSearch>,
+    /// Create Project's sheet, while it's open, and what follows what it says.
+    create_project: Option<(Entity<crate::create_project::CreateProject>, Subscription)>,
     /// Keep the bot strip beside a session opened with the compact sidebar's search.
     session_with_bot_strip: bool,
     /// The area open, the other areas' sidebars (kept while hidden), and the accounts' rings.
@@ -416,6 +418,9 @@ pub struct Workspace {
     restoring_now: bool,
     /// The area kept as the one in front (Settings isn't one to open on: the one before stays).
     kept_area: Option<String>,
+    /// The settings place last shown, which the Settings button and ⌘, open: your own
+    /// (`yours/…`, in Settings) or a computer's (`box/<key>/<section>`, under Computers).
+    last_settings_place: Option<String>,
     /// The first run, while the box says it hasn't been had; and the keyboard to go to the
     /// landing view once it's done.
     welcome: Welcome,
@@ -622,6 +627,7 @@ impl Workspace {
             resizing: None,
             sidebar_drag: None,
             quick_search: None,
+            create_project: None,
             session_with_bot_strip: false,
             area: Area::Sessions,
             areas,
@@ -657,6 +663,7 @@ impl Workspace {
             restoring: Restoring::default(),
             restoring_now: false,
             kept_area: None,
+            last_settings_place: None,
             // (Tests and shots hand it what to show: asked in `read_at_once`.)
             onboarding_suppressed: false,
             welcome: if live { Welcome::Unknown } else { Welcome::Had },
@@ -3097,6 +3104,9 @@ impl Workspace {
         }
         self.prune_session_popover(cx);
         self.show_composer_on_screen(cx);
+        if matches!(area, Area::Settings | Area::Computers) {
+            self.note_settings_place(cx);
+        }
         cx.notify();
     }
 
@@ -3125,6 +3135,10 @@ impl Workspace {
     /// another opens.
     pub fn rail_pressed(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
         if self.area == Area::Insights && area == Area::Insights { return; }
+        if area == Area::Settings && self.area != Area::Settings {
+            self.open_settings(window, cx);
+            return;
+        }
         if area != self.area {
             self.show_area(area, window, cx);
             return;
@@ -3176,6 +3190,43 @@ impl Workspace {
             view.update(cx, |view, cx| view.select(Some(place), cx));
         }
         self.show_area(area, window, cx);
+        self.note_settings_place(cx);
+    }
+
+    /// The Settings button and ⌘,: the settings place last shown (a computer's, under Computers,
+    /// at its section), or your own. Already on that computer's settings, your own.
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.last_settings_place.clone().filter(|place| place.starts_with("box/")) {
+            Some(place) if self.settings_place_shown(cx).as_deref() != Some(place.as_str()) => self.show_setting(&place, window, cx),
+            _ => self.show_area(Area::Settings, window, cx),
+        }
+    }
+
+    /// The settings place on screen now, where one is: your own in Settings, or a computer's
+    /// under Computers.
+    fn settings_place_shown(&self, cx: &App) -> Option<String> {
+        let selected = |area: Area| self.area_view(area).and_then(|view| view.read(cx).selected().map(str::to_owned));
+        match self.area {
+            Area::Settings => selected(Area::Settings),
+            Area::Computers => selected(Area::Computers).filter(|key| key.starts_with("box/")),
+            _ => None,
+        }
+    }
+
+    /// Notes the settings place on screen as the last shown, and has Settings' "Computer
+    /// settings" row name and open the computer's settings as Computers has them now.
+    fn note_settings_place(&mut self, cx: &mut Context<Self>) {
+        let Some(place) = self.settings_place_shown(cx) else { return };
+        if self.last_settings_place.as_deref() == Some(place.as_str()) {
+            return;
+        }
+        if place.starts_with("box/")
+            && let Some(settings) = self.area_view(Area::Settings).and_then(|view| view.read(cx).settings()).cloned()
+        {
+            settings.update(cx, |settings, cx| settings.follow_computer_place(&place, cx));
+        }
+        self.last_settings_place = Some(place);
+        self.keep_place(cx);
     }
 
     fn area_picked(&mut self, view: &Entity<AreaView>, window: &mut Window, cx: &mut Context<Self>) {
@@ -3209,6 +3260,7 @@ impl Workspace {
             self.show_composer_on_screen(cx);
         }
         self.record(Nav::Area(area, picked), cx);
+        self.note_settings_place(cx);
         cx.notify();
     }
 
@@ -3325,10 +3377,16 @@ impl Workspace {
         self.folded = spot.sidebar_folded;
         self.kept_area = spot.area.clone();
         self.restoring_now = true;
-        for area in [Area::Bots, Area::Queue, Area::Computers] {
+        for area in [Area::Bots, Area::Queue, Area::Computers, Area::Settings] {
             let (Some(picked), Some(view)) = (spot.picked.get(area.slug()), self.area_view(area).cloned()) else { continue };
             view.update(cx, |view, cx| view.select(Some(picked.clone()), cx));
             self.restoring.picks.push((area, picked.clone()));
+        }
+        self.last_settings_place = spot.settings.clone();
+        if let Some(place) = spot.settings.as_deref().filter(|place| place.starts_with("box/"))
+            && let Some(settings) = self.area_view(Area::Settings).and_then(|view| view.read(cx).settings()).cloned()
+        {
+            settings.update(cx, |settings, cx| settings.follow_computer_place(place, cx));
         }
         self.restoring.session = spot.session;
         self.restoring.bot = spot.bot;
@@ -3342,7 +3400,7 @@ impl Workspace {
         if let Some(width) = spot.panel_width {
             self.panel_width = px(width).max(panel::NARROWEST);
         }
-        let area = spot.area.as_deref().and_then(|slug| Area::ALL.into_iter().find(|area| area.slug() == slug && !matches!(area, Area::Settings | Area::Sessions)));
+        let area = spot.area.as_deref().and_then(|slug| Area::ALL.into_iter().find(|area| area.slug() == slug && *area != Area::Sessions));
         if let Some(area) = area {
             self.show_area_as_kept(area, window, cx);
         }
@@ -3404,7 +3462,8 @@ impl Workspace {
     /// Bots' list is read: last time's bot conversation opens again where Bots is in front and
     /// the bot's still there; gone, Bots shows its own page. Until the list can say (its box not
     /// answering yet, as while it starts, or its other computers' bots not said yet), it waits:
-    /// a bot not read yet isn't gone, and its page isn't where the window was.
+    /// a bot not read yet isn't gone, and its page isn't where the window was. One on a computer
+    /// whose first copy is still coming (`pendingComputers`) is waited for the same way.
     fn restore_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(bot) = self.restoring.bot.clone() else { return };
         let Some(view) = self.area_view(Area::Bots).cloned() else { return };
@@ -3413,8 +3472,10 @@ impl Workspace {
             Reading::NotYet | Reading::Failed(_) => return,
             Reading::Ready(_) if self.area != Area::Bots => return,
             Reading::Ready(bots) if session.is_none() => {
+                // (Not listed while another computer's first copy of its bots is still coming:
+                // not gone, not yet said.)
                 let listed_elsewhere = bots.elsewhere.iter().any(|each| each.id == bot && !each.unlisted);
-                if listed_elsewhere || bots.held_unsaid {
+                if listed_elsewhere || bots.held_unsaid || !bots.pending_computers.is_empty() {
                     return;
                 }
             }
@@ -3490,13 +3551,11 @@ impl Workspace {
     /// to be restored is kept as it was.
     fn keep_place(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.place_key.clone() else { return };
-        if self.area != Area::Settings {
-            self.kept_area = Some(self.area.slug().to_owned());
-        }
+        self.kept_area = Some(self.area.slug().to_owned());
         // (What only lasts while it's open isn't a place to open on: New Bot, Add a Machine.)
         let keeps = |key: &str| !matches!(key, "new" | "add" | "new-group") && !key.starts_with("edit-group:");
         let mut picked = std::collections::BTreeMap::new();
-        for area in [Area::Bots, Area::Queue, Area::Computers] {
+        for area in [Area::Bots, Area::Queue, Area::Computers, Area::Settings] {
             if let Some(selected) = self.area_view(area).and_then(|view| view.read(cx).selected()).filter(|key| keeps(key)) {
                 picked.insert(area.slug().to_owned(), selected.to_owned());
             }
@@ -3518,7 +3577,7 @@ impl Workspace {
         }
         self.reading_kept = reading.clone();
         let panel_width = (self.panel_width != panel::WIDTH).then(|| f32::from(self.panel_width));
-        let spot = crate::yours::Spot { sidebar_folded: self.folded, area: self.kept_area.clone(), session, bot, picked, reading, panel_open: self.panel_open, panel_width };
+        let spot = crate::yours::Spot { sidebar_folded: self.folded, area: self.kept_area.clone(), session, bot, picked, reading, panel_open: self.panel_open, panel_width, settings: self.last_settings_place.clone() };
         crate::yours::keep(crate::yours::Moved::Spot(key, spot), cx);
     }
 
@@ -3988,50 +4047,34 @@ impl Workspace {
         }
     }
 
-    /// Add Project (the + at Projects, File › Open Folder…): the system's folder picker, then the
-    /// folder picked kept as a project by this Mac's box (`PUT kuvo/projects`); the list shows it
-    /// as the box says. Another computer's folders can't be picked here: see
-    /// [`Workspace::can_add_project`].
+    /// Create Project (the + at Projects, File › Open Folder…): its sheet, with the project's name
+    /// and its folders, all on one computer (see [`crate::create_project`]); made, the list shows
+    /// it as the box says.
     pub fn add_project(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_add_project() {
+        if !self.can_add_project() || self.create_project.is_some() {
             return;
         }
-        let picked = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Add Project".into()) });
-        self.tasks.push(cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else { return };
-            let Some(folder) = paths.into_iter().next() else { return };
-            this.update(cx, |this, cx| this.add_project_folder(folder.to_string_lossy().into_owned(), cx)).ok();
-        }));
-    }
-
-    /// Whether Add Project can pick a folder: the system's picker shows this Mac's folders, so only
-    /// while the window shows this Mac's own sessions.
-    pub fn can_add_project(&self) -> bool {
-        self.client.here() && !self.client.gate().is_held()
-    }
-
-    fn add_project_folder(&mut self, directory: String, cx: &mut Context<Self>) {
-        self.session_menu.action_error = None;
-        let client = self.client.clone();
-        if !self.live {
-            match client.add_project(&directory) {
-                Ok(()) => self.refresh_list_now(cx),
-                Err(error) => self.session_menu.action_error = Some(format!("The project wasn’t added: {}", kuvo_box::accounts::said(&error))),
+        let (client, live, computers) = (self.client.clone(), self.live, self.runs_on.clone());
+        let sheet = cx.new(|cx| crate::create_project::CreateProject::new(client, live, computers, cx));
+        let events = cx.subscribe(&sheet, |this: &mut Self, _, event: &crate::create_project::CreateProjectEvent, cx| {
+            if let crate::create_project::CreateProjectEvent::Created = event {
+                this.refresh_list_after_action(cx);
             }
+            this.create_project = None;
             cx.notify();
-            return;
-        }
-        self.session_menu.action_tasks.push(cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { client.add_project(&directory) }).await;
-            this.update(cx, |this, cx| {
-                match result {
-                    Ok(()) => this.refresh_list_after_action(cx),
-                    Err(error) => this.session_menu.action_error = Some(format!("The project wasn’t added: {}", kuvo_box::accounts::said(&error))),
-                }
-                cx.notify();
-            })
-            .ok();
-        }));
+        });
+        self.create_project = Some((sheet, events));
+        cx.notify();
+    }
+
+    /// Create Project's sheet, while it's open.
+    pub fn create_project(&self) -> Option<&Entity<crate::create_project::CreateProject>> {
+        self.create_project.as_ref().map(|(sheet, _)| sheet)
+    }
+
+    /// Whether Create Project can open: while the window's box takes changes.
+    pub fn can_add_project(&self) -> bool {
+        !self.client.gate().is_held()
     }
 
     fn refresh_list_after_action(&mut self, cx: &mut Context<Self>) {
@@ -4688,7 +4731,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowBots, window, cx| this.show_area(Area::Bots, window, cx)))
             .on_action(cx.listener(|this, _: &ShowQueue, window, cx| this.show_area(Area::Queue, window, cx)))
             .on_action(cx.listener(|this, _: &ShowComputers, window, cx| this.show_area(Area::Computers, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.show_area(Area::Settings, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.open_settings(window, cx)))
             .on_action(cx.listener(|this, _: &ShowUsage, window, cx| this.show_area(Area::Insights, window, cx)))
             .when(library_here, |d| d.on_action(cx.listener(|this, _: &ShowLibrary, window, cx| this.show_area(Area::Library, window, cx))))
             .when(market_here, |d| d.on_action(cx.listener(|this, _: &ShowMarketplace, window, cx| this.show_area(Area::Marketplace, window, cx))))
@@ -4766,6 +4809,7 @@ impl Render for Workspace {
                 ),
             )
             .children(self.render_quick_search(cx))
+            .children(self.create_project.as_ref().map(|(sheet, _)| sheet.clone()))
             .child(self.moves.clone())
             .child(self.image_viewer.clone())
     }

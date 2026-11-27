@@ -16,6 +16,7 @@ pub mod bots;
 pub mod browser_view;
 pub mod composer;
 pub mod confirm_you;
+pub mod create_project;
 pub mod computers;
 pub mod conversation;
 pub mod dots;
