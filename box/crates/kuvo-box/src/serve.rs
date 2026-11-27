@@ -854,6 +854,10 @@ pub async fn run(
         devices.clone(),
         follows,
         move || removal.computers_listing(),
+        Some(kuvo_peers::routes::ComputerLimits::new({
+            let limits = limits.clone();
+            move || limits.computer_services()
+        }, limits.subscribe())),
     );
     peers.register_moves(&mut routes, engine.clone());
     routes.register::<info::Spec, _, _>(Access::Any, move |_| {
