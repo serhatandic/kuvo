@@ -226,17 +226,8 @@ impl Watcher {
                 .iter()
                 .filter(|each| !was.asks.iter().any(|ask| each["id"] == ask.as_str()))
             {
-                let title = data["title"]
-                    .as_str()
-                    .filter(|title| !title.is_empty())
-                    .unwrap_or("New Session");
-                let (text, ask) = (
-                    question_text(question),
-                    question["id"].as_str().unwrap_or_default(),
-                );
-                let line = format!(
-                    "[Session asks] \"{title}\" (address {id}) asks: {text} (ask {ask}). Answer with answer_ask (answer), or tell the user in a line and carry on."
-                );
+                let ask = question["id"].as_str().unwrap_or_default();
+                let line = self.work().form_line(data, question);
                 self.tell(starter, line, true);
                 self.note_told(
                     id,
@@ -330,32 +321,6 @@ impl Watcher {
         self.note_told(id, noted(reply, last.turn.clone()));
         Ok(())
     }
-}
-
-/// A question as its lead is told it: its one field's words, else its title.
-pub(super) fn question_text(form: &Value) -> String {
-    let shown = |field: &&Value| {
-        field["hidden"] != true && field["when"].as_array().is_none_or(Vec::is_empty)
-    };
-    let fields: Vec<&Value> = form["fields"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(shown)
-        .collect();
-    let one = match fields.as_slice() {
-        [field] if field["type"] == "string" => Some(*field),
-        _ => None,
-    };
-    let text = |value: &Value| {
-        value
-            .as_str()
-            .filter(|text| !text.is_empty())
-            .map(str::to_owned)
-    };
-    let one = one.and_then(|field| text(&field["description"]).or_else(|| text(&field["title"])));
-    one.or_else(|| text(&form["title"]))
-        .unwrap_or_else(|| "a question".into())
 }
 
 /// Every session here that's someone's work (started by another conversation), whole: none when a

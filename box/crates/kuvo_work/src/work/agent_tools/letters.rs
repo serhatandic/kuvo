@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 use super::{Caller, Said, calls::name_of, refused, said, session_id};
 use crate::work::{
     Work,
-    watch::{is_archived, tools::under},
+    watch::{is_archived, reports_to, tools::under},
 };
 
 /// How long a read by mail is waited for, and how much of it is taken.
@@ -184,8 +184,14 @@ impl Work {
         format!("{kind}, {place}{project}")
     }
 
-    /// The list, for an agent to read (not the one asking).
-    pub(super) fn describe_agents(&self, agents: &[Agent], caller: Option<&str>) -> String {
+    /// The list, for an agent to read (not the one asking; the one that gets its turn's end,
+    /// `starter`, marked so).
+    pub(super) fn describe_agents(
+        &self,
+        agents: &[Agent],
+        caller: Option<&str>,
+        starter: Option<&str>,
+    ) -> String {
         let lines: Vec<String> = agents
             .iter()
             .filter(|agent| Some(agent.session.as_str()) != caller)
@@ -195,8 +201,13 @@ impl Work {
                     .as_ref()
                     .map(|about| format!(": {about}"))
                     .unwrap_or_default();
+                let gets = if Some(agent.session.as_str()) == starter {
+                    " (gets your turn's end: end your turn to report, not send_message)"
+                } else {
+                    ""
+                };
                 format!(
-                    "- {} ({}) address: {}{about}",
+                    "- {} ({}) address: {}{gets}{about}",
                     agent.name,
                     self.what_agent(agent),
                     agent.session
@@ -241,7 +252,7 @@ impl Work {
             let listed: Vec<Agent> = matches.into_iter().cloned().collect();
             return Err(refused(format!(
                 "More than one agent is called {name}: use one's address.\n{}",
-                self.describe_agents(&listed, caller)
+                self.describe_agents(&listed, caller, None)
             )));
         }
         if matches.is_empty() && !address {
@@ -262,7 +273,7 @@ impl Work {
             } else {
                 format!(
                     "Did you mean one of these?\n{}",
-                    self.describe_agents(&close, caller)
+                    self.describe_agents(&close, caller, None)
                 )
             };
             return Err(refused(format!("There's no agent called {name}. {hint}")));
@@ -436,6 +447,12 @@ impl Work {
             Ok(found) => found,
             Err(said) => return Ok(said),
         };
+        // Its starter hears of it as its turn ends, and only that way.
+        if let Some(caller) = caller
+            && reports_to(&caller.data) == Some(target.session.as_str())
+        {
+            return Ok(refused(starter_words(&target.name, &caller.data)));
+        }
         // A few at a time: two agents shouldn't keep writing to each other unattended. Taken back
         // if it doesn't go, so one tried again isn't counted twice.
         let key = caller.map_or("outside", |caller| caller.session.as_str());
@@ -740,6 +757,19 @@ impl Work {
             self.records.note_oversight(bot, id, kind);
         }
     }
+}
+
+/// What a session is told when it writes to its starter, which gets its turn's end instead.
+fn starter_words(name: &str, data: &Value) -> String {
+    let provider = data["model"]["providerID"].as_str().unwrap_or_default();
+    let ask = if kuvo_engine::asks_with_its_tool(provider) {
+        "ask with your question tool"
+    } else {
+        "end your turn with your question"
+    };
+    format!(
+        "Not sent: {name} gets your result when your turn ends. End your turn to report, or {ask}."
+    )
 }
 
 /// Why a message waits, naming the conversation it waits in.

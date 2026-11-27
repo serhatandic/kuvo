@@ -1,0 +1,204 @@
+// A bot and the sessions it starts talk through Kuvo itself (PROTOCOL.md, "Work"): every turn end
+// of a session reaches its bot whole, once, across a restart; a question it asks reaches its bot at
+// once, every part of it, and is answered part by part; the session's messages to its bot aren't
+// delivered (its turn's end is its one channel), and it's told so in its own instructions. Through
+// a real bot on Claude Code's stand-in.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { after, before, describe, test } from "node:test";
+import { boxBinary, request, until, write } from "./adapter.mjs";
+import { canUse, provider, result, scriptedClaude } from "./claude.mjs";
+
+const headers = { "x-kuvo-from": "app" };
+const words = new URL("../../box/src/shared/bot-words.json", import.meta.url);
+const skip = boxBinary().typescript ? "The TypeScript box is frozen: this is the Rust box's channel." : false;
+
+const say = text => ({ type: "assistant", parent_tool_use_id: null, session_id: "$SESSION", message: { id: `say_${Math.random().toString(36).slice(2)}`, role: "assistant", model: "opus", content: [{ type: "text", text }] } });
+const bash = (call, command) => ({ type: "assistant", message: { id: `m_${call}`, role: "assistant", model: "opus", content: [{ type: "tool_use", id: call, name: "Bash", input: { command, run_in_background: true } }] }, parent_tool_use_id: null, session_id: "$SESSION" });
+const started = (task, call) => ({ type: "system", subtype: "task_started", task_id: task, task_type: "local_bash", description: "In the background", tool_use_id: call, is_backgrounded: true, session_id: "$SESSION" });
+const live = tasks => ({ type: "system", subtype: "background_tasks_changed", tasks: tasks.map(task => ({ task_id: task, task_type: "local_bash", description: "In the background" })), session_id: "$SESSION" });
+const ended = (task, call) => ({ type: "system", subtype: "task_notification", task_id: task, status: "completed", tool_use_id: call, summary: "exit code 0", session_id: "$SESSION" });
+
+describe("a bot and the sessions it starts", { skip }, () => {
+  let claude, bot, listener;
+  const ask = (method, route, body) => request(listener, method, route, body, headers, 45000);
+  /** One of the agents' tools, called from the conversation `session` (the bot's by default). */
+  const tool = async (name, args, session = bot.session) => {
+    const answer = await ask("POST", "kuvo/agent-tools", { name, arguments: args, session });
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json;
+  };
+  /** Every message's words, as the stand-in for each conversation's Claude Code read them. */
+  const said = () => claude.heard().filter(line => line.type === "user").flatMap(line => {
+    const content = line.message?.content;
+    if (typeof content === "string") return [content];
+    return (content ?? []).filter(part => part.type === "text").map(part => part.text);
+  });
+  /** What the bot was woken with of `session`, a line each (news that came together is one message). */
+  const wakes = session => said().flatMap(text => text.split(/\n\n(?=\[Session )/))
+    .filter(text => text.startsWith("[Session ") && text.includes(`(address ${session})`));
+  /** A session the bot starts, its task `task` (scripted as `steps`). */
+  const start = async (task, steps, more = {}) => {
+    claude.script(task, steps);
+    const answer = await tool("start_session", { task, chat: true, title: task, wake: "both", review: false, ...more });
+    assert.equal(answer.isError, false, answer.text);
+    return /\(address (ses_\w+)\)/.exec(answer.text)[1];
+  };
+  /** The box's answer to the stand-in's request `id`. */
+  const answered = id => until(() => claude.heard().find(line => line.type === "control_response" && line.response?.request_id === id)?.response,
+    `The box never answered ${id}.`, 20000);
+
+  before(async () => {
+    claude = await scriptedClaude({});
+    write(path.join(claude.home, "bin", "bot-words.json"), fs.readFileSync(words));
+    listener = await claude.start();
+    await until(async () => (await ask("GET", "kuvo/models/offered?refresh=1")).json?.models?.some(each => each.providerID === provider && each.id === "opus"),
+      "Claude Code's model was never offered.", 45000, 250);
+    const made = await ask("POST", "kuvo/bots", { name: "Foreman", model: { providerID: provider, id: "opus" }, request: "bot-sessions-request" });
+    assert.equal(made.status, 201, made.text);
+    bot = made.json.bot;
+    await claude.idles(bot.session, 1, "The bot never greeted you.");
+  });
+  after(async () => { await claude?.close(); });
+
+  test("a question of three parts reaches the bot at once, every part, and is answered part by part", async () => {
+    const questions = [
+      { question: "Which database?", header: "Database", options: [{ label: "Postgres" }, { label: "SQLite", description: "One file" }], multiSelect: false },
+      { question: "Which features?", header: "Features", options: [{ label: "Auth" }, { label: "Billing", description: "Stripe" }], multiSelect: true },
+      { question: "What's it called?", header: "Name", options: [{ label: "Tide" }, { label: "Pool" }], multiSelect: false },
+    ];
+    const session = await start("Plan the app", [canUse("ask3", "AskUserQuestion", { questions }, "toolu_ask3"), { reply: "ask3" }, say("Planned."), result(["$UUID"])]);
+    const wake = await until(() => wakes(session).find(text => text.startsWith("[Session asks]")), () => `The bot was never asked.\n${said().slice(-4).join("\n---\n")}\n${claude.log()}`, 30000, 100);
+    for (const part of ["1. Database: Which database? (pick one, or your own words)", "- SQLite: One file", "2. Features: Which features? (pick one or more, or your own words)", "- Billing: Stripe", "3. Name: What's it called?", "- Pool"]) {
+      assert.ok(wake.includes(part), `The wake leaves out "${part}":\n${wake}`);
+    }
+    const id = /\(ask (\S+?)\)/.exec(wake)[1];
+    // list_sessions says it whole too.
+    const listed = await tool("list_sessions", {});
+    assert.ok(listed.text.includes("2. Features: Which features?") && listed.text.includes(`(ask ${id})`), listed.text);
+    // One part missing: refused, nothing answered.
+    const short = await tool("answer_ask", { session, ask: id, reason: "From the plan", answer: JSON.stringify({ 1: "SQLite", 2: ["Auth"] }) });
+    assert.equal(short.isError, true, short.text);
+    assert.match(short.text, /Part 3 has no answer/);
+    const answer = await tool("answer_ask", { session, ask: id, reason: "From the plan", answer: JSON.stringify({ 1: "sqlite", Features: ["Auth", "Billing"], 3: "Call it Lagoon" }) });
+    assert.equal(answer.isError, false, answer.text);
+    const response = (await answered("ask3")).response;
+    assert.equal(response.behavior, "allow", JSON.stringify(response));
+    assert.deepEqual(response.updatedInput.answers, { "Which database?": "SQLite", "Which features?": "Auth, Billing", "What's it called?": "Call it Lagoon" });
+    await claude.idles(session, 1);
+  });
+
+  test("a question while something it started still runs reaches the bot at once", async () => {
+    const session = await start("Build and ask", [
+      bash("tool_long", "cargo build --release"), started("t_long", "tool_long"), live(["t_long"]),
+      canUse("askbg", "AskUserQuestion", { questions: [{ question: "Ship it now?", header: "Ship", options: [{ label: "Yes" }, { label: "No" }], multiSelect: false }] }, "toolu_askbg"),
+      { reply: "askbg" }, say("Waiting on the build."), result(["$UUID"]), { until: "long-build-ends" }, ended("t_long", "tool_long"), live([]),
+    ]);
+    const asked = Date.now();
+    const wake = await until(() => wakes(session).find(text => text.startsWith("[Session asks]")), "The bot wasn't woken while the build ran.", 15000, 100).catch(async error => {
+      const kept = path.join(claude.home, "run", "work");
+      const files = fs.existsSync(kept) ? fs.readdirSync(kept).map(name => `${name}: ${fs.readFileSync(path.join(kept, name), "utf8").slice(0, 1500)}`) : [];
+      throw new Error([error.message, `forms: ${JSON.stringify(await claude.forms(session))}`, `rows: ${JSON.stringify((await claude.rows(session)).slice(-4)).slice(-1500)}`,
+        `bot rows: ${JSON.stringify((await claude.rows(bot.session)).slice(-4)).slice(-2500)}`, ...files, claude.log().split("\n").slice(-40).join("\n")].join("\n"));
+    });
+    assert.ok(Date.now() - asked < 15000);
+    assert.match(wake, /Ship it now\? \(pick one, or your own words\)/);
+    assert.ok((await claude.work()).sessions[session], "the build still runs");
+    const id = /\(ask (\S+?)\)/.exec(wake)[1];
+    assert.equal((await tool("answer_ask", { session, ask: id, reason: "Go", answer: "Yes" })).isError, false);
+    assert.deepEqual((await answered("askbg")).response.updatedInput.answers, { "Ship it now?": "Yes" });
+    // Its turn ended with the build still going: told at once, whole, as not finished yet.
+    const turnEnd = await until(() => wakes(session).find(text => text.startsWith("[Session still working]")), () => `Its turn's end never reached the bot.\n${wakes(session).join("\n---\n")}`, 20000, 100);
+    assert.match(turnEnd, /its turn ended, and what it left running goes on \(`cargo build --release`\)\. You hear again when that's done\. Its last message:\nWaiting on the build\.$/);
+    assert.ok(!wakes(session).some(text => text.startsWith("[Session finished]")), "called finished while its build ran");
+    assert.match((await tool("list_sessions", {})).text, /its turn ended; waiting on what it left running: `cargo build --release`/);
+    // The build ends: now it's finished.
+    claude.go("long-build-ends");
+    const done = await until(() => wakes(session).find(text => text.startsWith("[Session finished]")), "Its finish never came once the build ended.", 20000, 100);
+    assert.match(done, /What it left running is done\./);
+    assert.doesNotMatch((await tool("list_sessions", {})).text, /waiting on what it left running/);
+  });
+
+  test("its turn's end reaches the bot with its whole final message", async () => {
+    const report = ["# Report", "", ...Array.from({ length: 60 }, (_, at) => `- Step ${at + 1}: done, with its tests and notes on what changed.`), "", "Nothing left."].join("\n");
+    const session = await start("Write the long report", [say("Working on it."), say(report), result(["$UUID"])]);
+    const wake = await until(() => wakes(session).find(text => text.startsWith("[Session finished]")), "Its finish never reached the bot.", 30000, 100);
+    assert.ok(report.length > 1200);
+    assert.ok(wake.endsWith(`\n${report}`) && wake.startsWith(`[Session finished] "Write the long report"`), `The wake cut its report:\n${wake.slice(0, 300)}…${wake.slice(-200)}`);
+  });
+
+  test("a restart between its turn's end and the bot hearing of it: heard once", async () => {
+    const session = await start("Finish before the restart", [say("Done before the restart."), result(["$UUID"])]);
+    // Its end is kept to be told (the box gathers for a few seconds before it writes).
+    const kept = path.join(claude.home, "run", "work", "wakes.json");
+    await until(() => fs.existsSync(kept) && fs.readFileSync(kept, "utf8").includes("Done before the restart."), "Its end was never kept to be told.", 20000, 20);
+    await claude.stop();
+    listener = await claude.start();
+    await until(() => wakes(session).some(text => text.includes("Done before the restart.")), "It was never told after the restart.", 30000, 100);
+    // (Given time to come twice.)
+    await new Promise(resolve => setTimeout(resolve, 6000));
+    assert.equal(wakes(session).filter(text => text.includes("Done before the restart.")).length, 1, "told more than once");
+  });
+
+  test("its message to the bot isn't delivered: it's told its turn's end reaches it; to another agent it goes, and it's told so in its own instructions", async () => {
+    const session = await start("Report by message", [say("Ready."), result(["$UUID"])]);
+    await claude.idles(session, 1);
+    // Told in its own instructions, as its agent is told Kuvo Code's.
+    const agent = JSON.parse(fs.readFileSync(path.join(claude.home, "agents", "sessions", session, "agent.json"), "utf8"));
+    assert.match(agent.kuvoInstructions["kuvo.started"], /your last message reaches Foreman whole/);
+    assert.match(agent.kuvoInstructions["kuvo.started"], /use your question tool/);
+    // list_agents marks the bot as the one that gets its turn's end.
+    const agents = await tool("list_agents", {}, session);
+    assert.match(agents.text, new RegExp(`address: ${bot.session} \\(gets your turn's end`), agents.text);
+    const before = said().length;
+    const refused = await tool("send_message", { to: bot.session, text: "Here's my report." }, session);
+    assert.equal(refused.isError, true, refused.text);
+    assert.equal(refused.text, "Not sent: Foreman gets your result when your turn ends. End your turn to report, or ask with your question tool.");
+    const byName = await tool("send_message", { to: "Foreman", text: "Here's my report." }, session);
+    assert.equal(byName.isError, true, byName.text);
+    // To another agent: delivered as before.
+    const other = await start("Another session", [say("Heard."), result(["$UUID"])]);
+    await claude.idles(other, 1);
+    const sent = await tool("send_message", { to: other, text: "Check the build." }, session);
+    assert.equal(sent.isError, false, sent.text);
+    await until(() => said().some(text => text.includes("Check the build.")), "The other agent never got it.", 20000, 100);
+    assert.ok(!said().slice(before).some(text => text.includes("Here's my report.")), "it reached the bot");
+  });
+
+  test("a session the user started is as it was: it writes to the bot, and lists it plainly", async () => {
+    const own = "ses_userstarted01";
+    claude.seed(own, { directory: path.join(claude.home, "..") });
+    const agents = await tool("list_agents", {}, own);
+    assert.doesNotMatch(agents.text, /gets your turn's end/);
+    const sent = await tool("send_message", { to: bot.session, text: "A note from the user's session." }, own);
+    assert.equal(sent.isError, false, sent.text);
+    await until(() => said().some(text => text.includes("A note from the user's session.")), "It never reached the bot.", 20000, 100);
+  });
+
+  test("a stop at a usage limit is said as that, not as the user's pause", async () => {
+    const limited = { type: "result", subtype: "error_during_execution", is_error: true, session_id: "$SESSION", user_message_uuids: ["$UUID"],
+      result: "Claude AI usage limit reached|" + Math.floor(Date.now() / 1000 + 3600), errors: ["Claude AI usage limit reached"] };
+    const session = await start("Hit the limit", [say("Starting."), { type: "system", subtype: "api_error", error: { type: "rate_limit_error", message: "usage limit reached" }, session_id: "$SESSION" }, limited]);
+    await claude.idles(session, 1);
+    const listed = await until(async () => {
+      const text = (await tool("list_sessions", {})).text;
+      return /stopped at a usage limit/.test(text) && text;
+    }, async () => `Never listed at its limit:\n${(await tool("list_sessions", {})).text}`, 20000, 200);
+    assert.doesNotMatch(listed, /paused/);
+    const message = await tool("send_message", { to: session, text: "Go on." });
+    assert.doesNotMatch(message.text, /user paused/);
+  });
+
+  test("the bot's message to a running session steers it", async () => {
+    const session = await start("Long task", [say("Starting the long task."), { until: "long-task-goes" }, { wait: "user" }, say("Steered: $UUID2"), result(["$UUID", "$UUID2"])]);
+    await until(async () => (await claude.rows(session)).some(row => row.type === "assistant"), "It never started.", 20000, 100);
+    const sent = await tool("send_message", { to: session, text: "Also update the docs." });
+    assert.equal(sent.isError, false, sent.text);
+    assert.match(sent.text, /Delivery: steered|Sent to/);
+    await until(() => said().some(text => text.includes("Also update the docs.")), "It never reached the running turn.", 20000, 100);
+    claude.go("long-task-goes");
+    const rows = await claude.idles(session, 1);
+    assert.equal(rows.filter(row => row.type === "idle").length, 1, "taken in its turn, not after it");
+  });
+});
