@@ -50,10 +50,16 @@ export function generateHoldTranscript(cache) {
 }
 
 // Each invocation creates a new cache entry. It never writes over an existing fixture.
+// `--releases` makes only the tagged releases (what the Rust Mac move scenarios start from).
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const cache = process.argv[2] ? mkdtempSync(path.join(path.resolve(process.argv[2]), "kuvo-golden-")) : scratch();
+  const args = process.argv.slice(2);
+  const releasesOnly = args.includes("--releases");
+  const folder = args.find(arg => arg !== "--releases");
+  const cache = folder ? mkdtempSync(path.join(path.resolve(folder), "kuvo-golden-")) : scratch();
   for (const tag of tags) await generateRelease(tag, path.join(cache, tag));
-  generateCurrent(path.join(cache, "current"));
-  generateHoldTranscript(cache);
+  if (!releasesOnly) {
+    generateCurrent(path.join(cache, "current"));
+    generateHoldTranscript(cache);
+  }
   console.log(cache);
 }

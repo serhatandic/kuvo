@@ -26,6 +26,8 @@ use std::{env, io, path::PathBuf, process::ExitCode};
 
 use kuvo_os::platform::{Account, Platform};
 use kuvo_server::ssh;
+#[cfg(unix)]
+use command::BeforeRust;
 use command::{AtHome, Command, Refusal, Rehome};
 use kuvo_store::home::Home;
 
@@ -92,12 +94,14 @@ fn run() -> Outcome {
             args,
         )?)),
         #[cfg(unix)]
-        Command::PreserveBeforeRust { check } => {
+        Command::PreserveBeforeRust(step) => {
             let home = named_home()?;
-            if check {
-                kuvo_setup::backup::ready_for_rust(&home)?;
-            } else {
-                kuvo_setup::backup::Backups::new(home).preserve_before_rust()?;
+            match step {
+                BeforeRust::Check => kuvo_setup::backup::ready_for_rust(&home)?,
+                BeforeRust::Prepare => kuvo_setup::backup::Backups::new(home).prepare_before_rust()?,
+                BeforeRust::Copy => {
+                    kuvo_setup::backup::Backups::new(home).preserve_before_rust()?;
+                }
             }
             Ok(ExitCode::SUCCESS)
         }

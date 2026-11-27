@@ -22,7 +22,7 @@ use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconSize, StyledType, TextRole, TypeSize,
     row::{NavRow, SectionHeader},
     menu::{ContextMenuArea, Menu, MenuEntry, PopoverMenu, Tooltip},
-    small::{spinner, status_dot, status_words},
+    small::{spinner, status_words},
     theme::{radius, space},
 };
 
@@ -516,19 +516,27 @@ impl AreaView {
     }
 
     /// The box told what you've seen of the bot whose conversation shows: as it opens, and again as
-    /// it finishes or stops while you watch. What that clears is the box's to say. One that
-    /// couldn't be told is told again at the next chance.
+    /// it finishes or stops while you watch. What that clears is the box's to say: the box of the
+    /// computer the bot lives on. One that couldn't be told is told again at the next chance.
     fn tell_seen(&mut self, cx: &mut Context<Self>) {
         let (Some(open), Reading::Ready(bots)) = (&self.chat_open, &self.bots) else { return };
-        let Some(bot) = bots.bots.iter().find(|bot| &bot.id == open) else { return };
-        let told = (bot.id.clone(), bot.now.since.map(|since| since as u64));
-        let news = matches!(bot.now.state, kuvo_box::areas::BotState::Done | kuvo_box::areas::BotState::Blocked);
+        let (now, computer) = match bots.bots.iter().find(|bot| &bot.id == open) {
+            Some(bot) => (Some(&bot.now), None),
+            None => match bots.elsewhere.iter().find(|there| &there.id == open && !there.unlisted && !there.computer_key.is_empty()) {
+                Some(there) => (there.now.as_ref(), Some(there.computer_key.as_str())),
+                None => return,
+            },
+        };
+        let told = (open.clone(), now.and_then(|now| now.since).map(|since| since as u64));
+        let news = now.is_some_and(|now| matches!(now.state, kuvo_box::areas::BotState::Done | kuvo_box::areas::BotState::Blocked));
         match &self.seen_told {
             Some(before) if *before == told || (before.0 == told.0 && !news) => return,
             _ => {}
         }
+        // (Another computer's bot, told on that computer: none while this app can't reach it.)
+        let Some(client) = computer.map_or_else(|| Some(self.client.clone()), |key| self.client.peer(key)) else { return };
         self.seen_told = Some(told.clone());
-        let (client, id) = (self.client.clone(), bot.id.clone());
+        let id = open.clone();
         if !self.live {
             if client.bot_seen(&id).is_err() {
                 self.seen_told = None;
@@ -1032,7 +1040,7 @@ impl AreaView {
             let state = self.bot_state(bot);
             let mark = SidebarMark::of(bot, self.has_fresh_bots(), now);
             let tooltip = mark.as_ref().map_or_else(|| bot.name.clone(), |mark| mark.tooltip(&bot.name));
-            let gutter = mark.as_ref().map(|mark| mark.gutter(&c));
+            let gutter = mark.as_ref().map(|mark| mark.gutter(&c, cx));
             let face = crate::bot_face::still_avatar(&bot.id, &bot.look, state, COMPACT_FACE);
             rows.push(self.avatar_row(format!("bot:{}", bot.id), &bot.id, tooltip, face, gutter, None, cx));
         }
@@ -1051,7 +1059,7 @@ impl AreaView {
             } else {
                 mark.as_ref().map_or_else(|| there.name.clone(), |mark| mark.tooltip(&there.name))
             };
-            let gutter = mark.as_ref().map(|mark| mark.gutter(&c));
+            let gutter = mark.as_ref().map(|mark| mark.gutter(&c, cx));
             rows.push(self.avatar_row(format!("elsewhere:{}", there.id), &there.id, tooltip, face, gutter, RemoteSource::of(listed), cx));
         }
         rows
@@ -1196,7 +1204,7 @@ impl AreaView {
                 bot_face(&bot.id, &bot.look, px(BOT_FACE))
             };
             let avatar = crate::bot_face::sidebar_avatar(&bot.id, &bot.name, face, status.as_ref());
-            let trailing = status.as_ref().map(|mark| mark.trailing(&c));
+            let trailing = status.as_ref().map(|mark| mark.trailing(&c, cx));
             let detail = move_status.unwrap_or_else(|| detail.into_any_element());
             let row = div()
                     .id(SharedString::from(selector.clone()))
@@ -1247,7 +1255,7 @@ impl AreaView {
                 let mark = self.elsewhere_mark(listed, &there, self.now());
                 let detail_color = mark.as_ref().map_or(c.text_muted, |mark| mark.detail_color(&c));
                 let avatar = crate::bot_face::sidebar_avatar(&there.id, &there.name, face, mark.as_ref());
-                let trailing = mark.as_ref().map(|mark| mark.trailing(&c));
+                let trailing = mark.as_ref().map(|mark| mark.trailing(&c, cx));
                 let detail = move_status.unwrap_or_else(|| {
                     div().min_w_0().flex().items_center().gap(px(4.))
                         .child(div().min_w_0().truncate().text_role(TextRole::RowDetail).text_color(detail_color).child(line))
@@ -1295,7 +1303,8 @@ impl AreaView {
             let selector = format!("group-{}", group.id);
             let when_selector = format!("group-{}-when-{when}", group.id);
             let leading = if group.unread {
-                div().debug_selector({ let id = group.id.clone(); move || format!("group-{id}-unread") }).flex().items_center().justify_center().size(px(16.)).child(status_dot(c.accent)).into_any_element()
+                let dot = crate::dots::Dot::New.row(cx);
+                div().debug_selector({ let id = group.id.clone(); move || format!("group-{id}-unread") }).flex().items_center().justify_center().size(px(16.)).child(dot).into_any_element()
             } else {
                 Icon::new(kuvo_ui::IconName::Message).color(c.icon).into_any_element()
             };
