@@ -1,0 +1,64 @@
+// Every refusal the service gives, with its HTTP status: the one place they are named.
+
+const STATUS = {
+  invalid_request: 400,
+  invalid_email: 400,
+  missing_idempotency_key: 400,
+  no_client_address: 400,
+  idempotency_key_reused: 409,
+  rate_limited: 429,
+  code_recently_sent: 429,
+  mail_unavailable: 503,
+  unknown_challenge: 400,
+  wrong_code: 400,
+  code_expired: 400,
+  code_used: 400,
+  code_replaced: 400,
+  too_many_attempts: 429,
+  signed_out: 401,
+  not_admin: 401,
+  not_found: 404,
+  hold_ended: 409,
+  pause_ended: 409,
+  sales_paused: 409,
+  sold_out: 409,
+  hold_open: 409,
+  too_many_holds: 429,
+  sandbox_limit: 409,
+  misconfigured: 500,
+} as const;
+
+export type ErrorCode = keyof typeof STATUS;
+
+export interface ErrorDetails {
+  /** Sent as Retry-After too. */
+  retryAfterSeconds?: number;
+  attemptsLeft?: number;
+}
+
+export class ApiError extends Error {
+  readonly status: (typeof STATUS)[ErrorCode];
+
+  constructor(
+    readonly code: ErrorCode,
+    readonly details: ErrorDetails = {},
+  ) {
+    super(code);
+    this.status = STATUS[code];
+  }
+
+  toResponse(): Response {
+    const headers = new Headers({ "content-type": "application/json" });
+    if (this.details.retryAfterSeconds !== undefined) headers.set("retry-after", String(this.details.retryAfterSeconds));
+    return new Response(JSON.stringify({ error: this.code, ...this.details }), { status: this.status, headers });
+  }
+}
+
+export function parseErrorCode(value: string): ErrorCode {
+  if (!Object.hasOwn(STATUS, value)) throw new Error(`unknown refusal from the database: ${value}`);
+  return value as ErrorCode;
+}
+
+export function secondsUntil(at: number, now: number): number {
+  return Math.max(1, Math.ceil((at - now) / 1000));
+}
