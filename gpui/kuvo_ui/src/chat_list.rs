@@ -175,10 +175,16 @@ impl ChatListState {
 pub fn measured_height(height: Rc<Cell<Pixels>>) -> impl IntoElement {
     div().absolute().top_0().left_0().size_full().child(
         canvas(
-            move |bounds, window, _| {
+            move |bounds, window, cx| {
                 if (height.get() - bounds.size.height).abs() > px(0.5) {
                     height.set(bounds.size.height);
-                    window.refresh();
+                    // Drawn again once this frame is done: a refresh asked while it's being drawn
+                    // is dropped, which left the last message under the composer until something
+                    // else redrew the window.
+                    let drawn = window.window_handle();
+                    cx.defer(move |cx| {
+                        drawn.update(cx, |_, window, _| window.refresh()).ok();
+                    });
                 }
             },
             |_, _, _, _| {},

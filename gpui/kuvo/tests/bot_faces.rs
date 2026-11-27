@@ -259,7 +259,10 @@ fn a_failed_sessions_list_leaves_each_bots_source_independent(cx: &mut TestAppCo
     let peer = stand_in.peer_box("key_devbox").expect("devbox");
     stand_in.move_bot("bot_release", "devbox");
     peer.add_bot("bot_release", "Release Captain", json!({ "color": "lime", "shape": "pebble", "face": "calm" }));
-    peer.set_bot_now("bot_release", json!({ "working": 1, "asking": 0, "state": "working", "since": NOW }));
+    // At work on devbox, as devbox tells this computer's box (the app asks only its own box).
+    let working = json!({ "working": 1, "asking": 0, "state": "working", "since": NOW });
+    peer.set_bot_now("bot_release", working.clone());
+    stand_in.set_bot_now("bot_release", working);
 
     let client = BoxClient::new(stand_in.clone());
     let window = cx.add_window(move |window, cx| Workspace::new(client, true, window, cx));
@@ -278,13 +281,16 @@ fn a_failed_sessions_list_leaves_each_bots_source_independent(cx: &mut TestAppCo
     assert!(bounds(cx, "bot-bot_docs").is_some());
     assert!(bounds(cx, "elsewhere-bot_release").is_some());
 
-    // Only devbox's Bots feed fails. The local bot keeps its state.
+    // Only devbox's Bots feed fails (this computer's box says it's away). The local bot keeps
+    // its state.
     peer.bots_readable(false);
+    stand_in.bot_computer_away("bot_release", Some(NOW));
     until(cx, &workspace, |cx| drawn(cx, "bot_release") == Some(State::Offline));
     assert_eq!(drawn(cx, "bot_docs"), Some(State::Done));
 
     // The same peer snapshot restores its face while Sessions still fails.
     peer.bots_readable(true);
+    stand_in.bot_computer_away("bot_release", None);
     until(cx, &workspace, |cx| drawn(cx, "bot_release") == Some(State::Working));
     assert_eq!(drawn(cx, "bot_scout"), Some(State::Offline));
     assert!(workspace.read_with(cx, |workspace, _| matches!(workspace.lists(), kuvo::workspace::Lists::Failed(_))));

@@ -111,6 +111,14 @@ fn opened(launch: &Entity<Launch>, cx: &mut VisualTestContext) -> bool {
     true
 }
 
+/// The release the app carries, handed once to this computer's Kuvo as it answers
+/// (`kuvo/box/update {from}`): it brings your computers up to it together.
+fn handed_release(box_here: &StandIn, installer: &Result<Installer, OnlyAttaches>) -> bool {
+    let release = installer.as_ref().expect("a carried installer").carried().release.clone();
+    let seen = box_here.seen_at("POST", "kuvo/box/update");
+    seen.len() == 1 && seen[0].body.as_ref().and_then(|body| body["from"].as_str()) == release.to_str()
+}
+
 fn verbs(bundle: &Bundle) -> Vec<String> {
     bundle.asked().iter().map(|line| line.split(' ').next().unwrap_or_default().to_owned()).collect()
 }
@@ -142,13 +150,14 @@ fn a_new_mac_is_set_up_and_lands_in_the_welcome(cx: &mut TestAppContext) {
     let box_here = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
     let here = Here::default();
     here.answers(&box_here);
+    let carried_release = installer.clone();
     let (launch, cx) = open(cx, installer, &here);
     // The installer was asked what's here, then to make what it named, and nothing else.
     assert_eq!(verbs(&bundle), ["status", "new"]);
     // Its box answers: the app is open on the first run's welcome, in the same card.
     assert!(opened(&launch, cx));
     assert!(shown(cx, "first-run-card") && shown(cx, "first-run-computer") && !shown(cx, "launch-computer"));
-    assert!(box_here.seen_at("POST", "kuvo/box/update").is_empty());
+    assert!(handed_release(&box_here, &carried_release));
 }
 
 #[gpui::test]
@@ -233,6 +242,10 @@ fn a_box_that_never_starts_is_said_and_tried_again(cx: &mut TestAppContext) {
     bundle.says("status", None, 0, &[FRESH]).says("new", None, 0, &[DONE]);
     let here = Here::default();
     let (launch, cx) = open(cx, installer, &here);
+    // Not answering in time: its installer starts it once more (`new`), and it's waited for again.
+    wait(cx, Duration::from_secs(61));
+    assert_eq!(verbs(&bundle), ["status", "new", "new"]);
+    assert!(!shown(cx, "launch-again"));
     wait(cx, Duration::from_secs(61));
     assert_eq!(line(&launch, cx), "Kuvo didn’t start");
     assert!(shown(cx, "launch-message") && shown(cx, "launch-again") && shown(cx, "first-run-card"));
@@ -241,7 +254,7 @@ fn a_box_that_never_starts_is_said_and_tried_again(cx: &mut TestAppContext) {
     bundle.says("status", None, 0, &[r#"{"verdict":"ours","verb":null,"status":{}}"#]);
     here.answers(&StandIn::first_run(Replies::Never, NOW, Scenario::Nothing));
     click(cx, "launch-again");
-    assert_eq!(verbs(&bundle), ["status", "new", "status", "update"]);
+    assert_eq!(verbs(&bundle), ["status", "new", "new", "status"]);
     assert!(opened(&launch, cx));
 }
 
@@ -412,7 +425,7 @@ fn a_move_still_at_work_from_an_earlier_open_is_drawn_where_it_is_until_its_done
     assert!(matches!(launch.read_with(cx, |launch, _| launch.stage().clone()), Stage::Said { what: Said::Moved, .. }));
     click(cx, "launch-next");
     assert!(opened(&launch, cx));
-    assert_eq!(verbs(&bundle), ["status", "status", "status", "update"]);
+    assert_eq!(verbs(&bundle), ["status", "status", "status"]);
 }
 
 #[gpui::test]
@@ -450,7 +463,7 @@ fn a_second_open_while_the_first_sets_this_computer_up_waits_for_it_and_says_not
     here.answers(&StandIn::first_run(Replies::Never, NOW, Scenario::Nothing));
     wait(cx, Duration::from_secs(2));
     assert!(opened(&launch, cx));
-    assert!(verbs(&bundle).iter().all(|verb| verb == "status" || verb == "update"));
+    assert!(verbs(&bundle).iter().all(|verb| verb == "status"));
 }
 
 #[gpui::test]
@@ -473,9 +486,12 @@ fn a_mac_whose_kuvo_is_here_opens_with_no_card(cx: &mut TestAppContext) {
     let (bundle, installer) = carried(made.path());
     bundle.says("status", None, 0, &[r#"{"verdict":"ours","verb":null,"status":{}}"#]);
     let here = Here::default();
-    here.answers(&StandIn::at(Replies::Never, NOW));
+    let box_here = StandIn::at(Replies::Never, NOW);
+    here.answers(&box_here);
+    let carried_release = installer.clone();
     let (launch, cx) = open(cx, installer, &here);
-    assert_eq!(verbs(&bundle), ["status", "update"]);
+    assert_eq!(verbs(&bundle), ["status"]);
+    assert!(handed_release(&box_here, &carried_release));
     assert_eq!(here.asked(), 1);
     assert!(opened(&launch, cx));
     assert!(shown(cx, "rail-settings") && !shown(cx, "first-run-card"));
@@ -488,7 +504,11 @@ fn a_mac_whose_kuvo_is_here_but_isnt_running_says_so_quietly(cx: &mut TestAppCon
     bundle.says("status", None, 0, &[r#"{"verdict":"ours","verb":null,"status":{}}"#]);
     let here = Here::default();
     let (launch, cx) = open(cx, installer, &here);
-    // It's waited for a little (at login the two start together), quietly.
+    // It's waited for a little (at login the two start together), quietly; then its installer
+    // starts it once more (`new`), and it's waited for again.
+    assert!(!shown(cx, "launch-again") && !shown(cx, "first-run-card"));
+    wait(cx, Duration::from_secs(21));
+    assert_eq!(verbs(&bundle), ["status", "new"]);
     assert!(!shown(cx, "launch-again") && !shown(cx, "first-run-card"));
     wait(cx, Duration::from_secs(21));
     // No welcome for someone who's had it: the window's quiet middle, why, and Try Again.
@@ -497,7 +517,7 @@ fn a_mac_whose_kuvo_is_here_but_isnt_running_says_so_quietly(cx: &mut TestAppCon
     // Its helper wasn't in place: `new` starts it (the box's word), still with no card.
     bundle.says("status", None, 0, &[r#"{"verdict":"ours","verb":"new","status":{}}"#]).says("new", None, 0, &[r#"{"result":"nothing","verdict":"ours","started":true,"status":{}}"#]);
     click(cx, "launch-again");
-    assert_eq!(verbs(&bundle), ["status", "update", "status", "new"]);
+    assert_eq!(verbs(&bundle), ["status", "new", "status", "new"]);
     assert!(!shown(cx, "first-run-card"));
     here.answers(&StandIn::at(Replies::Never, NOW));
     wait(cx, Duration::from_millis(500));
@@ -608,18 +628,19 @@ fn after_a_move_what_macos_must_allow_kuvo_helper_is_asked_before_the_app_opens(
 
 const ATTACHES: &str = r#"{"verdict":"ours","verb":null,"status":{}}"#;
 #[gpui::test]
-fn launch_runs_the_carried_installer_even_with_an_old_box(cx: &mut TestAppContext) {
+fn launch_hands_its_release_even_to_an_old_box(cx: &mut TestAppContext) {
     let made = tempfile::tempdir().unwrap();
     let (bundle, installer) = carried(made.path());
-    bundle.says("status", None, 0, &[ATTACHES])
-        .says("update", None, 0, &[r#"{"result":"updated"}"#]);
+    bundle.says("status", None, 0, &[ATTACHES]);
     let box_here = StandIn::at(Replies::Never, NOW);
     box_here.from_before_update_here();
     let here = Here::default();
     here.answers(&box_here);
+    let carried_release = installer.clone();
     let (launch, cx) = open(cx, installer, &here);
     assert!(opened(&launch, cx));
-    assert!(box_here.seen_at("POST", "kuvo/box/update").is_empty());
-    assert_eq!(verbs(&bundle), ["status", "update"]);
+    // (One from before it took the release itself still takes it offered: `kuvo/box/update`.)
+    assert!(handed_release(&box_here, &carried_release));
+    assert_eq!(verbs(&bundle), ["status"]);
     assert!(!shown(cx, "update-now"));
 }

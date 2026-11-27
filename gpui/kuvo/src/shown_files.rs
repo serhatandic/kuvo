@@ -1,6 +1,6 @@
 //! Files the agent shows in a conversation (`kuvo-browser_show_file`), drawn in the Flow layout:
-//! single pictures large with a hairline border and caption below, several pictures in one turn as
-//! an even 3-across wrapping strip, other files as compact horizontal cards (type badge, name,
+//! pictures at their own shape with nothing around them (`pictures::flow`: one as large as the
+//! conversation allows, several sharing a row), each caption under it, other files as compact horizontal cards (type badge, name,
 //! `kind · size`, Open, and Preview for text files), missing files as calm dashed tombstones with
 //! no retry, and fetch failures with Try again.
 //!
@@ -11,8 +11,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Hsla, Image, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage as _, Window, div, img,
+    AnyElement, App, Hsla, Image, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use kuvo_box::BoxClient;
@@ -25,10 +25,8 @@ use kuvo_ui::{
 
 use crate::pictures::{self, Read as PictureRead};
 
-/// Max size of a single shown picture in the conversation flow.
-const SINGLE_MAX: (f32, f32) = (560., 420.);
-/// Height of each tile in a multi-picture strip.
-const STRIP_HEIGHT: f32 = 156.;
+/// The tile a picture is drawn in while it's read.
+const LOADING: (f32, f32) = (280., 168.);
 /// Max width of a compact file card or missing/failed row.
 const CARD_MAX_W: f32 = 472.;
 
@@ -197,8 +195,8 @@ pub fn adapt(
     }
 }
 
-/// Renders a turn's shown files in call order: consecutive displayable pictures form a single
-/// large figure (1) or an even 3-across wrapping strip (2+); other files render as compact
+/// Renders a turn's shown files in call order: consecutive displayable pictures share the flow
+/// (`pictures::flow`); other files render as compact
 /// horizontal cards; missing files as dashed tombstones; fetch failures with Try again.
 pub fn render_group(files: &[ViewModel], actions: &Actions, cx: &App) -> AnyElement {
     let mut blocks: Vec<AnyElement> = Vec::new();
@@ -209,11 +207,7 @@ pub fn render_group(files: &[ViewModel], actions: &Actions, cx: &App) -> AnyElem
             return;
         }
         let batch = std::mem::take(pics);
-        if batch.len() == 1 {
-            blocks.push(single_picture(batch[0], actions, cx));
-        } else {
-            blocks.push(picture_strip(&batch, actions, cx));
-        }
+        blocks.push(pictures_in_flow(&batch, actions, cx));
     };
 
     for file in files {
@@ -242,137 +236,44 @@ pub fn render_group(files: &[ViewModel], actions: &Actions, cx: &App) -> AnyElem
         .into_any_element()
 }
 
-fn single_picture(file: &ViewModel, actions: &Actions, cx: &App) -> AnyElement {
+/// A run of shown pictures in the flow (`pictures::flow`): each read one at its own shape, as large
+/// as the conversation allows; one being read as a quiet tile with its name.
+fn pictures_in_flow(items: &[&ViewModel], actions: &Actions, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
-    let selector = format!("picture-{}", file.id);
-    let frame: AnyElement = match &file.state {
-        State::Ready { picture: Some(pic), .. } => {
-            let (w, h) = pictures::fitted(pic.width, pic.height, SINGLE_MAX.0, SINGLE_MAX.1);
-            let id = file.id.clone();
-            let open = actions.open_picture.clone();
-            div()
-                .id(SharedString::from(format!("shown-pic-{}", file.id)))
-                .debug_selector(move || selector)
-                .w(px(w))
-                .h(px(h))
-                .rounded(radius::CARD)
-                .overflow_hidden()
-                .bg(c.sunken)
-                .border_1()
-                .border_color(c.border)
-                .cursor_pointer()
-                .on_click(move |_, window, cx| open(&id, window, cx))
-                .child(img(pic.thumb.clone()).size_full().rounded(radius::CARD - px(1.)).object_fit(ObjectFit::Contain))
-                .into_any_element()
-        }
-        _ => div()
-            .debug_selector(move || selector)
-            .w(px(280.))
-            .h(px(168.))
-            .rounded(radius::CARD)
-            .bg(c.sunken)
-            .border_1()
-            .border_color(c.border)
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(space::S1_5)
-            .p(space::S3)
-            .child(spinner(SharedString::from(format!("shown-loading-{}", file.id)), IconSize::Nav, c.text_faint))
-            .child(div().max_w_full().truncate().text_ui(TypeSize::Caption).text_color(c.text_muted).child(file.name.clone()))
-            .into_any_element(),
-    };
-    div()
-        .flex()
-        .flex_col()
-        .gap(space::S1_5)
-        .child(frame)
-        .when_some(file.caption.as_ref(), |d, caption| {
-            d.child(
-                div()
-                    .max_w(px(SINGLE_MAX.0))
-                    .text_ui(TypeSize::Small)
-                    .text_color(c.text_muted)
-                    .child(caption.clone()),
-            )
-        })
-        .into_any_element()
-}
-
-fn picture_strip(items: &[&ViewModel], actions: &Actions, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    let columns = if items.len() == 2 { 2 } else { 3 };
-    let rows = items.chunks(columns).map(|chunk| {
-        let missing_slots = columns.saturating_sub(chunk.len());
-        div()
-            .w_full()
-            .flex()
-            .gap(space::S3)
-            .children(chunk.iter().map(|file| {
+    let pieces = items.iter().map(|file| {
+        let mut piece = match &file.state {
+            State::Ready { picture: Some(pic), .. } => {
+                let (id, open) = (file.id.clone(), actions.open_picture.clone());
+                pictures::in_flow(&file.id, pic.thumb.clone(), pic.width, pic.height, move |window, cx| open(&id, window, cx))
+            }
+            _ => {
                 let selector = format!("picture-{}", file.id);
-                let frame: AnyElement = match &file.state {
-                    State::Ready { picture: Some(pic), .. } => {
-                        let id = file.id.clone();
-                        let open = actions.open_picture.clone();
-                        div()
-                            .id(SharedString::from(format!("shown-pic-{}", file.id)))
-                            .debug_selector(move || selector)
-                            .w_full()
-                            .h(px(STRIP_HEIGHT))
-                            .rounded(radius::POPOVER)
-                            .overflow_hidden()
-                            .bg(c.sunken)
-                            .border_1()
-                            .border_color(c.border)
-                            .cursor_pointer()
-                            .on_click(move |_, window, cx| open(&id, window, cx))
-                            .child(img(pic.thumb.clone()).size_full().rounded(radius::POPOVER - px(1.)).object_fit(ObjectFit::Contain))
-                            .into_any_element()
-                    }
-                    _ => div()
-                        .debug_selector(move || selector)
-                        .w_full()
-                        .h(px(STRIP_HEIGHT))
-                        .rounded(radius::POPOVER)
-                        .bg(c.sunken)
-                        .border_1()
-                        .border_color(c.border)
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap(space::S1_5)
-                        .p(space::S2)
-                        .child(spinner(SharedString::from(format!("shown-loading-{}", file.id)), IconSize::Nav, c.text_faint))
-                        .child(div().max_w_full().truncate().text_ui(TypeSize::Caption).text_color(c.text_muted).child(file.name.clone()))
-                        .into_any_element(),
-                };
-                div()
-                    .flex_1()
-                    .min_w_0()
+                pictures::Flowed {
+                key: file.id.clone(),
+                shape: pictures::Shape::Tile { width: LOADING.0 },
+                body: div()
+                    .debug_selector(move || selector)
+                    .w_full()
+                    .h(px(LOADING.1))
+                    .rounded(radius::NAV)
+                    .bg(c.sunken)
                     .flex()
                     .flex_col()
+                    .items_center()
+                    .justify_center()
                     .gap(space::S1_5)
-                    .child(frame)
-                    .when_some(file.caption.as_ref(), |d, caption| {
-                        d.child(
-                            div()
-                                .text_ui(TypeSize::Caption)
-                                .text_color(c.text_muted)
-                                .child(caption.clone()),
-                        )
-                    })
-            }))
-            .children((0..missing_slots).map(|_| div().flex_1().min_w_0()))
+                    .p(space::S3)
+                    .child(spinner(SharedString::from(format!("shown-loading-{}", file.id)), IconSize::Nav, c.text_faint))
+                    .child(div().max_w_full().truncate().text_ui(TypeSize::Caption).text_color(c.text_muted).child(file.name.clone()))
+                    .into_any_element(),
+                caption: None,
+                }
+            }
+        };
+        piece.caption = file.caption.clone();
+        piece
     });
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(space::S3)
-        .children(rows)
-        .into_any_element()
+    pictures::flow(pieces.collect(), cx)
 }
 
 fn file_card(file: &ViewModel, actions: &Actions, cx: &App) -> AnyElement {
