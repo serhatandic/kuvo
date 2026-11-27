@@ -284,4 +284,141 @@ mod notice_and_peer_tests {
             .unwrap();
         assert_eq!(hold(told + 2, None), told + 2 + 60 * MIN);
     }
+    /// Antigravity's limits kept from when they were read, and shared by another computer, are
+    /// not shown while the switch is off: no row, ring, card, notice, tool line or share.
+    #[tokio::test]
+    pub(super) async fn kept_and_shared_antigravity_limits_are_not_shown_while_the_switch_is_off() {
+        use crate::usage::plan_facts::Facts;
+        let home = tempfile::tempdir().unwrap();
+        let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+            .await
+            .unwrap()
+            .start(None)
+            .unwrap();
+        let service = || {
+            Service::new(
+                home.path().to_owned(),
+                settings::Service::new(home.path().to_owned(), setup.handle()),
+                Default::default(),
+                "Fixture".into(),
+                "fixture-local".into(),
+            )
+        };
+        let at = now();
+        let claude = account();
+        let mut antigravity = account();
+        antigravity.provider = "antigravity".into();
+        antigravity.service = Provider::Antigravity;
+        antigravity.identity = Some("0123456789abcdef".into());
+        let mail = |given: &Account, agent| AccountMail {
+            provider: given.provider.clone(),
+            service: given.service.clone(),
+            account: given.account.clone(),
+            agent: Some(agent),
+            identity: Some("fedcba9876543210".into()),
+            label: None,
+            facts: Facts {
+                checked: Some(at),
+                ..Default::default()
+            },
+            windows: vec![weekly(at, 0.95)],
+            notices: vec![],
+            notice_state: BTreeMap::new(),
+            agents_reset: false,
+        };
+        // Read while it was on: kept here, and another computer shares its own.
+        let before = service().with_antigravity_limits();
+        before.confirm_standalone_accounts(
+            std::slice::from_ref(&antigravity),
+            &Default::default(),
+            at,
+        );
+        let read = Facts {
+            checked: Some(at),
+            ..Default::default()
+        };
+        before
+            .observe_confirmed_facts(antigravity.clone(), vec![weekly(at, 0.95)], read, at, at)
+            .unwrap();
+        before
+            .observe(claude.clone(), vec![weekly(at, 0.3)], at)
+            .unwrap();
+        before.peer_roster(&BTreeMap::from([("peer".into(), "Peer".into())]), None, at);
+        let shared = Reading {
+            at,
+            accounts: vec![
+                mail(&antigravity, Provider::Antigravity),
+                mail(&claude, Provider::Claude),
+            ],
+            ask: false,
+            refresh: vec![],
+            notice_setup: None,
+        };
+        let shared = Reading::from(&shared.wire(), at, None).unwrap();
+        before.take_peer("peer", "Peer", shared, at);
+        let named = |answer: &Value, key: &str| {
+            answer["data"][key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r.to_string().contains("antigravity"))
+                .count()
+        };
+        let on = before.answer(at);
+        assert!(named(&on, "rows") > 0 && named(&on, "rail") > 0, "{on}");
+        assert!(before.describe(Some("UTC")).contains("Antigravity"));
+
+        let off = service();
+        off.peer_roster(&BTreeMap::from([("peer".into(), "Peer".into())]), None, at);
+        let answer = off.answer(at);
+        for key in [
+            "accounts",
+            "rows",
+            "rail",
+            "services",
+            "notices",
+            "ownNotices",
+        ] {
+            assert_eq!(named(&answer, key), 0, "{key}: {answer}");
+        }
+        let others = |answer: &Value, key: &str| {
+            answer["data"][key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| !r.to_string().contains("antigravity"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        // The other circles, cards and counts stay as they were.
+        for key in ["accounts", "rows", "rail"] {
+            assert_eq!(others(&answer, key), others(&on, key), "{key}");
+        }
+        // Claude here and the other computer's Claude: only the Antigravity rows left.
+        assert_eq!(others(&answer, "rows").len(), 2);
+        let words = off.describe(Some("UTC"));
+        assert!(
+            !words.contains("Antigravity") && words.contains("Claude"),
+            "{words}"
+        );
+        assert!(
+            off.computer_services()
+                .values()
+                .flatten()
+                .all(|(id, _)| id != "antigravity")
+        );
+        let lent = off.peer_snapshot(None, at);
+        assert!(
+            lent.accounts
+                .iter()
+                .all(|a| a.service != Provider::Antigravity)
+        );
+        assert_eq!(lent.accounts.len(), 1);
+        assert!(
+            off.peer_refresh_targets(at)
+                .values()
+                .flatten()
+                .all(|id| !id.contains("antigravity"))
+        );
+    }
 }
