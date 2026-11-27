@@ -9,6 +9,8 @@ import { bench } from "./bench.mjs";
 import { write, openLine, boxBinary, until } from "./adapter.mjs";
 
 import { sessionOf } from "./engine.mjs";
+import { stopFixtureHolders, stopPids } from "./claude.mjs";
+import { opencodePid } from "./opencode-model.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
 
 const row = (page, id) => page.groups.flatMap(g => g.rows).find(r => r.id === id);
@@ -561,12 +563,21 @@ test("MCP shows how a server is doing while OpenCode runs, and no status otherwi
   const before=await sample();
   assert.deepEqual([before.value,before.badge,before.notice],[true,undefined,undefined]);
   assert.deepEqual(openCodeUnder(started.child.pid),[],"Settings started no OpenCode");
-  const start=await ask("POST","kuvo/engine/start",{});
-  assert.equal(start.status,202,start.text);
-  let shown;
-  await until(async()=>(shown=await sample())?.badge?.words==="Connected",()=>`The server never showed as connected: ${JSON.stringify(shown)}`,60000,500);
-  assert.deepEqual(shown.badge,{words:"Connected",tone:"good"});
-  assert.notDeepEqual(openCodeUnder(started.child.pid),[]);
+  try {
+    const start=await ask("POST","kuvo/engine/start",{});
+    assert.equal(start.status,202,start.text);
+    let shown;
+    await until(async()=>(shown=await sample())?.badge?.words==="Connected",()=>`The server never showed as connected: ${JSON.stringify(shown)}`,60000,500);
+    assert.deepEqual(shown.badge,{words:"Connected",tone:"good"});
+    assert.notDeepEqual(openCodeUnder(started.child.pid),[]);
+  } finally {
+    // (OpenCode outlives the box by design, and a box stopped outright on Windows leaves it: it's
+    // stopped here, by the process the box recorded, so the home can go.)
+    const server=opencodePid(box.home);
+    await started.stop();
+    if (server) await stopPids([server]);
+    await stopFixtureHolders(box.home);
+  }
 });
 
 test("Agents and MCP read the running engine's catalog rather than inventing unavailable state", async t => {
