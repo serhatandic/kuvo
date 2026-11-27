@@ -22,7 +22,7 @@ use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconSize, StyledType, TextRole, TypeSize,
     row::{NavRow, SectionHeader},
     menu::{ContextMenuArea, Menu, MenuEntry, PopoverMenu, Tooltip},
-    small::{spinner, status_dot, status_words},
+    small::{spinner, status_words},
     theme::{radius, space},
 };
 
@@ -1027,10 +1027,9 @@ impl AreaView {
         let mut rows = vec![search.into_any_element()];
         let Some(bots) = ready(&self.bots) else { return rows };
         let now = self.now();
-        let show_unread = crate::dot_draft::current(cx).is_some();
         for bot in &bots.bots {
             let state = self.bot_state(bot);
-            let mark = SidebarMark::of_with_unread(bot, self.has_fresh_bots(), now, show_unread);
+            let mark = SidebarMark::of(bot, self.has_fresh_bots(), now);
             let tooltip = mark.as_ref().map_or_else(|| bot.name.clone(), |mark| mark.tooltip(&bot.name));
             let gutter = mark.as_ref().map(|mark| mark.gutter(&c, cx));
             let face = crate::bot_face::still_avatar(&bot.id, &bot.look, state, COMPACT_FACE);
@@ -1043,7 +1042,7 @@ impl AreaView {
                 || crate::bot_face::still_avatar(&there.id, &unknown_bot_look(), state, COMPACT_FACE),
                 |look| crate::bot_face::still_avatar(&there.id, look, state, COMPACT_FACE),
             );
-            let mark = self.elsewhere_mark(listed, &there, now, show_unread);
+            let mark = self.elsewhere_mark(listed, &there, now);
             let tooltip = if there.waiting && state == State::Offline {
                 format!("{} · Waiting for {}", there.name, there.computer)
             } else if there.refused && state == State::Offline {
@@ -1124,7 +1123,7 @@ impl AreaView {
     /// Status mark shared by full rows and the compact avatar strip for a bot on another computer.
     /// Offline bots always show the Offline hollow circle; pending/refused remote edits never reuse
     /// the "Waiting on you" blue dot.
-    fn elsewhere_mark(&self, listed: &Elsewhere, there: &There, now: f64, show_unread: bool) -> Option<SidebarMark> {
+    fn elsewhere_mark(&self, listed: &Elsewhere, there: &There, now: f64) -> Option<SidebarMark> {
         if self.elsewhere_state(listed) == State::Offline {
             return Some(SidebarMark::Offline);
         }
@@ -1132,7 +1131,7 @@ impl AreaView {
             return Some(SidebarMark::ChangeRefused(format!("Change declined on {}", there.computer)));
         }
         if let Some(activity) = &listed.now
-            && let Some(mark) = SidebarMark::of_activity_with_unread(activity, listed.paused, listed.wakes, now, show_unread)
+            && let Some(mark) = SidebarMark::of_activity(activity, listed.paused, listed.wakes, now)
         {
             return Some(mark);
         }
@@ -1165,12 +1164,11 @@ impl AreaView {
         if bots.bots.is_empty() {
             rows.push(quiet("No bots on this computer yet.", false, cx));
         }
-        let show_unread = crate::dot_draft::current(cx).is_some();
         for bot in &bots.bots {
             let key = format!("bot:{}", bot.id);
             let selected = self.is_selected(&key);
             let now = self.now();
-            let status = SidebarMark::of_with_unread(bot, self.has_fresh_bots(), now, show_unread);
+            let status = SidebarMark::of(bot, self.has_fresh_bots(), now);
             let detail_color = status.as_ref().map_or(c.text_muted, |mark| mark.detail_color(&c));
             let waking = self.has_fresh_bots() && bot.now.waking;
             let detail = if waking && bot.now.asking == 0 && bot.now.state != kuvo_box::areas::BotState::Blocked {
@@ -1245,7 +1243,7 @@ impl AreaView {
                     Some(look) => bot_face(&there.id, look, px(BOT_FACE)),
                     None => div().flex().flex_none().items_center().justify_center().size(px(BOT_FACE)).rounded(radius::PILL).bg(c.sunken).child(Icon::new(kuvo_ui::IconName::Bot).color(c.icon)).into_any_element(),
                 };
-                let mark = self.elsewhere_mark(listed, &there, self.now(), show_unread);
+                let mark = self.elsewhere_mark(listed, &there, self.now());
                 let detail_color = mark.as_ref().map_or(c.text_muted, |mark| mark.detail_color(&c));
                 let avatar = crate::bot_face::sidebar_avatar(&there.id, &there.name, face, mark.as_ref());
                 let trailing = mark.as_ref().map(|mark| mark.trailing(&c, cx));
@@ -1296,10 +1294,7 @@ impl AreaView {
             let selector = format!("group-{}", group.id);
             let when_selector = format!("group-{}-when-{when}", group.id);
             let leading = if group.unread {
-                let dot = match crate::dot_draft::current(cx) {
-                    Some(draft) => crate::dot_draft::row_dot(draft, crate::dot_draft::DotKind::New, cx),
-                    None => status_dot(c.accent).into_any_element(),
-                };
+                let dot = crate::dots::Dot::New.row(cx);
                 div().debug_selector({ let id = group.id.clone(); move || format!("group-{id}-unread") }).flex().items_center().justify_center().size(px(16.)).child(dot).into_any_element()
             } else {
                 Icon::new(kuvo_ui::IconName::Message).color(c.icon).into_any_element()
