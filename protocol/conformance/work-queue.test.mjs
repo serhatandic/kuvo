@@ -1985,9 +1985,9 @@ test("a Work Queue handoff keeps its files and relays only one live item", { tim
   assert.equal(existsSync(filesHere), false);
 });
 
-// Legacy engine-only scenario: agents have no unavailable active-session query.
 test("migrated work waits for an authoritative active-session list and settles once", { timeout: 60000 }, async t => {
-  const { computer } = await bench(t);
+  const rust = !boxBinary().typescript;
+  const { computer } = await bench(t, { agents: rust });
   const studio = await computer("Studio");
   const root = path.join(studio.home, "run", "work-queue");
   const model = path.join(root, "model.json");
@@ -2006,15 +2006,26 @@ test("migrated work waits for an authoritative active-session list and settles o
   write(path.join(root, "queues", "usr_you.json"), JSON.stringify({
     formatVersion: 1, owner: "usr_you", items: [item(working, "Review", author), item(later, "Check", observer)],
   }));
-  studio.engine.sessions.push(...[author, observer].map(id => ({ id, title: id, location: { directory: studio.home }, time: { created: 1, updated: 2 } })));
-  studio.engine.activeUnavailable = true;
-  studio.engine.running.add(author);
+  // The Rust box's coding agents run inside it, so none is at work when it starts and its list of
+  // who is can't be held back: there the author is at work through a task it left running.
+  if (rust) {
+    seedSessions(studio, ...[author, observer].map(id => ({ id, title: id })));
+    write(path.join(studio.home, "run", "work", "background.json"), JSON.stringify({
+      engine: { sessions: { [author]: { commands: [], subagents: [], tasks: [{ id: "tsk_review", since: Date.now() }] } } },
+    }));
+  } else {
+    studio.engine.sessions.push(...[author, observer].map(id => ({ id, title: id, location: { directory: studio.home }, time: { created: 1, updated: 2 } })));
+    studio.engine.activeUnavailable = true;
+    studio.engine.running.add(author);
+  }
   const ask = studio.connect(await studio.start().ready());
   const find = async id => (await ask("GET", "kuvo/work-queue/items/" + id)).json.item;
-  assert.equal((await find(working)).status, "todo");
-  assert.equal((await find(later)).status, "todo");
-  assert.deepEqual(JSON.parse(readFileSync(model)).started, [working, later]);
-  studio.engine.activeUnavailable = false;
+  if (!rust) {
+    assert.equal((await find(working)).status, "todo");
+    assert.equal((await find(later)).status, "todo");
+    assert.deepEqual(JSON.parse(readFileSync(model)).started, [working, later]);
+    studio.engine.activeUnavailable = false;
+  }
   const settled = await until(async () => {
     const change = await find(working);
     return change.status === "in-progress" && JSON.parse(readFileSync(model)).started === undefined && change;

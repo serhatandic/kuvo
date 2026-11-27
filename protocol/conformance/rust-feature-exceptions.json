@@ -135,8 +135,7 @@
     }
   },
   "scenarios": {
-    "agents [machine] a bot of another of your computers in a group chat made here: listed with every field a bot here has": "Pending row 4.7's engine removal (stand-in engine seed); use the current peer/agent records.",
-    "approval [machine] this computer's approval: Full Access off until you confirm it, and whether your other computers may start work here": "Pending row 4.7's engine removal (stand-in engine seed); the old Auto-held expectation is retired and row 4.7 owns this fixture."
+    "agents [machine] a bot of another of your computers in a group chat made here: listed with every field a bot here has": "Pending row 4.7's engine removal (stand-in engine seed); use the current peer/agent records."
   },
   "differences": {
     "MCP catalog install path with a completely unowned legacy settings home": "Without box/opencode.json, TypeScript checks ownership first and returns 409 for non-POST methods. Rust returns 404 because only POST names the install path; no released computer is left in this legacy unowned state after the switch (lead decision 11-27). Owned homes match."
