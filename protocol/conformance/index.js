@@ -1,5 +1,6 @@
 // Node's directory entry for `node --test protocol/conformance`.
 const areas = new Map([
+  ["app-routes", "./app-routes.test.mjs"],
   ["resident", "./resident.test.mjs"],
   ["peers", "./peers.test.mjs"],
   ["removal", "./removal.test.mjs"],

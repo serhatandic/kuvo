@@ -328,10 +328,13 @@ async function run(binary, home, sequence, relay, peerSeed, claude, cursor) {
         reach = maps.map((map, index) => normalise(map, reachFiles[index], home));
       }
       // A transcript read waits for the turns it names to end.
+      let lastRead;
       const answer = idles === undefined ? await dispatch() : await until(async () => {
-        const read = await dispatch();
-        return read.status === 200 && read.json.data.filter(row => row.type === "idle").length >= idles && read;
-      }, `${route} never reached ${idles} ended turns.`, 20000);
+        lastRead = await dispatch();
+        return lastRead.status === 200 && lastRead.json.data.filter(row => row.type === "idle").length >= idles && lastRead;
+      }, () => `${binary.typescript ? "TypeScript" : "Rust"} ${route} never reached ${idles} ended turns. `
+        + `Last read: ${lastRead?.status} ${lastRead?.text.slice(0, 1000)}; preceding answers: ${JSON.stringify(answers)}.\n`
+        + `Resident: ${box.log()}\nBridge: ${bridge?.log() ?? "none"}`, 20000);
       const name = `${method.toUpperCase()} ${route.split("?")[0]}`;
       const output = { status: answer.status, ...(reach === undefined ? {} : { reach }) };
       if (answer.json !== undefined) output.json = normalise(answer.json, name, home);

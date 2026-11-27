@@ -860,6 +860,15 @@ pub async fn run(
         async move { Ok(RouteReply::json::<200>(engine_info(info, engine.state().await))) }
     });
     let dispatcher = routes.build(LineTiming::default());
+    #[cfg(debug_assertions)]
+    if std::env::var("KUVO_TEST_ROUTE_INVENTORY").as_deref() == Ok("1")
+        && kuvo_keeper::prepare_command::is_scratch(&kuvo_store::home::Home::new(home.to_owned())?)?
+    {
+        kuvo_store::files::write_atomic(
+            &home.join("run/route-inventory.json"),
+            &serde_json::to_vec(&dispatcher.route_inventory())?,
+        )?;
+    }
     if let Some(browser_tools) = browser_tools {
         browser_tools.attach(&dispatcher);
     }
