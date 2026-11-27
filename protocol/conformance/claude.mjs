@@ -65,7 +65,7 @@ export async function transcript(listener, route) {
   return answer.json.data;
 }
 
-function holderRecords(home) {
+export function holderRecords(home) {
   const folder = path.join(home, "run", "agents", "hold");
   if (!fs.existsSync(folder)) return [];
   // A holder removes its own record as it exits, so one listed may be gone when read.

@@ -223,6 +223,7 @@ impl Agent for Codex {
                 return Ok(None);
             };
             let answer: io::Result<Option<Value>> = async {
+                let _used = self.shared.using();
                 let server = if explicit {
                     self.shared.server().await?
                 } else if let Some(server) = self.shared.current().await {
@@ -349,6 +350,7 @@ impl Agent for Codex {
     ) -> AdapterCall<'a, crate::session::ResetOutcome> {
         Box::pin(async move {
             use crate::session::ResetOutcome;
+            let _used = self.shared.using();
             let server = match self.shared.server().await {
                 Ok(server) => server,
                 Err(_) => return Ok(ResetOutcome::Failed),
@@ -543,6 +545,20 @@ impl Agent for Codex {
             Ok(Arc::new(thread) as Arc<dyn Thread>)
         })
     }
+    fn open_sessions(&self) -> AdapterCall<'_, Vec<String>> {
+        Box::pin(async move {
+            let threads = self.threads.lock().await;
+            Ok(threads.keys().cloned().collect())
+        })
+    }
+
+    fn keeps_working(&self, session: &str) -> AdapterCall<'_, bool> {
+        let busy = self.shared.routes().get(session).is_some_and(|route| {
+            route.busy.load(std::sync::atomic::Ordering::Relaxed)
+        });
+        Box::pin(async move { Ok(busy) })
+    }
+
     fn close_thread(&self, session: &str) -> AdapterCall<'_, ()> {
         let session = session.to_owned();
         Box::pin(async move {

@@ -12,13 +12,9 @@ use std::{
 };
 
 use base64::Engine as _;
-use kuvo_os::timer_fires::{self, Timer};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use tokio::{
-    sync::{mpsc, oneshot},
-    time::Instant,
-};
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -39,7 +35,6 @@ use super::{
     worker::{self, CURSOR_SDK, SidecarError},
 };
 
-const WORKER_IDLE: Duration = Duration::from_secs(15 * 60);
 const RPC_TIMEOUT: Duration = Duration::from_secs(60);
 static RELAY_HOLDERS: AtomicU64 = AtomicU64::new(1);
 
@@ -287,7 +282,6 @@ struct Actor {
     commands: mpsc::Sender<Command>,
     worker: Option<Worker>,
     live: Option<LiveTurn>,
-    idle_at: Option<Instant>,
     handed_over: Vec<Arc<dyn TurnSink>>,
 }
 
@@ -308,7 +302,6 @@ impl Actor {
             commands,
             worker: recovery.map(Self::adopt_worker),
             live: None,
-            idle_at: None,
             handed_over: Vec::new(),
         }
     }
@@ -351,9 +344,6 @@ impl Actor {
 
     async fn run(mut self, mut commands: mpsc::Receiver<Command>) {
         loop {
-            let idle = self
-                .idle_at
-                .filter(|_| self.live.is_none() && self.worker.is_some());
             tokio::select! {
                 cmd = commands.recv() => {
                     let Some(cmd) = cmd else { break };
@@ -373,10 +363,6 @@ impl Actor {
                 msg = async { match self.worker.as_mut() { Some(w) => w.incoming.recv().await, None => std::future::pending().await } } => {
                     match msg { Some(f) => self.on_incoming(f).await, None => self.on_worker_gone(-1).await }
                 }
-                _ = async { match idle { Some(at) => timer_fires::sleep_until(Timer::CursorWorkerExpiry, at).await, None => std::future::pending().await } } => {
-                    self.idle_at = None;
-                    if self.live.is_none() { self.stop_worker().await; }
-                }
             }
         }
     }
@@ -386,7 +372,6 @@ impl Actor {
         input: TurnInput,
         sink: Arc<dyn TurnSink>,
     ) -> io::Result<Arc<dyn ActiveTurn>> {
-        self.idle_at = None;
         let TurnInput {
             kind,
             model,
@@ -1022,7 +1007,6 @@ impl Actor {
             .map(|w| w.rpc.stderr())
             .unwrap_or_default();
         self.worker = None;
-        self.idle_at = None;
         let Some(mut live) = self.live.take() else {
             return;
         };
@@ -1054,8 +1038,6 @@ impl Actor {
     async fn after_turn_ended(&mut self) {
         if self.worker.as_ref().is_some_and(|w| w.outdated) {
             self.stop_worker().await;
-        } else if self.worker.is_some() {
-            self.idle_at = Some(Instant::now() + WORKER_IDLE);
         }
     }
 
@@ -1068,7 +1050,6 @@ impl Actor {
     }
 
     async fn stop_worker(&mut self) {
-        self.idle_at = None;
         if let Some(w) = self.worker.take() {
             if let Some(id) = &w.agent_id {
                 let _ = w

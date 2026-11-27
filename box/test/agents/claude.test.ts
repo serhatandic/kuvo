@@ -24,7 +24,7 @@ import { agentAccounts, Limits } from "../../src/usage/limits"
 import { Queue } from "../../src/agents/queue"
 import { engineHandler } from "../../src/link/server/router"
 import type { Roster } from "../../src/agents/roster"
-import { Sessions } from "../../src/agents/sessions"
+import { Sessions, timing } from "../../src/agents/sessions"
 import { shellOutput, shells } from "../../src/agents/shells"
 import { Store } from "../../src/agents/store"
 import type { Message, PermissionRule } from "../../src/agents/wire"
@@ -1512,6 +1512,64 @@ async function begin(options: { permissions?: PermissionRule[]; agent?: string }
   sessions.prompt(id, { id: `msg_claude_turn_${String(sent).padStart(4, "0")}`, text: "go", files: [], delivery: "steer" })
   await until(() => fake.sent.length === sent + 1)
   return { id, first: fake.sent[sent].uuid as string }
+}
+
+test("the idle deadline closes a quiet Claude Code and its next message resumes the same native conversation", async () => {
+  const idleClose = timing.idleClose
+  timing.idleClose = 50
+  try {
+    const { id, first } = await begin()
+    const native = fake.options.sessionId
+    fake.out.push({ type: "system", subtype: "init", session_id: native })
+    fake.streams([first], [{ type: "text", text: "First answer." }])
+    fake.result([first])
+    await until(() => idles(id).length === 1)
+    await until(() => fake.closed)
+    fake.out = new Queue<any>()
+    fake.closed = false
+    sessions.prompt(id, { id: "msg_claude_idle_next", text: "continue", files: [], delivery: "steer" })
+    await until(() => fake.sent.length === 2)
+    expect(fake.options.resume).toBe(native)
+    const next = fake.sent[1].uuid
+    fake.streams([next], [{ type: "text", text: "Second answer." }])
+    fake.result([next])
+    await until(() => idles(id).length === 2)
+    expect(texts(id)).toEqual(["First answer.", "Second answer."])
+    expect(idles(id).map(idle => idle.outcome)).toEqual(["succeeded", "succeeded"])
+  } finally {
+    timing.idleClose = idleClose
+  }
+})
+
+for (const child of [false, true]) {
+  test(`the idle deadline closes Claude only after its ${child ? "unfinished subagent" : "running shell"} ends`, async () => {
+    const idleClose = timing.idleClose
+    timing.idleClose = 50
+    try {
+      const { id, first } = await begin()
+      const call = "call_idle", task = "task_idle", kind = child ? "local_agent" : "local_bash"
+      fake.out.push({ type: "assistant", message: { id: "m_idle", content: [{ type: "tool_use", id: call, name: child ? "Agent" : "Bash", input: child
+        ? { description: "Review it", prompt: "Review it", subagent_type: "reviewer", run_in_background: true }
+        : { command: "npm run watch", run_in_background: true } }] }, parent_tool_use_id: null, user_message_uuids: [first] })
+      fake.out.push({ type: "system", subtype: "task_started", task_id: task, task_type: kind, description: "Background", tool_use_id: call, is_backgrounded: true })
+      if (child) fake.toolResult(call, "Async agent launched successfully.")
+      else fake.out.push({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: task, task_type: kind, description: "Background" }] })
+      fake.result([first])
+      await until(() => idles(id).length === 1)
+      const work = sessions.background()[id]
+      expect(child ? work?.subagents.length : work?.commands.length).toBe(1)
+      // Cross the deadline and observe that the running native work still owns the thread.
+      const past = Date.now() + 125
+      await until(() => fake.closed || Date.now() >= past)
+      expect(fake.closed).toBe(false)
+      fake.out.push({ type: "system", subtype: "task_notification", task_id: task, status: "completed", tool_use_id: call, summary: "Done." })
+      fake.out.push({ type: "system", subtype: "background_tasks_changed", tasks: [] })
+      await until(() => fake.closed)
+      expect(sessions.background()[id]).toBeUndefined()
+    } finally {
+      timing.idleClose = idleClose
+    }
+  })
 }
 
 const steps = (id: string) => sessions.messages(id).filter((message) => message.type === "assistant") as Extract<Message, { type: "assistant" }>[]

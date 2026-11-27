@@ -246,10 +246,15 @@ process.stdin.on("data", (chunk) => {
       threads.get(params.threadId)?.push({ id: turnId, status: "inProgress", items: [{ type: "userMessage", id: "m" + turnId, clientId: params.clientUserMessageId, content: params.input }] });
       running = { threadId: params.threadId, turnId, input: params.input, client: params.clientUserMessageId };
       quirk(params.threadId).steers = 0;
-      answer({ turn: { id: turnId, status: "inProgress" } });
       const script = read("codex-script.json", {});
       const key = Object.keys(script).find((each) => text.includes(each));
-      void play(params.threadId, turnId, key ? script[key] : [["item/completed", { item: { type: "agentMessage", id: "a" + turnId, text: "Done." } }]]);
+      const steps = key ? script[key] : [["item/completed", { item: { type: "agentMessage", id: "a" + turnId, text: "Done." } }]];
+      const begin = () => {
+        answer({ turn: { id: turnId, status: "inProgress" } });
+        void play(params.threadId, turnId, steps);
+      };
+      if (steps[0]?.ackAfterFile) void wait(steps.shift().ackAfterFile).then(begin);
+      else begin();
     } else if (method === "turn/steer") {
       const q = quirk(params.threadId);
       const inTurn = (more) => ({ threadId: params.threadId, turnId: running.turnId, ...more });

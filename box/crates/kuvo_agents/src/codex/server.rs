@@ -30,7 +30,7 @@ use super::{
     program::Program,
 };
 
-const IDLE: Duration = Duration::from_secs(15 * 60);
+use crate::process_users::{RELEASE_GRACE, Use, Users};
 const INITIALIZE: Duration = Duration::from_secs(30);
 /// How long a stopped app-server, or a start under way, is waited for to end.
 const ENDS: Duration = Duration::from_secs(10);
@@ -51,6 +51,7 @@ pub(super) struct Server {
     /// Taken up from its holder: what it says waits until the turns taken up in it are ready.
     waiting: Plain<std::collections::HashSet<String>>,
     gate: tokio::sync::watch::Sender<bool>,
+    changes: tokio::sync::watch::Sender<u64>,
 }
 
 impl Server {
@@ -116,7 +117,17 @@ impl Server {
         let mut waiting = lock(&self.waiting);
         waiting.remove(thread);
         if waiting.is_empty() {
-            self.gate.send_replace(true);
+            self.open_gate();
+        }
+    }
+
+    fn open_gate(&self) {
+        if self.gate.send_if_modified(|open| {
+            let changed = !*open;
+            *open = true;
+            changed
+        }) {
+            self.changes.send_modify(|n| *n = n.wrapping_add(1));
         }
     }
 }
@@ -157,7 +168,7 @@ struct Slot {
     stops: u64,
     /// The one still running with what changed since it started.
     outdated: Option<(u64, BTreeSet<&'static str>)>,
-    last_use: Option<Instant>,
+    release_at: Option<Instant>,
 }
 
 pub(super) struct Shared {
@@ -170,6 +181,7 @@ pub(super) struct Shared {
     next: AtomicU64,
     /// Shut down (or let go of) this many times: a start under way then fails, and stops its own.
     shutdowns: tokio::sync::watch::Sender<u64>,
+    users: Users,
     idle_check: AtomicBool,
     idle_changes: tokio::sync::watch::Sender<u64>,
 }
@@ -184,6 +196,7 @@ impl Shared {
             account: Account::new()?,
             next: AtomicU64::new(0),
             shutdowns: tokio::sync::watch::Sender::new(0),
+            users: Users::default(),
             idle_check: AtomicBool::new(false),
             idle_changes: tokio::sync::watch::Sender::new(0),
         }))
@@ -193,6 +206,10 @@ impl Shared {
         self.routes
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    pub(super) fn using(&self) -> Use {
+        self.users.acquire(&self.idle_changes)
     }
 
     pub(super) fn note_activity(&self) {
@@ -231,7 +248,7 @@ impl Shared {
         let identity = self.program.identity().await;
         let stops = {
             let mut slot = self.slot.lock().await;
-            slot.last_use = Some(Instant::now());
+            slot.release_at = None;
             if let Some(server) = slot.server.clone().filter(|server| !server.closed()) {
                 if server.compaction != compaction {
                     mark(&mut slot, server.id, "compaction");
@@ -258,7 +275,7 @@ impl Shared {
             return Err(stopped());
         }
         slot.server = Some(server.clone());
-        slot.last_use = Some(Instant::now());
+        slot.release_at = None;
         drop(slot);
         self.note_activity();
         self.refresh_catalog(server.clone());
@@ -402,7 +419,7 @@ impl Shared {
             slot.retired.push(server.clone());
         } else {
             slot.server = Some(server.clone());
-            slot.last_use = Some(Instant::now());
+            slot.release_at = None;
         }
         drop(slot);
         self.watch_idle();
@@ -415,7 +432,9 @@ impl Shared {
 
     fn refresh_catalog(self: &Arc<Self>, server: Arc<Server>) {
         let shared = self.clone();
+        let used = self.using();
         tokio::spawn(async move {
+            let _used = used;
             let _ = shared.account.refresh_models(&shared, &server).await;
         });
     }
@@ -458,6 +477,7 @@ impl Shared {
             background: Plain::new(background),
             waiting: Plain::new(waiting),
             gate,
+            changes: self.idle_changes.clone(),
         });
         let shared = Arc::downgrade(self);
         let own = server.clone();
@@ -465,6 +485,9 @@ impl Shared {
             // (Taken up: its turns' threads are ready for what it says first.)
             let _ =
                 tokio::time::timeout(Duration::from_secs(60), open.wait_for(|open| *open)).await;
+            // Dispatch already goes on after this bound. Failed recovery must not
+            // keep an otherwise unused server alive indefinitely.
+            own.open_gate();
             while let Some(message) = incoming.recv().await {
                 let Some(shared) = shared.upgrade() else {
                     return;
@@ -662,7 +685,7 @@ impl Shared {
         if changed.is_empty() {
             return;
         }
-        if self.busy(id) {
+        if self.busy(id) || !*server.gate.borrow() {
             slot.outdated = Some((id, changed));
             return;
         }
@@ -684,7 +707,7 @@ impl Shared {
             slot.retired.retain(|server| {
                 if server.closed() {
                     false
-                } else if !self.busy(server.id) {
+                } else if !self.busy(server.id) && *server.gate.borrow() {
                     stopping.push(server.clone());
                     false
                 } else {
@@ -700,7 +723,7 @@ impl Shared {
         }
     }
 
-    /// Sleep to the actual idle deadline; a busy or attached server has no idle timer.
+    /// Stop after the last user releases the server; an attached server has no deadline.
     fn watch_idle(self: &Arc<Self>) {
         if self.idle_check.swap(true, Ordering::Relaxed) {
             return;
@@ -708,7 +731,6 @@ impl Shared {
         let shared = Arc::downgrade(self);
         let mut changes = self.idle_changes.subscribe();
         tokio::spawn(async move {
-            let mut using = None;
             loop {
                 let Some(here) = shared.upgrade() else {
                     return;
@@ -722,15 +744,17 @@ impl Shared {
                             .routes()
                             .values()
                             .any(|route| route.server == Some(server.id));
-                        if here.busy(server.id) || on_it {
-                            using = Some(server.id);
+                        if here.users.any()
+                            || here.account.signing_in()
+                            || on_it
+                            || !*server.gate.borrow()
+                        {
+                            slot.release_at = None;
                             (None, None)
                         } else {
-                            if using.take() == Some(server.id) {
-                                slot.last_use = Some(Instant::now());
-                            }
-                            let due =
-                                slot.last_use.get_or_insert_with(Instant::now).to_owned() + IDLE;
+                            let due = *slot
+                                .release_at
+                                .get_or_insert_with(|| Instant::now() + RELEASE_GRACE);
                             if due <= Instant::now() {
                                 slot.stops += 1;
                                 slot.server = None;
@@ -740,7 +764,6 @@ impl Shared {
                             }
                         }
                     } else {
-                        using = None;
                         (None, None)
                     }
                 };
