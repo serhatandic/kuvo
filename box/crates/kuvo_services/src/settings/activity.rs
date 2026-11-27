@@ -20,7 +20,7 @@ pub(super) struct Section {
 
 pub(super) const SECTIONS: [Section; 7] = [
     Section { id: "context", title: "Context", line: "How full the conversation's context is, and when it's summarized.", shown: true },
-    Section { id: "wake-ups", title: "Wake-ups", line: "Its wake-ups and watches.", shown: true },
+    Section { id: "wake-ups", title: "Wake-ups & Watches", line: "Its wake-ups and watches.", shown: true },
     Section { id: "outputs", title: "Outputs", line: "The images and files it made.", shown: true },
     Section { id: "sessions", title: "Sessions", line: "The sessions it started, at work and finished.", shown: true },
     Section { id: "subagents", title: "Subagents", line: "Its subagents at work and done.", shown: true },
