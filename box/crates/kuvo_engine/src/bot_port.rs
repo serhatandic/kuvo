@@ -63,7 +63,7 @@ impl BotEngine {
 
     /// Whether anything keeps conversations here now: the engine, or the coding agents.
     pub fn reachable(&self) -> bool {
-        self.lease.is_some() || self.engine.agent_sessions.is_some()
+        self.lease.is_some() || self.engine.agent_sessions.get().is_some()
     }
 
     /// One of the engine's routes, its answer's `data` where it has one; why not where it failed.
@@ -146,7 +146,7 @@ impl BotEngine {
     /// The coding agents' conversations here, and whether each is in a turn; none where they
     /// aren't answering.
     pub async fn agent_sessions(&self) -> Vec<(Value, bool)> {
-        let Some(source) = self.engine.agent_sessions.clone() else {
+        let Some(source) = self.engine.agent_sessions.get().cloned() else {
             return Vec::new();
         };
         let rows = source.inventory().await.unwrap_or_default();
@@ -257,7 +257,7 @@ impl BotEngine {
 impl BotEngine {
     /// Whether the coding agents run on this computer.
     pub fn agents_here(&self) -> bool {
-        self.engine.agent_sessions.is_some()
+        self.engine.agent_sessions.get().is_some()
     }
 
     /// Whether the coding agent needs its account signed in, from a local check.
@@ -284,7 +284,7 @@ impl BotEngine {
 
     /// A coding agent's conversation made, `body` as `POST api/session` takes it: as made.
     pub async fn agent_create(&self, body: Value) -> Result<Value, Unreachable> {
-        let source = self.engine.agent_sessions.clone();
+        let source = self.engine.agent_sessions.get().cloned();
         let source = source
             .ok_or_else(|| Unreachable("The coding agents aren’t on this computer.".into()))?;
         crate::start_session::create_on_agents(&self.engine, source.as_ref(), body)
@@ -354,7 +354,7 @@ impl BotEngine {
 
     /// A coding agent's conversation taken away; whether it's gone (or wasn't there).
     pub async fn delete_agent_session(&self, session: &str) -> bool {
-        let Some(source) = self.engine.agent_sessions.clone() else {
+        let Some(source) = self.engine.agent_sessions.get().cloned() else {
             return false;
         };
         match source.session(session).await {
