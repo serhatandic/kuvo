@@ -546,11 +546,57 @@ fn publication_child() {
     );
 }
 
-#[test]
-#[ignore = "supply KUVO_MOVE_GOLDEN_ROOT with the generated tagged scratch fixtures"]
-fn tagged_published_apps_resume_every_cutover_step() {
-    let root = PathBuf::from(std::env::var_os("KUVO_MOVE_GOLDEN_ROOT").unwrap());
+/// The tagged releases' Mac app folders, made for one scenario by the conformance generator. They
+/// name their own absolute paths (Git records, engine databases), so they can't be copied, and a
+/// scenario changes them: each gets its own, removed when it ends.
+struct Tagged {
+    root: PathBuf,
+    _scratch: tempfile::TempDir,
+}
+
+fn tagged_releases() -> Tagged {
+    // The generator opens a detached worktree per tag, all named alike in the repository's Git
+    // records, so scenarios in this process take turns making theirs.
+    static GENERATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = GENERATING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let scratch = tempfile::Builder::new()
+        .prefix("kmv-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let generated = Command::new("node")
+        .arg(repository.join("protocol/conformance/compat/generate.mjs"))
+        .arg("--releases")
+        .arg(scratch.path())
+        .current_dir(&repository)
+        .stdin(Stdio::null())
+        .output()
+        .expect("making the tagged Mac fixtures needs Node 24 on PATH");
+    assert!(
+        generated.status.success(),
+        "making the tagged Mac fixtures failed (they need Node 24, Bun, Swift and the release tags):\n{}",
+        String::from_utf8_lossy(&generated.stderr)
+    );
+    let root = PathBuf::from(
+        String::from_utf8(generated.stdout)
+            .unwrap()
+            .lines()
+            .last()
+            .expect("the generator names the folder it made")
+            .trim(),
+    );
     assert!(root.canonicalize().unwrap().starts_with("/private/tmp"));
+    assert!(root.starts_with(scratch.path()));
+    Tagged {
+        root,
+        _scratch: scratch,
+    }
+}
+
+#[test]
+fn tagged_published_apps_resume_every_cutover_step() {
+    let tagged = tagged_releases();
+    let root = tagged.root.as_path();
     for tag in ["v0.7.2", "v0.8.0-beta.1"] {
         let world = root.join(tag).join("app-world.json");
         let app: App = serde_json::from_slice(&fs::read(&world).unwrap()).unwrap();
@@ -833,10 +879,9 @@ fn staging_child() {
 }
 
 #[test]
-#[ignore = "supply KUVO_MOVE_GOLDEN_ROOT with the generated tagged scratch fixtures"]
 fn tagged_mac_app_databases_migrate_on_their_staged_copies() {
-    let root = PathBuf::from(std::env::var_os("KUVO_MOVE_GOLDEN_ROOT").unwrap());
-    assert!(root.canonicalize().unwrap().starts_with("/private/tmp"));
+    let tagged = tagged_releases();
+    let root = tagged.root.as_path();
     for tag in ["v0.7.2", "v0.8.0-beta.1"] {
         let app: App =
             serde_json::from_slice(&fs::read(root.join(tag).join("app-world.json")).unwrap())
@@ -918,6 +963,93 @@ fn tagged_mac_app_databases_migrate_on_their_staged_copies() {
             assert!(!app.destination.join(layout::FILE).exists());
         }
     }
+}
+
+/// A 0.7.2 database as real ones can be: rows whose session or project is gone, a session whose
+/// saved model doesn't parse, one whose cost isn't a number. The engine (the stand-in, as the
+/// real one) can't list any session while such a one is there, so before, every try failed the
+/// same way. The move now carries every valid row, mends what it can, leaves out only what the
+/// engine can't read, and says both.
+#[test]
+fn a_damaged_072_database_moves_what_is_valid_and_says_what_it_left_out() {
+    let tagged = tagged_releases();
+    let app: App = serde_json::from_slice(
+        &fs::read(tagged.root.join("v0.7.2/app-world.json")).unwrap(),
+    )
+    .unwrap();
+    let stand_in = app.home.join("world.json");
+    let mut world: serde_json::Value =
+        serde_json::from_slice(&fs::read(&stand_in).unwrap()).unwrap();
+    // (What the stand-in's recording of the update doesn't hold, it's told: the damaged fields, as
+    // the real engine carries them. The orphan rule is the earlier database's own, carried.)
+    world["damage"] = serde_json::json!([
+        "UPDATE session_v2 SET model = '{\"id\":' WHERE title = 'plain'",
+        "UPDATE session_v2 SET cost = 'a lot' WHERE title = 'in worktree'",
+    ]);
+    fs::write(&stand_in, serde_json::to_vec(&world).unwrap()).unwrap();
+    {
+        let db = Connection::open(app.source.join("opencode/data/opencode/opencode.db")).unwrap();
+        // (As the app's engine wrote it: with foreign keys off, as SQLite starts.)
+        db.pragma_update(None, "foreign_keys", false).unwrap();
+        assert_eq!(
+            db.execute("UPDATE permission SET project_id = 'prj_gone'", [])
+                .unwrap(),
+            1
+        );
+        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+    }
+    let original = snapshot(&app.source);
+
+    let outcome = publish(&app, |_| {});
+    let reply = serde_json::to_value(&outcome).unwrap();
+    assert_eq!(outcome.exit_code(), 0, "{reply}");
+    assert_eq!(reply["result"], "done", "{reply}");
+    let dropped: Vec<_> = reply["status"]["dropped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    assert!(dropped.contains(&"A session had damaged details (such as its model or summary), which were left out: “plain”. Its conversation comes along."), "{dropped:?}");
+    assert!(dropped.contains(&"A session couldn't be read, so it wasn't brought along: “in worktree”. It's still in the earlier Kuvo Code's folder."), "{dropped:?}");
+
+    let db = Connection::open_with_flags(
+        app.destination.join("data/opencode/opencode.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let titles = db
+        .prepare("SELECT title FROM session_v2 ORDER BY title")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(titles, ["chat", "chat (fork #1)", "git edit", "plain"]);
+    let plain_model: Option<String> = db
+        .query_row("SELECT model FROM session_v2 WHERE title = 'plain'", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(plain_model, None);
+    // The orphan row came along as it was.
+    let orphan: String = db
+        .query_row("SELECT project_id FROM permission", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(orphan, "prj_gone");
+    let broken: i64 = db
+        .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(broken, 1);
+    // Only the unreadable session's messages went.
+    let messages: i64 = db
+        .query_row("SELECT count(*) FROM session_message", [], |row| row.get(0))
+        .unwrap();
+    assert!(messages > 0 && messages < 13, "{messages}");
+    drop(db);
+    assert_eq!(snapshot(&app.source), original);
+    assert_eq!(
+        layout::inspect(&Home::new(app.destination.clone()).unwrap()).unwrap(),
+        layout::Layout::Current
+    );
 }
 
 /// A complete staged release for command-level admission and copying tests.
@@ -1328,6 +1460,44 @@ fn browser_only_app_gets_a_home_without_copying_the_browser_profile() {
     assert!(!app.destination.join("data").exists());
     assert!(!app.destination.join("Browser").exists());
     assert_eq!(snapshot(&app.source), before);
+}
+
+/// The move says "Your history comes along": the panel's sites are the browser's, once.
+#[test]
+fn the_earlier_panel_browsers_history_comes_along() {
+    let root = tempfile::tempdir().unwrap();
+    let app = staged_release(root.path());
+    // Dates in seconds since 2001, as the app's encoder wrote them.
+    put(
+        &app.source.join("Browser/history.json"),
+        br#"[{"host":"github.com","url":"https://github.com/","title":"GitHub","visits":4,"lastVisit":785000000.5},
+            {"host":"","url":"https://broken/","title":"","visits":1,"lastVisit":1},
+            {"host":"docs.rs","url":"https://docs.rs/serde","title":"serde","visits":1.4,"lastVisit":785000100}]"#,
+    );
+    put(&app.source.join("Browser/Profile/Cookies"), b"never carried");
+    let outcome = publish(&app, |_| {});
+    assert_eq!(
+        outcome.exit_code(),
+        0,
+        "{}",
+        serde_json::to_value(outcome).unwrap()
+    );
+    let kept: serde_json::Value =
+        serde_json::from_slice(&fs::read(app.destination.join("browser/history.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        kept,
+        serde_json::json!({"sites": [
+            {"host":"github.com","url":"https://github.com/","title":"GitHub","visits":4,"lastVisit":1_763_307_200_500_i64},
+            {"host":"docs.rs","url":"https://docs.rs/serde","title":"serde","visits":1,"lastVisit":1_763_307_300_000_i64},
+        ]})
+    );
+    let took: serde_json::Value =
+        serde_json::from_slice(&fs::read(app.destination.join("browser/app-data-read")).unwrap())
+            .unwrap();
+    assert_eq!(took["sites"], 2);
+    assert_eq!(took["from"], app.source.to_str().unwrap());
+    assert!(!app.destination.join("browser/Profile").exists());
 }
 
 #[test]

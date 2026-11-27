@@ -19,10 +19,11 @@ use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextRole, TypeSize,
     menu::ContextMenuArea,
     row::{NAV_ROW_HEIGHT, NavRow, SectionHeader},
-    small::{Chip, count_badge, spinner, status_dot},
+    small::{Chip, spinner, status_dot},
     theme::{radius, space},
 };
 
+use crate::dots::Dot;
 use crate::session_menu::{PopoverAnchor, row_anchored_popover};
 use crate::time;
 use crate::workspace::{Lists, Workspace};
@@ -513,7 +514,8 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
             };
             let elsewhere = group.elsewhere;
             let trailing: Option<AnyElement> = if asking > 0 {
-                Some(div().debug_selector(move || format!("project-asking-{name}")).child(count_badge(asking, cx)).into_any_element())
+                let mark = div().flex().items_center().justify_center().w(px(16.)).child(Dot::NeedsYou.row(cx));
+                Some(div().debug_selector(move || format!("project-asking-{name}")).child(mark).into_any_element())
             } else if collapsed && working > 0 {
                 Some(
                     div()
@@ -744,6 +746,7 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
         .unwrap_or_else(|| "New Session".into());
     let running = facts.as_ref().is_some_and(Facts::is_running);
     let asked = facts.as_ref().is_some_and(|facts| facts.asked.is_some());
+    let unread = facts.as_ref().is_some_and(|facts| facts.unread.is_some());
     let pinned = facts.as_ref().is_some_and(Facts::is_pinned);
     let archived = facts.as_ref().is_some_and(Facts::is_archived);
     let unsent = workspace.is_unsent(id);
@@ -772,7 +775,9 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
     } else if running {
         spinner(SharedString::from(format!("spin-{section}-{id}")), IconSize::Nav, c.text_muted).into_any_element()
     } else if asked {
-        status_dot(c.accent).into_any_element()
+        Dot::NeedsYou.row(cx)
+    } else if unread && !selected {
+        Dot::New.row(cx)
     } else if pinned {
         Icon::new(IconName::Pin).size(IconSize::Nav).color(if selected { c.icon_on } else { c.text_faint }).into_any_element()
     } else {
@@ -1013,7 +1018,7 @@ fn needs_row(workspace: &mut Workspace, id: &str, asks: &str, cursor: bool, cx: 
             }
         }))
         .on_click(cx.listener(move |this, _, window, cx| this.open_session(&open, window, cx)))
-        .child(div().flex().flex_none().justify_center().w(IconSize::Nav.pixels()).pt(px(5.)).child(status_dot(c.accent)))
+        .child(div().flex().flex_none().justify_center().items_center().w(IconSize::Nav.pixels()).pt(px(5.)).child(Dot::NeedsYou.row(cx)))
         .child(crate::areas::two_lines(title, div().truncate().text_role(TextRole::RowDetail).text_color(c.text_muted).child(detail), &c))
         .child(end);
 

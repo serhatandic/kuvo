@@ -316,19 +316,84 @@ private final class InTheTests {}
         #expect(keychain.items("\(Self.helperID).phone-link")?.count == 3)
     }
 
-    @Test func leftoversFromAnEarlierBoxAreClearedWhereTheAppHasItsOwn() throws {
+    @Test func leftoversFromAnEarlierBoxAreSetAsideWhereTheAppHasItsOwn() throws {
         defer { cleanUp() }
         addOriginals()
         #expect(keychain.add("\(Self.helperID).integrations", "KUVO_KEY_GITHUB_TOKEN", Data("ghp_old".utf8), label: nil, trusting: [helperInApp]) == errSecSuccess)
         #expect(keychain.add("\(Self.helperID).integrations", "KUVO_KEY_ONLY_THERE", Data("x".utf8), label: nil, trusting: [helperInApp]) == errSecSuccess)
         let cleared = try helper(["keys", "clear"])
         #expect(cleared.status == 0, "\(cleared.errors)")
-        #expect(cleared.output.contains(#""kept":["integrations\/KUVO_KEY_ONLY_THERE"]"#) || cleared.output.contains(#""kept":["integrations/KUVO_KEY_ONLY_THERE"]"#))
+        let answer = said(cleared)
+        #expect(answer["setAside"] as? [String] == ["integrations/KUVO_KEY_GITHUB_TOKEN"])
+        #expect(answer["kept"] as? [String] == ["integrations/KUVO_KEY_ONLY_THERE"])
         #expect(keychain.items("\(Self.helperID).integrations")?.map(\.account) == ["KUVO_KEY_ONLY_THERE"])
+        // Set aside under a dated name, never deleted.
+        let aside = try #require(answer["aside"] as? String)
+        #expect(aside.hasPrefix("earlier-"))
+        #expect(keychain.items("\(Self.helperID).\(aside).integrations")?.map(\.account) == ["KUVO_KEY_GITHUB_TOKEN"])
         // A box with keys of its own here keeps them all.
         try write(box.appending(path: "box/keychain.json"), #"{"has":["phone-link/key"]}"#)
         #expect(try helper(["keys", "clear"]).status != 0)
         #expect(keychain.items("\(Self.helperID).integrations")?.count == 1)
+    }
+
+    /// Work Queue #756: a move finished (the app's keys copied, its own gone), Kuvo was removed and
+    /// its home set aside, then the earlier app's folder moved again. The helper's items are the
+    /// only keys this Mac has: the move takes them as they are, and going back leaves them.
+    @Test func aMoveAgainAfterAnEarlierOneFinishedTakesTheBoxsOwnKeys() throws {
+        defer { cleanUp() }
+        addOriginals()
+        try move.copy(trusting: helperInApp)
+        try move.deleteOriginals()
+        // The earlier box made one of its own since.
+        #expect(keychain.add("\(Self.helperID).vault", "v_madelater", Data("{}".utf8), label: nil, trusting: [helperInApp]) == errSecSuccess)
+        try FileManager.default.removeItem(at: move.journalFile)
+        #expect(try move.copy(trusting: helperInApp) == 7)
+        let journal = try #require(try move.journal())
+        #expect(journal.state == .copied)
+        #expect(kept().count == 7)
+        #expect(try helper(["keys", "check"]).status == 0)
+        // Gone back before it finished: the box's own stay.
+        #expect(try helper(["keys", "uncopy"]).status == 0)
+        #expect(keychain.items("\(Self.helperID).phone-link")?.count == 3)
+        #expect(keychain.items("\(Self.helperID).vault")?.count == 3)
+        // Tried again, and finished.
+        #expect(try move.copy(trusting: helperInApp) == 7)
+        try move.deleteOriginals()
+        #expect(try move.journal()?.state == .settled)
+        #expect(keychain.items("\(Self.helperID).phone-link")?.count == 3)
+    }
+
+    /// The same, before the earlier move took the app's own away: the move refuses, the helper sets
+    /// the earlier box's aside where the app has its own (a link's keys go together), and the move
+    /// goes on with the app's keys and the box's own vault key.
+    @Test func aMoveAgainBeforeAnEarlierOneSettledCopiesTheAppsKeysAndSetsTheBoxsAside() throws {
+        defer { cleanUp() }
+        addOriginals()
+        try move.copy(trusting: helperInApp)
+        try FileManager.default.removeItem(at: move.journalFile)
+        #expect(keychain.add("\(Self.helperID).vault", "v_madelater", Data("{}".utf8), label: nil, trusting: [helperInApp]) == errSecSuccess)
+        #expect(keychain.add("\(Self.helperID).phone-link", "rotated", Data("r".utf8), label: nil, trusting: [helperInApp]) == errSecSuccess)
+        #expect(throws: KeychainMove.Failure.self) { try move.copy(trusting: helperInApp) }
+        #expect(try move.journal() == nil)
+        let cleared = try helper(["keys", "clear"])
+        #expect(cleared.status == 0, "\(cleared.errors)")
+        let answer = said(cleared)
+        let aside = try #require(answer["aside"] as? String)
+        #expect(answer["kept"] as? [String] == ["vault/v_madelater"])
+        #expect(keychain.items("\(Self.helperID).\(aside).phone-link")?.count == 4)
+        #expect(keychain.items("\(Self.helperID).\(aside).vault")?.count == 2)
+        #expect(try move.copy(trusting: helperInApp) == 7)
+        #expect(try helper(["keys", "check"]).status == 0)
+        #expect(keychain.items("\(Self.helperID).phone-link")?.map(\.account).sorted() == ["key", "secret", "sign"])
+        #expect(kept() == ["vault/v_madelater"])
+    }
+
+    /// The journal's items the move kept as the box's own (`kept`), by name.
+    private func kept() -> [String] {
+        guard let data = try? Data(contentsOf: move.journalFile),
+              let items = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["items"] as? [[String: Any]] else { return [] }
+        return items.filter { $0["kept"] as? Bool == true }.compactMap { item in (item["service"] as? String).flatMap { service in (item["account"] as? String).map { "\(service)/\($0)" } } }
     }
 
     @Test func theOriginalsGoOnlyOnceTheMoveIsDoneAndTheirCopiesAreThere() throws {

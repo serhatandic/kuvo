@@ -24,6 +24,7 @@ use gpui::{AnyElement, App, EntityId, Global, Hsla, InteractiveElement, IntoElem
 use kuvo_box::areas::{Bot, BotNow, BotState, Look};
 use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, StyledType, TextRole, menu::Tooltip, theme::{Colors, radius}};
 use kuvo_ui::bot::{Motion, Shape, State, paint_bot, seed_of};
+use crate::dots::Dot;
 
 /// The shortest time between two frames a view asks for: 60 a second, with a little slack so a
 /// 60 Hz display never skips one.
@@ -51,6 +52,7 @@ pub fn state_of(now: &BotNow) -> State {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SidebarMark {
     NeedsYou,
+    Unread,
     AtWork,
     Wake { short: String, tooltip: String },
     Blocked,
@@ -115,6 +117,10 @@ impl SidebarMark {
         if activity.working > 0 || matches!(activity.state, BotState::Working | BotState::Thinking) {
             return Some(Self::AtWork);
         }
+        // It finished something you haven't opened yet, as its box says.
+        if activity.state == BotState::Done {
+            return Some(Self::Unread);
+        }
         if activity.waking || paused {
             return None;
         }
@@ -127,6 +133,7 @@ impl SidebarMark {
     pub(crate) fn tooltip(&self, name: &str) -> String {
         let words = match self {
             Self::NeedsYou => "Waiting on you",
+            Self::Unread => "New reply",
             Self::AtWork => "At work",
             Self::Wake { tooltip, .. } => tooltip.as_str(),
             Self::Blocked => "Blocked",
@@ -145,7 +152,7 @@ impl SidebarMark {
     }
 
     /// Small status mark aligned in the trailing column on the right of a full sidebar row.
-    pub(crate) fn trailing(&self, colors: &Colors) -> AnyElement {
+    pub(crate) fn trailing(&self, colors: &Colors, cx: &App) -> AnyElement {
         match self {
             Self::NeedsYou => div()
                 .debug_selector(|| "bot-avatar-needs-you".into())
@@ -154,7 +161,16 @@ impl SidebarMark {
                 .items_center()
                 .justify_center()
                 .w(px(16.))
-                .child(div().size(px(8.)).rounded(radius::PILL).bg(colors.accent))
+                .child(Dot::NeedsYou.row(cx))
+                .into_any_element(),
+            Self::Unread => div()
+                .debug_selector(|| "bot-avatar-unread".into())
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(16.))
+                .child(Dot::New.row(cx))
                 .into_any_element(),
             Self::AtWork => div()
                 .debug_selector(|| "bot-avatar-at-work".into())
@@ -216,14 +232,17 @@ impl SidebarMark {
     }
 
     /// Small status mark in the dedicated gutter strictly below the face in the compact strip.
-    pub(crate) fn gutter(&self, colors: &Colors) -> AnyElement {
+    pub(crate) fn gutter(&self, colors: &Colors, cx: &App) -> AnyElement {
         match self {
             Self::NeedsYou => div()
                 .debug_selector(|| "bot-avatar-needs-you".into())
                 .flex_none()
-                .size(px(6.))
-                .rounded(radius::PILL)
-                .bg(colors.accent)
+                .child(Dot::NeedsYou.row(cx))
+                .into_any_element(),
+            Self::Unread => div()
+                .debug_selector(|| "bot-avatar-unread".into())
+                .flex_none()
+                .child(Dot::New.row(cx))
                 .into_any_element(),
             Self::AtWork => div()
                 .debug_selector(|| "bot-avatar-at-work".into())

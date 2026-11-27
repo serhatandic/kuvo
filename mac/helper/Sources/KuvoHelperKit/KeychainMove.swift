@@ -51,11 +51,15 @@ public struct KeychainMove: Sendable {
         public var service: String
         public var account: String
         public var label: String?
+        /// The box's own already, under the helper's names: the app has none of it, so nothing was
+        /// copied over it and going back never takes it away (absent: a copy of the app's).
+        public var kept: Bool?
 
-        public init(service: String, account: String, label: String? = nil) {
+        public init(service: String, account: String, label: String? = nil, kept: Bool? = nil) {
             self.service = service
             self.account = account
             self.label = label
+            self.kept = kept
         }
 
         /// How it's named in `box/keychain.json` and the journal's words: `phone-link/key`.
@@ -142,9 +146,11 @@ public struct KeychainMove: Sendable {
     /// (`trusting`: the helper's bundle the app carries; the copy installed in the box's `bin` has
     /// the same signature, which is what the list goes by). Journaled before any is made. It never
     /// takes an item already under the helper's names for a copy of what the app has now (it can't
-    /// read one to tell): one left by an earlier box refuses it, and so does any journal left by an
-    /// earlier try, however far it got (`copying` or `copied`: the helper's `uncopy` first, then
-    /// copy afresh). Says how many there are.
+    /// read one to tell): one the app has its own of refuses it (the helper's `clearLeftovers`
+    /// sets it aside first), and so does any journal left by an earlier try, however far it got
+    /// (`copying` or `copied`: the helper's `uncopy` first, then copy afresh). One the app has none
+    /// of is the box's own (made by an earlier box, or the only copy left once a finished move took
+    /// the app's away): journaled as kept, as it is. Says how many there are.
     ///
     /// `askingIfNeeded`: each original's read may ask you whether this program may use it (one an
     /// earlier Kuvo Code signed differently made, `kuvo-keys` in a release); otherwise refused.
@@ -161,13 +167,16 @@ public struct KeychainMove: Sendable {
         guard !keychain.isLocked else { throw Failure.locked(app) }
         var entries: [Entry] = []
         for service in Self.services {
-            let items = try listed("\(app).\(service)")
-            entries += items.map { Entry(service: service, account: $0.account, label: $0.label) }
-            if let stray = try listed("\(helper).\(service)").first { throw Failure.leftovers("\(service)/\(stray.account)") }
+            let originals = try listed("\(app).\(service)")
+            entries += originals.map { Entry(service: service, account: $0.account, label: $0.label) }
+            for item in try listed("\(helper).\(service)") {
+                guard !Self.isOriginal(service, item.account, among: originals) else { throw Failure.leftovers("\(service)/\(item.account)") }
+                entries.append(Entry(service: service, account: item.account, label: item.label, kept: true))
+            }
         }
         // Each one it will make, listed before any is: whatever stops part way takes them all away.
         try write(Journal(state: .copying, app: app, helper: helper, items: entries))
-        for entry in entries {
+        for entry in entries where entry.kept != true {
             let data: Data
             switch keychain.read("\(app).\(entry.service)", entry.account, askingIfNeeded: askingIfNeeded) {
             case .found(let found): data = found
@@ -195,7 +204,8 @@ public struct KeychainMove: Sendable {
             throw Failure.journal("The box’s keys were moved already: its copies stay.")
         }
         guard !keychain.isLocked else { throw Failure.locked(helper) }
-        for entry in journal.items {
+        // (One it kept was the box's before the move: it stays the box's.)
+        for entry in journal.items where entry.kept != true {
             guard try isThere("\(helper).\(entry.service)", entry.account, entry.name) else { continue }
             let status = keychain.delete("\(helper).\(entry.service)", entry.account)
             guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure.unchanged(entry.name, status) }
@@ -203,28 +213,66 @@ public struct KeychainMove: Sendable {
         try forgetJournal()
     }
 
+    /// What `clearLeftovers` did: the items it set aside (under `aside`, before each service), and
+    /// those it left as the box's own.
+    public struct Cleared: Equatable, Sendable {
+        public var aside: String
+        public var setAside: [String] = []
+        public var kept: [String] = []
+    }
+
     /// The helper's: what's under its names with no move of this box's behind it (no journal), left
-    /// by an earlier box (removed, or set aside), taken away where the app has its own of each, so
-    /// the box can move. One the app has no item of is kept (a box's own, made in its home): said.
-    public func clearLeftovers() throws -> [String] {
+    /// by an earlier box (removed, or set aside), where the app has its own of it, so the box can
+    /// move: each set aside under a dated name (`<helper ID>.earlier-<time>.<service>`, the same
+    /// account and value), never deleted, so the box that left it can be put back. One the app has
+    /// none of is kept where it is (the box's own: `copy` takes it as it is). Says which.
+    public func clearLeftovers(at time: Date = Date()) throws -> Cleared {
         guard try journal() == nil else { throw Failure.journal("A move of this box’s keys is under way or done: its items stay.") }
         // (A box in this home that has had keys of its own: they're its, whatever the app has.)
         guard !FileManager.default.fileExists(atPath: home.appending(path: "box/keychain.json").path(percentEncoded: false)) else {
             throw Failure.journal("This box has keys of its own: they stay.")
         }
         guard !keychain.isLocked else { throw Failure.locked(helper) }
-        var kept: [String] = []
+        var cleared = Cleared(aside: Self.earlier(time))
+        let aside = "\(helper).\(cleared.aside)"
         for service in Self.services {
+            let originals = try listed("\(app).\(service)")
             for item in try listed("\(helper).\(service)") {
-                if try isThere("\(app).\(service)", item.account, "\(service)/\(item.account)") {
-                    let status = keychain.delete("\(helper).\(service)", item.account)
-                    guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure.unchanged("\(service)/\(item.account)", status) }
-                } else {
-                    kept.append("\(service)/\(item.account)")
+                let name = "\(service)/\(item.account)"
+                guard Self.isOriginal(service, item.account, among: originals) else {
+                    cleared.kept.append(name)
+                    continue
                 }
+                switch keychain.read("\(helper).\(service)", item.account) {
+                case .found(let data):
+                    let status = keychain.add("\(aside).\(service)", item.account, data, label: item.label)
+                    // (Set aside already by a try that stopped before the delete.)
+                    let made = status == errSecSuccess || (status == errSecDuplicateItem && keychain.read("\(aside).\(service)", item.account).data == data)
+                    guard made else { throw Failure.unchanged(name, status) }
+                case .missing: continue
+                case .refused(let status): throw refusal(name, status)
+                }
+                let status = keychain.delete("\(helper).\(service)", item.account)
+                guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure.unchanged(name, status) }
+                cleared.setAside.append(name)
             }
         }
-        return kept
+        return cleared
+    }
+
+    /// Whether the app has its own of the helper's item `account` in `service`. A link's keys are
+    /// one identity: with any of the app's, every one of the helper's is another identity's.
+    static func isOriginal(_ service: String, _ account: String, among originals: [HostKeychain.Item]) -> Bool {
+        service == "phone-link" ? !originals.isEmpty : originals.contains { $0.account == account }
+    }
+
+    /// The services' prefix for items set aside at `time` (`earlier-2026-11-27T09-30-00Z`).
+    static func earlier(_ time: Date) -> String {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = TimeZone(identifier: "UTC")
+        format.dateFormat = "yyyy-MM-dd'T'HH-mm-ss'Z'"
+        return "earlier-\(format.string(from: time))"
     }
 
     /// The helper's, as the move checks it: the journaled copies it can't read (none: all well).

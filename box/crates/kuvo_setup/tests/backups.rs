@@ -757,6 +757,108 @@ fn a_beta_home_the_rust_box_cannot_open_is_neither_copied_nor_switched() {
     assert!(service(&home).preserve_before_rust().unwrap().is_dir());
 }
 
+/// Every entry under `root` but the home's backups: its bytes or where it links.
+fn tree(root: &Path) -> std::collections::BTreeMap<PathBuf, Result<Vec<u8>, PathBuf>> {
+    fn walk(
+        root: &Path,
+        folder: &Path,
+        seen: &mut std::collections::BTreeMap<PathBuf, Result<Vec<u8>, PathBuf>>,
+    ) {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let relative = path.strip_prefix(root).unwrap().to_owned();
+            if relative == Path::new("backups") {
+                continue;
+            }
+            let kind = fs::symlink_metadata(&path).unwrap().file_type();
+            if kind.is_symlink() {
+                seen.insert(relative, Err(fs::read_link(&path).unwrap()));
+            } else if kind.is_dir() {
+                seen.insert(relative, Ok(b"folder".to_vec()));
+                walk(root, &path, seen);
+            } else {
+                seen.insert(relative, Ok(fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut seen = std::collections::BTreeMap::new();
+    walk(root, root, &mut seen);
+    seen
+}
+
+/// The bulk of the switch's copy is made while the beta still runs; with it stopped, only what
+/// changed since that copy began is copied again, and the copy is the home exactly.
+#[test]
+fn the_switch_copy_made_while_the_beta_runs_finishes_with_what_changed() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = directory(scratch.path(), "source");
+    write(&home, "folder-version.json", br#"{"version":23}"#);
+    write(&home, "engine/2.2.6/opencode", &vec![7; 300_000]);
+    write(&home, "data/opencode/opencode.db", b"page one, page two");
+    write(&home, "agents/sessions/ses_a/messages.json", b"[1]");
+    write(&home, "agents/sessions/ses_b/todo.json", b"[]");
+    write(&home, "agents/sessions/ses_c", b"a file, then a folder");
+    write(&home, "backup/configuration.json", b"beta configuration");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("configuration.json", home.join("backup/current")).unwrap();
+    // (Written a while before the switch, as a home's files are: the file system's clock, which
+    // may count in coarse steps, has moved on since.)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let changed = |path: &Path| {
+            let meta = fs::symlink_metadata(path).unwrap();
+            (meta.ctime(), meta.ctime_nsec())
+        };
+        let written = changed(&home.join("backup/current"));
+        let probe = scratch.path().join("probe");
+        while {
+            fs::write(&probe, b"").unwrap();
+            changed(&probe) <= written
+        } {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    let backup = service(&home);
+    backup.prepare_before_rust().unwrap();
+    #[cfg(unix)]
+    let prepared = home.join("backups/.before-rust-stage-prepared/before-rust");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let inode = |path: &Path| std::os::unix::fs::MetadataExt::ino(&fs::metadata(path).unwrap());
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let engine = inode(&prepared.join("engine/2.2.6/opencode"));
+    #[cfg(target_os = "macos")]
+    assert!(!prepared.exists(), "a Mac clones the whole copy once the beta stops");
+    // A try cut short after its copy began: the next one carries on from it.
+    backup.prepare_before_rust().unwrap();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    assert_eq!(inode(&prepared.join("engine/2.2.6/opencode")), engine);
+
+    // The beta writes on: the same size in place, a removal, a new one, a link, a file made a folder.
+    write(&home, "data/opencode/opencode.db", b"page one, page TWO");
+    fs::remove_file(home.join("agents/sessions/ses_b/todo.json")).unwrap();
+    write(&home, "agents/sessions/ses_d/session.json", b"{}");
+    fs::remove_file(home.join("agents/sessions/ses_c")).unwrap();
+    write(&home, "agents/sessions/ses_c/session.json", b"{}");
+    #[cfg(unix)]
+    {
+        fs::remove_file(home.join("backup/current")).unwrap();
+        std::os::unix::fs::symlink("elsewhere.json", home.join("backup/current")).unwrap();
+    }
+
+    let copy = backup.preserve_before_rust().unwrap();
+    assert_eq!(tree(&copy), tree(&home));
+    assert!(!home.join("backups/.before-rust-stage-prepared").exists());
+    #[cfg(all(unix, not(target_os = "macos")))]
+    assert_eq!(inode(&copy.join("engine/2.2.6/opencode")), engine, "unchanged: not copied again");
+    // Published: kept as it is on every later try, and nothing is prepared again.
+    write(&home, "agents/sessions/ses_a/messages.json", b"[1, 2]");
+    backup.prepare_before_rust().unwrap();
+    assert!(!home.join("backups/.before-rust-stage-prepared").exists());
+    assert_eq!(backup.preserve_before_rust().unwrap(), copy);
+    assert_eq!(fs::read(copy.join("agents/sessions/ses_a/messages.json")).unwrap(), b"[1]");
+}
+
 #[test]
 fn concurrent_disk_publication_keeps_the_first_point_and_its_bytes() {
     use std::sync::Barrier;

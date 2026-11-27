@@ -35,10 +35,24 @@ const PROJECT_IDS: &[(&str, &str)] = &[
     ("event", "aggregate_id"),
 ];
 
+/// The pinned engine's JSON fields of a session that it can go without, and the JSON each holds.
+/// One that isn't that keeps the engine from listing any session at all (the earlier engine's
+/// too), so the move leaves that field out and the session comes along.
+const SESSION_JSON: &[(&str, &str)] = &[
+    ("model", "object"),
+    ("metadata", "object"),
+    ("revert", "object"),
+    ("summary_diffs", "array"),
+    ("permission", "array"),
+    ("fork_boundary", "object"),
+];
+
 #[derive(Default)]
 pub(super) struct Rekey {
     pub projects: Vec<(String, String)>,
     pub snapshots: BTreeSet<(String, String)>,
+    /// The sessions (their names) that had a damaged field left out.
+    pub mended: Vec<String>,
 }
 
 pub(super) fn rewrite(path: &Path, map: &PathMap) -> Result<Rekey, Error> {
@@ -56,6 +70,11 @@ pub(super) fn rewrite(path: &Path, map: &PathMap) -> Result<Rekey, Error> {
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<Result<_, _>>()?;
     let broken_before = broken_links(&transaction)?;
+    let mended = if tables.contains("session_v2") {
+        mend_sessions(&transaction)?
+    } else {
+        Vec::new()
+    };
     let snapshots = source_folders(&transaction, &tables, map)?;
     let projects = project_ids(&transaction, &tables, map)?;
     for &(table, column) in PATHS {
@@ -86,7 +105,61 @@ pub(super) fn rewrite(path: &Path, map: &PathMap) -> Result<Rekey, Error> {
     Ok(Rekey {
         projects,
         snapshots,
+        mended,
     })
+}
+
+const SESSION_NAME: &str = "coalesce(nullif(title, ''), slug)";
+
+fn mend_sessions(db: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut mended = std::collections::BTreeMap::new();
+    for (column, kind) in SESSION_JSON {
+        let damaged = format!(
+            "\"{column}\" IS NOT NULL AND CASE WHEN json_valid(\"{column}\") THEN json_type(\"{column}\") <> '{kind}' ELSE 1 END"
+        );
+        let mut query = db.prepare(&format!(
+            "SELECT id, {SESSION_NAME} FROM session_v2 WHERE {damaged}"
+        ))?;
+        for row in query.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))? {
+            let (id, name) = row?;
+            mended.insert(id, name);
+        }
+        db.execute(
+            &format!("UPDATE session_v2 SET \"{column}\" = NULL WHERE {damaged}"),
+            [],
+        )?;
+    }
+    Ok(mended.into_values().collect())
+}
+
+/// Takes the sessions the pinned engine can't read out of the staged copy, with what's theirs
+/// (their messages and waiting input go with them), and gives their names and how many messages
+/// went. The earlier app's own database keeps them.
+pub(super) fn leave_out(path: &Path, sessions: &[String]) -> Result<(Vec<String>, u64), Error> {
+    let mut db = sqlite::open_for_move(path, Duration::from_secs(3))?;
+    db.pragma_update(None, "foreign_keys", true)?;
+    let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut names = Vec::new();
+    let mut messages = 0;
+    for id in sessions {
+        let found = transaction.query_row(
+            &format!(
+                "SELECT {SESSION_NAME}, (SELECT count(*) FROM session_message WHERE session_id = ?1) FROM session_v2 WHERE id = ?1"
+            ),
+            [id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?)),
+        );
+        let (name, count) = match found {
+            Err(rusqlite::Error::QueryReturnedNoRows) => continue,
+            other => other?,
+        };
+        transaction.execute("DELETE FROM session_v2 WHERE id = ?", [id])?;
+        names.push(name);
+        messages += count;
+    }
+    transaction.commit()?;
+    db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    Ok((names, messages))
 }
 
 pub(super) fn leftovers(path: &Path, map: &PathMap) -> Result<Vec<String>, Error> {

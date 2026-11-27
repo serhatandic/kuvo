@@ -19,17 +19,25 @@ updater):
    stopped, `run/previous` goes, and the update tries again later. The beta converts its setup on
    its next lease, so no uncheckpointed primary-label state (`fromPrimary`, `primary`,
    `primaryAt`) reaches a Rust resident.
-2. The beta's workers and holders stop (7.2's `switch_workers` and `halt_held`).
-3. `kuvo-box preserve-before-rust` checks again, then publishes `backups/before-rust`. A
-   published copy is kept on every retry. A copy cut short leaves only its stage folder, which
-   the next attempt removes.
-4. `bin` names the Rust release.
-5. The beta's requests still running (an SSH request it took before step 4, its whole box in
+2. Outside a Mac, `kuvo-box preserve-before-rust --prepare` copies the home while the beta still
+   answers (`backups/.before-rust-stage-prepared`). A try cut short keeps that copy, and the
+   next carries on from it: the beta's updater gives the whole switch 120 seconds
+   (`update.ts`, `ran`), so a large home is never copied from scratch twice. A Mac clones in
+   step 4 instead.
+3. The beta's workers and holders stop (7.2's `switch_workers` and `halt_held`).
+4. `kuvo-box preserve-before-rust` checks again, brings the prepared copy up to date, then
+   publishes `backups/before-rust`. Only what changed since the prepared copy began is copied
+   again: a file whose inode change time is older than that start, with the same size and
+   modification time, is the bytes the copy holds. The copy is flushed with one `syncfs` on
+   Linux rather than file by file. A published copy is kept on every retry. A copy cut short
+   leaves only its stage folder, which the next attempt removes or carries on from.
+5. `bin` names the Rust release.
+6. The beta's requests still running (an SSH request it took before step 5, its whole box in
    that process) end by their own PIDs before the Rust box starts, so one box writes
-   `run/link.json` and the setup's signed state at a time. After step 4 that bundle path is the
+   `run/link.json` and the setup's signed state at a time. After step 5 that bundle path is the
    Rust pack's delegate, so a process found then began before the switch. The keeper skips its
    own ancestors, including the beta's updater that called it.
-6. The Rust box's first start reads the home in place. A coding agent's turn that was running
+7. The Rust box's first start reads the home in place. A coding agent's turn that was running
    is closed the first time the conversation is read, as "Kuvo Code restarted, and it stopped
    with it" (`outcome: interrupted`, `reason: restart`), once. No holder of the beta's is taken
    up. The beta's `run/continue-after-update.json` (its own "continue" after an update) isn't
@@ -42,8 +50,16 @@ updater):
 | `stop --switch` ends this home's earlier beta request and leaves another home's and its own caller running. The copy keeps the beta's `bin` selection and work. | `switch` | — |
 | A setup the beta hasn't converted, or a layout step under way: the keeper exits 1 having stopped nothing, made no copy and selected nothing. | `switch`, `backups.rs` | — |
 | The copy is complete before publication and unchanged on retry. A stale stage is removed. | `backups.rs` | — |
+| The copy made while the beta runs is carried on by a second try, and finished with the beta stopped with only what changed (a same-size write in place, a removal, a new file, a changed link, a file made a folder): the copy is the home exactly, and an unchanged file isn't copied again. Once published, nothing is prepared again. | `backups.rs` (Mac, WSL) | — |
 | A beta.1 Mac whose move of a conversation away from it had switched: the move retires the original through the staged pinned engine, after the move's row-count check. The conversation is listed once, where it went. The earlier app's folder keeps the original. | `rehome` (stand-in and pinned engine) | Skipped: its move left the original listed. |
 | The fleet: a returning beta catches up, the deployed beta.48 takes the bridge first, mixed computers keep work placement right during the window. | 7.2: U10, U18, U19, U68, U70, U71. Rerun on this branch: `updates` returning-beta and shell-keeper cases pass. | — |
+
+The copy, measured under WSL on a synthetic 3.1 GB home of 129,130 entries (engines, a 1.2 GB
+database, agents' installs, three worktrees, 5,000 conversations, attachments, a browser profile;
+warm cache): the copy made whole with the beta stopped took 203.6 s, nearly all of it flushing
+each file in turn, and longer than the updater's 120 s. Now 5.6 s while the beta still answers,
+then 1.3 s with it stopped, after it changed its database, its log and 100 conversations.
+`cp -a` and `sync` of the same home took 4.9 s.
 
 Every conversation was listed about 250 ms after the first start answered. The Rust box reads
 OpenCode's history from its database as the list first fills, without starting OpenCode.
@@ -77,3 +93,6 @@ row as behind. This is display only, ends when the beta switches, and its code i
   `updates.test.mjs:2444` on every platform: known before this row, row 4.7's engine removal.
 - Seen once: `kuvo_move` `mac_stage::saved_sign_ins_remove_only_the_password_verified_in_the_vault`
   hit `EAGAIN` in its helper thread while other lanes were busy. It passed on the rerun.
+- Seen once (11-27): `compat` "the current TypeScript beta's durable records survive opening at
+  layout 23" failed once in a full area run on a loaded Mac (8.4 s, against 3.3 s alone). It passed
+  alone and in the area's rerun.
