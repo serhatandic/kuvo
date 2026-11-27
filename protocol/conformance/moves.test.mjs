@@ -840,11 +840,12 @@ test("a Codex conversation brings its native rollout and portable rows to anothe
     catch { return false; }
   }, () => targetProcess.log(), 20000);
   assert.equal(resumed.message.params.threadId, native);
-  await until(async () => (await target.agents.rows(dest, id)).some(row => row.type === "idle"), "The native turn did not end.");
+  // The carried rows can already contain an idle from repair of the old source turn.
+  // Wait for the destination's own reply and idle after its newly accepted message.
+  let latest;
+  const firstReply=await until(async()=>{latest=await target.agents.rows(dest,id);const at=latest.findIndex(row=>row.id==="msg_second");if(at<0)return false;const own=latest.slice(at+1);return own.some(row=>row.type==="idle")&&own.find(row=>row.type==="assistant"&&row.time?.created);},()=>["The destination's native reply did not end.",JSON.stringify(latest).slice(-4000),targetProcess.log()].join("\n"),20000);
   assert.equal(fs.readFileSync(path.join(source.env.CODEX_HOME, relative), "utf8"), rollout, "The retained native conversation went too soon.");
   const left=path.join(source.home,"run/moves/left.json");
-  const firstReply=(await target.agents.rows(dest,id)).find(row=>row.type==="assistant");
-  assert.ok(firstReply?.time?.created,"The destination did not write a local reply.");
   assert.equal(readJSON(left).find(row=>row.id===movement)?.ranAt,undefined);
   await srcProcess.stop();
   const restartedSource=source.start();src=await restartedSource.ready();

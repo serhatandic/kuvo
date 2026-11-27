@@ -6,7 +6,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { boxBinary, request, until } from "./adapter.mjs";
-import { headers, result, scriptedClaude, streams, texts } from "./claude.mjs";
+import { headers, result, scriptedClaude, stopFixtureHolders, streams, texts } from "./claude.mjs";
 
 function gitOnFixture(claude) {
   if (process.platform === "win32") {
@@ -206,11 +206,16 @@ test("a recent interrupted snapshot can be undone, but an old one leaves later e
       claude.go(item.id+"-first");const earlier=await claude.idles(item.id);item.first=earlier.find(row=>row.type==="user").id;
       await claude.prompt(item.id,item.message);await until(async()=>texts(await claude.rows(item.id)).join("").includes("Working."),"The turn didn't start.");
       fs.writeFileSync(path.join(item.folder,"a.txt"),"changed\n");claude.go(item.id+"-finish");
-      const rows=await claude.idles(item.id,2);item.input=rows.findLast(row=>row.type==="user").id;item.rows=rows.slice(0,-1);
+      const rows=await claude.idles(item.id,2);item.input=rows.findLast(row=>row.type==="user").id;
+      assert.equal(rows.at(-1).type,"idle");item.rows=rows.slice(0,-1);
       item.record=path.join(claude.home,"agents/sessions",item.id);item.file=path.join(item.record,"agent.json");
       await until(()=>{try{return Array.isArray(JSON.parse(fs.readFileSync(item.file,"utf8")).snapshots?.[item.input]?.files)}catch{return false}},"The original snapshot didn't finish.");
     }
     await claude.stop();
+    // A hard resident stop on Windows can leave the completed Claude turn's holder
+    // available for replay. This case restores an interrupted portable transcript,
+    // not a still-recoverable native turn. End the fixture holders before rewriting it.
+    await stopFixtureHolders(claude.home);
     // The before-tree is real. Recreate only the durable state an unexpected stop can leave.
     for(const item of cases){
       const agent=JSON.parse(fs.readFileSync(item.file,"utf8"));delete agent.snapshots[item.input].files;fs.writeFileSync(item.file,JSON.stringify(agent));
@@ -224,7 +229,7 @@ test("a recent interrupted snapshot can be undone, but an old one leaves later e
     await claude.start();
     for(const item of cases){
       await claude.rows(item.id);
-      await until(()=>{try{const note=JSON.parse(fs.readFileSync(item.file,"utf8")).snapshots[item.input];return item.old?note.failed===true:Array.isArray(note.files)}catch{return false}},"The interrupted snapshot wasn't settled.",20000);
+      await until(()=>{try{const note=JSON.parse(fs.readFileSync(item.file,"utf8")).snapshots[item.input];return item.old?note.failed===true:Array.isArray(note.files)}catch{return false}},()=>{let note,header;try{note=JSON.parse(fs.readFileSync(item.file,"utf8")).snapshots?.[item.input];header=JSON.parse(fs.readFileSync(path.join(item.record,"session.json"),"utf8"));}catch{}return ["The interrupted snapshot wasn't settled: "+item.id,JSON.stringify({old:item.old,input:item.input,note,time:header?.time,outcome:header?.outcome}),claude.log()].join("\n");},20000);
       const undo=await request(claude.listener,"POST",claude.route(item.id)+"/revert/stage",{messageID:item.first},headers,45000);
       assert.equal(undo.status,item.old?400:200,undo.text);
       assert.equal(fs.readFileSync(path.join(item.folder,"a.txt"),"utf8"),item.old?"my later edit\n":"before\n");
