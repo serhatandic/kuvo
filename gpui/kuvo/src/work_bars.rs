@@ -548,7 +548,7 @@ impl WorkBars {
         let told = Some((running, messages));
         if self.told != told {
             self.told = told;
-            if self.handle.is_open() {
+            if self.handle.is_open() && crate::activity_sections::shown(Section::Context, cx) {
                 self.read_context(cx);
             }
         }
@@ -833,7 +833,9 @@ impl Render for WorkBars {
             .flex_none()
             .child(PopoverMenu::button("conversation-activity-menu", button, move |_, cx| {
                 let bars = this.upgrade().expect("activity trigger is visible");
-                bars.update(cx, |bars, cx| bars.read_context(cx));
+                if crate::activity_sections::shown(Section::Context, cx) {
+                    bars.update(cx, |bars, cx| bars.read_context(cx));
+                }
                 cx.new(|cx| ActivityCard::new(&bars, false, cx))
             }).with_handle(self.handle.clone()).align_right())
             .children(dot)
@@ -962,7 +964,9 @@ impl WorkBars {
         let recent = self.recent_rows.clone();
         let nearest = self.nearest.clone();
         let card = cx.new(|cx| ActivityCard::with_source(&bars, source, nearest, show_wakes, force_wakes, &sessions, &recent, cx));
-        self.read_context(cx);
+        if crate::activity_sections::shown(Section::Context, cx) {
+            self.read_context(cx);
+        }
         self.handle.open(card, window, cx);
         cx.notify();
     }
@@ -984,6 +988,11 @@ enum Preview {
 }
 
 struct ActivityCard {
+    /// Its conversation's box, the conversation, and whether it follows the box (else it reads
+    /// at once: tests and shots).
+    client: BoxClient,
+    session: String,
+    live: bool,
     activity: WeakEntity<WorkBars>,
     focus: FocusHandle,
     drilldown: Option<Drilldown>,
@@ -1046,6 +1055,85 @@ impl ActivityCard {
         Self::with_source(activity, source, nearest, show_wakes, force_wakes, &sessions, &recent, cx)
     }
 
+    /// Follows what each section shown needs, and stops following what a hidden one did: a
+    /// hidden section starts nothing, and showing it starts it (live; else it's read at once).
+    fn follow_shown(&mut self, cx: &mut Context<Self>) {
+        let (client, session, live) = (self.client.clone(), self.session.clone(), self.live);
+        // What it made.
+        if !self.shows(Section::Outputs, cx) {
+            self._outputs = None;
+        } else if live && self._outputs.is_none() {
+            let follow = client.follow_session_outputs(&session);
+            let updates = follow.updates().clone();
+            let task = cx.spawn(async move |this, cx| {
+                while let Ok(update) = updates.recv().await {
+                    if this.update(cx, |this, cx| this.take_outputs(update, cx)).is_err() {
+                        break;
+                    }
+                }
+            });
+            self._outputs = Some((follow, task));
+        } else if !live && self.outputs.is_none() && !self.outputs_failed {
+            let outputs = client.session_outputs(&session, None);
+            self.take_outputs_with(match outputs { Ok(page) => Followed::Now(page), Err(error) => Followed::Failed(error) }, client.clone(), false, cx);
+        }
+        // Its side chats, where its box keeps them as threads.
+        if !self.shows(Section::SideChats, cx) || !client.gate().has(kuvo_box::side_chats::SIDE_CHATS) {
+            self._side = None;
+        } else if live && self._side.is_none() {
+            let follow = client.follow_side_threads(&session);
+            let updates = follow.updates().clone();
+            let task = cx.spawn(async move |this, cx| {
+                while let Ok(update) = updates.recv().await {
+                    let taken = this.update(cx, |this, cx| {
+                        this.side_heard = true;
+                        if let Followed::Now(threads) = update {
+                            this.side = Some(threads);
+                        }
+                        cx.notify();
+                    });
+                    if taken.is_err() {
+                        break;
+                    }
+                }
+            });
+            self._side = Some((follow, task));
+        } else if !live && !self.side_heard {
+            self.side = client.side_threads(&session).ok();
+            self.side_heard = true;
+        }
+        // Its subagents, at work and done, for the compact row that opens the side panel's tab.
+        if !self.shows(Section::Subagents, cx) || !client.gate().has(kuvo_box::subagents::SUBAGENTS) {
+            self._subagents = None;
+        } else if live && self._subagents.is_none() {
+            let follow = client.follow_subagents(&session);
+            let updates = follow.updates().clone();
+            let task = cx.spawn(async move |this, cx| {
+                while let Ok(update) = updates.recv().await {
+                    let taken = this.update(cx, |this, cx| {
+                        this.subagents_heard = true;
+                        if let Followed::Now(list) = update {
+                            this.subagents = Some(list);
+                        }
+                        cx.notify();
+                    });
+                    if taken.is_err() {
+                        break;
+                    }
+                }
+            });
+            self._subagents = Some((follow, task));
+        } else if !live && !self.subagents_heard {
+            self.subagents = client.subagents(&session).ok();
+            self.subagents_heard = true;
+        }
+        // Its wake-ups' schedule, read only while shown (or opened from its chip).
+        if !self.shows(Section::WakeUps, cx) && !self.force_wakes {
+            self.wake_schedule = None;
+            self._wake_read = None;
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn with_source(
         activity: &Entity<WorkBars>,
@@ -1057,6 +1145,7 @@ impl ActivityCard {
         recent: &[SessionRow],
         cx: &mut Context<Self>,
     ) -> Self {
+        let show_wakes = force_wakes || (show_wakes && crate::activity_sections::shown(Section::WakeUps, cx));
         let schedule = show_wakes.then(|| cx.new(|cx| WakeSchedule::embedded(source.clone(), cx)));
         let wakes::Source { client, session, live, .. } = source;
         let sections = cx.new(|cx| Sections::new(nearest, live, cx));
@@ -1068,6 +1157,9 @@ impl ActivityCard {
             }
         });
         let mut card = Self {
+            client: client.clone(),
+            session,
+            live,
             activity: activity.downgrade(),
             focus: cx.focus_handle(),
             drilldown: None,
@@ -1094,7 +1186,7 @@ impl ActivityCard {
             _activity_subscription: cx.observe(activity, |this: &mut ActivityCard, activity, cx| {
                 let bars = activity.read(cx);
                 let (client, live, sessions, recent) = (bars.client.clone(), bars.live, bars.active_rows.clone(), bars.recent_rows.clone());
-                let wake_source = (this.wake_schedule.is_none() && bars.wake_label().is_some()).then(|| bars.wake_source());
+                let wake_source = (this.wake_schedule.is_none() && bars.wake_label().is_some() && this.shows(Section::WakeUps, cx)).then(|| bars.wake_source());
                 if let Some(source) = wake_source {
                     let schedule = cx.new(|cx| WakeSchedule::embedded(source, cx));
                     this._wake_read = Some(cx.observe(&schedule, |_, _, cx| cx.notify()));
@@ -1110,82 +1202,21 @@ impl ActivityCard {
             subagents: None,
             subagents_heard: false,
             _subagents: None,
-            _sections: cx.observe(&sections, |_, _, cx| cx.notify()),
+            // (A section shown starts what it follows, its context read; one hidden stops.)
+            _sections: cx.observe(&sections, |this: &mut ActivityCard, _, cx| {
+                this.follow_shown(cx);
+                if this.shows(Section::Context, cx) {
+                    this.activity.update(cx, |bars, cx| if !bars.context_heard { bars.read_context(cx) }).ok();
+                }
+                cx.notify();
+            }),
             sections,
             customizing: false,
             #[cfg(feature = "stand-in")]
             held_loading: false,
         };
-        card.read_providers(client.clone(), live, sessions, recent, cx);
-        if live {
-            let follow = client.follow_session_outputs(&session);
-            let updates = follow.updates().clone();
-            let task = cx.spawn(async move |this, cx| {
-                while let Ok(update) = updates.recv().await {
-                    if this.update(cx, |this, cx| this.take_outputs(update, cx)).is_err() {
-                        break;
-                    }
-                }
-            });
-            card._outputs = Some((follow, task));
-        } else {
-            let outputs = client.session_outputs(&session, None);
-            card.take_outputs_with(match outputs { Ok(page) => Followed::Now(page), Err(error) => Followed::Failed(error) }, client.clone(), false, cx);
-        }
-        // Its side chats, where its box keeps them as threads.
-        if client.gate().has(kuvo_box::side_chats::SIDE_CHATS) {
-            if live {
-                let follow = client.follow_side_threads(&session);
-                let updates = follow.updates().clone();
-                let task = cx.spawn(async move |this, cx| {
-                    while let Ok(update) = updates.recv().await {
-                        let taken = this.update(cx, |this, cx| {
-                            this.side_heard = true;
-                            if let Followed::Now(threads) = update {
-                                this.side = Some(threads);
-                            }
-                            cx.notify();
-                        });
-                        if taken.is_err() {
-                            break;
-                        }
-                    }
-                });
-                card._side = Some((follow, task));
-            } else {
-                card.side = client.side_threads(&session).ok();
-                card.side_heard = true;
-            }
-        } else {
-            card.side_heard = true;
-        }
-        // Its subagents, at work and done, for the compact row that opens the side panel's tab.
-        if client.gate().has(kuvo_box::subagents::SUBAGENTS) {
-            if live {
-                let follow = client.follow_subagents(&session);
-                let updates = follow.updates().clone();
-                let task = cx.spawn(async move |this, cx| {
-                    while let Ok(update) = updates.recv().await {
-                        let taken = this.update(cx, |this, cx| {
-                            this.subagents_heard = true;
-                            if let Followed::Now(list) = update {
-                                this.subagents = Some(list);
-                            }
-                            cx.notify();
-                        });
-                        if taken.is_err() {
-                            break;
-                        }
-                    }
-                });
-                card._subagents = Some((follow, task));
-            } else {
-                card.subagents = client.subagents(&session).ok();
-                card.subagents_heard = true;
-            }
-        } else {
-            card.subagents_heard = true;
-        }
+        card.read_providers(client, live, sessions, recent, cx);
+        card.follow_shown(cx);
         card
     }
 
@@ -1198,9 +1229,9 @@ impl ActivityCard {
         }
         bars.heard()
             && (bars.context_heard || bars.context_reads == 0)
-            && (self.outputs.is_some() || self.outputs_failed)
-            && self.side_heard
-            && self.subagents_heard
+            && (!self.shows(Section::Outputs, cx) || self.outputs.is_some() || self.outputs_failed)
+            && (self._side.is_none() || self.side_heard)
+            && (self._subagents.is_none() || self.subagents_heard)
             && self.wake_schedule.as_ref().is_none_or(|schedule| schedule.read(cx).is_read())
             && self.sections.read(cx).heard()
     }

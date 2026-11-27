@@ -69,6 +69,11 @@ struct Heard(HashMap<Section, bool>);
 
 impl Global for Heard {}
 
+/// Whether the card shows `section`, as last heard from its box (before then: as at first).
+pub fn shown(section: Section, cx: &App) -> bool {
+    cx.try_global::<Heard>().and_then(|heard| heard.0.get(&section).copied()).unwrap_or(section.shown_at_first())
+}
+
 /// The card's sections as its box says, followed while the card's open.
 pub struct Sections {
     client: BoxClient,
@@ -108,7 +113,7 @@ impl Sections {
 
     /// Whether the card shows `section`.
     pub fn shows(&self, section: Section, cx: &App) -> bool {
-        cx.try_global::<Heard>().and_then(|heard| heard.0.get(&section).copied()).unwrap_or(section.shown_at_first())
+        shown(section, cx)
     }
 
     /// Its box keeps the choice (else it holds only while the app runs).
