@@ -40,6 +40,7 @@ pub fn this_mac(home: &Path) -> Option<HomeFolder> {
 
 /// The same for a copy of the app (a demo's, a test's), which keeps its box in a root of its own
 /// (`root`: a folder's name in the home folder) and its old data under its own bundle ID.
+#[cfg(not(windows))]
 pub fn this_mac_of(home: &Path, root: &str, app_id: &str) -> Option<HomeFolder> {
     let own = home.join(root);
     if recorded_kind(&own).as_deref() == Some("mac") {
@@ -47,6 +48,21 @@ pub fn this_mac_of(home: &Path, root: &str, app_id: &str) -> Option<HomeFolder> 
     }
     let app = home.join("Library/Application Support").join(app_id).join("box");
     app.is_dir().then_some(HomeFolder { folder: app, speaker: Speaker::App })
+}
+
+/// On Windows the app's box is always this computer's own, in its root, whatever set it up (the
+/// app, or a Mac adding this computer): one is there once its stable programs are (`bin`). The
+/// app's own folder (`desktop`) beside it alone isn't one.
+#[cfg(windows)]
+pub fn this_mac_of(home: &Path, root: &str, _app_id: &str) -> Option<HomeFolder> {
+    let own = home.join(root);
+    own.join("bin").is_dir().then_some(HomeFolder { folder: own, speaker: Speaker::App })
+}
+
+/// Your home folder, as this system names it (`HOME`; Windows' `USERPROFILE`).
+pub fn home_folder() -> Option<PathBuf> {
+    let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(name).filter(|home| !home.is_empty()).map(PathBuf::from)
 }
 
 /// Where a box's server answers, as its `run/serve.json` says: `{pid, port, password}`.
@@ -160,10 +176,11 @@ pub fn arguments_of(pid: i64) -> Option<Vec<String>> {
     (!arguments.is_empty()).then_some(arguments)
 }
 
-/// Elsewhere (Windows, for now) a process's command line isn't read: no record is taken.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub fn arguments_of(_pid: i64) -> Option<Vec<String>> {
-    None
+/// The arguments process `pid` was started with, for a process of this account (as the box
+/// reads them on Windows).
+#[cfg(windows)]
+pub fn arguments_of(pid: i64) -> Option<Vec<String>> {
+    kuvo_os::process::own_arguments(u32::try_from(pid).ok()?)
 }
 
 #[cfg(test)]
