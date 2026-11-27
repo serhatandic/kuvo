@@ -13,6 +13,10 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Settings comes back as you left it: the Settings button and ⌘, reopen the settings you last had open (yours or a computer's), each page keeps its scroll, each computer keeps its own page, and the place survives a restart. Sidebars keep their scroll when you switch areas.
 - Reopening the app with another computer's bot open waits for that computer's bots instead of showing a different bot.
 - Use a reset on a usage card asks in place in the card, and Use Reset now uses it and shows what's left.
+- An agent signed in with two accounts shows one usage circle, like one with more: it follows the account closest to its limit, with the number of accounts beside it, and its card lists both.
+- Pictures shown in a conversation are drawn at their own shape and as large as the conversation allows, with no box or thin line around them; several in a row share its width, and stack when they'd get too small.
+- The last message in a conversation or group chat no longer hides under the message field until something else redraws the window.
+- Double-clicking a step's row near the end of a conversation no longer selects text in what it opens.
 
 - Quieter marks: a small grey dot shows something new you haven't opened, a blue dot shows something waiting on you, with no counts. The open area's icon is filled in, Bots has a new icon, and the usage circles no longer carry dots.
 - Marks clear the moment you open what they're about, on any of your computers: a waiting mark shows only while a question or permission truly waits, an ask answered while Kuvo was away no longer lingers, a bot's own question counts under Bots only, and a bot's own scheduled check-ins with nothing for you no longer show as new.
