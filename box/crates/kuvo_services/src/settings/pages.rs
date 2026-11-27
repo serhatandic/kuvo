@@ -274,7 +274,7 @@ fn conversations(ctx: &Context) -> Value {
     page(
         "conversations",
         "Conversations",
-        vec![card, activity::rows(&ctx.settings.home)],
+        vec![card, activity::rows(&ctx.settings.usage)],
     )
 }
 
@@ -449,14 +449,7 @@ pub async fn change(
                 .map(Some);
         }
         Section::Conversations if activity::is_row(at) => {
-            activity::change(&ctx.settings.home, at, value.as_bool().unwrap_or_default()).map_err(
-                |e| {
-                    refused(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("It couldn't be saved: {e}"),
-                    )
-                },
-            )?;
+            activity::change(&ctx.settings.usage, at, value.as_bool().unwrap_or_default()).await?;
         }
         Section::Conversations => {
             let choice = CHOICES

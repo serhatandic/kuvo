@@ -1,5 +1,6 @@
 //! Setup authority, signed checkpoints and the shared values accepted by the main computer.
 
+pub mod activity_card;
 mod actor;
 pub mod backup;
 mod checkpoint;
