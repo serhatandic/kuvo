@@ -540,7 +540,7 @@ impl Engine {
         let mut rows = crate::session_list::read_inventory(self, &lease)
             .await
             .map_err(|_| unavailable())?;
-        if self.agent_sessions.is_some() {
+        if self.agent_sessions.get().is_some() {
             rows.extend(
                 crate::session_list::agent_rows(self)
                     .await

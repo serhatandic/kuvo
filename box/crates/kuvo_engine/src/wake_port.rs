@@ -88,7 +88,7 @@ impl Engine {
     /// The coding agents alone for wake-ups, the engine left as it is; none where they don't run
     /// here.
     pub fn agents_wake_engine(&self) -> Option<WakeEngine> {
-        self.agent_sessions.as_ref()?;
+        self.agent_sessions.get()?;
         Some(WakeEngine {
             engine: self.clone(),
             lease: None,
@@ -100,7 +100,7 @@ impl WakeEngine {
     /// Whether this round reaches the coding agents' conversations (`agents`), or the engine's.
     pub fn reaches(&self, agents: bool) -> bool {
         if agents {
-            self.engine.agent_sessions.is_some()
+            self.engine.agent_sessions.get().is_some()
         } else {
             self.lease.is_some()
         }
