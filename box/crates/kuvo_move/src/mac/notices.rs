@@ -67,7 +67,8 @@ pub(super) fn append(
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|value| value["stage"] == "switched")
+        // (One that left this Mac is finished by the move: its original goes, `retire`.)
+        .filter(|value| value["stage"] == "switched" && !value["from"].is_null())
         .count();
     match moves {
         0 => {}
