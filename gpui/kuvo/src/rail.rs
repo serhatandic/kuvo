@@ -1004,72 +1004,63 @@ fn account_body(account: &Account, card: &Card, now: f64, state: &CardState, cx:
 }
 
 /// Its resets, below its windows: how many and when the next expires, with "Use a reset" at the
-/// right, which asks first in a small popover over the card (the card and the row stay put).
+/// right. Asked to use one, the row itself turns into the question, in place inside the card, with
+/// Cancel and the box's button (nothing opens over the card, so the pointer never leaves it).
 fn resets_footer(row: String, resets: &CardResets, now: f64, state: &CardState, cx: &mut Context<Rings>) -> AnyElement {
     let c = cx.theme().colors.clone();
     let confirming = state.confirming.as_deref() == Some(row.as_str());
+    let footer = div()
+        .debug_selector(|| "ring-card-resets".into())
+        .pt(px(10.))
+        .border_t_1()
+        .border_color(c.border);
+    if confirming {
+        let use_row = row.clone();
+        return footer
+            .child(
+                div()
+                    .debug_selector(|| "ring-card-confirm".into())
+                    .flex()
+                    .flex_col()
+                    .gap(space::S2)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(words_row(&resets.confirm.title, now, cx).text_ui(TypeSize::Small).medium().whitespace_normal())
+                            .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(resets.confirm.message.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(space::S1_5)
+                            .child(div().debug_selector(|| "ring-card-confirm-cancel".into()).child(Button::new("ring-card-confirm-cancel", resets.confirm.cancel.clone()).size(ButtonSize::Small).ghost().disabled(state.resetting).on_click(cx.listener(|this, _, _, cx| this.cancel_reset(cx)))))
+                            .child(
+                                div().debug_selector(|| "ring-card-confirm-use".into()).child(
+                                    Button::new("ring-card-confirm-use", resets.confirm.button.clone())
+                                        .size(ButtonSize::Small)
+                                        .primary()
+                                        .loading(state.resetting)
+                                        .on_click(cx.listener(move |this, _, _, cx| this.use_reset(use_row.clone(), cx))),
+                                ),
+                            ),
+                    ),
+            )
+            .into_any_element();
+    }
     let said = state.said.as_ref().filter(|(said, _)| *said == row).map(|(_, words)| words.clone());
     let ask = row.clone();
     let left: AnyElement = match said {
         Some(words) => div().debug_selector(|| "ring-card-reset-said".into()).min_w_0().truncate().text_ui(TypeSize::Caption).text_color(c.danger).child(words).into_any_element(),
-        None => words_row(&resets.words, now, cx).text_ui(TypeSize::Caption).into_any_element(),
+        None => {
+            // (Its first words, for tests: "1 reset left".)
+            let count = format!("ring-card-resets-{}", resets.words.first().map(|word| word.text.as_str()).unwrap_or_default());
+            words_row(&resets.words, now, cx).debug_selector(move || count).text_ui(TypeSize::Caption).into_any_element()
+        }
     };
-    let confirm = confirming.then(|| {
-        let theme = cx.theme().clone();
-        let use_row = row.clone();
-        div()
-            .id("ring-card-confirm")
-            .debug_selector(|| "ring-card-confirm".into())
-            .occlude()
-            .absolute()
-            .right(px(-6.))
-            .bottom(px(34.))
-            .w(px(244.))
-            .p(space::S3)
-            .rounded(radius::CARD)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border_strong)
-            .shadow(theme.elevated_shadow())
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if *hovered {
-                    this.card_hovered(true, cx);
-                }
-            }))
-            .flex()
-            .flex_col()
-            .gap(space::S2)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(words_row(&resets.confirm.title, now, cx).text_ui(TypeSize::Small).medium().whitespace_normal())
-                    .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(resets.confirm.message.clone())),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(space::S1_5)
-                    .child(div().debug_selector(|| "ring-card-confirm-cancel".into()).child(Button::new("ring-card-confirm-cancel", resets.confirm.cancel.clone()).size(ButtonSize::Small).ghost().disabled(state.resetting).on_click(cx.listener(|this, _, _, cx| this.cancel_reset(cx)))))
-                    .child(
-                        div().debug_selector(|| "ring-card-confirm-use".into()).child(
-                            Button::new("ring-card-confirm-use", resets.confirm.button.clone())
-                                .size(ButtonSize::Small)
-                                .primary()
-                                .loading(state.resetting)
-                                .on_click(cx.listener(move |this, _, _, cx| this.use_reset(use_row.clone(), cx))),
-                        ),
-                    ),
-            )
-    });
-    div()
-        .debug_selector(|| "ring-card-resets".into())
-        .relative()
-        .pt(px(10.))
-        .border_t_1()
-        .border_color(c.border)
+    footer
         .child(
             div()
                 .flex()
@@ -1079,11 +1070,10 @@ fn resets_footer(row: String, resets: &CardResets, now: f64, state: &CardState, 
                 .child(left)
                 .child(
                     div().debug_selector(|| "ring-card-use-reset".into()).flex_none().child(
-                        Button::new("ring-card-use-reset", resets.action.clone()).size(ButtonSize::Small).selected(confirming).on_click(cx.listener(move |this, _, _, cx| this.ask_reset(ask.clone(), cx))),
+                        Button::new("ring-card-use-reset", resets.action.clone()).size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.ask_reset(ask.clone(), cx))),
                     ),
                 ),
         )
-        .children(confirm)
         .into_any_element()
 }
 
