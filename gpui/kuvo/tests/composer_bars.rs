@@ -892,11 +892,14 @@ fn customize_chooses_the_cards_sections_and_the_box_keeps_them(cx: &mut TestAppC
     click(cx, "conversation-activity-button");
     assert!(shown(cx, "activity-outputs-header") && shown(cx, "activity-processes-header"), "what's live and Outputs show at first");
     assert!(!shown(cx, "activity-side-chats-header"), "side chats wait until chosen");
+    let threads = "kuvo/agents/api/kuvo/btw/ses_signup/threads";
+    assert!(stand_in.seen_at("GET", threads).is_empty(), "a hidden section reads nothing");
 
     click(cx, "activity-customize");
     assert!(shown(cx, "activity-customize-view"));
     click(cx, "activity-switch-outputs");
     click(cx, "activity-switch-side-chats");
+    assert_eq!(stand_in.seen_at("GET", threads).len(), 1, "shown, its side chats are read");
     assert!(shown(cx, "conversation-activity-popover"), "the card stays open while choosing");
     let kept = stand_in.activity_card();
     assert_eq!((kept.get("outputs"), kept.get("side-chats")), (Some(&false), Some(&true)), "the box keeps the choice");
