@@ -6,6 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { boxBinary, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, until, write } from "./adapter.mjs";
 import { agentsOn } from "./acp.mjs";
+import { stopFixtureHolders } from "./claude.mjs";
 import { standInEngine } from "./engine.mjs";
 import { routeFixtures, seed } from "./fixtures.mjs";
 import { filled, mismatch, offShape, pathIn, unnamed } from "./match.mjs";
@@ -68,10 +69,13 @@ async function run(t, scenario, kind, features, opencode) {
   const engine = await standInEngine(root, env);
   const relay = await localRelay();
   const children = [];
+  let agents;
   t.after(async () => {
     for (const child of children.reverse()) await child.stop();
+    // (What holds the scripted Grok for the box goes too; Windows lets a folder go a moment later.)
+    if (agents) await stopFixtureHolders(home);
     await Promise.all([engine.close(), relay.close()]);
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
   privateHome(home);
   seed(home, root, mac, engine.record);
@@ -81,7 +85,7 @@ async function run(t, scenario, kind, features, opencode) {
     write(path.join(root, ".kuvo-code-adding"), "");
   }
   // (The Rust box has no engine: its conversations are the scripted Grok's, its coding agent here.)
-  const agents = binary.typescript ? undefined : agentsOn(home, env);
+  agents = binary.typescript ? undefined : agentsOn(home, env);
   if (agents) Object.assign(env, agents.env);
   if (opencode) {
     const program = path.join(home, "engine", pin.version, process.platform === "win32" ? "opencode.exe" : "opencode");
