@@ -1102,11 +1102,12 @@ Counts: 11 moved, 1 covered, 5 left out. The moved cases are the area agents-ope
 cases on the pinned OpenCode: the reference 8/8, Rust 0/8 until 4.7d step 5 gives the OpenCode
 agent's catalog what the engine's showed). Cases 1–2 run as they were.
 
-## OpenCode's older conversations and bots (4.7d, in progress)
+## OpenCode's older conversations and bots (4.7d)
 
 Conversations made on the engine before OpenCode was a coding agent here, and bots on OpenCode's
-models, move to the OpenCode agent. Removing the engine's place (`Place::Engine`, its start
-triggers and the `api/…` passthrough) is still to come.
+models, move to the OpenCode agent. The engine's place (`Place::Engine`, its start triggers and
+feed) is removed; the `api/…` passthrough stays only for released 0.7 Macs
+([engine coverage](rust-engine-coverage.md)).
 
 - **Listed without OpenCode.** `acp/opencode_history.rs` reads OpenCode's database read-only
   (`session_v2`) into the agents' inventory, each row as OpenCode's server gave it
