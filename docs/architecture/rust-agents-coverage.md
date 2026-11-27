@@ -1924,7 +1924,7 @@ WSL: a holder whose agent had already exited and that had no controller ignored 
 leaves at once, and `cursor_threads` asserts that no holder is left; the WSL and Windows runs above
 were before this change and are not rerun.
 
-## 4.6 — Conversation continuity (in progress)
+## 4.6 — Conversation continuity
 
 This section records the source scenarios and their proofs, including the
 checkpoints at which the port was exercised. The final source-case index below
@@ -2437,8 +2437,8 @@ app cards.
 
 The first optimized cross-platform build passed the full 4.6-specific
 WSL areas (including pinned OpenCode 20, children 29, reads 31, Undo 12,
-side 2, custom roles 7) and native Windows children 31, reads 31, Undo 12,
-side 2, custom 7. Native moves passed 17/17 on each platform. The first
+side 2, custom roles 7) and native Windows children 31, reads 31, Undo 8 (four Unix-only fixture
+skips), side 2, custom 7. Native moves passed 17/17 on each platform. The first
 WSL broader run had the four diagnosed terminal-order failures and the
 unchanged project-list timeout from the idle row. Native Windows had the
 pending-start Stop failure, a Grok card timeout, the OpenCode live-child
@@ -2447,8 +2447,73 @@ keeper cleanup refusal, the pre-existing project-list timeout, and two
 large holder-journal assertions. The child keeper fixture now waits for
 normal keeper shutdown before the fallback stop and dumps the exact
 fixture processes on cleanup failure, and the child Stop case dumps the
-portable list and native messages if its child doesn't appear. These
-Windows cases still require the corrected cross-platform rerun.
+portable list and native messages if its child doesn't appear.
+
+The corrected optimized run confirms the terminal-order fixes: WSL passed
+387, failed only the known project-page timeout (no skips) across 15
+areas; Claude turns 61, Codex 103 (including the eight foreground/background
+terminal cases), children 31, reads 31, Undo 12, steering 12, pinned OpenCode
+20 and update 2 all passed. Native Windows passed 374, six failures, five
+declared skips across the same areas; Claude turns 60 applicable, Codex 103,
+children 31, reads 31, steering 12, idle 9 and holders 12 passed. Both native
+large-journal cases (`a complete replay outside the journal leaves the
+original controller attached`, `a pinned turn replays more than four
+megabytes without dropping any lines`) passed their one rerun; the test
+now dumps bounded line and journal prefix/suffix/size on failure. The
+native move subset also passed 17/17 again. A WSL move fixture once
+observed the carried old idle before the destination's new reply; it now
+waits for an assistant and idle after `msg_second` rather than any idle.
+
+The native OpenCode list gap reproduced with the new diagnostics: the
+native child was busy and the portable parent already had the exact native
+child ID in its running tool metadata, but the public list kept the previous
+cursor for 30 seconds. The keeper also had a live parent but no child in
+the list. The same suite's later location cases passed after fixture cleanup.
+Grok's repeated native card timeout was specifically waiting for the command
+card to leave the asks event stream, which follows list changes. The list
+owner in 4.7 found the shared cause: own lock/draft filenames were counted
+as conversation changes, and the biased select starved completed list reads.
+The standalone list correction (`8a0ab39c2`, merged as `df0853f42`)
+fixes both native OpenCode child cases, Grok's card removal and the native
+project-page guard. No additional child mapping or polling timer was
+introduced here. On the final optimized build, native OpenCode passed
+20/20, Grok 10/10; the shared session list and project guards passed.
+Two fixture cases needed correction on that same executable:
+
+- `a recent interrupted snapshot can be undone, but an old one leaves later edits alone`:
+  the failure dump showed a successful end and a freshly finished snapshot
+  after the artificial interruption. Windows' hard resident stop left a
+  Claude holder available for replay. The fixture now stops its own holders
+  before replacing the saved transcript; the native case passed twice,
+  and passes on both Mac binaries.
+- `Steer releases only one held message and starts a saved draft when selected`:
+  native Stop had already settled, so Steer took Send Now's unpaused path,
+  as in the reference. The fixture now holds the queue during a turn with
+  an explicit completion gate and releases that turn only after the active
+  Steer assertion. This preserves the pause and remaining held item check
+  without racing Stop; the native and Mac reruns pass.
+
+Final native checks: OpenCode 20, Grok 10, Undo 8 applicable (four Unix-only
+fixture skips), engine-sessions 54, all green with the two corrected fixture
+reruns. WSL's Codex native move passed with the destination-reply fixture
+correction; the earlier 17-case move subset passed on both platforms. The
+previous WSL project-page timeout was not rerun on WSL in this targeted
+pass; the shared list correction is confirmed on native and Mac. The
+original native OpenCode mid-tool update teardown belongs to 4.7 and has
+its own fixture correction there.
+
+On Mac, the final merged binary passed 145/145 targeted cases
+(engine-sessions 54, agents 12, agent-tools 4, OpenCode 20, Grok 10,
+children 31, Undo 12 and the two native move guards), followed by the
+two corrected fixture cases above. Workspace check with all test targets
+and the TypeScript type checks are clean. The optimized native and static
+musl builds used dev opt-level 1, no debug information, stripped symbols
+and no incremental build. Both PC jobs left no fixture processes or homes.
+
+Size from the local `067614bfa` base, excluding tests and indentation:
+TypeScript replaced 6,325 lines / 314,425 characters; Rust added net
+14,320 lines / 352,036 characters (1.12× the reference character count,
+excluding the separate shared list correction).
 
 ### Source-case inventory (4.6)
 
