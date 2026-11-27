@@ -4392,6 +4392,27 @@ test("the Mac installer preserves a machine and the earlier app's home", t => {
   assert.deepEqual(fs.readdirSync(home).sort(), ["bin", "box", "engine", "workspace"]);
 });
 
+test("a release that starts Rust is never installed from its compatibility pack, even without its installer program", t => {
+  if (process.platform === "win32") return t.skip("kuvo-install is the Mac and Linux installer.");
+  const { env, key, release, body } = box(t);
+  const bundle = process.platform === "darwin" ? macInstallerBundle(env.HOME, "run.kuvo.code.media-fixture") : undefined;
+  const home = path.join(env.HOME, ".kuvo-code");
+  write(path.join(release, `box-${body.version}.tar.gz`), "pack");
+  write(path.join(release, "boxes.json"), encode(envelope({ ...body, launch: "rust", packs: { [target]: body.pack } }, key)));
+  const entry = path.join(release, "kuvo-install");
+  fs.copyFileSync(new URL("../../box/src/install/kuvo-install", import.meta.url), entry);
+  for (const verb of ["status", "new", "move"]) {
+    const run = spawnSync("/bin/sh", [entry, verb, ...(bundle ? ["--app", bundle] : [])], {
+      cwd: env.HOME, env: { ...env, KUVO_TEST_RELEASE_KEY: key.key }, encoding: "utf8", timeout: 15000,
+    });
+    assert.ifError(run.error);
+    assert.equal(run.status, 1, verb);
+    assert.deepEqual(JSON.parse(run.stdout.trim().split("\n").at(-1)),
+      { result: "failed", message: "This copy of Kuvo is damaged. Download it again, then try again." }, verb);
+    assert.equal(fs.existsSync(home), false, verb);
+  }
+});
+
 function macInstallerRequest({ binary, env, release }, bundle, verb) {
   const home = path.join(env.HOME, ".kuvo-code");
   const install = ["install", `--${verb}`, "--root", ".kuvo-code", "--app", bundle];
@@ -4974,6 +4995,8 @@ esac
       const release = path.join(home, selected, "..");
       assert.equal(readJSON(path.join(release, "box.json")).launch, "rust");
       assert.deepEqual(readJSON(path.join(release, "boxes.json")), readJSON(path.join(media, "boxes.json")));
+      // As complete as an update's: its machines take this pack from it.
+      assert.deepEqual(fs.readFileSync(path.join(release, "pack")), bytes);
     };
     if (tag === "v0.7.2") {
       const fresh = path.join(root, "fresh");

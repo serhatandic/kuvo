@@ -36,7 +36,8 @@
 #               folder: the release workflow's, with Kuvo Helper signed and notarized in it), carried
 #               as it is, so the app carries the very files published beside it (the helper built
 #               here goes in none). A Rust release's target packs and the TypeScript bridge's pack,
-#               where its boxes.json names them, come with it: every one named must be there.
+#               where its boxes.json names them, come with it: every one named must be there; and
+#               its kuvo-install-bin, the Mac's program kuvo-install hands making and moving to.
 #   RUST_PROGRAMS  a folder of the Rust box's programs, one folder per target as the release
 #               workflow keeps them (rust-program-<target>/kuvo-box; Windows's kuvo-box.exe with
 #               kuvo-starter.exe and libunwind.dll), for all five targets: the release built here is
@@ -44,7 +45,9 @@
 #               (a box given the app's folder takes the pack for its target from beside boxes.json):
 #               the TypeScript compatibility pack, each target's pack (scripts/box-release.sh
 #               --rust-pack) and boxes.json naming them all (scripts/sign-box.mjs), at BOX_URL's
-#               folder.
+#               folder; and beside kuvo-install the Mac's program it hands making and moving to
+#               (kuvo-install-bin, the Apple silicon kuvo-box), which stages the Mac's pack as an
+#               update does.
 #   TYPESCRIPT_BRIDGE  with RUST_PROGRAMS: a folder with the signed TypeScript bridge release
 #               (its boxes.json and its pack), named in boxes.json and carried beside it, which a
 #               TypeScript beta takes first.
@@ -281,6 +284,7 @@ if [ -n "${BOX_RELEASE:-}" ]; then
         test -f "$BOX_RELEASE/$name" || { echo "BOX_RELEASE's boxes.json names $name, which isn't beside it: $BOX_RELEASE" >&2; exit 2; }
         cp -p "$BOX_RELEASE/$name" "$RELEASE_DIR/"
     done
+    [ ! -f "$BOX_RELEASE/kuvo-install-bin" ] || cp -p "$BOX_RELEASE/kuvo-install-bin" "$RELEASE_DIR/"
 else
     if [ -z "$BOX_SIGNING_KEY" ]; then
         BOX_SIGNING_KEY=$("$NODE" -e 'process.stdout.write(require("node:crypto").generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }))')
@@ -297,6 +301,7 @@ else
             env -u BOX_SOURCES -u ENGINE_CHECK NODE="$NODE" ./scripts/box-release.sh --rust-pack "$target" \
                 "$RUST_PROGRAMS/rust-program-$target/$program" "$VERSION" "$work/rust-$target" ${bundle:+"$bundle"}
             cp "$work/rust-$target/box-$VERSION-$target.tar.gz" "$RELEASE_DIR/"
+            [ "$target" != aarch64-apple-darwin ] || cp "$work/rust-$target/kuvo-install-bin" "$RELEASE_DIR/"
             set -- "$@" --target "$target" "$RELEASE_DIR/box-$VERSION-$target.tar.gz" "${BOX_URL%/*}/box-$VERSION-$target.tar.gz"
         done
         if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then

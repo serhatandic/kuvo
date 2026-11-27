@@ -153,6 +153,9 @@ const beside = (what, packRef) => {
 };
 for (const [target, packRef] of Object.entries(manifest.packs ?? {})) beside(`the ${target} pack`, packRef);
 if (manifest.bridge) beside("the TypeScript bridge's pack", JSON.parse(Buffer.from(JSON.parse(manifest.bridge).manifest, "base64")).pack);
+// And the program kuvo-install hands a Mac's making and moving to (it stages the Mac's pack as an
+// update does): without it, kuvo-install refuses.
+if (manifest.launch === "rust" && !fs.lstatSync(path.join(release, "kuvo-install-bin"), { throwIfNoEntry: false })?.isFile()) fail("its release starts Rust, and has no kuvo-install-bin, which installs it on a Mac.");
 if (!manifest.darwin?.aarch64?.url) fail("its release names no engine for a Mac.");
 const trusted = JSON.parse(pinned).map(each => Buffer.from(each, "base64").toString("base64url")).includes(boxes.key);
 console.log(trusted ? "the box releases' key" : "a key no box trusts for an update");
@@ -162,6 +165,12 @@ HELPER="$work/pack/bin/Kuvo Helper.app"
 test -d "$HELPER" || fail "its release's pack has no Kuvo Helper (bin/Kuvo Helper.app)."
 codesign --verify --deep --strict "$HELPER" || fail "Kuvo Helper, as packed, isn't signed as it was."
 [ "$(identifier "$HELPER")" = "$ID.box" ] || fail "Kuvo Helper is signed as $(identifier "$HELPER"), not as $ID.box."
+INSTALLER="$RELEASE/kuvo-install-bin"
+if [ -e "$INSTALLER" ]; then
+    [ -x "$INSTALLER" ] || fail "its release's kuvo-install-bin can't be run."
+    lipo "$INSTALLER" -verify_arch arm64 2>/dev/null || fail "its release's kuvo-install-bin isn't for Apple silicon."
+    codesign --verify --strict "$INSTALLER" || fail "its release's kuvo-install-bin isn't signed."
+fi
 
 echo "Checked $APP: $ID $VERSION, signed $SIGNER; $KEYS_SAY; Sparkle $SPARKLE_VERSION $FEED_SAY; the box's $VERSION release (signed with $KEY_SAYS) with Kuvo Helper."
 [ "$RUN" = 1 ] || exit 0
