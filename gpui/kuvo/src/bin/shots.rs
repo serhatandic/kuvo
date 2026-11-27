@@ -96,7 +96,7 @@ fn ui1127_bot_elsewhere(workspace: &mut Workspace, window: &mut Window, cx: &mut
 fn ui1127_use_reset(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.rings().clone().update(cx, |rings, cx| {
         rings.read_at_once(cx);
-        rings.show_card(2, cx);
+        rings.show_card(1, cx);
         rings.ask_reset("codex#pro".into(), cx);
     });
 }
@@ -527,10 +527,10 @@ const SCREENS: &[Screen] = &[
     // The box's cards (#952): on pace to run out, used up, Codex's resets and its confirm, an
     // agent's many accounts (20, and 4), one before its first reading, and one Google doesn't count.
     Screen { slug: "rail-card-claude-max", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "rail-card-claude-used-up", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_1) },
-    Screen { slug: "rail-card-codex-resets", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_2) },
+    Screen { slug: "rail-card-claude-used-up", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "rail-card-codex-resets", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_1) },
     Screen { slug: "rail-card-codex-confirm", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_confirm) },
-    Screen { slug: "rail-card-antigravity-20", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_3) },
+    Screen { slug: "rail-card-antigravity-20", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_2) },
     Screen { slug: "rail-card-antigravity-4", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
     Screen { slug: "rail-card-codex-no-resets", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_1) },
     Screen { slug: "rail-card-antigravity-as-of", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
@@ -699,6 +699,12 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "ui1127-sidebar-times", width: 1080., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "ui1127-settings-back", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ui1127_settings_back) },
     Screen { slug: "ui1127-bot-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ui1127_bot_elsewhere) },
+    // #5076, #5075: an agent's two accounts as one ring with its card open; pictures shown at their
+    // own shape (one, three in a row, a tall one) and yours on your messages.
+    Screen { slug: "ui1127b-rail-two-accounts", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ui1127b-pictures-one-and-three", width: 1280., height: 1080., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "ui1127b-pictures-tall", width: 1280., height: 1080., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "ui1127b-pictures-yours", width: 1280., height: 1500., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "ui1127-use-reset", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ui1127_use_reset) },
     Screen { slug: "small-1123-b-1-add-project", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "small-1123-b-2-search", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -1833,7 +1839,7 @@ fn stage_pictures(stand_in: &StandIn) {
 
 /// Real conversation turns for `show-file-pictures`: one single picture with a caption, and three
 /// pictures in one turn forming the 3-across strip, with no redundant "Showed a file" step lines.
-fn stage_show_file_pictures(stand_in: &StandIn) {
+fn stage_show_file_pictures(stand_in: &StandIn, tall: bool) {
     use serde_json::json;
     stand_in.set_facts("ses_dark", |facts| {
         facts["title"] = json!("Pricing & checkout visual check");
@@ -1873,6 +1879,21 @@ fn stage_show_file_pictures(stand_in: &StandIn) {
               "state": { "status": "completed", "input": { "path": "/Users/sam/Projects/website/shots/checkout-narrow.png", "caption": "Narrow (390 px)" }, "content": [] } }
         ]
     }));
+    if tall {
+        stand_in.add_message("ses_dark", json!({
+            "type": "user", "id": "msg_sf_u3", "time": { "created": NOW - 100_000.0 },
+            "text": "And the narrow one on its own?"
+        }));
+        stand_in.add_message("ses_dark", json!({
+            "type": "assistant", "id": "msg_sf_a3", "time": { "created": NOW - 90_000.0, "completed": NOW - 84_000.0 },
+            "agent": "build", "finish": "stop",
+            "content": [
+                { "type": "text", "text": "Here it is at full height:" },
+                { "type": "tool", "id": "prt_sf_5", "name": "kuvo-browser_show_file", "title": "Showed a file", "doing": "Showing a file",
+                  "state": { "status": "completed", "input": { "path": "/Users/sam/Projects/website/shots/checkout-narrow.png", "caption": "Narrow (390 px), whole" }, "content": [] } }
+            ]
+        }));
+    }
 }
 
 /// Real conversation turns for `show-file-cards`: PDF + Markdown cards, missing file tombstones
@@ -2615,14 +2636,10 @@ fn ring_card_2(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Works
     workspace.rings().update(cx, |rings, cx| rings.show_card(2, cx));
 }
 
-fn ring_card_3(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
-    workspace.rings().update(cx, |rings, cx| rings.show_card(3, cx));
-}
-
 /// Codex's card asking before a reset is used.
 fn ring_card_confirm(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     workspace.rings().update(cx, |rings, cx| {
-        rings.show_card(2, cx);
+        rings.show_card(1, cx);
         rings.ask_reset("codex#pro".into(), cx);
     });
 }
@@ -2896,7 +2913,7 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "ui1127-create-project-empty" {
                 stand_in.share_setup_lists();
             }
-            if screen.slug == "ui1127-use-reset" {
+            if matches!(screen.slug, "ui1127-use-reset" | "ui1127b-rail-two-accounts") {
                 stand_in.set_usage_sample(kuvo::stand_in::areas::UsageSample::Cards);
             }
             if screen.slug == "warn-failed-send" {
@@ -3581,14 +3598,17 @@ fn main() -> anyhow::Result<()> {
                 let subagents = if many { vec![subagent("ses_sub", "Check the other forms", false), subagent("ses_sub2", "Find where the email check runs", true), subagent("ses_sub3", "Write a test for a taken email", false)] } else { vec![subagent("ses_sub", "Check the other forms", false)] };
                 stand_in.set_background("ses_signup", serde_json::json!({ "commands": commands, "subagents": subagents }), &[("sh_dev", "> website@2.4.0 dev\n> vite\n\n  VITE v6.0.3  ready in 412 ms\n\n  ➜  Local:   http://localhost:5173/\n  ➜  Network: use --host to expose")]);
             }
-            if screen.slug.starts_with("pictures-") {
+            if screen.slug.starts_with("pictures-") || screen.slug == "ui1127b-pictures-yours" {
                 stage_pictures(&stand_in);
             }
             if screen.slug == "stage-viewer-single" {
                 stage_single_picture(&stand_in);
             }
-            if screen.slug == "show-file-pictures" {
-                stage_show_file_pictures(&stand_in);
+            if matches!(screen.slug, "show-file-pictures" | "ui1127b-pictures-one-and-three") {
+                stage_show_file_pictures(&stand_in, false);
+            }
+            if screen.slug == "ui1127b-pictures-tall" {
+                stage_show_file_pictures(&stand_in, true);
             }
             if screen.slug == "show-file-cards" {
                 stage_show_file_cards(&stand_in);
