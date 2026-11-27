@@ -189,12 +189,16 @@ impl Engine {
         kuvo_store::files::remove_file_synced(&home.join(INSTALL_ENGINE))
     }
 
+    /// Whether this computer has the pinned OpenCode, ready to start on first use.
+    pub fn opencode_installed(&self) -> bool {
+        crate::launch::executable(&self.home, &self.version).is_file()
+    }
+
     /// Start (or start again) for the engine's routes: a stop you asked for ends. Its server is
     /// the coding agents' too, so a restart never stops their turns: it starts where it isn't
     /// running.
     pub(crate) async fn control(&self, _action: Control) -> Result<(), &'static str> {
-        let installed = crate::launch::executable(&self.home, &self.version).is_file();
-        if self.opencode_server.is_none() || !installed {
+        if self.opencode_server.is_none() || !self.opencode_installed() {
             return Err("Kuvo Code hasn't set this computer up yet.");
         }
         match fs::remove_file(self.home.join("run/stopped")).await {
