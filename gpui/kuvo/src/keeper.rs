@@ -1,6 +1,7 @@
 //! Where this app keeps its device key (what your computers know it by, and its relay secret): the
-//! system's keychain on a Mac, the app's alone; elsewhere a file only you can read in Kuvo Code's
-//! own folder, until there's a keyring to use. Never logged, never in the kept list of computers.
+//! system's keychain on a Mac, the app's alone; Credential Manager on Windows, your account's;
+//! elsewhere a file only you can read in Kuvo Code's own folder, until there's a keyring to use.
+//! Never logged, never in the kept list of computers.
 
 use std::path::PathBuf;
 
@@ -41,6 +42,71 @@ impl Keeper for Keychain {
 
     fn forget(&self) {
         let _ = security_framework::passwords::delete_generic_password(&self.service, ACCOUNT);
+    }
+}
+
+/// Windows' Credential Manager: one generic credential of the app's own, your account's alone.
+#[cfg(windows)]
+pub struct CredentialManager {
+    /// The credential's target name, as UTF-16 with its terminator.
+    target: Vec<u16>,
+}
+
+#[cfg(windows)]
+impl CredentialManager {
+    /// `service`: the credential's name (the app's own; a test's is another).
+    pub fn new(service: impl Into<String>) -> CredentialManager {
+        let target = format!("{}/link-identity", service.into());
+        CredentialManager { target: target.encode_utf16().chain([0]).collect() }
+    }
+}
+
+#[cfg(windows)]
+impl Keeper for CredentialManager {
+    fn read(&self) -> Kept {
+        use windows_sys::Win32::Foundation::{ERROR_NOT_FOUND, GetLastError};
+        use windows_sys::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW};
+        let mut found: *mut CREDENTIALW = std::ptr::null_mut();
+        // SAFETY: the target is a terminated UTF-16 string; `found` is written only on success.
+        if unsafe { CredReadW(self.target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut found) } == 0 {
+            // (Nothing kept; anything else, refused or unreadable, isn't "nothing".)
+            // SAFETY: no preconditions.
+            return if unsafe { GetLastError() } == ERROR_NOT_FOUND { Kept::Nothing } else { Kept::Unreadable };
+        }
+        // SAFETY: a successful read returned a credential whose blob is `CredentialBlobSize` bytes;
+        // it's copied before the credential is freed, once.
+        let bytes = unsafe {
+            let credential = &*found;
+            let bytes = if credential.CredentialBlob.is_null() { Vec::new() } else { std::slice::from_raw_parts(credential.CredentialBlob, credential.CredentialBlobSize as usize).to_vec() };
+            CredFree(found.cast());
+            bytes
+        };
+        String::from_utf8(bytes).map_or(Kept::Unreadable, Kept::Found)
+    }
+
+    fn write(&self, kept: &str) -> bool {
+        use windows_sys::Win32::Security::Credentials::{CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredWriteW};
+        let Ok(size) = u32::try_from(kept.len()) else { return false };
+        let user: Vec<u16> = "Kuvo".encode_utf16().chain([0]).collect();
+        // (Local to this computer, never roamed with your profile.)
+        let credential = CREDENTIALW {
+            Type: CRED_TYPE_GENERIC,
+            TargetName: self.target.as_ptr().cast_mut(),
+            CredentialBlobSize: size,
+            CredentialBlob: kept.as_ptr().cast_mut(),
+            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            UserName: user.as_ptr().cast_mut(),
+            // SAFETY: every other field of CREDENTIALW is a plain integer or pointer, zero meaning none.
+            ..unsafe { std::mem::zeroed() }
+        };
+        // SAFETY: the credential's strings and blob outlive the call, which copies them.
+        unsafe { CredWriteW(&credential, 0) != 0 }
+    }
+
+    fn forget(&self) {
+        use windows_sys::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CredDeleteW};
+        // SAFETY: the target is a terminated UTF-16 string.
+        unsafe { CredDeleteW(self.target.as_ptr(), CRED_TYPE_GENERIC, 0) };
     }
 }
 

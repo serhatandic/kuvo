@@ -733,7 +733,9 @@ to the box on loopback ([one client process](../docs/architecture/one-client-pro
   (`box.rehome`, `kuvo-link.js rehome`). The box decides and does each step, journalled so the move
   can be cut short and resumed. The app only shows it.
 - `kuvo-install status|new|move|update`, which a release carries, is how the app learns what a
-  computer holds and puts a box there. It decides nothing itself.
+  computer holds and puts a box there. It decides nothing itself. Windows has no shell for it: the
+  app runs the carried `kuvo-box.exe install-windows status|new|move <release> <root>`, which
+  answers in the same lines and starts the box by its sign-in task.
 - A server that hangs (it doesn't answer, sleeps and uses under 2% of a CPU, at every look for ten
   minutes) is stopped and started again by whatever keeps it, at most three times in six hours.
 - The engine writes a session's metadata whole. So every writer reads it, changes only its own keys

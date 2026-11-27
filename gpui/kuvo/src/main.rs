@@ -1,6 +1,10 @@
 //! Opens Kuvo. `cargo run -p kuvo` reaches this Mac's own box;
 //! `cargo run -p kuvo --features stand-in -- --stand-in` runs against a made-up one, touching nothing real.
 
+// Windows: a release opens no console beside its window (`--selftest` and the other checks write
+// to the pipes they're run with).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -32,6 +36,12 @@ fn main() {
     // started, nothing reached (`kuvo --updater-status`: the release and a signed copy check it).
     if std::env::args().any(|argument| argument == "--updater-status") {
         std::process::exit(updater_status());
+    }
+    // Whether this build sets up and reaches this computer's Kuvo, with no window: its version,
+    // then the installer it carries run as the app runs it, then this computer's Kuvo reached
+    // (`kuvo --selftest`, for a build on a computer it's checked on). 0 where it did, 1 where not.
+    if std::env::args().any(|argument| argument == "--selftest") {
+        std::process::exit(selftest());
     }
     if !stand_in() {
         std::thread::spawn(kuvo::open_shown::prune_download_cache);
@@ -154,6 +164,53 @@ fn install_status() -> i32 {
     }
 }
 
+/// Sets up this computer's Kuvo where it isn't yet and reaches it, as the window does, printing
+/// each step: the installer's `status` and what it names, then this computer's Kuvo answering
+/// within a minute. 0 where it answered; 1 with why, where it didn't.
+fn selftest() -> i32 {
+    use kuvo_box::install::{End, Progress};
+    println!("kuvo: {}", option_env!("KUVO_APP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")));
+    let opens = opens();
+    let installer = match opens.installer {
+        Ok(installer) => installer,
+        Err(why) => {
+            println!("failed: {}", why.0);
+            return 1;
+        }
+    };
+    println!("release: {}", installer.carried().release.display());
+    let outcome = installer.set_up(&mut |progress| match progress {
+        Progress::Asking => println!("step: asking"),
+        Progress::Running { verb, verdict, .. } => println!("step: {} ({})", verb.word(), verdict.unwrap_or_default()),
+        Progress::Step(step) => println!("step: {}", step.title.unwrap_or(step.step)),
+    });
+    println!("setup: {:?} {}", outcome.end, outcome.verdict.as_deref().unwrap_or("none"));
+    if !matches!(outcome.end, End::Attach | End::Started) {
+        println!("failed: {}", outcome.message.unwrap_or_else(|| "it wasn't set up".into()));
+        return 1;
+    }
+    let started = std::time::Instant::now();
+    loop {
+        let why = match (opens.attach)() {
+            Ok((boxes, first)) if boxes.nearest().is_some() => match first.connect() {
+                Ok(info) => {
+                    println!("attached: {} ({}, engine {})", info.name, info.kind, info.engine.as_deref().unwrap_or("not running"));
+                    println!("ok");
+                    return 0;
+                }
+                Err(error) => error.to_string(),
+            },
+            Ok(_) => "this computer's Kuvo isn't among them".to_owned(),
+            Err(why) => why,
+        };
+        if started.elapsed() > std::time::Duration::from_secs(60) {
+            println!("failed: {why}");
+            return 1;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn updater_status() -> i32 {
     kuvo::updates::sparkle::status()
@@ -176,7 +233,7 @@ fn stand_in() -> bool {
 /// (`KUVO_DEMO_MACHINE_ROOT`, a folder's name in your home folder) and its own bundle ID.
 fn opens() -> Opens {
     let demo_root = std::env::var("KUVO_DEMO_MACHINE_ROOT").ok();
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = kuvo_box::place::home_folder().unwrap_or_default();
     let installer = std::env::current_exe().map_err(|_| kuvo_box::install::OnlyAttaches("Kuvo couldn’t find where it’s installed.".into())).and_then(|executable| Installer::for_app(&executable, demo_root.as_deref(), &home));
     // Whose folders and keys this build keeps to: a copy of the app never the real Kuvo's.
     let names = std::env::current_exe().ok().and_then(|executable| kuvo_box::install::names_for(&executable, demo_root.as_deref(), &home));
@@ -194,7 +251,7 @@ fn opens() -> Opens {
 /// a copy of the app's in its own root), none where it has no folder of its own.
 fn your_settings() -> Option<PathBuf> {
     let demo_root = std::env::var("KUVO_DEMO_MACHINE_ROOT").ok();
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let home = kuvo_box::place::home_folder()?;
     let names = kuvo_box::install::names_for(&std::env::current_exe().ok()?, demo_root.as_deref(), &home)?;
     Some(kuvo::keeper::folder_of(&home, &names.root).join(kuvo::yours::FILE))
 }
@@ -203,11 +260,14 @@ fn your_settings() -> Option<PathBuf> {
 /// reached directly as a paired device. With none here, the computers kept from the last run; with
 /// neither, why the window has nothing to show.
 fn your_boxes(root: &str, app_id: &str) -> Result<(Boxes, BoxClient), String> {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = kuvo_box::place::home_folder().unwrap_or_default();
     let found = kuvo_box::place::this_mac_of(&home, root, app_id).ok_or_else(|| "Kuvo isn't set up on this Mac.".to_owned()).and_then(|found| kuvo_box::place::server(&found, "this Mac").map_err(|error| error.to_string()));
     #[cfg(target_os = "macos")]
     let keeper: Arc<dyn kuvo_box::link::Keeper> = Arc::new(kuvo::keeper::Keychain::new(format!("{app_id}.desktop")));
-    #[cfg(not(target_os = "macos"))]
+    // (Windows: one credential for each Kuvo home, so a test's never takes the real one's.)
+    #[cfg(windows)]
+    let keeper: Arc<dyn kuvo_box::link::Keeper> = Arc::new(kuvo::keeper::CredentialManager::new(format!("{app_id}.desktop:{}", home.join(root).display())));
+    #[cfg(not(any(target_os = "macos", windows)))]
     let keeper: Arc<dyn kuvo_box::link::Keeper> = Arc::new(kuvo::keeper::PrivateFile::new(kuvo::keeper::folder_of(&home, root).join("identity")));
     let (nearest, missing) = match found {
         Ok(server) => (Some(Arc::new(server) as Arc<dyn Transport>), None),

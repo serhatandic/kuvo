@@ -4,7 +4,9 @@
 
 use std::path::Path;
 
-use gpui::{App, AppContext as _};
+use gpui::App;
+#[cfg(target_os = "macos")]
+use gpui::AppContext as _;
 
 /// Editors people use for code, by bundle identifier, as General offers them when they're here
 /// (as 0.7 did).
