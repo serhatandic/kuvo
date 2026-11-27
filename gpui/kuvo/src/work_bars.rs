@@ -1,4 +1,6 @@
-//! Conversation activity in the header. The activity feeds stay live while the popover is closed.
+//! Conversation activity: a card floating over the conversation from its toolbar's button, with
+//! the sections chosen (Customize, kept by this computer's box). The activity feeds stay live while
+//! the card is closed.
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
@@ -6,7 +8,7 @@ use std::time::Duration;
 use gpui::{
     AnyElement, App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    Pixels, StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, WeakEntity,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, WeakEntity,
     Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use kuvo_box::areas::Look;
@@ -25,6 +27,7 @@ use kuvo_ui::{
     theme::{radius, space},
 };
 
+use crate::activity_sections::{Section, Sections};
 use crate::wakes::{self, WakeSchedule};
 
 /// Opens a session's conversation (the workspace's, handed in).
@@ -56,8 +59,8 @@ pub struct WorkBars {
     active_rows: Rc<[SessionRow]>,
     subagent_rows: Rc<[SessionRow]>,
     recent_rows: Rc<[SessionRow]>,
-    /// The popover's sections folded shut, kept while the conversation's open.
-    collapsed: HashSet<&'static str>,
+    /// The client of this computer's box, which keeps the card's sections.
+    nearest: BoxClient,
     work: Option<Work>,
     handle: PopoverMenuHandle,
     trigger_focus: FocusHandle,
@@ -90,38 +93,38 @@ pub struct WorkBars {
     /// The conversation as last told (running, how many messages): its context is read again as
     /// a step or a turn ends.
     told: Option<(bool, usize)>,
-    /// Pinned: the card docks at the top right of the conversation, kept open as you chat. One
-    /// setting for every conversation, kept with your settings (`crate::yours::ActivityPin`).
-    pinned: bool,
-    /// The pinned card shows everything (as the popover does), not the summary of what's live.
-    full: bool,
-    pinned_card: Option<Entity<ActivityCard>>,
-    /// How wide the conversation was last drawn, so a pinned card keeps the column clear of it
-    /// only where that leaves the column room.
-    pane_width: Rc<std::cell::Cell<Pixels>>,
     tasks: Vec<Task<()>>,
 }
 
-/// Its Activity was pinned or unpinned: the conversation draws the card, or stops.
-pub struct PinChanged;
+/// What the card folds or opens, as the user left it: a section, or all of its sessions at work
+/// shown rather than the first few.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Fold {
+    Section(Section),
+    AllSessions,
+}
 
-impl EventEmitter<PinChanged> for WorkBars {}
+/// Each conversation's folds, by its session's id: only a click changes them, never sessions
+/// starting and ending or a list read again, and they outlast its view being made again.
+#[derive(Default)]
+struct Folds(HashMap<String, HashSet<Fold>>);
 
-/// The pinned card's width (T3 Code's is about this), and what the conversation keeps clear for it.
-const PINNED_WIDTH: f32 = 292.;
-const PINNED_RESERVE: f32 = PINNED_WIDTH + 28.;
-/// The narrowest a conversation's column gets for a pinned card beside it; narrower, it floats over.
-const PINNED_MIN_COLUMN: f32 = 440.;
-/// More sessions at work than this, and the pinned card folds them to one line until opened.
-const PINNED_FOLD_OVER: usize = 3;
+impl gpui::Global for Folds {}
+
+/// Every fold forgotten, as a fresh app has them (shots, one screen after another).
+#[cfg(feature = "stand-in")]
+pub fn forget_folds(cx: &mut App) {
+    cx.set_global(Folds::default());
+}
+
 /// How near the summarize point (of it) the strip turns to a warning.
 const NEAR_SUMMARY: f64 = 0.9;
 
 impl WorkBars {
     /// Activity in `session`'s conversation. `live`: follow its box (the app); else it shows what
     /// it's read with [`WorkBars::read_at_once`] (tests and shots).
-    pub fn new(client: BoxClient, session: String, live: bool, cx: &mut Context<Self>) -> WorkBars {
-        let crate::yours::ActivityPin { pinned, full } = crate::yours::activity_pin(cx);
+    /// `nearest`: this computer's box, which keeps the card's sections.
+    pub fn new(client: BoxClient, nearest: BoxClient, session: String, live: bool, cx: &mut Context<Self>) -> WorkBars {
         let mut bars = WorkBars {
             client: client.clone(),
             session,
@@ -141,7 +144,7 @@ impl WorkBars {
             active_rows: Rc::from([]),
             subagent_rows: Rc::from([]),
             recent_rows: Rc::from([]),
-            collapsed: HashSet::new(),
+            nearest,
             work: None,
             handle: Default::default(),
             trigger_focus: cx.focus_handle(),
@@ -165,15 +168,8 @@ impl WorkBars {
             context_heard: false,
             context_reads: 0,
             told: None,
-            pinned,
-            full,
-            pinned_card: None,
-            pane_width: Rc::new(std::cell::Cell::new(px(0.))),
             tasks: Vec::new(),
         };
-        // Pinned or unpinned in another conversation, or Summary and Full switched there: this one
-        // follows (one setting for all).
-        cx.observe_global::<crate::yours::Store>(|this: &mut WorkBars, cx| this.follow_pin(cx)).detach();
         if live {
             // What runs for it, now and as the box says it changes (one past the counts' limit too).
             let follow = client.follow_session_background(&bars.session);
@@ -403,20 +399,16 @@ impl WorkBars {
         !self.live || (self.background_heard && (self.bot.is_none() || self.work_heard))
     }
 
-    fn is_collapsed(&self, section: &str) -> bool {
-        let toggled = self.collapsed.contains(section);
-        // The pinned card's sessions start folded when many are at work, so the corner stays calm.
-        if section == PINNED_SESSIONS { toggled != self.pinned_busy() } else { toggled }
+    /// Whether `fold` is folded (a section) or open (all sessions), as the user left it.
+    fn is_folded(&self, fold: Fold, cx: &App) -> bool {
+        cx.try_global::<Folds>().is_some_and(|folds| folds.0.get(&self.session).is_some_and(|set| set.contains(&fold)))
     }
 
-    /// More sessions at work than the pinned card lists unasked.
-    fn pinned_busy(&self) -> bool {
-        self.active_rows.len() + self.subagent_rows.len() > PINNED_FOLD_OVER
-    }
-
-    fn fold(&mut self, section: &'static str, cx: &mut Context<Self>) {
-        if !self.collapsed.remove(section) {
-            self.collapsed.insert(section);
+    /// Folds `fold`, or opens it again: the user's click, the only thing that changes it.
+    fn fold(&mut self, fold: Fold, cx: &mut Context<Self>) {
+        let set = cx.default_global::<Folds>().0.entry(self.session.clone()).or_default();
+        if !set.remove(&fold) {
+            set.insert(fold);
         }
         cx.notify();
     }
@@ -553,16 +545,10 @@ impl WorkBars {
     /// messages it has. While its Activity shows, its context is read again as a step or turn ends.
     pub fn conversation_changed(&mut self, place: Where, running: bool, messages: usize, cx: &mut Context<Self>) {
         self.place = Some(place);
-        if self.pinned && self.pinned_card.is_none() {
-            let card = self.new_card(cx);
-            card.update(cx, |card, _| card.pinned = true);
-            self.pinned_card = Some(card);
-            cx.emit(PinChanged);
-        }
         let told = Some((running, messages));
         if self.told != told {
             self.told = told;
-            if self.handle.is_open() || self.pinned {
+            if self.handle.is_open() {
                 self.read_context(cx);
             }
         }
@@ -622,126 +608,6 @@ impl WorkBars {
             let result = work();
             then(self, result, cx);
         }
-    }
-
-    /// A card for its Activity, built from what's here (this may be mid-update).
-    fn new_card(&self, cx: &mut Context<Self>) -> Entity<ActivityCard> {
-        let bars = cx.entity();
-        let source = self.wake_source();
-        let show_wakes = self.wake_label().is_some();
-        let (sessions, recent) = (self.active_rows.clone(), self.recent_rows.clone());
-        cx.new(|cx| ActivityCard::with_source(&bars, source, show_wakes, false, &sessions, &recent, cx))
-    }
-
-    fn set_pinned(&mut self, pinned: bool, cx: &mut Context<Self>) {
-        self.pinned = pinned;
-        crate::yours::change(crate::yours::Change::Activity(crate::yours::ActivityPin { pinned, full: self.full }), cx);
-        cx.emit(PinChanged);
-        cx.notify();
-    }
-
-    /// The pinned card's view: Full (everything, as the popover lists it) or the summary of
-    /// what's live. Kept with the pin.
-    fn set_full(&mut self, full: bool, cx: &mut Context<Self>) {
-        if self.full == full {
-            return;
-        }
-        self.full = full;
-        crate::yours::change(crate::yours::Change::Activity(crate::yours::ActivityPin { pinned: self.pinned, full }), cx);
-        cx.notify();
-    }
-
-    /// Follows the pin as it was changed in another conversation's card.
-    fn follow_pin(&mut self, cx: &mut Context<Self>) {
-        let crate::yours::ActivityPin { pinned, full } = crate::yours::activity_pin(cx);
-        if (pinned, full) == (self.pinned, self.full) {
-            return;
-        }
-        self.full = full;
-        if pinned != self.pinned {
-            self.pinned = pinned;
-            if pinned && self.pinned_card.is_none() {
-                let card = self.new_card(cx);
-                card.update(cx, |card, _| card.pinned = true);
-                self.pinned_card = Some(card);
-                self.read_context(cx);
-            } else if !pinned {
-                self.pinned_card = None;
-            }
-            cx.emit(PinChanged);
-        }
-        cx.notify();
-    }
-
-    /// Pins `card` (the popover's, or a new one): it floats at the top right of the conversation
-    /// and stays as you chat, until closed or unpinned.
-    fn pin(&mut self, card: Option<Entity<ActivityCard>>, window: &mut Window, cx: &mut Context<Self>) {
-        let card = card.or_else(|| self.handle.view().and_then(|view| view.downcast::<ActivityCard>().ok()))
-            .unwrap_or_else(|| self.new_card(cx));
-        self.handle.close(window, cx);
-        card.update(cx, |card, cx| {
-            card.pinned = true;
-            card.preview = None;
-            card.reading = None;
-            card.drilldown = None;
-            cx.notify();
-        });
-        self.pinned_card = Some(card);
-        self.set_pinned(true, cx);
-    }
-
-    /// Unpins it: the card closes (the conversation widens once; nothing else opens).
-    fn unpin(&mut self, cx: &mut Context<Self>) {
-        self.pinned_card = None;
-        self.set_pinned(false, cx);
-    }
-
-    /// Its pinned card, floating at the top right of the conversation, and how much of the
-    /// conversation's right it keeps clear for it (none where the column would get too narrow:
-    /// there it floats over).
-    pub fn pinned_layer(&self) -> Option<(AnyElement, Pixels)> {
-        let card = self.pinned_card.clone().filter(|_| self.pinned)?;
-        let width = self.pane_width.clone();
-        // (Until it's measured, room is kept: the card docks at once rather than a frame later.)
-        let measured = self.pane_width.get();
-        let reserve = if measured == px(0.) || measured - px(PINNED_RESERVE) >= px(PINNED_MIN_COLUMN) { px(PINNED_RESERVE) } else { px(0.) };
-        let measure = gpui::canvas(
-            move |bounds, window, _| {
-                if width.get() != bounds.size.width {
-                    width.set(bounds.size.width);
-                    // (A refresh while drawing is dropped: the next frame draws it.)
-                    window.request_animation_frame();
-                }
-            },
-            |_, _, _, _| {},
-        ).size_full();
-        let layer = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .child(div().absolute().top_0().left_0().size_full().child(measure))
-            .child(div().absolute().top(space::S3).right(space::S3).child(card))
-            .into_any_element();
-        Some((layer, reserve))
-    }
-
-    #[cfg(feature = "stand-in")]
-    pub fn pin_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pin(None, window, cx);
-        self.read_context(cx);
-    }
-
-    /// Its pinned card in Full, or the summary (shots).
-    #[cfg(feature = "stand-in")]
-    pub fn show_full_now(&mut self, full: bool, cx: &mut Context<Self>) {
-        self.set_full(full, cx);
-    }
-
-    /// Unpinned (shots).
-    #[cfg(feature = "stand-in")]
-    pub fn unpin_now(&mut self, cx: &mut Context<Self>) {
-        self.unpin(cx);
     }
 
     fn after_stop(&mut self, cx: &mut Context<Self>) {
@@ -952,22 +818,6 @@ impl Render for WorkBars {
         let this = cx.entity().downgrade();
         let dot = running.then(|| div().absolute().top(px(3.)).right(px(3.))
             .debug_selector(|| "conversation-activity-running".into()).child(status_dot(c.accent)));
-        if self.pinned {
-            // Pinned, its button closes the card, as T3 Code's does its panel.
-            return div()
-                .debug_selector(|| "conversation-activity-button".into())
-                .relative()
-                .flex_none()
-                .child(Button::icon_only("conversation-activity-menu", IconName::Activity, "Activity · Pinned")
-                    .ghost()
-                    .size(ButtonSize::Medium)
-                    .icon_size(IconSize::Large)
-                    .selected(true)
-                    .track_focus(self.trigger_focus.clone())
-                    .on_click(cx.listener(|this, _, _, cx| this.unpin(cx))))
-                .children(dot)
-                .into_any_element();
-        }
         let button = Button::icon_only(
             "conversation-activity-button", IconName::Activity,
             if running { "Activity · Work in progress" } else { "Activity" },
@@ -1083,11 +933,23 @@ impl WorkBars {
         });
     }
 
-    /// A section of its popover folded, as if its heading was clicked (shots).
+    /// A section of its card folded, as if its heading was clicked (shots).
     #[cfg(feature = "stand-in")]
-    pub fn fold_section(&mut self, section: &'static str, cx: &mut Context<Self>) {
-        self.collapsed.insert(section);
-        cx.notify();
+    pub fn fold_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        if !self.is_folded(Fold::Section(section), cx) {
+            self.fold(Fold::Section(section), cx);
+        }
+    }
+
+    /// Its card opened with Customize showing (shots).
+    #[cfg(feature = "stand-in")]
+    pub fn open_activity_customizing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_activity_with_wakes(false, window, cx);
+        let Some(card) = self.handle.view().and_then(|view| view.downcast::<ActivityCard>().ok()) else { return };
+        card.update(cx, |card, cx| {
+            card.customizing = true;
+            cx.notify();
+        });
     }
 
     #[cfg(feature = "stand-in")]
@@ -1098,15 +960,14 @@ impl WorkBars {
         let show_wakes = force_wakes || self.wake_label().is_some();
         let sessions = self.active_rows.clone();
         let recent = self.recent_rows.clone();
-        let card = cx.new(|cx| ActivityCard::with_source(&bars, source, show_wakes, force_wakes, &sessions, &recent, cx));
+        let nearest = self.nearest.clone();
+        let card = cx.new(|cx| ActivityCard::with_source(&bars, source, nearest, show_wakes, force_wakes, &sessions, &recent, cx));
         self.read_context(cx);
         self.handle.open(card, window, cx);
         cx.notify();
     }
 }
 
-/// The pinned card's sessions section, folded by its own rule.
-const PINNED_SESSIONS: &str = "pinned-sessions";
 const STRIP_IMAGES: usize = 3;
 /// The most subagent marks in the Subagents row, each once.
 const SUBAGENT_MARKS: usize = 4;
@@ -1125,8 +986,6 @@ enum Preview {
 struct ActivityCard {
     activity: WeakEntity<WorkBars>,
     focus: FocusHandle,
-    /// When there are more than `INLINE_ACTIVE_SESSIONS` live sessions, whether the rest are shown.
-    all_active: bool,
     drilldown: Option<Drilldown>,
     finished_filter: FinishedFilter,
     finished_limit: usize,
@@ -1159,8 +1018,11 @@ struct ActivityCard {
     subagents: Option<kuvo_box::subagents::Subagents>,
     subagents_heard: bool,
     _subagents: Option<(Follow<Followed<kuvo_box::subagents::Subagents>>, Task<()>)>,
-    /// Pinned: drawn as the slim card at the top right of the conversation, kept open as you chat.
-    pinned: bool,
+    /// Which sections it shows, as this computer's box keeps them.
+    sections: Entity<Sections>,
+    _sections: Subscription,
+    /// Customize shows in its place: a switch a section.
+    customizing: bool,
     /// The summarize point's menu, while it's open (the card stays open under it).
     summarize_menu: PopoverMenuHandle,
     /// Held loading, to show how it looks (shots).
@@ -1180,13 +1042,15 @@ impl ActivityCard {
     fn new(activity: &Entity<WorkBars>, force_wakes: bool, cx: &mut Context<Self>) -> Self {
         let bars = activity.read(cx);
         let show_wakes = force_wakes || bars.wake_label().is_some();
-        let (source, sessions, recent) = (bars.wake_source(), bars.active_rows.clone(), bars.recent_rows.clone());
-        Self::with_source(activity, source, show_wakes, force_wakes, &sessions, &recent, cx)
+        let (source, sessions, recent, nearest) = (bars.wake_source(), bars.active_rows.clone(), bars.recent_rows.clone(), bars.nearest.clone());
+        Self::with_source(activity, source, nearest, show_wakes, force_wakes, &sessions, &recent, cx)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn with_source(
         activity: &Entity<WorkBars>,
         source: wakes::Source,
+        nearest: BoxClient,
         show_wakes: bool,
         force_wakes: bool,
         sessions: &[SessionRow],
@@ -1195,6 +1059,7 @@ impl ActivityCard {
     ) -> Self {
         let schedule = show_wakes.then(|| cx.new(|cx| WakeSchedule::embedded(source.clone(), cx)));
         let wakes::Source { client, session, live, .. } = source;
+        let sections = cx.new(|cx| Sections::new(nearest, live, cx));
         let finished_search = cx.new(|cx| TextField::new(cx).bare().placeholder("Filter finished sessions…"));
         let finished_search_sub = cx.subscribe(&finished_search, |this: &mut ActivityCard, _, event: &TextFieldEvent, cx| {
             if let TextFieldEvent::Changed = event {
@@ -1205,7 +1070,6 @@ impl ActivityCard {
         let mut card = Self {
             activity: activity.downgrade(),
             focus: cx.focus_handle(),
-            all_active: false,
             drilldown: None,
             finished_filter: FinishedFilter::All,
             finished_limit: FINISHED_PAGE_SIZE,
@@ -1246,7 +1110,9 @@ impl ActivityCard {
             subagents: None,
             subagents_heard: false,
             _subagents: None,
-            pinned: false,
+            _sections: cx.observe(&sections, |_, _, cx| cx.notify()),
+            sections,
+            customizing: false,
             #[cfg(feature = "stand-in")]
             held_loading: false,
         };
@@ -1336,6 +1202,12 @@ impl ActivityCard {
             && self.side_heard
             && self.subagents_heard
             && self.wake_schedule.as_ref().is_none_or(|schedule| schedule.read(cx).is_read())
+            && self.sections.read(cx).heard()
+    }
+
+    /// Whether it shows `section`, as chosen.
+    fn shows(&self, section: Section, cx: &App) -> bool {
+        self.sections.read(cx).shows(section, cx)
     }
 
     /// The conversation's side chats, the latest first as its box lists them, each opening its tab
@@ -1356,7 +1228,7 @@ impl ActivityCard {
                 this.open_in_panel(crate::panel::Arrival::SideChat(id.clone()), window, cx);
             })).into_any_element()
         }).collect();
-        Some(self.section(bars, "side-chats", "Side chats", None, None, rows, cx))
+        Some(self.section(bars, Section::SideChats, None, None, rows, cx))
     }
 
     /// Its subagents in one row, as Codex's: their marks and how many work, wait on you and are
@@ -1432,7 +1304,7 @@ impl ActivityCard {
                 this.open_in_panel(crate::panel::Arrival::Subagents(None), window, cx);
             }))
             .into_any_element();
-        Some(self.section(bars, "subagents", "Subagents", None, None, vec![row], cx))
+        Some(self.section(bars, Section::Subagents, None, None, vec![row], cx))
     }
 
     fn show_outputs_kind(&mut self, kind: OutputKind, window: &mut Window, cx: &mut Context<Self>) {
@@ -1736,38 +1608,9 @@ impl ActivityCard {
         cx.notify();
     }
 
-    /// Closes the popover (a pinned card stays: it goes only by Unpin or its button).
+    /// Closes the card.
     fn dismiss(&self, cx: &mut Context<Self>) {
-        if !self.pinned {
-            cx.emit(DismissEvent);
-        }
-    }
-
-    /// Pins it, or unpins it (closed): after this event, as the card moves from the popover to
-    /// the conversation.
-    fn set_pinned(&self, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let (bars, card) = (self.activity.clone(), cx.entity());
-        window.defer(cx, move |window, cx| {
-            bars.update(cx, |bars, cx| if pinned { bars.pin(Some(card), window, cx) } else { bars.unpin(cx) }).ok();
-        });
-    }
-
-    /// The popover's heading: its name, and Pin.
-    fn heading(&self, cx: &Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        div()
-            .debug_selector(|| "activity-heading".into())
-            .px(space::S2)
-            .pb(space::S1)
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child("Activity"))
-            .child(Button::icon_only("activity-pin", IconName::Pin, "Pin beside the conversation")
-                .ghost()
-                .size(ButtonSize::Small)
-                .on_click(cx.listener(|this, _, window, cx| this.set_pinned(true, window, cx))))
-            .into_any_element()
+        cx.emit(DismissEvent);
     }
 
     /// How full its context is, as its box says: used of its model's window (from 0 before a
@@ -1788,22 +1631,13 @@ impl ActivityCard {
             div()
                 .debug_selector(move || selector)
                 .text_mono(TypeSize::Caption)
-                .when(!self.pinned, |d| d.medium())
-                .text_color(if near { c.warning } else if self.pinned { c.text_muted } else { c.text })
+                .text_color(if near { c.warning } else { c.text_faint })
                 .child(words)
         });
-        // (Pinned, the card's controls have a row of their own above it.)
-        let control = (!self.pinned).then(|| {
-            Button::icon_only("activity-pin", IconName::Pin, "Pin beside the conversation")
-                .ghost()
-                .size(ButtonSize::Small)
-                .on_click(cx.listener(|this, _, window, cx| this.set_pinned(true, window, cx)))
-        });
-        let top = div().flex().items_center().justify_between().gap(space::S2)
-            .child(div().min_w_0().flex().items_baseline().gap(space::S1_5)
-                .child(div().flex_none().text_ui(TypeSize::Small).medium().text_color(c.text).child("Context"))
-                .children(figures))
-            .children(control);
+        // (A quiet heading, as every section's.)
+        let top = div().h(px(24.)).min_w_0().flex().items_center().gap(space::S1_5)
+            .child(div().flex_none().text_ui(TypeSize::Small).text_color(c.text_muted).child(Section::Context.title()))
+            .children(figures);
         // (Where the box doesn't offer the point to pick, near it says so on a line of its own.)
         let note = context.and_then(|context| context.summarize_at).filter(|_| near && summarize.is_none()).map(|at| {
             div().debug_selector(|| "activity-context-near".into()).text_ui(TypeSize::Caption).text_color(c.warning)
@@ -1816,7 +1650,7 @@ impl ActivityCard {
             .pb(space::S1)
             .flex()
             .flex_col()
-            .gap(space::S1_5)
+            .gap(space::S1)
             .child(top)
             .children(context.as_ref().and_then(|context| context_bar(context, cx)))
             .children(note)
@@ -1864,156 +1698,6 @@ impl ActivityCard {
             .into_any_element()
     }
 
-    /// At the pinned card's top right: Summary or Full (kept with the pin), and Unpin, which
-    /// closes it (the conversation widens once; nothing else opens).
-    fn pinned_controls(&self, cx: &Context<Self>) -> AnyElement {
-        let full = self.activity.upgrade().is_some_and(|bars| bars.read(cx).full);
-        let dark = cx.theme().appearance.is_dark();
-        let choice = |label: &'static str, on: bool, to_full: bool| {
-            (SharedString::from(format!("activity-view-{label}")), SharedString::from(label), on, cx.listener(move |this: &mut ActivityCard, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<ActivityCard>| {
-                this.show_full(to_full, cx);
-            }))
-        };
-        let switch = crate::insights::segmented(dark, vec![choice("Summary", !full, false), choice("Full", full, true)], TypeSize::Caption, cx);
-        div().flex_none().flex().items_center().gap(space::S1)
-            .child(switch)
-            .child(Button::icon_only("activity-unpin", IconName::Pin, "Unpin")
-                .ghost()
-                .size(ButtonSize::Small)
-                .selected(true)
-                .on_click(cx.listener(|this, _, window, cx| this.set_pinned(false, window, cx))))
-            .into_any_element()
-    }
-
-    /// The pinned card's view: Full, or the summary (leaving a row opened in it).
-    fn show_full(&mut self, full: bool, cx: &mut Context<Self>) {
-        if !full {
-            self.preview = None;
-            self.reading = None;
-            self.drilldown = None;
-        }
-        self.activity.update(cx, |bars, cx| bars.set_full(full, cx)).ok();
-        cx.notify();
-    }
-
-    /// The pinned card's top: "Activity" with the card's controls, then its context (where its box
-    /// says how full it is).
-    fn pinned_top(&self, bars: &WorkBars, cx: &Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        // Summary or Full and Unpin on a row of their own, so the context's figures keep the
-        // card's width.
-        let controls = div().px(space::S2).pb(space::S2).flex().items_center().justify_between()
-            .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child("Activity"))
-            .child(self.pinned_controls(cx));
-        div().flex().flex_col().child(controls).children(self.context_strip(bars, cx)).into_any_element()
-    }
-
-    /// The pinned card's summary: only what's live, as T3 Code's pinned panel keeps its rows: its
-    /// context, the sessions at work (folded when many are), and a line each for subagents and
-    /// processes while any run. (What it made is in Full.)
-    fn pinned_view(&self, bars: &WorkBars, cx: &Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let hairline = || div().my(space::S1_5).h(px(1.)).w_full().bg(c.border).into_any_element();
-        let mut card = div().flex().flex_col().child(self.pinned_top(bars, cx));
-        if !self.loaded(bars, cx) {
-            return card.child(div().debug_selector(|| "activity-loading".into()).h(px(40.)).flex().items_center().justify_center()
-                .child(kuvo_ui::small::LoadingLabel::new("activity-loading-label", "Loading…"))).into_any_element();
-        }
-
-        let sessions: Vec<&SessionRow> = bars.active_rows.iter().collect();
-        if !sessions.is_empty() {
-            let asking = sessions.iter().filter(|row| row.state == WorkState::Asking).count();
-            let working = sessions.len() - asking;
-            // ("2 working" alone where that's all of them: never "2 · 2 working".)
-            let mut words = if asking > 0 { vec![sessions.len().to_string()] } else { Vec::new() };
-            if working > 0 { words.push(format!("{working} working")); }
-            let attention = (asking > 0).then(|| {
-                let start = words.iter().map(|word| word.len() + " · ".len()).sum::<usize>();
-                let word = format!("{asking} waiting");
-                let range = start..start + word.len();
-                words.push(word);
-                range
-            });
-            let label = words.join(" · ");
-            let selector = format!("activity-pinned-sessions-meta-{label}");
-            let meta = div().debug_selector(move || selector).text_ui(TypeSize::Caption).text_color(c.text_faint)
-                .child(kuvo_ui::small::status_words(label, attention, cx)).into_any_element();
-            let rows = sessions.iter().map(|row| self.pinned_session_row(bars, row, cx)).collect();
-            card = card.child(hairline()).child(self.section(bars, PINNED_SESSIONS, "Sessions", Some(meta), None, rows, cx));
-        }
-
-        // Subagents at work (or waiting on you) now, as its box lists them; a box from before: those
-        // its activity lists.
-        let subagents = match &self.subagents {
-            Some(list) => list.active.len(),
-            None => bars.subagent_rows.len(),
-        };
-        let commands = bars.background.commands.len();
-        if subagents > 0 || commands > 0 {
-            card = card.child(hairline());
-        }
-        // (Each opens Full, in the card: the conversation never moves while it's pinned.)
-        if subagents > 0 {
-            let trailing = div().flex().items_center().gap(space::S1_5).text_ui(TypeSize::Caption).text_color(c.text_faint)
-                .child(format!("{subagents} running")).child(status_dot(c.success));
-            card = card.child(summary_row("activity-pinned-subagents", IconName::Bot, "Subagents", trailing.into_any_element(), cx)
-                .tooltip(|_, cx| Tooltip::new("Show everything").build(cx))
-                .on_click(cx.listener(|this, _, _, cx| this.show_full(true, cx))));
-        }
-        if commands > 0 {
-            let trailing = div().flex().items_center().gap(space::S1_5).text_ui(TypeSize::Caption).text_color(c.text_faint)
-                .child(format!("{commands} running")).child(status_dot(c.success));
-            card = card.child(summary_row("activity-pinned-processes", IconName::TerminalWindow, "Processes", trailing.into_any_element(), cx)
-                .tooltip(|_, cx| Tooltip::new("Show running processes").build(cx))
-                .on_click(cx.listener(|this, _, _, cx| this.show_full(true, cx))));
-        }
-        if sessions.is_empty() && subagents == 0 && commands == 0 && bars.context.is_none() {
-            card = card.child(div().debug_selector(|| "activity-empty".into()).px(space::S2).py(space::S1_5)
-                .text_ui(TypeSize::Caption).text_color(c.text_muted).child("Nothing running."));
-        }
-        card.children(bars.failure.clone().map(|why| div().px(space::S2).pt(space::S1).child(kuvo_ui::Notice::said("work-bars-failure", kuvo_ui::Tone::Warning, why))))
-            .into_any_element()
-    }
-
-    /// One line for a session at work in the pinned card: its provider's mark (or bot), its title, and "Waiting"
-    /// while it waits on you. It opens its conversation (a subagent, the side panel's Subagents).
-    fn pinned_session_row(&self, bars: &WorkBars, row: &SessionRow, cx: &Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let asking = row.state == WorkState::Asking;
-        let (id, computer, subagent) = (row.id.clone(), row.computer.clone(), row.subagent);
-        let selector = format!("activity-pinned-session-{id}");
-        let hover = c.hover;
-        let avatar = self.avatar(bars, row, "pinned", cx);
-        div()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
-            .w_full()
-            .min_w_0()
-            .flex_none()
-            .h(px(26.))
-            .px(space::S2)
-            .rounded(radius::NAV)
-            .flex()
-            .items_center()
-            .gap(space::S2)
-            .tab_index(0)
-            .cursor_pointer()
-            .hover(move |d| d.bg(hover))
-            .focus_visible(move |d| d.bg(hover).border_1().border_color(c.accent))
-            .child(avatar)
-            .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text).child(row.title.clone()))
-            .children(asking.then(|| status_dot(c.accent)))
-            .children(asking.then(|| div().flex_none().text_ui(TypeSize::Caption).text_color(c.attention).child("Waiting")))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if subagent {
-                    this.open_in_panel(crate::panel::Arrival::Subagents(None), window, cx);
-                } else {
-                    this.activity.update(cx, |bars, cx| bars.open(&id, computer.as_deref(), window, cx)).ok();
-                }
-            }))
-            .into_any_element()
-    }
-
     fn outputs(&self, bars: &WorkBars, cx: &Context<Self>) -> Option<AnyElement> {
         let c = cx.theme().colors.clone();
         let artifacts = self.outputs.as_ref().map(|page| page.artifacts.as_slice()).unwrap_or(&[]);
@@ -2027,7 +1711,7 @@ impl ActivityCard {
                 .text_color(c.text_muted)
                 .child("Couldn’t read outputs. They show again once its computer answers.")
                 .into_any_element();
-            return Some(self.section(bars, "outputs", "Outputs", None, None, vec![note], cx));
+            return Some(self.section(bars, Section::Outputs, None, None, vec![note], cx));
         }
 
         // Never render an "Outputs" heading over an empty body.
@@ -2223,26 +1907,24 @@ impl ActivityCard {
         let body = media_strip.map(IntoElement::into_any_element).into_iter()
             .chain(files_block.map(IntoElement::into_any_element))
             .collect();
-        Some(self.section(bars, "outputs", "Outputs", Some(count), see_all, body, cx))
+        Some(self.section(bars, Section::Outputs, Some(count), see_all, body, cx))
     }
 
-    /// One of the popover's sections: its heading folds it away and back (a chevron beside it, as
-    /// Codex's does), with `meta` after the chevron and `trailing` at its end; folded, only the
-    /// heading stays, its counts still saying what's under it. Remembered while the conversation's
-    /// open.
-    #[allow(clippy::too_many_arguments)]
+    /// One of the card's sections: its quiet heading folds it away and back (a chevron beside it,
+    /// as Codex's does), with `meta` after the chevron and `trailing` at its end; folded, only the
+    /// heading stays, its counts still saying what's under it. Kept as the user left it.
     fn section(
         &self,
         bars: &WorkBars,
-        key: &'static str,
-        title: &'static str,
+        section: Section,
         meta: Option<AnyElement>,
         trailing: Option<AnyElement>,
         body: Vec<AnyElement>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let collapsed = bars.is_collapsed(key);
+        let (key, title) = (section.id(), section.title());
+        let collapsed = bars.is_folded(Fold::Section(section), cx);
         let hover = c.hover;
         let fold_id = format!("activity-fold-{key}");
         let fold_selector = fold_id.clone();
@@ -2264,7 +1946,7 @@ impl ActivityCard {
             .hover(move |d| d.bg(hover))
             .focus_visible(|d| d.bg(hover).border_1().border_color(c.accent))
             .tooltip(move |_, cx| Tooltip::new(if collapsed { format!("Show {title}") } else { format!("Hide {title}") }).build(cx))
-            .child(div().debug_selector(move || format!("activity-{key}-title-{title}")).flex_none().text_ui(TypeSize::Small).medium().text_color(c.text).child(title))
+            .child(div().debug_selector(move || format!("activity-{key}-title-{title}")).flex_none().text_ui(TypeSize::Small).text_color(c.text_muted).child(title))
             .child(
                 Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
                     .size(IconSize::XSmall)
@@ -2272,7 +1954,7 @@ impl ActivityCard {
             )
             .children(meta.map(|meta| div().ml(px(2.)).min_w_0().truncate().child(meta)))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.activity.update(cx, |bars, cx| bars.fold(key, cx)).ok();
+                this.activity.update(cx, |bars, cx| bars.fold(Fold::Section(section), cx)).ok();
                 cx.notify();
             }));
         div()
@@ -2808,7 +2490,8 @@ impl ActivityCard {
                 .into_any_element()
         });
 
-        let visible_active = if self.all_active { sessions.len() } else { sessions.len().min(INLINE_ACTIVE_SESSIONS) };
+        let all_active = bars.is_folded(Fold::AllSessions, cx);
+        let visible_active = if all_active { sessions.len() } else { sessions.len().min(INLINE_ACTIVE_SESSIONS) };
         let hidden_active = sessions.len().saturating_sub(visible_active);
 
         let finished_disclosure = (!recent.is_empty()).then(|| {
@@ -2864,8 +2547,8 @@ impl ActivityCard {
         });
 
         let mut body: Vec<AnyElement> = sessions.iter().take(visible_active).map(|session| self.session_row(bars, session, true, cx)).collect();
-        if hidden_active > 0 || (self.all_active && sessions.len() > INLINE_ACTIVE_SESSIONS) {
-            let toggle_label = if self.all_active {
+        if hidden_active > 0 || (all_active && sessions.len() > INLINE_ACTIVE_SESSIONS) {
+            let toggle_label = if all_active {
                 "Show fewer".to_owned()
             } else {
                 format!("Show all {}", sessions.len())
@@ -2887,16 +2570,16 @@ impl ActivityCard {
                     .text_ui(TypeSize::Caption)
                     .text_color(c.accent)
                     .child(toggle_label)
-                    .child(Icon::new(if self.all_active { IconName::ChevronUp } else { IconName::ChevronDown }).size(IconSize::XSmall).color(c.accent))
+                    .child(Icon::new(if all_active { IconName::ChevronUp } else { IconName::ChevronDown }).size(IconSize::XSmall).color(c.accent))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.all_active = !this.all_active;
+                        this.activity.update(cx, |bars, cx| bars.fold(Fold::AllSessions, cx)).ok();
                         cx.notify();
                     }))
                     .into_any_element(),
             );
         }
         body.extend(finished_disclosure);
-        Some(self.section(bars, "sessions", "Sessions", meta, stop_all, body, cx))
+        Some(self.section(bars, Section::Sessions, meta, stop_all, body, cx))
     }
 
     fn processes(&self, bars: &WorkBars, cx: &Context<Self>) -> Option<AnyElement> {
@@ -2928,7 +2611,7 @@ impl ActivityCard {
                     })).into_any_element()
                 }).collect();
         // (What its agent runs now, in the foreground or left running: the box lists both.)
-        Some(self.section(bars, "processes", "Processes", Some(meta), None, rows, cx))
+        Some(self.section(bars, Section::Processes, Some(meta), None, rows, cx))
     }
 
     fn preview(&self, name: &str, preview: &Preview, cx: &Context<Self>) -> AnyElement {
@@ -2958,12 +2641,13 @@ impl ActivityCard {
 }
 
 impl ActivityCard {
-    /// Everything the popover lists (or the row opened in it): the popover's body, and the pinned
-    /// card's in Full.
-    fn full_content(&self, bars: &WorkBars, cx: &Context<Self>) -> AnyElement {
+    /// What the card shows: the sections chosen, or a row opened in it, or Customize.
+    fn content(&self, bars: &WorkBars, cx: &Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         if let Some((name, preview)) = &self.preview {
             self.preview(name, preview, cx)
+        } else if self.customizing {
+            self.customize_view(cx)
         } else if let Some(drilldown) = self.drilldown {
             match drilldown {
                 Drilldown::Outputs(kind) => self.all_outputs_view(kind, cx),
@@ -2981,7 +2665,8 @@ impl ActivityCard {
                 .into_any_element()
         } else {
             let wake_label = bars.wake_label();
-            let show_wake = wake_label.is_some() || self.force_wakes;
+            // (Opened from its wake-up's chip, they show whatever's chosen.)
+            let show_wake = (wake_label.is_some() && self.shows(Section::WakeUps, cx)) || self.force_wakes;
             let wake = show_wake.then(|| self.wake_schedule.clone()).flatten().map(|schedule| {
                 let counts = schedule.read(cx).summary_counts();
                 let header_right = wake_label
@@ -2999,17 +2684,20 @@ impl ActivityCard {
                         .child(right)
                         .into_any_element()
                 });
-                self.section(bars, "wakes", "Wake-ups & Watches", meta, None, vec![schedule.into_any_element()], cx)
+                self.section(bars, Section::WakeUps, meta, None, vec![schedule.into_any_element()], cx)
             });
 
-            // As Codex orders its: what's scheduled, what it made, who works for it, then the rest.
+            // As Codex orders its: how full it is, what's scheduled, what it made, who works for it,
+            // then the rest; only those chosen.
+            let shows = |section| self.shows(section, cx);
             let sections: Vec<AnyElement> = [
+                self.context_strip(bars, cx).filter(|_| shows(Section::Context)),
                 wake,
-                self.outputs(bars, cx),
-                self.sessions(bars, cx),
-                self.subagents(bars, cx),
-                self.side_chats(bars, cx),
-                self.processes(bars, cx),
+                self.outputs(bars, cx).filter(|_| shows(Section::Outputs)),
+                self.sessions(bars, cx).filter(|_| shows(Section::Sessions)),
+                self.subagents(bars, cx).filter(|_| shows(Section::Subagents)),
+                self.side_chats(bars, cx).filter(|_| shows(Section::SideChats)),
+                self.processes(bars, cx).filter(|_| shows(Section::Processes)),
             ]
             .into_iter()
             .flatten()
@@ -3033,7 +2721,7 @@ impl ActivityCard {
                             .text_center()
                             .text_ui(TypeSize::Caption)
                             .text_color(c.text_muted)
-                            .child("Files it makes, the sessions and subagents it starts, side chats and wake-ups show here."),
+                            .child("What it makes, the sessions and subagents it starts and what it runs show here."),
                     )
             });
 
@@ -3053,8 +2741,84 @@ impl ActivityCard {
             }
 
             list.children(bars.failure.clone().map(|why| div().px(space::S2).child(kuvo_ui::Notice::said("work-bars-failure", kuvo_ui::Tone::Warning, why))))
+                .child(div().my(space::S1_5).h(px(1.)).w_full().bg(c.border))
+                .child(self.customize_row(cx))
                 .into_any_element()
         }
+    }
+
+    /// The card's last row: Customize, which shows a switch a section in its place.
+    fn customize_row(&self, cx: &Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let hover = c.hover;
+        div()
+            .id("activity-customize")
+            .debug_selector(|| "activity-customize".into())
+            .h(px(28.))
+            .px(space::S2)
+            .flex()
+            .items_center()
+            .gap(space::S2)
+            .rounded(radius::NAV)
+            .tab_index(0)
+            .cursor_pointer()
+            .hover(move |d| d.bg(hover))
+            .focus_visible(move |d| d.bg(hover).border_1().border_color(c.accent))
+            .text_ui(TypeSize::Small)
+            .text_color(c.text_muted)
+            .child(Icon::new(IconName::Sliders).size(IconSize::Nav).color(c.icon))
+            .child("Customize")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.customizing = true;
+                window.focus(&this.focus, cx);
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// Customize: each section with its switch, kept by this computer's box (Settings ›
+    /// Conversations has the same switches).
+    fn customize_view(&self, cx: &Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let sections = self.sections.read(cx);
+        let rows = Section::ALL.into_iter().map(|section| {
+            let on = sections.shows(section, cx);
+            let model = self.sections.downgrade();
+            let selector = format!("activity-customize-{}", section.id());
+            div()
+                .debug_selector(move || selector)
+                .h(px(30.))
+                .px(space::S2)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(space::S2)
+                .child(div().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text).child(section.title()))
+                .child(kuvo_ui::small::Switch::new(SharedString::from(format!("activity-switch-{}", section.id())), on)
+                    .on_change(move |on, _, cx| { model.update(cx, |sections, cx| sections.set(section, on, cx)).ok(); }))
+        });
+        let note = (!sections.kept()).then(|| {
+            div().debug_selector(|| "activity-customize-unkept".into()).px(space::S2).pt(space::S1).text_ui(TypeSize::Caption).text_color(c.text_muted)
+                .child("Kuvo on this computer doesn’t keep this yet: it holds until the app quits.")
+        });
+        div()
+            .debug_selector(|| "activity-customize-view".into())
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(div().flex().items_center().gap(space::S2).px(space::S1).pb(space::S1)
+                .child(Button::icon_only("activity-customize-back", IconName::ChevronLeft, "Back to Activity").ghost().size(ButtonSize::Small)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.customizing = false;
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    })))
+                .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Customize")))
+            .children(rows)
+            .children(note)
+            .children(sections.failure.clone().map(|why| div().px(space::S2).pt(space::S1).child(kuvo_ui::Notice::said("activity-customize-failure", kuvo_ui::Tone::Warning, why))))
+            .into_any_element()
     }
 }
 
@@ -3064,49 +2828,11 @@ impl Render for ActivityCard {
         let bars = activity.read(cx);
         let theme = cx.theme().clone();
         let c = &theme.colors;
-        if self.pinned {
-            let max_h = (window.viewport_size().height - px(140.)).max(px(120.));
-            // (Full, or a row opened in it, shows inside the card at its width: never the popover.)
-            let full = bars.full || self.preview.is_some() || self.drilldown.is_some();
-            let body = if full {
-                div().flex().flex_col().child(self.pinned_top(bars, cx)).child(div().my(space::S1_5).h(px(1.)).w_full().bg(c.border))
-                    .child(self.full_content(bars, cx)).into_any_element()
-            } else {
-                self.pinned_view(bars, cx)
-            };
-            return div()
-                .id("activity-pinned-card")
-                .debug_selector(|| "activity-pinned-card".into())
-                .track_focus(&self.focus)
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .tab_group()
-                .occlude()
-                .w(px(PINNED_WIDTH))
-                .max_h(max_h)
-                .overflow_y_scroll()
-                .p(space::S3)
-                .rounded(radius::POPOVER)
-                .bg(c.elevated)
-                .border_1()
-                .border_color(c.border)
-                .shadow(theme.elevated_shadow())
-                .text_ui(TypeSize::Small)
-                .text_color(c.text)
-                .child(body)
-                .into_any_element();
-        }
         // Keep the popover compact and strictly below its header trigger button so `anchor::place`
         // never clamps upward over the button itself.
         let cap = if self.preview.is_some() { px(560.) } else { px(480.) };
         let max_h = cap.min((window.viewport_size().height - px(120.)).max(px(160.)));
-        let top = (self.preview.is_none() && self.drilldown.is_none()).then(|| {
-            // (Its context, with Pin, heads it where the box says how full it is; else "Activity".)
-            let top = self.context_strip(bars, cx);
-            let ruled = top.is_some();
-            div().flex().flex_col().child(top.unwrap_or_else(|| self.heading(cx)))
-                .when(ruled, |d| d.child(div().my(space::S1_5).h(px(1.)).w_full().bg(c.border)))
-        });
-        let content = self.full_content(bars, cx);
+        let content = self.content(bars, cx);
         div()
             .id("conversation-activity-popover")
             .debug_selector(|| "conversation-activity-popover".into())
@@ -3133,7 +2859,6 @@ impl Render for ActivityCard {
             .shadow(theme.elevated_shadow())
             .text_ui(TypeSize::Small)
             .text_color(c.text)
-            .children(top)
             .child(content)
             .into_any_element()
     }
@@ -3199,32 +2924,6 @@ fn context_bar(context: &ContextSize, cx: &App) -> Option<AnyElement> {
             .rounded(px(1.))
             .bg(if near { c.warning } else { c.border_strong })))
         .into_any_element())
-}
-
-/// A one-line row of the pinned card: its icon, its name, and what's under it at its end.
-fn summary_row(id: &'static str, icon: IconName, label: &'static str, trailing: AnyElement, cx: &App) -> gpui::Stateful<gpui::Div> {
-    let c = &cx.theme().colors;
-    let hover = c.hover;
-    let accent = c.accent;
-    div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .w_full()
-        .min_w_0()
-        .flex_none()
-        .h(px(28.))
-        .px(space::S2)
-        .rounded(radius::NAV)
-        .flex()
-        .items_center()
-        .gap(space::S2)
-        .tab_index(0)
-        .cursor_pointer()
-        .hover(move |d| d.bg(hover))
-        .focus_visible(move |d| d.bg(hover).border_1().border_color(accent))
-        .child(div().flex_none().size(px(16.)).flex().items_center().justify_center().child(Icon::new(icon).size(IconSize::Nav).color(c.icon)))
-        .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text).child(label))
-        .child(div().flex_none().child(trailing))
 }
 
 fn popover_row(row: TextRow, cx: &App) -> gpui::Stateful<gpui::Div> {
@@ -3618,7 +3317,7 @@ mod tests {
     #[gpui::test]
     fn failed_activity_is_last_known_and_work_retries_the_same_timestamp(cx: &mut gpui::TestAppContext) {
         let stand_in = StandIn::at(Replies::Never, 1000.);
-        let bars = cx.update(|cx| cx.new(|cx| WorkBars::new(BoxClient::new(stand_in.clone()), "ses_mira".into(), false, cx)));
+        let bars = cx.update(|cx| cx.new(|cx| WorkBars::new(BoxClient::new(stand_in.clone()), BoxClient::new(stand_in.clone()), "ses_mira".into(), false, cx)));
         cx.update(|cx| bars.update(cx, |bars, cx| {
             bars.set_bot(Some("bot_mira".into()), cx);
             bars.work_changed(Some(1.), cx);
@@ -3661,7 +3360,7 @@ mod tests {
     fn session_rows_use_box_activity_and_are_kept_when_it_is_unchanged(cx: &mut gpui::TestAppContext) {
         let stand_in = StandIn::at(Replies::Never, 1000.);
         cx.update(|cx| {
-            let bars = cx.new(|cx| WorkBars::new(BoxClient::new(stand_in), "ses_mira".into(), false, cx));
+            let bars = cx.new(|cx| WorkBars::new(BoxClient::new(stand_in.clone()), BoxClient::new(stand_in), "ses_mira".into(), false, cx));
             bars.update(cx, |bars, cx| {
                 bars.set_bot(Some("bot_mira".into()), cx);
                 bars.read_at_once(cx);
@@ -3687,7 +3386,7 @@ mod tests {
         stand_in.set_bot_work("bot_mira", vec![]);
         cx.update(|cx| {
             let client = BoxClient::new(stand_in);
-            let bars = cx.new(|cx| WorkBars::new(client.clone(), "ses_mira".into(), false, cx));
+            let bars = cx.new(|cx| WorkBars::new(client.clone(), client.clone(), "ses_mira".into(), false, cx));
             bars.update(cx, |bars, cx| {
                 bars.set_bot(Some("bot_mira".into()), cx);
                 let background: Background = serde_json::from_value(json!({ "activity": {
@@ -3723,7 +3422,7 @@ mod tests {
     fn the_popover_waits_until_what_runs_and_a_bots_work_are_heard(cx: &mut gpui::TestAppContext) {
         let stand_in = StandIn::at(Replies::Never, 1000.);
         cx.update(|cx| {
-            let bars = cx.new(|cx| WorkBars::new(BoxClient::new(stand_in.clone()), "ses_mira".into(), true, cx));
+            let bars = cx.new(|cx| WorkBars::new(BoxClient::new(stand_in.clone()), BoxClient::new(stand_in.clone()), "ses_mira".into(), true, cx));
             bars.update(cx, |bars, cx| {
                 assert!(!bars.heard(), "nothing said yet");
                 bars.take_background_update(Followed::Failed(kuvo_box::Error::Unreachable("offline".into())), cx);
