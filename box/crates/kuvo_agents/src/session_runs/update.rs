@@ -54,6 +54,8 @@ pub struct HandedTurn {
     pub asks: Vec<String>,
     #[serde(default)]
     pub always: Vec<Allowance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto: Option<super::AutoCheckpoint>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -189,6 +191,7 @@ impl Service {
     /// sending nothing new. One whose conversation is gone or has moved on
     /// is let go of. The conversations taken up.
     pub(super) async fn take_up(&self, state: &mut State, update: Update) -> BTreeSet<String> {
+        let handover = update.handover.unwrap_or_default();
         let roster = self.agents.roster();
         let mut resumed = BTreeSet::new();
         for adopted in update.adopted {
@@ -225,6 +228,11 @@ impl Service {
             };
             input.model.provider = adopted.provider.to_string();
             let conversation = state.conversation(&session);
+            conversation.auto_resume = handover
+                .sessions
+                .get(&session)
+                .filter(|handed| handed.turn == turn)
+                .and_then(|handed| handed.auto.clone());
             conversation.recovered = Some(adopted);
             self.spawn_start(state, session.clone(), input, policy, None, None, None);
             resumed.insert(session);
@@ -252,13 +260,20 @@ impl Service {
         {
             return None;
         }
-        let open = self.store.open_turn(session).await.ok()??;
-        let turn = open.start["id"].as_str()?.to_owned();
         let old_cursor = provider.kind == crate::accounts::AgentKind::Cursor
             && note
                 .turn
                 .as_deref()
                 .is_some_and(|turn| turn.parse::<u64>().is_ok());
+        let open = if old_cursor {
+            self.store.open_turn(session).await.ok()??
+        } else {
+            self.store
+                .open_turn_for(session, note.turn.as_deref()?)
+                .await
+                .ok()??
+        };
+        let turn = open.start["id"].as_str()?.to_owned();
         if (!old_cursor && note.turn.as_deref() != Some(&turn))
             || !matches!(open.start["type"].as_str(), Some("user" | "synthetic"))
         {
@@ -334,11 +349,15 @@ impl Service {
                 (
                     session.clone(),
                     conversation.doing.live().map(|live| live.id.clone()),
+                    conversation
+                        .doing
+                        .live()
+                        .and_then(|live| live.turn.control().auto.clone()),
                     handing,
                 )
             })
             .collect::<Vec<_>>();
-        for (session, turn, handing) in busy {
+        for (session, turn, auto, handing) in busy {
             if let Some(turn) = turn.filter(|_| held.contains(&session)) {
                 let asks = pending
                     .keys()
@@ -346,9 +365,15 @@ impl Service {
                     .map(|key| key.id.clone())
                     .collect();
                 let always = self.asks.saved_allowances(&session);
-                handover
-                    .sessions
-                    .insert(session, HandedTurn { turn, asks, always });
+                handover.sessions.insert(
+                    session,
+                    HandedTurn {
+                        turn,
+                        asks,
+                        always,
+                        auto,
+                    },
+                );
                 continue;
             }
             let kept = self

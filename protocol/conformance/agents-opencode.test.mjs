@@ -7,7 +7,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
-import { stopFixtureHolders } from "./claude.mjs";
+import { startClaudeBridge, stopFixtureHolders } from "./claude.mjs";
 import { boxBinary, isolatedEnv, launch, localRelay, privateHome, request, scratch, startBox, until, write } from "./adapter.mjs";
 import { STAND_IN, standInModel, standInSettings, opencodePid, opencodeExitDump, keptOpenCode, assertOpenCodeStopped } from "./opencode-model.mjs";
 
@@ -295,6 +295,31 @@ describe("OpenCode conversations", { skip }, () => {
     assert.equal(lastTurn().model, "other");
   });
 
+  test("Custom Auto runs OpenCode's chosen native model while keeping the portable Auto selection",{timeout:120000},async()=>{
+    const bridge=binary.typescript?await startClaudeBridge(binary,home,{...isolatedEnv(root),KUVO_SANDBOX:"off",OPENCODE_DISABLE_MODELS_FETCH:"1"},{engine}):undefined;
+    try{
+    // Once its actual provider-qualified catalog has been read, Auto must skip a model absent there.
+    script.push({text:"Catalog ready."});const warm=await begin();await send(warm,"Warm OpenCode's catalog.");await answered(warm,"Catalog ready.");
+    await until(async()=>(await offered()).models.some(model=>model.providerID===STAND_IN.providerID&&model.id==="other"),"OpenCode's catalog was not ready.",30000);
+    const route="kuvo/agents/api/kuvo/auto";
+    const kept=await call("GET",route);assert.equal(kept.status,200,kept.text);
+    const list=kept.json.data.lists[0];const entries=[{providerID:STAND_IN.providerID,modelID:"not-a-listed-model"},{providerID:STAND_IN.providerID,modelID:"other"},{providerID:STAND_IN.providerID,modelID:"scripted"}];
+    const set=await call("PUT",route+"/"+list.id,{revision:list.revision,entries});assert.equal(set.status,200,set.text);
+    script.push({text:"OpenCode ran the chosen Auto model."});
+    const started=await call("POST","kuvo/sessions",{folder:work,model:{providerID:"auto",id:list.id}});assert.equal(started.status,200,started.text);
+    const id=started.json.session??started.json.info?.id??started.json.id;assert.match(id??"",/^ses_/);
+    try{
+      await send(id,"Use Custom Auto on OpenCode.");const rows=await answered(id,"OpenCode ran the chosen Auto model.");assert.equal(lastTurn().model,"other");
+      assert.equal(rows.filter(row=>role(row)==="user").length,1);
+      assert.ok(!rows.some(row=>row.type==="synthetic"&&row.text?.includes("not-a-listed-model")),JSON.stringify(rows));
+      const at=await prefix(id),read=await call("GET",`${at}api/session/${id}?context=0`);assert.equal(read.status,200,read.text);assert.deepEqual((read.json.data??read.json).model,{providerID:"auto",id:list.id});
+    }finally{
+      const current=(await call("GET",route)).json.data.lists.find(each=>each.id===list.id);
+      const reset=await call("PUT",route+"/"+list.id,{revision:current.revision,entries:list.entries});assert.equal(reset.status,200,reset.text);
+    }
+    }finally{await bridge?.stop();}
+  });
+
   test("a picture sent goes to the model as a picture", { timeout: 90000 }, async () => {
     script.push({ text: "Nice picture." });
     const id = await begin();
@@ -336,6 +361,43 @@ describe("OpenCode conversations", { skip }, () => {
     const step = tools(rows).find(part => /subagent|task/.test(part.tool ?? part.name ?? ""));
     assert.ok(step, JSON.stringify(tools(rows)).slice(0, 800));
     assert.equal(step.state?.status, "completed");
+    const child = step.state?.metadata?.sessionID ?? step.state?.metadata?.sessionId ?? step.metadata?.sessionID ?? step.metadata?.sessionId;
+    assert.ok(child && child !== id, JSON.stringify(step));
+    const childRows = await answered(child, "I see a folder.");
+    assert.match(said(childRows), /I see a folder/);
+    assert.doesNotMatch(said(rows), /I see a folder/);
+  });
+
+  test("Stop reaches an OpenCode child's native turn while its parent can continue",{timeout:120000},async()=>{
+    const before=model.stopped;script.push({tools:[{name:"subagent",args:{agent:"general",description:"Look around",prompt:"Wait here."}}]},{hang:true},{text:"I continued after the child."});
+    const id=await begin();
+    let ended=false;
+    try {
+    await send(id,"Start a child and wait.");
+    let lastList;
+    const child=await until(async()=>{const list=await call("GET","kuvo/sessions/list");lastList=list.json;return Object.entries(list.json.sessions??{}).find(([,row])=>row.parent===id&&(binary.typescript||row.running))?.[0];},()=>["The active child was not on the list.",JSON.stringify({parent:lastList?.sessions?.[id],children:Object.entries(lastList?.sessions??{}).filter(([,row])=>row.parent),modelRequests:model.requests.length,stopped:model.stopped}),box.log()].join("\n"),30000);
+    await until(()=>model.requests.some(asked=>asked.tools?.length&&JSON.stringify(asked.messages).includes("Wait here.")),"The child's native request never arrived",30000);
+    const listed=await call("GET","kuvo/sessions/list");
+    assert.deepEqual(Object.entries(listed.json.sessions).filter(([,row])=>row.parent===id).map(([key])=>key),[child]);
+    const stop=await call("POST",`kuvo/sessions/${child}/stop`);assert.equal(stop.status,200,stop.text);
+    await until(()=>model.stopped>before,"The native child's request wasn't interrupted",30000);
+    await answered(id,"I continued after the child.");
+    const rows=await messages(child);if(!binary.typescript)assert.equal(rows.at(-1).outcome,"interrupted");
+    ended=true;
+    } catch(error) {
+      // Only fixture data; never include the native server's credentials.
+      const direct=await call("GET",`kuvo/agents/api/session/${id}/message?order=asc&limit=30`,undefined,2000).then(reply=>reply.json).catch(failure=>({error:failure.message}));
+      let native;
+      if(!binary.typescript) try {
+        const record=JSON.parse(fs.readFileSync(path.join(home,"run/agents/opencode/server.json"),"utf8"));
+        const auth="Basic "+Buffer.from("opencode:"+record.password).toString("base64");
+        const read=route=>fetch(`http://127.0.0.1:${record.port}/${route}`,{headers:{authorization:auth},signal:AbortSignal.timeout(2000)}).then(reply=>reply.json());
+        native={children:await read(`api/session?parentID=${id}`),messages:await read(`api/session/${id}/message?order=asc&limit=30`)};
+      } catch(failure) { native={error:failure.message}; }
+      throw new Error(`${error.message}\nPortable parent: ${JSON.stringify(direct).slice(0,6000)}\nNative parent: ${JSON.stringify(native??null).slice(0,6000)}`,{cause:error});
+    } finally {
+      if(!ended) await call("POST",`kuvo/sessions/${id}/stop`,undefined,5000).catch(()=>{});
+    }
   });
 
   test("its wake-ups are its own: set by its tools or from the app, and Wake Up Now reaches it", { timeout: 90000 }, async () => {
@@ -436,4 +498,53 @@ describe("OpenCode conversations", { skip }, () => {
     }, () => `Never titled: ${last.slice(0, 600)}`, 30000, 500);
     assert.equal(titled.title, "Late title");
   });
+});
+
+test("a Rust keeper keeps an OpenCode Auto parent and its live native child through replacement",{timeout:150000,skip:boxBinary().typescript?"Rust-to-Rust recovery only.":skip},async()=>{
+ const binary=boxBinary(),root=fs.realpathSync(scratch()),home=path.join(root,"box"),work=path.join(root,"work"),script=[
+  {tools:[{name:"subagent",args:{agent:"general",description:"Look around",prompt:"Wait in the child."}}]},
+  {wait:"child-after-replacement",text:"The child saw a folder."},
+  {text:"The parent heard the child."},
+ ];
+ const relay=await localRelay(),model=await standInModel(script);let keeper,server,failure;const residents=[];
+ const {boxCommand}=await import("./adapter.mjs");const {twoReleases,keptListener,stopPids,transcript,texts}=await import("./claude.mjs");
+ try{
+  privateHome(home);fs.mkdirSync(work,{recursive:true});write(path.join(home,"folder-version.json"),'{"version":23}\n');
+  const program=path.join(home,"engine",version,process.platform==="win32"?"opencode.exe":"opencode");fs.mkdirSync(path.dirname(program),{recursive:true});
+  if(process.platform==="win32")fs.copyFileSync(fs.realpathSync(pinned),program);else fs.symlinkSync(fs.realpathSync(pinned),program);
+  write(path.join(home,"config/opencode/opencode.json"),JSON.stringify(standInSettings(model.url)));write(path.join(home,"box/opencode.json"),"{}\n");
+  write(path.join(home,"agents/auto.json"),JSON.stringify({lists:[{id:"work",name:"Work",entries:[{providerID:STAND_IN.providerID,modelID:STAND_IN.id}]}],limits:[]}));
+  const env={...isolatedEnv(root),KUVO_SANDBOX:"off",OPENCODE_DISABLE_MODELS_FETCH:"1"};
+  const {old,next,control}=twoReleases(binary,home,env,relay);
+  try{
+   await control(["select",old]);keeper=boxCommand(binary,home,env,relay,["keep"]);const first=await keptListener(home,keeper);residents.push(first.pid);
+   const create=await request(first,"POST","kuvo/sessions",{folder:work,model:{providerID:"auto",id:"work"}},headers,45000);assert.equal(create.status,200,create.text);const parent=create.json.session??create.json.id??create.json.info?.id;assert.match(parent??"",/^ses_/);
+   const route=id=>`kuvo/agents/api/session/${id}`;
+   const sent=await request(first,"POST",route(parent)+"/prompt",{id:"msg_opencodeHeldChild",text:"Start a child and wait."},headers,45000);assert.equal(sent.status,200,sent.text);
+   let lastList;
+   const child=await until(async()=>{const list=await request(first,"GET","kuvo/sessions/list",undefined,headers);lastList=list.json;return Object.entries(list.json.sessions??{}).find(([,row])=>row.parent===parent&&row.running)?.[0];},()=>["The live child never appeared before replacement.",JSON.stringify({parent:lastList?.sessions?.[parent],children:Object.entries(lastList?.sessions??{}).filter(([,row])=>row.parent),modelRequests:model.requests.length,stopped:model.stopped}),keeper.log()].join("\n"),30000);
+   await until(()=>model.requests.some(asked=>asked.tools?.length&&JSON.stringify(asked.messages).includes("Wait in the child.")),()=>keeper.log(),30000);
+   await control(["select",next]);const second=await keptListener(home,keeper,first.pid);residents.push(second.pid);
+   await until(async()=>{const list=await request(second,"GET","kuvo/sessions/list",undefined,headers);return list.json.sessions?.[child]?.parent===parent&&list.json.sessions?.[child]?.running&&list.json.sessions?.[parent]?.running;},()=>["The same child wasn't taken up.",keeper.log()].join("\n"),30000);
+   model.open("child-after-replacement");
+   const childRows=await until(async()=>{const rows=await transcript(second,route(child));return rows.at(-1)?.type==="idle"&&rows;},()=>keeper.log(),30000);
+   const parentRows=await until(async()=>{const rows=await transcript(second,route(parent));return rows.at(-1)?.type==="idle"&&rows;},()=>keeper.log(),30000);
+   assert.equal(childRows.at(-1).outcome,"succeeded",JSON.stringify(childRows));assert.equal(parentRows.at(-1).outcome,"succeeded",JSON.stringify(parentRows));
+   assert.deepEqual(texts(childRows),["The child saw a folder."]);assert.deepEqual(texts(parentRows),["The parent heard the child."]);
+   for(const rows of [childRows,parentRows]){assert.equal(rows.filter(row=>row.type==="user").length,1);assert.equal(rows.filter(row=>row.type==="idle").length,1);}
+   assert.ok(parentRows.some(row=>row.content?.some(part=>part.state?.metadata?.sessionID===child)));assert.equal(model.stopped,0);assert.equal(model.requests.filter(asked=>asked.tools?.length).length,3);
+   const saved=JSON.parse(fs.readFileSync(path.join(home,"agents/sessions",parent,"session.json"),"utf8"));assert.equal(saved.model.providerID,"auto");
+  }finally{
+   // Let the actual keeper finish its normal shutdown, not a Windows TerminateProcess crash.
+   model.open("child-after-replacement");server=opencodePid(home);
+   await control(["off"]);
+   if(keeper) await until(()=>keeper.child.exitCode!==null||keeper.child.signalCode!==null,()=>"Keeper did not stop its resident: "+keeper.log(),30000);
+  }
+ }catch(error){failure=error;throw error;}
+ finally{
+  await keeper?.stop();await stopPids(residents);if(server)await stopPids([server]);await stopFixtureHolders(home);await relay.close();await model.close();
+  const exits=opencodeExitDump(root,server);
+  try{assertOpenCodeStopped(exits);fs.rmSync(root,{recursive:true,force:true,maxRetries:5});}
+  catch(error){throw new Error(`${failure?.message??""}\nCleanup: ${error.message}\n${exits}\n${keeper?.log()??""}`,{cause:failure??error});}
+ }
 });

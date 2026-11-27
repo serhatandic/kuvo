@@ -1841,3 +1841,40 @@ test("a Codex background child keeps its pending ask and remembered permission t
     fs.rmSync(root,{recursive:true,force:true,maxRetries:5});
   }
 });
+
+test("a Custom Auto turn held through a resident replacement continues down its original list at a later limit",{timeout:120000},async t=>{
+  const binary=boxBinary();if(binary.typescript){t.skip("Rust-to-Rust holder recovery; the one TypeScript migration may end running turns.");return;}
+  const {agentsOn,providers}=await import("./acp.mjs");
+  const root=scratch(),home=path.join(root,"box"),relay=await localRelay(),session="ses_autoHeldTurn",route="kuvo/agents/api/session/"+session;
+  let keeper;const residents=[];
+  try{
+    privateHome(home);const base=isolatedEnv(root),bin=standInCodex(base.HOME);
+    const system=process.platform==="win32"?[path.join(base.SystemRoot,"System32"),path.dirname(binary.file)]:["/usr/bin:/bin"];
+    const env={...base,KUVO_TEST_PATH_ONLY:"1",KUVO_SANDBOX:"off",KUVO_CODEX_ROOT:base.HOME,PATH:[bin,...system].join(path.delimiter)};
+    const grok=agentsOn(home,env);Object.assign(env,grok.env);env.PATH=[bin,...system].join(path.delimiter);
+    write(path.join(home,"folder-version.json"),'{"version":23}\n');seedCodexSession(home,session);
+    const header=path.join(home,"agents/sessions",session,"session.json");write(header,JSON.stringify({...JSON.parse(fs.readFileSync(header)),model:{providerID:"auto",id:"work"}}));
+    write(path.join(home,"agents/auto.json"),JSON.stringify({lists:[{id:"work",name:"Work",entries:[{providerID:provider,modelID:"gpt-test"},{providerID:provider,modelID:"gpt-other"},{providerID:providers.grok,modelID:"acp-test"}]}],limits:[]}));
+    const limited={message:"You've hit your usage limit.",codexErrorInfo:"usageLimitExceeded"};
+    write(path.join(base.HOME,"codex-script.json"),JSON.stringify({"Continue the parser":[["item/completed",{item:{type:"agentMessage",id:"partial",text:"I prepared the lexer before the update."}}],{until:"limit-after-update"},["error",{error:limited,willRetry:false}],{end:{status:"failed",error:limited}}]}));
+    grok.script("Continue the parser",[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"I finished the parser."}}}]);
+    const {old,next,control}=twoReleases(binary,home,env,relay);
+    try{
+      await control(["select",old]);keeper=boxCommand(binary,home,env,relay,["keep"]);
+      const first=await keptListener(home,keeper);residents.push(first.pid);
+      const started=await request(first,"POST",route+"/prompt",{id:"msg_autoHeldTurn",text:"Continue the parser"},headers);assert.equal(started.status,200,started.text);
+      await until(async()=>texts(await transcript(first,route)).includes("I prepared the lexer before the update."),()=>keeper.log(),30000);
+      const initial=heldCodex(home);assert.ok(initial);
+      await control(["select",next]);const second=await keptListener(home,keeper,first.pid);residents.push(second.pid);
+      await until(async()=>{const active=await request(second,"GET","kuvo/agents/api/session/active",undefined,headers);return active.json?.data?.[session];},()=>keeper.log(),30000);
+      const after=heldCodex(home);assert.deepEqual([initial.pid,initial.child],[after.pid,after.child]);
+      write(path.join(base.HOME,"limit-after-update"),"");
+      const rows=await until(async()=>{const rows=await transcript(second,route);return rows.at(-1)?.type==="idle"&&rows;},()=>keeper.log(),30000);
+      assert.equal(rows.at(-1).outcome,"succeeded",JSON.stringify(rows));assert.deepEqual(texts(rows),["I prepared the lexer before the update.","I finished the parser."]);
+      assert.equal(rows.filter(row=>row.type==="user").length,1);assert.equal(rows.filter(row=>row.type==="idle").length,1);
+      assert.equal(grok.prompts().length,1);assert.match(grok.prompts()[0],/I prepared the lexer before the update/);
+      const heard=fs.readFileSync(path.join(base.HOME,"codex-heard.jsonl"),"utf8").trim().split("\n").map(JSON.parse);assert.equal(heard.filter(row=>row.message?.method==="turn/start").length,1);
+      assert.equal(JSON.parse(fs.readFileSync(header)).model.providerID,"auto");
+    }finally{await control(["off"]);}
+  }finally{await keeper?.stop();await stopPids(residents);await stopFixtureHolders(home);await relay.close();fs.rmSync(root,{recursive:true,force:true,maxRetries:5});}
+});

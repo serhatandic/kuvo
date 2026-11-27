@@ -181,14 +181,12 @@ impl LiveTurn {
             return;
         }
         let args = &tool["args"];
-        let mut model = self.model.clone();
-        if let Some(id) = args["model"].as_str() {
-            model.id = id.into();
-        }
+        let model = self.model.clone();
         match self
             .sink
             .subagent(crate::subagent::Task {
-                requested_model: None,
+                native_id: None,
+                requested_model: args["model"].as_str().map(str::to_owned),
                 call: call.into(),
                 title: args["description"]
                     .as_str()
@@ -534,12 +532,9 @@ impl Actor {
             self.state.insert("cursorAskNoted".into(), json!(true));
             let _ = sink.save_state(self.state.clone()).await;
         }
-        if let Some(history) = sink
-            .handover(&prompt.id, previous.as_deref() != Some(agent_id.as_str()))
+        sink.handover(&prompt.id, previous.as_deref() != Some(agent_id.as_str()))
             .await?
-        {
-            prompt.text = format!("{history}\n\nUser message:\n{}", prompt.text);
-        }
+            .apply(&mut prompt);
         let (message, pending_instructions) = self.prepare_message(&prompt, &instructions);
         if cancel.is_cancelled() {
             return Err(stopped());

@@ -47,6 +47,12 @@ pub trait Agent: Adoption {
     fn probe_account(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>>;
     fn models(&self, refresh: bool) -> AdapterCall<'_, Models>;
 
+    /// Models to choose explicitly for a turn, including every provider of a multi-provider maker.
+    /// The picker can have a separate source for those models.
+    fn choice_models(&self) -> AdapterCall<'_, Models> {
+        self.models(false)
+    }
+
     /// A tool-free answer outside any saved conversation.
     fn can_generate(&self) -> bool {
         false
