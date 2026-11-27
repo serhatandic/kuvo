@@ -2,6 +2,7 @@
 //! (`kuvo/work/settings`), this Mac kept awake while agents work, what bots just did to their
 //! sessions (`kuvo/work/oversight`) and when each bot's work last changed (`kuvo/work/events`).
 
+mod accounts;
 pub mod agent_tools;
 pub mod answers;
 pub mod asks;
@@ -382,12 +383,14 @@ impl Work {
                             .into_owned()
                     })
                     .unwrap_or_default();
-                let answer = tokio::task::spawn_blocking(move || work.bot_work(&bot))
+                let read = work.clone();
+                let mut answer = tokio::task::spawn_blocking(move || read.bot_work(&bot))
                     .await
                     .map_err(|error| {
                         Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
                     })?
                     .map_err(refused)?;
+                work.name_accounts(&mut answer, call.dispatcher(), &call.request, call.cancel.child_token()).await;
                 Ok(RouteReply::json::<200>(typed(answer)?))
             }
         });

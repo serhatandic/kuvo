@@ -582,6 +582,23 @@ impl Service {
         let answer = self.answer(now);
         super::plan_tool_words::describe(&self.name, &answer["data"]["rows"], now, zone)
     }
+    /// Services whose accepted plan rows belong to each computer, in the
+    /// same order as the limits answer; one title per service.
+    pub fn computer_services(&self) -> kuvo_peers::routes::LimitServices {
+        let answer = self.answer(now());
+        let mut by_computer = kuvo_peers::routes::LimitServices::new();
+        for row in answer["data"]["rows"].as_array().into_iter().flatten() {
+            let Some(service) = row["service"].as_str() else { continue; };
+            for place in row["boxes"].as_array().into_iter().flatten() {
+                let key = if place["here"] == true { "here" } else { place["key"].as_str().unwrap_or_default() };
+                let services = by_computer.entry(key.to_owned()).or_default();
+                if !services.iter().any(|(id, _)| id == service) {
+                    services.push((service.to_owned(), crate::account_names::plan_title(service)));
+                }
+            }
+        }
+        by_computer
+    }
     pub fn answer(&self, now: u64) -> Value {
         let state = self.state.lock().expect("limits lock");
         self.publish(&state, now).0

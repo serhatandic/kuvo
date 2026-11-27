@@ -66,6 +66,24 @@ pub fn register(registry: &mut Registry, places: Places) {
     });
 }
 
+/// The bounded folder tree used by @ suggestions; shared with the file routes.
+pub async fn list_for_mentions(
+    places: &Places,
+    root: &str,
+    dated: bool,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Option<(Vec<String>, Option<Vec<Option<u64>>>)> {
+    let query = Query::of(&format!(
+        "kuvo/folders/tree?path={}{}",
+        form_urlencoded::byte_serialize(root.as_bytes()).collect::<String>(),
+        if dated { "&dated=1" } else { "" }
+    ));
+    let tree = folders::tree(places, &query, folders::TREE_LIMIT, cancel)
+        .await
+        .ok()?;
+    Some((tree.files, tree.modified))
+}
+
 fn register_folders(registry: &mut Registry, places: &Places) {
     let here = places.clone();
     registry.register::<get_kuvo_folders::Spec, _, _>(Access::Any, move |call| {

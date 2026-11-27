@@ -236,6 +236,7 @@ pub async fn run(
     let mut carrying = None;
     let mut side_questions = None;
     let mut routes = Registry::new();
+    kuvo_services::mac_permissions::register(&mut routes, home, kind == ComputerKind::Mac);
     crate::box_app::register(
         &mut routes,
         update_home.clone(),
@@ -480,13 +481,14 @@ pub async fn run(
         agent_settings_feed,
         work_queue.archive_forward(),
     );
-    kuvo_services::files::register(
-        &mut routes,
-        kuvo_services::files::Places {
-            home: account.clone(),
-            box_home: home.to_owned(),
-            platform: kuvo_os::platform::Platform::current(),
-        },
+    let places = kuvo_services::files::Places {
+        home: account.clone(),
+        box_home: home.to_owned(),
+        platform: kuvo_os::platform::Platform::current(),
+    };
+    kuvo_services::files::register(&mut routes, places.clone());
+    kuvo_work::session_mentions::register(
+        &mut routes, home.to_owned(), places, sessions.clone(), peers.reader(),
     );
     kuvo_services::git::register(
         &mut routes,
@@ -852,6 +854,10 @@ pub async fn run(
         devices.clone(),
         follows,
         move || removal.computers_listing(),
+        Some(kuvo_peers::routes::ComputerLimits::new({
+            let limits = limits.clone();
+            move || limits.computer_services()
+        }, limits.subscribe())),
     );
     peers.register_moves(&mut routes, engine.clone());
     routes.register::<info::Spec, _, _>(Access::Any, move |_| {
@@ -860,6 +866,15 @@ pub async fn run(
         async move { Ok(RouteReply::json::<200>(engine_info(info, engine.state().await))) }
     });
     let dispatcher = routes.build(LineTiming::default());
+    #[cfg(debug_assertions)]
+    if std::env::var("KUVO_TEST_ROUTE_INVENTORY").as_deref() == Ok("1")
+        && kuvo_keeper::prepare_command::is_scratch(&kuvo_store::home::Home::new(home.to_owned())?)?
+    {
+        kuvo_store::files::write_atomic(
+            &home.join("run/route-inventory.json"),
+            &serde_json::to_vec(&dispatcher.route_inventory())?,
+        )?;
+    }
     if let Some(browser_tools) = browser_tools {
         browser_tools.attach(&dispatcher);
     }

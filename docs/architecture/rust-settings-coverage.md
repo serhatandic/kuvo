@@ -235,3 +235,26 @@ Size after the second slice: 207,162 non-test characters (Settings modules, disk
 Final size: 214,469 non-test characters of Settings/storage/migration source plus 22,556 added non-test characters in supporting Rust modules across the three slices (counting all additions, even replaced lines), a conservative 237,025 total. TS Settings modules alone: 212,700; including their old list storage, Git migration and Claude import: 243,810. This is 1.11× the TS pages alone, 0.97× the expanded reference, below the 1.2× target. Counts exclude leading indentation.
 
 6.1c size: the Settings modules (`kuvo_services/src/settings/*.rs`) are 201,154 non-test characters against 216,421 in the TypeScript `link/areas/settings*.ts`, counted the same way (leading indentation and line breaks left out): 0.93×. 6.1c added 2,392 (MCP 17,497 → 19,569 against TypeScript's 29,054, which also holds the sign-in flows of 4.7e).
+
+### Mac helper permission facts (desktop route audit, 11-27)
+
+`GET` and `POST kuvo/box/permissions` now use the helper's observation, not the
+resident's own OS permissions. A Mac asks the existing authenticated host
+interface to refresh on demand, for up to two seconds. The note is accepted
+only from a live process of the account that wrote it, with its recorded start
+time and age. A Darwin machine reports Files only, from the matching keeper's
+helper (or its watcher where no keeper is known); other machines say nothing
+applies. Not Now is serialized in `box/permissions-later.json` and cleared when
+that permission is reported allowed. No route grants OS permissions.
+
+`permissions.test.mjs` ports the reference helper tests for a machine with no
+helper, unknown/known Mac facts, an older helper with no Files observation,
+Not Now, a grant and later revocation, a note left by the wrong process, the
+fresh host read and fallback on an old host, and the machine keeper's identity
+and stale observation. Both residents passed four scenarios on Mac. The old
+Rust resident returned 404 for both initial cases. Rust uses the OS process
+start identity instead of inferring the start time from elapsed `ps` output,
+and creates a host client only for a Mac that uses it. No idle timer or process
+was added. The rest of the reference's permission fixture cases are covered by
+the same checks (invalid permission input, unavailable helper, stale identity);
+there is no live OS grant test in this route audit.
