@@ -39,6 +39,19 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+/// Antigravity's plan limits (Gemini's are read with the same sign-in): off. Google doesn't let
+/// other programs use an Antigravity sign-in to reach its services, so while this is off Kuvo
+/// doesn't read them (no token refresh, no call to Google, no question to a running Antigravity,
+/// no read of its sign-in files for them) and shows none, kept here or shared by another computer.
+/// Its conversations, its sign-in and Insights' history from its own logs are not plan limits.
+/// Isolated tests may turn it on (`KUVO_TEST_ANTIGRAVITY_LIMITS=1`).
+const ANTIGRAVITY_PLAN_LIMITS: bool = false;
+
+fn antigravity_plan_limits() -> bool {
+    let test = |name| std::env::var(name).as_deref() == Ok("1");
+    ANTIGRAVITY_PLAN_LIMITS || test("KUVO_TEST_PATH_ONLY") && test("KUVO_TEST_ANTIGRAVITY_LIMITS")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Provider {
     Claude,
@@ -426,6 +439,8 @@ pub struct Service {
     peer_book: Arc<Mutex<Book>>,
     remote_refresh: tokio::sync::broadcast::Sender<()>,
     local_refresh: tokio::sync::broadcast::Sender<Vec<String>>,
+    /// `ANTIGRAVITY_PLAN_LIMITS`, settled once when the resident starts.
+    antigravity: bool,
 }
 impl Service {
     pub fn new(
@@ -515,7 +530,17 @@ impl Service {
             peer_book: Arc::new(Mutex::new(peer_book)),
             remote_refresh: tokio::sync::broadcast::channel(8).0,
             local_refresh: tokio::sync::broadcast::channel(8).0,
+            antigravity: antigravity_plan_limits(),
         }
+    }
+    /// Whether Kuvo reads and shows this service's plan limits (`ANTIGRAVITY_PLAN_LIMITS`).
+    pub fn reads(&self, service: &Provider) -> bool {
+        self.antigravity || *service != Provider::Antigravity
+    }
+    #[cfg(test)]
+    pub(crate) fn with_antigravity_limits(mut self) -> Self {
+        self.antigravity = true;
+        self
     }
     pub fn reset_permissions(&self, allowed: BTreeMap<String, bool>) {
         *self.reset_permission.lock().expect("reset permissions") = allowed;

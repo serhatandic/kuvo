@@ -11,6 +11,8 @@ is in the thin app rather than kuvo_box). All have resident route specs.
 
 ## New boundary scenarios
 
+Antigravity's plan limits are off in Kuvo (`ANTIGRAVITY_PLAN_LIMITS` in `kuvo_services/src/usage/limits.rs`): its reader's cases below run with the test switch `KUVO_TEST_ANTIGRAVITY_LIMITS=1`.
+
 | Area | Scenario | Scope |
 |---|---|---|
 | Settings | `usage settings survive restart and stale changes do not replace them` | Both boxes |
@@ -23,7 +25,7 @@ is in the thin app rather than kuvo_box). All have resident route specs.
 | Demand | `a subscribed rail reads Codex logs without starting an app-server` | Rust-only design change |
 | Insights | `Insights catches up before first open and folds changed transcripts without double-counting` | Rust-only design change (supersedes first-slice demand-only index) |
 | Insights | `a portable transcript contributes its tokens and cache reads to Insights on either box` | Both boxes |
-| Limits | `the empty limits answer states every service and refresh state in the contract order` | Both boxes |
+| Limits | `the empty limits answer states every service and refresh state in the contract order` | Both boxes; intended difference: Rust leaves out `antigravity` while its plan limits are off |
 | Cache | `an unreadable accepted-limit cache cannot prevent the resident from opening or be overwritten` | Rust-only format guard |
 | Engine plans | `engine credential plans are read with their own sign-ins and display bounded counts and credits` | Rust reader with a loopback maker fixture; TS scratch bridges deliberately disable these provider calls |
 | Claude | `Claude Code answers its plan via its own demand-started control process` | Rust native fixture |
@@ -33,7 +35,9 @@ is in the thin app rather than kuvo_box). All have resident route specs.
 | Native Insights | `native Claude calls replace portable estimates without counting private logs or replays` | Both boxes; Rust append, restart and rewrite checks |
 | Limits peers | `two computers keep one account ring and never replace it with a peer’s older reset` | Two Rust residents through the real relay, local HTTP maker fixtures |
 | Resets | `reset routes refuse missing or unknown accounts without creating a spend` | Both boxes |
-| Standalone plans | `standalone Grok, Cursor and Antigravity read their own fixture accounts` | Rust CLI and loopback HTTP fixtures, including a fake Antigravity refill |
+| Standalone plans | `standalone Grok, Cursor and Antigravity read their own fixture accounts, the Antigravity switch on` | Rust CLI and loopback HTTP fixtures, including a fake Antigravity refill |
+| Antigravity off | `Antigravity’s plan limits are off: a full refresh asks Google and a running Antigravity nothing, and shows none` | Rust: stand-in Google server, an expired token with a refresh token, an owned running-server fixture; no request, row, ring or service; old Rust failed |
+| Antigravity off | `kept_and_shared_antigravity_limits_are_not_shown_while_the_switch_is_off` | Scoped Rust test: kept and shared rows, rail, notices, `plan_limits`, computers' plans and what this computer shares; old Rust failed |
 | SQLite projection cursor | `Insights decodes only changed SQLite transcript projections` | Real Rust transcript writer, watcher and query |
 | Price cache | `a_price_book_is_shared_until_a_catalog_file_changes` | Scoped Rust test |
 | Native log cursor | `usage_native_logs.rs` | Scoped Rust tests for append/partial-line/rewrite, Codex running state, Grok multi-model ticks |
