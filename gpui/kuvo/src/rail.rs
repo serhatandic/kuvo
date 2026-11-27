@@ -68,7 +68,8 @@ pub fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement 
             Area::Queue => workspace.queue_badge(cx),
             _ => 0,
         };
-        area_button(area, area == open, count, cx)
+        let draft_dot = crate::dot_draft::current(cx).and_then(|_| draft_area_dot(workspace, area, cx));
+        area_button(area, area == open, count, draft_dot, cx)
     });
     div()
         .id("rail")
@@ -85,28 +86,69 @@ pub fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement 
         .child(div().flex_1())
         .child(workspace.rings().clone())
         .child(
-            button("rail-help", IconName::Question, false, 0, cx)
+            button("rail-help", IconName::Question, false, 0, None, cx)
                 .tooltip(|_, cx| Tooltip::new("Help").build(cx))
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenHelp), cx)),
         )
-        .child(area_button(Area::Settings, open == Area::Settings, 0, cx))
+        .child(area_button(Area::Settings, open == Area::Settings, 0, None, cx))
         .into_any_element()
 }
 
-fn area_button(area: Area, selected: bool, waiting: usize, cx: &mut Context<Workspace>) -> AnyElement {
+fn draft_area_dot(workspace: &Workspace, area: Area, cx: &App) -> Option<crate::dot_draft::DotKind> {
+    use crate::dot_draft::DotKind;
+    match area {
+        Area::Bots => {
+            if workspace.waiting().bots > 0 {
+                return Some(DotKind::NeedsYou);
+            }
+            let unread = workspace.area_view(Area::Bots).is_some_and(|view| {
+                let crate::areas::Reading::Ready(bots) = view.read(cx).bots() else { return false };
+                bots.bots.iter().any(|bot| bot.now.state == kuvo_box::areas::BotState::Done)
+                    || bots.elsewhere.iter().any(|bot| bot.now.as_ref().is_some_and(|now| now.state == kuvo_box::areas::BotState::Done))
+                    || bots.groups.iter().any(|group| group.unread)
+            });
+            unread.then_some(DotKind::New)
+        }
+        Area::Sessions => {
+            let listing = workspace.listing();
+            if !listing.needs_you().is_empty() {
+                return Some(DotKind::NeedsYou);
+            }
+            let unread = listing.sessions().values().any(|facts| {
+                (facts.kind.is_project() || facts.kind.is_chat()) && !facts.is_archived() && facts.unread.is_some()
+            });
+            unread.then_some(DotKind::New)
+        }
+        Area::Queue => (workspace.queue_badge(cx) > 0).then_some(DotKind::NeedsYou),
+        _ => None,
+    }
+}
+
+fn area_button(area: Area, selected: bool, waiting: usize, draft_dot: Option<crate::dot_draft::DotKind>, cx: &mut Context<Workspace>) -> AnyElement {
     let (name, keys) = (area.name(), area.keys());
-    button(SharedString::from(format!("rail-{}", area.slug())), area.icon(), selected, waiting, cx)
+    let icon = if selected && crate::dot_draft::current(cx).is_some() {
+        area.icon_filled()
+    } else {
+        area.icon()
+    };
+    button(SharedString::from(format!("rail-{}", area.slug())), icon, selected, waiting, draft_dot, cx)
         // (Its id says whether it's open, so a tooltip from before doesn't linger: Zed's.)
         .tooltip(move |_, cx| Tooltip::new(name).shortcut(keys).build(cx))
         .on_click(cx.listener(move |this, _, window, cx| this.rail_pressed(area, window, cx)))
         .into_any_element()
 }
 
-fn button(id: impl Into<SharedString>, icon: IconName, selected: bool, waiting: usize, cx: &App) -> gpui::Stateful<gpui::Div> {
+fn button(id: impl Into<SharedString>, icon: IconName, selected: bool, waiting: usize, draft_dot: Option<crate::dot_draft::DotKind>, cx: &App) -> gpui::Stateful<gpui::Div> {
     let c = &cx.theme().colors;
     let (hover, selected_bg) = (c.hover, c.selected);
     let id: SharedString = id.into();
     let selector = id.to_string();
+    let draft = crate::dot_draft::current(cx);
+    let icon_color = if selected {
+        if draft.is_some() { c.text } else { c.icon_on }
+    } else {
+        c.icon
+    };
     div()
         .id(SharedString::from(format!("{id}-{}", if selected { "open" } else { "shut" })))
         .debug_selector(move || selector)
@@ -122,8 +164,9 @@ fn button(id: impl Into<SharedString>, icon: IconName, selected: bool, waiting: 
         .hover(move |s| s.bg(if selected { selected_bg } else { hover }))
         // The area open is told by its tile, not a heavier icon: its icon only steps up
         // (`icon_on`), with the same line as the rest (`kuvo_ui::icon::STROKE_PX`).
-        .child(Icon::new(icon).size(IconSize::Rail).color(if selected { c.icon_on } else { c.icon }))
-        .when(waiting > 0, |t| t.child(div().absolute().top(px(-3.)).right(px(-4.)).child(count_badge(waiting, cx))))
+        .child(Icon::new(icon).size(IconSize::Rail).color(icon_color))
+        .when_some(draft.zip(draft_dot), |t, (draft, kind)| t.child(crate::dot_draft::rail_dot(draft, kind, selected, cx)))
+        .when(draft.is_none() && waiting > 0, |t| t.child(div().absolute().top(px(-3.)).right(px(-4.)).child(count_badge(waiting, cx))))
 }
 
 // MARK: The rings
@@ -730,7 +773,11 @@ fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<
                 // On pace to run out before a window starts over (or used up), as the box says.
                 .children(shown.dot().and_then(|tone| tone_color(tone, cx)).map(|color| {
                     let selector = format!("ring-{ix}-dot");
-                    div().debug_selector(move || selector).absolute().top(px(-1.)).right(px(-1.)).size(px(8.)).rounded(radius::PILL).bg(c.background).flex().items_center().justify_center().child(div().size(px(5.)).rounded(radius::PILL).bg(color))
+                    if let Some(draft) = crate::dot_draft::current(cx) {
+                        crate::dot_draft::ring_dot(draft, selector, color, cx)
+                    } else {
+                        div().debug_selector(move || selector).absolute().top(px(-1.)).right(px(-1.)).size(px(8.)).rounded(radius::PILL).bg(c.background).flex().items_center().justify_center().child(div().size(px(5.)).rounded(radius::PILL).bg(color)).into_any_element()
+                    }
                 }))
                 // An agent's many accounts: how many, beside its one ring.
                 .children(shown.item.as_ref().and_then(|item| item.count).filter(|count| *count > 1).map(|count| {

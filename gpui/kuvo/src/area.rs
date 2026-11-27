@@ -60,6 +60,19 @@ impl Area {
         }
     }
 
+    pub fn icon_filled(self) -> IconName {
+        match self {
+            Area::Sessions => IconName::MessageFilled,
+            Area::Bots => IconName::BotFilled,
+            Area::Queue => IconName::QueueFilled,
+            Area::Computers => IconName::ComputerFilled,
+            Area::Settings => IconName::SettingsFilled,
+            Area::Insights => IconName::ChartFilled,
+            Area::Library => IconName::LibraryFilled,
+            Area::Marketplace => IconName::GridFilled,
+        }
+    }
+
     /// Its key, as its tooltip shows it.
     pub fn keys(self) -> &'static str {
         match self {

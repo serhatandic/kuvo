@@ -513,7 +513,11 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
             };
             let elsewhere = group.elsewhere;
             let trailing: Option<AnyElement> = if asking > 0 {
-                Some(div().debug_selector(move || format!("project-asking-{name}")).child(count_badge(asking, cx)).into_any_element())
+                let mark: AnyElement = match crate::dot_draft::current(cx) {
+                    Some(draft) => div().flex().items_center().justify_center().w(px(16.)).child(crate::dot_draft::row_dot(draft, crate::dot_draft::DotKind::NeedsYou, cx)).into_any_element(),
+                    None => count_badge(asking, cx).into_any_element(),
+                };
+                Some(div().debug_selector(move || format!("project-asking-{name}")).child(mark).into_any_element())
             } else if collapsed && working > 0 {
                 Some(
                     div()
@@ -744,6 +748,7 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
         .unwrap_or_else(|| "New Session".into());
     let running = facts.as_ref().is_some_and(Facts::is_running);
     let asked = facts.as_ref().is_some_and(|facts| facts.asked.is_some());
+    let unread = facts.as_ref().is_some_and(|facts| facts.unread.is_some());
     let pinned = facts.as_ref().is_some_and(Facts::is_pinned);
     let archived = facts.as_ref().is_some_and(Facts::is_archived);
     let unsent = workspace.is_unsent(id);
@@ -767,12 +772,18 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
         .unwrap_or_default();
     let show_actions = (is_hovered || menu_open || popover.is_some()) && !hover_buttons.is_empty();
 
+    let draft = crate::dot_draft::current(cx);
     let leading: AnyElement = if unsent {
         status_dot(c.danger).into_any_element()
     } else if running {
         spinner(SharedString::from(format!("spin-{section}-{id}")), IconSize::Nav, c.text_muted).into_any_element()
     } else if asked {
-        status_dot(c.accent).into_any_element()
+        match draft {
+            Some(draft) => crate::dot_draft::row_dot(draft, crate::dot_draft::DotKind::NeedsYou, cx),
+            None => status_dot(c.accent).into_any_element(),
+        }
+    } else if draft.is_some() && unread && !selected {
+        crate::dot_draft::row_dot(draft.unwrap(), crate::dot_draft::DotKind::New, cx)
     } else if pinned {
         Icon::new(IconName::Pin).size(IconSize::Nav).color(if selected { c.icon_on } else { c.text_faint }).into_any_element()
     } else {
@@ -1013,7 +1024,10 @@ fn needs_row(workspace: &mut Workspace, id: &str, asks: &str, cursor: bool, cx: 
             }
         }))
         .on_click(cx.listener(move |this, _, window, cx| this.open_session(&open, window, cx)))
-        .child(div().flex().flex_none().justify_center().w(IconSize::Nav.pixels()).pt(px(5.)).child(status_dot(c.accent)))
+        .child(div().flex().flex_none().justify_center().items_center().w(IconSize::Nav.pixels()).pt(px(5.)).child(match crate::dot_draft::current(cx) {
+            Some(draft) => crate::dot_draft::row_dot(draft, crate::dot_draft::DotKind::NeedsYou, cx),
+            None => status_dot(c.accent).into_any_element(),
+        }))
         .child(crate::areas::two_lines(title, div().truncate().text_role(TextRole::RowDetail).text_color(c.text_muted).child(detail), &c))
         .child(end);
 
