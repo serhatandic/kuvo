@@ -11,6 +11,7 @@ use std::{
 };
 
 mod artifacts;
+mod browser;
 mod check;
 mod counts;
 mod database;
@@ -215,6 +216,7 @@ fn prepare(
         clone(&release_plugin, &path, true)?;
     }
     let dropped = preferences::take(&source, &staging_disk, account, destination.root())?;
+    browser::take(&source, &staging_disk)?;
     let welcome = staging_disk.path("run/welcomed.json")?;
     if metadata(&welcome)?.is_none() {
         files::write_new(&welcome, br#"{"moved":true,"formatVersion":1}"#)?;
