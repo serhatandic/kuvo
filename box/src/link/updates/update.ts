@@ -151,6 +151,21 @@ export function localPack(manifest: BoxRelease): BoxRelease {
   return { ...manifest, pack };
 }
 
+// COMPAT(TypeScript bridge): goes once no TypeScript box can be handed a Rust release's compatibility pack.
+/** The Rust release a TypeScript box goes on to at the same version: one whose compatibility pack
+ * (its `pack`, which the deployed beta takes) is what this box runs, signed with a trusted key,
+ * launching Rust, with a different pack for this computer. Null for anything else: once Rust runs,
+ * Rust updates it. */
+export function goesOnToRust(boxes: string, keys: string[] = UPDATE_KEYS): BoxRelease | null {
+  try {
+    const manifest = verifyBoxes(boxes, keys);
+    const compatibility = (JSON.parse(Buffer.from(JSON.parse(boxes).manifest, "base64").toString("utf8")) as BoxRelease).pack.sha256;
+    const installed = installedPack();
+    return manifest.launch === "rust" && manifest.spreads === true && manifest.version === boxVersion()
+      && !!installed && compatibility === installed && manifest.pack.sha256 !== installed ? manifest : null;
+  } catch { return null; }
+}
+
 export function namesPack(manifest: BoxRelease, hash: string): boolean {
   return manifest.pack.sha256 === hash ||
     (manifest.launch === "rust" && Object.values(manifest.packs ?? {}).some(pack => pack?.sha256 === hash));
@@ -541,7 +556,8 @@ export async function update({ now = false, from, phase, expected, keys = UPDATE
     const ref = { version: manifest.version, sha256: manifest.pack.sha256 };
     if (expected && !sameRelease(ref, expected)) return { result: "waiting" };
     if (!from) noteUpdate({ latest: manifest.version, checked: clock() });
-    if (!newerVersion(manifest.version, before)) return { result: "current", version: before };
+    if (!newerVersion(manifest.version, before) && !(from && goesOnToRust(released.toString("utf8"), keys)))
+      return { result: "current", version: before };
     if (!from && !now && clock() - (Date.parse(manifest.released ?? "") || clock()) < RELEASE_AGE) {
       return { result: "waiting", version: manifest.version, message: "Automatic checks wait a few days after publication." };
     }
