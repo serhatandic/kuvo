@@ -4,6 +4,7 @@ const areas = new Map([
   ["permissions", "./permissions.test.mjs"],
   ["mentions", "./mentions.test.mjs"],
   ["subagents-panel", "./subagents-panel.test.mjs"],
+  ["names-titles", "./names-titles.test.mjs"],
   ["resident", "./resident.test.mjs"],
   ["peers", "./peers.test.mjs"],
   ["removal", "./removal.test.mjs"],

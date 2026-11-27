@@ -60,4 +60,10 @@ test("every desktop route and followed topic has a resident handler", { skip, ti
   const answer = await request(await box.ready(), "GET", "kuvo/setup/ready");
   assert.equal(answer.status, 200, answer.text);
   assert.equal(offShape("GET", "kuvo/setup/ready", answer), null);
+  const info = await request(await box.ready(), "GET", "kuvo/info");
+  assert.equal(info.status, 200, info.text);
+  for (const feature of ["git.status", "names.titles", "sessions.mentions", "work.subagents"]) {
+    assert.ok(info.json.features.includes(feature), `Missing gate feature ${feature}`);
+  }
+  assert.deepEqual(info.json.compatibility, { state: "open" });
 });

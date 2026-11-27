@@ -64,10 +64,6 @@
       "row": "6.3",
       "why": "Git settings and pull request prompt are served, but the commit-diff prompt route is missing."
     },
-    "names.titles": {
-      "row": "5.4",
-      "why": "Usage history has serviceTitles, but computers limitServices is always empty and Work account.title completeness is not proved."
-    },
     "plugins.search": {
       "row": "5.5",
       "why": "Old plugin search route missing; establish replacement Marketplace behavior/retirement."

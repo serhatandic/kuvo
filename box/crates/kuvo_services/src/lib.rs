@@ -1,5 +1,6 @@
 //! Usage, Library, artifacts, marketplace, settings, vault and project tools.
 
+pub mod account_names;
 pub mod artifacts;
 pub mod browser;
 pub mod config;
