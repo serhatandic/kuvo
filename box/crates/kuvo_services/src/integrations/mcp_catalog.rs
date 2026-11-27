@@ -99,7 +99,7 @@ pub fn register(routes: &mut Registry, config: ConfigPaths, setup: kuvo_setup::S
             Ok(RouteReply::json_as_kept::<200>(serde_json::to_value(mcp_catalog(&settings, &cat, cfg.is_mac)).unwrap_or_default()))
         }
     });
-    routes.register::<post_kuvo_mcp_catalog_id::Spec, _, _>(Access::Any, move |call| {
+    routes.register_method_only::<post_kuvo_mcp_catalog_id::Spec, _, _>(Access::Any, move |call| {
         let (cfg, cat, raw) = (config.clone(), cat_path.clone(), call.param("id").unwrap_or("").to_owned());
         let setup=setup.clone();
         let receipt=form_urlencoded::parse(call.request.path.split_once('?').map(|(_,q)|q).unwrap_or_default().as_bytes()).any(|(k,v)|k=="receipt"&&v=="1");

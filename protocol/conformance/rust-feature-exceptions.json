@@ -1,0 +1,144 @@
+{
+  "about": "Rust feature exceptions to the frozen TypeScript reference. Cut names are deliberately retired; pending names have an owning row and missing piece and must be resolved before row 9.1. Conditional names are absent only in the indicated fixture kind. Scenario skips are pending transfers, not passing cases.",
+  "cut": {
+    "accounts.credentials": "No desktop caller; Accounts uses its catalog.",
+    "agents.start": "Separate bridge start is retired: the resident owns the coding agents (rust-box.md §5).",
+    "approval.held": "Auto held-back option retired with Auto approval; legacy held refusal fields may still be read. Auto and its reviewer are postponed past 0.8 (rust-settings-coverage.md, 11-25).",
+    "approval.reviewer": "Auto approval reviewer removed with Auto approval. Auto and its reviewer are postponed past 0.8 (rust-settings-coverage.md, 11-25).",
+    "approval.seen": "Auto reviewer decisions seen acknowledgement retired with Auto approval. Auto and its reviewer are postponed past 0.8 (rust-settings-coverage.md, 11-25).",
+    "approval.stopped": "Auto reviewer handling of sandbox-stopped commands retired with Auto approval. Auto and its reviewer are postponed past 0.8 (rust-settings-coverage.md, 11-25).",
+    "box.appKeys": "Old Mac app key proof path; Swift app front is retired (rust-box.md §5).",
+    "box.rehome.run": "Old in-place app-folder move; migration runs once during installation (rust-box.md §5).",
+    "box.serve": "Old split-launch kept-for-client server; the resident and keeper own the server now (rust-box.md §5).",
+    "box.serve.mac": "Old split-launch Mac server and app-folder box, retired (rust-box.md §5).",
+    "computers.update": "Old SSH keep-up update action was deliberately left out; every Rust setup uses fleet update (rust-adding-coverage.md, Routes not served).",
+    "computers.update.here": "Old SSH keep-up update action was deliberately left out; every Rust setup uses fleet update (rust-adding-coverage.md, Routes not served).",
+    "computers.wipe-preparation": "Prepared removal choices intentionally left out (rust-adding-coverage.md).",
+    "config.apply": "No desktop caller of Also Apply; receipts are still recorded.",
+    "config.apply.from": "No desktop caller of the change-set/plan routes.",
+    "git.backups": "Old unreachable backup and restore routes; see rust-git-coverage.md.",
+    "hosts": "Retired Swift app phone-host front (rust-box.md §5).",
+    "mac": "Retired Swift app Mac front (rust-box.md §5).",
+    "machines": "Retired Swift app machine management front (rust-box.md §5).",
+    "named": "No desktop caller; the merged lists supply mentions.",
+    "phones.pair": "Phone app retired; desktop pairing is devices.pair (rust-box.md §5).",
+    "sandbox": "Sandbox and Auto approval are postponed past 0.8; compatibility reads can report unavailable, but the native sandbox feature is not offered (rust-settings-coverage.md, user decision 11-25).",
+    "sandbox.asks": "Sandbox and Auto approval are postponed past 0.8; compatibility reads can report unavailable, but the native sandbox feature is not offered (rust-settings-coverage.md, user decision 11-25).",
+    "sandbox.check": "Sandbox and Auto approval are postponed past 0.8; compatibility reads can report unavailable, but the native sandbox feature is not offered (rust-settings-coverage.md, user decision 11-25).",
+    "sandbox.needsYou": "Sandbox and Auto approval are postponed past 0.8; compatibility reads can report unavailable, but the native sandbox feature is not offered (rust-settings-coverage.md, user decision 11-25).",
+    "sandbox.opens": "Sandbox and Auto approval are postponed past 0.8; compatibility reads can report unavailable, but the native sandbox feature is not offered (rust-settings-coverage.md, user decision 11-25).",
+    "sandbox.report": "Sandbox and Auto approval are postponed past 0.8; compatibility reads can report unavailable, but the native sandbox feature is not offered (rust-settings-coverage.md, user decision 11-25).",
+    "sandbox.reviews.settled": "Settlement of Auto reviewer asks retired with Auto approval. Auto and its reviewer are postponed past 0.8 (rust-settings-coverage.md, 11-25).",
+    "sandbox.reviews.whole": "Auto reviewer whole asks projection retired with Auto approval. Auto and its reviewer are postponed past 0.8 (rust-settings-coverage.md, 11-25).",
+    "sandbox.words": "Sandbox and Auto approval are postponed past 0.8; compatibility reads can report unavailable, but the native sandbox feature is not offered (rust-settings-coverage.md, user decision 11-25).",
+    "sessions.agents": "Old engine-to-bridge conversion route has no desktop caller; agent conversations and carry are native (4.6).",
+    "sessions.glance": "No desktop caller.",
+    "setup.merge": "Setup merge was never offered; not ported (rust-box.md §5)."
+  },
+  "pending": {
+    "accounts.ended": {
+      "row": "4.7e",
+      "why": "Legacy ended-sign-in and forget routes missing; GPUI still calls forget, and OpenCode as an agent needs a replacement for that action."
+    },
+    "agents.voice": {
+      "row": "4.1b",
+      "why": "The old coding-agent voice capability is not registered by the resident."
+    },
+    "box.permissions": {
+      "row": "6.1",
+      "why": "Helper permission read and action route missing; GPUI calls it."
+    },
+    "box.permissions.list": {
+      "row": "6.1",
+      "why": "Helper permission list/words are missing with the permission route."
+    },
+    "box.uninstall": {
+      "row": "7.2",
+      "why": "Desktop uninstall HTTP route is absent; uninstall exists as a keeper CLI command."
+    },
+    "data.session-notes": {
+      "row": "2.4",
+      "why": "Session notes move with a conversation, but the read/change/delete routes are missing."
+    },
+    "git": {
+      "row": "6.3",
+      "why": "Changes/stage/unstage/discard/commit are served; git/show and git/commit-diff routes missing."
+    },
+    "git.changes.count": {
+      "row": "6.3",
+      "why": "POST kuvo/git/changes/count missing."
+    },
+    "git.status": {
+      "row": "6.3",
+      "why": "POST kuvo/git/status missing."
+    },
+    "git.words": {
+      "row": "6.3",
+      "why": "Git settings and pull request prompt are served, but the commit-diff prompt route is missing."
+    },
+    "names.titles": {
+      "row": "5.4",
+      "why": "Usage history has serviceTitles, but computers limitServices is always empty and Work account.title completeness is not proved."
+    },
+    "plugins.search": {
+      "row": "5.5",
+      "why": "Old plugin search route missing; establish replacement Marketplace behavior/retirement."
+    },
+    "projects": {
+      "row": "6.3",
+      "why": "GET/PUT/DELETE projects served, but GET kuvo/projects/events missing."
+    },
+    "projects.folders": {
+      "row": "6.3",
+      "why": "POST kuvo/sessions/:id/folders missing."
+    },
+    "providers.models": {
+      "row": "4.7e",
+      "why": "Provider model mutation route missing; OpenCode provider settings belong to its agent."
+    },
+    "sessions.mentions": {
+      "row": "4.6",
+      "why": "GET kuvo/sessions/:id/mentions missing; the desktop calls it."
+    },
+    "sessions.move": {
+      "row": "2.4",
+      "why": "Moves service exists, but old session-specific move route missing."
+    },
+    "sessions.read": {
+      "row": "4.1b",
+      "why": "POST kuvo/sessions/read missing; confirm native conversation/read acknowledgement."
+    },
+    "work.subagents": {
+      "row": "4.6",
+      "why": "GET kuvo/work/subagents/:session and events missing; desktop Subagents panel calls these."
+    }
+  },
+  "conditional": {
+    "devices.pair": {
+      "kinds": [
+        "machine",
+        "mac"
+      ],
+      "why": "Advertised only when this computer permits local pairing; route fixture is unpaired."
+    },
+    "box.rehome": {
+      "kinds": [
+        "machine"
+      ],
+      "why": "Mac sign-in transfer route only; an unpaired machine has no old Mac home."
+    },
+    "box.rehome.signIns": {
+      "kinds": [
+        "machine"
+      ],
+      "why": "Mac sign-in transfer only; a machine has no old Mac sign-ins."
+    }
+  },
+  "scenarios": {
+    "agents [machine] a bot of another of your computers in a group chat made here: listed with every field a bot here has": "Pending row 4.7's engine removal (stand-in engine seed); use the current peer/agent records.",
+    "approval [machine] this computer's approval: Full Access off until you confirm it, and whether your other computers may start work here": "Pending row 4.7's engine removal (stand-in engine seed); the old Auto-held expectation is retired and row 4.7 owns this fixture."
+  },
+  "differences": {
+    "MCP catalog install path with a completely unowned legacy settings home": "Without box/opencode.json, TypeScript checks ownership first and returns 409 for non-POST methods. Rust returns 404 because only POST names the install path; no released computer is left in this legacy unowned state after the switch (lead decision 11-27). Owned homes match."
+  }
+}

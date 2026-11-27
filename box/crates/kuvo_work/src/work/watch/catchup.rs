@@ -5,7 +5,7 @@
 //! it's looked at again (a few times, on a few starts). And answers given after their tool stopped
 //! waiting, told to their conversations as the box starts and every few minutes.
 
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use http::Method;
 use kuvo_engine::BotEngine;
@@ -413,12 +413,12 @@ pub(super) async fn work_sessions_as(engine: &BotEngine, archived: bool) -> Opti
         found.extend(listed.into_iter().filter(theirs));
     }
     // (The coding agents' conversations too: someone's work as the engine's are.)
-    let agents = engine
-        .agent_sessions()
-        .await
-        .into_iter()
-        .map(|(data, _)| data);
-    found.extend(agents.filter(theirs));
+    let agents = engine.agent_sessions().await;
+    // An imported conversation can still appear in OpenCode's old list. Its current
+    // agent record owns the address; don't count the old copy as another session.
+    let owned: HashSet<_> = agents.iter().filter_map(|(data, _)| data["id"].as_str()).collect();
+    found.retain(|data| data["id"].as_str().is_some_and(|id| !owned.contains(id)));
+    found.extend(agents.into_iter().map(|(data, _)| data).filter(theirs));
     let created = |data: &Value| data["time"]["created"].as_f64().unwrap_or(0.0);
     found.sort_by(|a, b| created(b).total_cmp(&created(a)));
     Some(found)

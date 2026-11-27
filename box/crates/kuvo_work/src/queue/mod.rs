@@ -25,5 +25,5 @@ pub use moves::transfer as move_transfer;
 pub use items::StartLink;
 
 /// What the sign-in routes answer: Settings › Accounts in one read.
-pub const SIGN_IN_FEATURES: &[&str] = &["accounts.catalog", "sign-in.return"];
+pub const SIGN_IN_FEATURES: &[&str] = &["accounts.catalog", "setup.ready", "sign-in.return"];
 pub use routes::{Network, Runtime, register};

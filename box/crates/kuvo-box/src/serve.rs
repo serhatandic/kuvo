@@ -1,5 +1,6 @@
 mod agents;
 mod found;
+mod features;
 mod library_artifacts;
 mod marketplace;
 mod usage;
@@ -23,7 +24,7 @@ use kuvo_protocol::{
     routes::{get_kuvo_info as info, types::GetKuvoInfoStatus200MacEngineState3 as EngineState},
 };
 use kuvo_server::{
-    Access, LineTiming, LocalOrigin, Refusal, Registry, Resident, RouteReply, Transport,
+    Access, LineTiming, LocalOrigin, Registry, Resident, RouteReply, Transport,
 };
 use serde_json::json;
 
@@ -131,6 +132,7 @@ pub async fn run(
         kind,
         devices.permits_local_pairing(),
         resident_agents.is_some(),
+        generation.to_string(),
     )?;
     let vault_machine = (kind != ComputerKind::Mac).then(|| roster.name.clone());
     let bot_name = roster.name.clone();
@@ -855,18 +857,7 @@ pub async fn run(
     routes.register::<info::Spec, _, _>(Access::Any, move |_| {
         let engine = engine.clone();
         let info = info.clone();
-        async move {
-            RouteReply::json_with::<200>(
-                engine_info(info, engine.state().await),
-                [
-                    ("serverGeneration", json!(generation)),
-                    ("serverBuild", json!(VERSION)),
-                ],
-            )
-            .map_err(|error| {
-                Refusal::new(http::StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
-            })
-        }
+        async move { Ok(RouteReply::json::<200>(engine_info(info, engine.state().await))) }
     });
     let dispatcher = routes.build(LineTiming::default());
     if let Some(browser_tools) = browser_tools {
@@ -1160,59 +1151,16 @@ fn info(
     kind: ComputerKind,
     permits_pairing: bool,
     agent_accounts: bool,
+    generation: String,
 ) -> Result<info::Status200, Box<dyn std::error::Error>> {
     let chats = home.join("chats");
     fs::create_dir_all(&chats)?;
     let is_mac = kind == ComputerKind::Mac;
-    // Advertise the implemented routes while the desktop remains behind its update gate.
-    let mut features = vec![
-        "info",
-        "line",
-        "engine.restart",
-        "box.backups.status",
-        "box.atWork",
-        found::FEATURE,
-    ];
-    if !is_mac {
-        features.push("browser");
-        features.push("browser.view");
-        features.push("engine.start");
-    }
-    features.extend_from_slice(kuvo_peers::routes::FEATURES);
-    features.extend_from_slice(kuvo_engine::FEATURES);
-    features.push(kuvo_peers::memory_read::FEATURE);
-    features.push(kuvo_peers::owner_read::FEATURE);
-    features.extend_from_slice(&["browser.data", "browser.data.never"]);
-    features.extend_from_slice(kuvo_services::files::FEATURES);
-    features.extend_from_slice(kuvo_services::git::FEATURES);
-    features.extend_from_slice(kuvo_services::artifacts::FEATURES);
-    features.extend_from_slice(kuvo_services::library::FEATURES);
-    features.extend_from_slice(kuvo_services::programs::FEATURES);
-    features.extend_from_slice(kuvo_services::integrations::FEATURES);
-    features.extend_from_slice(kuvo_services::skills::FEATURES);
-    features.extend_from_slice(kuvo_services::settings::FEATURES);
-    features.extend_from_slice(kuvo_services::marketplace::FEATURES);
-    features.extend_from_slice(kuvo_work::wakes::FEATURES);
-    features.extend_from_slice(kuvo_work::groups::FEATURES);
-    features.extend_from_slice(kuvo_work::asks::FEATURES);
-    features.extend_from_slice(kuvo_work::queue::SIGN_IN_FEATURES);
-    features.push("shell.stop");
-    features.push("usage.settings");
-    if permits_pairing {
-        features.push("devices.pair");
-    }
-    if agent_accounts {
-        features.extend([
-            "agents.accounts",
-            "btw",
-            "btw.choices",
-            "btw.threads",
-            "btw.threads.events",
-            "moves.agents",
-        ]);
-    }
+    let features = features::advertised(is_mac, permits_pairing, agent_accounts);
     let mut answer = json!({
         "kind": if is_mac { "mac" } else { "machine" },
+        "serverGeneration": generation,
+        "serverBuild": VERSION,
         "name": name,
         "features": features,
         "compatibility": compatibility(&features),

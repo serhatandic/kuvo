@@ -643,6 +643,7 @@ pub struct OfferedModels {
     pub signed_out: BTreeSet<String>,
     pub engine: Option<bool>,
     pub agents: Option<bool>,
+    pub agents_listing: bool,
 }
 
 pub struct SettingsModel {
@@ -734,6 +735,7 @@ impl Engine {
             signed_out,
             engine: lease.is_some().then_some(catalog.is_some()),
             agents: self.agent_models.is_some().then_some(agents.is_some()),
+            agents_listing: agents.as_ref().is_some_and(|catalog| !catalog.listing().is_empty()),
         }
     }
 }

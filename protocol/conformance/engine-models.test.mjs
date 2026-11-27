@@ -712,3 +712,39 @@ test("provider refresh refuses unavailable catalogs and engines without closing 
   assert.equal(unavailable.status, 503, unavailable.text);
   assert.match(unavailable.json.message, /engine isn't running/i);
 });
+
+// First run uses the same model offering and account state as Settings, but may not treat an
+// unread side as ready. The stand-in has no separate coding-agent bridge on the TS reference.
+test("first run knows a free model is not an account and a plan's ended sign-in needs attention", { timeout: 45000 }, async t => {
+  const { computer } = await bench(t);
+  const free = await computer("first-run-free");
+  const paid = await computer("first-run-paid");
+  const zen = { providerID: "opencode", id: "free", name: "Zen Free", cost: { input: 0, output: 0 } };
+  for (const here of [free, paid]) {
+    here.engine.providers.push({ id: "opencode" });
+    here.engine.models.push(zen);
+  }
+  paid.engine.providers.push({ id: "github-copilot" });
+  paid.engine.models.push({ providerID: "github-copilot", id: "paid", name: "Paid" });
+  paid.engine.integrations.push({ id: "github-copilot", name: "GitHub Copilot", methods: [{ type: "oauth", id: "device", label: "Sign in" }], connections: [{ type: "credential", id: "cred_1", method: "oauth", label: "Work" }] });
+  const route = "kuvo/setup/ready";
+  const freeRecord = await free.start().ready();
+  const freeReady = await request(freeRecord, "GET", route);
+  assert.equal(freeReady.status, 200, freeReady.text);
+  assert.equal(freeReady.json.ready, false);
+  assert.equal(freeReady.json.runs, false);
+  assert.deepEqual(freeReady.json.needsYou, []);
+  assert.ok(!freeReady.json.pending.includes("engine"));
+  const paidRecord = await paid.start().ready();
+  const paidReady = await request(paidRecord, "GET", route);
+  assert.equal(paidReady.status, 200, paidReady.text);
+  assert.equal(paidReady.json.runs, true);
+  assert.deepEqual(paidReady.json.needsYou, []);
+  assert.ok(!paidReady.json.pending.includes("engine"));
+  write(path.join(paid.home, "run", "ended-sign-ins.json"), JSON.stringify({ "github-copilot": "cred_1" }));
+  const ended = await request(paidRecord, "GET", route);
+  assert.equal(ended.status, 200, ended.text);
+  assert.equal(ended.json.ready, false);
+  assert.equal(ended.json.runs, true);
+  assert.deepEqual(ended.json.needsYou, ["github-copilot"]);
+});
