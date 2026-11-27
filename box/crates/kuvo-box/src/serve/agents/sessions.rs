@@ -605,6 +605,23 @@ impl AgentSessionSource for Inventory {
         Box::pin(async move { self.runs()?.interrupt_and(id.to_owned(), resume).await })
     }
 
+    fn asks<'a>(&'a self, id: &'a str) -> AgentCall<'a, (Vec<Value>, Vec<Value>)> {
+        Box::pin(async move {
+            let runs = self.runs()?;
+            let mut permissions = super::asks::cards(runs, id, false);
+            super::asks::with_sources(&self.store, id, &mut permissions).await;
+            Ok((permissions, super::asks::cards(runs, id, true)))
+        })
+    }
+
+    fn answer_ask<'a>(&'a self, id: &'a str, ask: &'a str, body: Value) -> AgentCall<'a, ()> {
+        Box::pin(async move { super::asks::answer(self.runs()?, id, ask, &body).await })
+    }
+
+    fn compact<'a>(&'a self, id: &'a str) -> AgentCall<'a, &'static str> {
+        Box::pin(async move { Ok(self.runs()?.compact(id.to_owned()).await?.as_str()) })
+    }
+
     fn has_message<'a>(&'a self, id: &'a str, message: &'a str) -> AgentCall<'a, bool> {
         Box::pin(async move {
             self.taken(id).await?;

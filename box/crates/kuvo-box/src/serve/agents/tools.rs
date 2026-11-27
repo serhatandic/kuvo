@@ -66,17 +66,6 @@ pub(in crate::serve) async fn relay(
             mac,
         )?);
         relay.set_native(server.clone());
-        if let Some(connection) = relay.engine_tools().await? {
-            let program = std::env::current_exe()?;
-            engine.set_own_tool_server(serde_json::json!({
-                "type":"local", "command":[program,"mcp"], "codemode":false,
-                "environment":{
-                    "KUVO_TOOL_RELAY":connection.url,
-                    "KUVO_TOOL_RELAY_KEY":connection.authorization,
-                    "KUVO_TOOL_TIMEOUT":connection.timeout.as_millis().to_string(),
-                }, "timeout":{"execution":connection.timeout.as_millis()}
-            }));
-        }
         Some(server)
     } else {
         None

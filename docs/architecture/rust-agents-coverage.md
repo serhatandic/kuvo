@@ -1264,8 +1264,8 @@ stand-in model (`opencode-model.mjs`).
   whenever it comes, turn or no turn (`opencode/titles.rs`). As a turn ends, the title is also
   read from OpenCode's session, in case the event went unheard (placeholders aside). On native
   Windows the title came after the turn's end; the turn's listener had stopped, so it was dropped.
-  The late-title case failed on the old code. A turn's tokens are the prompt answer's `usage`
-  (`Flavour::answers_usage`), not how full the context is.
+  The late-title case failed on the old code. A turn's tokens are what its steps said they
+  used (`session.step.ended`), not how full the context is.
 - **Light.** The app opened with no OpenCode conversation starts no OpenCode. Measured on debug
   builds, on a home holding a copy of this Mac's OpenCode database, after the app's opening
   requests (picker, conversation lists, accounts, feeds):

@@ -1,4 +1,4 @@
-mod agents;
+pub(crate) mod agents;
 mod found;
 mod features;
 mod library_artifacts;
@@ -10,7 +10,7 @@ mod usage_peers;
 use kuvo_os::timer_fires::{self, Timer};
 use std::{fs, path::Path, sync::Arc, time::UNIX_EPOCH};
 
-use kuvo_engine::{Engine, State, Timing};
+use kuvo_engine::{Engine, State};
 use kuvo_peers::{
     devices::Devices,
     lists::Local,
@@ -42,11 +42,7 @@ pub async fn run(
     };
     let generation = resident.record().generation;
     let port = resident.record().port;
-    let engine = Engine::new(
-        home.to_owned(),
-        std::env::vars_os().collect(),
-        Timing::default(),
-    )?
+    let engine = Engine::new(home.to_owned(), std::env::vars_os().collect())?
     .with_worktree_git(Arc::new(kuvo_services::git::WorktreeGit));
     let kind = if kuvo_setup::is_mac_home(home)? {
         ComputerKind::Mac
@@ -89,7 +85,7 @@ pub async fn run(
     let (tools, browser_tools) =
         agents::tools::relay(home, engine.clone(), kind == ComputerKind::Mac).await?;
     let feed = kuvo_agents::feed::Feed::default();
-    let opencode = agents::opencode_server(home, &tools);
+    let opencode = agents::opencode_server(home, std::env::vars_os().collect(), Some(&tools));
     let factories = agents::factories(home, &tools, &feed, opencode.clone()).await;
     let resident_agents = if factories.is_empty() {
         None
@@ -560,7 +556,7 @@ pub async fn run(
     kuvo_work::asks::Asks::new(home, asks_machine, engine.clone())
         .with_browser(browser.asks())
         .register(&mut routes);
-    agents::shells::register(shell_commands, engine.clone(), &mut routes);
+    agents::shells::register(shell_commands, &mut routes);
     let bots = kuvo_work::bots::Bots::new(
         kuvo_work::bots::Setting {
             home: home.to_owned(),
@@ -589,7 +585,6 @@ pub async fn run(
         kind == ComputerKind::Mac,
         home.join("bots"),
         integration_keys.clone(),
-        kuvo_work::bots::own_keys::reconnecting(engine.clone()),
     );
     let approvals = kuvo_work::approval::ApprovalService::new(
         kuvo_work::approval::Approvals::new(home, kind == ComputerKind::Mac),
@@ -611,7 +606,7 @@ pub async fn run(
             limits: limits.clone(),
             engine: engine_reader
                 .clone()
-                .map(|reader| (engine.clone(), reader, home.to_owned())),
+                .map(|reader| (reader, home.to_owned())),
         }),
     );
     if let Some(relay) = peers.relay_handle() {
@@ -657,7 +652,7 @@ pub async fn run(
         peers.bind_group_moves(Arc::new(groups.clone()));
         kuvo_work::groups::routes::register(&mut routes, groups);
     }
-    let bots_follow_engine = bots.follow_engine();
+    let bots_settled = bots.settle_at_start();
     usage::notices(&limits, work.notices.clone());
     work.register(&mut routes);
     let work_watch = work.watch();
@@ -680,7 +675,6 @@ pub async fn run(
         &limits,
         agent_shutdown.as_ref(),
         standalone_plans.as_ref(),
-        &engine,
         home,
     )
     .await;
@@ -689,23 +683,21 @@ pub async fn run(
         catch_up.replay_notices(kuvo_services::usage::limits::now());
     })
     .await;
-    let (verify_service, verify_agents, verify_readers, verify_engine, verify_home) = (
+    let (verify_service, verify_agents, verify_readers, verify_home) = (
         limits.clone(),
         agent_shutdown.clone(),
         standalone_plans.clone(),
-        engine.clone(),
         home.to_owned(),
     );
     kuvo_services::usage::limits::register(&mut routes, limits.clone(), move || {
-        let (service, agents, readers, engine, home) = (
+        let (service, agents, readers, home) = (
             verify_service.clone(),
             verify_agents.clone(),
             verify_readers.clone(),
-            verify_engine.clone(),
             verify_home.clone(),
         );
         async move {
-            usage::verify_sign_ins(&service, agents.as_ref(), readers.as_ref(), &engine, &home)
+            usage::verify_sign_ins(&service, agents.as_ref(), readers.as_ref(), &home)
                 .await;
         }
     });
@@ -737,16 +729,14 @@ pub async fn run(
     kuvo_services::usage::insights::register(&mut routes, insights.clone());
     let refresh_limits = limits.clone();
     let refresh_agents = agent_shutdown.clone();
-    let refresh_engine = engine.clone();
     let refresh_home = home.to_owned();
     kuvo_services::usage::limits::register_refresh(
         &mut routes,
         limits.clone(),
         move |selected, explicit| {
-            let (limits, agents, engine, reader, standalone, home) = (
+            let (limits, agents, reader, standalone, home) = (
                 refresh_limits.clone(),
                 refresh_agents.clone(),
-                refresh_engine.clone(),
                 engine_reader.clone(),
                 standalone_plans.clone(),
                 refresh_home.clone(),
@@ -766,7 +756,7 @@ pub async fn run(
                     false
                 };
                 let engine_failed = if let Some(reader) = reader {
-                    usage::refresh_engine(limits, engine, reader, home, selected, explicit).await
+                    usage::refresh_engine(limits, reader, home, selected, explicit).await
                 } else {
                     false
                 };
@@ -824,7 +814,6 @@ pub async fn run(
         kuvo_store::home::Home::new(home.to_owned())?,
         account.clone(),
         updates.as_ref(),
-        engine.clone(),
     );
     vault.register(&mut routes);
     #[cfg(target_os = "macos")]
@@ -1020,7 +1009,7 @@ pub async fn run(
         }
     }
     firing.stop().await;
-    bots_follow_engine.abort();
+    bots_settled.abort();
     bots_held.inspect(tokio::task::JoinHandle::abort);
     approvals_kept.abort();
     insights_watch.abort();

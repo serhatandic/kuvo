@@ -11,7 +11,7 @@
 use kuvo_os::timer_fires::{self, Timer};
 use std::{path::PathBuf, time::Duration};
 
-use http::{Method, StatusCode};
+use http::StatusCode;
 use kuvo_engine::{BotEngine, Engine, LocalSessions, NoteEdits};
 use kuvo_protocol::routes::{
     get_kuvo_approval as here_get, get_kuvo_sessions_id_approval as session_get,
@@ -21,16 +21,13 @@ use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use serde_json::{Map, Value, json};
 
 use super::{Approval, Approvals, Kept, Rule, Unavailable};
-use crate::bots::{here::BotHere, reach::segment};
+use crate::bots::here::BotHere;
 
 const ALL: [Approval; 3] = [
     Approval::AskFirst,
     Approval::AcceptEdits,
     Approval::FullAccess,
 ];
-/// The most pages of 200 conversations the round reads: half a million.
-const MOST_PAGES: usize = 2500;
-const WAIT: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_secs(2);
 
 fn words(approval: Approval) -> (&'static str, &'static str) {
@@ -244,21 +241,13 @@ impl ApprovalService {
     }
 
     async fn session(&self, engine: &BotEngine, id: &str) -> Option<Found> {
-        let data = engine
-            .call(
-                Method::GET,
-                &format!("api/session/{}", segment(id)),
-                None,
-                WAIT,
-            )
-            .await
-            .ok()?;
+        let data = engine.session_data(id).await.ok()?;
         data["id"].is_string().then(|| self.found(data))
     }
 
     /// Sets a conversation's approval: its answer, or a status and why not.
     async fn set(&self, id: &str, wanted: Approval) -> Result<Value, Refusal> {
-        let engine = self.engine.bot_engine().await.ok_or_else(|| {
+        let engine = self.engine.bot_engine().ok_or_else(|| {
             Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running.")
         })?;
         let Some(at) = self.session(&engine, id).await else {
@@ -301,90 +290,63 @@ impl ApprovalService {
     /// an approval whose rules aren't made from them as they are now, too. Whether every one is so.
     async fn reapply(&self, engine: &BotEngine, settings: bool) -> bool {
         let mut done = true;
-        let mut query = Some("limit=200&order=desc".to_owned());
-        let mut pages = 0;
-        while let Some(asked) = query.take() {
-            if pages >= MOST_PAGES {
-                return false;
-            }
-            pages += 1;
-            let Ok(page) = engine
-                .call_whole(Method::GET, &format!("api/session?{asked}"), WAIT)
-                .await
-            else {
-                return false;
+        let listed = newest_first(engine).await;
+        let mut rewrites = Vec::new();
+        for data in &listed {
+            let Some(id) = data["id"].as_str() else {
+                continue;
             };
-            let listed = page["data"].as_array().cloned().unwrap_or_default();
-            let mut rewrites = Vec::new();
-            for data in &listed {
-                let Some(id) = data["id"].as_str() else {
-                    continue;
-                };
-                let kept = &data["metadata"]["kuvo"]["approval"];
-                let parent = data["parentID"]
-                    .as_str()
-                    .is_some_and(|parent| !parent.is_empty());
-                if parent && kept.is_null() {
-                    continue;
-                }
-                let at = self.found(data.clone());
-                // (A bot's from before there were approvals is the bots' to adopt, in its turn.)
-                if at.bot && kept.is_null() {
-                    continue;
-                }
-                let now = self.of(&at);
-                let remade = settings && now.stored && self.change_for(&at, now.approval).is_some();
-                let special = kept == "auto" || kept == "fullAccess";
-                if !remade && !special && !now.pending {
-                    continue;
-                }
-                if !remade
-                    && (if now.stored {
-                        now.applied == Some(now.effective)
-                            && !self.approvals.made_before(&rules_of(data), now.effective)
-                    } else {
-                        !(at.bot || now.pending)
-                    })
-                {
-                    continue;
-                }
-                rewrites.push((id.to_owned(), remade));
+            let kept = &data["metadata"]["kuvo"]["approval"];
+            let parent = data["parentID"]
+                .as_str()
+                .is_some_and(|parent| !parent.is_empty());
+            if parent && kept.is_null() {
+                continue;
             }
-            for (id, remade) in rewrites {
-                // (As it is now: what a client set since the list was read stays.)
-                let Some(fresh) = self.session(engine, &id).await else {
-                    done = false;
-                    continue;
-                };
-                let ok = if remade {
-                    self.remake(engine, &fresh).await
+            let at = self.found(data.clone());
+            // (A bot's from before there were approvals is the bots' to adopt, in its turn.)
+            if at.bot && kept.is_null() {
+                continue;
+            }
+            let now = self.of(&at);
+            let remade = settings && now.stored && self.change_for(&at, now.approval).is_some();
+            let special = kept == "auto" || kept == "fullAccess";
+            if !remade && !special && !now.pending {
+                continue;
+            }
+            if !remade
+                && (if now.stored {
+                    now.applied == Some(now.effective)
+                        && !self.approvals.made_before(&rules_of(data), now.effective)
                 } else {
-                    self.settle(engine, &fresh).await
-                };
-                done &= ok;
-            }
-            if listed.len() == 200
-                && let Some(next) = page["cursor"]["next"].as_str()
+                    !(at.bot || now.pending)
+                })
             {
-                query = Some(format!("limit=200&cursor={}", segment(next)));
+                continue;
             }
+            rewrites.push((id.to_owned(), remade));
+        }
+        for (id, remade) in rewrites {
+            // (As it is now: what a client set since the list was read stays.)
+            let Some(fresh) = self.session(engine, &id).await else {
+                done = false;
+                continue;
+            };
+            let ok = if remade {
+                self.remake(engine, &fresh).await
+            } else {
+                self.settle(engine, &fresh).await
+            };
+            done &= ok;
         }
         done
     }
 
     /// The newest conversations a client made that still wait for their approval, each adopted.
     async fn adopt_pending(&self, engine: &BotEngine) {
-        let Ok(page) = engine
-            .call_whole(
-                Method::GET,
-                "api/session?limit=20&order=desc&parentID=null",
-                WAIT,
-            )
-            .await
-        else {
-            return;
-        };
-        for data in page["data"].as_array().into_iter().flatten() {
+        let listed = newest_first(engine).await;
+        let top = listed.iter().filter(|data| data["parentID"].is_null()).take(20);
+        for data in top {
             let Some(id) = data["id"].as_str() else {
                 continue;
             };
@@ -442,7 +404,7 @@ impl ApprovalService {
                     let settings = json!(service.approvals.permissions_here()).to_string();
                     let changed =
                         last.as_ref() != Some(&now) || settings_made.as_ref() != Some(&settings);
-                    if let Some(engine) = service.engine.running_bot_engine().await {
+                    if let Some(engine) = service.engine.bot_engine() {
                         if changed
                             && service
                                 .reapply(&engine, settings_made.as_ref() != Some(&settings))
@@ -494,7 +456,7 @@ impl ApprovalService {
                 }
                 service.approvals.allow_full_access(full);
                 // What had it, or was held from it, comes to what it can be now at once.
-                if let Some(engine) = service.engine.running_bot_engine().await {
+                if let Some(engine) = service.engine.bot_engine() {
                     service.reapply(&engine, false).await;
                 }
                 Ok(RouteReply::json::<200>(typed(service.here())?))
@@ -505,7 +467,7 @@ impl ApprovalService {
             let service = service.clone();
             async move {
                 let id = id_from(call.param("id"))?;
-                let engine = service.engine.bot_engine().await.ok_or_else(|| {
+                let engine = service.engine.bot_engine().ok_or_else(|| {
                     Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running.")
                 })?;
                 let at = service.session(&engine, &id).await.ok_or_else(|| {
@@ -563,4 +525,12 @@ fn id_from(param: Option<&str>) -> Result<String, Refusal> {
 fn typed<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Refusal> {
     serde_json::from_value(value)
         .map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
+}
+
+/// The conversations here, the latest changed first.
+async fn newest_first(engine: &BotEngine) -> Vec<Value> {
+    let mut listed: Vec<Value> = engine.agent_sessions().await.into_iter().map(|(data, _)| data).collect();
+    let updated = |data: &Value| data["time"]["updated"].as_f64().unwrap_or(0.0);
+    listed.sort_by(|a, b| updated(b).total_cmp(&updated(a)));
+    listed
 }

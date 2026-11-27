@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { boxBinary, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, until, write } from "./adapter.mjs";
+import { agentsOn } from "./acp.mjs";
 import { standInEngine } from "./engine.mjs";
 import { routeFixtures, seed } from "./fixtures.mjs";
 import { filled, mismatch, offShape, pathIn, unnamed } from "./match.mjs";
@@ -17,6 +18,18 @@ const files = [...fs.readdirSync(vectors).filter(name => name.endsWith(".json"))
 const binary = boxBinary();
 const rustExceptions = readJSON(new URL("./rust-feature-exceptions.json", import.meta.url));
 const isOurs = (only, kind) => only === undefined || only === kind;
+// Scenarios that watch what the stand-in engine was sent: the Rust box has no engine, and each
+// is proven on agent conversations where it says.
+const onAgents = new Map([
+  ["what Edit Bot changes reaches the bot's conversation: its name, personality and model",
+    "The Rust box has no engine: a bot's conversation renamed and told who it is is agents-bots' (its agent's session.json and instructions)."],
+  ["Wake Up Now sends it to the conversation as its time would, and takes a one-off off the schedule",
+    "The Rust box has no engine: Wake Up Now reaching a conversation is agents-opencode's (\"its wake-ups are its own\")."],
+  ["what can't answer now: an account's paid models and one model held, until its account changes or a session on it answers",
+    "The Rust box hears credential and turn events from OpenCode's own server, which this stand-in isn't (rust-engine-coverage.md, a gap)."],
+  ["a provider's models asked of again",
+    "The Rust box asks OpenCode's own server, which this stand-in isn't: Refresh Models on it is agents-opencode-models'."],
+]);
 
 // An area of the Rust plan that spans more than one fixture.
 const groups = new Map([["bots", ["bots.json", "wakes.json"]]]);
@@ -30,7 +43,8 @@ test("routes", { concurrency: 3 }, async t => {
     for (const scenario of readJSON(source).scenarios) {
       for (const kind of ["machine", ...(macFiles.has(file) ? ["mac"] : [])]) {
         const name = `${file.slice(0, -5)} [${kind}] ${scenario.name}`;
-        const skip = !isOurs(scenario.only, kind) ? scenario.why : binary.typescript ? referenceGaps.get(name) : rustExceptions.scenarios[name];
+        const skip = !isOurs(scenario.only, kind) ? scenario.why
+          : binary.typescript ? referenceGaps.get(name) : rustExceptions.scenarios[name] ?? onAgents.get(scenario.name);
         runs.push(t.test(name, { skip, timeout: 60000 }, t => run(t, scenario, kind, file === "features.json")));
       }
     }
@@ -58,6 +72,8 @@ async function run(t, scenario, kind, features) {
   if (!mac && !scenario.steps.some(step => step.given?.peers)) {
     write(path.join(root, ".kuvo-code-adding"), "");
   }
+  // (The Rust box has no engine: its conversations are the scripted Grok's, its coding agent here.)
+  if (!binary.typescript) Object.assign(env, agentsOn(home, env).env);
   const { fixtures, vars } = routeFixtures({ binary, home, root, env, engine, children });
   // The old runner injected this name. The resident announces the computer's actual hostname.
   vars.computer = os.hostname();
@@ -139,6 +155,23 @@ async function run(t, scenario, kind, features) {
         assert.notEqual(value, undefined, `${where}: nothing at ${dotted} to save as ${name}`);
         vars[name] = value;
       }
+    } else if (step.engineGot && !binary.typescript) {
+      // (The Rust box has no engine: what it was to be sent is looked for where the conversation
+      // keeps it, the coding agents' store.)
+      const wanted = filled(step.engineGot, vars);
+      const [, id, action] = wanted.path.match(/^\/api\/session\/([^/]+)(?:\/(\w+))?$/) ?? [];
+      const folder = id && path.join(home, "agents", "sessions", id);
+      const kept = () => {
+        if (wanted.method === "PATCH" && !action) return [readJSON(path.join(folder, "session.json"))];
+        if (wanted.method === "POST" && action === "prompt") {
+          const rows = fs.existsSync(path.join(folder, "messages.json")) ? readJSON(path.join(folder, "messages.json")) : [];
+          return rows.filter(row => row.type === "user");
+        }
+        assert.fail(`${where}: the Rust box keeps no ${wanted.method} ${wanted.path}`);
+      };
+      const found = () => kept().find(each => mismatch(wanted.json ?? {}, each, "kept") === null);
+      await until(found, () => `${where}: ${wanted.method} ${wanted.path} isn't kept: ${JSON.stringify(kept()).slice(-1500)}\n`
+        + children.map(child => child.log?.() ?? "").join("\n").slice(-3000), 30000, 100);
     } else if (step.engineGot) {
       const wanted = filled(step.engineGot, vars);
       const last = () => engine.asked.findLast(each => each.method === wanted.method && each.path === wanted.path);

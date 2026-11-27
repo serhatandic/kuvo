@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, path::Path};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use http::{Method, StatusCode};
+use http::StatusCode;
 use http_body_util::BodyExt;
 use kuvo_protocol::routes::{
     get_kuvo_sessions_id_typed as offers, post_kuvo_sessions_id_draft as draft,
@@ -15,7 +15,7 @@ use kuvo_server::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::{Engine, LocalSessions, api, disk, models, send, sessions};
+use crate::{Engine, LocalSessions, disk, models, send, sessions};
 
 const KEEP_FOR: u64 = 60 * 60 * 1000;
 const KEEP_MOST: usize = 1000;
@@ -33,54 +33,26 @@ fn restore(status: StatusCode, message: &str, text: &str) -> Refusal {
 }
 
 async fn decision(engine: &Engine, session: &str, text: &str) -> Result<Value, Refusal> {
-    // A coding agent's conversation: sent, unless its agent needs a sign-in first.
-    if let Some((_, header)) = engine
+    // Sent, unless its agent needs a sign-in first.
+    let (_, header) = engine
         .agent_session(session)
         .await
         .map_err(|_| restore(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE, text))?
+        .ok_or_else(|| restore(StatusCode::NOT_FOUND, "There's no such conversation here.", text))?;
+    let model = header
+        .get("model")
+        .and_then(|model| serde_json::from_value::<models::ModelRef>(model.clone()).ok());
+    if let (Some(model), Some(source)) = (model, &engine.agent_models)
+        && let Ok(catalog) = source.catalog(false).await
+        && let Some(ready) = catalog.readiness(&model)
     {
-        let model = header
-            .get("model")
-            .and_then(|model| serde_json::from_value::<models::ModelRef>(model.clone()).ok());
-        if let (Some(model), Some(source)) = (model, &engine.agent_models)
-            && let Ok(catalog) = source.catalog(false).await
-            && let Some(ready) = catalog.readiness(&model)
-        {
-            return Ok(refused(text, &ready));
-        }
-        // (On one of OpenCode's models: as OpenCode says it runs.)
-        if let Some(Some(ready)) = models::agent_readiness(engine, session).await
-            && ready["refusal"].is_string()
-        {
-            return Ok(refused(text, &ready));
-        }
-        return Ok(json!({ "send": { "text": text, "quoted": true } }));
+        return Ok(refused(text, &ready));
     }
-    let lease = api::start(engine).await.map_err(|_| {
-        restore(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "The engine isn't running.",
-            text,
-        )
-    })?;
-    let session = engine
-        .call::<sessions::Session>(&lease, Method::GET, &sessions::path(session), None)
-        .await
-        .map_err(|error| {
-            if error.missing() {
-                restore(
-                    StatusCode::NOT_FOUND,
-                    "There's no such conversation here.",
-                    text,
-                )
-            } else {
-                restore(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE, text)
-            }
-        })?;
-    if let Some(model) = models::readiness(engine, Some(&lease), &session).await
-        && model["refusal"].is_string()
+    // (On one of OpenCode's models: as OpenCode says it runs.)
+    if let Some(Some(ready)) = models::agent_readiness(engine, session).await
+        && ready["refusal"].is_string()
     {
-        return Ok(refused(text, &model));
+        return Ok(refused(text, &ready));
     }
     Ok(json!({ "send": { "text": text, "quoted": true } }))
 }

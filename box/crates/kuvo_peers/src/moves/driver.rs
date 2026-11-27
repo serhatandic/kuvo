@@ -226,14 +226,10 @@ impl Driver {
             .ok_or_else(|| io::Error::other("Group chats aren't ready on this computer."))
     }
     async fn target(&self, lane: bool) -> Result<Session, kuvo_engine::MoveEngineError> {
-        if lane {
-            self.agents
-                .get()
-                .cloned()
-                .map(Session::Agent)
-                .ok_or(kuvo_engine::MoveEngineError::Unavailable)
-        } else {
-            self.engine.session_move().await.map(Session::Legacy)
+        // (Every conversation's the coding agents': an engine one, of another lane, is gone.)
+        match lane {
+            true => self.agents.get().cloned().map(Session::Agent).ok_or(kuvo_engine::MoveEngineError::Unavailable),
+            false => Err(kuvo_engine::MoveEngineError::Unavailable),
         }
     }
 

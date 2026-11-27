@@ -182,19 +182,8 @@ impl Wakes {
         if !folder::session_id(session) {
             return None;
         }
-        // (A coding agent's is found without starting the engine.)
-        let theirs = match self.inner.engine.agents_wake_engine() {
-            Some(agents) => agents.session(session).await.ok().flatten(),
-            None => None,
-        };
-        let agents = theirs.is_some();
-        let found = match theirs {
-            Some(found) => found,
-            None => {
-                let engine = self.inner.engine.wake_engine(true).await?;
-                engine.session(session).await.ok().flatten()?
-            }
-        };
+        let agents = self.inner.engine.agents_wake_engine()?;
+        let found = agents.session(session).await.ok().flatten()?;
         let folder = self.roots().sessions.join(session);
         kuvo_store::files::create_private_dirs(&folder).ok()?;
         fs::write(folder.join("session"), session).ok()?;
@@ -203,9 +192,9 @@ impl Wakes {
             .or(found["directory"].as_str())
             .unwrap_or_default();
         fs::write(folder.join("directory"), directory).ok()?;
-        if agents {
-            fs::write(folder.join("via"), "bridge").ok()?;
-        }
+        // (Every conversation's is the coding agents': said so for a box rolled back to one that
+        // reads it.)
+        fs::write(folder.join("via"), "bridge").ok()?;
         if found["metadata"]["kuvo.archived"] == Value::Bool(true) {
             fs::write(folder.join("paused"), "archived").ok()?;
         }
@@ -404,7 +393,7 @@ impl Wakes {
             self.hold_archived(session, archived);
             if archived
                 && given.get("stop") != Some(&Value::Bool(false))
-                && let Some(engine) = self.inner.engine.wake_engine(false).await
+                && let Some(engine) = self.inner.engine.agents_wake_engine()
                 && let Ok(Some(found)) = engine.session(session).await
                 && found["metadata"]["kuvo.archived"] == Value::Bool(true)
             {
@@ -538,25 +527,12 @@ impl Wakes {
         let Some(note) = kuvo_store::files::text_of(&folder.join("wakes").join(&wake.id)) else {
             return Err(empty(StatusCode::NOT_FOUND));
         };
-        let agents = text(&folder.join("via")).trim() == "bridge";
-        let engine = if agents {
-            self.inner.engine.agents_wake_engine().ok_or_else(|| {
-                refused(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "The coding agents are starting again. Try again in a moment.",
-                )
-            })?
-        } else {
-            self.inner.engine.wake_engine(true).await.ok_or_else(|| {
-                refused(StatusCode::SERVICE_UNAVAILABLE, "The engine isn’t running.")
-            })?
-        };
-        if let Some(directory) = kuvo_store::files::text_of(&folder.join("directory"))
-            && !directory.is_empty()
-            && !agents
-        {
-            engine.wait_for_tools(&directory).await;
-        }
+        let engine = self.inner.engine.agents_wake_engine().ok_or_else(|| {
+            refused(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The coding agents are starting again. Try again in a moment.",
+            )
+        })?;
         let summary = if letters(&wake.letters) {
             text(&folder.join("summaries").join(&wake.letters))
                 .trim()

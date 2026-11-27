@@ -9,7 +9,7 @@ use super::{
     AGENTS_DOWN, Bots,
     here::{BotHere, MOVING, change_description, plain_name_of},
     job::{given_job, given_job_fields, job_of, stamp, write_job},
-    kit::{NO_KIT, runs_with_agents},
+    kit::NO_KIT,
     list::limits_from,
     make::{bot_look, bot_model},
     reach,
@@ -287,29 +287,10 @@ impl Bots {
             let Some(model) = given.get("model").and_then(bot_model) else {
                 return no(400, "That isn’t a model.");
             };
-            if !same_model(Some(&model), described.get("model")) {
-                if runs_with_agents(Some(&model)) {
-                    if !here.agents && authorize.is_some() {
-                        return no(
-                            422,
-                            "Open the bot on its current computer to change to a coding-agent model.",
-                        );
-                    }
-                    if !here.agents {
-                        // (Carrying a conversation on to the coding agents is row 4.6's, not in
-                        // this box yet.)
-                        return no(503, AGENTS_DOWN);
-                    }
-                } else {
-                    let Some(engine) = self.inner.engine.bot_engine().await else {
-                        return no(503, "The engine isn’t running.");
-                    };
-                    if let Some(refused) =
-                        reach::sign_in_refusal(&engine, &model, self.here()).await
-                    {
-                        return no(422, refused);
-                    }
-                }
+            if !same_model(Some(&model), described.get("model"))
+                && self.inner.engine.bot_engine().is_none()
+            {
+                return no(503, AGENTS_DOWN);
             }
             changed.insert("model".into(), model);
         }
@@ -394,21 +375,8 @@ impl Bots {
             note_edited(&here.folder, &["work"], as_of.map(|as_of| as_of.times));
             return Ok(json!({ "bot": self.listed_one(id) }));
         }
-        let engine = if here.agents {
-            let engine = self.inner.engine.work_engine().await;
-            engine.agents_here().then_some(engine)
-        } else {
-            self.inner.engine.bot_engine().await
-        };
-        let Some(engine) = engine else {
-            return no(
-                503,
-                if here.agents {
-                    AGENTS_DOWN
-                } else {
-                    "The engine isn’t running."
-                },
-            );
+        let Some(engine) = self.inner.engine.bot_engine() else {
+            return no(503, AGENTS_DOWN);
         };
         // (Its approval kept first, for one from before there were approvals: what's said to it
         // next is the last its conversation hears of this change.)
@@ -494,14 +462,7 @@ impl Bots {
         };
         let here = self.here();
         let id = model["id"].as_str().unwrap_or_default();
-        let models = if runs_with_agents(Some(model)) {
-            reach::usable_agent_models(&self.inner.engine.work_engine().await).await
-        } else {
-            match self.inner.engine.bot_engine().await {
-                Some(engine) => reach::usable_models(&engine).await,
-                None => Vec::new(),
-            }
-        };
+        let models = reach::usable_agent_models(&self.inner.engine.work_engine()).await;
         let Some(listed) = reach::model_named(model, &models) else {
             if models.is_empty() {
                 return no(
@@ -567,11 +528,9 @@ impl Bots {
                 // (On Windows its coding agent's process keeps the folder it works in for as
                 // long as its conversation is open: that goes first, as it would go next.)
                 Err(error)
-                    if cfg!(windows)
-                        && here.agents
-                        && error.kind() == std::io::ErrorKind::PermissionDenied =>
+                    if cfg!(windows) && error.kind() == std::io::ErrorKind::PermissionDenied =>
                 {
-                    let engine = self.inner.engine.work_engine().await;
+                    let engine = self.inner.engine.work_engine();
                     engine.delete_agent_session(&here.session).await;
                     move_folder(&here.folder, &trashed).await
                 }
@@ -584,7 +543,7 @@ impl Bots {
         }
         // All it has elsewhere, noted as left before any of it is tried: a box that stops meanwhile
         // finishes it as it starts again.
-        let mut left = json!({"id": id, "session": here.session, "agents": here.agents, "groups": true, "conversation": true});
+        let mut left = json!({"id": id, "session": here.session, "groups": true, "conversation": true});
         self.note_left(id, Some(&left));
         let still = self.leave_behind(&mut left).await;
         self.note_left(id, still.then_some(&left));
@@ -601,14 +560,9 @@ impl Bots {
             left["groups"] = json!(!cleanup(id.to_owned()).await);
         }
         let session = left["session"].as_str().unwrap_or_default().to_owned();
-        if left["conversation"] == true && left["agents"] == true {
-            let engine = self.inner.engine.work_engine().await;
+        if left["conversation"] == true {
+            let engine = self.inner.engine.work_engine();
             let gone = engine.delete_agent_session(&session).await;
-            left["conversation"] = json!(!gone);
-        } else if left["conversation"] == true
-            && let Some(engine) = self.inner.engine.bot_engine().await
-        {
-            let gone = engine.delete_session(&session).await;
             left["conversation"] = json!(!gone);
         }
         left["groups"] == true || left["conversation"] == true

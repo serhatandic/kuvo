@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use http::{HeaderMap, Method, StatusCode};
+use http::{HeaderMap, StatusCode};
 use kuvo_protocol::routes::{
     get_kuvo_models_offered as offered, get_kuvo_sessions_models as route,
 };
@@ -226,7 +226,6 @@ struct Catalog {
 
 impl Catalog {
     async fn read(engine: &Engine, lease: &Lease, directory: &str) -> Option<Self> {
-        let client = &engine.upstream;
         let mut headers = HeaderMap::new();
         if !directory.is_empty() {
             headers.insert(
@@ -234,12 +233,11 @@ impl Catalog {
                 api::segment(directory).parse().ok()?,
             );
         }
-        let record = &lease.record;
         let (providers, models, accounts, fallback) = tokio::join!(
-            client.get_data::<Vec<Value>>(record, "api/provider", &headers, CATALOG_WAIT),
-            client.get_data::<Vec<Value>>(record, "api/model", &headers, CATALOG_WAIT),
-            client.get_data::<Vec<Value>>(record, "api/integration", &headers, CATALOG_WAIT),
-            client.get_data::<Value>(record, "api/model/default", &headers, CATALOG_WAIT),
+            lease.get_data::<Vec<Value>>("api/provider", &headers, CATALOG_WAIT),
+            lease.get_data::<Vec<Value>>("api/model", &headers, CATALOG_WAIT),
+            lease.get_data::<Vec<Value>>("api/integration", &headers, CATALOG_WAIT),
+            lease.get_data::<Value>("api/model/default", &headers, CATALOG_WAIT),
         );
         let raw = kept::Raw {
             providers: providers.ok()?,
@@ -594,45 +592,24 @@ async fn known_folder(engine: &Engine, list: &LocalSessions, text: &str) -> Opti
     None
 }
 
-enum PickerPlace {
-    Engine(Box<Session>),
-    Agents(String),
+/// The folder of the coding agent's conversation the picker is for.
+async fn picker_folder(engine: &Engine, id: &str) -> Result<String, Refusal> {
+    let source = engine.agent_models.as_ref().ok_or_else(gone)?;
+    match source.session_folder(id).await {
+        Ok(Some(folder)) => Ok(folder),
+        Ok(None) => Err(gone()),
+        Err(_) => Err(Refusal::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The coding agents on this computer aren't answering. Try again in a moment.",
+        )),
+    }
 }
 
-async fn picker_place(
-    engine: &Engine,
-    lease: Option<&Lease>,
-    id: &str,
-) -> Result<PickerPlace, Refusal> {
-    let mut unavailable = false;
-    // (A coding agent's first: OpenCode's own session for one of them has its ID too.)
-    if let Some(source) = &engine.agent_models {
-        match source.session_folder(id).await {
-            Ok(Some(folder)) => return Ok(PickerPlace::Agents(folder)),
-            Ok(None) => {}
-            Err(_) => unavailable = true,
-        }
-    }
-    if let Some(lease) = lease {
-        match engine
-            .call::<Session>(lease, Method::GET, &sessions::path(id), None)
-            .await
-        {
-            Ok(session) => return Ok(PickerPlace::Engine(Box::new(session))),
-            Err(error) => unavailable = unavailable || !error.missing(),
-        }
-    }
-    Err(if unavailable {
-        Refusal::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "The engine isn't answering. Try again in a moment.",
-        )
-    } else {
-        Refusal::new(
-            StatusCode::NOT_FOUND,
-            "This conversation is no longer available.",
-        )
-    })
+fn gone() -> Refusal {
+    Refusal::new(
+        StatusCode::NOT_FOUND,
+        "This conversation is no longer available.",
+    )
 }
 
 /// The models every client's picker offers here, the engine's and the coding agents', as their
@@ -812,7 +789,7 @@ async fn offer(
         ));
     }
     let place = match query("session") {
-        Some(id) => Some(picker_place(engine, lease.as_ref(), &id).await?),
+        Some(id) => Some(picker_folder(engine, &id).await?),
         None => None,
     };
     let folder = match (place.as_ref(), query("folder")) {
@@ -820,8 +797,7 @@ async fn offer(
         _ => None,
     };
     let directory = match &place {
-        Some(PickerPlace::Engine(session)) => session.directory(),
-        Some(PickerPlace::Agents(folder)) => folder,
+        Some(folder) => folder,
         None => folder.as_deref().and_then(Path::to_str).unwrap_or_default(),
     };
     let read_engine = async {
@@ -892,7 +868,7 @@ async fn offer(
             .map(|model| model.or_else(|| agents.as_ref().and_then(crate::AgentCatalog::first)))
     });
     let defaults = query("for").as_deref() == Some("defaults");
-    if defaults || matches!(place, Some(PickerPlace::Engine(_))) {
+    if defaults {
         models.retain(|model| {
             model["side"] == "engine"
                 && (!defaults || (model["retiring"] != true && model["hidden"] != true))
@@ -927,19 +903,6 @@ async fn offer(
     }
     if defaults || place.is_some() {
         answer["scoped"] = json!(true);
-    }
-    if let Some(PickerPlace::Engine(session)) = place
-        && !defaults
-    {
-        let note = if session
-            .notes()
-            .is_some_and(|notes| notes.get("bot").is_some_and(Value::is_string))
-        {
-            "To use a coding agent in this bot, change its model in Edit Bot."
-        } else {
-            "This conversation uses provider models. Start a new conversation to use a coding agent’s models."
-        };
-        answer["note"] = json!(note);
     }
     Ok((answer, json!(providers)))
 }
@@ -1072,39 +1035,17 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                     "Name the sessions: sessions=<id>,<id>… (200 at most).",
                 ));
             }
-            let lease = engine.opencode(Demand::Passive).await;
             let rows = futures_util::future::join_all(ids.into_iter().map(|id| {
-                let (engine, lease) = (&engine, &lease);
+                let engine = &engine;
                 async move {
-                    if let Some(answer) = agent_readiness(engine, &id).await {
-                        return Ok(answer.map(|answer| (id, answer)));
-                    }
-                    let Some(lease) = lease else {
-                        return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running."));
-                    };
-                    let session = match engine
-                        .call::<Session>(lease, Method::GET, &sessions::path(&id), None)
+                    agent_readiness(engine, &id)
                         .await
-                    {
-                        Ok(session) => session,
-                        Err(error) if error.missing() => return Ok(None),
-                        Err(_) => {
-                            return Err(Refusal::new(
-                                StatusCode::SERVICE_UNAVAILABLE,
-                                "The engine isn't answering. Try again in a moment.",
-                            ));
-                        }
-                    };
-                    Ok(readiness(engine, Some(lease), &session)
-                        .await
-                        .map(|answer| (session.id, answer)))
+                        .flatten()
+                        .map(|answer| (id, answer))
                 }
             }))
             .await;
-            let mut sessions = serde_json::Map::new();
-            for row in rows {
-                sessions.extend(row?);
-            }
+            let sessions: serde_json::Map<_, _> = rows.into_iter().flatten().collect();
             Ok(RouteReply::json::<200>(sessions::typed(
                 json!({ "sessions": sessions }),
             )?))

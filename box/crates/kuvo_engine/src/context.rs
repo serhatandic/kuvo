@@ -6,7 +6,7 @@ use http::HeaderMap;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::{Engine, launch::Record};
+use crate::lifetime::Lease;
 
 const DEADLINE: Duration = Duration::from_millis(1500);
 const MAX_TOKEN_COUNT: u64 = (1 << 53) - 1;
@@ -33,8 +33,8 @@ struct Limit {
 }
 
 pub(crate) async fn enrich(
-    engine: &Engine,
-    record: &Record,
+    engine: &crate::Engine,
+    lease: &Lease,
     path: &str,
     headers: &HeaderMap,
     session: &mut Map<String, Value>,
@@ -46,21 +46,19 @@ pub(crate) async fn enrich(
     {
         return;
     }
-    let client = &engine.upstream;
     let messages_path = format!("{path}/message?limit=8&order=desc");
     let read_messages = async {
         if session.get("revert").is_some_and(|value| !value.is_null()) {
             return Vec::new();
         }
-        client
-            .get_data::<Vec<Value>>(record, &messages_path, headers, DEADLINE)
+        lease.get_data::<Vec<Value>>(&messages_path, headers, DEADLINE)
             .await
             .unwrap_or_default()
     };
     // Decode each catalog entry independently so an incomplete entry cannot discard the rest.
     let (messages, models) = tokio::join!(
         read_messages,
-        client.get_data::<Vec<Value>>(record, "api/model", headers, DEADLINE),
+        lease.get_data::<Vec<Value>>("api/model", headers, DEADLINE),
     );
     let step = messages
         .iter()

@@ -28,7 +28,6 @@ mod proxy;
 mod queue;
 mod raw_prompts;
 mod receipt_index;
-mod release;
 mod search;
 mod send;
 mod session_list;
@@ -78,13 +77,13 @@ pub use external_asks::{
     ExternalReply, ExternalWaiting,
 };
 pub use launch::{agent_program, pinned_version};
-pub use lifetime::{Engine, EngineEvent, State, Timing};
+pub use lifetime::{Engine, EngineEvent, State};
 pub use queue::{WorkStopped, WorkStops};
 pub use queue::limit::{limit_reached, reset_time, resets_in};
 pub use model_preferences::{ModelStar, ModelStarSource, StarSave};
 pub use models::{ModelSpeed, OfferedModels, SettingsModel};
-pub use notes::{NoteEdits, NoteWriter};
-pub use opencode_server::{OpenCodeServer, ServerUse};
+pub use notes::NoteEdits;
+pub use opencode_server::{OpenCodeServer, Requests, SERVER_EXITED, ServerUse};
 pub use ownership::{
     ComputerKey, DeviceAccess, OwnedReply, OwnedRequest, OwnerAction, OwnerScope, PeerReply,
     SessionOwner, SessionOwnership, Submitter,
@@ -94,7 +93,7 @@ pub use search::{
 };
 pub use session_list::{Activity, ActivityState, ArchiveRevision, LocalSessions};
 pub use session_move::{
-    AgentMove, LetterDelivery, LetterPrompt, LetterText, LetterTiming, MoveEngineError, SessionMove,
+    AgentMove, LetterDelivery, LetterPrompt, LetterText, LetterTiming, MoveEngineError,
 };
 pub use start_session::{
     ParentLead, Permission as SessionPermission, RemoteLead, StartSteps, session_note,

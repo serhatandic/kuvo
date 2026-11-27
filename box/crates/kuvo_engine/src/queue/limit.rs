@@ -2,7 +2,6 @@ use kuvo_os::timer_fires::{self, Timer};
 use std::{io, path::Path, time::Duration};
 
 use futures_util::StreamExt;
-use http::Method;
 use jiff::Timestamp;
 use kuvo_store::time_labels::display_zone;
 pub use kuvo_store::time_labels::{reset_time, resets_in};
@@ -11,7 +10,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::{LimitStop, drain, inbox};
-use crate::{Engine, disk, lifetime::Demand, sessions};
+use crate::{Engine, disk};
 
 #[derive(Clone)]
 pub(super) struct Classifier {
@@ -114,7 +113,6 @@ pub(super) fn watch(engine: Engine, stop: CancellationToken) -> tokio::task::Joi
     tokio::spawn(async move {
         stop.run_until_cancelled(async {
             let mut changes = engine.queues.changes.subscribe();
-            let mut states = engine.states();
             let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
             let run = engine.home.join("run");
             files.set_targets(vec![run.join("queues.json"), run.join("fleet-engine-hold.json")], vec![(run.join("moves"), false), (run.join("waiting"), false)]);
@@ -130,7 +128,7 @@ pub(super) fn watch(engine: Engine, stop: CancellationToken) -> tokio::task::Joi
                         else { next = Some(next.map_or(reset, |at: u64| at.min(reset))); }
                     }
                 }
-                if !due.is_empty() && matches!(*states.borrow(), crate::State::Running { .. }) {
+                if !due.is_empty() {
                     futures_util::stream::iter(due)
                         .for_each_concurrent(8, |(session, reset)| {
                             let engine = &engine;
@@ -142,7 +140,6 @@ pub(super) fn watch(engine: Engine, stop: CancellationToken) -> tokio::task::Joi
                 }
                 tokio::select! {
                     changed = changes.changed() => if changed.is_err() { return; },
-                    changed = states.changed() => if changed.is_err() { return; },
                     _ = files.changed() => {},
                     _ = async { match next {
                         Some(at) => timer_fires::sleep(Timer::EngineQueueLimit, Duration::from_millis(at.saturating_sub(disk::now()).max(1))).await,
@@ -161,20 +158,13 @@ async fn release(engine: &Engine, session: &str, reset: u64) -> io::Result<()> {
     if !saved.limit_stop.as_ref().is_some_and(is_ours) || reset > disk::now() {
         return Ok(());
     }
-    let Ok(_admitted) = crate::session_move::admit_turn(engine, session, None).await else {
+    let Ok(_admitted) = crate::session_move::admit(engine, session, None).await else {
         return Ok(());
     };
     engine.queues.verify_waiting(&saved).await?;
-    let Some(lease) = engine.acquire(Demand::Passive).await else {
+    let Ok(Some(place)) = super::Place::agents(engine, session).await else {
         return Ok(());
     };
-    let info = engine
-        .call::<Value>(&lease, Method::GET, &sessions::path(session), None)
-        .await
-        .map_err(io::Error::other)?;
-    if info["id"] != session {
-        return Ok(());
-    }
     let saved = engine
         .queues
         .put(session, |state| {
@@ -188,17 +178,8 @@ async fn release(engine: &Engine, session: &str, reset: u64) -> io::Result<()> {
     if !saved.limit_stop.as_ref().is_some_and(is_ours) {
         return Ok(());
     }
-    let rows = inbox(engine, super::Target::Engine(&lease), session)
-        .await
-        .map_err(io::Error::other)?;
-    if drain(
-        engine,
-        super::Target::Engine(&lease),
-        session,
-        &saved,
-        &rows,
-    )
-    .await?
+    let rows = inbox(engine, place.target(), session).await.map_err(io::Error::other)?;
+    if drain(engine, place.target(), session, &saved, &rows).await?
     {
         engine
             .queues

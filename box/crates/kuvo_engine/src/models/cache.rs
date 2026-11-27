@@ -94,8 +94,8 @@ impl CatalogCache {
         refresh: bool,
     ) -> Lists {
         let key = Key {
-            pid: lease.record.pid,
-            port: lease.record.port,
+            pid: lease.run.pid,
+            port: lease.run.port,
             directory: directory.to_owned(),
         };
         let now = Instant::now();
@@ -176,7 +176,7 @@ async fn load(engine: &Engine, key: &Key, refresh: bool) -> Option<Catalog> {
     let lease = engine
         .opencode(Demand::Passive)
         .await
-        .filter(|lease| lease.record.pid == key.pid && lease.record.port == key.port)?;
+        .filter(|lease| lease.run.pid == key.pid && lease.run.port == key.port)?;
     if refresh {
         crate::model_refresh::revalidate_picker(engine, &lease, &key.directory).await;
     }
