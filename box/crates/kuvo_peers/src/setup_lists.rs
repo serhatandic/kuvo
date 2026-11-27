@@ -369,12 +369,9 @@ impl View {
         features.push("box.atWork");
         // (Edits held for a bot here are taken, its effort and its job's two fields too.)
         features.extend(["bots.held", "bots.effort", "bots.job-fields", "groups.seats"]);
-        features.push("data.queued-device-authority");
-        // A paired device's change for another computer's record is taken here for queue items
-        // only so far, so it's said once every area takes it; a test says it before then.
-        if std::env::var_os("KUVO_TEST_SCOPED_FORWARD").is_some() {
-            features.push("data.scoped-forward");
-        }
+        // (A paired device's change for a record kept here, sent on by another computer with its
+        // grant, is decided here once for its operation.)
+        features.extend(["data.queued-device-authority", "data.scoped-forward"]);
         // Peer-only capability: this computer keeps Library and Outputs copies until a change,
         // and marks them away from reach, not from the age of their content.
         features.extend([
@@ -901,6 +898,12 @@ impl ResidentPeers {
             ownership,
         )?);
         Ok(())
+    }
+
+    pub fn bind_group_moves(&self, groups: Arc<dyn crate::moves::GroupMovePort>) {
+        if let Some((moves, _)) = &self.transfers {
+            moves.bind_groups(groups);
+        }
     }
 
     pub async fn bind_agent_moves(&self, agents:crate::moves::AgentMoves)->io::Result<()> {

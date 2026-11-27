@@ -111,6 +111,10 @@ impl Groups {
         self.0.changed.send_modify(|version| *version += 1);
     }
 
+    pub(super) fn local_bot_exists(&self, id: &str) -> bool {
+        crate::bots::here::BotHere::read(&self.0.home.join("bots"), id).is_some()
+    }
+
     pub fn members(&self) -> Vec<Member> {
         view::members(&self.0.home, self.0.network.as_ref())
     }
@@ -263,7 +267,12 @@ impl Groups {
                 continue;
             }
             let local = crate::bots::here::BotHere::read(&self.0.home.join("bots"), bot).is_some();
-            let peer = self.0.network.as_ref().and_then(|network| network.bot(bot));
+            let peer = self
+                .0
+                .network
+                .as_ref()
+                .and_then(|network| network.bot(bot))
+                .filter(|peer| peer.takes_seats);
             if !local && peer.is_none() {
                 left.insert(bot.clone(), gone.clone());
                 continue;
@@ -320,6 +329,8 @@ impl Groups {
             .map(|member| (member.id.clone(), member.name.clone()))
             .collect();
         let zone = self.zone();
+        let settings = Settings::read(&self.0.home).unwrap_or_default();
+        let clock = super::memory::Clock::new(&zone, settings.locale.as_deref());
         let chats = snapshots
             .iter()
             .map(|snapshot| snapshot.kept.as_ref())
@@ -335,8 +346,13 @@ impl Groups {
             if let Some(network) = &self.0.network
                 && let Some(peer) = network.bot(&member.id)
             {
+                if !peer.takes_seats {
+                    continue;
+                }
                 for chat in chats.iter().filter(|chat| {
-                    chat.record.group.members.contains(&member.id) && !chat.messages.is_empty()
+                    chat.record.status == super::store::Status::Active
+                        && chat.record.group.members.contains(&member.id)
+                        && !chat.messages.is_empty()
                 }) {
                     let group = &chat.record.group;
                     let memory = super::peer::MemoryGiven {
@@ -353,11 +369,19 @@ impl Groups {
                                 .filter_map(|id| names.get(id).cloned())
                                 .collect(),
                         ),
-                        recap: Some(super::memory::recap(chat, &names, &zone)),
-                        transcript: Some(super::memory::transcript(chat, &names, &zone)),
+                        recap: Some(super::memory::recap(chat, &names, &clock)),
+                        transcript: Some(super::memory::transcript(chat, &names, &clock)),
                         time: chat.messages.last().map(|m| m.time.clone()),
                     };
-                    let _ = network.remember(peer.key, memory);
+                    // Don't send an older snapshot after source retirement
+                    // has removed its remote recap. The retired-source
+                    // operation holds this same lock while journaling forgets.
+                    let current = self.0.chats.read().await;
+                    if current.get(&group.id).is_some_and(|chat| {
+                        chat.snapshot().kept.record.status == super::store::Status::Active
+                    }) {
+                        let _ = network.remember(peer.key, memory);
+                    }
                 }
                 continue;
             }
@@ -365,7 +389,7 @@ impl Groups {
             else {
                 continue;
             };
-            if let Ok(text) = super::memory::remember(&bot, &chats, &names, &zone) {
+            if let Ok(text) = super::memory::remember(&bot, &chats, &names, &clock) {
                 let _ = self.0.seats.remember(&member.id, text).await;
             }
         }
@@ -499,6 +523,32 @@ impl Groups {
         self.changed();
         Ok(())
     }
+    /// Only the move driver's retired source calls this. A remote bot's
+    /// old-host recap is no longer authoritative; its seat is not touched.
+    /// Keep the held source available if the forget could not be journaled.
+    pub(super) async fn forget_old_peer_recaps(&self, id: &str) -> Result<(), changes::Error> {
+        let chats = self.0.chats.write().await;
+        let current = chats.get(id).ok_or_else(missing)?.snapshot();
+        if current.kept.record.status != super::store::Status::Held
+            || current.kept.record.restore_review
+        {
+            return Err(changes::Error {
+                status: http::StatusCode::CONFLICT,
+                message: "That chat is not held for its move.".into(),
+            });
+        }
+        if let Some(network) = &self.0.network {
+            for bot in &current.kept.record.group.members {
+                if let Some(peer) = network.bot(bot) {
+                    network
+                        .forget_memory(peer.key, bot, id)
+                        .map_err(unavailable)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub async fn release(&self, id: &str, operation: Option<String>) -> Result<(), changes::Error> {
         let chat = self.get(id).await?;
         let members = chat.snapshot().kept.record.group.members.clone();
@@ -530,6 +580,23 @@ impl Groups {
                 message: "This group belongs to another computer or is moving.".into(),
             });
         }
+        if !matches!(request, Request::Viewed) {
+            let fences = kuvo_peers::moves::BackupFences::read(&self.0.home.join("run"))
+                .map_err(unavailable)?;
+            let here = self
+                .0
+                .peers
+                .view()
+                .roster
+                .here
+                .map(|key| kuvo_wire::keys::encode(&key));
+            if !fences.permits(id, |key| here.as_deref() == Some(key)) {
+                return Err(changes::Error {
+                    status: http::StatusCode::CONFLICT,
+                    message: "That chat is moving.".into(),
+                });
+            }
+        }
         let deleting = matches!(request, Request::Delete);
         let editing = matches!(request, Request::Edit { .. });
         let chat = match self.get(id).await {
@@ -555,7 +622,9 @@ impl Groups {
             if let Some(network) = &self.0.network
                 && let Some(peer) = network.bot(bot)
             {
-                let _ = network.forget_memory(peer.key, bot, id);
+                if peer.takes_seats {
+                    let _ = network.forget_memory(peer.key, bot, id);
+                }
             } else {
                 let _ = super::memory::forget(&self.0.home, bot, id);
             }

@@ -247,6 +247,10 @@ impl Handle {
         self
     }
 
+    pub(crate) fn setup_id(&self) -> Option<String> {
+        (self.accepted)().id
+    }
+
     /// Read the durable move journal again before deciding where an effect can
     /// run. The accepted replacement is independent of the current live owner.
     pub fn scope(

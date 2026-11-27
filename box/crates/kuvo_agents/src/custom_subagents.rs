@@ -4,7 +4,7 @@
 
 use crate::{
     accounts::{AgentKind, Provider},
-    permissions::ConfigLocation,
+    permissions::{ConfigLocation, Effect, Rule},
     tool_relay::EngineApi,
 };
 use serde::{Deserialize, Serialize};
@@ -50,13 +50,6 @@ impl Model {
         }
         serde_json::from_value(value.clone()).ok()
     }
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct Rule {
-    action: String,
-    resource: String,
-    effect: String,
 }
 
 #[derive(Clone, Debug)]
@@ -228,9 +221,7 @@ fn wholly(rules: &[Rule], action: &str) -> bool {
         .iter()
         .rev()
         .find(|rule| crate::permissions::matches_glob(&rule.action, action))
-        .is_some_and(|rule| {
-            rule.resource == "*" && !matches!(rule.effect.as_str(), "allow" | "ask")
-        })
+        .is_some_and(|rule| rule.resource == "*" && rule.effect == Effect::Deny)
 }
 
 fn disallowed(rules: &[Rule]) -> Vec<&'static str> {
@@ -251,6 +242,8 @@ fn disallowed(rules: &[Rule]) -> Vec<&'static str> {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ClaudeSettings {
+    #[serde(skip)]
+    pub rules: BTreeMap<String, Vec<Rule>>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub agents: Map<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -286,6 +279,11 @@ impl Subagents {
             .collect();
         ClaudeSettings {
             agents,
+            rules: self
+                .agents
+                .iter()
+                .map(|agent| (agent.name.clone(), agent.rules.clone()))
+                .collect(),
             model: native(self.model.as_ref(), AgentKind::Claude).map(str::to_owned),
         }
     }

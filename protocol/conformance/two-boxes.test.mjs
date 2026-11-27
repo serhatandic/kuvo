@@ -157,6 +157,15 @@ test("each computer offers what can be done with it from here", { timeout: 12000
   assert.equal(onMember.Lab[1].label, "Unlink");
   assert.deepEqual(onMember.Studio[0], { id: "rename", label: "Rename" });
   assert.equal(onMember.Studio[1].removal.handOver, handOver);
+  // Rename, offered on the member, is made where the names are kept.
+  const studioKey = setup.you.key;
+  const renamed = await member("PATCH", `kuvo/computers/${studioKey}`, { name: "Studio Mini" }, { "x-kuvo-from": "mac" });
+  assert.equal(renamed.status, 200, renamed.text);
+  await until(async () => (await primary("GET", "kuvo/setup")).json.computers.find(peer => peer.key === studioKey)?.name === "Studio Mini",
+    "The main did not take the rename asked on the member.");
+  await offered(member, { Lab: ["rename", "remove"], "Studio Mini": ["rename", "remove"] });
+  assert.equal((await member("PATCH", `kuvo/computers/${studioKey}`, { name: "Studio" }, { "x-kuvo-from": "mac" })).status, 200);
+  await offered(primary, { Studio: ["rename", "remove"], Lab: ["rename", "remove"] });
   // Connect, on a computer that's away: asked once, it's being reached until it answers.
   const labKey = (await member("GET", "kuvo/setup")).json.you.key;
   await labRun.stop();

@@ -280,12 +280,17 @@ pub fn opened_file_stamp(file: &File) -> io::Result<crate::files::FileStamp> {
 pub fn remove_tree(path: &Path) -> io::Result<()> {
     use std::os::windows::fs::FileTypeExt;
 
-    let kind = fs::symlink_metadata(path)?.file_type();
-    if kind.is_symlink_dir() {
-        fs::remove_dir(path)
-    } else if kind.is_dir() {
-        fs::remove_dir_all(path)
-    } else {
-        fs::remove_file(path)
-    }
+    // Readers of a SQLite transcript may briefly hold a file without delete
+    // sharing. As for single-file retirement, retry within the platform's
+    // bounded sharing-error window, including partially removed trees.
+    retry(None, || {
+        let kind = fs::symlink_metadata(path)?.file_type();
+        if kind.is_symlink_dir() {
+            fs::remove_dir(path)
+        } else if kind.is_dir() {
+            fs::remove_dir_all(path)
+        } else {
+            fs::remove_file(path)
+        }
+    })
 }

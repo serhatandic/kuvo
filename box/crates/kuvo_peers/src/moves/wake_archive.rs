@@ -13,35 +13,102 @@ use tar::Entry;
 
 use super::session_files::checked_path;
 
-pub(super) fn measure(folder: &Path, limit: u64) -> io::Result<u64> {
+/// A source item that cannot be reproduced on the destination. Keep its own relative name
+/// through the bounded offer scan and the full archive scan, rather than parsing error text.
+#[derive(Debug)]
+pub(super) enum Odd {
+    Link(PathBuf),
+    Other(PathBuf),
+}
+impl Odd {
+    pub fn note(&self) -> &'static str {
+        match self {
+            Self::Link(_) => "Has a link that can’t move",
+            Self::Other(_) => "Has something that isn’t a file",
+        }
+    }
+    pub fn why(&self, name: &str) -> String {
+        let (path, problem) = match self {
+            Self::Link(path) => (path, "a link that wouldn’t work on another computer"),
+            Self::Other(path) => (path, "something that isn’t a file"),
+        };
+        format!(
+            "{name}’s folder has {problem} ({}), which can’t move to another computer. Remove it, then move {name}.",
+            path.display()
+        )
+    }
+}
+impl std::fmt::Display for Odd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.note())
+    }
+}
+impl std::error::Error for Odd {}
+
+enum Scan {
+    Complete(u64),
+    Bounded,
+    Odd(Odd),
+}
+fn scan(folder: &Path, limit: u64, most: usize) -> io::Result<Scan> {
     if !fs::symlink_metadata(folder)?.is_dir() {
         return Err(invalid_tree());
     }
     let root = folder.canonicalize()?;
     let mut pending = vec![folder.to_owned()];
     let mut bytes = 0u64;
-    while let Some(path) = pending.pop() {
-        let meta = fs::symlink_metadata(&path)?;
-        if meta.is_dir() {
-            for entry in fs::read_dir(path)? {
-                pending.push(entry?.path());
+    let mut looked = 0usize;
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(directory)? {
+            let path = entry?.path();
+            looked += 1;
+            if looked > most {
+                return Ok(Scan::Bounded);
             }
-        } else if meta.is_file() {
-            bytes = bytes.saturating_add(meta.len());
-            if bytes > limit {
-                return Err(io::Error::new(
-                    io::ErrorKind::FileTooLarge,
-                    "The move exceeds the bundle size limit.",
-                ));
+            let meta = fs::symlink_metadata(&path)?;
+            if meta.is_dir() {
+                pending.push(path);
+            } else if meta.is_file() {
+                bytes = bytes.saturating_add(meta.len());
+                if bytes > limit {
+                    return Err(io::Error::new(
+                        io::ErrorKind::FileTooLarge,
+                        "The move exceeds the bundle size limit.",
+                    ));
+                }
+            } else {
+                let relative = path
+                    .strip_prefix(folder)
+                    .map_err(|_| invalid_tree())?
+                    .to_owned();
+                if meta.is_symlink() {
+                    if fs::read_link(&path)
+                        .and_then(|to| check_relative(folder, &path, &to))
+                        .and_then(|()| resolve_inside(&root, &path))
+                        .is_err()
+                    {
+                        return Ok(Scan::Odd(Odd::Link(relative)));
+                    }
+                } else {
+                    return Ok(Scan::Odd(Odd::Other(relative)));
+                }
             }
-        } else if meta.is_symlink() {
-            check_relative(folder, &path, &fs::read_link(&path)?)?;
-            resolve_inside(&root, &path)?;
-        } else {
-            return Err(invalid_tree());
         }
     }
-    Ok(bytes)
+    Ok(Scan::Complete(bytes))
+}
+pub(super) fn first_odd(folder: &Path) -> io::Result<Option<Odd>> {
+    match scan(folder, u64::MAX, 50_000)? {
+        Scan::Odd(odd) => Ok(Some(odd)),
+        Scan::Complete(_) | Scan::Bounded => Ok(None),
+    }
+}
+pub(super) fn measure(folder: &Path, limit: u64) -> io::Result<u64> {
+    match scan(folder, limit, usize::MAX)? {
+        Scan::Complete(bytes) => Ok(bytes),
+        Scan::Odd(odd) => Err(io::Error::new(io::ErrorKind::InvalidData, odd)),
+        Scan::Bounded => Err(invalid_tree()),
+    }
 }
 
 pub(super) struct Staging<'a> {

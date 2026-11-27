@@ -8,20 +8,13 @@ use std::{
     time::Duration,
 };
 
-use kuvo_store::{
-    declarations::{self, Owner},
-    files,
-    format::ObjectFormat,
-    locks::OwnedLock,
-};
-use kuvo_wire::keys::encode;
+use kuvo_store::{files, format::ObjectFormat, locks::OwnedLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 
 const OWNED: ObjectFormat = ObjectFormat::additive("Owned data");
 const INDEX_BATCH: usize = 128;
-const INDEX_FILE: &str = "receipt-index-v1/move-addresses-v2.json";
+const INDEX_FILE: &str = "receipt-index-v1/move-addresses-v3.json";
 
 #[derive(Deserialize)]
 struct DraftFence {
@@ -42,7 +35,7 @@ struct Forward {
     area: String,
     record: String,
     #[serde(rename = "ref")]
-    reference: Option<Reference>,
+    reference: Option<crate::forward_ledger::Reference>,
 }
 
 #[derive(Deserialize)]
@@ -53,15 +46,10 @@ enum Submitter {
     Ssh { key: String },
 }
 
-#[derive(Deserialize)]
-struct Reference {
-    kind: String,
-    id: Option<String>,
-    queue: Option<String>,
-}
 
 enum Scope {
     Session { setup: String, id: String },
+    Group { setup: String, id: String },
     QueueItem { setup: String, id: String },
     Other,
 }
@@ -69,7 +57,8 @@ enum Scope {
 impl Scope {
     fn follows(&self, setup: &str, sessions: &[String], items: &[String]) -> bool {
         match self {
-            Self::Session { setup: family, id } => family == setup && sessions.contains(id),
+            Self::Session { setup: family, id } => family == setup && !id.starts_with("grp_") && sessions.contains(id),
+            Self::Group { setup: family, id } => family == setup && id.starts_with("grp_") && sessions.contains(id),
             Self::QueueItem { setup: family, id } => family == setup && items.contains(id),
             Self::Other => false,
         }
@@ -239,7 +228,7 @@ impl Index {
             .mutations
             .scan(&mutations, &mut left, |key, fields| {
                 Ok(match address(key, fields)? {
-                    Scope::Session { id, .. } | Scope::QueueItem { id, .. } => Some(id),
+                    Scope::Session { id, .. } | Scope::Group { id, .. } | Scope::QueueItem { id, .. } => Some(id),
                     Scope::Other => None,
                 })
             })?;
@@ -519,6 +508,7 @@ fn address(key: &str, fields: &Map<String, Value>) -> io::Result<Scope> {
             reference.kind.as_str(),
             "queueItems"
                 | "queueLabels"
+                | "conversations"
                 | "groupSettings"
                 | "sessionQueue"
                 | "sessionSchedules"
@@ -537,25 +527,10 @@ fn address(key: &str, fields: &Map<String, Value>) -> io::Result<Scope> {
     if origin {
         return Ok(Scope::Other);
     }
-    let scope = forward.reference.as_ref().and_then(|reference| {
-        declarations::data(&reference.kind)?
-            .owner
-            .owner(reference.queue.as_deref())
-    });
-    let policy = if forward
+    let policy = forward
         .reference
         .as_ref()
-        .is_some_and(|reference| reference.kind == "queueItems")
-    {
-        "forwardedQueueDecisions"
-    } else {
-        match scope {
-            Some(Owner::Primary) => "forwardedPrimaryDecisions",
-            Some(Owner::SessionComputer) => "forwardedSessionDecisions",
-            Some(Owner::GroupHost) => "forwardedGroupDecisions",
-            _ => "forwardedComputerDecisions",
-        }
-    };
+        .map_or("forwardedComputerDecisions", |reference| reference.decisions());
     if forward.kind != policy || !valid_key(stored) {
         return Err(invalid());
     }
@@ -566,6 +541,14 @@ fn address(key: &str, fields: &Map<String, Value>) -> io::Result<Scope> {
             .and_then(|reference| reference.id.clone())
     {
         return Ok(Scope::QueueItem {
+            setup: forward.setup,
+            id,
+        });
+    }
+    if policy == "forwardedGroupDecisions"
+        && let Some(id) = forward.reference.as_ref().and_then(|reference| reference.id.clone())
+    {
+        return Ok(Scope::Group {
             setup: forward.setup,
             id,
         });
@@ -609,11 +592,7 @@ fn records(folder: &Path) -> io::Result<Vec<String>> {
     Ok(found)
 }
 
-fn digest(parts: &[&str]) -> String {
-    encode(&Sha256::digest(
-        serde_json::to_vec(parts).expect("string tuples serialize"),
-    ))
-}
+use crate::forward_ledger::record_key as digest;
 
 fn valid_key(value: &str) -> bool {
     value.len() == 43 && id_safe(value, 43)

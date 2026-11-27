@@ -26,7 +26,7 @@ pub(super) fn begin_activation(
         || record.dropping
         || !record.complete
         || record.set_up_since.is_some()
-        || record.sessions.is_empty()
+        || record.sessions.is_empty() && record.kind != Some(Kind::Group)
     {
         return Ok(false);
     }
@@ -117,7 +117,7 @@ fn note_owners(
     write_owners(
         run,
         std::iter::once(&record.thing)
-            .filter(|_| record.kind == Some(Kind::Chat))
+            .filter(|_| matches!(record.kind, Some(Kind::Chat | Kind::Group)))
             .chain(record.sessions.iter())
             .map(String::as_str),
         key,

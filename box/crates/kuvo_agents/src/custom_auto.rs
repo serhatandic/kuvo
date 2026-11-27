@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
     time::Duration,
@@ -19,6 +19,18 @@ pub struct Entry {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
+}
+impl Entry {
+    pub fn key(&self) -> String {
+        format!("{}/{}", self.provider, self.model)
+    }
+    pub fn model_ref(&self) -> crate::session::ModelRef {
+        crate::session::ModelRef {
+            provider: self.provider.clone(),
+            id: self.model.clone(),
+            variant: self.variant.clone(),
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct List {
@@ -63,6 +75,7 @@ impl Default for Saved {
         }
     }
 }
+#[derive(Clone)]
 pub struct Store {
     file: PathBuf,
     lock: PathBuf,
@@ -141,6 +154,84 @@ impl Store {
         }
         Ok(kept)
     }
+    /// Resolve a saved Auto list on use, not at startup. Alias resolution and account status
+    /// are each looked up once for the models and accounts that actually belong to the list.
+    pub async fn candidates(
+        &self,
+        list: &str,
+        roster: &crate::roster::Roster,
+    ) -> io::Result<Vec<Entry>> {
+        let store = self.clone();
+        let saved =
+            tokio::task::spawn_blocking(move || store.read(crate::turn_projection::now() as i64))
+                .await??;
+        let Some(list) = saved
+            .lists
+            .iter()
+            .find(|each| each.id == list)
+            .or(saved.lists.first())
+        else {
+            return Ok(vec![]);
+        };
+        let mut names: BTreeMap<String, String> = BTreeMap::new();
+        let mut seen = BTreeSet::new();
+        let mut signed_in = BTreeMap::new();
+        let mut candidates = Vec::new();
+        for entry in &list.entries {
+            let Some(account) = crate::accounts::Provider::of_model(&entry.provider)
+                .and_then(|provider| roster.find(&provider))
+            else {
+                continue;
+            };
+            let key = entry.key();
+            let model = if let Some(model) = names.get(&key) {
+                model.clone()
+            } else {
+                let model = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    account.agent.concrete_model(&entry.model),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+                .unwrap_or_else(|| entry.model.clone());
+                names.insert(key, model.clone());
+                model
+            };
+            let named = Entry {
+                model,
+                ..entry.clone()
+            };
+            let key = named.key();
+            if !seen.insert(named.clone())
+                || saved
+                    .limits
+                    .iter()
+                    .any(|limit| limit.key == named.provider || limit.key == key)
+            {
+                continue;
+            }
+            let provider = account.account.provider().to_string();
+            let allowed = if let Some(allowed) = signed_in.get(&provider) {
+                *allowed
+            } else {
+                // A slow or unavailable account check may still be able to run, as the reference tries.
+                let allowed = tokio::time::timeout(Duration::from_secs(10), account.status(false))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .is_none_or(|status| status.signed_in);
+                signed_in.insert(provider, allowed);
+                allowed
+            };
+            if allowed {
+                candidates.push(named);
+            }
+        }
+        Ok(candidates)
+    }
+
     pub fn change(
         &self,
         id: &str,

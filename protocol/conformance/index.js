@@ -11,6 +11,8 @@ const areas = new Map([
   ["rehome", "./rehome.test.mjs"],
   ["holder", "./holder.test.mjs"],
   ["agents", "./holder.test.mjs"],
+  ["agents-idle", "./agents-idle.test.mjs"],
+  ["agents-idle-live", "./agents-idle-live.test.mjs"],
   ["agents-claude", "./agents-claude.test.mjs"],
   ["agents-claude-live", "./agents-claude-live.test.mjs"],
   ["agents-claude-turns", "./agents-claude-turns.test.mjs"],

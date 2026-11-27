@@ -11,6 +11,7 @@ use std::{
 };
 
 mod activity;
+mod branch;
 pub mod carry;
 mod handover;
 mod line;
@@ -74,6 +75,8 @@ impl SessionHeader {
 #[derive(Clone)]
 pub struct SessionStore {
     root: PathBuf,
+    ask_book: std::sync::Arc<std::sync::OnceLock<crate::live_asks::LiveAsks>>,
+    child_settings: tokio::sync::watch::Sender<Option<crate::permissions::turn::Settings>>,
     snapshots: crate::snapshots::Snapshots,
     /// What the agents keep going besides each conversation's turn, given to each thread.
     background: crate::background::Background,
@@ -81,7 +84,11 @@ pub struct SessionStore {
     own_turns: crate::session::OwnTurns,
     /// The conversations an earlier resident may have left mid-turn, each repaired as its
     /// messages are first needed (`repair_when_needed`), not before.
-    unrepaired: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
+    unrepaired: std::sync::Arc<
+        std::sync::Mutex<
+            std::collections::BTreeMap<String, std::sync::Arc<tokio::sync::OnceCell<()>>>,
+        >,
+    >,
 }
 
 impl SessionStore {
@@ -93,6 +100,8 @@ impl SessionStore {
         };
         Self {
             root,
+            ask_book: Default::default(),
+            child_settings: tokio::sync::watch::channel(None).0,
             snapshots: crate::snapshots::Snapshots::new(snapshot_root),
             background: crate::background::Background::default(),
             own_turns: Default::default(),
@@ -106,23 +115,60 @@ impl SessionStore {
         self
     }
 
+    pub(crate) fn ask_book(&self) -> crate::live_asks::LiveAsks {
+        self.ask_book
+            .get_or_init(crate::live_asks::LiveAsks::start)
+            .clone()
+    }
+    pub(crate) fn set_child_settings(&self, settings: crate::permissions::turn::Settings) {
+        self.child_settings.send_replace(Some(settings));
+    }
+    pub(crate) async fn child_settings(&self) -> io::Result<crate::permissions::turn::Settings> {
+        let mut settings = self.child_settings.subscribe();
+        settings
+            .wait_for(Option::is_some)
+            .await
+            .map_err(io::Error::other)?
+            .clone()
+            .ok_or(ErrorKind::NotConnected.into())
+    }
+
     /// The conversations `ids`, each repaired (`repair`) and its Codex citations read when its
     /// messages are first read or written: one nobody opens stays as it was.
     pub fn repair_when_needed(&self, ids: impl IntoIterator<Item = String>) {
-        self.unrepaired.lock().expect("unrepaired").extend(ids);
+        let mut pending = self.unrepaired.lock().expect("unrepaired");
+        for id in ids {
+            pending.entry(id).or_default();
+        }
     }
 
     /// The conversation `id`, if it's still waiting for that, repaired and its Codex citations
     /// read (`codex::read_kept_citations`), before its messages are used.
     async fn prepare(&self, id: &str) {
-        if !self.unrepaired.lock().expect("unrepaired").remove(id) {
+        let pending = self.unrepaired.lock().expect("unrepaired").get(id).cloned();
+        let Some(pending) = pending else {
             return;
-        }
-        if let Err(error) = self.repair(id).await {
-            eprintln!("Kuvo could not close the unfinished turn in {id}: {error}");
-        }
-        if let Err(error) = crate::codex::read_kept_citations(self, id).await {
-            eprintln!("Kuvo could not read Codex's citations in {id}: {error}");
+        };
+        pending
+            .get_or_init(|| async {
+                // Determine recency before repair writes an idle row and changes the file time.
+                if let Err(error) = self.recover_snapshots(id).await {
+                    eprintln!("Kuvo could not close the unfinished snapshots in {id}: {error}");
+                }
+                if let Err(error) = self.repair(id).await {
+                    eprintln!("Kuvo could not close the unfinished turn in {id}: {error}");
+                }
+                if let Err(error) = crate::codex::read_kept_citations(self, id).await {
+                    eprintln!("Kuvo could not read Codex's citations in {id}: {error}");
+                }
+            })
+            .await;
+        let mut pending_repairs = self.unrepaired.lock().expect("unrepaired");
+        if pending_repairs
+            .get(id)
+            .is_some_and(|current| std::sync::Arc::ptr_eq(current, &pending))
+        {
+            pending_repairs.remove(id);
         }
     }
 
@@ -242,6 +288,8 @@ impl SessionStore {
             return Ok(None);
         };
         let id = id.to_owned();
+        let attachments = self.attachments();
+        let lock = self.root.join(format!(".{id}.lock"));
         tokio::task::spawn_blocking(move || {
             if read_header(&folder, &id)?.is_none() {
                 return Ok(None);
@@ -250,7 +298,20 @@ impl SessionStore {
             let messages = if db.try_exists()? {
                 query_messages(&db, after.as_deref(), limit, order)?
             } else {
-                legacy_page(&folder, after.as_deref(), limit, order)?
+                let page = legacy_page(&folder, after.as_deref(), limit, order)?;
+                if let Some(attachments) = &attachments
+                    && page.iter().any(pictures::has_inline)
+                {
+                    drop(page);
+                    let _guard = OwnedLock::acquire(&lock, Duration::from_secs(1))?;
+                    if read_header(&folder, &id)?.is_none() {
+                        return Ok(None);
+                    }
+                    write_messages_retaining(&folder, vec![], Some((attachments, &id)))?;
+                    query_messages(&db, after.as_deref(), limit, order)?
+                } else {
+                    page
+                }
             };
             let mut page = MessagePage {
                 messages,
@@ -395,7 +456,11 @@ impl SessionStore {
                     pictures::retain(attachments, &session, row);
                 }
             }
-            write_messages(folder, rows)
+            write_messages_retaining(
+                folder,
+                rows,
+                attachments.as_deref().map(|path| (path, session.as_str())),
+            )
         })
         .await
     }
@@ -410,8 +475,7 @@ impl SessionStore {
     }
 
     pub async fn delete(&self, id: &str) -> io::Result<bool> {
-        self.mutate_existing(id, |folder| fs::remove_dir_all(folder))
-            .await
+        self.mutate_existing(id, sqlite::retire_agent_session).await
     }
 
     async fn mutate_existing(
@@ -562,7 +626,7 @@ fn last_message_id(folder: &Path) -> io::Result<Option<String>> {
     let db = folder.join(TRANSCRIPT);
     if db.try_exists()? {
         use rusqlite::OptionalExtension;
-        let db = sqlite::open_index(&db, Duration::from_secs(1)).map_err(io::Error::other)?;
+        let db = sqlite::open_agent_index(&db, Duration::from_secs(1)).map_err(io::Error::other)?;
         return db
             .query_row(
                 "SELECT id FROM message ORDER BY position DESC LIMIT 1",
@@ -586,7 +650,7 @@ fn last_message_id(folder: &Path) -> io::Result<Option<String>> {
 fn last_assistant_provider(folder: &Path) -> io::Result<Option<String>> {
     let db = folder.join(TRANSCRIPT);
     if db.try_exists()? {
-        let db = sqlite::open_index(&db, Duration::from_secs(1)).map_err(io::Error::other)?;
+        let db = sqlite::open_agent_index(&db, Duration::from_secs(1)).map_err(io::Error::other)?;
         let mut query = db
             .prepare(
                 "SELECT body FROM message WHERE json_extract(body, '$.type') = 'assistant'
@@ -620,7 +684,7 @@ fn query_messages(
     limit: u32,
     order: MessageOrder,
 ) -> io::Result<Vec<Value>> {
-    let db = sqlite::open_index(db, Duration::from_secs(1)).map_err(io::Error::other)?;
+    let db = sqlite::open_agent_index(db, Duration::from_secs(1)).map_err(io::Error::other)?;
     let (direction, compared) = match order {
         MessageOrder::OldestFirst => ("ASC", ">"),
         MessageOrder::NewestFirst => ("DESC", "<"),
@@ -698,6 +762,13 @@ fn open_transcript(file: &Path) -> io::Result<rusqlite::Connection> {
 }
 
 fn write_messages(folder: &Path, rows: Vec<Value>) -> io::Result<()> {
+    write_messages_retaining(folder, rows, None)
+}
+fn write_messages_retaining(
+    folder: &Path,
+    rows: Vec<Value>,
+    pictures: Option<(&Path, &str)>,
+) -> io::Result<()> {
     let destination = folder.join(TRANSCRIPT);
     // Seed a staging database when adopting a legacy array. An interrupted
     // import leaves the legacy transcript authoritative until the rename.
@@ -711,27 +782,34 @@ fn write_messages(folder: &Path, rows: Vec<Value>) -> io::Result<()> {
     db.pragma_update(None, "synchronous", "FULL")
         .map_err(io::Error::other)?;
     let transaction = db.transaction().map_err(io::Error::other)?;
-    if staging.is_some()
-        && let Some(bytes) = files::read(&folder.join("messages.json"))?
-    {
-        let legacy: Vec<Value> = serde_json::from_slice(&bytes)?;
-        let mut insert = transaction
-            .prepare_cached(
-                "INSERT INTO message(position, id, body, insight, artifacts)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-            )
-            .map_err(io::Error::other)?;
-        for (position, body) in legacy.iter().enumerate() {
-            insert
-                .execute((
-                    position,
-                    body["id"].as_str(),
-                    serde_json::to_string(body)?,
-                    encoded_projection(body, projection::View::Insight)?,
-                    encoded_projection(body, projection::View::Artifacts)?,
-                ))
+    let legacy_changed = if staging.is_some() {
+        import_legacy(folder, &transaction, pictures)?
+    } else {
+        false
+    };
+    if legacy_changed {
+        files::write_generated(&folder.join("messages.json"), |target| {
+            use std::io::Write;
+            let mut rows = transaction
+                .prepare("SELECT body FROM message ORDER BY position")
                 .map_err(io::Error::other)?;
-        }
+            let mut rows = rows.query([]).map_err(io::Error::other)?;
+            target.write_all(b"[")?;
+            let mut first = true;
+            while let Some(row) = rows.next().map_err(io::Error::other)? {
+                if !first {
+                    target.write_all(b",")?;
+                }
+                first = false;
+                let body = row
+                    .get_ref(0)
+                    .map_err(io::Error::other)?
+                    .as_str()
+                    .map_err(io::Error::other)?;
+                target.write_all(body.as_bytes())?;
+            }
+            target.write_all(b"]")
+        })?;
     }
     {
         let mut write = transaction
@@ -773,6 +851,66 @@ fn write_messages(folder: &Path, rows: Vec<Value>) -> io::Result<()> {
         })?;
     }
     Ok(())
+}
+
+/// A streaming legacy import keeps one message in memory; only pictures on an explicitly opened
+/// legacy chat cause its rollback array to be normalized. The DB is not published until complete.
+fn import_legacy(
+    folder: &Path,
+    transaction: &rusqlite::Transaction<'_>,
+    picture_home: Option<(&Path, &str)>,
+) -> io::Result<bool> {
+    use serde::de::{SeqAccess, Visitor};
+    struct Import<'a, 'db> {
+        insert: rusqlite::Statement<'db>,
+        pictures: Option<(&'a Path, &'a str)>,
+    }
+    impl<'de> Visitor<'de> for Import<'_, '_> {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("saved transcript array")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(mut self, mut rows: A) -> Result<bool, A::Error> {
+            let mut changed = false;
+            let mut position = 0;
+            while let Some(mut body) = rows.next_element::<Value>()? {
+                if let Some((folder, id)) = self.pictures {
+                    changed |= pictures::retain(folder, id, &mut body);
+                }
+                self.insert
+                    .execute((
+                        position,
+                        body["id"].as_str(),
+                        serde_json::to_string(&body).map_err(serde::de::Error::custom)?,
+                        encoded_projection(&body, projection::View::Insight)
+                            .map_err(serde::de::Error::custom)?,
+                        encoded_projection(&body, projection::View::Artifacts)
+                            .map_err(serde::de::Error::custom)?,
+                    ))
+                    .map_err(serde::de::Error::custom)?;
+                position += 1;
+            }
+            Ok(changed)
+        }
+    }
+    let file = match fs::File::open(folder.join("messages.json")) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let insert = transaction
+        .prepare("INSERT INTO message(position,id,body,insight,artifacts) VALUES(?1,?2,?3,?4,?5)")
+        .map_err(io::Error::other)?;
+    let mut reader = serde_json::Deserializer::from_reader(io::BufReader::new(file));
+    let changed = serde::de::Deserializer::deserialize_seq(
+        &mut reader,
+        Import {
+            insert,
+            pictures: picture_home,
+        },
+    )?;
+    reader.end()?;
+    Ok(changed)
 }
 
 fn encoded_projection(body: &Value, view: projection::View) -> io::Result<Option<String>> {

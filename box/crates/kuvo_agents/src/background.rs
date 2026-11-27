@@ -5,7 +5,7 @@
 //! `run/work/background.json`, which the work routes read.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
@@ -384,6 +384,27 @@ impl Background {
         });
     }
 
+    pub(crate) fn child_parents(&self) -> BTreeSet<String> {
+        self.read(|state| {
+            state
+                .children
+                .values()
+                .map(|child| child.parent.clone())
+                .collect()
+        })
+    }
+
+    pub(crate) fn children_of(&self, parent: &str) -> BTreeSet<String> {
+        self.read(|state| {
+            state
+                .children
+                .iter()
+                .filter(|(_, child)| child.parent == parent)
+                .map(|(id, _)| id.clone())
+                .collect()
+        })
+    }
+
     pub(crate) fn stop_children(&self, parent: &str) {
         self.read(|state| {
             for child in state
@@ -407,6 +428,15 @@ impl Background {
                 .get(id)
                 .map(|child| child.cancel.cancel())
                 .is_some()
+        })
+    }
+
+    /// Work that must survive a conversation letting go of its agent.
+    pub(crate) fn keeps_working(&self, session: &str) -> bool {
+        self.read(|state| {
+            state.commands.values().any(|kept| kept.job.session == session && kept.job.running)
+                || state.children.values().any(|child| child.parent == session)
+                || state.tasks.get(session).is_some_and(|tasks| !tasks.is_empty())
         })
     }
 

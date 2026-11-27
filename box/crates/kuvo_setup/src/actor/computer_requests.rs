@@ -34,6 +34,9 @@ const CHANGED: &str = "The setup changed. Refresh it and try again.";
 const NO_MAIN: &str = "This computer can't reach your main computer.";
 const UNPAIRED: &str = "Pair this device before adding a computer.";
 const RETRY: Duration = Duration::from_secs(5);
+/// How old and how far ahead a paired device's forwarded operation may be when it's decided.
+const ACT_MEMORY: u64 = 600_000;
+const AHEAD: u64 = 60_000;
 
 type Reply = oneshot::Sender<Result<Response, Error>>;
 
@@ -48,6 +51,11 @@ pub(crate) enum ComputerRequest {
         key: String,
         request: Unlink,
     },
+    /// A computer's new name, made where the names are kept.
+    Rename {
+        key: String,
+        name: String,
+    },
 }
 
 impl ComputerRequest {
@@ -56,15 +64,23 @@ impl ComputerRequest {
             Self::Checklist => 20,
             Self::Offer { .. } => 45,
             Self::Ssh(Action::Page) => 20,
-            Self::Ssh(_) | Self::Unlink { .. } => 45,
+            Self::Ssh(_) | Self::Unlink { .. } | Self::Rename { .. } => 45,
         })
     }
 
     fn outgoing(&self, at: u64, id: String, position: &Position, by: Submitter) -> Outgoing {
-        if let Self::Unlink { key, request } = self {
+        // A computer's own change goes as a "computers" act, a paired device's with its grant.
+        let change = match self {
+            Self::Unlink { key, request } => {
+                Some(("DELETE", key, json!(request), request.operation().unwrap_or(&id)))
+            }
+            Self::Rename { key, name } => Some(("PATCH", key, json!({"name": name}), id.as_str())),
+            _ => None,
+        };
+        if let Some((method, key, body, operation)) = change {
             let grant = matches!(by, Submitter::Paired { .. }).then(|| ForwardGrant {
                 setup: position.id.clone(),
-                operation: request.operation().unwrap_or(&id).to_owned(),
+                operation: operation.to_owned(),
                 submitter: by,
             });
             return Outgoing {
@@ -72,9 +88,9 @@ impl ComputerRequest {
                     id,
                     at,
                     area: "computers".into(),
-                    method: "DELETE".into(),
+                    method: method.into(),
                     item: key.clone(),
-                    body: json!(request),
+                    body,
                 },
                 grant,
             };
@@ -89,7 +105,7 @@ impl ComputerRequest {
                 })),
             ),
             Self::Ssh(action) => action.wire(),
-            Self::Unlink { .. } => unreachable!(),
+            Self::Unlink { .. } | Self::Rename { .. } => unreachable!(),
         };
         let actor = match by {
             Submitter::Computer => None,
@@ -116,7 +132,7 @@ impl ComputerRequest {
     fn mutates(&self) -> bool {
         match self {
             Self::Checklist => false,
-            Self::Offer { .. } | Self::Unlink { .. } => true,
+            Self::Offer { .. } | Self::Unlink { .. } | Self::Rename { .. } => true,
             Self::Ssh(action) => action.changes(),
         }
     }
@@ -129,7 +145,7 @@ struct Act {
     area: String,
     method: String,
     item: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Value::is_null")]
     body: Value,
 }
 
@@ -182,11 +198,14 @@ struct Outgoing {
 }
 
 impl Outgoing {
-    fn envelope(&self, to: &str) -> Value {
+    /// The mail for `to`; a paired device's change goes only as a replay of what was decided
+    /// once the device lost access here.
+    fn envelope(&self, to: &str, link: &crate::model::Link) -> Value {
         let act = &self.act;
         match &self.grant {
             Some(grant) => {
-                json!({"scopedAct": {"act": act, "grant": grant, "owner": to, "replayOnly": false}, "at": act.at})
+                let replay = !grant.submitter.current(link);
+                json!({"scopedAct": {"act": act, "grant": grant, "owner": to, "replayOnly": replay}, "at": act.at})
             }
             None => json!({"act": act, "at": act.at}),
         }
@@ -332,7 +351,9 @@ impl Owner {
         };
         if !by.current(&self.link) {
             let message = match request {
-                ComputerRequest::Unlink { .. } => "The submitting device no longer has access.",
+                ComputerRequest::Unlink { .. } | ComputerRequest::Rename { .. } => {
+                    "The submitting device no longer has access."
+                }
                 _ => UNPAIRED,
             };
             let _ = reply.send(Ok(refused(403, message)));
@@ -342,6 +363,8 @@ impl Owner {
         if setup.role == Role::Primary {
             if let ComputerRequest::Unlink { key, request } = request {
                 let _ = reply.send(self.unlink_computer(key, request, by).await);
+            } else if let ComputerRequest::Rename { key, name } = request {
+                let _ = reply.send(self.rename_computer(key, name, by).await);
             } else if self.forwarding.jobs.len() >= 32 {
                 let _ = reply.send(Ok(refused(503, "Too many installer requests are waiting.")));
             } else {
@@ -390,7 +413,7 @@ impl Owner {
         } else {
             None
         };
-        self.send(&target, outgoing.envelope(&position.primary))
+        self.send(&target, outgoing.envelope(&position.primary, &self.link))
             .await;
         self.forwarding.pending.insert(
             id,
@@ -447,7 +470,9 @@ impl Owner {
                         Err((status, message)) => PreparedRequest::Failed(refused(status, message)),
                     }
                 }
-                ComputerRequest::Unlink { .. } => unreachable!("the setup owner commits unlink"),
+                ComputerRequest::Unlink { .. } | ComputerRequest::Rename { .. } => {
+                    unreachable!("the setup owner commits computer changes")
+                }
             };
             Finished {
                 destination,
@@ -549,68 +574,140 @@ impl Owner {
         Ok(())
     }
 
-    pub(super) async fn receive_forwarded_unlink(
+    /// An unlink or rename a member passed on: its own, or a paired device's with its grant
+    /// (TypeScript `takeScopedAct`), decided once for its operation and kept where moves carry it.
+    pub(super) async fn receive_forwarded_change(
         &mut self,
         from: &str,
         unscoped: Option<&Value>,
         scoped: Option<&Value>,
     ) -> Result<(), Error> {
-        let parsed = match (unscoped, scoped) {
-            (Some(value), None) => parse_unlink_act(value).map(|act| (act, Submitter::Computer)),
-            (None, Some(value)) => {
-                let readable_version = |value: &Value| {
-                    value
-                        .get("formatVersion")
-                        .is_none_or(|version| matches!(version.as_u64(), Some(0 | 1)))
-                };
-                if !readable_version(value) || !readable_version(&value["grant"]) {
-                    return Ok(());
-                }
-                serde_json::from_value::<ScopedAct>(value.clone())
-                    .ok()
-                    .filter(|given| {
-                        !given.replay_only
-                            && matches!(given.grant.submitter, Submitter::Paired { .. })
-                            && safe_token(&given.grant.operation, 1, 80)
-                            && self.own().is_ok_and(|own| own.public == given.owner)
-                            && self
-                                .link
-                                .setup()
-                                .is_ok_and(|setup| setup.position.id == given.grant.setup)
-                            && value["act"].get("action").is_none()
-                    })
-                    .map(|given| (given.act, given.grant.submitter))
-            }
-            _ => None,
-        };
-        let Some((act, by)) = parsed else {
-            return Ok(());
-        };
-        let now = lease::wall();
-        if act.area != "computers"
-            || act.method != "DELETE"
-            || !act.valid_id()
-            || now.saturating_sub(act.at) > 50_000
-            || act.at > now + 15_000
-            || !self
-                .link
-                .setup()
-                .is_ok_and(|setup| setup.role == Role::Primary)
-        {
-            return Ok(());
-        }
         let Some(peer) = self.host(from) else {
             return Ok(());
         };
-        let answer = match serde_json::from_value::<Option<Unlink>>(act.body) {
-            Ok(request) => self
-                .unlink_computer(act.item, request.unwrap_or_default(), by)
-                .await
-                .unwrap_or_else(|error| refused(503, &error.to_string())),
-            Err(_) => refused(400, "Send a valid removal request."),
+        let now = lease::wall();
+        let primary = self.link.setup().is_ok_and(|setup| setup.role == Role::Primary);
+        let change = |act: &Act| {
+            act.area == "computers" && matches!(act.method.as_str(), "DELETE" | "PATCH") && act.valid_id()
         };
-        self.send(&peer, json!({"acted": {"id": act.id, "status": answer.status, "value": answer.value}, "at": lease::wall()})).await;
+        let (id, answer) = match (unscoped, scoped) {
+            (Some(value), None) => {
+                let Some(act) = parse_change_act(value).filter(|act| {
+                    change(act) && primary && now.saturating_sub(act.at) <= 50_000 && act.at <= now + 15_000
+                }) else {
+                    return Ok(());
+                };
+                let id = act.id.clone();
+                (id, self.forwarded_change(act, Submitter::Computer).await)
+            }
+            (None, Some(value)) => {
+                let Some(given) = self.scoped_change(value).filter(|given| change(&given.act)) else {
+                    return Ok(());
+                };
+                let id = given.act.id.clone();
+                let Some(answer) = self.decide_scoped_change(given, primary, now).await? else {
+                    return Ok(());
+                };
+                (id, answer)
+            }
+            _ => return Ok(()),
+        };
+        self.send(&peer, json!({"acted": {"id": id, "status": answer.status, "value": answer.value}, "at": lease::wall()})).await;
         Ok(())
+    }
+
+    fn scoped_change(&self, value: &Value) -> Option<ScopedAct> {
+        let readable = |value: &Value| {
+            value
+                .get("formatVersion")
+                .is_none_or(|version| matches!(version.as_u64(), Some(0 | 1)))
+        };
+        if !readable(value) || !readable(&value["grant"]) || value["act"].get("action").is_some() {
+            return None;
+        }
+        serde_json::from_value::<ScopedAct>(value.clone()).ok().filter(|given| {
+            matches!(given.grant.submitter, Submitter::Paired { .. })
+                && safe_token(&given.grant.operation, 1, 80)
+                && self.own().is_ok_and(|own| own.public == given.owner)
+                && self
+                    .link
+                    .setup()
+                    .is_ok_and(|setup| setup.position.id == given.grant.setup)
+        })
+    }
+
+    /// The decision for a paired device's unlink or rename: an earlier one for its operation, or
+    /// one made now and kept. None where it isn't taken here (this computer doesn't lead the setup).
+    async fn decide_scoped_change(
+        &mut self,
+        given: ScopedAct,
+        primary: bool,
+        now: u64,
+    ) -> Result<Option<Response>, Error> {
+        use kuvo_peers::forward_ledger::{
+            Answer, EXPIRED, Earlier, Ledger, Operation, REVOKED, Reference,
+        };
+        let mut intent = json!(given.act);
+        if let Some(fields) = intent.as_object_mut() {
+            fields.remove("id");
+            fields.remove("at");
+        }
+        let operation = Operation {
+            setup: &given.grant.setup,
+            operation: &given.grant.operation,
+            owner: &given.owner,
+            submitter: &given.grant.submitter,
+            area: given.act.area.clone(),
+            record: given.act.item.clone(),
+            intent,
+        };
+        let record = if given.act.method == "PATCH" { "setupNames" } else { "membershipAndAccess" };
+        let reference = Reference {
+            kind: record.into(),
+            id: Some(given.act.item.clone()),
+            queue: None,
+        };
+        let ledger = Ledger::new(&self.files.path("run"), operation, Some(reference));
+        let folder = self.files.path("run/owned-data/mutations");
+        let kept = move |source| Error::File {
+            action: "keeping a forwarded decision in",
+            path: folder.clone(),
+            source,
+        };
+        let answer = match ledger.earlier().map_err(&kept)? {
+            Earlier::Answer(answer) => return Ok(Some(Response { status: answer.status, value: answer.value })),
+            Earlier::None if given.replay_only || !given.grant.submitter.current(&self.link) => {
+                Answer::refused(REVOKED)
+            }
+            Earlier::None if !primary => return Ok(None),
+            Earlier::None
+                if now.saturating_sub(given.act.at) > ACT_MEMORY || given.act.at > now + AHEAD =>
+            {
+                Answer::refused(EXPIRED)
+            }
+            Earlier::None => {
+                ledger.claim().map_err(&kept)?;
+                let done = self.forwarded_change(given.act, given.grant.submitter).await;
+                Answer { status: done.status, value: done.value }
+            }
+        };
+        ledger
+            .decide(&answer, i64::try_from(now).unwrap_or(i64::MAX))
+            .map_err(&kept)?;
+        Ok(Some(Response { status: answer.status, value: answer.value }))
+    }
+
+    async fn forwarded_change(&mut self, act: Act, by: Submitter) -> Response {
+        let done = if act.method == "PATCH" {
+            let name = act.body["name"].as_str().unwrap_or_default().to_owned();
+            self.rename_computer(act.item, name, by).await
+        } else {
+            match serde_json::from_value::<Option<Unlink>>(act.body) {
+                Ok(request) => self.unlink_computer(act.item, request.unwrap_or_default(), by).await,
+                Err(_) => return refused(400, "Send a valid removal request."),
+            }
+        };
+        done.unwrap_or_else(|error| refused(503, &error.to_string()))
     }
 
     pub(super) fn receive_computer_answer(&mut self, from: &str, value: &Value) {
@@ -735,7 +832,7 @@ impl Owner {
                 continue;
             }
             if let Some(peer) = self.host(&pending.position.primary) {
-                self.send(&peer, pending.outgoing.envelope(&pending.position.primary))
+                self.send(&peer, pending.outgoing.envelope(&pending.position.primary, &self.link))
                     .await;
             }
             pending.next = now + RETRY;
@@ -751,7 +848,7 @@ fn refused(status: u16, message: &str) -> Response {
     }
 }
 
-fn parse_unlink_act(value: &Value) -> Option<Act> {
+fn parse_change_act(value: &Value) -> Option<Act> {
     if value.get("action").is_some() {
         return None;
     }

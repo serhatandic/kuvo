@@ -127,6 +127,18 @@ impl Unlink {
         self.operation.as_deref()
     }
 
+    /// A plain unlink, wiping the computer when `wipe`.
+    pub(crate) fn wiping(wipe: bool) -> Self {
+        Self {
+            wipe: Some(wipe),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn wipe(&self) -> bool {
+        self.wipe == Some(true)
+    }
+
     pub(crate) fn on_route(&mut self, wipe: Option<bool>) {
         if wipe.is_some() {
             self.wipe = wipe;

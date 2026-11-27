@@ -232,6 +232,7 @@ pub async fn run(
         .map(|(_, accounts)| accounts.feed().clone());
     let mut agent_handover = None;
     let mut carrying = None;
+    let mut side_questions = None;
     let mut routes = Registry::new();
     crate::box_app::register(
         &mut routes,
@@ -299,14 +300,13 @@ pub async fn run(
             accounts.clone(),
             runs.clone(),
         ));
-        agents::side_questions::register(
-            kuvo_agents::side_questions::SideQuestions::start(
-                home,
-                sessions.clone(),
-                accounts.clone(),
-            ),
-            &mut routes,
+        let questions = kuvo_agents::side_questions::SideQuestions::start(
+            home,
+            sessions.clone(),
+            accounts.clone(),
         );
+        agents::side_questions::register(questions.clone(), &mut routes);
+        side_questions = Some(questions);
         agents::asks::register(runs.clone(), sessions.clone(), &mut routes);
         agents::asks::follow(runs.clone(), sessions.clone(), accounts.feed().clone());
         let inventory = agents::sessions::Inventory {
@@ -455,7 +455,7 @@ pub async fn run(
     if memory_reads.is_some() {
         peers.advertise_conversation_search().await?;
     }
-    let setup_routes = setup.handle();
+    let setup_routes = setup.handle().with_peers(peers.reader());
     // Outside a setup, a released beta.1 Mac that enrolled this machine can be let go here.
     let setup_routes = if managed {
         setup_routes
@@ -651,6 +651,7 @@ pub async fn run(
         let groups = kuvo_work::groups::service::Groups::open(
             home, seats, bots.clone(), peers.reader(), work.notices.clone(), network,
         );
+        peers.bind_group_moves(Arc::new(groups.clone()));
         kuvo_work::groups::routes::register(&mut routes, groups);
     }
     let bots_follow_engine = bots.follow_engine();
@@ -987,6 +988,9 @@ pub async fn run(
             }
         })
         .await;
+    if let Some(questions) = side_questions {
+        questions.stop();
+    }
     if let Some((runs, runtime)) = agent_handover {
         // Making way for the next resident, its coding agents go on for it to take up; stopping
         // for good (turned off, paused, or with no keeper to start another), they stop with it.

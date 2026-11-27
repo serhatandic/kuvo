@@ -32,6 +32,12 @@ pub trait Adoption: Send + Sync {
         controller: Controller,
     ) -> AdapterCall<'a, ()>;
 
+    /// Native children may outlive the parent turn; an adapter that keeps their
+    /// protocol state supplies the oldest relevant holder position as well.
+    fn background_replay(&self, _record: &Record) -> Option<u64> {
+        None
+    }
+
     /// Restore idle background work from the attached process, without starting a turn.
     fn restore_idle<'a>(
         &'a self,
@@ -203,18 +209,23 @@ impl Runtime {
         if !adapter.accepts(&record, &turns) {
             return Ok(BTreeMap::new());
         }
-        let replay = turns.values().map(|turn| turn.from).min().map_or_else(
-            || {
-                if record.meta.contains_key("claudeTasks")
-                    || record.meta.contains_key("backgroundSessions")
-                {
-                    Replay::Acknowledged
-                } else {
-                    Replay::Idle
-                }
-            },
-            Replay::Complete,
-        );
+        let replay = turns
+            .values()
+            .map(|turn| turn.from)
+            .chain(adapter.background_replay(&record))
+            .min()
+            .map_or_else(
+                || {
+                    if record.meta.contains_key("claudeTasks")
+                        || record.meta.contains_key("backgroundSessions")
+                    {
+                        Replay::Acknowledged
+                    } else {
+                        Replay::Idle
+                    }
+                },
+                Replay::Complete,
+            );
         let controller = self.holders.adopt(&record, replay).await?;
         record.meta = controller.welcome.meta.clone();
         adapter
