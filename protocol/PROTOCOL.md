@@ -852,7 +852,8 @@ takes in has been taken in.
 
 **Kuvo Code 0.5 to 0.7.2** (the box notes such a Mac in `run/attached`):
 - Its files: it puts its own engine, bridge and keeper over the box's. A newer `run/attached`
-  starts a repair from the release the box runs. <!-- compat: 0.7 files -->
+  starts a repair from the release the box runs. Its phone link's copy of its bridge fails on the
+  folder `bin/kuvo-link.js.new`, so it never runs its `setup` on the box's link. <!-- compat: 0.7 files -->
 - Messages it writes itself (blocks and text, `…/prompt`, `queue/add` with `text`): the box still
   fills in the parts. <!-- compat: 0.7 own-envelope -->
 - Its keeper: the box keeps its own copies of `kuvo-start` and `kuvo-launch`, and takes away the

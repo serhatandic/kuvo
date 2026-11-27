@@ -17,7 +17,7 @@ case "${1-}" in
 test | nextest)
 	for name in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do
 		case "$name" in
-		*TEST* | KUVO_HEAVY_* | KUVO_RS[0-9]* | KUVO_OWNER_PARTS_TS | KUVO_MOVE_GOLDEN_ROOT | KUVO_CURSOR_SDK) ;;
+		*TEST* | KUVO_HEAVY_* | KUVO_RS[0-9]* | KUVO_OWNER_PARTS_TS | KUVO_CURSOR_SDK) ;;
 		KUVO_* | OPENCODE_* | XDG_* | CLAUDE_CODE_* | CLAUDE_CONFIG_DIR | CLAUDECODE | CODEX_HOME | GEMINI_HOME | \
 			CURSOR_DATA_DIR | CURSOR_SANDBOX_POLICY_DIR | CUA_APP_SUPPORT_DIR | GROK_HOME | SSH_AUTH_SOCK | TMUX | TMUX_PANE)
 			unset "$name"
