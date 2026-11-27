@@ -2879,3 +2879,24 @@ of the two text-part fields here. No transcript consumer reads `time.origin`,
 `time.order`, or `time.streamed`; `order` on a Work Queue item is unrelated.
 This conclusion covers the six HTTP answers, not byte identity of the homes;
 the latter still have the runtime and file-layout differences listed above.
+
+### Conversation mentions (desktop route audit, 11-27)
+
+`GET kuvo/sessions/:id/mentions` now ranks the owning computer's file tree and
+named sessions/bots, using the same folder listing and shared group naming
+code. It reads the current session inventory, rather than starting the old
+engine just to find a conversation. Project roots come from the project record
+and the session's filed project; a session in one of the other named folders
+works there alone. The five-second, twenty-entry file cache keeps one shared
+listing per roots/date request. A caller that stops waiting leaves the listing
+running for other callers, and the last caller cancels it. Nothing runs until
+someone asks for suggestions.
+
+`mentions.test.mjs` covers the reference's file names and paths, extra project
+folder, newest-file order, limit, exact/prefix/word/project name ranks, accents,
+space handling, exclusion of the current conversation, malformed kind and
+missing conversation. This scenario passed on both residents on macOS; the
+preceding Rust resident answered 404. The existing group-creation/mentions
+scenario also passed after the shared naming code was extracted. This uses
+existing inventory and folder services rather than changing the old engine or
+OpenCode agent implementation.

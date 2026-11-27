@@ -275,7 +275,7 @@ pub(crate) struct FolderTree {
     pub(crate) files: Vec<String>,
     git: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    modified: Option<Vec<Option<u64>>>,
+    pub(crate) modified: Option<Vec<Option<u64>>>,
 }
 
 /// `kuvo/folders/tree?path=`: every file under a named folder, at most `limit`: git's list in a

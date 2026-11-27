@@ -11,7 +11,7 @@ use super::{
 use crate::bots::Bots;
 use jiff::{Timestamp, tz::TimeZone};
 use kuvo_peers::{
-    directory::{AgentKind, RecordScope},
+    directory::RecordScope,
     setup_lists::Reader,
 };
 use serde_json::{Value, json};
@@ -123,81 +123,7 @@ impl Groups {
     /// no longer take seats.
     pub fn directory(&self) -> named::Directory {
         let view = self.0.peers.view();
-        let mut agents = Vec::new();
-        let mut known = HashSet::new();
-        for member in view::local_members(&self.0.home) {
-            known.insert(member.session.clone());
-            let about = crate::bots::here::BotHere::read(&self.0.home.join("bots"), &member.id)
-                .map(|bot| crate::bots::job::job_of(&bot, false).line);
-            agents.push(named::Agent {
-                session: member.session,
-                name: member.name,
-                kind: named::AgentKind::Bot,
-                project: None,
-                machine: Some(view.roster.name.clone()),
-                about,
-            });
-        }
-        if let Some(list) = &view.local.list {
-            let mut sessions: Vec<_> = list.sessions.iter().collect();
-            sessions.sort_by(|(_, a), (_, b)| {
-                b.facts
-                    .updated
-                    .as_f64()
-                    .unwrap_or_default()
-                    .total_cmp(&a.facts.updated.as_f64().unwrap_or_default())
-            });
-            for (session, row) in sessions {
-                use kuvo_peers::lists::Kind;
-                if row.facts.archived == Some(true)
-                    || row.facts.away == Some(true)
-                    || matches!(row.facts.kind, Kind::Subagent | Kind::Hidden)
-                {
-                    continue;
-                }
-                if let Some(name) = row.facts.title.as_ref().filter(|name| !name.is_empty())
-                    && known.insert(session.clone())
-                {
-                    let project = row
-                        .facts
-                        .project
-                        .as_deref()
-                        .and_then(|path| Path::new(path).file_name())
-                        .map(|name| name.to_string_lossy().into_owned());
-                    agents.push(named::Agent {
-                        session: session.clone(),
-                        name: name.clone(),
-                        kind: named::AgentKind::Session,
-                        project,
-                        machine: Some(view.roster.name.clone()),
-                        about: None,
-                    });
-                }
-            }
-        }
-        for computer in &view.roster.members {
-            for agent in view.told_agents(&computer.key) {
-                if known.insert(agent.session.clone()) {
-                    agents.push(named::Agent {
-                        session: agent.session,
-                        name: agent.name,
-                        kind: if agent.kind == AgentKind::Bot {
-                            named::AgentKind::Bot
-                        } else {
-                            named::AgentKind::Session
-                        },
-                        machine: Some(computer.name.clone()),
-                        project: agent.project,
-                        about: agent.about,
-                    });
-                }
-            }
-        }
-        agents.sort_by_key(|agent| agent.kind != named::AgentKind::Bot);
-        named::Directory {
-            machine: Some(view.roster.name.clone()),
-            agents,
-        }
+        named::directory(&self.0.home, &view, view.local.list.as_ref(), true)
     }
 
     /// No group watcher exists until a group record exists. It sleeps on

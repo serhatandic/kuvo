@@ -88,10 +88,6 @@
       "row": "4.7e",
       "why": "Provider model mutation route missing; OpenCode provider settings belong to its agent."
     },
-    "sessions.mentions": {
-      "row": "4.6",
-      "why": "GET kuvo/sessions/:id/mentions missing; the desktop calls it."
-    },
     "sessions.move": {
       "row": "2.4",
       "why": "Moves service exists, but old session-specific move route missing."

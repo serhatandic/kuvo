@@ -27,6 +27,104 @@ pub struct Directory {
     pub agents: Vec<Agent>,
 }
 
+pub fn directory(
+    home: &std::path::Path,
+    view: &kuvo_peers::setup_lists::View,
+    local: Option<&kuvo_peers::lists::LocalList>,
+    group: bool,
+) -> Directory {
+    let mut agents = Vec::new();
+    let mut known = HashSet::new();
+    for member in super::view::local_members(home) {
+        known.insert(member.session.clone());
+        let about = crate::bots::here::BotHere::read(&home.join("bots"), &member.id)
+            .map(|bot| crate::bots::job::job_of(&bot, false).line);
+        agents.push(Agent {
+            session: member.session,
+            name: member.name,
+            kind: AgentKind::Bot,
+            project: None,
+            machine: group.then(|| view.roster.name.clone()),
+            about,
+        });
+    }
+    if let Some(list) = local {
+        let mut sessions: Vec<_> = list.sessions.iter().collect();
+        sessions.sort_by(|(_, a), (_, b)| {
+            b.facts
+                .updated
+                .as_f64()
+                .unwrap_or_default()
+                .total_cmp(&a.facts.updated.as_f64().unwrap_or_default())
+        });
+        for (session, row) in sessions {
+            use kuvo_peers::lists::Kind;
+            if row.facts.archived == Some(true)
+                || row.facts.away == Some(true)
+                || matches!(row.facts.kind, Kind::Subagent | Kind::Hidden)
+                || (!group && row.facts.kind == Kind::Seat)
+            {
+                continue;
+            }
+            if let Some(name) = row
+                .facts
+                .title
+                .as_ref()
+                .filter(|name| !name.is_empty() && (group || *name != "New session"))
+                && known.insert(session.clone())
+            {
+                let project = row.facts.project.as_deref().and_then(|path| {
+                    (!group)
+                        .then(|| list.projects.get(path).and_then(|row| row.name.clone()))
+                        .flatten()
+                        .or_else(|| {
+                            std::path::Path::new(path)
+                                .file_name()
+                                .map(|name| name.to_string_lossy().into_owned())
+                        })
+                });
+                agents.push(Agent {
+                    session: session.clone(),
+                    name: name.clone(),
+                    kind: AgentKind::Session,
+                    project: if !group && row.facts.kind == Kind::Chat {
+                        Some("Chats".into())
+                    } else {
+                        project
+                    },
+                    machine: group.then(|| view.roster.name.clone()),
+                    about: None,
+                });
+            }
+        }
+    }
+    for computer in &view.roster.members {
+        for agent in view.told_agents(&computer.key) {
+            if known.insert(agent.session.clone()) {
+                agents.push(Agent {
+                    session: agent.session,
+                    name: agent.name,
+                    kind: if agent.kind == kuvo_peers::directory::AgentKind::Bot {
+                        AgentKind::Bot
+                    } else {
+                        AgentKind::Session
+                    },
+                    machine: Some(computer.name.clone()),
+                    project: agent.project,
+                    about: agent.about,
+                });
+            }
+        }
+    }
+    if group {
+        agents.sort_by_key(|agent| agent.kind != AgentKind::Bot);
+    }
+    Directory {
+        machine: group.then(|| view.roster.name.clone()),
+        agents,
+    }
+}
+
 fn folded(text: &str) -> String {
     text.nfd()
         .filter(|ch| !is_combining_mark(*ch))

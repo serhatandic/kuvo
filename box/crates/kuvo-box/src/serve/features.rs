@@ -14,6 +14,7 @@ pub(super) fn advertised(
         "box.atWork",
         "box.permissions",
         "box.permissions.list",
+        "sessions.mentions",
         super::found::FEATURE,
     ];
     if !is_mac {
