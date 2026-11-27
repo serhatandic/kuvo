@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { boxBinary, openLine, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { askFirst } from "./claude.mjs";
+import { askFirst, stopFixtureHolders } from "./claude.mjs";
 import { sessionOf } from "./engine.mjs";
 
 const headers = { "x-kuvo-from": "app" };
@@ -260,6 +260,33 @@ test("a bot’s own question counts under Bots only, and once on the dock", { ti
 });
 
 test("an ask answered while the box wasn't listening stops waiting, and one asked meanwhile waits", { timeout: 60000, skip: boxBinary().typescript ? "The reference forgets every ask it didn't hear itself, and shows none asked while it wasn't listening (#983)." : undefined }, async t => {
+  // (On the Rust box every conversation is a coding agent's, whose asks are its turn's, answered
+  // only through the box: the ask that mustn't stay is one whose turn ended while no box listened.)
+  if (!boxBinary().typescript) {
+    const { computer } = await bench(t, { agents: true });
+    const here = await computer("engine-asks-unheard");
+    const asking = "ses_answered";
+    here.agents.seed(asking, { title: asking, directory: here.home });
+    here.agents.script("Ask about it", [question("q1", { id: "step", question: "Choose next step", options: [{ label: "Ship" }] }), words("Shipping.")]);
+    const waiting = async record => {
+      const list = await request(record, "GET", "kuvo/sessions/list", undefined, headers);
+      assert.equal(list.status, 200, list.text);
+      return (list.json.needsYou ?? []).map(row => row.session).sort();
+    };
+    const first = here.start();
+    let record = await first.ready();
+    const sent = await request(record, "POST", `kuvo/sessions/${asking}/send`, { id: "msg_askAbout", words: "Ask about it", delivery: "steer" }, headers);
+    assert.equal(sent.status, 200, sent.text);
+    await until(async () => (await waiting(record)).includes(asking), "the heard ask", 20000, 100);
+    await first.stop();
+    // Its turn ends while no box listens: its agent is gone.
+    await stopFixtureHolders(here.home);
+    record = await here.start().ready();
+    let now;
+    await until(async () => (now = await waiting(record)).length === 0, () => `the ask whose turn ended still waits: ${JSON.stringify(now)}`, 20000, 100);
+    assert.equal((await request(record, "GET", "kuvo/waiting", undefined, headers)).json.sessions, 0);
+    return;
+  }
   const { computer } = await bench(t);
   const here = await computer("engine-asks-unheard");
   const [answered, meanwhile] = ["ses_answered", "ses_meanwhile"].map(id => sessionOf({ id, title: id, directory: here.home }));

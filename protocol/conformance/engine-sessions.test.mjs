@@ -1593,22 +1593,13 @@ test("a removal requested before a send reaches a busy conversation holds that m
   assert.deepEqual(here.agents.sent("session/cancel"), []);
 });
 
-test("opening a conversation reads it where it lives, the engine's or a coding agent's", { timeout: 60000, skip: boxBinary().typescript ? "The reference has no route that reads one conversation; its clients posted the engine's view themselves (#983)." : undefined }, async t => {
+test("opening a conversation reads it where it lives, a coding agent's", { timeout: 60000, skip: boxBinary().typescript ? "The reference has no route that reads one conversation; its clients posted the engine's view themselves (#983)." : undefined }, async t => {
+  // (Every conversation here is a coding agent's: there's no engine to read one on.)
   const agent = "ses_agentRead";
   const { here } = await onAgents(t, "engine-session-read", [agent], { start: false });
   here.agents.script("Say hi", [said("Hi.")]);
-  const unread = { ...sessionOf({ id: "ses_unread", directory: here.home }), time: { created: 1, updated: 50, idle: 50, viewed: 10 } };
-  const read = { ...sessionOf({ id: "ses_wasRead", directory: here.home }), time: { created: 1, updated: 50, idle: 50, viewed: 50 } };
-  here.engine.sessions.push(unread, read);
   const record = await here.start().ready();
   const mark = id => request(record, "POST", `kuvo/sessions/${id}/read`, {}, desktop);
-  const views = id => here.engine.asked.filter(row => row.method === "POST" && row.path === `/api/session/${id}/view`).map(row => row.json);
-  const marked = await mark(unread.id);
-  assert.equal(marked.status, 200, marked.text);
-  assert.deepEqual(marked.json, { read: true });
-  assert.deepEqual(views(unread.id), [{ idle: 50 }]);
-  assert.deepEqual((await mark(read.id)).json, { read: false });
-  assert.deepEqual(views(read.id), []);
   assert.equal((await mark("ses_nowhere")).status, 404);
   // A coding agent's conversation, read where it ended, on every client.
   const facts = async () => (await request(record, "GET", "kuvo/sessions/list", undefined, desktop)).json.sessions[agent];
@@ -1637,27 +1628,24 @@ test("seeing a bot whose conversation is a coding agent's reads that conversatio
 });
 
 test("a bot’s own wake-up turn with nothing for you is read for you as it ends", { timeout: 60000, skip: boxBinary().typescript ? "The reference leaves a bot’s own wake-up turns unread, its bot Done (#983)." : undefined }, async t => {
-  const { computer } = await bench(t);
-  const here = await computer("engine-bot-wake-read");
-  const bot = "bot_waker", folder = path.join(here.home, "bots", bot);
-  const own = { ...sessionOf({ id: "ses_waker", directory: folder }), time: { created: 1, updated: 40, idle: 40, viewed: 10 } };
-  here.engine.sessions.push(own);
+  // (On the coding agents: the bot's conversation is one of theirs, its turn begun by a wake-up.)
+  const bot = "bot_waker", own = "ses_waker";
+  const { here } = await onAgents(t, "engine-bot-wake-read", [], { start: false });
+  const folder = path.join(here.home, "bots", bot);
+  here.agents.seed(own, { directory: folder });
   write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id: bot, name: "Waker" }));
-  write(path.join(folder, "session"), own.id);
-  // (Newest first, as the engine pages them.)
-  here.engine.messages.set(own.id, [
-    { id: "msg_end2", type: "idle", outcome: "succeeded", time: { created: 40 } },
-    { id: "msg_reply", type: "assistant", content: [{ type: "text", text: "All quiet." }], time: { created: 30 } },
-    { id: "msg_wake", type: "user", text: "[Wake-up] Check the build.", time: { created: 20 } },
-    { id: "msg_end1", type: "idle", outcome: "succeeded", time: { created: 10 } },
-  ]);
-  await here.start().ready();
-  await until(() => here.engine.subscribers() > 0, "the box to follow the engine");
-  const views = () => here.engine.asked.filter(row => row.method === "POST" && row.path === `/api/session/${own.id}/view`).map(row => row.json);
-  // (Told again until the box's work watcher, which starts after its feed, has heard it.)
-  await until(() => {
-    here.engine.emit({ type: "session.execution.succeeded", data: { sessionID: own.id } });
-    return views().length > 0;
-  }, "the wake-up turn to be read for you", 20000, 500);
-  assert.deepEqual(views()[0], { idle: 40 });
+  write(path.join(folder, "session"), own);
+  here.agents.script("Check the build", [said("All quiet.")]);
+  here.agents.script("Say hi", [said("Hi.")]);
+  const record = await here.start().ready();
+  const facts = async () => (await request(record, "GET", "kuvo/sessions/list", undefined, desktop)).json.sessions[own];
+  const ended = async count => (await here.agents.rows(record, own)).filter(row => row.type === "idle").length >= count;
+  const woke = await request(record, "POST", `kuvo/agents/api/session/${own}/prompt`, { id: "msg_wake", text: "[Wake-up] Check the build." }, desktop);
+  assert.equal(woke.status, 200, woke.text);
+  await until(() => ended(1), "the wake-up turn to end", 20000, 100);
+  await until(async () => { const now = await facts(); return now && now.unread === undefined; }, "the wake-up turn to be read for you", 20000, 100);
+  // One that answers you stays new.
+  assert.equal((await request(record, "POST", `kuvo/sessions/${own}/send`, { id: "msg_sayHi", words: "Say hi", delivery: "steer" }, desktop)).status, 200);
+  await until(() => ended(2), "your turn to end", 20000, 100);
+  await until(async () => (await facts())?.unread !== undefined, "your turn's answer to stay unread", 20000, 100);
 });
