@@ -16,6 +16,7 @@ pub(super) fn advertised(
         "box.permissions.list",
         "sessions.mentions",
         "names.titles",
+        "help",
         super::found::FEATURE,
     ];
     if !is_mac {

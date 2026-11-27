@@ -2555,6 +2555,22 @@ impl StandIn {
                 state.told(session, Followed::Wakes);
                 answer(200, json!({}))
             }
+            // What Help shows: the box's answer for a release whose changelog has no highlights
+            // yet, its first lines as they are.
+            ("GET", ["kuvo", "help"]) | ("POST", ["kuvo", "help", "seen"]) => answer(200, json!({
+                "version": "0.8.0",
+                "links": {
+                    "changelog": "https://github.com/serhatandic/kuvo/blob/main/CHANGELOG.md",
+                    "docs": "https://www.kuvo.run/code/docs/",
+                    "feedback": "https://github.com/serhatandic/kuvo/issues/new?template=feedback.yml&environment=Kuvo%200%2E8%2E0%20%C2%B7%20Mac%2C%20Linux",
+                },
+                "news": { "version": "0.8.0", "show": false, "highlights": [
+                    { "body": "Help in the rail opens a short menu: What's New, the changelog, the documentation, Keyboard Shortcuts and Send Feedback, with Kuvo's version at its foot. After an update, What's New shows the release's highlights once." },
+                    { "body": "Quieter marks: a small grey dot shows something new you haven't opened, a blue dot shows something waiting on you, with no counts. The open area's icon is filled in, Bots has a new icon, and the usage circles no longer carry dots." },
+                    { "body": "Marks clear the moment you open what they're about, on any of your computers: a waiting mark shows only while a question or permission truly waits, an ask answered while Kuvo was away no longer lingers, a bot's own question counts under Bots only, and a bot's own scheduled check-ins with nothing for you no longer show as new." },
+                    { "body": "Moving your sessions from Kuvo Code 0.7 brings the built-in browser's history along, as the move says it does." },
+                ] },
+            })),
             ("GET", ["kuvo", "info"]) => {
                 let mut features: Vec<&str> = kuvo_box::gate::REQUIRED.to_vec();
                 features.extend([
