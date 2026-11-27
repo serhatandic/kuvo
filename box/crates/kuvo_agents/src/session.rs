@@ -274,6 +274,44 @@ pub enum ToolOutput {
     },
 }
 
+/// A tool call that finished, as its agent said: told so what it made is kept with the
+/// conversation's outputs.
+#[derive(Clone, Debug)]
+pub struct FinishedTool {
+    pub id: String,
+    pub name: String,
+    pub input: Value,
+    pub content: Vec<ToolOutput>,
+    pub metadata: Map<String, Value>,
+}
+
+impl FinishedTool {
+    /// The call from `event`, where it's one that finished well.
+    pub fn of(event: &TurnEvent) -> Option<Self> {
+        let TurnEvent::Tool { id, name, state: ToolState::Completed { input, content }, metadata } = event else {
+            return None;
+        };
+        Some(Self { id: id.clone(), name: name.clone(), input: input.clone(), content: content.clone(), metadata: metadata.clone() })
+    }
+
+    /// As the engine words a finished call (`session.tool.success`), with its name and input
+    /// too, as its earlier events would have said them.
+    pub fn engine_words(&self, session: &str) -> Value {
+        let content: Vec<Value> = self
+            .content
+            .iter()
+            .map(|part| match part {
+                ToolOutput::Text(text) => serde_json::json!({"type": "text", "text": text}),
+                ToolOutput::File { uri, mime, name } => serde_json::json!({"type": "file", "uri": uri, "mime": mime, "filename": name}),
+            })
+            .collect();
+        serde_json::json!({
+            "sessionID": session, "id": self.id, "name": self.name, "input": self.input,
+            "content": content, "metadata": self.metadata,
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum ToolState {
     Streaming(String),

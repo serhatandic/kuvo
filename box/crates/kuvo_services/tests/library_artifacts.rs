@@ -1027,3 +1027,41 @@ async fn outputs_list_a_file_reached_two_ways_once() {
     sessions.sort();
     assert_eq!(sessions, vec!["ses_code".to_owned(), "ses_other".to_owned()]);
 }
+
+/// A coding agent's conversation (Claude Code's, Codex's, OpenCode's) tells each finished tool
+/// call once, with its name and input: the images it made, looked at or showed, and the files it
+/// wrote, are its outputs.
+#[tokio::test]
+async fn a_coding_agents_finished_calls_are_its_outputs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    let store = ArtifactStore::open(tmp.path().join("artifacts"), StoreOptions { disk: Some(plenty_disk()), ..Default::default() }).unwrap();
+    let recorder = Recorder::new(store.clone(), RecorderOptions::default());
+    let sessions = MemorySessions::new("claude");
+    sessions.add("ses_agent", &project, None, None);
+    let made = make_file(&project.join("shots/hero.png"), b"\x89PNG made");
+    let looked = make_file(&project.join("shots/before.png"), b"\x89PNG seen");
+    let shown = make_file(&project.join("report.pdf"), b"%PDF");
+    make_file(&project.join("notes.md"), b"# Notes");
+    let done = |id: &str, name: &str, input: Value, content: Value| Event {
+        event_type: "session.tool.success".into(),
+        data: json!({ "sessionID": "ses_agent", "id": id, "name": name, "input": input, "content": content, "metadata": {} }),
+        directory: None,
+    };
+    let file_uri = |path: &Path| Url::from_file_path(path).unwrap().to_string();
+    hear_all(&recorder, sessions.as_ref(), turn_events("ses_agent", "msg_1", vec![
+        done("c1", "generate_image", json!({ "prompt": "a hero image" }), json!([{ "type": "file", "uri": file_uri(&made), "mime": "image/png" }])),
+        done("c2", "Read", json!({ "file_path": looked.to_string_lossy() }), json!([{ "type": "file", "uri": "data:image/png;base64,AAAA", "mime": "image/png" }])),
+        done("c3", "mcp__kuvo-browser__show_file", json!({ "path": shown.to_string_lossy() }), json!([{ "type": "text", "text": "Shown." }])),
+        done("c4", "Write", json!({ "file_path": "notes.md" }), json!([{ "type": "text", "text": "Wrote it." }])),
+    ])).await;
+
+    let mut reg = Registry::new();
+    kuvo_services::artifacts::register(&mut reg, ArtifactHandle::Ready(store), None);
+    let dispatcher = reg.build(LineTiming::default());
+    let (status, value, _) = call_route(&dispatcher, Method::GET, "kuvo/setup/outputs?session=ses_agent", None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let mut names: Vec<&str> = value["artifacts"].as_array().unwrap().iter().map(|row| row["name"].as_str().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["before.png", "hero.png", "notes.md", "report.pdf"]);
+}
