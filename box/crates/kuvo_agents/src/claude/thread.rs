@@ -115,13 +115,23 @@ impl Pipe {
                 .and_then(Value::as_str)
                 .map(str::to_owned),
             program: None,
-            subagents: controller
-                .welcome
-                .meta
-                .get("claudeSubagents")
-                .cloned()
-                .and_then(|value| serde_json::from_value(value).ok())
-                .unwrap_or_default(),
+            subagents: {
+                let mut settings: crate::custom_subagents::ClaudeSettings = controller
+                    .welcome
+                    .meta
+                    .get("claudeSubagents")
+                    .cloned()
+                    .and_then(|value| serde_json::from_value(value).ok())
+                    .unwrap_or_default();
+                settings.rules = controller
+                    .welcome
+                    .meta
+                    .get("claudeRoleRules")
+                    .cloned()
+                    .and_then(|value| serde_json::from_value(value).ok())
+                    .unwrap_or_default();
+                settings
+            },
         }
     }
 
@@ -409,6 +419,12 @@ impl Conversation {
                 )
             });
 
+        let owner: Arc<dyn Thread> = Arc::new(conversation.clone());
+        for child in children.values() {
+            child
+                .handle
+                .attach_resumed_asks(context.session_id.clone(), owner.clone());
+        }
         tokio::spawn(
             Actor {
                 program,
@@ -423,6 +439,7 @@ impl Conversation {
                 children,
                 passed: HashSet::new(),
                 child_tasks,
+                role_asks: Default::default(),
                 replay_sink: None,
                 asks: HashMap::new(),
                 answered: HashSet::new(),
@@ -577,6 +594,7 @@ struct Actor {
     children: HashMap<String, ChildLane>,
     passed: HashSet<String>,
     child_tasks: HashMap<String, (String, bool)>,
+    role_asks: std::collections::VecDeque<(String, Vec<crate::permissions::Rule>)>,
     replay_sink: Option<Arc<dyn TurnSink>>,
     asks: HashMap<String, Ask>,
     answered: HashSet<String>,
@@ -596,6 +614,8 @@ struct Actor {
 }
 
 struct Ask {
+    child: bool,
+    sink: Option<Arc<dyn crate::session::AskSink>>,
     stable: String,
     task: tokio::task::AbortHandle,
     /// What Claude Code is told if the turn is stopped while it asks.
@@ -1281,8 +1301,8 @@ impl Actor {
             for (id, ask) in self.asks.drain().collect::<Vec<_>>() {
                 ask.task.abort();
                 self.answered.insert(id.clone());
-                if let Some(turn) = &self.running {
-                    turn.sink.cancel_ask(&ask.stable).await?;
+                if let Some(sink) = &ask.sink {
+                    sink.cancel_ask(&ask.stable).await?;
                 }
                 if let (Some(body), Some(pipe)) = (ask.stopped, &mut self.pipe) {
                     wire::reply(&mut pipe.input, &id, Ok::<_, &str>(body)).await?;
@@ -1431,21 +1451,135 @@ impl Actor {
         Ok(())
     }
 
+    async fn resume_known_child(&mut self, call: &str, sequence: u64) -> io::Result<()> {
+        if self.children.contains_key(call) {
+            return Ok(());
+        }
+        let (Some(turn), Some(known)) = (self.running.as_ref(), known_child(&self.state, call))
+        else {
+            return Ok(());
+        };
+        let logical =
+            crate::subagent::continued_turn(&known.session_id, &turn.id, &sequence.to_string());
+        let handle = turn
+            .sink
+            .resume_subagent(&known.session_id, logical, true)
+            .await?;
+        if let Some(native) = known.agent_id {
+            self.child_tasks.insert(native, (call.into(), true));
+        }
+        self.children.insert(
+            call.into(),
+            ChildLane {
+                from: sequence.saturating_sub(1),
+                parent_turn: turn.id.clone(),
+                model: turn.model.clone(),
+                background: true,
+                handle,
+                projection: Projection::new(false, false),
+                state: Default::default(),
+                noticed: Default::default(),
+            },
+        );
+        Ok(())
+    }
+
     async fn child_message(&mut self, sequence: u64, message: &Value) -> io::Result<bool> {
         if let Some(call) = message["parent_tool_use_id"].as_str() {
-            if let Some(child) = self
+            // A completion alone is never a new run of an already ended child.
+            if message["type"] == "assistant"
+                || (message["type"] == "stream_event"
+                    && message["event"]["type"] == "message_start")
+            {
+                self.resume_known_child(call, sequence).await?;
+            }
+            let events = if let Some(child) = self
                 .children
                 .get_mut(call)
                 .filter(|child| sequence > child.from)
             {
                 let mut frame = message.clone();
                 frame["parent_tool_use_id"] = Value::Null;
-                for event in child.projection.frame(
-                    &frame,
-                    &child.model,
-                    &mut child.state,
-                    &mut child.noticed,
-                ) {
+                child
+                    .projection
+                    .frame(&frame, &child.model, &mut child.state, &mut child.noticed)
+            } else {
+                return Ok(true);
+            };
+            for mut event in events {
+                if let TurnEvent::Tool {
+                    id, name, state, ..
+                } = &mut event
+                    && name == "subagent"
+                {
+                    if let ToolState::Running { input } = state
+                        && !self.children.contains_key(id)
+                    {
+                        let Some(parent) = self.children.get(call) else {
+                            break;
+                        };
+                        let model = parent.model.clone();
+                        let parent_turn = parent.parent_turn.clone();
+                        let background = self
+                            .child_tasks
+                            .values()
+                            .find(|(key, _)| key == id)
+                            .map(|(_, background)| *background)
+                            .unwrap_or_else(|| parent.projection.child_is_background(id));
+                        let handle = parent
+                            .handle
+                            .spawn_nested(task_for(id, input, model.clone(), background))
+                            .await?;
+                        let known = KnownChild {
+                            session_id: handle.id().into(),
+                            title: input["description"].as_str().unwrap_or_default().into(),
+                            kind: input["agent"].as_str().map(str::to_owned),
+                            agent_id: self
+                                .child_tasks
+                                .iter()
+                                .find(|(_, (key, _))| key == id)
+                                .map(|(native, _)| native.clone()),
+                        };
+                        if remember_child(&mut self.state, id, known)? {
+                            parent
+                                .handle
+                                .save_parent_state(
+                                    &self.session,
+                                    &self.provider,
+                                    self.state.clone(),
+                                )
+                                .await?;
+                        }
+                        self.children.insert(
+                            id.clone(),
+                            ChildLane {
+                                from: sequence.saturating_sub(1),
+                                parent_turn,
+                                model,
+                                background,
+                                handle,
+                                projection: Projection::new(false, false),
+                                state: Default::default(),
+                                noticed: Default::default(),
+                            },
+                        );
+                    }
+                    if let Some(child) = self.children.get(id) {
+                        let outcome = match state {
+                            ToolState::Completed { .. } if !child.background => {
+                                Some(Outcome::Succeeded)
+                            }
+                            ToolState::Failed { error, .. } => Some(Outcome::Failed(error.clone())),
+                            _ => None,
+                        };
+                        if let Some(outcome) = outcome
+                            && let Some(child) = self.children.remove(id)
+                        {
+                            child.handle.finish(outcome).await?;
+                        }
+                    }
+                }
+                if let Some(child) = self.children.get(call) {
                     child.handle.event(event).await?;
                 }
             }
@@ -1458,6 +1592,23 @@ impl Actor {
         match message["subtype"].as_str() {
             Some("task_started") if message["task_type"] == "local_agent" => {
                 if let (Some(task), Some(call)) = (task, message["tool_use_id"].as_str()) {
+                    let resumed = self
+                        .state
+                        .get("claudeSubagents")
+                        .and_then(Value::as_object)
+                        .and_then(|knowns| {
+                            knowns.iter().find_map(|(earlier, value)| {
+                                let known =
+                                    serde_json::from_value::<KnownChild>(value.clone()).ok()?;
+                                (earlier != call && known.agent_id.as_deref() == Some(task))
+                                    .then(|| earlier.clone())
+                            })
+                        });
+                    if let Some(earlier) = resumed {
+                        self.resume_known_child(&earlier, sequence).await?;
+                        self.child_tasks.insert(task.into(), (earlier, true));
+                        return Ok(false);
+                    }
                     let background = message["is_backgrounded"].as_bool().unwrap_or_else(|| {
                         self.children
                             .get(call)
@@ -1634,27 +1785,9 @@ impl Actor {
                         .find(|(call, _)| call == id)
                         .map(|(_, background)| *background)
                         .unwrap_or_else(|| turn.projection.child_is_background(id));
-                    let messages = match input["agent"].as_str() {
-                        Some(kind @ ("Explore" | "Plan")) => crate::subagent::Messages::None {
-                            note: format!("Claude Code's {kind} agents can't take messages."),
-                        },
-                        _ => crate::subagent::Messages::Parent,
-                    };
                     let handle = turn
                         .sink
-                        .subagent(crate::subagent::Task {
-                            requested_model: None,
-                            call: id.clone(),
-                            title: input["description"]
-                                .as_str()
-                                .unwrap_or("A subagent's task")
-                                .into(),
-                            prompt: input["prompt"].as_str().map(str::to_owned),
-                            agent: input["agent"].as_str().map(str::to_owned),
-                            model: turn.model.clone(),
-                            background,
-                            messages,
-                        })
+                        .subagent(task_for(id, input, turn.model.clone(), background))
                         .await?;
                     let known = KnownChild {
                         session_id: handle.id().into(),
@@ -1760,19 +1893,56 @@ impl Actor {
         let request = serde_json::from_value::<Request>(data)?;
         let stable = request.stable_id(&request_id).to_owned();
         let stopped = request.stopped();
-        let (sink, plan) = self
-            .running
-            .as_ref()
-            .filter(|turn| !turn.stopping)
-            .map_or((None, false), |turn| (Some(turn.sink.clone()), turn.plan));
+        let child = request
+            .agent_id()
+            .and_then(|agent| self.child_tasks.get(agent))
+            .and_then(|(call, _)| self.children.get(call));
+        let (mut sink, plan, is_child) = if let Some(child) = child {
+            (child.handle.asks(), false, true)
+        } else {
+            self.running.as_ref().filter(|turn| !turn.stopping).map_or(
+                (None, false, false),
+                |turn| {
+                    let sink: Arc<dyn crate::session::AskSink> = turn.sink.clone();
+                    (Some(sink), turn.plan, false)
+                },
+            )
+        };
+        let role = request
+            .agent_type()
+            .and_then(|name| self.pipe.as_ref()?.subagents.rules.get(name))
+            .cloned();
+        if let (Some(tool), Some(rules)) = (request.tool_id(), role.as_ref()) {
+            self.role_asks.retain(|(id, _)| id != tool);
+            self.role_asks.push_back((tool.into(), rules.clone()));
+            while self.role_asks.len() > 100 {
+                self.role_asks.pop_front();
+            }
+        }
+        let role = role.or_else(|| {
+            request.tool_id().and_then(|tool| {
+                self.role_asks
+                    .iter()
+                    .find(|(id, _)| id == tool)
+                    .map(|(_, rules)| rules.clone())
+            })
+        });
+        if let (Some(current), Some(rules)) = (&sink, role)
+            && let Some(role_sink) = current.for_role(rules)
+        {
+            sink = Some(role_sink);
+        }
         let task = self.replies.spawn({
             let request_id = request_id.clone();
             let stable = stable.clone();
+            let sink = sink.clone();
             async move { (request_id, request.answer(sink, stable, plan).await) }
         });
         self.asks.insert(
             request_id,
             Ask {
+                child: is_child,
+                sink,
                 stable,
                 task,
                 stopped,
@@ -1785,15 +1955,21 @@ impl Actor {
         self.answered.insert(id.to_owned());
         if let Some(ask) = self.asks.remove(id) {
             ask.task.abort();
-            if let Some(turn) = &self.running {
-                turn.sink.cancel_ask(&ask.stable).await?;
+            if let Some(sink) = ask.sink {
+                sink.cancel_ask(&ask.stable).await?;
             }
         }
         Ok(())
     }
 
     async fn cancel_all(&mut self) -> io::Result<()> {
-        for id in self.asks.keys().cloned().collect::<Vec<_>>() {
+        for id in self
+            .asks
+            .iter()
+            .filter(|(_, ask)| !ask.child)
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>()
+        {
             self.cancel(&id).await?;
         }
         Ok(())
@@ -2074,6 +2250,9 @@ fn turn_launch(
     let mut meta = json!({ "provider": provider, "session": session, "claudeAdapter":1, "claudeCompactAt":compact_at });
     if subagents != Default::default() {
         meta["claudeSubagents"] = serde_json::to_value(&subagents)?;
+        if !subagents.rules.is_empty() {
+            meta["claudeRoleRules"] = json!(subagents.rules);
+        }
     }
     Ok((
         Start {
@@ -2268,6 +2447,27 @@ struct KnownChild {
     kind: Option<String>,
     #[serde(rename = "agentID", default, skip_serializing_if = "Option::is_none")]
     agent_id: Option<String>,
+}
+fn task_for(call: &str, input: &Value, model: ModelRef, background: bool) -> crate::subagent::Task {
+    let messages = match input["agent"].as_str() {
+        Some(kind @ ("Explore" | "Plan")) => crate::subagent::Messages::None {
+            note: format!("Claude Code's {kind} agents can't take messages."),
+        },
+        _ => crate::subagent::Messages::Parent,
+    };
+    crate::subagent::Task {
+        requested_model: None,
+        call: call.into(),
+        title: input["description"]
+            .as_str()
+            .unwrap_or("A subagent's task")
+            .into(),
+        prompt: input["prompt"].as_str().map(str::to_owned),
+        agent: input["agent"].as_str().map(str::to_owned),
+        model,
+        background,
+        messages,
+    }
 }
 fn known_child(state: &VendorState, call: &str) -> Option<KnownChild> {
     serde_json::from_value(state.get("claudeSubagents")?.get(call)?.clone()).ok()

@@ -131,8 +131,13 @@ impl Projection {
                 })])
                 .await?;
         }
-        if let TurnKind::Prompt(prompt) = &input.kind {
-            let mut row = user(shown.unwrap_or(prompt));
+        let prompt = match &input.kind {
+            TurnKind::Prompt(prompt) => Some(shown.unwrap_or(prompt)),
+            TurnKind::AgentStarted => shown,
+            _ => None,
+        };
+        if let Some(prompt) = prompt {
+            let mut row = user(prompt);
             if let Some(note) = note {
                 note.apply(&mut row);
             }

@@ -75,6 +75,7 @@ enum Command {
         Value,
         crate::session_store::SessionStore,
         Option<crate::feed::Feed>,
+        Arc<dyn Thread>,
         bool,
         Reply<()>,
     ),
@@ -191,7 +192,8 @@ impl Conversation {
         feed: Option<crate::feed::Feed>,
         parent_active: bool,
     ) -> io::Result<()> {
-        self.send(|reply| Command::RestoreIdle(saved, store, feed, parent_active, reply))
+        let owner: Arc<dyn Thread> = Arc::new(self.clone());
+        self.send(|reply| Command::RestoreIdle(saved, store, feed, owner, parent_active, reply))
             .await
     }
     pub async fn prepare_children(&self) -> io::Result<()> {
@@ -411,6 +413,8 @@ fn remember_spawn(state: &mut VendorState, native: &str, known: KnownSpawn) -> i
 }
 
 struct Ask {
+    child: Option<String>,
+    sink: Arc<dyn crate::session::AskSink>,
     stable: String,
     task: tokio::task::AbortHandle,
 }
@@ -581,13 +585,24 @@ impl Actor {
             route.server = self.server.as_ref().map(|server| server.id);
         }
         drop(routes);
+        if let (Some(server), Some(parent), Some(known)) = (
+            &self.server,
+            &self.native,
+            self.state.get("codexSubagents").and_then(Value::as_object),
+        ) {
+            for child in known.keys() {
+                server.child_of(child, parent);
+            }
+        }
         self.shared.note_activity();
     }
 
     async fn command(&mut self, command: Command) -> io::Result<()> {
         match command {
-            Command::RestoreIdle(saved, store, feed, parent_active, reply) => {
-                let result = self.restore_idle(saved, store, feed, parent_active).await;
+            Command::RestoreIdle(saved, store, feed, owner, parent_active, reply) => {
+                let result = self
+                    .restore_idle(saved, store, feed, owner, parent_active)
+                    .await;
                 let _ = reply.send(result);
             }
             Command::Start(input, sink, reply) => {
@@ -1263,29 +1278,59 @@ impl Actor {
         if self.asks.contains_key(&key) {
             return Ok(());
         }
-        let Some(active) = self.active.as_ref().filter(|active| !active.stopping) else {
-            server.rpc.respond(id, asks::unasked(&method)).await;
-            return Ok(());
-        };
         let item = params["itemId"].as_str().unwrap_or_default();
-        let changes = active.lane.changes.get(item).cloned().unwrap_or_default();
-        let sink = active.sink.clone();
-        let planning = active.input.plan;
-        // Stable across residents: Codex's own ID for the ask, on its thread.
-        let stable = format!(
-            "codex-{}-{}",
-            self.native.as_deref().unwrap_or("thread"),
-            id.to_string().trim_matches('"')
-        );
+        let child = params["threadId"]
+            .as_str()
+            .filter(|native| self.native.as_deref() != Some(*native));
+        let (sink, changes, planning, native) = if let Some(native) = child {
+            let Some(lane) = self.children.get(native) else {
+                server.rpc.respond(id, asks::unasked(&method)).await;
+                return Ok(());
+            };
+            let Some(sink) = lane.handle.asks() else {
+                server.rpc.respond(id, asks::unasked(&method)).await;
+                return Ok(());
+            };
+            (
+                sink,
+                lane.lane.changes.get(item).cloned().unwrap_or_default(),
+                false,
+                native.to_owned(),
+            )
+        } else {
+            let Some(active) = self.active.as_ref().filter(|active| !active.stopping) else {
+                server.rpc.respond(id, asks::unasked(&method)).await;
+                return Ok(());
+            };
+            let sink: Arc<dyn crate::session::AskSink> = active.sink.clone();
+            (
+                sink,
+                active.lane.changes.get(item).cloned().unwrap_or_default(),
+                active.input.plan,
+                self.native.clone().unwrap_or_else(|| "thread".into()),
+            )
+        };
+        let owner = child.map(str::to_owned);
+        // Stable across residents, including a child that outlives the parent.
+        let stable = format!("codex-{native}-{}", id.to_string().trim_matches('"'));
         let task = self.replies.spawn({
             let stable = stable.clone();
             let server = server.id;
+            let sink = sink.clone();
             async move {
                 let answer = asks::answer(sink, stable, &method, params, changes, planning).await;
                 Settled::Request(server, id, answer)
             }
         });
-        self.asks.insert(key, Ask { stable, task });
+        self.asks.insert(
+            key,
+            Ask {
+                child: owner,
+                sink,
+                stable,
+                task,
+            },
+        );
         Ok(())
     }
 
@@ -1907,6 +1952,32 @@ impl Actor {
         params: &Value,
         sequence: u64,
     ) -> io::Result<()> {
+        if !self.children.contains_key(native)
+            && method == "turn/started"
+            && let Some(native_turn) = params["turn"]["id"].as_str()
+            && let Some(known) = known_spawn(&self.state, native)
+            && let Some(active) = self.active.as_ref()
+        {
+            let logical =
+                crate::subagent::continued_turn(&known.session_id, &active.id, native_turn);
+            let handle = active
+                .sink
+                .resume_subagent(&known.session_id, logical, true)
+                .await?;
+            let lane = Lane::new(handle.id(), &active.input.model, false);
+            self.children.insert(
+                native.into(),
+                ChildLane {
+                    from: sequence.saturating_sub(1),
+                    call: known.call,
+                    parent_turn: active.id.clone(),
+                    turn_id: Some(native_turn.into()),
+                    handle,
+                    lane,
+                },
+            );
+            self.set_busy();
+        }
         let Some(child) = self.children.get_mut(native) else {
             return Ok(());
         };
@@ -1999,9 +2070,7 @@ impl Actor {
             for key in found {
                 if let Some(ask) = self.asks.remove(&key) {
                     ask.task.abort();
-                    if let Some(active) = &self.active {
-                        active.sink.cancel_ask(&ask.stable).await?;
-                    }
+                    ask.sink.cancel_ask(&ask.stable).await?;
                 }
             }
             return Ok(());
@@ -2220,10 +2289,16 @@ impl Actor {
                 let _ = active.sink.cancel_ask(&card.stable).await;
             }
         }
-        for (_, ask) in self.asks.drain() {
-            ask.task.abort();
-            if let Some(active) = &self.active {
-                let _ = active.sink.cancel_ask(&ask.stable).await;
+        let parent_asks = self
+            .asks
+            .iter()
+            .filter(|(_, ask)| ask.child.is_none())
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>();
+        for key in parent_asks {
+            if let Some(ask) = self.asks.remove(&key) {
+                ask.task.abort();
+                let _ = ask.sink.cancel_ask(&ask.stable).await;
             }
         }
         self.answers.clear();
@@ -2594,6 +2669,7 @@ impl Actor {
         saved: Value,
         store: crate::session_store::SessionStore,
         feed: Option<crate::feed::Feed>,
+        owner: Arc<dyn Thread>,
         parent_active: bool,
     ) -> io::Result<()> {
         let Some(server) = self.shared.current().await else {
@@ -2620,6 +2696,7 @@ impl Actor {
                 true,
             )
             .await?;
+            handle.attach_resumed_asks(self.session.clone(), owner.clone());
             server.child_of(&child.native, &native);
             self.children.insert(
                 child.native,

@@ -191,6 +191,18 @@ impl Service {
         text: String,
     ) -> bool {
         let closing = state.closing;
+        let Ok(Some(header)) = self.store.read(session).await else {
+            return false;
+        };
+        let fields = header.into_fields();
+        if fields.get("revert").is_some_and(|value| !value.is_null()) {
+            return false;
+        }
+        if matches!(state.conversation(session).doing, Doing::Idle)
+            && fields["model"]["providerID"].as_str() != Some(provider.as_str())
+        {
+            return false;
+        }
         let conversation = state.conversation(session);
         if closing || conversation.retired || conversation.own.is_some() {
             return false;
@@ -198,7 +210,8 @@ impl Service {
         let taken = match &conversation.doing {
             Doing::Idle => true,
             Doing::Running(live) => live.provider == provider,
-            Doing::Starting { .. } | Doing::Stopping(_) | Doing::Files => false,
+            Doing::Files => true,
+            Doing::Starting { .. } | Doing::Stopping(_) => false,
         };
         if taken {
             conversation.own = Some(OwnStart { provider, text });
@@ -221,7 +234,10 @@ impl Service {
             .get("model")
             .and_then(|model| model.get("providerID"))
             .and_then(Value::as_str);
-        if provider != Some(own.provider.as_str()) {
+        if provider != Some(own.provider.as_str())
+            || fields.get("revert").is_some_and(|value| !value.is_null())
+        {
+            self.discard_own(session, &own.provider).await;
             return;
         }
         let Ok(id) = crate::session_store::SessionStore::make_id("msg") else {
@@ -244,18 +260,26 @@ impl Service {
             files: Vec::new(),
             synthetic: true,
         };
+        let note = crate::inbox::RowDetails {
+            description: None,
+            metadata: Some(serde_json::Map::from_iter([(
+                "source".into(),
+                "agent".into(),
+            )])),
+        };
+        let mut row = user(&shown);
+        note.apply(&mut row);
         let _ = self.events.send(InboxEvent::Delivered {
             session: session.to_owned(),
             id: id.clone(),
-            row: user(&shown),
+            row,
         });
-        state.conversation(session).doing = Doing::Starting { stop: false, id };
         self.spawn_start(
             state,
             session.to_owned(),
             turn,
             policy,
-            None,
+            Some(note),
             Some(shown),
             None,
         );
@@ -559,6 +583,8 @@ impl Service {
                 store: self.store.clone(),
                 feed: self.agents.feed().clone(),
                 id: session.into(),
+                parent: parent.into(),
+                thread: thread.clone(),
             };
             let name = name.to_owned();
             let answer = send(input.prompt(), resume.clone()).await;
@@ -644,17 +670,18 @@ impl Service {
             state.conversation(session).relays.get(id).cloned()
         };
         if let Some(relay) = relay {
-            let child = crate::subagent::ResumeChild {
-                store: self.store.clone(),
-                feed: self.agents.feed().clone(),
-                id: relay.child,
-            };
             let text = if cancelled {
                 "Your message wasn't passed on: it was taken back."
             } else {
                 "Your message hasn't been passed on yet: it waits in the conversation that started it."
             };
-            let _ = child.notice(text.into()).await;
+            let _ = crate::subagent::ResumeChild::notice_for(
+                &self.store,
+                self.agents.feed(),
+                &relay.child,
+                text.into(),
+            )
+            .await;
         }
     }
     pub(super) async fn settle_relays(
@@ -686,12 +713,7 @@ impl Service {
                 let name = crate::accounts::Provider::of_model(&relay.provider)
                     .map(|provider| provider.kind.display_name())
                     .unwrap_or("Its agent");
-                let child = crate::subagent::ResumeChild {
-                    store: self.store.clone(),
-                    feed: self.agents.feed().clone(),
-                    id: relay.child,
-                };
-                let _=child.notice(format!("{name} didn't pass your message on: write to the conversation that started it.")).await;
+                let _=crate::subagent::ResumeChild::notice_for(&self.store,self.agents.feed(),&relay.child,format!("{name} didn't pass your message on: write to the conversation that started it.")).await;
             }
         }
     }
@@ -1304,6 +1326,13 @@ impl Service {
         }
     }
 
+    async fn discard_own(&self, session: &str, provider: &str) -> bool {
+        match self.thread(session, provider).await {
+            Ok(thread) => thread.discard_own().await.unwrap_or(false),
+            Err(_) => false,
+        }
+    }
+
     async fn interrupt(&self, state: &mut State, session: &str, resume: bool) -> Stopping {
         let active_child = self.store.background().has_child(session);
         if (active_child || matches!(state.conversation(session).doing, Doing::Idle))
@@ -1341,6 +1370,35 @@ impl Service {
             self.store.background().stop_child(session);
             return Stopping::Child;
         }
+        let declined_own = if !resume && let Some(own) = state.conversation(session).own.take() {
+            self.discard_own(session, &own.provider).await
+        } else {
+            false
+        };
+        let parent_ended = {
+            let doing = &state.conversation(session).doing;
+            matches!(doing, Doing::Idle)
+                || doing.live().is_some_and(|live| live.turn.is_finishing())
+        };
+        if !resume && parent_ended {
+            let children = self.store.background().children_of(session);
+            if !children.is_empty() {
+                state.conversation(session).continue_after_exit = false;
+                for child in children {
+                    if let Ok(Some(header)) = self.store.read(&child).await {
+                        let fields = header.into_fields();
+                        if let Some(provider) = fields["model"]["providerID"].as_str()
+                            && let Ok(thread) = self.thread(session, provider).await
+                            && let Err(error) = thread.stop_child(&child).await
+                        {
+                            eprintln!("Kuvo could not stop the native subagent: {error}");
+                        }
+                    }
+                    self.store.background().stop_child(&child);
+                }
+                return Stopping::Child;
+            }
+        }
         let conversation = state.conversation(session);
         if !resume {
             conversation.immediate.clear();
@@ -1352,14 +1410,19 @@ impl Service {
                 conversation.go = resume;
                 Stopping::Turn(turn)
             }
-            Doing::Starting { id, .. } => {
-                conversation.doing = Doing::Starting { stop: true, id };
+            Doing::Starting { id, stop } => {
+                stop.cancel();
+                conversation.doing = Doing::Starting { stop, id };
                 conversation.go = resume;
                 Stopping::Starting
             }
             Doing::Files => {
                 conversation.go |= resume;
-                Stopping::Nothing
+                if declined_own {
+                    Stopping::Starting
+                } else {
+                    Stopping::Nothing
+                }
             }
             Doing::Idle => {
                 if resume {
@@ -1367,7 +1430,11 @@ impl Service {
                 } else {
                     conversation.continue_after_exit = false;
                 }
-                Stopping::Nothing
+                if declined_own {
+                    Stopping::Starting
+                } else {
+                    Stopping::Nothing
+                }
             }
         }
     }
@@ -1395,7 +1462,10 @@ impl Service {
             return;
         }
         if let Some(own) = conversation.own.take() {
-            return self.start_own(state, session, own).await;
+            self.start_own(state, session, own).await;
+            if !matches!(state.conversation(session).doing, Doing::Idle) {
+                return;
+            }
         }
         let Ok(Some((line, held, in_turn))) = self
             .store
@@ -1513,10 +1583,6 @@ impl Service {
             id: input.id.clone(),
             row: input.row(),
         });
-        state.conversation(session).doing = Doing::Starting {
-            stop: false,
-            id: input.id.clone(),
-        };
         let shown = input.prompt_as_sent();
         self.spawn_start(
             state,
@@ -1586,10 +1652,6 @@ impl Service {
             }
             return;
         }
-        state.conversation(session).doing = Doing::Starting {
-            stop: false,
-            id: input.id.clone(),
-        };
         self.spawn_start(state, session.to_owned(), turn, policy, None, None, None);
     }
 

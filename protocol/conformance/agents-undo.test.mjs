@@ -15,6 +15,8 @@ function gitOnFixture(claude) {
   }
 }
 
+import { scriptedAcp, providers } from "./acp.mjs";
+
 const skip = boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
 
 test("Undo and Redo restore the turn's repository files without changing the Git index or unrelated edits", { skip, timeout: 120000 }, async () => {
@@ -59,6 +61,9 @@ test("Undo and Redo restore the turn's repository files without changing the Git
     const undo = await ask("POST", "/revert/stage", { messageID });
     assert.equal(undo.status, 200, undo.text);
     assert.equal(undo.json.data.messageID, messageID);
+    const summarize = await claude.compact(id);
+    assert.equal(summarize.status, 400, summarize.text);
+    assert.match(summarize.text, /Redo what you undid or send a message first/);
     assert.equal(read("a.txt"), "before\n");
     assert.equal(fs.existsSync(path.join(folder, "made.txt")), false);
     assert.equal(read("other.txt"), "edited independently\n");
@@ -378,4 +383,95 @@ test("Undo restores a replaced file and link without deleting through that link"
     if(process.platform!=="win32"){assert.ok(fs.lstatSync(lib).isDirectory());assert.equal(fs.readFileSync(path.join(lib,"lib.js"),"utf8"),"copy\n");}
     assert.equal(fs.readFileSync(path.join(outside,"lib.js"),"utf8"),"keep me\n");
   }finally{await claude.close();}
+});
+
+for(const during of [true,false])test(during?"an agent's own turn during Undo is turned away without committing the Undo":"an agent's own turn after Undo is staged is turned away without committing it",{
+  skip:skip||(process.platform==="win32"&&"The controlled Git shim is a Unix fixture."),timeout:120000
+},async()=>{
+  const acp=await scriptedAcp({names:["grok"],agy:false});
+  const id="ses_undoOwn"+(during?"During":"After"),folder=path.join(acp.home,"own-project"),gate=path.join(acp.home,"git-gate"),bin=path.join(acp.home,"git-bin");
+  const real=execFileSync("which",["git"],{encoding:"utf8"}).trim(),marker=name=>path.join(gate,name);
+  try{
+    fs.mkdirSync(folder,{recursive:true});fs.mkdirSync(gate,{recursive:true});fs.mkdirSync(bin,{recursive:true});
+    execFileSync(real,["-C",folder,"init","-q"],{env:acp.env});fs.writeFileSync(path.join(folder,"a.txt"),"before\n");
+    fs.writeFileSync(path.join(bin,"git"),`#!/bin/sh
+if [ -f "$KUVO_TEST_GIT_GATE/block" ]; then
+  for arg in "$@"; do
+    if [ "$arg" = ls-tree ]; then
+      : > "$KUVO_TEST_GIT_GATE/started"
+      while [ ! -f "$KUVO_TEST_GIT_GATE/release" ]; do sleep 0.02; done
+      break
+    fi
+  done
+fi
+exec "$KUVO_TEST_GIT_REAL" "$@"
+`,{mode:0o700});
+    acp.env.PATH=bin+path.delimiter+acp.env.PATH;acp.env.KUVO_TEST_GIT_GATE=gate;acp.env.KUVO_TEST_GIT_REAL=real;
+    acp.seed(id,providers.grok,{directory:folder});
+    const words=text=>({update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}});
+    acp.script("Change my file",[words("Working."),{until:"finish"},words("Done."),{own:{until:"own-go",steps:[words("A background task carried on."),{ext:["_x.ai/session/prompt_complete",{promptId:"own-undo",stopReason:"end_turn"}]}]}}]);
+    await acp.start();await acp.prompt(id,"Change my file");
+    await until(async()=>texts(await acp.rows(id)).join("").includes("Working."),()=>acp.log(),30000);
+    fs.writeFileSync(path.join(folder,"a.txt"),"after\n");acp.go("finish");
+    const rows=await acp.idles(id);const messageID=rows.find(row=>row.type==="user").id;
+    await until(()=>{
+      try{return Array.isArray(JSON.parse(fs.readFileSync(path.join(acp.home,"agents/sessions",id,"agent.json"),"utf8")).snapshots?.[messageID]?.files);}catch{return false;}
+    },()=>acp.log(),30000);
+    if(during)fs.writeFileSync(marker("block"),"");
+    const stage=request(acp.listener,"POST",acp.route(id)+"/revert/stage",{messageID},headers,45000);
+    if(during){
+      await until(()=>fs.existsSync(marker("started")),()=>acp.log(),20000);
+      acp.go("own-go");
+      await until(()=>acp.heard().some(row=>row.ownTurn), "The native own-turn frames did not reach the pipe.");
+      fs.writeFileSync(marker("release"),"");
+    }
+    const staged=await stage;assert.equal(staged.status,200,staged.text);
+    if(!during)acp.go("own-go");
+    await until(()=>acp.sent("session/cancel").length>0,()=>["The agent was not turned away.",JSON.stringify(acp.heard().slice(-5)),acp.log()].join("\n"),15000);
+    const head=await request(acp.listener,"GET",acp.route(id),undefined,headers);assert.equal(head.json.data.revert.messageID,messageID);
+    assert.equal(fs.readFileSync(path.join(folder,"a.txt"),"utf8"),"before\n");
+    assert.equal((await acp.rows(id)).filter(row=>row.type==="idle").length,1);
+    assert.doesNotMatch(texts(await acp.rows(id)).join(""),/A background task carried on/);
+  }finally{if(fs.existsSync(gate))fs.writeFileSync(marker("release"),"");await acp.close();}
+});
+
+test("Stop before a native own turn is taken interrupts it even during repository capture",{skip:skip||(process.platform==="win32"&&"The controlled Git shim is a Unix fixture."),timeout:90000},async()=>{
+  const acp=await scriptedAcp({names:["grok"],agy:false});
+  const id="ses_ownStopCapture",folder=path.join(acp.home,"own-project"),gate=path.join(acp.home,"git-gate"),bin=path.join(acp.home,"git-bin");
+  const real=execFileSync("which",["git"],{encoding:"utf8"}).trim(),marker=name=>path.join(gate,name);
+  try{
+    fs.mkdirSync(folder,{recursive:true});fs.mkdirSync(gate,{recursive:true});fs.mkdirSync(bin,{recursive:true});
+    execFileSync(real,["-C",folder,"init","-q"],{env:acp.env});fs.writeFileSync(path.join(folder,"a.txt"),"before\n");
+    fs.writeFileSync(path.join(bin,"git"),`#!/bin/sh
+if [ -f "$KUVO_TEST_GIT_GATE/block" ]; then
+  for arg in "$@"; do
+    if [ "$arg" = write-tree ]; then
+      : > "$KUVO_TEST_GIT_GATE/started"
+      while [ ! -f "$KUVO_TEST_GIT_GATE/release" ]; do sleep 0.02; done
+      break
+    fi
+  done
+fi
+exec "$KUVO_TEST_GIT_REAL" "$@"
+`,{mode:0o700});
+    acp.env.PATH=bin+path.delimiter+acp.env.PATH;acp.env.KUVO_TEST_GIT_GATE=gate;acp.env.KUVO_TEST_GIT_REAL=real;
+    acp.seed(id,providers.grok,{directory:folder});
+    const words=text=>({update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}});
+    acp.script("Change my file",[words("Working."),{until:"finish"},words("Done."),{own:{until:"own-go",steps:[words("A background task carried on."),{ext:["_x.ai/session/prompt_complete",{promptId:"own-undo",stopReason:"end_turn"}]}]}}]);
+    await acp.start();await acp.prompt(id,"Change my file");
+    await until(async()=>texts(await acp.rows(id)).join("").includes("Working."),()=>acp.log(),30000);
+    fs.writeFileSync(path.join(folder,"a.txt"),"after\n");acp.go("finish");
+    const rows=await acp.idles(id);const messageID=rows.find(row=>row.type==="user").id;
+    await until(()=>{
+      try{return Array.isArray(JSON.parse(fs.readFileSync(path.join(acp.home,"agents/sessions",id,"agent.json"),"utf8")).snapshots?.[messageID]?.files);}catch{return false;}
+    },()=>acp.log(),30000);
+    fs.writeFileSync(marker("block"),"");acp.go("own-go");
+    await until(()=>fs.existsSync(marker("started")),()=>["Own-turn snapshot didn't start.",JSON.stringify(acp.heard().slice(-5)),acp.log()].join("\n"),15000);
+    const stopped=await request(acp.listener,"POST",acp.route(id)+"/interrupt",{},headers,20000);assert.equal(stopped.status,200,stopped.text);
+    fs.writeFileSync(marker("release"),"");
+    await until(()=>acp.sent("session/cancel").length>0,()=>["The agent was not turned away.",JSON.stringify(acp.heard().slice(-5)),acp.log()].join("\n"),15000);
+    const completed=await acp.idles(id,2);assert.equal(completed.at(-1).outcome,"interrupted");
+    assert.doesNotMatch(texts(completed).join(""),/A background task carried on/);
+    const synthetic=completed.filter(row=>row.type==="synthetic");assert.equal(synthetic.length,1);assert.equal(synthetic[0].metadata?.source,"agent");
+  }finally{if(fs.existsSync(gate))fs.writeFileSync(marker("release"),"");await acp.close();}
 });
