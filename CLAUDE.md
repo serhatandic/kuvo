@@ -43,5 +43,5 @@ Every session reads this file first (`AGENTS.md` and `GEMINI.md` link here). Rul
 - `docs/upstreams.md`: the engine and other upstreams; the lead checks them weekly.
 - `docs/docs-map.md`: which website page each change touches (parked).
 - `CONTRIBUTING.md`: setup, builds, Rust through `scripts/cargo-locked.sh`, route scenarios, what branches don't edit by hand, compatibility markers.
-- `account/README.md`: the Kuvo Account service (Cloudflare Worker + D1) for hosted sandboxes: sign-in, plans, capacity, waitlist, admin API.
+- `account/README.md`: the Kuvo Account service (Node + SQLite, on the VPS beside the relay) for hosted sandboxes and the work licence: sign-in, plans, capacity, Creem payments, waitlist, admin API, deploy and backups.
 - `protocol/PROTOCOL.md`: how boxes and clients talk. Routes are documented in their definition (`box/src/shared/routes`); `scripts/build-built.sh` writes `protocol/ROUTES.md` for a readable list. Add to PROTOCOL.md only a rule a client must know that the route can't say, in a few lines.

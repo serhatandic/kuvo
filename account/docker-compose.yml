@@ -1,0 +1,50 @@
+# Kuvo Account, behind a proxy that ends TLS and passes the client's address in X-Real-IP.
+# Settings and secrets come from .env beside this file (see .env.example; git-ignored). The
+# database lives in the `data` volume; encrypted backups land in ./backups on the host (owned by
+# uid 1000, the container's user), where a cron ships them off the machine.
+name: kuvo-account
+
+services:
+  account:
+    build: .
+    container_name: kuvo-account
+    init: true
+    read_only: true
+    env_file: .env
+    environment:
+      # Only the proxy on this host reaches the port, and it says who's connecting.
+      TRUST_PROXY: "1"
+      DATA_DIR: /data
+      BACKUP_DIR: /backups
+    volumes:
+      - data:/data
+      - ./backups:/backups
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Hard caps: the other apps on this machine keep their share whatever happens here.
+    pids_limit: 64
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    ports:
+      - "127.0.0.1:8791:8791"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - wget -q -O /dev/null http://127.0.0.1:8791/health
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+
+volumes:
+  data:

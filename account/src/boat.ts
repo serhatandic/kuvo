@@ -1,4 +1,6 @@
 // The seam slice 4 fills: watching boat (the machines' provider) for reasons to stop selling.
+// Starting and stopping machines will follow the sandboxes' state in the database (a live
+// sandbox may run; an ended one is stopped), so billing never calls boat directly.
 
 export type BoatAlarmKind = "boat_balance" | "boat_refused" | "boat_starts";
 
