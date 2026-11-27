@@ -1,0 +1,397 @@
+//! Which signed-in accounts are confirmed, held and checked again, and when.
+use super::*;
+
+impl Service {
+    /// Only current sign-ins may expose kept readings after restart.
+    pub fn confirm_accounts(&self, accounts: &[Account], now: u64) {
+        self.confirm_group(accounts, &Default::default(), false, now)
+    }
+    pub fn confirm_standalone_accounts(
+        &self,
+        accounts: &[Account],
+        unreadable: &std::collections::BTreeSet<String>,
+        now: u64,
+    ) {
+        self.confirm_group(accounts, unreadable, true, now)
+    }
+    pub(super) fn confirm_group(
+        &self,
+        accounts: &[Account],
+        unreadable: &std::collections::BTreeSet<String>,
+        standalone: bool,
+        now: u64,
+    ) {
+        let belongs = |account: &Account| {
+            account.account.is_some()
+                && (matches!(
+                    account.service,
+                    Provider::Cursor | Provider::Antigravity | Provider::Grok
+                ) == standalone)
+        };
+        let mut state = self.state.lock().expect("limits lock");
+        let before = state
+            .entries
+            .iter()
+            .map(|(id, e)| (id.clone(), e.account.clone()))
+            .collect::<BTreeMap<_, _>>();
+        let old_order = state.order.clone();
+        state.entries.retain(|provider, entry| {
+            !belongs(&entry.account)
+                || unreadable.contains(provider)
+                || accounts
+                    .iter()
+                    .any(|a| provider == &a.provider && same_sign_in(a, &entry.account))
+        });
+        let mut imported = false;
+        for account in accounts {
+            let entry = state
+                .entries
+                .entry(account.provider.clone())
+                .or_insert_with(|| Entry {
+                    account: account.clone(),
+                    facts: Default::default(),
+                    trails: BTreeMap::new(),
+                    partial_missing: BTreeSet::new(),
+                    window_order: vec![],
+                    notices: vec![],
+                    refusals: 0,
+                    borrowed_until: None,
+                });
+            if entry.trails.is_empty() && entry.facts.checked.is_none() {
+                if let Some((facts, trails, order)) = self
+                    .legacy
+                    .lock()
+                    .expect("legacy plan readings")
+                    .import(account, now)
+                {
+                    entry.facts = facts;
+                    entry.trails = trails;
+                    entry.window_order = order;
+                    imported = true;
+                }
+            }
+            // Cursor's stable maker identity is learned during the token exchange.
+            // The same unchanged key keeps that identity between demand reads.
+            let mut a = account.clone();
+            if a.identity.is_none() && a.sign_in == entry.account.sign_in {
+                a.identity = entry.account.identity.clone();
+            }
+            if a.sign_in != entry.account.sign_in
+                && entry.facts.problem.as_ref().is_some_and(|p| {
+                    matches!(
+                        p.kind,
+                        super::super::plan_facts::ProblemKind::Expired
+                            | super::super::plan_facts::ProblemKind::Unreadable
+                    )
+                })
+            {
+                entry.facts.problem = None;
+                entry.facts.next = None;
+            }
+            entry.account = a;
+        }
+        let mut order = state
+            .order
+            .iter()
+            .filter(|id| state.entries.get(*id).is_some())
+            .cloned()
+            .collect::<Vec<_>>();
+        for account in accounts {
+            if !order.contains(&account.provider) {
+                order.push(account.provider.clone());
+            }
+        }
+        // All default accounts precede added accounts, and the engine's follow both.
+        // Keep the existing order within each group; a read-only check must not
+        // reorder rows or notify clients just because the groups finished in another order.
+        order.sort_by_key(|id| match state.entries.get(id).map(|e| &e.account) {
+            Some(a) if a.account.as_deref() == Some("default") => match a.service {
+                Provider::Claude => 0,
+                Provider::Codex => 1,
+                Provider::Cursor => 2,
+                Provider::Grok => 3,
+                Provider::Antigravity => 4,
+                _ => 5,
+            },
+            Some(a) if a.account.is_some() => 6,
+            _ => 7,
+        });
+        state.order = order;
+        let changed = before.len() != state.entries.len()
+            || state
+                .entries
+                .iter()
+                .any(|(id, e)| before.get(id) != Some(&e.account))
+            || old_order != state.order;
+        if !changed && !imported {
+            return;
+        }
+        // Persist imports, removals and changed sign-ins, even when the account count stays equal.
+        let removed = before.iter().any(|(id, a)| {
+            state
+                .entries
+                .get(id)
+                .is_none_or(|e| a.sign_in != e.account.sign_in || !same_sign_in(a, &e.account))
+        });
+        if (imported || removed && self.file.exists()) && self.cache_error.is_none() {
+            if let Ok(bytes) = serde_json::to_vec(&*state) {
+                if let Err(error) = kuvo_store::files::write_secret(&self.file, &bytes) {
+                    eprintln!("Couldn't keep the current plan sign-ins: {error}");
+                }
+            }
+        }
+        self.publish(&state, now);
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Withdraw only rows whose current credential no longer belongs to them.
+    /// A new engine credential isn't a plan reading until its maker answers.
+    pub fn has_engine_accounts(&self) -> bool {
+        self.state
+            .lock()
+            .expect("limits lock")
+            .entries
+            .values()
+            .any(|e| e.account.account.is_none())
+    }
+    pub fn confirm_engine_sign_ins(&self, accounts: &[Account], now: u64) {
+        let mut state = self.state.lock().expect("limits lock");
+        let before = state.entries.len();
+        state.entries.retain(|provider, entry| {
+            entry.account.account.is_some()
+                || accounts
+                    .iter()
+                    .any(|a| provider == &a.provider && same_sign_in(a, &entry.account))
+        });
+        let mut changed = state.entries.len() != before;
+        for account in accounts {
+            if let Some(entry) = state.entries.get_mut(&account.provider)
+                && entry.account.account.is_none()
+                && entry.account.sign_in != account.sign_in
+            {
+                entry.account.sign_in = account.sign_in.clone();
+                // A renewal of the same maker identity makes an expired
+                // sign-in eligible again, not a new usage window.
+                if entry.facts.problem.as_ref().is_some_and(|p| {
+                    matches!(
+                        p.kind,
+                        super::super::plan_facts::ProblemKind::Expired
+                            | super::super::plan_facts::ProblemKind::Unreadable
+                    )
+                }) {
+                    entry.facts.problem = None;
+                    entry.facts.next = None;
+                }
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        let keep = state
+            .entries
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        state.order.retain(|id| keep.contains(id));
+        if self.file.exists() && self.cache_error.is_none() {
+            if let Ok(bytes) = serde_json::to_vec(&*state) {
+                if let Err(error) = kuvo_store::files::write_secret(&self.file, &bytes) {
+                    eprintln!("Couldn't keep the current engine plan sign-ins: {error}");
+                }
+            }
+        }
+        self.publish(&state, now);
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    pub fn confirm_engine_accounts(&self, providers: &[String], now: u64) {
+        let mut state = self.state.lock().expect("limits lock");
+        let before = state.entries.len();
+        state.entries.retain(|provider, entry| {
+            entry.account.account.is_some() || providers.contains(provider)
+        });
+        let mut order = state
+            .order
+            .iter()
+            .filter(|p| {
+                state
+                    .entries
+                    .get(*p)
+                    .is_some_and(|e| e.account.account.is_some())
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        order.extend_from_slice(providers);
+        if state.entries.len() == before && state.order == order {
+            return;
+        }
+        state.order = order;
+        if state.entries.len() < before && self.file.exists() && self.cache_error.is_none() {
+            if let Ok(bytes) = serde_json::to_vec(&*state) {
+                let _ = kuvo_store::files::write_secret(&self.file, &bytes);
+            }
+        }
+        self.publish(&state, now);
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+    }
+    pub fn held_engine_providers(&self, now: u64) -> std::collections::BTreeSet<String> {
+        let state = self.state.lock().expect("limits lock");
+        state
+            .entries
+            .values()
+            .filter(|entry| {
+                entry.account.account.is_none()
+                    && entry.facts.problem.as_ref().is_some_and(|p| match p.kind {
+                        super::super::plan_facts::ProblemKind::Expired
+                        | super::super::plan_facts::ProblemKind::Unreadable => true,
+                        super::super::plan_facts::ProblemKind::RateLimited => {
+                            entry.facts.next.is_some_and(|n| n > now)
+                        }
+                        _ => false,
+                    })
+            })
+            .map(|e| e.account.provider.clone())
+            .collect()
+    }
+
+    /// The Cursor plan and account-wide history share a maker's pause. A
+    /// retained refusal belongs to the credential that received it, not a
+    /// replacement sign-in. Unlike normal freshness, explicit refresh cannot
+    /// override it.
+    pub(crate) fn held_cursor(&self, account: &Account, now: u64) -> bool {
+        if account.service != Provider::Cursor {
+            return false;
+        }
+        let state = self.state.lock().expect("limits lock");
+        state.entries.get(&account.provider).is_some_and(|entry| {
+            account.sign_in == entry.account.sign_in
+                && entry.facts.problem.as_ref().is_some_and(|problem| {
+                    use super::super::plan_facts::ProblemKind;
+                    match problem.kind {
+                        ProblemKind::Expired => true,
+                        ProblemKind::RateLimited => problem
+                            .until
+                            .or(entry.facts.next)
+                            .is_some_and(|until| until > now),
+                        _ => false,
+                    }
+                })
+        })
+    }
+
+    /// A connected client need not ask the same maker again while its own
+    /// reading is current or an admitted peer just read the same account.
+    /// A borrowed reading never becomes a local checked timestamp or notice.
+    pub fn defer_passive(&self, account: &Account, now: u64, every: u64) -> bool {
+        let mut state = self.state.lock().expect("limits lock");
+        let mut account = account.clone();
+        let old = state
+            .entries
+            .get(&account.provider)
+            .filter(|entry| same_sign_in(&entry.account, &account));
+        if let Some(entry) = old {
+            if account.identity.is_none() && account.sign_in == entry.account.sign_in {
+                account.identity = entry.account.identity.clone();
+            }
+            if entry.facts.next.is_some_and(|at| at > now)
+                || entry.facts.problem.as_ref().is_some_and(|p| {
+                    matches!(
+                        p.kind,
+                        super::super::plan_facts::ProblemKind::Expired
+                            | super::super::plan_facts::ProblemKind::Unreadable
+                    )
+                })
+            {
+                return true;
+            }
+        }
+        let peer_checked = {
+            let book = self.peer_book.lock().expect("peer limits");
+            book.freshest(&account).and_then(|peer| peer.facts.checked)
+        };
+        let Some(checked) = peer_checked else {
+            return false;
+        };
+        let Some(next) = peer_borrow_until(
+            checked,
+            now,
+            every,
+            old.and_then(|entry| entry.borrowed_until),
+        ) else {
+            return false;
+        };
+        if old.is_some_and(|entry| entry.borrowed_until == Some(next) && entry.account == account) {
+            return true;
+        }
+        let mut entry = old.cloned().unwrap_or_else(|| Entry {
+            account: account.clone(),
+            facts: Default::default(),
+            trails: BTreeMap::new(),
+            partial_missing: BTreeSet::new(),
+            window_order: vec![],
+            notices: vec![],
+            refusals: 0,
+            borrowed_until: None,
+        });
+        entry.account = account.clone();
+        entry.borrowed_until = Some(next);
+        if !state.order.contains(&account.provider) {
+            state.order.push(account.provider.clone());
+        }
+        state.entries.insert(account.provider, entry);
+        if self.cache_error.is_none()
+            && let Ok(bytes) = serde_json::to_vec(&*state)
+            && let Err(error) = kuvo_store::files::write_secret(&self.file, &bytes)
+        {
+            eprintln!("Couldn't keep the peer plan read schedule: {error}");
+        }
+        self.publish(&state, now);
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+        true
+    }
+    pub fn defer_passive_provider(&self, provider: &str, now: u64, every: u64) -> bool {
+        let account = self
+            .state
+            .lock()
+            .expect("limits lock")
+            .entries
+            .get(provider)
+            .map(|entry| entry.account.clone());
+        account.is_some_and(|account| self.defer_passive(&account, now, every))
+    }
+
+    /// Completion belongs to a refresh round, not to any one provider.
+    pub(super) fn checked_times(&self) -> BTreeMap<String, u64> {
+        self.state
+            .lock()
+            .expect("limits lock")
+            .entries
+            .iter()
+            .filter_map(|(id, entry)| entry.facts.checked.map(|at| (id.clone(), at)))
+            .collect()
+    }
+    pub(super) fn round_failed(
+        &self,
+        before: &BTreeMap<String, u64>,
+        transport_failed: bool,
+    ) -> bool {
+        let state = self.state.lock().expect("limits lock");
+        let mut checked = false;
+        for (id, entry) in &state.entries {
+            let Some(at) = entry.facts.checked.filter(|at| before.get(id) != Some(at)) else {
+                continue;
+            };
+            checked = true;
+            let Some(problem) = &entry.facts.problem else {
+                return false;
+            };
+            if problem.kind == super::super::plan_facts::ProblemKind::Ended
+                || problem.unknown && entry.trails.values().any(|trail| trail.current.read == at)
+            {
+                return false;
+            }
+        }
+        checked || transport_failed
+    }
+}

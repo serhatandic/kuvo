@@ -1,0 +1,509 @@
+//! Limits observed from the agents and their logs, and the notices they raise.
+use super::*;
+
+impl Service {
+    pub(super) fn save_notice_entries(&self, state: &Saved) {
+        if self.cache_error.is_none()
+            && let Ok(bytes) = serde_json::to_vec(state)
+            && let Err(error) = kuvo_store::files::write_secret(&self.file, &bytes)
+        {
+            eprintln!("Couldn't keep usage notice decisions: {error}");
+        }
+    }
+    /// Local history may supply a fresh quota snapshot without waking Codex.
+    /// Reconfirm the provider sign-in separately; a new credential's log cannot
+    /// populate the account that was removed or replaced.
+    pub fn observe_logged(&self, provider: &str, windows: Vec<Window>, now: u64) {
+        let account = self.state.lock().ok().and_then(|state| {
+            state
+                .entries
+                .get(provider)
+                .map(|entry| entry.account.clone())
+        });
+        let Some(account) = account else {
+            return;
+        };
+        for window in windows {
+            let fresh = self.state.lock().is_ok_and(|state| {
+                state.entries.get(provider).is_some_and(|entry| {
+                    same_sign_in(&account, &entry.account)
+                        && entry
+                            .trails
+                            .get(&window.id)
+                            .is_none_or(|old| window.read > old.current.read)
+                })
+            });
+            if fresh {
+                if let Err(error) = self.observe_facts_inner(
+                    account.clone(),
+                    vec![window],
+                    None,
+                    now,
+                    true,
+                    false,
+                    None,
+                ) {
+                    eprintln!("Couldn't keep logged plan limits: {error}");
+                }
+            }
+        }
+    }
+    pub fn attach_notices(&self, tell: Arc<Tell>) {
+        let _ = self.tell.set(tell);
+    }
+    /// Replay after sign-in/roster confirmation, and retry failed notice
+    /// journal writes on later observations. The rendered answer remains the
+    /// authority for which facts still belong to current accepted windows.
+    pub fn replay_notices(&self, at: u64) {
+        let facts = {
+            let state = self.state.lock().expect("limits lock");
+            self.publish(&state, at).1
+        };
+        self.dispatch_notices(facts, at);
+    }
+    pub(super) fn dispatch_notices(&self, facts: Vec<Fact>, at: u64) {
+        let Some(tell) = self.tell.get() else {
+            return;
+        };
+        let mut delivered = self.told.lock().expect("usage notice deliveries");
+        delivered.retain(|_, read| at.saturating_sub(*read) < 600_000);
+        for fact in facts
+            .into_iter()
+            .filter(|fact| fact.forwarder.as_deref() == Some(self.key.as_str()))
+        {
+            if !delivered.contains_key(&fact.id) && tell(fact.clone()) {
+                delivered.insert(fact.id, fact.at);
+            }
+        }
+    }
+    pub fn observe(&self, account: Account, windows: Vec<Window>, now: u64) -> std::io::Result<()> {
+        self.observe_facts(account, windows, None, now)
+    }
+    pub fn observe_facts(
+        &self,
+        account: Account,
+        windows: Vec<Window>,
+        facts: Option<super::super::plan_facts::Facts>,
+        now: u64,
+    ) -> std::io::Result<()> {
+        self.observe_facts_inner(account, windows, facts, now, false, false, None)
+    }
+    /// A reader admitted the account before asking its maker. If a sign-out
+    /// was published while it waited, that answer can no longer resurrect it.
+    pub fn observe_confirmed_facts(
+        &self,
+        account: Account,
+        windows: Vec<Window>,
+        facts: super::super::plan_facts::Facts,
+        started: u64,
+        now: u64,
+    ) -> std::io::Result<()> {
+        self.observe_facts_inner(
+            account,
+            windows,
+            Some(facts),
+            now,
+            true,
+            false,
+            Some(started),
+        )
+    }
+    pub fn observe_reset_facts(
+        &self,
+        account: Account,
+        facts: super::super::plan_facts::Facts,
+        now: u64,
+    ) -> std::io::Result<()> {
+        self.observe_facts_inner(account, vec![], Some(facts), now, true, true, None)
+    }
+    pub(super) fn observe_facts_inner(
+        &self,
+        account: Account,
+        mut windows: Vec<Window>,
+        facts: Option<super::super::plan_facts::Facts>,
+        now: u64,
+        require_current: bool,
+        only_resets: bool,
+        maker_started: Option<u64>,
+    ) -> std::io::Result<()> {
+        use super::super::plan_facts::ProblemKind;
+        let heard = facts.is_none()
+            && !windows.is_empty()
+            && windows
+                .iter()
+                .all(|w| w.source == super::super::readings::Source::Turn);
+        if let Some(error) = &self.cache_error {
+            return Err(std::io::Error::other(format!(
+                "Accepted limits cache: {error}"
+            )));
+        }
+        let mut state = self.state.lock().expect("limits lock");
+        if require_current
+            && !state
+                .entries
+                .get(&account.provider)
+                .is_some_and(|e| same_sign_in(&account, &e.account))
+        {
+            return Ok(());
+        }
+        let old = state
+            .entries
+            .get(&account.provider)
+            .filter(|entry| same_sign_in(&entry.account, &account));
+        let sibling = state
+            .entries
+            .values()
+            .filter(|entry| same_account(&entry.account, &account))
+            .max_by_key(|entry| entry.trails.values().map(|t| t.current.read).max());
+        let mut entry = old.or(sibling).cloned().unwrap_or_else(|| Entry {
+            account: account.clone(),
+            facts: Default::default(),
+            trails: BTreeMap::new(),
+            partial_missing: BTreeSet::new(),
+            window_order: vec![],
+            notices: vec![],
+            refusals: 0,
+            borrowed_until: None,
+        });
+        if entry.trails.is_empty() && entry.facts.checked.is_none() {
+            if let Some((facts, trails, order)) = self
+                .legacy
+                .lock()
+                .expect("legacy plan readings")
+                .import(&account, now)
+            {
+                entry.facts = facts;
+                entry.trails = trails;
+                entry.window_order = order;
+            }
+        }
+        // All local sign-ins to the same maker account keep the same accepted window.
+        // A turn reading of one must not create a second trail or second warning for it.
+        if let Some(other) = sibling {
+            for trail in other.trails.values() {
+                if let Some(old_id) = equivalent_trail(&entry.trails, &trail.current) {
+                    let mut current = entry.trails.remove(&old_id).expect("known trail");
+                    if current
+                        .observe(trail.current.clone(), &Default::default())
+                        .is_some()
+                    {
+                        current.merge_fired(trail);
+                    }
+                    entry.trails.insert(current.current.id.clone(), current);
+                } else {
+                    entry.trails.insert(trail.current.id.clone(), trail.clone());
+                }
+            }
+            for fact in &other.notices {
+                if !entry.notices.iter().any(|n| n.id == fact.id) {
+                    entry.notices.push(fact.clone());
+                }
+            }
+        }
+        entry.account = account;
+        if let Some(started) = maker_started {
+            // A turn can hear a new quota while a maker request is in flight.
+            // An answer to the earlier request cannot supersede that window.
+            windows.retain(|window| {
+                !equivalent_trail(&entry.trails, window)
+                    .and_then(|id| entry.trails.get(&id))
+                    .is_some_and(|trail| {
+                        trail.current.source == super::super::readings::Source::Turn
+                            && trail.current.read >= started
+                    })
+            });
+        }
+        let mut window_order = if facts
+            .as_ref()
+            .is_some_and(|facts| !only_resets && facts.problem.is_none())
+        {
+            windows.iter().map(|w| w.id.clone()).collect::<Vec<_>>()
+        } else {
+            entry.window_order.clone()
+        };
+        for id in entry
+            .window_order
+            .iter()
+            .chain(windows.iter().map(|w| &w.id))
+        {
+            if !window_order.contains(id) {
+                window_order.push(id.clone());
+            }
+        }
+        if let Some(mut facts) = facts {
+            if !only_resets && facts.problem.is_none() {
+                entry.borrowed_until = None;
+            }
+            if (entry.account.account.is_none() || entry.account.service == Provider::Cursor)
+                && !only_resets
+            {
+                if let Some(problem) = facts.problem.as_mut() {
+                    if problem.kind == ProblemKind::RateLimited {
+                        entry.refusals = entry.refusals.saturating_add(1);
+                        let wait = problem
+                            .until
+                            .map(|until| {
+                                if entry.account.service == Provider::Cursor {
+                                    until
+                                } else {
+                                    until.max(now + 10 * 60_000)
+                                }
+                            })
+                            .unwrap_or_else(|| {
+                                now + (60
+                                    * 60_000
+                                    * (1u64 << entry.refusals.saturating_sub(1).min(3)))
+                                .min(6 * 60 * 60_000)
+                            });
+                        facts.next = Some(wait);
+                        problem.until = Some(wait);
+                    }
+                } else {
+                    entry.refusals = 0;
+                }
+            }
+            if only_resets {
+                entry.facts.extras.retain(|extra| match extra {
+                    super::super::plan_facts::Extra::Resets { .. } => false,
+                    super::super::plan_facts::Extra::Unreadable { id, .. } if id == "resets" => {
+                        false
+                    }
+                    _ => true,
+                });
+                entry.facts.extras.extend(facts.extras);
+                if entry.facts.checked.is_none() {
+                    entry.facts.checked = facts.checked;
+                    entry.facts.next = facts.next;
+                }
+            } else if let Some(problem) = facts.problem.as_ref() {
+                if matches!(problem.kind, ProblemKind::Ended | ProblemKind::None) {
+                    entry.trails.clear();
+                    entry.partial_missing.clear();
+                    entry.notices.clear();
+                    if problem.kind == ProblemKind::Ended {
+                        facts.plan = facts.plan.or_else(|| entry.facts.plan.clone());
+                    }
+                    entry.facts = facts;
+                } else {
+                    if entry.facts.balance.is_some() || !entry.facts.extras.is_empty() {
+                        entry.facts.values_read = entry.facts.meter_read();
+                    }
+                    entry.facts.problem = facts.problem;
+                    entry.facts.checked = facts.checked;
+                    entry.facts.next = facts.next;
+                }
+            } else {
+                // A successful reading replaces its old maker windows. A turn-only
+                // window stays, and a partial read keeps missing future windows (or
+                // a reset-less one for just one read, even across restart).
+                let present = windows
+                    .iter()
+                    .map(Window::limit_key)
+                    .collect::<BTreeSet<_>>();
+                let missing = entry
+                    .trails
+                    .iter()
+                    .filter(|(_, trail)| !present.contains(&trail.current.limit_key()))
+                    .map(|(id, _)| id.clone())
+                    .collect::<BTreeSet<_>>();
+                let before = &entry.partial_missing;
+                entry.trails.retain(|id, trail| {
+                    present.contains(&trail.current.limit_key())
+                        || trail.current.source == super::super::readings::Source::Turn
+                        || facts.partial
+                            && trail
+                                .current
+                                .resets_at
+                                .map_or(!before.contains(id), |at| at > now)
+                });
+                entry.partial_missing = if facts.partial {
+                    missing
+                } else {
+                    BTreeSet::new()
+                };
+                let mut facts = facts;
+                if facts.plan.is_none() {
+                    facts.plan = entry.facts.plan.clone();
+                }
+                entry.facts = facts;
+            }
+        }
+
+        let mut facts = vec![];
+        let row_id = entry.account.row(&self.key);
+        let mut book = self.peer_book.lock().expect("peer limits");
+        for window in windows {
+            let toggles = self.settings.notification_milestones(
+                entry.account.service.name(),
+                entry.account.notice_card.as_deref(),
+                &window,
+            );
+            let semantic = window.limit_key();
+            let shared_trail = book
+                .groups
+                .get(&row_id)
+                .and_then(|group| group.get(&semantic))
+                .cloned();
+            let local_toggles = toggles.as_ref().map(|toggles| {
+                if shared_trail.is_none() {
+                    toggles.clone()
+                } else {
+                    BTreeSet::new()
+                }
+            });
+            let prior_id = equivalent_trail(&entry.trails, &window);
+            let mut local = prior_id.as_ref().and_then(|id| entry.trails.remove(id));
+            if let Some(trail) = local.as_mut() {
+                if let Some(fired) = trail.observe_visible(window.clone(), local_toggles.as_ref()) {
+                    facts.extend(fired.into_iter().map(|m| {
+                        Fact::new(
+                            &entry.account,
+                            &self.key,
+                            &trail.current,
+                            m,
+                            trail.occurrence(m),
+                        )
+                    }));
+                    if let Some(old_id) = prior_id
+                        .as_ref()
+                        .filter(|old_id| **old_id != trail.current.id)
+                    {
+                        for fact in &mut entry.notices {
+                            if fact.window == *old_id && fact.resets_at == trail.current.resets_at {
+                                fact.window = trail.current.id.clone();
+                            }
+                        }
+                    }
+                }
+            } else {
+                local = Trail::new(window.clone());
+                if toggles.is_none()
+                    && let Some(trail) = local.as_mut()
+                {
+                    trail.hide_notice();
+                }
+            }
+            if let Some(mut shared) = shared_trail {
+                if let Some(local) = local.as_ref() {
+                    shared.merge_fired(local);
+                }
+                if let Some(fired) = shared.observe_visible(window, toggles.as_ref()) {
+                    for m in fired {
+                        if let Some(local) = local.as_mut() {
+                            local.merge_fired(&shared);
+                        }
+                        facts.push(Fact::new(
+                            &entry.account,
+                            &self.key,
+                            &shared.current,
+                            m,
+                            shared.occurrence(m),
+                        ));
+                    }
+                }
+                if let Some(group) = book.groups.get_mut(&row_id) {
+                    group.insert(semantic, shared);
+                }
+            }
+            if let Some(trail) = local {
+                entry.trails.insert(trail.current.id.clone(), trail);
+            }
+        }
+        // Keep the chosen forwarder pinned to the fact. A peer merely relaying it cannot
+        // create another push or tell it again.
+        for fact in &mut facts {
+            if book.scope.is_none() {
+                continue;
+            }
+            let peer = book
+                .peers
+                .iter()
+                .filter(|(id, peer)| {
+                    book.roster.contains_key(*id)
+                        && peer.setup == book.scope
+                        && book.scope.is_some()
+                        && now.saturating_sub(peer.heard) <= AWAY
+                        && peer
+                            .accounts
+                            .iter()
+                            .any(|a| same_account(&entry.account, &a.account()))
+                })
+                .map(|(id, _)| id.as_str())
+                .min();
+            fact.forwarder = Some(
+                peer.map_or(self.key.as_str(), |id| id.min(&self.key))
+                    .into(),
+            );
+        }
+        drop(book);
+        entry.notices.retain(|fact| {
+            fact.current(now)
+                && entry
+                    .trails
+                    .get(&fact.window)
+                    .is_some_and(|t| t.current.resets_at == fact.resets_at)
+        });
+        entry.notices.extend(facts.clone());
+        window_order.retain(|id| entry.trails.contains_key(id));
+        entry.window_order = window_order;
+        let provider = entry.account.provider.clone();
+        // The accepted reading is always live. Normal in-window turn samples
+        // need not write the whole cache on each assistant response. Preserve
+        // new windows/sign-ins, dormant scope transitions and new notice facts
+        // immediately; ordinary samples keep TS's thirty-second disk cadence.
+        let critical = state.entries.get(&provider).is_none_or(|old| {
+            !same_sign_in(&old.account, &entry.account)
+                || entry.trails.values().any(|trail| {
+                    old.trails.get(&trail.current.id).is_none_or(|prior| {
+                        prior.current.resets_at != trail.current.resets_at
+                            || prior.notice_is_dormant() != trail.notice_is_dormant()
+                    })
+                })
+        });
+        use std::sync::atomic::Ordering::Relaxed;
+        let last = self.last_turn_save.load(Relaxed);
+        let persist = !heard
+            || critical
+            || !facts.is_empty()
+            || last == 0
+            || now.saturating_sub(last) >= 30_000;
+        let before = persist.then(|| state.clone());
+        for sibling in state
+            .entries
+            .values_mut()
+            .filter(|s| same_account(&s.account, &entry.account))
+        {
+            sibling.trails = entry.trails.clone();
+            sibling.partial_missing = entry.partial_missing.clone();
+            sibling.window_order = entry.window_order.clone();
+            sibling.notices = entry.notices.clone();
+        }
+        if !state.order.contains(&provider) {
+            state.order.push(provider.clone());
+        }
+        state.entries.insert(provider, entry);
+        if persist {
+            if let Err(err) = kuvo_store::files::write_secret(
+                &self.file,
+                &serde_json::to_vec(&*state).map_err(std::io::Error::other)?,
+            ) {
+                if let Some(before) = before {
+                    *state = before;
+                }
+                return Err(err);
+            }
+            if heard {
+                self.last_turn_save.store(now, Relaxed);
+            }
+            let book = self.peer_book.lock().expect("peer limits");
+            if book.groups.contains_key(&row_id) {
+                self.save_peers(&book);
+            }
+        }
+        let (_, current_notices) = self.publish(&state, now);
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+        drop(state);
+        self.dispatch_notices(current_notices, now);
+        Ok(())
+    }
+}

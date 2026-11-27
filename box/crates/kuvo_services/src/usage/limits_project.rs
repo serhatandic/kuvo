@@ -1,0 +1,604 @@
+//! The accepted limits projected for clients: rows, rings and their levels.
+use super::*;
+
+impl Service {
+    pub(super) fn publish(&self, state: &Saved, now: u64) -> (Value, Vec<Fact>) {
+        let mut accounts = vec![];
+        let mut rows: Vec<Value> = vec![];
+        let mut notices: Vec<Fact> = vec![];
+        // The contract names the supported service families even when no account is
+        // signed into one. Keep the TypeScript order; active rows remain independent.
+        let services = [
+            "claude",
+            "codex",
+            "cursor",
+            "grok",
+            "antigravity",
+            "copilot",
+            "openrouter",
+            "zai",
+            "opencode",
+        ];
+        let mut updated = 0;
+        struct Group {
+            entry: Entry,
+            boxes: Vec<Value>,
+            candidates: BTreeMap<String, Vec<Trail>>,
+            order: Vec<String>,
+            reset_members: Vec<(Value, super::super::plan_facts::Extra, Option<u64>, bool)>,
+            members: Vec<view::Member>,
+        }
+        let mut groups = Vec::<Group>::new();
+        let mut group_ids = BTreeMap::<String, usize>::new();
+        let mut book = self.peer_book.lock().expect("peer limits");
+        let borrowed = state
+            .ordered()
+            .into_iter()
+            .filter_map(|entry| {
+                entry.borrowed_until?;
+                let peer = book.freshest(&entry.account)?;
+                (peer.facts.checked > entry.facts.checked)
+                    .then(|| (entry.account.provider.clone(), peer.clone()))
+            })
+            .collect::<BTreeMap<_, _>>();
+        let mut add = |entry: &Entry,
+                       key: &str,
+                       name: &str,
+                       here: bool,
+                       away: bool,
+                       away_at: Option<u64>,
+                       agents_reset: bool| {
+            if entry
+                .facts
+                .problem
+                .as_ref()
+                .is_some_and(|p| p.kind == super::super::plan_facts::ProblemKind::None)
+            {
+                return;
+            }
+            let (mut local, row) = project(entry, key, name, now);
+            if here {
+                if let Some(peer) = borrowed.get(&entry.account.provider) {
+                    let fields = local.as_object_mut().expect("account");
+                    fields.insert(
+                        "windows".into(),
+                        json!(
+                            peer.windows
+                                .iter()
+                                .map(|w| shown(w, now))
+                                .collect::<Vec<_>>()
+                        ),
+                    );
+                    if let Some(plan) = &peer.facts.plan {
+                        fields.insert("plan".into(), json!(plan));
+                    }
+                    if let Some(balance) = &peer.facts.balance {
+                        fields.insert("balance".into(), json!(balance));
+                    }
+                    if peer.facts.extras.is_empty() {
+                        fields.shift_remove("extras");
+                    } else {
+                        fields.insert("extras".into(), json!(peer.facts.extras));
+                    }
+                    fields.shift_remove("problem");
+                    fields.insert("next".into(), json!(entry.borrowed_until));
+                }
+                accounts.push(local);
+            }
+            let id = entry.account.row(key);
+            let mut box_record = row["boxes"][0].clone();
+            if !here {
+                box_record
+                    .as_object_mut()
+                    .expect("box")
+                    .shift_remove("here");
+            }
+            if away {
+                box_record["away"] = json!(true);
+            }
+            if let Some(checked) = entry.facts.checked {
+                box_record["checked"] = json!(checked);
+            }
+            let group = if let Some(index) = group_ids.get(&id) {
+                &mut groups[*index]
+            } else {
+                group_ids.insert(id.clone(), groups.len());
+                groups.push(Group {
+                    entry: entry.clone(),
+                    boxes: vec![],
+                    candidates: BTreeMap::new(),
+                    order: vec![],
+                    reset_members: vec![],
+                    members: vec![],
+                });
+                groups.last_mut().expect("group")
+            };
+            for extra in &entry.facts.extras {
+                if matches!(extra, super::super::plan_facts::Extra::Resets { .. }) {
+                    group.reset_members.push((
+                        box_record.clone(),
+                        extra.clone(),
+                        entry.facts.checked,
+                        agents_reset,
+                    ));
+                }
+            }
+            group.boxes.push(box_record);
+            group.members.push(view::Member {
+                entry: entry.clone(),
+                name: name.to_owned(),
+                here,
+                away,
+                away_at,
+            });
+            let label = group
+                .entry
+                .account
+                .label
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| entry.account.label.clone().filter(|s| !s.trim().is_empty()));
+            if group.entry.account.account.is_none() && entry.account.account.is_some() {
+                group.entry.account = entry.account.clone();
+            }
+            group.entry.account.label = label;
+            for trail in ordered_trails(entry) {
+                let key = trail.current.limit_key();
+                if !group.order.contains(&key) {
+                    group.order.push(key.clone());
+                }
+                updated = updated.max(trail.current.read);
+                group.candidates.entry(key).or_default().push(trail.clone());
+            }
+            for fact in entry.notices.iter().filter(|n| n.current(now)) {
+                if !notices.iter().any(|n| n.id == fact.id) {
+                    notices.push(fact.clone());
+                }
+            }
+        };
+        let allowed = self
+            .reset_permission
+            .lock()
+            .expect("reset permissions")
+            .clone();
+        for entry in state.ordered() {
+            add(
+                entry,
+                &self.key,
+                &self.name,
+                true,
+                false,
+                None,
+                allowed.get(&entry.account.row(&self.key)) == Some(&true),
+            );
+        }
+        let mut peers = book
+            .peers
+            .iter()
+            .filter(|(key, _)| book.roster.contains_key(*key))
+            .collect::<Vec<_>>();
+        peers.sort_by(|(a, x), (b, y)| x.name.cmp(&y.name).then(a.cmp(b)));
+        for (key, peer) in peers {
+            for account in &peer.accounts {
+                let trails = peer
+                    .trails
+                    .get(&account.row(key))
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        account
+                            .windows
+                            .iter()
+                            .filter_map(|w| Trail::new(w.clone()).map(|t| (w.id.clone(), t)))
+                            .collect()
+                    });
+                let entry = Entry {
+                    account: account.account(),
+                    facts: account.facts.clone(),
+                    trails,
+                    partial_missing: BTreeSet::new(),
+                    window_order: account.windows.iter().map(|w| w.id.clone()).collect(),
+                    notices: account.notices.clone(),
+                    refusals: 0,
+                    borrowed_until: None,
+                };
+                add(
+                    &entry,
+                    key,
+                    &peer.name,
+                    false,
+                    now.saturating_sub(peer.heard) > AWAY,
+                    Some(peer.heard.saturating_add(AWAY)),
+                    account.agents_reset,
+                );
+            }
+        }
+        drop(add);
+        // Reconcile in observation order against the already accepted account window,
+        // not by whichever computer's checked timestamp happened to be newest.
+        let before = serde_json::to_vec(&book.groups).ok();
+        let paired = !book.roster.is_empty();
+        book.groups.retain(|id, _| group_ids.contains_key(id));
+        for (id, index) in group_ids {
+            let group = &mut groups[index];
+            let had = book.groups.contains_key(&id);
+            if paired
+                || group.boxes.len() > 1
+                || had
+                || group.candidates.values().any(|c| c.len() > 1)
+            {
+                let agreed = book.groups.entry(id.clone()).or_default();
+                reconcile_account_trails(agreed, &mut group.candidates);
+                group.entry.window_order = group
+                    .order
+                    .iter()
+                    .filter_map(|key| agreed.get(key).map(|t| t.current.id.clone()))
+                    .collect();
+                group.entry.trails = agreed
+                    .values()
+                    .map(|trail| (trail.current.id.clone(), trail.clone()))
+                    .collect();
+            }
+        }
+        if before != serde_json::to_vec(&book.groups).ok() {
+            self.save_peers(&book);
+        }
+        let pending = book
+            .pending()
+            .map(|(id, name)| json!({"id":id,"name":name}))
+            .collect::<Vec<_>>();
+        drop(book);
+        let mut row_entries = vec![];
+        for mut group in groups {
+            group.entry.facts = view::merged_facts(&group.members);
+            let first = &group.boxes[0];
+            let key = first["key"].as_str().unwrap_or_default();
+            let name = first["name"].as_str().unwrap_or_default();
+            let (_, mut row) = project(&group.entry, key, name, now);
+            row["boxes"] = json!(group.boxes);
+            if group.boxes.iter().all(|b| b["away"] == true) {
+                row["away"] = json!(true);
+            }
+            row["usage"] = view::display(&group.entry, &group.members, now);
+            for fact in notices
+                .iter_mut()
+                .filter(|n| row["id"].as_str() == Some(&n.row))
+            {
+                if let Some(source) = group
+                    .members
+                    .iter()
+                    .find_map(|m| m.entry.trails.get(&fact.window))
+                {
+                    let key = source.current.limit_key();
+                    if let Some(chosen) = group.entry.trails.values().find(|t| {
+                        t.current.limit_key() == key && t.current.resets_at == fact.resets_at
+                    }) {
+                        fact.window = chosen.current.id.clone();
+                    }
+                }
+            }
+            let row_allowed = allowed.get(row["id"].as_str().unwrap_or_default()).copied();
+            if let Some(extras) = row.get_mut("extras").and_then(Value::as_array_mut) {
+                let unread = extras
+                    .iter()
+                    .position(|e| e["kind"] == "unreadable" && e["id"] == "resets");
+                if let Some(index) = unread {
+                    if let Some((_, extra, _, _)) = group
+                        .reset_members
+                        .iter()
+                        .max_by_key(|(_, _, checked, _)| *checked)
+                    {
+                        extras[index] = serde_json::to_value(extra).unwrap_or_default();
+                    }
+                }
+                if let Some(extra) = extras.iter_mut().find(|e| e["kind"] == "resets") {
+                    let can = |(_, e, _, _): &&(
+                        Value,
+                        super::super::plan_facts::Extra,
+                        Option<u64>,
+                        bool,
+                    )| {
+                        matches!(
+                            e,
+                            super::super::plan_facts::Extra::Resets { usable: true, .. }
+                        )
+                    };
+                    let holder = group
+                        .reset_members
+                        .iter()
+                        .filter(can)
+                        .find(|(b, _, _, _)| b["away"] != true)
+                        .or_else(|| group.reset_members.iter().find(can));
+                    extra["usable"] = json!(holder.is_some());
+                    if let Some((b, _, _, agents)) = holder {
+                        let mut on = json!({"key":b["key"],"name":b["name"]});
+                        if b["here"] == true {
+                            on["here"] = json!(true);
+                        }
+                        extra["on"] = on;
+                        if *agents && row_allowed != Some(false) {
+                            extra["agents"] = json!(true);
+                        }
+                    }
+                }
+            }
+            rows.push(row);
+            row_entries.push(group.entry);
+        }
+        view::named(&mut rows);
+        let mut siblings = BTreeMap::<String, usize>::new();
+        for row in &rows {
+            if view::railed(row) {
+                *siblings.entry(view::rail_key(row).to_owned()).or_default() += 1;
+            }
+        }
+        for (row, entry) in rows.iter_mut().zip(&row_entries) {
+            let count = siblings.get(view::rail_key(row)).copied().unwrap_or(1);
+            row["card"] = view::card(entry, row, now, count);
+        }
+        notices.retain(|notice| {
+            rows.iter()
+                .find(|row| row["id"] == notice.row)
+                .and_then(|row| row["windows"].as_array())
+                .is_some_and(|windows| {
+                    windows.iter().any(|w| {
+                        w["id"] == notice.window && w["resetsAt"].as_u64() == notice.resets_at
+                    })
+                })
+        });
+        let own_notices = notices
+            .iter()
+            .filter(|n| n.forwarder.as_deref() == Some(self.key.as_str()))
+            .cloned()
+            .collect::<Vec<_>>();
+        let rail = view::rail(&rows);
+        self.menu.publish(&rows);
+        let mut data = json!({"accounts":accounts,"rows":rows,"rail":rail,"services":services,"pendingComputers":pending,"refreshPending":self.refreshing.try_lock().is_err(),"refreshFailed":self.cache_error.is_some()||self.refresh_failed.load(std::sync::atomic::Ordering::Relaxed),"notificationAvailability":settings::notification_availability(),"notices":notices,"ownNotices":own_notices});
+        let completed = self
+            .refresh_completed
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if completed > 0 {
+            data["refreshCompletedAt"] = json!(completed);
+        }
+        if updated > 0 {
+            data["usageUpdatedAt"] = json!(updated);
+        }
+        (json!({"data":data}), own_notices)
+    }
+}
+
+pub(super) fn level(used: f64) -> &'static str {
+    if used >= 0.9 {
+        "over"
+    } else if used >= 0.7 {
+        "near"
+    } else {
+        "calm"
+    }
+}
+pub(super) fn shown(window: &Window, now: u64) -> Value {
+    let mut value = json!(window);
+    value["title"] = json!(window.title());
+    if window.expired(now) {
+        value["used"] = json!(0);
+        value["expired"] = json!(true);
+        value
+            .as_object_mut()
+            .expect("window")
+            .shift_remove("resetsAt");
+        value
+            .as_object_mut()
+            .expect("window")
+            .shift_remove("amount");
+    }
+    value
+}
+pub(super) fn reconcile_account_trails(
+    agreed: &mut BTreeMap<String, Trail>,
+    candidates: &mut BTreeMap<String, Vec<Trail>>,
+) {
+    agreed.retain(|id, _| candidates.contains_key(id));
+    for (id, candidates) in candidates {
+        candidates.sort_by_key(|t| t.current.read);
+        for candidate in candidates {
+            if let Some(current) = agreed.get_mut(id) {
+                current.observe(candidate.current.clone(), &BTreeSet::new());
+                current.merge_fired(candidate);
+            } else {
+                agreed.insert(id.clone(), candidate.clone());
+            }
+        }
+    }
+}
+pub(super) fn ordered_trails(entry: &Entry) -> Vec<&Trail> {
+    let mut seen = BTreeSet::new();
+    entry
+        .window_order
+        .iter()
+        .chain(entry.trails.keys())
+        .filter(|id| seen.insert((*id).clone()))
+        .filter_map(|id| {
+            entry
+                .trails
+                .get(id)
+                .filter(|trail| trail.current.valid_kept())
+        })
+        .collect()
+}
+pub(super) fn ring_spans<'a>(
+    current: &[&'a Window],
+    service: &Provider,
+    now: u64,
+) -> (Option<&'a String>, Option<&'a String>) {
+    let Some(first) = current.first() else {
+        return (None, None);
+    };
+    let mut whole = current
+        .iter()
+        .copied()
+        .filter(|w| w.model.as_deref().is_none_or(str::is_empty))
+        .collect::<Vec<_>>();
+    if whole.is_empty() {
+        let model = first.model.as_deref().unwrap_or_default();
+        whole = current
+            .iter()
+            .copied()
+            .filter(|w| {
+                w.model
+                    .as_deref()
+                    .unwrap_or_default()
+                    .eq_ignore_ascii_case(model)
+            })
+            .collect();
+    }
+    let plain = whole
+        .iter()
+        .copied()
+        .filter(|w| w.name.as_deref().is_none_or(str::is_empty))
+        .collect::<Vec<_>>();
+    let mut lead = whole[0];
+    let used = |w: &Window| if w.expired(now) { 0.0 } else { w.used };
+    if *service == Provider::Antigravity {
+        for w in &whole {
+            if used(w) > used(lead) {
+                lead = w;
+            }
+        }
+    }
+    pub(super) fn stem(id: &str) -> &str {
+        id.rfind(['-', '_']).map_or(id, |at| &id[..at])
+    }
+    let pool = if plain.is_empty() {
+        whole
+            .into_iter()
+            .filter(|w| stem(&w.id) == stem(&lead.id))
+            .collect::<Vec<_>>()
+    } else {
+        plain
+    };
+    let (mut short, mut long): (Option<&Window>, Option<&Window>) = (None, None);
+    for window in &pool {
+        let Some(minutes) = window.minutes.filter(|m| *m > 0) else {
+            continue;
+        };
+        if minutes < 1440 {
+            if short.is_none_or(|old| minutes < old.minutes.unwrap_or_default()) {
+                short = Some(window);
+            }
+        } else if long.is_none_or(|old| minutes > old.minutes.unwrap_or_default()) {
+            long = Some(window);
+        }
+    }
+    if short.is_none() && long.is_none() {
+        long = pool.first().copied();
+    }
+    (short.map(|w| &w.id), long.map(|w| &w.id))
+}
+pub(super) fn project(entry: &Entry, key: &str, name: &str, now: u64) -> (Value, Value) {
+    let acc = &entry.account;
+    let title = acc.title();
+    let mut local = json!({"provider":acc.provider,"service":acc.service,"title":title,"windows":ordered_trails(entry).into_iter().map(|t|shown(&t.current,now)).collect::<Vec<_>>()});
+    if let Ok(Value::Object(mut facts)) = serde_json::to_value(&entry.facts) {
+        facts.shift_remove("partial");
+        facts.shift_remove("valuesRead");
+        local.as_object_mut().expect("account").extend(facts);
+    }
+    let mut box_record = json!({"key":key,"name":name,"provider":acc.provider,"here":true});
+    if let Some(account) = &acc.account {
+        local["account"] = json!(account);
+        local["agent"] = json!(acc.service);
+        box_record["account"] = json!(account);
+        box_record["agent"] = json!(acc.service);
+    }
+    if let Some(label) = &acc.label {
+        local["label"] = json!(label);
+        box_record["label"] = json!(label);
+    }
+    if let Some(identity) = &acc.identity {
+        local["identity"] = json!(identity);
+    }
+    let ordered = ordered_trails(entry);
+    let current: Vec<_> = ordered.iter().map(|t| &t.current).collect();
+    let (short, long) = ring_spans(&current, &acc.service, now);
+    let mut row = local.clone();
+    let mut rings = Map::new();
+    for (value, trail) in row["windows"]
+        .as_array_mut()
+        .expect("windows")
+        .iter_mut()
+        .zip(ordered)
+    {
+        let window = &trail.current;
+        let used = if window.expired(now) {
+            0.0
+        } else {
+            window.used
+        };
+        let l = level(used);
+        value["level"] = json!(l);
+        let span = if short == Some(&window.id) {
+            Some("short")
+        } else if long == Some(&window.id) {
+            Some("long")
+        } else {
+            None
+        };
+        if let Some(span) = span {
+            value["span"] = json!(span);
+            let mut ring = json!({"window":window.id,"used":used,"level":l});
+            if !window.expired(now)
+                && let Some(reset) = window.resets_at
+            {
+                ring["resetsAt"] = json!(reset);
+            }
+            rings.insert(span.into(), ring);
+        }
+    }
+    row["id"] = json!(acc.row(key));
+    row["boxes"] = json!([box_record]);
+    row["rings"] = json!(rings);
+    let bar = match (rings.get("short"), rings.get("long")) {
+        (Some(short), Some(long)) => Some(
+            if short["used"].as_f64().unwrap_or(0.0) >= long["used"].as_f64().unwrap_or(0.0) {
+                ("short", short)
+            } else {
+                ("long", long)
+            },
+        ),
+        (Some(short), None) => Some(("short", short)),
+        (None, Some(long)) => Some(("long", long)),
+        _ => None,
+    };
+    if let Some((bar, ring)) = bar {
+        row["bar"] = json!(bar);
+        row["level"] = ring["level"].clone();
+    }
+    if rings.is_empty() {
+        let balance = entry.facts.balance.as_ref().and_then(|b| {
+            b.limit
+                .filter(|n| *n > 0.0)
+                .map(|limit| 1.0 - b.left / limit)
+        });
+        let extras = entry.facts.extras.iter().filter_map(|extra| match extra {
+            super::super::plan_facts::Extra::Capped { amount, limit, .. } if *limit > 0.0 => {
+                Some(amount / limit)
+            }
+            _ => None,
+        });
+        if let Some(used) = balance.into_iter().chain(extras).reduce(f64::max) {
+            row["level"] = json!(level(used));
+        }
+    }
+    if entry
+        .facts
+        .problem
+        .as_ref()
+        .is_some_and(|p| p.kind == super::super::plan_facts::ProblemKind::Ended)
+    {
+        row["ended"] = json!(true);
+        row["windows"] = json!([]);
+        row["rings"] = json!({});
+        row.as_object_mut().expect("row").shift_remove("level");
+        row.as_object_mut().expect("row").shift_remove("bar");
+    }
+    (local, row)
+}
