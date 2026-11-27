@@ -1083,14 +1083,20 @@ test("a bot moves its workspace, memory and native conversation as one held fami
   write(path.join(project(source,workspace),native+".jsonl"),own);
   const srcProcess=source.start(),targetProcess=target.start();
   const [src,dest]=await Promise.all([srcProcess.ready(),targetProcess.ready()]);
-  await until(()=>{try{return readJSON(path.join(source.home,"run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers");}catch{return false;}},"The source did not hear from the destination",15000);
+  // The reference's peer record is the readiness seam. Rust also projects a separate public move view.
+  if(binary.typescript){
+    await until(()=>{try{return readJSON(path.join(source.home,"run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers");}catch{return false;}},"The source did not hear from the destination",15000);
+  }else{
+    let firstPlaces;
+    await until(async()=>{firstPlaces=await request(src,"GET",`kuvo/moves/places?kind=bot&id=${bot}`);return firstPlaces.status===200&&firstPlaces.json.places.some(place=>place.key===member.key&&place.ok);},()=>["The source did not see the destination's move capability.",firstPlaces?.text,srcProcess.log(),targetProcess.log()].join("\n"),15000);
+  }
   // A project-owned bot cannot leave its project's computer.
   const description = path.join(folder,"bot.json");
   const previous = readJSON(description);
   write(description,JSON.stringify({...previous,project:"fixtureProject"}));
   const projectPlaces=await request(src,"GET",`kuvo/moves/places?kind=bot&id=${bot}`);
   assert.equal(projectPlaces.status,200,projectPlaces.text);
-  assert.equal(projectPlaces.json.places.find(place=>place.key===member.key)?.note,"Works in a project");
+  assert.equal(projectPlaces.json.places.find(place=>place.key===member.key)?.note,"Works in a project",projectPlaces.text);
   const refused=await request(src,"POST","kuvo/moves",{kind:"bot",id:bot,to:member.key,receipt:true});
   assert.equal(refused.status,409,refused.text);
   assert.ok(!fs.existsSync(path.join(folder,"paused")));
@@ -4808,4 +4814,31 @@ for (const change of [{title:"Renamed on the way"},{metadata:{"kuvo.archived":tr
   if(change.title)assert.equal(placed.json.data.title,change.title);else assert.equal(placed.json.data.metadata["kuvo.archived"],true);
   assert.equal(fs.readFileSync(path.join(target.env.CODEX_HOME,relative),"utf8"),original);
   assert.equal(fs.readFileSync(sourceFile,"utf8"),original);
+});
+
+
+for(const quiet of [false,true])test(quiet?"a move keeps Claude's default when its source has not resolved it":"a move keeps Claude's default when the destination account cannot run the concrete model",{
+ timeout:120000,skip:boxBinary().typescript&&process.platform==="win32",
+},async t=>{
+ const {computer,relay}=await conformanceBench(t,{agents:true});const binary=boxBinary();
+ const sourceCatalog=quiet?[]:undefined;
+ const targetCatalog=[{value:"default",resolvedModel:"claude-sonnet-5-5",displayName:"Default (recommended)",description:"Sonnet 5.5 · Recommended"},{value:"sonnet",resolvedModel:"claude-sonnet-5-5",displayName:"Sonnet 5.5",description:"Sonnet 5.5 · Everyday"}];
+ const configure=folder=>claudeEnvironment(binary,path.join(folder,"box"),isolatedEnv(folder),{turns:true,catalog:folder.endsWith("source")?sourceCatalog:targetCatalog,stands:folder.endsWith("source")?"opus":"sonnet"});
+ const source=await computer("alias-source",binary,configure),target=await computer("alias-target",binary,configure);const {member}=seedPeerSetup(source.home,relay.url);seedPeerSetup(target.home,relay.url,2);
+ const chats=path.join(source.home,"chats");fs.mkdirSync(chats,{recursive:true});
+ const id="ses_nativeAliasFallback",explicit="ses_nativeAliasExplicit";seedClaudeSession(source.home,id,{directory:chats,model:"default"});seedClaudeSession(source.home,explicit,{directory:chats,model:"sonnet"});
+ const warm="ses_aliasCatalog";seedClaudeSession(target.home,warm,{directory:path.join(target.home,"chats"),model:"sonnet"});
+ if(!quiet)seedClaudeSession(source.home,warm,{directory:chats,model:"default"});
+ const a=source.start(),b=target.start();const [src,dest]=await Promise.all([a.ready(),b.ready()]);
+ const prime=async (listener,model,missing)=>{
+   if(!binary.typescript){const r=await request(listener,"POST",`kuvo/agents/api/session/${warm}/prompt`,{id:"msg_aliasCatalog",text:"Hello."},agentHeaders,45000);assert.equal(r.status,200,r.text);
+     await until(async()=>{const rows=await request(listener,"GET",`kuvo/agents/api/session/${warm}/message?order=asc`,undefined,agentHeaders);return rows.json?.data?.some(row=>row.type==="idle");},"The catalog warm-up did not end.",45000);}
+   await until(async()=>{const r=await request(listener,"GET","kuvo/models/offered?refresh=1",undefined,agentHeaders,45000);const models=r.json?.models?.filter(row=>row.providerID==="claude-code")??[];return models.some(row=>row.id===model&&!row.provisional)&&(!missing||!models.some(row=>row.id===missing));},"The actual catalog was not ready.",45000);
+ };
+ await prime(dest,"sonnet","opus");if(!quiet)await prime(src,"opus");
+ for(const [session,expected] of [[id,"default"],[explicit,"sonnet"]]){
+   await readyToMove(src,session,member);const begun=await request(src,"POST","kuvo/moves",{kind:"chat",id:session,to:member.key,receipt:true});assert.equal(begun.status,202,begun.text);
+   await moveRetired(source,begun.json.move.id,()=>a.log()+"\n"+b.log());
+   const read=await request(dest,"GET",`kuvo/agents/api/session/${session}`,undefined,agentHeaders);assert.equal(read.status,200,read.text);assert.equal((read.json.data??read.json).model.id,expected);
+ }
 });

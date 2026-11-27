@@ -21,7 +21,6 @@ pub struct SessionPatch {
 pub struct NewSession {
     pub id: String,
     pub directory: String,
-    pub kind: crate::accounts::AgentKind,
     pub agent: Option<String>,
     pub model: Value,
     pub title: Option<String>,
@@ -88,6 +87,10 @@ impl SessionStore {
     /// Save a new conversation's header. Answers it as saved.
     pub async fn begin(&self, new: NewSession) -> io::Result<Map<String, Value>> {
         use sha1::{Digest, Sha1};
+        let kind = new.model["providerID"]
+            .as_str()
+            .and_then(crate::accounts::Provider::model_kind)
+            .ok_or(ErrorKind::InvalidInput)?;
         let now = crate::turn_projection::now();
         let project = hex::encode(Sha1::digest(new.directory.as_bytes()));
         let mut header = Map::new();
@@ -121,7 +124,7 @@ impl SessionStore {
             header.insert("permissions".into(), permissions);
         }
         let mut metadata = new.metadata;
-        metadata.insert("kuvoAgent".into(), new.kind.name().into());
+        metadata.insert("kuvoAgent".into(), kind.into());
         header.insert("metadata".into(), Value::Object(metadata));
         self.create(header.clone()).await?;
         Ok(header)
@@ -204,8 +207,30 @@ impl SessionStore {
         }
         let kind = model["providerID"]
             .as_str()
-            .and_then(crate::accounts::Provider::of_model)
-            .map(|provider| provider.kind.name());
+            .and_then(crate::accounts::Provider::model_kind);
+        // Move the legacy native state into its own slot while the header still
+        // identifies its original model.
+        self.mutate_existing(id, |folder| {
+            let Some(header) = super::read_header(
+                folder,
+                folder
+                    .file_name()
+                    .and_then(|id| id.to_str())
+                    .ok_or(ErrorKind::InvalidInput)?,
+            )?
+            else {
+                return Ok(());
+            };
+            let mut agent = super::read_agent(folder)?;
+            if !agent.get("threads").is_some_and(super::truthy)
+                && !super::legacy_state(&agent).is_empty()
+            {
+                super::slots(folder, &header, &mut agent)?;
+                files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
+            }
+            Ok(())
+        })
+        .await?;
         let (chosen, before) = (model.clone(), previous.clone());
         let changed = self
             .change_header(id, move |header| {
@@ -444,7 +469,8 @@ impl SessionStore {
             if !file.try_exists()? {
                 return Ok(Vec::new());
             }
-            let db = sqlite::open_agent_index(&file, Duration::from_secs(1)).map_err(io::Error::other)?;
+            let db = sqlite::open_agent_index(&file, Duration::from_secs(1))
+                .map_err(io::Error::other)?;
             let mut statement = db.prepare(
                 "SELECT body FROM message WHERE substr(id, 1, length(?1)) = ?1 ORDER BY position",
             ).map_err(io::Error::other)?;

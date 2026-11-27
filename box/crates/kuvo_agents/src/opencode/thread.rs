@@ -7,28 +7,28 @@ use std::{
     collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Weak},
     time::Duration,
 };
 
 use base64::Engine as _;
 use reqwest::Method;
 use serde_json::{Map, Value, json};
-use tokio::sync::{Mutex, broadcast, mpsc};
+use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
 use crate::{
     runtime::AdapterCall,
     session::{
-        ActiveTurn, Answer, Decision, Delivery, EventEnvelope, Field, FieldKind, FormOption,
-        ModelRef, Outcome, PermissionAsk, Preflight, Prompt, QuestionAsk, Steer, Thread, TurnError,
-        TurnEvent, TurnInput, TurnKind, TurnResult, TurnSink, VendorState,
+        ActiveTurn, Answer, AskSink, Decision, Delivery, EventEnvelope, Field, FieldKind,
+        FormOption, ModelRef, Outcome, PermissionAsk, Preflight, Prompt, QuestionAsk, Steer,
+        Thread, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult, TurnSink, VendorState,
     },
     subagent::{ChildTurn, Messages, Task},
 };
 
 use super::{
-    events::{Ended, Projection, model_ref},
     carried::{Carried, Under},
+    events::{Ended, Projection, model_ref},
     server::{self, Event, Kind, Server, ThreadUse, Use},
 };
 
@@ -52,6 +52,7 @@ struct Inner {
     provider: String,
     state: Mutex<VendorState>,
     held: Mutex<Option<ThreadUse>>,
+    active: Mutex<Weak<Live>>,
     after: AfterTurn,
     carried: Arc<Carried>,
 }
@@ -79,9 +80,53 @@ impl Conversation {
             provider,
             state: Mutex::new(context.state),
             held: Mutex::new(None),
+            active: Mutex::new(Weak::new()),
             after,
             carried,
         }))
+    }
+}
+
+/// A reversible event boundary before the resident checkpoints every native child.
+pub(super) struct Frozen {
+    decision: Option<oneshot::Sender<bool>>,
+    detached: oneshot::Receiver<()>,
+}
+impl Frozen {
+    pub async fn commit(mut self) {
+        if let Some(decision) = self.decision.take() {
+            let _ = decision.send(true);
+        }
+        let _ = (&mut self.detached).await;
+    }
+}
+impl Drop for Frozen {
+    fn drop(&mut self) {
+        if let Some(decision) = self.decision.take() {
+            let _ = decision.send(false);
+        }
+    }
+}
+impl Conversation {
+    pub async fn freeze(&self) -> Option<Frozen> {
+        let active = self.0.active.lock().await.upgrade()?;
+        let (ready, boundary) = oneshot::channel();
+        let (decision, decided) = oneshot::channel();
+        let (done, detached) = oneshot::channel();
+        let guard = Frozen {
+            decision: Some(decision),
+            detached,
+        };
+        active
+            .control
+            .send(Control::Freeze {
+                ready,
+                decided,
+                done,
+            })
+            .ok()?;
+        boundary.await.ok()?;
+        Some(guard)
     }
 }
 
@@ -94,6 +139,22 @@ impl Thread for Conversation {
         Box::pin(async move { self.0.clone().start(input, sink).await })
     }
 
+    fn stop_child<'a>(&'a self, child: &'a str) -> AdapterCall<'a, bool> {
+        Box::pin(async move {
+            let Some(active) = self.0.active.lock().await.upgrade() else {
+                return Ok(false);
+            };
+            let (reply, answer) = oneshot::channel();
+            if active
+                .control
+                .send(Control::StopChild(child.into(), reply))
+                .is_err()
+            {
+                return Ok(false);
+            }
+            answer.await.unwrap_or(Ok(false))
+        })
+    }
     fn takes_steers(&self) -> bool {
         true
     }
@@ -107,7 +168,9 @@ impl Inner {
     ) -> io::Result<Arc<dyn ActiveTurn>> {
         match &input.kind {
             TurnKind::AgentStarted => {
-                return Err(io::Error::other("OpenCode begins no turns of its own here."));
+                return Err(io::Error::other(
+                    "OpenCode begins no turns of its own here.",
+                ));
             }
             TurnKind::Recover { note } => {
                 let note = note.clone();
@@ -139,6 +202,7 @@ impl Inner {
             session: self.session.clone(),
             carried: self.carried.clone(),
         });
+        *self.active.lock().await = Arc::downgrade(&turn);
         let mut listener = Listener {
             session: self.session.clone(),
             carried: self.carried.clone(),
@@ -150,7 +214,7 @@ impl Inner {
             model: input.model.clone(),
             projection: Projection::default(),
             children: HashMap::new(),
-            pending_children: HashSet::new(),
+            pending_children: HashMap::new(),
             delivered: HashSet::new(),
             sent: HashSet::new(),
             first: String::new(),
@@ -159,6 +223,9 @@ impl Inner {
         };
         let first = match &input.kind {
             TurnKind::Compact => format!("msg_kuvo{}", uuid::Uuid::new_v4().simple()),
+            TurnKind::Prompt(_) if input.auto => {
+                format!("msg_kuvo{}", uuid::Uuid::new_v4().simple())
+            }
             TurnKind::Prompt(prompt) => prompt.id.clone(),
             TurnKind::Recover { .. } | TurnKind::AgentStarted => unreachable!(),
         };
@@ -171,8 +238,11 @@ impl Inner {
             first: first.clone(),
             sent: vec![first.clone()],
             compact: matches!(input.kind, TurnKind::Compact),
+            children: vec![],
         });
-        let sent = self.send_first(&input, &sink, &turn, &mut listener, &native, &first, fresh).await;
+        let sent = self
+            .send_first(&input, &sink, &turn, &mut listener, &native, &first, fresh)
+            .await;
         if let Err(error) = sent {
             self.carried.ended(&self.session);
             return Err(error);
@@ -211,9 +281,9 @@ impl Inner {
             }
             TurnKind::Prompt(prompt) => {
                 let mut prompt = prompt.clone();
-                if let Some(history) = sink.handover(&prompt.id, fresh).await? {
-                    prompt.text = format!("{history}\n\nUser message:\n{}", prompt.text);
-                }
+                sink.handover(&prompt.id, fresh).await?.apply(&mut prompt);
+                // One native request ID, also the one saved for this attempt's replay.
+                prompt.id = first.to_owned();
                 listener.note_sent(&prompt.id);
                 turn.send(&prompt).await.map_err(io::Error::from)?;
             }
@@ -231,22 +301,24 @@ impl Inner {
         note: &crate::hold::TurnNote,
         sink: Arc<dyn TurnSink>,
     ) -> io::Result<Arc<dyn ActiveTurn>> {
-        let under = Under::of(note).ok_or_else(|| io::Error::other("OpenCode's turn note is incomplete."))?;
+        let under = Under::of(note)
+            .ok_or_else(|| io::Error::other("OpenCode's turn note is incomplete."))?;
         let used = self.server.use_it().await?;
         let events = self.server.events();
         let native = under.native.clone();
         let read = used
-            .call(Method::GET, &format!("api/session/{native}/message?limit=200&order=desc"), None, Some(&self.directory))
+            .call(
+                Method::GET,
+                &format!("api/session/{native}/message?limit=200&order=desc"),
+                None,
+                Some(&self.directory),
+            )
             .await
             .map_err(io::Error::from)?;
         let mut rows = read["data"].as_array().cloned().unwrap_or_default();
         rows.reverse();
         let mut projection = Projection::default();
-        let (told, ended) = projection.replay(&rows, &under.first);
-        for event in told {
-            sink.event(EventEnvelope { position: None, delivery: Delivery::Replay, event }).await?;
-        }
-        sink.event(EventEnvelope { position: None, delivery: Delivery::Replay, event: TurnEvent::ReplayCaughtUp }).await?;
+        let (mut told, ended) = projection.replay(&rows, &under.first);
         let (control, controls) = mpsc::unbounded_channel();
         let after = (self.after)(&used);
         let turn = Arc::new(Live {
@@ -257,6 +329,7 @@ impl Inner {
             session: self.session.clone(),
             carried: self.carried.clone(),
         });
+        *self.active.lock().await = Arc::downgrade(&turn);
         // (A message it took is in its rows.)
         let delivered = under
             .sent
@@ -275,7 +348,7 @@ impl Inner {
             model: input.model.clone(),
             projection,
             children: HashMap::new(),
-            pending_children: HashSet::new(),
+            pending_children: HashMap::new(),
             delivered,
             sent: under.sent.iter().cloned().collect(),
             first: under.first.clone(),
@@ -283,20 +356,66 @@ impl Inner {
             turn: turn.clone(),
         };
         self.carried.begun(&under);
+        for child in &under.children {
+            listener
+                .adopt_child(&child.native, &child.call, true)
+                .await?;
+        }
+        for event in &mut told {
+            listener.link_event(event);
+        }
+        for event in told {
+            listener
+                .sink
+                .event(EventEnvelope {
+                    position: None,
+                    delivery: Delivery::Replay,
+                    event,
+                })
+                .await?;
+        }
+        listener
+            .sink
+            .event(EventEnvelope {
+                position: None,
+                delivery: Delivery::Replay,
+                event: TurnEvent::ReplayCaughtUp,
+            })
+            .await?;
         if let Some(ended) = ended {
             tokio::spawn(listener.finish(ended.outcome(None)));
             return Ok(turn);
         }
-        for (path, key) in [("permission", "permission"), ("form", "form")] {
-            let open = turn
-                .caller
-                .call(Method::GET, &format!("api/session/{native}/{path}"), None, Some(&self.directory))
-                .await
-                .ok();
-            for ask in open.as_ref().and_then(|open| open["data"].as_array()).into_iter().flatten() {
-                match key {
-                    "permission" => listener.permission(ask.clone()),
-                    _ => listener.question(ask.clone()),
+        let mut sessions = vec![native.clone()];
+        sessions.extend(
+            listener
+                .children
+                .iter()
+                .filter(|(_, child)| child.run.is_some())
+                .map(|(native, _)| native.clone()),
+        );
+        for session in sessions {
+            for (path, key) in [("permission", "permission"), ("form", "form")] {
+                let open = turn
+                    .caller
+                    .call(
+                        Method::GET,
+                        &format!("api/session/{session}/{path}"),
+                        None,
+                        Some(&self.directory),
+                    )
+                    .await
+                    .ok();
+                for ask in open
+                    .as_ref()
+                    .and_then(|open| open["data"].as_array())
+                    .into_iter()
+                    .flatten()
+                {
+                    match key {
+                        "permission" => listener.permission(ask.clone()),
+                        _ => listener.question(ask.clone()),
+                    }
                 }
             }
         }
@@ -475,6 +594,12 @@ enum Control {
     /// Told to stop, and it didn't say it has.
     Stopped,
     Sent(String),
+    StopChild(String, oneshot::Sender<io::Result<bool>>),
+    Freeze {
+        ready: oneshot::Sender<()>,
+        decided: oneshot::Receiver<bool>,
+        done: oneshot::Sender<()>,
+    },
 }
 
 impl Live {
@@ -591,8 +716,18 @@ pub(super) async fn stop_left(server: &Server, under: &Under) {
 
 /// A subagent's session, shown as its own conversation.
 struct Child {
+    id: String,
+    call: String,
+    run: Option<ChildRun>,
+}
+struct ChildRun {
     turn: ChildTurn,
     projection: Projection,
+}
+#[derive(Clone, Copy)]
+enum PendingChild {
+    New,
+    NeedsReplay,
 }
 
 /// What hears the server for one turn, and tells the conversation.
@@ -611,7 +746,7 @@ struct Listener {
     /// Its subagents' sessions, each its own conversation.
     children: HashMap<String, Child>,
     /// Sessions it started for a subagent, not yet tied to the step that started them.
-    pending_children: HashSet<String>,
+    pending_children: HashMap<String, PendingChild>,
     delivered: HashSet<String>,
     sent: HashSet<String>,
     first: String,
@@ -638,6 +773,7 @@ impl Listener {
                         // (Its resident went, making way for the next, which takes the turn up:
                         // nothing of it ends here, and its asks wait for that one.)
                         Err(_) => {
+                            self.detach_children().await;
                             self.asks.abort_all();
                             return;
                         }
@@ -651,6 +787,17 @@ impl Listener {
                 },
                 control = controls.recv() => match control {
                     Some(Control::Sent(id)) => { self.sent.insert(id); }
+                    Some(Control::StopChild(id, reply)) => { let _ = reply.send(self.stop_child(&id).await); }
+                    Some(Control::Freeze { ready, decided, done }) => {
+                        let _ = ready.send(());
+                        if decided.await.unwrap_or(false) {
+                            self.detach_children().await;
+                            self.asks.abort_all();
+                            let _ = done.send(());
+                            // Keep the old root sink open until the resident goes. The new owner replays the native records.
+                            std::future::pending::<()>().await;
+                        } else { let _ = done.send(()); }
+                    }
                     Some(Control::Stopped) | None => break Outcome::Interrupted,
                 },
             }
@@ -676,10 +823,12 @@ impl Listener {
         if ours && event.kind == Kind::Renamed {
             return Ok(None);
         }
-        let child = self.children.contains_key(session) || self.pending_children.contains(session);
+        let child =
+            self.children.contains_key(session) || self.pending_children.contains_key(session);
         match event.kind {
             Kind::SessionCreated if data["parentID"].as_str() == Some(&self.native) => {
-                self.pending_children.insert(session.to_owned());
+                self.pending_children
+                    .insert(session.to_owned(), PendingChild::New);
                 return Ok(None);
             }
             Kind::PermissionAsked if ours || child => {
@@ -695,7 +844,7 @@ impl Listener {
                     .as_str()
                     .or_else(|| data["id"].as_str())
                     .unwrap_or("");
-                self.sink.cancel_ask(id).await?;
+                self.ask_port(session).cancel_ask(id).await?;
                 return Ok(None);
             }
             _ => {}
@@ -724,22 +873,19 @@ impl Listener {
             }
             return Ok(Some(ended.outcome(self.projection.limit.take())));
         }
-        let mut told = self.projection.on(event.kind, data);
-        if event.kind == Kind::ToolProgress
-            && let Some(native) = data["metadata"]["sessionID"].as_str()
-            && self.pending_children.remove(native)
+        if matches!(
+            event.kind,
+            Kind::ToolProgress | Kind::ToolSucceeded | Kind::ToolFailed
+        ) && let Some(native) = data["metadata"]["sessionID"].as_str()
+            && let Some(pending) = self.pending_children.remove(native)
         {
-            self.adopt_child(native, data["id"].as_str().unwrap_or(""))
+            let call = data["id"].as_str().unwrap_or("");
+            self.adopt_child(native, call, matches!(pending, PendingChild::NeedsReplay))
                 .await?;
         }
+        let mut told = self.projection.on(event.kind, data);
         for event in &mut told {
-            // (A subagent's step names its conversation here.)
-            if let TurnEvent::Tool { metadata, .. } = event
-                && let Some(native) = metadata.get("sessionID").and_then(Value::as_str)
-                && let Some(child) = self.children.get(native)
-            {
-                metadata.insert("sessionID".into(), child.turn.id().into());
-            }
+            self.link_event(event);
         }
         for event in told {
             self.sink.event(envelope(event)).await?;
@@ -747,10 +893,64 @@ impl Listener {
         Ok(None)
     }
 
+    fn link_event(&self, event: &mut TurnEvent) {
+        if let TurnEvent::Tool { id, metadata, .. } = event {
+            let child = metadata
+                .get("sessionID")
+                .and_then(Value::as_str)
+                .and_then(|native| self.children.get(native))
+                .or_else(|| self.children.values().find(|child| child.call == *id));
+            if let Some(child) = child {
+                metadata.insert("sessionID".into(), child.id.clone().into());
+            }
+        }
+    }
+
+    async fn stop_child(&mut self, id: &str) -> io::Result<bool> {
+        let Some((native, _)) = self
+            .children
+            .iter()
+            .find(|(_, child)| child.id == id && child.run.is_some())
+        else {
+            return Ok(false);
+        };
+        self.turn
+            .caller
+            .call(
+                Method::POST,
+                &format!("api/session/{native}/interrupt"),
+                None,
+                Some(&self.turn.directory),
+            )
+            .await
+            .map_err(io::Error::from)?;
+        Ok(true)
+    }
+
+    async fn detach_children(&mut self) {
+        for child in self.children.values_mut() {
+            if let Some(run) = child.run.take() {
+                run.turn.detach().await;
+            }
+        }
+    }
+
+    fn ask_port(&self, native: &str) -> Arc<dyn AskSink> {
+        self.children
+            .get(native)
+            .and_then(|child| child.run.as_ref())
+            .and_then(|run| run.turn.asks())
+            .unwrap_or_else(|| self.sink.clone())
+    }
+
     /// A subagent's session: its own conversation, from the step that started it.
-    async fn adopt_child(&mut self, native: &str, call: &str) -> io::Result<()> {
+    async fn adopt_child(&mut self, native: &str, call: &str, replay: bool) -> io::Result<()> {
+        if self.children.contains_key(native) {
+            return Ok(());
+        }
         let input = self.projection_input(call);
         let task = Task {
+            native_id: Some(native.to_owned()),
             requested_model: None,
             call: call.to_owned(),
             title: input["description"]
@@ -764,11 +964,47 @@ impl Listener {
             messages: Messages::unavailable(&self.provider),
         };
         let turn = self.sink.subagent(task).await?;
+        let id = turn.id().to_owned();
+        let mut run = turn.running_turn().is_some().then(|| ChildRun {
+            turn,
+            projection: Projection::default(),
+        });
+        if replay && let Some(child) = &mut run {
+            // A native conversation is its own durable record; no buffering or polling of its live event body.
+            let read = self
+                .turn
+                .caller
+                .call(
+                    Method::GET,
+                    &format!("api/session/{native}/message?limit=200&order=asc"),
+                    None,
+                    Some(&self.turn.directory),
+                )
+                .await
+                .map_err(io::Error::from)?;
+            let rows = read["data"].as_array().cloned().unwrap_or_default();
+            if let Some(first) = rows
+                .iter()
+                .find(|row| row["type"] == "user")
+                .and_then(|row| row["id"].as_str())
+            {
+                let (events, ended) = child.projection.replay(&rows, first);
+                for event in events {
+                    child.turn.event(event).await?;
+                }
+                if let Some(ended) = ended {
+                    child.turn.finish(ended.outcome(None)).await?;
+                    run = None;
+                }
+            }
+        }
+        self.carried.child(&self.session, native, call);
         self.children.insert(
-            native.to_owned(),
+            native.into(),
             Child {
-                turn,
-                projection: Projection::default(),
+                id,
+                call: call.into(),
+                run,
             },
         );
         Ok(())
@@ -780,19 +1016,24 @@ impl Listener {
 
     async fn child(&mut self, session: &str, event: &Event) -> io::Result<()> {
         let Some(child) = self.children.get_mut(session) else {
+            if let Some(pending) = self.pending_children.get_mut(session) {
+                *pending = PendingChild::NeedsReplay;
+            }
+            return Ok(());
+        };
+        let Some(run) = &mut child.run else {
             return Ok(());
         };
         if let Some(ended) = Ended::of(event.kind, &event.data) {
-            for told in child.projection.end(&ended) {
-                child.turn.event(told).await?;
+            for told in run.projection.end(&ended) {
+                run.turn.event(told).await?;
             }
-            let outcome = ended.outcome(None);
-            child.turn.finish(outcome).await?;
-            self.children.remove(session);
+            run.turn.finish(ended.outcome(None)).await?;
+            child.run = None;
             return Ok(());
         }
-        for told in child.projection.on(event.kind, &event.data) {
-            child.turn.event(told).await?;
+        for told in run.projection.on(event.kind, &event.data) {
+            run.turn.event(told).await?;
         }
         Ok(())
     }
@@ -849,7 +1090,9 @@ impl Listener {
             let _ = self.sink.event(envelope(event)).await;
         }
         for (_, child) in self.children.drain() {
-            let _ = child.turn.finish(Outcome::Interrupted).await;
+            if let Some(run) = child.run {
+                let _ = run.turn.finish(Outcome::Interrupted).await;
+            }
         }
         self.asks.abort_all();
         let _ = self.sink.cancel_asks().await;
@@ -870,7 +1113,7 @@ impl Listener {
 
     /// One of its permission asks, answered by the conversation's rules or by you.
     fn permission(&mut self, data: Value) {
-        let sink = self.sink.clone();
+        let sink = self.ask_port(data["sessionID"].as_str().unwrap_or(""));
         let turn = self.turn.clone();
         let strings = |value: &Value| -> Vec<String> {
             value
@@ -923,7 +1166,7 @@ impl Listener {
 
     /// One of its questions, as the app's card; your answer goes back to it.
     fn question(&mut self, form: Value) {
-        let sink = self.sink.clone();
+        let sink = self.ask_port(form["sessionID"].as_str().unwrap_or(""));
         let turn = self.turn.clone();
         let id = form["id"].as_str().unwrap_or("").to_owned();
         let session = form["sessionID"].as_str().unwrap_or("").to_owned();

@@ -11,6 +11,10 @@ use std::{
     time::Duration,
 };
 
+pub const PROVIDER: &str = "auto";
+pub const EMPTY: &str =
+    "That Custom Auto list is empty: add models to it in Settings › Custom Auto.";
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Entry {
     #[serde(rename = "providerID")]
@@ -154,13 +158,23 @@ impl Store {
         }
         Ok(kept)
     }
-    /// Resolve a saved Auto list on use, not at startup. Alias resolution and account status
-    /// are each looked up once for the models and accounts that actually belong to the list.
-    pub async fn candidates(
-        &self,
-        list: &str,
-        roster: &crate::roster::Roster,
-    ) -> io::Result<Vec<Entry>> {
+    pub async fn has_models(&self, list: &str) -> io::Result<bool> {
+        let store = self.clone();
+        let list = list.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let saved = store.read(crate::turn_projection::now() as i64)?;
+            Ok(saved
+                .lists
+                .iter()
+                .find(|entry| entry.id == list)
+                .or(saved.lists.first())
+                .is_some_and(|entry| !entry.entries.is_empty()))
+        })
+        .await?
+    }
+    /// Resolve a saved list on its use, not at startup. Each maker/account and alias is
+    /// asked only once per selection. Keep the unavailable choices too: the turn explains why.
+    pub async fn choices(&self, list: &str, roster: &crate::roster::Roster) -> io::Result<Choices> {
         let store = self.clone();
         let saved =
             tokio::task::spawn_blocking(move || store.read(crate::turn_projection::now() as i64))
@@ -171,65 +185,95 @@ impl Store {
             .find(|each| each.id == list)
             .or(saved.lists.first())
         else {
-            return Ok(vec![]);
+            return Ok(Choices::default());
         };
-        let mut names: BTreeMap<String, String> = BTreeMap::new();
-        let mut seen = BTreeSet::new();
-        let mut signed_in = BTreeMap::new();
-        let mut candidates = Vec::new();
-        for entry in &list.entries {
-            let Some(account) = crate::accounts::Provider::of_model(&entry.provider)
-                .and_then(|provider| roster.find(&provider))
-            else {
-                continue;
-            };
-            let key = entry.key();
-            let model = if let Some(model) = names.get(&key) {
-                model.clone()
-            } else {
-                let model = tokio::time::timeout(
-                    Duration::from_secs(3),
-                    account.agent.concrete_model(&entry.model),
-                )
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .flatten()
-                .unwrap_or_else(|| entry.model.clone());
-                names.insert(key, model.clone());
-                model
-            };
-            let named = Entry {
-                model,
-                ..entry.clone()
-            };
-            let key = named.key();
-            if !seen.insert(named.clone())
-                || saved
-                    .limits
-                    .iter()
-                    .any(|limit| limit.key == named.provider || limit.key == key)
-            {
-                continue;
-            }
-            let provider = account.account.provider().to_string();
-            let allowed = if let Some(allowed) = signed_in.get(&provider) {
-                *allowed
-            } else {
-                // A slow or unavailable account check may still be able to run, as the reference tries.
-                let allowed = tokio::time::timeout(Duration::from_secs(10), account.status(false))
+        // Only alias resolution is needed to fold names before choosing.
+        // Ask distinct entries together, with one bounded request per name.
+        let distinct = list
+            .entries
+            .iter()
+            .map(|entry| (entry.key(), entry))
+            .collect::<BTreeMap<_, _>>();
+        let aliases =
+            futures_util::future::join_all(distinct.into_iter().map(|(key, entry)| async move {
+                let owner = crate::accounts::Provider::of_model(&entry.provider)
+                    .and_then(|provider| roster.find(&provider));
+                let own = match owner {
+                    Some(owner) => tokio::time::timeout(
+                        Duration::from_secs(3),
+                        owner.agent.concrete_model(&entry.model),
+                    )
                     .await
                     .ok()
                     .and_then(Result::ok)
-                    .is_none_or(|status| status.signed_in);
-                signed_in.insert(provider, allowed);
-                allowed
-            };
-            if allowed {
-                candidates.push(named);
+                    .flatten(),
+                    None => None,
+                };
+                (key, own)
+            }))
+            .await
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+        let mut choices = Choices {
+            limits: saved.limits,
+            ..Default::default()
+        };
+        let mut seen = BTreeSet::new();
+        for entry in &list.entries {
+            let mut named = entry.clone();
+            if let Some(Some(own)) = aliases.get(&entry.key()) {
+                named.model = own.clone();
+            }
+            if !seen.insert(named.clone()) {
+                continue;
+            }
+            let owner = crate::accounts::Provider::of_model(&named.provider)
+                .and_then(|provider| roster.find(&provider));
+            let mut account_name = owner
+                .map(|owner| owner.account.kind.display_name().to_owned())
+                .unwrap_or_else(|| named.provider.clone());
+            if let Some(owner) = owner.filter(|owner| owner.account.id != "default") {
+                account_name.push_str(" · ");
+                account_name.push_str(owner.account.label.as_deref().unwrap_or("Another account"));
+            }
+            let reason = choices
+                .held(&named)
+                .cloned()
+                .map(Unavailable::Held)
+                .or_else(|| owner.is_none().then_some(Unavailable::Missing));
+            choices.all.push(Choice {
+                model_name: named.model.clone(),
+                entry: named,
+                account_name,
+                reason,
+            });
+        }
+        Ok(choices)
+    }
+    pub async fn candidates(
+        &self,
+        list: &str,
+        roster: &crate::roster::Roster,
+    ) -> io::Result<Vec<Entry>> {
+        let mut choices = self.choices(list, roster).await?;
+        let mut available = vec![];
+        for index in 0..choices.all.len() {
+            choices.check(index, roster).await;
+            if choices.all[index].reason.is_none() {
+                available.push(choices.all[index].entry.clone());
             }
         }
-        Ok(candidates)
+        Ok(available)
+    }
+    pub fn hold(&self, hold: Limit) -> io::Result<()> {
+        let _guard = self.locked()?;
+        let mut saved = self.load();
+        let now = crate::turn_projection::now() as i64;
+        saved
+            .limits
+            .retain(|limit| limit.until > now && limit.key != hold.key);
+        saved.limits.push(hold);
+        self.save(&saved)
     }
 
     pub fn change(
@@ -334,6 +378,228 @@ impl Store {
         Ok(())
     }
 }
+#[derive(Clone, Debug)]
+pub enum Unavailable {
+    Held(Limit),
+    SignedOut,
+    Missing,
+}
+#[derive(Clone, Debug)]
+pub struct Choice {
+    pub entry: Entry,
+    pub account_name: String,
+    pub model_name: String,
+    pub reason: Option<Unavailable>,
+}
+impl Choice {
+    pub fn display(&self, whole: bool) -> String {
+        if whole {
+            self.account_name.clone()
+        } else {
+            format!(
+                "{} ({}{})",
+                self.account_name,
+                self.model_name,
+                self.entry
+                    .variant
+                    .as_ref()
+                    .map(|variant| format!(", {variant}"))
+                    .unwrap_or_default()
+            )
+        }
+    }
+}
+#[derive(Default)]
+pub struct Choices {
+    pub all: Vec<Choice>,
+    pub limits: Vec<Limit>,
+    accounts: BTreeMap<String, bool>,
+    models: BTreeMap<String, crate::catalog::Models>,
+}
+fn find_model<'a>(
+    listed: &'a crate::catalog::Models,
+    entry: &Entry,
+    kind: crate::accounts::AgentKind,
+) -> Option<&'a crate::catalog::Model> {
+    let id = if kind == crate::accounts::AgentKind::OpenCode {
+        std::borrow::Cow::Owned(entry.key())
+    } else {
+        std::borrow::Cow::Borrowed(entry.model.as_str())
+    };
+    listed.models.iter().find(|model| {
+        model.id.as_str() == id.as_ref()
+            || model
+                .aliases
+                .iter()
+                .any(|alias| alias.as_str() == id.as_ref())
+    })
+}
+
+impl Choices {
+    /// Read each account/catalog only when a candidate is needed. Held models
+    /// need neither a native process nor an account probe.
+    pub async fn check(&mut self, index: usize, roster: &crate::roster::Roster) {
+        let choice = &mut self.all[index];
+        if matches!(&choice.reason,Some(Unavailable::Held(limit)) if limit.until<=crate::turn_projection::now() as i64)
+        {
+            choice.reason = None;
+        }
+        if choice.reason.is_some() {
+            return;
+        }
+        let Some(owner) = crate::accounts::Provider::of_model(&choice.entry.provider)
+            .and_then(|provider| roster.find(&provider))
+        else {
+            choice.reason = Some(Unavailable::Missing);
+            return;
+        };
+        let account = owner.account.provider().to_string();
+        let signed = if let Some(signed) = self.accounts.get(&account) {
+            *signed
+        } else {
+            let signed = tokio::time::timeout(Duration::from_secs(10), owner.status(false))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .is_none_or(|status| status.signed_in);
+            self.accounts.insert(account.clone(), signed);
+            signed
+        };
+        if !signed {
+            choice.reason = Some(Unavailable::SignedOut);
+            return;
+        }
+        self.name(index, roster).await;
+        let choice = &mut self.all[index];
+        if owner.account.kind == crate::accounts::AgentKind::OpenCode
+            && self.models.get(&account).is_some_and(|listed| {
+                listed.complete
+                    && !listed.models.is_empty()
+                    && find_model(listed, &choice.entry, owner.account.kind).is_none()
+            })
+        {
+            choice.reason = Some(Unavailable::Missing);
+        }
+    }
+    /// Resolve names on demand. A held entry needs its catalog only when we explain why it cannot run.
+    pub async fn name(&mut self, index: usize, roster: &crate::roster::Roster) {
+        let choice = &mut self.all[index];
+        let Some(owner) = crate::accounts::Provider::of_model(&choice.entry.provider)
+            .and_then(|provider| roster.find(&provider))
+        else {
+            return;
+        };
+        let account = owner.account.provider().to_string();
+        if !self.models.contains_key(&account) {
+            let listed = tokio::time::timeout(Duration::from_secs(3), owner.agent.choice_models())
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
+            self.models.insert(account.clone(), listed);
+        }
+        if let Some(model) = self
+            .models
+            .get(&account)
+            .and_then(|listed| find_model(listed, &choice.entry, owner.account.kind))
+        {
+            choice.model_name = model.name.clone();
+        }
+    }
+    pub async fn next(
+        &mut self,
+        tried: &BTreeSet<String>,
+        roster: &crate::roster::Roster,
+    ) -> Option<Choice> {
+        for index in 0..self.all.len() {
+            if tried.contains(&self.all[index].entry.key()) {
+                continue;
+            }
+            self.check(index, roster).await;
+            if self.all[index].reason.is_none() {
+                return Some(self.all[index].clone());
+            }
+        }
+        None
+    }
+    pub async fn signed_out(&mut self, entry: &Entry, roster: &crate::roster::Roster) -> bool {
+        let Some(provider) = crate::accounts::Provider::of_model(&entry.provider) else {
+            return false;
+        };
+        let Some(owner) = roster.find(&provider) else {
+            return false;
+        };
+        let out = tokio::time::timeout(Duration::from_secs(10), owner.status(true))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .is_some_and(|status| !status.signed_in);
+        if out {
+            self.accounts.insert(provider.to_string(), false);
+            for choice in &mut self.all {
+                if choice.reason.is_none()
+                    && crate::accounts::Provider::of_model(&choice.entry.provider).as_ref()
+                        == Some(&provider)
+                {
+                    choice.reason = Some(Unavailable::SignedOut);
+                }
+            }
+        }
+        out
+    }
+    // Another conversation can learn or clear a limit while an attempt is under way.
+    // Reconcile the persisted limits before the next choice, retaining lazy catalog reads.
+    pub fn refresh_limits(&mut self, limits: Vec<Limit>) {
+        self.limits = limits;
+        for index in 0..self.all.len() {
+            let held = self.held(&self.all[index].entry).cloned();
+            let reason = &mut self.all[index].reason;
+            if let Some(held) = held {
+                *reason = Some(Unavailable::Held(held));
+            } else if matches!(reason, Some(Unavailable::Held(_))) {
+                *reason = None;
+            }
+        }
+    }
+    pub fn held(&self, entry: &Entry) -> Option<&Limit> {
+        let key = entry.key();
+        let now = crate::turn_projection::now() as i64;
+        self.limits
+            .iter()
+            .find(|limit| limit.until > now && (limit.key == entry.provider || limit.key == key))
+    }
+    pub fn held_keys(&self) -> Vec<String> {
+        self.all
+            .iter()
+            .filter(|choice| self.held(&choice.entry).is_some())
+            .map(|choice| choice.entry.key())
+            .collect()
+    }
+    pub fn hold(&mut self, entry: &Entry, limit: &crate::session::Limit) -> Limit {
+        let now = crate::turn_projection::now();
+        let known = limit.resets_at.filter(|at| *at > now);
+        let scope = match limit.scope {
+            crate::session::LimitScope::Provider => Scope::Provider,
+            crate::session::LimitScope::Model => Scope::Model,
+        };
+        let key = match scope {
+            Scope::Provider => entry.provider.clone(),
+            Scope::Model => entry.key(),
+        };
+        let hold = Limit {
+            key,
+            until: known.unwrap_or(now + if limit.brief { 3 * 60_000 } else { 30 * 60_000 }) as i64,
+            scope,
+            known: known.is_some(),
+        };
+        let mut limits = std::mem::take(&mut self.limits);
+        limits.retain(|previous| previous.key != hold.key);
+        limits.push(hold.clone());
+        self.refresh_limits(limits);
+        hold
+    }
+}
+
 pub fn valid_id(id: &str) -> bool {
     (1..=64).contains(&id.len())
         && id
