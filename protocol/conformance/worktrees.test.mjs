@@ -23,6 +23,8 @@ test("worktree locations use the main checkout, distinguish projects and never c
   write(path.join(shop, ".gitignore"), ".worktrees/\n");
   write(path.join(here.home, "box", "projects.json"), JSON.stringify({ projects: [nested, other, plain, unborn].map(directory => ({ directory })) }));
   here.engine.projects.set("123456abcdef", shop);
+  // (The id OpenCode gave the repository, kept in it: the Rust box reads it without starting OpenCode.)
+  if (!boxBinary().typescript) write(path.join(shop, ".git", "opencode"), "123456abcdef");
   const record = await here.start().ready();
   const where = async directory => {
     const route = "kuvo/worktrees/where" + (directory === undefined ? "" : "?directory=" + encodeURIComponent(directory));
