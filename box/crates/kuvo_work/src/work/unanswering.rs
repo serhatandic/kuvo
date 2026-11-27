@@ -9,7 +9,6 @@
 
 use std::{path::PathBuf, sync::LazyLock, time::Duration};
 
-use http::Method;
 use kuvo_engine::{BotEngine, EngineEvent};
 use kuvo_store::locks::{OnBusy, StaleLock};
 use serde::{Deserialize, Serialize};
@@ -17,7 +16,6 @@ use serde_json::{Value, json};
 
 const UNKNOWN_RESET: u64 = 30 * 60_000;
 const BRIEF_RESET: u64 = 3 * 60_000;
-const WAIT: Duration = Duration::from_secs(10);
 
 // The engine's words for an account that can't (its funds, its plan's spend), or that's signed
 // out; for a model at its own limit.
@@ -342,19 +340,13 @@ impl Unanswerings {
         }
     }
 
-    /// Whether `model` is free, by its engine.
+    /// Whether `model` is free, as the coding agents' models are priced.
     async fn free_there(engine: &BotEngine, model: &ModelRef) -> bool {
-        let listed = engine
-            .call(Method::GET, "api/model", None, WAIT)
-            .await
-            .unwrap_or_default();
+        let listed = engine.agent_models().await;
         let this = |each: &&Value| {
             each["providerID"] == model.provider.as_str() && each["id"] == model.id.as_str()
         };
-        listed
-            .as_array()
-            .and_then(|listed| listed.iter().find(this))
-            .is_some_and(is_free)
+        listed.iter().find(this).is_some_and(is_free)
     }
 
     /// A session on `model` answered: as `note_answered`, knowing whether it's free where that
@@ -438,11 +430,7 @@ impl Unanswerings {
         if event.kind != "session.execution.succeeded" {
             return;
         }
-        let session =
-            percent_encoding::utf8_percent_encode(session, percent_encoding::NON_ALPHANUMERIC);
-        let read = engine
-            .call(Method::GET, &format!("api/session/{session}"), None, WAIT)
-            .await;
+        let read = engine.session_data(session).await;
         let model = &read.unwrap_or_default()["model"];
         if let (Some(provider), Some(id)) = (model["providerID"].as_str(), model["id"].as_str()) {
             self.answered_on(engine, &ModelRef::new(provider, id)).await;

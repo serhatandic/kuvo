@@ -157,7 +157,7 @@ impl Work {
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(_) => return,
                 };
-                let engine = work.list.engine().running_bot_engine().await;
+                let engine = work.list.engine().bot_engine();
                 work.unanswering.follow(&event, engine.as_ref()).await;
                 work.news(&event.kind, event.data.clone(), event.location.clone());
             }
@@ -171,7 +171,7 @@ impl Work {
         }
         let (work, kind) = (self.clone(), kind.to_owned());
         tokio::spawn(async move {
-            let engine = work.list.engine().work_engine().await;
+            let engine = work.list.engine().work_engine();
             let news = crate::notices::news::News {
                 engine: &engine,
                 home: &work.home,
@@ -348,17 +348,13 @@ impl Work {
             let work = work.clone();
             async move {
                 let held = work.unanswering.now();
-                // (Which of an account's models a hold on its paid or free ones covers: as its
-                // engine prices them.)
+                // (Which of an account's models a hold on its paid or free ones covers: as the
+                // coding agents' models are priced.)
                 let mut listed = None;
                 if held.iter().any(|each| each.paid || each.free)
-                    && let Some(engine) = work.list.engine().running_bot_engine().await
+                    && let Some(engine) = work.list.engine().bot_engine()
                 {
-                    let wait = Duration::from_secs(10);
-                    let models = engine
-                        .call(http::Method::GET, "api/model", None, wait)
-                        .await;
-                    listed = models.ok().and_then(|models| models.as_array().cloned());
+                    listed = Some(engine.agent_models().await).filter(|models| !models.is_empty());
                 }
                 let list = Unanswerings::list(&held, listed.as_deref());
                 Ok(RouteReply::json::<200>(typed(list)?))

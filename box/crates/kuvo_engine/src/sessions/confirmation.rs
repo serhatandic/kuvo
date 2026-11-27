@@ -9,8 +9,7 @@ use serde::Serialize;
 use super::Session;
 use crate::{
     Engine,
-    lifetime::{Demand, Lease},
-    session_list::{Observed, agent_rows, read_inventory},
+    session_list::{Observed, agent_rows},
     worktree_notes::{self, Location, Records},
 };
 
@@ -39,39 +38,20 @@ fn title(session: &Session) -> String {
     format!("Delete “{name}”?")
 }
 
-/// What deleting `session` takes with it. Without a lease (a coding agent's
-/// conversation) the engine's rows are read only if it already runs.
-pub(super) async fn one(
-    engine: &Engine,
-    lease: Option<&Lease>,
-    session: &Session,
-) -> Result<Confirmation, Refusal> {
+/// What deleting `session` takes with it.
+pub(super) async fn one(engine: &Engine, session: &Session) -> Result<Confirmation, Refusal> {
     let records = records(engine).await?;
-    let rows = if records.at(session.directory()).is_some() {
-        let mut rows = match lease {
-            Some(lease) => read_inventory(engine, lease).await.unwrap_or_default(),
-            None => match engine.acquire(Demand::Passive).await {
-                Some(lease) => read_inventory(engine, &lease).await.unwrap_or_default(),
-                None => Vec::new(),
-            },
-        };
-        rows.extend(agent_rows(engine).await.unwrap_or_default());
-        rows
-    } else {
-        Vec::new()
+    let rows = match records.at(session.directory()) {
+        Some(_) => agent_rows(engine).await.unwrap_or_default(),
+        None => Vec::new(),
     };
     Ok(describe(&[session], 1, &rows, &records).await)
 }
 
-pub(super) async fn many(
-    engine: &Engine,
-    lease: &Lease,
-    mut ids: BTreeSet<&str>,
-) -> Result<Confirmation, Refusal> {
-    let mut rows = read_inventory(engine, lease)
+pub(super) async fn many(engine: &Engine, mut ids: BTreeSet<&str>) -> Result<Confirmation, Refusal> {
+    let rows = agent_rows(engine)
         .await
-        .map_err(|_| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running."))?;
-    rows.extend(agent_rows(engine).await.unwrap_or_default());
+        .ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The coding agents aren't answering."))?;
     let mut count = ids.len();
     let mut deleting = Vec::new();
     for Observed { session, .. } in &rows {

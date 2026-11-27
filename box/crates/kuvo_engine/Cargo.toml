@@ -41,6 +41,3 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 tokio = { version = "1", features = ["test-util"] }
 
-[[test]]
-name = "resident"
-harness = false

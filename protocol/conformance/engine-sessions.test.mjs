@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { boxBinary, isolatedEnv, openLine, readJSON, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { allowFixtureGit, git, sessionOf } from "./engine.mjs";
+import { allowFixtureGit, git } from "./engine.mjs";
 
 const vectors = JSON.parse(fs.readFileSync(new URL("../vectors/message-parts.json", import.meta.url)));
 
@@ -1438,46 +1438,11 @@ test("a conversation's summary is titled on its message page", { timeout: 45000 
   assert.deepEqual([said.id, said.text], ["msg_text", "Continue"]);
 });
 
-// (Kept on the engine: the raw `api/…` passthrough stays for released 0.7.x Macs.)
-test("a raw desktop prompt keeps inline attachments and sends only what the model reads", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
-  const here = await computer("engine-raw-attachments");
-  const session = "ses_rawAttachments";
-  const model = { providerID: "test", id: "text-only" };
-  here.engine.sessions.push({ ...sessionOf({ id: session, directory: here.home }), model });
-  here.engine.models.push({ ...model, capabilities: { input: ["text"] } });
-  const files = [
-    { name: "data.json", uri: "data:application/json;base64,e30=" },
-    { name: "diagram.png", uri: "data:image/png;base64,cGljdHVyZQ==" },
-  ];
-  const record = await here.start().ready();
-  const result = await request(record, "POST", `api/session/${session}/prompt`,
-    { id: "msg_rawAttachments", text: "Check these", files }, { "x-kuvo-from": "mac" });
-  assert.equal(result.status, 200, result.text);
-  const [message] = here.engine.messages.get(session);
-  assert.deepEqual(message.files, [{ ...files[0], uri: "data:text/plain;base64,e30=" }]);
-  const paths = message.text.split("\n").filter(line => path.isAbsolute(line));
-  assert.deepEqual(paths.map(file => path.basename(file)), ["data.json", "diagram.png"]);
-  for (const [file, bytes] of paths.map((file, index) => [file, ["{}", "picture"][index]])) {
-    assert.equal(path.dirname(path.dirname(file)), path.join(here.home, "attachments", session));
-    assert.equal(fs.readFileSync(file, "utf8"), bytes);
-  }
-  assert.deepEqual(message.metadata.kuvo.parts, {
-    words: "Check these",
-    paths: [paths[1]],
-  });
-  const retry = await request(record, "POST", `api/session/${session}/prompt`,
-    { id: "msg_rawAttachments", text: "Check these", files }, { "x-kuvo-from": "mac" });
-  assert.deepEqual([retry.status, retry.json], [result.status, result.json]);
-  assert.equal(here.engine.asked.filter(row => row.path === `/api/session/${session}/prompt`).length, 1);
-  assert.equal(fs.readdirSync(path.join(here.home, "attachments", session)).length, 2);
-});
-
+// (A released 0.7 Mac's raw prompt with inline attachments is agents-opencode's: on the pinned
+// OpenCode, the one server both boxes pass it on to.)
 test("attachment expiry leaves fresh files and files retained for moves and transcripts", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
-  const here = await computer("engine-attachment-expiry");
   const session = "ses_now";
-  here.engine.sessions.push(sessionOf({ id: session, directory: here.home }));
+  const { here } = await onAgents(t, "agent-attachment-expiry", [session], { start: false });
   const attachments = path.join(here.home, "attachments");
   const old = new Date(Date.now() - 15 * 86400000);
   for (const folder of ["oldflat", "ses_old/copies", "ses_move/move-mov_kept", "ses_transcript/transcript-pictures"]) {
@@ -1486,9 +1451,9 @@ test("attachment expiry leaves fresh files and files retained for moves and tran
     fs.utimesSync(directory, old, old);
   }
   const record = await here.start().ready();
-  const result = await request(record, "POST", `api/session/${session}/prompt`, {
-    id: "msg_expiry", text: "Keep this.", files: [{ name: "notes.txt", uri: "data:text/plain;base64,eA==" }],
-  }, { "x-kuvo-from": "mac" });
+  const result = await request(record, "POST", `kuvo/sessions/${session}/send`, {
+    id: "msg_expiry", words: "Keep this.", files: [{ name: "notes.txt", uri: "data:text/plain;base64,eA==" }],
+  }, desktop);
   assert.equal(result.status, 200, result.text);
   await until(() => !fs.existsSync(path.join(attachments, "oldflat")) && !fs.existsSync(path.join(attachments, "ses_old")),
     "old attachments to expire");

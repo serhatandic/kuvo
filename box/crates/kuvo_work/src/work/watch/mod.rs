@@ -14,7 +14,7 @@ pub mod told;
 pub mod tools;
 pub mod turns;
 
-pub use stopping::{EngineCommand, Stops, stop_engine_command};
+pub use stopping::Stops;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -25,7 +25,6 @@ use std::{
     time::Duration,
 };
 
-use http::Method;
 use kuvo_engine::{BotEngine, BoxMessage, EngineEvent};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -40,7 +39,6 @@ use turns::{BeganBy, LastReply};
 
 /// How long the box gathers what's to tell a conversation before it writes.
 pub const GATHER: Duration = Duration::from_secs(4);
-const WAIT: Duration = Duration::from_secs(10);
 // How long what a conversation would hear waits while it's archived.
 const ARCHIVED_FOR: u64 = 7 * 86_400_000;
 // How long what a conversation no one here runs now would hear is kept.
@@ -97,22 +95,6 @@ pub(crate) fn truthy(value: &Value) -> bool {
     !matches!(value, Value::Null | Value::Bool(false)) && value != 0 && value != ""
 }
 
-// (As `encodeURIComponent` leaves it.)
-const COMPONENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'_')
-    .remove(b'.')
-    .remove(b'!')
-    .remove(b'~')
-    .remove(b'*')
-    .remove(b'\'')
-    .remove(b'(')
-    .remove(b')');
-
-pub(crate) fn encoded(id: &str) -> String {
-    percent_encoding::utf8_percent_encode(id, COMPONENT).to_string()
-}
-
 /// Marks the watcher over as its task ends: what it was still to look at later isn't.
 struct Over(Arc<Inner>);
 
@@ -135,13 +117,10 @@ struct Inner {
     due: Mutex<HashSet<String>>,
     sending: Mutex<HashSet<String>>,
     failures: Mutex<HashMap<String, u32>>,
-    background: background::EngineBackground,
-    // Finishes held for a starter's own wait, those looked at while they wait, and those settling.
+    // Finishes held for a starter's own wait, and those looked at while they wait.
     holding: Mutex<HashSet<String>>,
     looking: Mutex<HashSet<String>>,
-    settling: Mutex<HashSet<String>>,
     // A bot's sessions nobody is told of, shown to their bot once what they left running is over.
-    mark_later: Mutex<HashMap<String, String>>,
     // Whether what happened while the box was down has been looked at: until then, what it hears
     // doesn't move when it last heard of everything.
     caught: AtomicBool,
@@ -180,29 +159,17 @@ impl Work {
 impl Watcher {
     pub fn new(work: Work) -> Self {
         let kept = Kept::new(&work.home.join("run"));
-        let inner = Arc::new_cyclic(|this: &std::sync::Weak<Inner>| {
-            let this = this.clone();
-            // (What runs stopping counting at its limit is looked at as an end is.)
-            let ran_out = Arc::new(move || {
-                if let Some(inner) = this.upgrade() {
-                    Watcher { inner }.background_ended();
-                }
-            });
-            Inner {
-                background: background::EngineBackground::new(work.clone(), ran_out),
-                work,
-                kept,
-                due: Mutex::default(),
-                sending: Mutex::default(),
-                failures: Mutex::default(),
-                holding: Mutex::default(),
-                looking: Mutex::default(),
-                settling: Mutex::default(),
-                mark_later: Mutex::default(),
-                caught: AtomicBool::new(false),
-                over: AtomicBool::new(false),
-                stopped: tokio_util::sync::CancellationToken::new(),
-            }
+        let inner = Arc::new(Inner {
+            work,
+            kept,
+            due: Mutex::default(),
+            sending: Mutex::default(),
+            failures: Mutex::default(),
+            holding: Mutex::default(),
+            looking: Mutex::default(),
+            caught: AtomicBool::new(false),
+            over: AtomicBool::new(false),
+            stopped: tokio_util::sync::CancellationToken::new(),
         });
         Self { inner }
     }
@@ -219,7 +186,7 @@ impl Watcher {
     /// it stopped is sent now.
     pub fn start(self, mut added: mpsc::UnboundedReceiver<String>) -> tokio::task::JoinHandle<()> {
         let engine = self.work().list.engine().clone();
-        let (mut events, mut states) = (engine.events(), engine.states());
+        let mut events = engine.events();
         for starter in self.kept().waiting().keys() {
             self.soon(starter, GATHER);
         }
@@ -237,29 +204,10 @@ impl Watcher {
                         Some(starter) => self.soon(&starter, GATHER),
                         None => return,
                     },
-                    changed = states.changed() => {
-                        if changed.is_err() {
-                            return;
-                        }
-                        // The engine stopped: what ran there went with it; started, looked at again.
-                        let running = matches!(*states.borrow_and_update(), kuvo_engine::State::Running { .. });
-                        let background = self.inner.background.clone();
-                        if running {
-                            tokio::spawn(async move { background.start().await });
-                        } else {
-                            background.gone();
-                        }
-                    },
                     event = events.recv() => match event {
                         Ok(event) => {
                             let watcher = self.clone();
-                            tokio::spawn(async move {
-                                let (heard, noted) = tokio::join!(watcher.heard(event.clone()), watcher.inner.background.noted(&event));
-                                let () = heard;
-                                if noted {
-                                    watcher.background_ended();
-                                }
-                            });
+                            tokio::spawn(async move { watcher.heard(event).await });
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                         Err(_) => return,
@@ -366,7 +314,7 @@ impl Watcher {
         };
         let rest_asks = rest.iter().any(is_ask);
         let whole = [lines.clone(), rest.clone()].concat();
-        let engine = self.work().list.engine().wake_engine(false).await;
+        let engine = self.work().list.engine().agents_wake_engine();
         let id = match (&again, &engine) {
             (Some(again), _) => Some(again.id.clone()),
             (None, Some(engine)) => engine.message_id().ok(),
@@ -506,27 +454,12 @@ impl Watcher {
     }
 
     async fn session(engine: &BotEngine, id: &str) -> Option<Value> {
-        let read = engine
-            .call(
-                Method::GET,
-                &format!("api/session/{}", encoded(id)),
-                None,
-                WAIT,
-            )
-            .await;
+        let read = engine.session_data(id).await;
         read.ok().filter(|session| session["id"].is_string())
     }
 
     async fn at_work(engine: &BotEngine, id: &str) -> bool {
-        let active = engine
-            .call(Method::GET, "api/session/active", None, WAIT)
-            .await
-            .unwrap_or_default();
-        match active {
-            Value::Array(ids) => ids.iter().any(|each| each == id),
-            Value::Object(ids) => ids.contains_key(id),
-            _ => false,
-        }
+        engine.running_ids().await.contains(id)
     }
 
     /// What an event changes for the sessions' starters.
@@ -542,7 +475,7 @@ impl Watcher {
         if !EVENTS.contains(&event.kind.as_str()) || id == "global" {
             return;
         }
-        let Some(engine) = self.work().list.engine().running_bot_engine().await else {
+        let Some(engine) = self.work().list.engine().bot_engine() else {
             return;
         };
         // A subagent's ask is its conversation's.
@@ -680,14 +613,7 @@ impl Watcher {
             return;
         }
         if began.began.kind == BeganBy::Left || (stopped && began.began.kind == BeganBy::Word) {
-            let _ = engine
-                .call(
-                    Method::POST,
-                    &format!("api/session/{}/interrupt", encoded(id)),
-                    None,
-                    WAIT,
-                )
-                .await;
+            engine.interrupt(id).await;
         }
     }
 
@@ -722,11 +648,9 @@ impl Watcher {
         if last.is_none() && Self::at_work(engine, id).await {
             return;
         }
-        let still = self
-            .inner
-            .background
-            .of(id, lines::folder_of(session))
-            .await;
+        // (What a coding agent left running is its own to keep, `kuvo_agents::background`; this
+        // waits on none of it, as before.)
+        let still: Option<background::Running> = None;
         let waited = self.kept().waited(id);
         // A turn the user had with it is theirs: nothing to tell, unless a turn its starter asked
         // for waits on what it left running. That waits on as it did, and then its starter hears

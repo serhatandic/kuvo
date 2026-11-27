@@ -858,6 +858,8 @@ takes in has been taken in.
 - Its browser's pages kept across a stop, as addresses alone (`run/pages.json`). <!-- compat: 0.7 pages-addresses -->
 - Its Stop (`run/stopped`) and its engine: an engine without `notes.box` is started again with
   the box's settings once nothing runs. <!-- compat: 0.7 engine-stop -->
+- Its engine conversations, read and written through `api/…`, passed on as it sent them (on the
+  Rust box, to OpenCode's one server). <!-- compat: 0.7 engine-passthrough -->
 - Its visits (`run/older-mac`): they never hold the fleet's updates. <!-- compat: 0.7 visits -->
 - Its settings, made the box's own by `kuvo-link.js box adopt`; until then the settings routes
   answer `409`. <!-- compat: 0.7 settings -->

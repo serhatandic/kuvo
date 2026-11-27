@@ -13,7 +13,7 @@ use std::{
     sync::Arc,
 };
 
-use http::{Method, StatusCode};
+use http::StatusCode;
 use kuvo_os::watch::{Notice, Options, Subscription, WatchHub};
 use kuvo_protocol::routes::{
     get_kuvo_sessions_list as read, get_kuvo_sessions_list_events as events,
@@ -31,7 +31,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Engine, api,
-    lifetime::{Demand, Lease},
     sessions::{Session, typed},
 };
 
@@ -47,18 +46,16 @@ pub struct LocalSessions {
 
 struct ListTasks {
     list: tokio::task::JoinHandle<()>,
-    feed: tokio::task::JoinHandle<()>,
-    models: tokio::task::JoinHandle<()>,
     limits: tokio::task::JoinHandle<()>,
+    /// What's asked of you on the engine's own conversations: none now.
+    _asks: watch::Sender<Arc<crate::asks::Book>>,
     stop: CancellationToken,
 }
 
 impl Drop for ListTasks {
     fn drop(&mut self) {
         self.stop.cancel();
-        self.feed.abort();
         self.list.abort();
-        self.models.abort();
         self.limits.abort();
     }
 }
@@ -158,26 +155,23 @@ impl LocalSessions {
         self.snapshot.changed().await.is_ok()
     }
 
+    /// Until the list has `id`, a conversation just made here (it's read again for it), or `most`
+    /// passes: what's started is on the list when the start answers.
+    pub(crate) async fn until_listed(&self, id: &str, most: std::time::Duration) {
+        let mut changes = self.snapshot.clone();
+        let listed = changes.wait_for(|now| now.as_ref().is_some_and(|list| list.has_local(id)));
+        let _ = tokio::time::timeout(most, listed).await;
+    }
+
     pub(crate) fn start(engine: Engine) -> Self {
         let (refresh, mut requests) = mpsc::channel(1);
         let (updates, snapshot) = watch::channel(None);
         let stop = CancellationToken::new();
-        let (changed, revisions) = watch::channel(0);
-        let agent_revision = changed.clone();
+        let (agent_revision, revisions) = watch::channel(0);
         let (ask_updates, mut ask_changes) = watch::channel(Arc::new(crate::asks::Book::default()));
         let (thinking, mut thought) = watch::channel(Arc::new(BTreeSet::new()));
-        let thinking = crate::conversation::thinking(engine.clone(), thinking, stop.clone());
-        let (models_changed, models) = crate::model_refresh::watch(engine.clone());
+        crate::conversation::thinking(engine.clone(), thinking, stop.clone());
         let limits = crate::queue::watch_limits(engine.clone(), stop.clone());
-        let feed = crate::conversation::watch(
-            engine.clone(),
-            refresh.downgrade(),
-            changed,
-            ask_updates,
-            models_changed,
-            thinking,
-            stop.clone(),
-        );
         let known_asks = ask_changes.clone();
         let mut external = engine.external_asks.as_ref().map(|source| source.waiting());
         let mut agent_asks = engine.agent_sessions.get().and_then(|source| source.waiting());
@@ -197,9 +191,8 @@ impl LocalSessions {
             last.started = Some(format!("{:x}-{:x}", crate::disk::now(), std::process::id()));
             if existed {
                 let mut cached = last.clone();
-                // The coding agents' rows are in-process and come with the
-                // first read; only the engine's may still be starting.
-                cached.pending = vec!["engine".to_owned()];
+                // (The coding agents' rows come with the first read.)
+                cached.pending = vec!["bridge".to_owned()];
                 updates.send_replace(Some(Arc::new(cached)));
             }
             let mut first = true;
@@ -409,9 +402,8 @@ impl LocalSessions {
             ask_changes: known_asks,
             _tasks: Arc::new(ListTasks {
                 list,
-                feed,
-                models,
                 limits,
+                _asks: ask_updates,
                 stop,
             }),
         }
@@ -956,84 +948,45 @@ pub(crate) struct Observed {
     pub(crate) running: bool,
 }
 
+/// The conversations listed here: the coding agents' (OpenCode's older ones among them).
 struct Inventory {
-    engine_rows: Vec<Observed>,
     bridge_rows: Option<Arc<Vec<Observed>>>,
-    agent_ids: BTreeSet<String>,
-    engine_known: bool,
+    /// Whether their rows were read; none where no coding agents run here.
     bridge_known: Option<bool>,
 }
 
 impl Inventory {
+    /// None while their rows can't be read yet.
     async fn read(engine: &Engine, bridge_rows: Option<Arc<Vec<Observed>>>) -> Option<Self> {
-        let engine_rows = async {
-            let lease = engine.acquire(Demand::Passive).await?;
-            read_inventory(engine, &lease).await.ok()
-        }
-        .await;
-        if engine_rows.is_none() && bridge_rows.is_none() {
+        let bridge_known = engine.agent_sessions.get().map(|_| bridge_rows.is_some());
+        if bridge_known == Some(false) {
             return None;
         }
-        let agent_ids = bridge_rows
-            .iter()
-            .flat_map(|rows| rows.iter())
-            .map(|row| row.session.id.clone())
-            .collect();
-        let engine_known = engine_rows.is_some();
-        let bridge_known = engine
-            .agent_sessions
-            .get()
-            .map(|_| bridge_rows.is_some());
-        Some(Self {
-            engine_rows: engine_rows.unwrap_or_default(),
-            bridge_rows,
-            agent_ids,
-            engine_known,
-            bridge_known,
-        })
+        Some(Self { bridge_rows, bridge_known })
     }
 
-    /// Each conversation once: one the coding agents list (OpenCode's older ones among them) is
-    /// theirs, never the engine's too.
     fn rows(&self) -> impl Iterator<Item = &Observed> {
-        self.engine_rows
-            .iter()
-            .filter(|row| !self.agent_ids.contains(&row.session.id))
-            .chain(self.bridge_rows.iter().flat_map(|rows| rows.iter()))
+        self.bridge_rows.iter().flat_map(|rows| rows.iter())
     }
 
     fn pending(&self) -> Vec<String> {
-        let mut sources = Vec::new();
-        if !self.engine_known {
-            sources.push("engine".to_owned());
+        match self.bridge_known {
+            Some(false) => vec!["bridge".to_owned()],
+            _ => Vec::new(),
         }
-        if self.bridge_known == Some(false) {
-            sources.push("bridge".to_owned());
-        }
-        sources
     }
 
     fn retained(&self, previous: &Snapshot) -> Sessions {
         previous
             .sessions
             .iter()
-            .filter(|(_, row)| match row.place.as_deref() {
-                Some("bridge") => self.bridge_known == Some(false),
-                _ => !self.engine_known,
-            })
+            .filter(|(_, row)| self.bridge_known == Some(false) && row.place.as_deref() == Some("bridge"))
             .map(|(id, row)| (id.clone(), row.facts.clone()))
             .collect()
     }
 
-    fn place(&self, id: &str, previous: Option<&Listed>) -> &'static str {
-        if self.agent_ids.contains(id)
-            || (self.bridge_known == Some(false)
-                && previous.is_some_and(|row| row.place.as_deref() == Some("bridge")))
-        {
-            "bridge"
-        } else {
-            "engine"
-        }
+    fn place(&self, _id: &str, _previous: Option<&Listed>) -> &'static str {
+        "bridge"
     }
 }
 
@@ -1071,31 +1024,6 @@ pub(crate) async fn agent_rows(engine: &Engine) -> Option<Vec<Observed>> {
     Some(rows)
 }
 
-pub(crate) async fn read_inventory(
-    engine: &Engine,
-    lease: &Lease,
-) -> Result<Vec<Observed>, Box<dyn std::error::Error + Send + Sync>> {
-    let (rows, active) = tokio::join!(
-        all_sessions(engine, lease),
-        engine.call::<Value>(lease, Method::GET, "api/session/active", None)
-    );
-    let active = active?;
-    if (!active.is_object() && !active.is_array()) || active.get("data").is_some() {
-        return Err(io::Error::other("The engine did not supply a complete run list.").into());
-    }
-    Ok(rows?
-        .into_iter()
-        .map(|session| {
-            let running = active
-                .as_array()
-                .is_some_and(|active| active.iter().any(|row| row == &session.id))
-                || active
-                    .get(&session.id)
-                    .is_some_and(|value| !value.is_null());
-            Observed { session, running }
-        })
-        .collect())
-}
 
 async fn project_changes(edits: &mut Option<Subscription>) -> Option<()> {
     let Some(edits) = edits else {
@@ -1378,17 +1306,6 @@ fn measure<'a>(
     (sessions, listed, archived, needs_you)
 }
 
-async fn all_sessions(
-    engine: &Engine,
-    lease: &Lease,
-) -> Result<Vec<Session>, Box<dyn std::error::Error + Send + Sync>> {
-    api::Scan::Sessions
-        .read(engine, lease, "api/session")
-        .await?
-        .into_iter()
-        .map(|row| serde_json::from_value(row).map_err(Into::into))
-        .collect()
-}
 
 fn facts(session: &Session, home: &Path, filing: &Filing<'_>, running: bool) -> Facts {
     let directory = session.directory();

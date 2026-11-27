@@ -5,7 +5,6 @@
 
 use std::time::Duration;
 
-use http::Method;
 use kuvo_engine::{
     BotEngine, LetterDelivery, LetterPrompt, LetterText, LetterTiming, TranscriptScope, folded,
 };
@@ -77,33 +76,10 @@ impl Work {
                 }
             })
             .collect();
-        let page = match engine {
-            Some(engine) => engine
-                .call(
-                    Method::GET,
-                    "api/session?parentID=null&limit=100&order=desc",
-                    None,
-                    Duration::from_secs(10),
-                )
-                .await
-                .ok(),
-            None => None,
-        };
-        let fresh =
-            page.is_some() || engine.is_some_and(|engine| !engine.running() && engine.reachable());
-        let mut sessions: Vec<Value> = page
-            .map(|page| {
-                page["data"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_else(|| page.as_array().cloned().unwrap_or_default())
-            })
-            .unwrap_or_default();
+        let fresh = engine.is_some();
+        let mut sessions: Vec<Value> = Vec::new();
         if let Some(engine) = engine {
             let agents = engine.agent_sessions().await;
-            // The engine's page is bounded; compare only that page, not every
-            // newly added agent conversation against the entire growing list.
-            sessions.retain(|row| !agents.iter().any(|(header, _)| header["id"] == row["id"]));
             sessions.extend(agents.into_iter().map(|(header, _)| header));
         }
         let frozen = self.peers.view().local.ownership.frozen.clone();

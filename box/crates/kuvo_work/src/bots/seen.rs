@@ -2,15 +2,13 @@
 //! as it shows you a bot (`POST kuvo/bots/<id>/seen`), and from then on what its sessions did
 //! before is no longer Done, nor a hard stop Blocked, on any client. Kept in
 //! `run/bots-seen/seen.json` (`{"bots": {"<id>": <ms>}}`, written whole); a bot that no longer
-//! lives here is let go as it's next written. Its own conversation is read up to where its last
-//! turn ended, as a client reads the conversation it shows.
+//! lives here is let go as it's next written.
 
 use std::time::Duration;
 
-use http::Method;
 use serde_json::{Map, Value, json};
 
-use super::{Bots, here::BotHere, reach::segment};
+use super::{Bots, here::BotHere};
 
 const GONE: &str = "That bot isn’t there any more.";
 
@@ -38,9 +36,9 @@ impl Bots {
 
     /// `POST kuvo/bots/<id>/seen`.
     pub(super) async fn seen_now(&self, id: &str) -> Result<(), (u16, String)> {
-        let Some(bot) = BotHere::read(&self.inner.bots, id) else {
+        if BotHere::read(&self.inner.bots, id).is_none() {
             return Err((404, GONE.into()));
-        };
+        }
         let bots = self.clone();
         let noted = {
             let id = id.to_owned();
@@ -56,37 +54,6 @@ impl Bots {
             ));
         }
         self.changed();
-        let Some(list) = self.inner.sessions.latest_record() else {
-            return Err((503, "The engine isn’t running.".into()));
-        };
-        let own = &list["sessions"][&bot.session];
-        let unread = &own["facts"]["unread"];
-        // (Nothing new in it, or not this box's own copy: nothing to read.)
-        if own.is_null() || unread.is_null() || own["facts"]["away"] == true {
-            return Ok(());
-        }
-        // (It lives with the coding agents, whose bridge isn't in this box yet: nothing to read it on.)
-        if own["place"] == "bridge" {
-            return Ok(());
-        }
-        let Some(engine) = self.inner.engine.running_bot_engine().await else {
-            return Ok(());
-        };
-        engine
-            .call(
-                Method::POST,
-                &format!("api/session/{}/view", segment(&bot.session)),
-                Some(&json!({ "idle": unread })),
-                Duration::from_secs(10),
-            )
-            .await
-            .map_err(|_| {
-                (
-                    502,
-                    "Its conversation couldn’t be marked as read just now. Try again in a moment."
-                        .into(),
-                )
-            })?;
         Ok(())
     }
 }

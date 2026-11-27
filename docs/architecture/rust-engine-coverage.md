@@ -1,6 +1,46 @@
 # Rust engine coverage
 
-Phase 3.1 runs OpenCode from the installed pin, owns its process, and routes
+**Since 4.7c/4.7d the engine place is gone.** Every conversation is a coding agent's; OpenCode's
+are the OpenCode agent's, on the computer's one OpenCode server (`kuvo_agents::opencode`), which
+the engine's remaining routes use too: OpenCode's catalog and sign-ins, worktree making, and a
+released 0.7 Mac's `api/…` passthrough (`COMPAT(0.7 engine-passthrough)`). The engine no longer
+launches, adopts, parks or drains a process of its own, so what this page records below is
+history. The Rust scenarios that rode an engine process the resident launched retired with it:
+
+| Scenario (`kuvo_engine/tests/…`) | Now |
+| --- | --- |
+| `resident.rs` `scenarios`: cold and concurrent demand, passive reads, parking, wake | OpenCode's one server: started on demand, idle-stopped, adopted across a box (agents-opencode, agents-opencode-updates); opening the app starts none (agents-opencode-history). |
+| `resident.rs` `interrupted_inbox_transfer` | No engine inbox to transfer: an agent's line is its own (agents areas). |
+| `resident.rs` `starter_stop_leaves_summary_out_of_queue` | The engine's starter summaries went with its conversations. |
+| `resident.rs` `attachment_retention` | Retention reads only the coding agents now. Gap: `with_attachment_source` has no caller in the box, so retention isn't wired on the Rust box (it wasn't before either). |
+| `resident.rs` `local_background_activity` | The agents' background activity (agents areas). |
+| `resident.rs` `cancelled_session_writers` | The engine's note writers are gone; notes change through the agents' store. |
+| `resident.rs` `transcript_reads_older_pages` | A transcript is the agents' whole transcript, read at once. |
+| `resident.rs` `coding_agent_models` | agents-opencode-models. |
+| `resident.rs` `external_asks`, `peer_waiting`, `paired_delivery`, `resident_answers_promptly_under_mutation_lock_contention` | Gap: their behaviour stays, but the harness was the engine process. To port onto agent conversations. |
+| `resident.rs` `ssh_install_failure` | The SSH sign-in copy holds the one server and stops it after (`kuvo-box` `ssh_copy`). |
+| `idle_inventory.rs` | The engine's feed and idle inventory are gone; the list follows the agents. |
+| `session_move.rs` | `SessionMove` is gone; moves are the agents' (`kuvo_peers` moves). |
+
+Bots and Work read and change only the agents' conversations (`kuvo_engine::BotEngine` holds no
+engine): a bot's conversation is made, told, renamed, put on a model and deleted through its
+agent; Work's list, running conversations, recent rows, summarizing (`compact`) and stops are the
+agents'. Summarizing goes to the agent's own compaction (`AgentSessionSource::compact`). What the
+engine alone did there went with it:
+
+| What | Now |
+| --- | --- |
+| The engine's background watch (`EngineBackground`: commands it listed per folder, its subagents) | Gone. A coding agent's are its own (`kuvo_agents::background`, the `bridge` place). |
+| Reconnecting a folder's MCP servers after a bot's own key went | Gone: an agent reads its servers as a conversation opens. |
+| Marking a bot's conversation read as it's seen | The agents keep their own unread mark. |
+| Work's asks of a conversation (`asks_in`) and answering them (`answer_ask`) | Its agent's, read and answered through `AgentSessionSource::asks` and `answer_ask`. A denial's reason isn't passed on to the agent (its permission reply has none). |
+| engine-sessions: a raw 0.7 prompt's attachments | Moved to agents-opencode, on the pinned OpenCode both boxes pass it on to (`COMPAT(0.7 engine-passthrough)`). |
+| engine-sessions: attachment expiry | Moved onto an agent conversation (`kuvo/sessions/…/send`). |
+| Route scenarios that watched what the stand-in engine was sent (Edit Bot reaching its conversation, Wake Up Now, a provider's models asked of again) | Reference only on the Rust box, each with where it's proven on agent conversations. |
+| work: what can't answer now, cleared by OpenCode's credential and turn events | Gap: the Rust box hears those from OpenCode's own server, which the route scenarios don't run. To prove on the pinned OpenCode. |
+| tools: start_session holds a bot's work to its limits (one at once) | Gap until a seeded conversation can be held in a turn (`agentsOn.holdTurn`, coming from the Work Queue fixtures). |
+
+Phase 3.1 ran OpenCode from the installed pin, owned its process, and routed
 the engine's API through the resident. The stand-in scenarios are in
 [`kuvo_engine/tests/resident.rs`](../../box/crates/kuvo_engine/tests/resident.rs).
 They use the real resident, dispatcher, process launcher, discovery file and

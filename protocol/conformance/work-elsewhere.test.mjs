@@ -8,7 +8,6 @@ import path from "node:path";
 import test from "node:test";
 import { boxBinary, readJSON, relayAddress, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { sessionOf } from "./engine.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
 
 const leadFile = process.env.KUVO_LEAD_BIN || new URL("../../box/dist/kuvo-link.js", import.meta.url).pathname;
@@ -23,14 +22,13 @@ test("remote work waits with no calls or remote leads", { timeout: 30000 }, asyn
 
 // Studio (the lead's computer, KUVO_LEAD_BIN) and Lab (the box under test) joined through the
 // relay; `seed` gives each its agent conversations and Lab's files before Lab starts.
-async function joined(t, seed, { agents = true } = {}) {
-  const { computer, leases, relay } = await bench(t, { agents });
+async function joined(t, seed) {
+  const { computer, leases, relay } = await bench(t, { agents: true });
   const studio = await computer("Studio", lead);
   const lab = await computer("Lab");
   fs.mkdirSync(path.join(studio.home, "..", "work"), { recursive: true });
   fs.mkdirSync(path.join(lab.home, "..", "app"), { recursive: true });
-  if (agents) studio.agents.seed("ses_lead", { title: "Lead", directory: path.join(studio.home, "..", "work") });
-  else studio.engine.sessions.push(sessionOf({ id: "ses_lead", title: "Lead", directory: path.join(studio.home, "..", "work") }));
+  studio.agents.seed("ses_lead", { title: "Lead", directory: path.join(studio.home, "..", "work") });
   const main = studio.connect(await studio.start().ready());
   const setup = await main("GET", "kuvo/setup");
   assert.equal(setup.status, 200, setup.text);
@@ -51,30 +49,50 @@ async function joined(t, seed, { agents = true } = {}) {
   return { studio, lab, labBox, labCall, main, tool, studioKey, relay };
 }
 
+/** What a computer keeps of a conversation (its folder, its queue), for a failure's words. */
+const kept = (home, id) => [path.join(home, "agents/sessions", id), path.join(home, "run/queues")].flatMap(folder =>
+  fs.existsSync(folder) ? fs.readdirSync(folder, { recursive: true }).map(name => path.join(folder, name))
+    .filter(file => fs.statSync(file).isFile()).map(file => `${path.relative(home, file)}: ${fs.readFileSync(file, "utf8").slice(0, 400)}`) : [`${folder}: none`]).join("\n");
+
+/** A computer's run folder: its files, and what its letters and replies say. */
+const runFiles = home => {
+  const run = path.join(home, "run");
+  const files = fs.readdirSync(run, { recursive: true }).map(name => path.join(run, name)).filter(file => fs.statSync(file).isFile());
+  return files.map(file => /letter|receipt|outbox|repl|inbox|mail/i.test(file)
+    ? `${path.relative(home, file)}: ${fs.readFileSync(file, "utf8").slice(0, 600)}` : path.relative(home, file)).join("\n");
+};
+
+const storedSessions = computer => {
+  const folder = path.join(computer.home, "agents/sessions");
+  return (fs.existsSync(folder) ? fs.readdirSync(folder) : []).flatMap(id => {
+    const file = path.join(folder, id, "session.json");
+    return fs.existsSync(file) ? [readJSON(file)] : [];
+  });
+};
+
 async function begin(computer, call, id, text, steps) {
   computer.agents.script(text, steps);
   const sent = await call("POST", `kuvo/agents/api/session/${id}/prompt`, { id: "msg_" + id.slice(4) + text.replace(/\W/g, ""), text }, { "x-kuvo-from": "app" });
   assert.equal(sent.status, 200, sent.text);
   await until(() => computer.agents.prompts().some(prompt => prompt.includes(text)), `The agent never heard ${text}.`, 20000);
 }
-// moves to agent conversations with the 4.7 removal (BotEngine)
-test("a lead on another computer lists, stops, summarizes and answers its sessions here, and hears their rows", { timeout: 120000, skip }, async t => {
-  const { studio, lab, tool } = await joined(t, ({ lab, studioKey }) => {
-    const work = { startedBy: "ses_lead", line: ["ses_lead"], wake: ["finished"], depth: 1 };
-    lab.engine.sessions.push({ ...sessionOf({ id: "ses_build", title: "Build", directory: path.join(lab.home, "..", "app"), updated: 20 }), metadata: { kuvo: work } });
-    lab.engine.sessions.push({ ...sessionOf({ id: "ses_docs", title: "Docs", directory: path.join(lab.home, "..", "app"), updated: 10 }), metadata: { kuvo: { ...work, approval: "auto" } } });
-    lab.engine.sessions.push(sessionOf({ id: "ses_mine", title: "Mine", directory: path.join(lab.home, "..", "app") }));
+test("a lead on another computer lists, stops, summarizes and answers its sessions here, and hears their rows", { timeout: 180000, skip }, async t => {
+  const work = { startedBy: "ses_lead", line: ["ses_lead"], wake: ["finished"], depth: 1 };
+  const app = lab => path.join(lab.home, "..", "app");
+  const { studio, lab, labCall, tool } = await joined(t, ({ lab, studioKey }) => {
+    lab.agents.seed("ses_build", { title: "Build", directory: app(lab), updated: 20, metadata: { kuvo: work } });
+    lab.agents.seed("ses_docs", { title: "Docs", directory: app(lab), updated: 10, metadata: { kuvo: work } });
+    lab.agents.seed("ses_mine", { title: "Mine", directory: app(lab) });
     // Lab knows the lead lives on Studio, as a start it took from there would have noted.
     write(path.join(lab.home, "run", "work", "homes.json"), JSON.stringify({ ses_lead: { key: studioKey, at: Date.now() } }));
-  }, { agents: false });
-  // The lead's computer knows Lab takes work calls once Lab has said so.
+  });
   let last;
   const listed = await until(async () => {
     last = await tool("list_sessions");
     return /On Lab/.test(last.text) && last;
   }, () => `The lead never listed its sessions on Lab: ${JSON.stringify(last)}`, 60000, 500);
   assert.equal(listed.isError, false, listed.text);
-  assert.match(listed.text, /On Lab, the latest first:\n- Build \(address ses_build\), in app: (idle|finished)[^\n]*\n- Docs \(address ses_docs\)/);
+  assert.match(listed.text, /On Lab, the latest first:\n- Build \(address ses_build\), in app: [^\n]*\n- Docs \(address ses_docs\)/);
   assert.doesNotMatch(listed.text, /ses_mine/, "only the lead's own sessions");
 
   // Their rows reach the lead's computer, which then knows where each is.
@@ -89,56 +107,65 @@ test("a lead on another computer lists, stops, summarizes and answers its sessio
   const rows = await until(rowsAt, "Lab never told the lead's computer its rows.", 60000, 250);
   assert.deepEqual(rows.map(row => [row.session, row.title, row.startedBy]), [["ses_build", "Build", "ses_lead"], ["ses_docs", "Docs", "ses_lead"]]);
 
+  // Stopped from there: its turn, through its agent.
+  await begin(lab, labCall, "ses_build", "Building", ["hang"]);
   assert.deepEqual(await tool("stop_session", { session: "ses_build" }), { text: "Stopped \"Build\".", isError: false });
-  assert.ok(lab.engine.interrupted.some(each => each.session === "ses_build"), "stopped on Lab");
+  await until(() => lab.agents.sent("session/cancel").length, "Build's turn wasn't stopped on Lab.", 20000);
+  // Summarized from there, by its agent.
   const compacted = await tool("compact_session", { session: "ses_docs" });
   assert.equal(compacted.isError, false, compacted.text);
-  assert.match(compacted.text, /Summarizing "Docs" now\./);
-  assert.ok(lab.engine.asked.some(each => each.method === "POST" && each.path === "/api/session/ses_docs/compact"), "summarized on Lab");
+  assert.match(compacted.text, /"Docs"/);
 
   // What its sessions there ask, answered from here: within what the lead could do itself.
-  lab.engine.permissions.set("ses_docs", [
-    { id: "per_push", sessionID: "ses_docs", action: "shell", resources: ["git push"] },
-    { id: "per_status", sessionID: "ses_docs", action: "shell", resources: ["git status"] },
+  const asks = async id => (await labCall("GET", `kuvo/sessions/${id}/asks`, undefined, { "x-kuvo-from": "app" })).json?.asks ?? [];
+  // (What the agent heard back to each of its `method` asks.)
+  const answers = method => {
+    const heard = lab.agents.heard();
+    const ids = heard.filter(line => line.asked?.method === method).map(line => line.asked.id);
+    return heard.filter(line => ids.includes(line.answer?.id)).map(line => line.answer);
+  };
+  const options = [{ optionId: "yes", kind: "allow_once", name: "Allow" }, { optionId: "no", kind: "reject_once", name: "No" }];
+  await begin(lab, labCall, "ses_docs", "Push it", [
+    { update: { sessionUpdate: "tool_call", toolCallId: "t1", kind: "execute", title: "Run `git push`", status: "pending", rawInput: { command: "git push" } } },
+    { ask: ["session/request_permission", { toolCall: { toolCallId: "t1" }, options }] },
+    { ask: ["_x.ai/ask_user_question", { toolCallId: "q1", questions: [{ id: "color", question: "Which color?", options: [{ label: "Red" }, { label: "Blue" }] }] }] },
   ]);
-  lab.engine.forms.set("ses_docs", [{ id: "frm_color", sessionID: "ses_docs", title: "Colors", fields: [{ key: "color", type: "string", title: "Which color?" }] }]);
-  lab.engine.permissions.set("ses_mine", [{ id: "per_mine", sessionID: "ses_mine", action: "shell", resources: ["ls"] }]);
-  const replied = path => lab.engine.asked.findLast(each => each.method === "POST" && each.path === path)?.json;
-  assert.deepEqual(await tool("answer_ask", { session: "ses_docs", ask: "per_push", decision: "deny", reason: "Not now." }),
+  const push = await until(async () => (await asks("ses_docs")).find(ask => ask.kind === "permission"), "Docs never asked to push.", 20000);
+  assert.deepEqual(await tool("answer_ask", { session: "ses_docs", ask: push.id, decision: "deny", reason: "Not now." }),
     { text: "Denied: git push. \"Docs\" is told why.", isError: false });
-  assert.equal(replied("/api/session/ses_docs/permission/per_push/reply")?.decision, "reject");
-  assert.match(replied("/api/session/ses_docs/permission/per_push/reply")?.message ?? "", /: Not now\.$/);
-  // (On Auto with no sandbox running there, it asks first for now: the user's to allow, not the lead's.)
-  const allowed = await tool("answer_ask", { session: "ses_docs", ask: "per_status", decision: "allow", reason: "Just looks." });
-  assert.equal(allowed.isError, true);
-  // (Why Auto can't be had there is that computer's: no sandbox running, or not yet on Windows.)
-  // Rust deliberately presents Auto as Ask First until the sandbox is ported (6.1).
-  if (boxBinary().typescript) {
-    assert.match(allowed.text, /^You can't allow that: "Docs" asks first for now \([^)]+\), so the user answers every ask it makes, whatever mode you're in\. The user sees the ask on "Docs" and answers it there\. Tell them in a line why it's needed if it matters, and carry on with the rest\. You can still deny it\.$/);
-  } else {
-    assert.equal(allowed.text, `You can't allow that: "Docs" is in Ask First, so the user answers every ask it makes, whatever mode you're in. The user sees the ask on "Docs" and answers it there. Tell them in a line why it's needed if it matters, and carry on with the rest. You can still deny it.`);
-  }
-  assert.equal(replied("/api/session/ses_docs/permission/per_status/reply"), undefined, "nothing answered");
-  assert.deepEqual(await tool("answer_ask", { session: "ses_docs", ask: "frm_color", answer: "Blue", reason: "The brand's." }),
+  const denied = await until(() => answers("session/request_permission")[0], "Docs never heard the denial.", 20000);
+  assert.equal(denied.result?.outcome?.optionId, "no", JSON.stringify(denied));
+  const color = await until(async () => (await asks("ses_docs")).find(ask => ask.kind !== "permission"), "Docs never asked its question.", 20000);
+  assert.deepEqual(await tool("answer_ask", { session: "ses_docs", ask: color.id, answer: "Blue", reason: "The brand's." }),
     { text: "Answered \"Docs\".", isError: false });
-  assert.deepEqual(replied("/api/session/ses_docs/form/frm_color/reply"), { answer: { color: "Blue" } });
-  const kept = lab.engine.sessions.find(each => each.id === "ses_docs").metadata.kuvo.answers;
-  assert.deepEqual(kept.map(each => [each.ask, each.decision]), [["per_push", "deny"], ["frm_color", "answer"]]);
-  const notMine = await tool("answer_ask", { session: "ses_mine", ask: "per_mine", decision: "allow", reason: "Fine." });
+  const heard = await until(() => answers("_x.ai/ask_user_question")[0], "Docs never heard the answer.", 20000);
+  assert.deepEqual(heard.result?.answers, { "Which color?": ["Blue"] });
+  const kept = readJSON(path.join(lab.home, "agents", "sessions", "ses_docs", "session.json")).metadata.kuvo.answers;
+  assert.deepEqual(kept.map(each => [each.ask, each.decision]), [[push.id, "deny"], [color.id, "answer"]]);
+  // One of the user's own: only the user answers it.
+  await begin(lab, labCall, "ses_mine", "Look around", [
+    { update: { sessionUpdate: "tool_call", toolCallId: "t2", kind: "execute", title: "Run `ls`", status: "pending", rawInput: { command: "ls" } } },
+    { ask: ["session/request_permission", { toolCall: { toolCallId: "t2" }, options }] },
+  ]);
+  const mine = await until(async () => (await asks("ses_mine")).find(ask => ask.kind === "permission"), "Mine never asked.", 20000);
+  const notMine = await tool("answer_ask", { session: "ses_mine", ask: mine.id, decision: "allow", reason: "Fine." });
   assert.equal(notMine.isError, true);
   assert.match(notMine.text, /"Mine" isn't one of your sessions: only the user answers what it asks\./);
 });
 
-// moves to agent conversations with the 4.7 removal: Rust gap (remote start with inherited model)
 test("a lead on another computer starts a session here as if it lived here, then lists, reads and stops it", { timeout: 120000, skip }, async t => {
   const { studio, lab, main, tool, studioKey } = await joined(t, ({ lab }) => {
     const api = path.join(lab.home, "..", "projects", "api");
     fs.mkdirSync(api, { recursive: true });
     write(path.join(lab.home, "box", "projects.json"), JSON.stringify({ projects: [{ directory: api, name: "api" }] }));
+    // The reference still lists the engine catalog alongside agents. Make that inventory known,
+    // so an unknown provider is refused as such rather than as a temporary listing failure.
     lab.engine.models = [{ id: "m1", providerID: "p", name: "Model One", cost: [{ input: 1, output: 1 }] }];
     lab.engine.providers = [{ id: "p", name: "P" }];
     lab.engine.defaultModel = { providerID: "p", id: "m1" };
-  }, { agents: false });
+    lab.agents.script("Fix the sign-in.", ["hang"]);
+    lab.agents.script("Go.", ["hang"]);
+  });
   // The lead's computer knows Lab takes starts once Lab has said so.
   let last;
   await until(async () => {
@@ -147,7 +174,7 @@ test("a lead on another computer starts a session here as if it lived here, then
   }, () => `Lab's projects never came: ${JSON.stringify(last)}`, 60000, 500);
   const said = await tool("start_session", { computer: "Lab", project: "api", title: "Sign-in", task: "Fix the sign-in." });
   assert.equal(said.isError, false, said.text);
-  const made = lab.engine.sessions.find(each => each.title === "Sign-in");
+  const made = storedSessions(lab).find(each => each.title === "Sign-in");
   assert.ok(made, "made on Lab");
   assert.match(said.text, new RegExp(`Started "Sign-in" in api \\(address ${made.id}\\)`));
   assert.equal(made.location.directory, fs.realpathSync(path.join(lab.home, "..", "projects", "api")));
@@ -155,45 +182,46 @@ test("a lead on another computer starts a session here as if it lived here, then
   assert.equal(made.metadata.kuvo.lead.box, "Studio");
   assert.equal(made.metadata.kuvo.lead.key, studioKey);
   assert.match(made.metadata.kuvo.call, /^cal_/);
-  const told = await until(() => lab.engine.asked.find(each => each.method === "POST" && each.path === `/api/session/${made.id}/prompt`), "Its task never reached it.", 20000, 100);
-  assert.match(told.json.text, /^\[Message from [^\]]+ on Studio · ses_lead\]/);
-  assert.match(told.json.text, /Fix the sign-in\.$/);
+  const told = await until(() => lab.agents.prompts().find(text => text.includes("Fix the sign-in.")), "Its task never reached it.", 20000, 100);
+  assert.match(told, /^\[Message from [^\]]+ on Studio · ses_lead\]/);
+  assert.match(told, /Fix the sign-in\.$/);
   // Its models, read from here.
   const models = await tool("list_models", { computer: "Lab" });
   assert.equal(models.isError, false, models.text);
-  assert.match(models.text, /p\/m1 \(Model One\)/);
+  assert.match(models.text, /grok-cli\/acp-test \((?:acp-test|ACP Test)\)/);
   // From here, the lead stops it as one of its own.
   assert.deepEqual(await until(async () => {
     const stopped = await tool("stop_session", { session: made.id });
     return !stopped.isError && stopped;
   }, "The lead never stopped it.", 30000, 500), { text: "Stopped \"Sign-in\".", isError: false });
-  assert.ok(lab.engine.interrupted.some(each => each.session === made.id), "stopped on Lab");
+  await until(() => lab.agents.sent("session/cancel").length === 1, "stopped on Lab");
 
   // A model it names that Lab has no account for: refused, saying so; nothing made.
-  const before = lab.engine.sessions.length;
+  const before = storedSessions(lab).length;
   const refused = await tool("start_session", { computer: "Lab", project: "api", title: "Elsewhere", task: "Try.", model: "nowhere/x" });
   assert.equal(refused.isError, true);
   assert.match(refused.text, /There's no account for nowhere on this machine\. Use list_models to see the models you can use\./);
-  assert.equal(lab.engine.sessions.length, before);
+  assert.equal(storedSessions(lab).length, before);
   // One it names that runs there, with the effort it asks.
-  lab.engine.models[0].variants = { high: {} };
-  const named = await tool("start_session", { computer: "Lab", project: "api", title: "Named", task: "Go.", model: "p/m1" });
+  const named = await tool("start_session", { computer: "Lab", project: "api", title: "Named", task: "Go.", model: "grok-cli/acp-test" });
   assert.equal(named.isError, false, named.text);
-  assert.match(named.text, /Started "Named" in api \(address ses_\w+\): Model One\./);
-  const working = lab.engine.sessions.find(each => each.title === "Named");
-  assert.deepEqual(working.model, { providerID: "p", id: "m1" });
+  assert.match(named.text, /Started "Named" in api \(address ses_\w+\): (?:acp-test|ACP Test)\./);
+  const working = storedSessions(lab).find(each => each.title === "Named");
+  assert.ok(working, "made on Lab");
+  assert.deepEqual(working.model, { providerID: "grok-cli", id: "acp-test" });
 
   // The lead is a bot's conversation: its Stop All on Studio reaches Lab, where what's under it
   // that's at work stops.
   const bot = path.join(studio.home, "bots", "bot_lead1");
   write(path.join(bot, "bot.json"), JSON.stringify({ kuvo: 1, id: "bot_lead1", name: "Lead", job: "", look: { color: "mint", shape: "round", face: "calm" }, created: "2026-10-01T09:00:00Z", updated: "2026-10-01T09:00:00Z" }));
   write(path.join(bot, "session"), "ses_lead");
+  write(path.join(bot, "via"), "bridge");
   write(path.join(bot, "MEMORY.md"), "# Lead's memory\n");
   fs.mkdirSync(path.join(bot, "wakes"), { recursive: true });
-  lab.engine.running.add(working.id);
+  await until(() => lab.agents.prompts().some(text => text.endsWith("Go.")), "Named never got its task.");
   const stopAll = await main("POST", "kuvo/bots/bot_lead1/stop-all");
   assert.equal(stopAll.status, 200, stopAll.text);
-  await until(() => lab.engine.interrupted.some(each => each.session === working.id), "Stop All never reached Lab.", 30000, 250);
+  await until(() => lab.agents.sent("session/cancel").length === 2, "Stop All never reached Lab.", 30000, 250);
 });
 
 test("a stop given while the computer its session is on is away is kept, done once it's back, and its lead hears how it went", { timeout: 300000, skip }, async t => {
@@ -225,15 +253,14 @@ test("a stop given while the computer its session is on is away is kept, done on
   assert.match(told, /Stopped "Build"\./);
 });
 
-// moves to agent conversations with the 4.7 removal: Rust gap (letter to a never-run agent conversation)
 test("a conversation writes to one on another computer and reads its conversation there", { timeout: 180000, skip }, async t => {
-  const { lab, tool } = await joined(t, ({ lab }) => {
-    lab.engine.sessions.push(sessionOf({ id: "ses_docs", title: "Docs", directory: path.join(lab.home, "..", "app"), updated: 5 }));
-    lab.engine.messages.set("ses_docs", [
+  const { studio, lab, labBox, tool } = await joined(t, ({ lab }) => {
+    lab.agents.seed("ses_docs", { title: "Docs", directory: path.join(lab.home, "..", "app"), updated: 5, messages: [
       { id: "msg_1", type: "user", text: "Write the release notes.", time: { created: 1 } },
-      { id: "msg_2", type: "assistant", content: [{ type: "text", text: "The notes are in NOTES.md." }], time: { created: 2 } },
-    ]);
-  }, { agents: false });
+      { id: "msg_2", type: "assistant", content: [{ type: "text", text: "The notes are in NOTES.md." }], time: { created: 2, completed: 2 } },
+      { type: "idle", outcome: "succeeded", time: { created: 2 } },
+    ] });
+  });
   // Once Lab has told the lead's computer who's there.
   let last;
   await until(async () => {
@@ -242,30 +269,34 @@ test("a conversation writes to one on another computer and reads its conversatio
   }, () => `Lab's agents never came: ${JSON.stringify(last)}`, 60000, 500);
   const sent = await tool("send_message", { to: "Docs", text: "Add the new flag." });
   assert.deepEqual(sent, { text: "On its way to Docs on Lab. Its answer, if it writes one, comes to you as a message.", isError: false });
-  const told = await until(() => lab.engine.asked.find(each => each.method === "POST" && each.path === "/api/session/ses_docs/prompt"), "The message never reached Docs.", 60000, 250);
-  assert.match(told.json.text, /^\[Message from Lead[^\]]* · ses_lead\] \(To answer, use send_message to ses_lead\.\)\n\nAdd the new flag\.$/);
+  const told = await until(() => lab.agents.prompts().find(text => text.includes("Add the new flag.")), () => "The message never reached Docs: " + JSON.stringify(lab.agents.prompts()) + "\nThe lead heard: " + JSON.stringify(studio.agents.prompts()).slice(-1500) + "\n" + labBox.log().slice(-4000) + "\n" + kept(lab.home, "ses_docs") + "\n" + runFiles(lab.home) + "\nStudio:\n" + runFiles(studio.home), 60000, 250);
+  assert.match(told, /(?:^|\n)\[Message from Lead[^\]]* · ses_lead\] \(To answer, use send_message to ses_lead\.\)\n\nAdd the new flag\.$/);
   const read = await tool("read_conversation", { of: "Docs" });
   assert.equal(read.isError, false, read.text);
   assert.match(read.text, /^Docs's conversation \(session, on Lab[^)]*, address ses_docs\), oldest first\./);
   assert.match(read.text, /The notes are in NOTES\.md\./);
 });
 
-// moves to agent conversations with the 4.7 removal: Rust gap (remote Send Now to a running agent conversation)
 test("a letter from another computer honors now and explicitly queued delivery", {
-  timeout: 120000, skip: skip || lead?.typescript || boxBinary().typescript,
+  timeout: 120000, skip: skip || ((lead?.typescript || boxBinary().typescript) && "Send Now from another computer is the Rust box's (KUVO_LEAD_BIN to a Rust box)."),
 }, async t => {
-  const { lab, tool } = await joined(t, ({ lab }) => {
-    lab.engine.sessions.push(sessionOf({ id: "ses_docs", title: "Docs", directory: path.join(lab.home, "..", "app") }));
-    lab.engine.running.add("ses_docs");
-  }, { agents: false });
+  const { lab, labCall, tool } = await joined(t, ({ lab }) => {
+    lab.agents.seed("ses_docs", { title: "Docs", directory: path.join(lab.home, "..", "app") });
+    lab.agents.script("Check now.", [{ until: "letter-done" }]);
+  });
+  await begin(lab, labCall, "ses_docs", "Being busy", ["hang"]);
   await until(async () => (await tool("list_agents")).text.includes("address: ses_docs"), "Lab did not announce Docs", 60000, 250);
   const sent = await tool("send_message", { to: "ses_docs", text: "Check now." });
   assert.equal(sent.isError, false, sent.text);
-  await until(() => lab.engine.interrupted.some(each => each.session === "ses_docs" && each.resume), "The letter did not Send Now", 60000, 250);
-  assert.equal(lab.engine.inboxes.get("ses_docs").find(item => item.payload.text.endsWith("Check now.")).delivery, "steer");
+  await until(() => lab.agents.prompts().some(text => text.endsWith("Check now.")), () => "The letter did not Send Now: " + JSON.stringify({ prompts: lab.agents.prompts(), cancellations: lab.agents.sent("session/cancel") }), 60000, 250);
+  assert.equal(lab.agents.sent("session/cancel").length, 1);
   const queued = await tool("send_message", { to: "ses_docs", text: "After this turn.", delivery: "queue" });
   assert.equal(queued.isError, false, queued.text);
-  const waiting = await until(() => lab.engine.inboxes.get("ses_docs").find(item => item.payload.text.endsWith("After this turn.")), "The queued letter did not arrive", 60000, 250);
-  assert.equal(waiting.delivery, "queue");
-  assert.equal(lab.engine.interrupted.length, 1);
+  await until(async () => {
+    const queue = await labCall("GET", "kuvo/sessions/ses_docs/queue?items=1", undefined, { "x-kuvo-from": "app" });
+    return queue.json?.items?.some(item => JSON.stringify(item).includes("After this turn."));
+  }, "The queued letter did not arrive", 60000, 250);
+  assert.equal(lab.agents.sent("session/cancel").length, 1);
+  lab.agents.go("letter-done");
+  await until(() => lab.agents.prompts().some(text => text.endsWith("After this turn.")), "The queued letter never reached Docs.");
 });

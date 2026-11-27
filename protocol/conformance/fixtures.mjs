@@ -37,13 +37,20 @@ export function routeFixtures({ binary, home, root, env, engine, children }) {
   const look = { color: "mint", shape: "round", face: "calm" };
   const botFolder = id => path.join(botsRoot, id);
 
+  // A conversation, as this box keeps it: the stand-in engine's for the reference, the coding
+  // agents' store for the Rust box (it has no engine).
+  const conversation = data => {
+    engine.sessions.push(data);
+    if (!binary.typescript) write(path.join(home, "agents", "sessions", data.id, "session.json"), JSON.stringify(data));
+  };
+
   // `given`: box state, as this box keeps it.
   const fixtures = {
     boxServices() {
       // The resident starts services itself.
     },
     session(given) {
-      engine.sessions.push({ ...sessionOf(given), ...(given.model ? { model: given.model } : {}), ...(given.metadata ? { metadata: given.metadata } : {}) });
+      conversation({ ...sessionOf(given), ...(given.model ? { model: given.model } : {}), ...(given.metadata ? { metadata: given.metadata } : {}) });
       if (given.running) engine.running.add(given.id);
       engine.emit({ type: "session.created", data: { sessionID: given.id } });
       if (given.running) engine.emit({ type: "session.execution.started", data: { sessionID: given.id } });
@@ -62,7 +69,7 @@ export function routeFixtures({ binary, home, root, env, engine, children }) {
       const directory = given.project ?? path.join(folder, "workspace");
       fs.mkdirSync(path.join(folder, "workspace"), { recursive: true });
       write(path.join(folder, "directory"), directory);
-      engine.sessions.push(sessionOf({ id: given.session, title: given.name, directory }));
+      conversation(sessionOf({ id: given.session, title: given.name, directory }));
     },
     wake(given) {
       const due = Math.floor(Date.now() / 1000) + given.in;
