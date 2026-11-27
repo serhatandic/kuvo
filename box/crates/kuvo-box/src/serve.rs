@@ -481,13 +481,14 @@ pub async fn run(
         agent_settings_feed,
         work_queue.archive_forward(),
     );
-    kuvo_services::files::register(
-        &mut routes,
-        kuvo_services::files::Places {
-            home: account.clone(),
-            box_home: home.to_owned(),
-            platform: kuvo_os::platform::Platform::current(),
-        },
+    let places = kuvo_services::files::Places {
+        home: account.clone(),
+        box_home: home.to_owned(),
+        platform: kuvo_os::platform::Platform::current(),
+    };
+    kuvo_services::files::register(&mut routes, places.clone());
+    kuvo_work::session_mentions::register(
+        &mut routes, home.to_owned(), places, sessions.clone(), peers.reader(),
     );
     kuvo_services::git::register(
         &mut routes,
