@@ -234,6 +234,7 @@ mod tests {
             agents: true,
             look: None,
             computer: computer.map(str::to_owned),
+            joinable: true,
         };
         let members = [
             member("bot_mira", "Mira", "ses_mira", None),

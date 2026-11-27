@@ -8,6 +8,7 @@ mod grok;
 pub(crate) mod local;
 pub mod opencode_history;
 mod projection;
+mod records;
 mod server;
 mod thread;
 mod tools;
@@ -39,10 +40,10 @@ use crate::{
     tool_relay::ToolRelay,
 };
 
+pub use crate::opencode::OpenCodeProgram;
 pub use antigravity::forget_old_releases as forget_old_antigravity;
 use flavour::Flavour;
 pub use grok::{GrokSecret, grok_installed, grok_secret};
-pub use crate::opencode::OpenCodeProgram;
 use server::Shared;
 use thread::Conversation;
 
@@ -225,12 +226,28 @@ impl Agent for Acp {
     /// its lines from where its earliest turn began.
     fn prepare_replacement(&self) -> AdapterCall<'_, ()> {
         Box::pin(async {
+            let checking = self
+                .threads
+                .lock()
+                .await
+                .values()
+                .cloned()
+                .collect::<Vec<_>>();
+            if let Some(error) = join_all(checking.iter().map(Conversation::prepare_records))
+                .await
+                .into_iter()
+                .find_map(Result::err)
+            {
+                join_all(checking.iter().map(Conversation::unprepare_records)).await;
+                return Err(error);
+            }
             // A start held for memory must not hold up replacement of the resident.
             self.shared.halt();
             for process in self.shared.running().await {
                 if let Some(from) = process.earliest_turn()
                     && !process.rpc.prepare(from).await
                 {
+                    join_all(checking.iter().map(Conversation::unprepare_records)).await;
                     return Err(io::Error::other(format!(
                         "{}'s holder couldn't keep its turns for the next resident.",
                         self.shared.name()
@@ -252,6 +269,30 @@ impl Agent for Acp {
 
     fn open_thread(&self, context: SessionContext) -> AdapterCall<'_, Arc<dyn Thread>> {
         Box::pin(async move { Ok(Arc::new(self.thread(context).await) as Arc<dyn Thread>) })
+    }
+    fn open_sessions(&self) -> AdapterCall<'_, Vec<String>> {
+        Box::pin(async move {
+            let threads = self.threads.lock().await;
+            Ok(threads.keys().cloned().collect())
+        })
+    }
+
+    fn keeps_working(&self, session: &str) -> AdapterCall<'_, bool> {
+        let busy = self.shared.routes().get(session).is_some_and(|route| {
+            route.busy.load(std::sync::atomic::Ordering::Relaxed)
+        });
+        Box::pin(async move { Ok(busy) })
+    }
+
+    fn close_thread(&self, session: &str) -> AdapterCall<'_, ()> {
+        let session = session.to_owned();
+        Box::pin(async move {
+            let thread = self.threads.lock().await.remove(&session);
+            match thread {
+                Some(thread) => thread.close(false).await,
+                None => Ok(()),
+            }
+        })
     }
 }
 

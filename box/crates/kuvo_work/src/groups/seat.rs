@@ -187,6 +187,24 @@ impl Seats {
                 .and_then(|fields| fields.get("model").cloned())
                 .ok_or_else(|| error("Choose a model for this bot."))?,
         };
+        if let Some(provider) = model["providerID"].as_str()
+            && let Some(name) = self
+                .engine
+                .work_engine()
+                .await
+                .signed_out_agent(provider)
+                .await
+        {
+            let place = if self.memory_key == "kuvo.groups.machine" {
+                " on this machine"
+            } else {
+                ""
+            };
+            return Err(error(format!(
+                "{} needs a sign-in{place}: sign in to {name} in Settings › Accounts, or choose another model.",
+                model["id"].as_str().unwrap_or_default()
+            )));
+        }
         if let Some(id) = previous
             && self.owns(id, &group.id, bot_id).await?
             && let Some(fields) = self.source.session(id).await?
@@ -284,6 +302,13 @@ impl Seats {
         let queued = self.source.line(seat).await?.unwrap_or_default();
         Ok(queued.iter().any(|item| item["id"] == prompt)
             || self.source.has_message(seat, prompt).await?)
+    }
+
+    pub(super) async fn has_work_prompt(&self, bot: &str, prompt: &str) -> io::Result<bool> {
+        let Some(bot) = self.bot(bot) else {
+            return Ok(false);
+        };
+        self.has_prompt(&bot.session, prompt).await
     }
 
     pub async fn prompt(&self, seat: &str, id: &str, text: String) -> io::Result<()> {

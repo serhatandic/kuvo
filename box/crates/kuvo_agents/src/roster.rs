@@ -107,6 +107,16 @@ pub trait Agent: Adoption {
         })
     }
 
+    /// Conversations whose threads this adapter still holds (including adopted ones).
+    fn open_sessions(&self) -> AdapterCall<'_, Vec<String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Native work not yet represented by the conversation's running tasks.
+    fn keeps_working(&self, _session: &str) -> AdapterCall<'_, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// The conversation's own process let go, the conversation deleted: nothing of it keeps
     /// running, nor holds the folder it worked in.
     fn close_thread(&self, _session: &str) -> AdapterCall<'_, ()> {

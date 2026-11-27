@@ -13,38 +13,160 @@ use kuvo_protocol::routes::{
     post_kuvo_agents_api_session_id_interrupt as interrupt,
     post_kuvo_agents_api_session_id_prompt as prompt,
 };
+use kuvo_protocol::{
+    JsonStatus, Route, RouteSpec,
+    shape::{Primitive, Shape},
+};
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use serde_json::Value;
-use kuvo_protocol::{JsonStatus, Route, RouteSpec, shape::{Shape, Primitive}};
 use std::io;
+
+struct Inbox;
+impl RouteSpec for Inbox {
+    type Body = ();
+    const ROUTE: &'static Route = &Route {
+        method: "GET",
+        path: "kuvo/agents/api/session/:id/inbox",
+        feature: "",
+        answers: &[(200, &Shape::Primitive(Primitive::Any))],
+        body: None,
+    };
+}
+impl JsonStatus<200> for Inbox {
+    type Body = Value;
+}
+
+struct SyntheticNote;
+impl RouteSpec for SyntheticNote {
+    type Body = Value;
+    const ROUTE: &'static Route = &Route {
+        method: "POST",
+        path: "kuvo/agents/api/session/:id/synthetic",
+        feature: "",
+        answers: &[(200, &Shape::Primitive(Primitive::Any))],
+        body: Some(&Shape::Primitive(Primitive::Any)),
+    };
+}
+impl JsonStatus<200> for SyntheticNote {
+    type Body = Value;
+}
 
 struct StageRevert;
 impl RouteSpec for StageRevert {
     type Body = Value;
     const ROUTE: &'static Route = &Route {
-        method: "POST", path: "kuvo/agents/api/session/:id/revert/stage", feature: "",
-        answers: &[(200, &Shape::Primitive(Primitive::Any))], body: Some(&Shape::Primitive(Primitive::Any)),
+        method: "POST",
+        path: "kuvo/agents/api/session/:id/revert/stage",
+        feature: "",
+        answers: &[(200, &Shape::Primitive(Primitive::Any))],
+        body: Some(&Shape::Primitive(Primitive::Any)),
     };
 }
-impl JsonStatus<200> for StageRevert { type Body = Value; }
+impl JsonStatus<200> for StageRevert {
+    type Body = Value;
+}
 struct ClearRevert;
 impl RouteSpec for ClearRevert {
     type Body = ();
     const ROUTE: &'static Route = &Route {
-        method: "DELETE", path: "kuvo/agents/api/session/:id/revert", feature: "",
-        answers: &[(200, &Shape::Primitive(Primitive::Any))], body: None,
+        method: "DELETE",
+        path: "kuvo/agents/api/session/:id/revert",
+        feature: "",
+        answers: &[(200, &Shape::Primitive(Primitive::Any))],
+        body: None,
     };
 }
-impl JsonStatus<200> for ClearRevert { type Body = Value; }
+impl JsonStatus<200> for ClearRevert {
+    type Body = Value;
+}
 
-pub(crate) fn register(runs: SessionRuns, feed: Feed, engine: kuvo_engine::Engine, routes: &mut Registry) {
+struct Branch;
+impl RouteSpec for Branch {
+    type Body = Value;
+    const ROUTE: &'static Route = &Route {
+        method: "POST",
+        path: "kuvo/agents/api/kuvo/branch/:id",
+        feature: "",
+        answers: &[(200, &Shape::Primitive(Primitive::Any))],
+        body: Some(&Shape::Primitive(Primitive::Any)),
+    };
+}
+impl JsonStatus<200> for Branch {
+    type Body = Value;
+}
+pub(crate) fn register(
+    runs: SessionRuns,
+    feed: Feed,
+    engine: kuvo_engine::Engine,
+    routes: &mut Registry,
+) {
+    let inbox = runs.clone();
+    routes.register::<Inbox, _, _>(Access::Any, move |call| {
+        let runs = inbox.clone();
+        async move {
+            let id = session_id(call.param("id"))?;
+            let inputs = runs
+                .inbox(&id)
+                .await
+                .map_err(super::refuse)?
+                .ok_or_else(|| {
+                    Refusal::new(StatusCode::NOT_FOUND, "There's no such conversation here.")
+                })?;
+            let data = inputs
+                .iter()
+                .map(|input| input.listed(&id))
+                .collect::<Vec<_>>();
+            Ok(RouteReply::json::<200>(serde_json::json!({"data":data})))
+        }
+    });
+    let (branch_runs, branch_feed, branch_engine) = (runs.clone(), feed.clone(), engine.clone());
+    routes.register::<Branch, _, _>(Access::DesktopOrPaired, move |call| {
+        let (runs, feed, engine) = (
+            branch_runs.clone(),
+            branch_feed.clone(),
+            branch_engine.clone(),
+        );
+        async move {
+            let session = session_id(call.param("id"))?;
+            let before = call.body["before"]
+                .as_str()
+                .filter(|before| !before.is_empty())
+                .ok_or_else(|| {
+                    Refusal::new(
+                        StatusCode::BAD_REQUEST,
+                        "Say which message to branch before.",
+                    )
+                })?;
+            let _admitted = engine.admit_agent_prompt(&session).await?;
+            let copy = runs.branch(&session, before).await.map_err(|error| {
+                if error.kind() == io::ErrorKind::PermissionDenied {
+                    Refusal::new(StatusCode::CONFLICT, error.to_string())
+                } else {
+                    super::refuse(error)
+                }
+            })?;
+            let directory = copy["location"]["directory"].as_str().map(str::to_owned);
+            feed.emit_from(
+                "session.created",
+                serde_json::json!({"sessionID":copy["id"],"session":copy}),
+                directory,
+            );
+            Ok(RouteReply::json::<200>(serde_json::json!({"data":copy})))
+        }
+    });
     let undo = runs.clone();
     routes.register::<StageRevert, _, _>(Access::DesktopOrPaired, move |call| {
         let runs = undo.clone();
         async move {
             let session = session_id(call.param("id"))?;
-            let message = call.body["messageID"].as_str().unwrap_or_default().to_owned();
-            let revert = runs.stage_revert(session, message).await.map_err(super::refuse)?;
+            let message = call.body["messageID"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let revert = runs
+                .stage_revert(session, message)
+                .await
+                .map_err(super::refuse)?;
             Ok(RouteReply::json::<200>(serde_json::json!({"data":revert})))
         }
     });
@@ -54,6 +176,26 @@ pub(crate) fn register(runs: SessionRuns, feed: Feed, engine: kuvo_engine::Engin
         async move {
             let session = session_id(call.param("id"))?;
             runs.clear_revert(session).await.map_err(super::refuse)?;
+            Ok(RouteReply::json::<200>(serde_json::json!({})))
+        }
+    });
+    let notes = runs.clone();
+    let note_engine = engine.clone();
+    routes.register::<SyntheticNote, _, _>(Access::DesktopOrPaired, move |call| {
+        let runs = notes.clone();
+        let engine = note_engine.clone();
+        async move {
+            let id = session_id(call.param("id"))?;
+            let _admitted = engine.admit_agent_prompt(&id).await?;
+            let text = match &call.body["text"] {
+                Value::String(text) => text.clone(),
+                Value::Null => String::new(),
+                other => other.to_string(),
+            };
+            let description = call.body["description"].as_str().map(str::to_owned);
+            runs.synthetic(id, text, description)
+                .await
+                .map_err(super::refuse)?;
             Ok(RouteReply::json::<200>(serde_json::json!({})))
         }
     });

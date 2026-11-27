@@ -1,6 +1,8 @@
 //! Read saved agent conversations through the resident.
 
 use http::StatusCode;
+use kuvo_agents::acp::opencode_history::OpenCodeHistory;
+use kuvo_agents::live_asks::Ask;
 use kuvo_agents::{
     accounts::Provider,
     inbox::{Delivery, Input},
@@ -13,7 +15,6 @@ use kuvo_agents::{
     session_runs::{Cancelled, SessionRuns},
     session_store::{MessageOrder, SessionStore},
 };
-use kuvo_agents::live_asks::Ask;
 use kuvo_engine::{
     AgentAsk, AgentCall, AgentEvent, AgentLinePrompt, AgentPrompt, AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
@@ -26,7 +27,6 @@ use kuvo_protocol::routes::{
     post_kuvo_agents_api_session_id_model as select_model,
     types::GetKuvoAgentsApiSessionIdMessageStatus200Cursor as Cursor,
 };
-use kuvo_agents::acp::opencode_history::OpenCodeHistory;
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value};
@@ -134,7 +134,12 @@ fn waiting_now(
                 ),
                 Ask::Question(_) => (key.client_id(true), AgentAsk::Question),
             };
-            AgentWaiting { id, session: key.session.clone(), at, ask }
+            AgentWaiting {
+                id,
+                session: key.session.clone(),
+                at,
+                ask,
+            }
         })
         .collect()
 }
@@ -171,7 +176,9 @@ impl AgentSessionSource for Inventory {
                         header,
                         running: false,
                     })),
-                    Err(error) => eprintln!("Kuvo could not read OpenCode's conversations: {error}"),
+                    Err(error) => {
+                        eprintln!("Kuvo could not read OpenCode's conversations: {error}")
+                    }
                 }
             }
             Ok(rows)
@@ -187,12 +194,19 @@ impl AgentSessionSource for Inventory {
             let runtime = kuvo_agents::runtime::Runtime::for_home(&home);
             let mut held = runtime.held_sessions().await?;
             for row in &mut rows {
-                if row.header.get("id").and_then(Value::as_str).is_some_and(|id| held.remove(id)) {
+                if row
+                    .header
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| held.remove(id))
+                {
                     row.running = true;
                 }
             }
             if !held.is_empty() {
-                return Err(io::Error::other("A held coding-agent conversation couldn't be read."));
+                return Err(io::Error::other(
+                    "A held coding-agent conversation couldn't be read.",
+                ));
             }
             Ok(rows)
         })
@@ -205,14 +219,22 @@ impl AgentSessionSource for Inventory {
     fn waiting(&self) -> Option<watch::Receiver<Arc<Vec<AgentWaiting>>>> {
         let mut pending = self.running.as_ref()?.asks().pending();
         let mut heard = std::collections::BTreeMap::new();
-        let (tell, waiting) = watch::channel(Arc::new(waiting_now(&pending.borrow_and_update(), &mut heard, kuvo_agents::background::now())));
+        let (tell, waiting) = watch::channel(Arc::new(waiting_now(
+            &pending.borrow_and_update(),
+            &mut heard,
+            kuvo_agents::background::now(),
+        )));
         tokio::spawn(async move {
             loop {
                 tokio::select! {
                     changed = pending.changed() => if changed.is_err() { return; },
                     () = tell.closed() => return,
                 }
-                let next = waiting_now(&pending.borrow_and_update(), &mut heard, kuvo_agents::background::now());
+                let next = waiting_now(
+                    &pending.borrow_and_update(),
+                    &mut heard,
+                    kuvo_agents::background::now(),
+                );
                 tell.send_if_modified(|current| {
                     let changed = **current != next;
                     if changed {
@@ -254,27 +276,56 @@ impl AgentSessionSource for Inventory {
         })
     }
 
-    fn prepare_move<'a>(&'a self,id:&'a str)->AgentCall<'a,()> {
-        Box::pin(async move{
+    fn prepare_move<'a>(&'a self, id: &'a str) -> AgentCall<'a, ()> {
+        Box::pin(async move {
             self.taken(id).await?;
-            let Some(history)=&self.opencode else{return Ok(())};
-            let headers=self.store.headers().await?;
-            let Some(root)=headers.iter().find(|header|header.id()==id) else{return Err(io::ErrorKind::NotFound.into());};
+            let Some(history) = &self.opencode else {
+                return Ok(());
+            };
+            let headers = self.store.headers().await?;
+            let Some(root) = headers.iter().find(|header| header.id() == id) else {
+                return Err(io::ErrorKind::NotFound.into());
+            };
             // Legacy children only belong to an OpenCode conversation. Do not read its database
             // on a move of another agent's portable conversation.
-            let fields=self.store.read(root.id()).await?.ok_or(io::ErrorKind::NotFound)?.into_fields();
-            if !fields["model"]["providerID"].as_str().and_then(Provider::of_model).is_some_and(|provider|provider.kind==kuvo_agents::accounts::AgentKind::OpenCode){return Ok(());}
-            let kept=headers.iter().map(|header|header.id().to_owned()).collect();
-            let mut children=headers.into_iter().filter_map(|header|Some((header.parent()?.to_owned(),header.id().to_owned(),false))).collect::<Vec<_>>();
-            for header in history.listed(kept).await?{
-                if let (Some(parent),Some(id))=(header["parentID"].as_str(),header["id"].as_str()){children.push((parent.to_owned(),id.to_owned(),true));}
+            let fields = self
+                .store
+                .read(root.id())
+                .await?
+                .ok_or(io::ErrorKind::NotFound)?
+                .into_fields();
+            if !fields["model"]["providerID"]
+                .as_str()
+                .and_then(Provider::of_model)
+                .is_some_and(|provider| provider.kind == kuvo_agents::accounts::AgentKind::OpenCode)
+            {
+                return Ok(());
             }
-            let mut known=BTreeSet::from([id.to_owned()]);
-            let mut pending=std::collections::VecDeque::from([id.to_owned()]);
-            while let Some(parent)=pending.pop_front(){
-                for (_,child,take) in children.iter().filter(|(from,_,_)|from==&parent){
-                    if known.insert(child.clone()){
-                        if *take&&!history.take(child).await?{return Err(io::ErrorKind::NotFound.into());}
+            let kept = headers
+                .iter()
+                .map(|header| header.id().to_owned())
+                .collect();
+            let mut children = headers
+                .into_iter()
+                .filter_map(|header| {
+                    Some((header.parent()?.to_owned(), header.id().to_owned(), false))
+                })
+                .collect::<Vec<_>>();
+            for header in history.listed(kept).await? {
+                if let (Some(parent), Some(id)) =
+                    (header["parentID"].as_str(), header["id"].as_str())
+                {
+                    children.push((parent.to_owned(), id.to_owned(), true));
+                }
+            }
+            let mut known = BTreeSet::from([id.to_owned()]);
+            let mut pending = std::collections::VecDeque::from([id.to_owned()]);
+            while let Some(parent) = pending.pop_front() {
+                for (_, child, take) in children.iter().filter(|(from, _, _)| from == &parent) {
+                    if known.insert(child.clone()) {
+                        if *take && !history.take(child).await? {
+                            return Err(io::ErrorKind::NotFound.into());
+                        }
                         pending.push_back(child.clone());
                     }
                 }
@@ -344,15 +395,15 @@ impl AgentSessionSource for Inventory {
                 .and_then(|header| header.directory().map(str::to_owned));
             let deleted = match &self.running {
                 Some(runs) => runs.delete(id.to_owned()).await,
-                None => self.store.delete(id).await,
-            }?;
-            // (Its agent's own process for it goes too: nothing of it keeps running, nor holds
-            // the folder it worked in.)
-            if let Some(agents) = &self.agents {
-                for entry in agents.roster().all() {
-                    let _ = entry.agent.close_thread(id).await;
+                None => {
+                    if let Some(agents) = &self.agents {
+                        for entry in agents.roster().all() {
+                            entry.agent.close_thread(id).await?;
+                        }
+                    }
+                    self.store.delete(id).await
                 }
-            }
+            }?;
             if deleted && let Some(feed) = self.feed() {
                 feed.emit_from(
                     "session.deleted",
@@ -471,14 +522,9 @@ impl AgentSessionSource for Inventory {
     ) -> AgentCall<'a, ()> {
         Box::pin(async move {
             self.taken(id).await?;
-            let runs = self.runs()?;
-            let message = SessionStore::make_id("msg")?;
-            let mut input = Input::new(message, text, Vec::new(), Delivery::Steer);
-            input.synthetic = Some(kuvo_agents::inbox::Synthetic {
-                description,
-                metadata: None,
-            });
-            runs.prompt(id.to_owned(), input, None).await
+            self.runs()?
+                .synthetic(id.to_owned(), text, description)
+                .await
         })
     }
 

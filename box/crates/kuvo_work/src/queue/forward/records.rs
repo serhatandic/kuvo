@@ -17,12 +17,7 @@ const MOST_RECEIPTS: usize = 2_000;
 const MEMORY: i64 = 600_000;
 const CLOCK_AHEAD: i64 = 60_000;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(in crate::queue) struct Reply {
-    pub status: u16,
-    #[serde(default)]
-    pub value: Value,
-}
+pub(in crate::queue) use kuvo_peers::forward_ledger::Answer as Reply;
 
 #[derive(Deserialize, Serialize)]
 pub(in crate::queue) struct Act {

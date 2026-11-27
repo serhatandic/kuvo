@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+use futures_util::future::{BoxFuture, FutureExt, Shared as SharedFuture};
 use serde_json::{Value, json};
 
 use crate::{
@@ -42,6 +43,8 @@ pub(super) struct Account {
     token_plan: Plain<Option<String>>,
     models: Plain<Option<CachedModels>>,
     listing: tokio::sync::Mutex<()>,
+    /// The first list, while an app-server started for it makes it: asks meanwhile take its answer.
+    first_listing: Plain<Option<SharedFuture<BoxFuture<'static, Result<Models, String>>>>>,
     /// Moves as what Codex listed goes: a listing begun before isn't kept.
     generation: AtomicU64,
     /// This adapter's own, so a client tells its lists from another's.
@@ -99,6 +102,7 @@ impl Account {
     ) -> Heard {
         match method {
             "account/login/completed" => {
+                let _used = shared.using();
                 let login = params["loginId"]
                     .as_str()
                     .and_then(|id| lock(&self.logins).remove(id));
@@ -189,7 +193,7 @@ impl Account {
         *lock(&self.token_plan) = None;
         // A sign-in can expose a different catalog. Don't serve the prior account's copy.
         self.clear_catalog(shared).await;
-        let _ = self.refresh_models(shared, server, false).await;
+        let _ = self.refresh_models(shared, server).await;
     }
 
     pub async fn clear_catalog(&self, shared: &Shared) {
@@ -266,6 +270,7 @@ impl Account {
         shared: &Arc<Shared>,
         request: Request,
     ) -> io::Result<Arc<dyn Attempt>> {
+        let _used = shared.using();
         let server = shared.server().await?;
         // On another device: a code to enter on ChatGPT's page, as `codex login --device-auth`.
         let device = request.remote && !request.browser_return;
@@ -312,6 +317,7 @@ impl Account {
     }
 
     pub async fn sign_in_with_key(&self, shared: &Arc<Shared>, key: String) -> io::Result<()> {
+        let _used = shared.using();
         let server = shared.server().await?;
         server
             .rpc
@@ -325,8 +331,9 @@ impl Account {
         Ok(())
     }
 
-    /// Listing models never starts a server. Keep the last complete list through a restart; on
-    /// first use, Codex's own cache may already know what an installed Codex runs.
+    /// The running app-server's list, else the last one kept or Codex's own cache. With none of
+    /// those, an app-server starts to list: from an empty picker no turn could start one. A client
+    /// asks to look again (`refresh`) each time a picker opens, so that alone starts nothing.
     pub async fn models(&self, shared: &Arc<Shared>, refresh: bool) -> io::Result<Models> {
         let identity = shared.program.identity().await;
         if !refresh
@@ -335,30 +342,21 @@ impl Account {
         {
             return Ok(cached.models);
         }
+        let _used = shared.using();
         if let Some(server) = shared.current().await
             && *lock(&server.signed_in_as) == identity
+            && let Ok(models) = self.refresh_models(shared, &server).await
         {
-            if let Ok(models) = self.refresh_models(shared, &server, refresh).await {
-                return Ok(models);
-            }
+            return Ok(models);
         }
-        let mut models = match tokio::fs::read(shared.program.catalog_file()).await {
-            Ok(bytes) => serde_json::from_slice::<CachedModels>(&bytes)
-                .ok()
-                .filter(|cached| cached.identity == identity)
-                .map(|cached| cached.models),
-            Err(_) => None,
-        };
-        if models.is_none()
-            && let Some(home) = shared.program.codex_home()
+        let kept = self.kept(shared, &identity).await;
+        if kept.is_none()
+            && shared.program.installed()
+            && shared.program.account_info().await.is_some()
         {
-            models = tokio::fs::read(home.join("models_cache.json"))
-                .await
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                .and_then(|cache| native_models(&cache));
+            return self.first_list(shared, identity).await;
         }
-        let mut models = models.unwrap_or_default();
+        let mut models = kept.unwrap_or_default();
         for model in &mut models.models {
             if let Some(window) = lock(&self.windows).get(&model.id) {
                 model.context = Some(*window);
@@ -372,23 +370,67 @@ impl Account {
         Ok(models)
     }
 
-    /// Update the cache while a real turn or sign-in already has a server. A change tells the
-    /// model picker, even if it was opened before the first turn.
-    pub async fn refresh_models(
+    /// The list kept for this sign-in, or else what Codex's own cache has, if it names any.
+    async fn kept(&self, shared: &Shared, identity: &Option<String>) -> Option<Models> {
+        if let Ok(bytes) = tokio::fs::read(shared.program.catalog_file()).await
+            && let Ok(cached) = serde_json::from_slice::<CachedModels>(&bytes)
+            && cached.identity == *identity
+        {
+            return Some(cached.models);
+        }
+        let file = shared.program.codex_home()?.join("models_cache.json");
+        let bytes = tokio::fs::read(file).await.ok()?;
+        native_models(&serde_json::from_slice(&bytes).ok()?)
+            .filter(|cache| !cache.models.is_empty())
+    }
+
+    /// Starts the app-server, as a turn does, and lists; it stops later as an idle one does. A
+    /// start that fails is each waiting ask's answer, and a later ask tries again.
+    async fn first_list(
         &self,
-        shared: &Shared,
-        server: &Server,
-        refresh: bool,
+        shared: &Arc<Shared>,
+        identity: Option<String>,
     ) -> io::Result<Models> {
+        let listing = lock(&self.first_listing)
+            .get_or_insert_with(|| {
+                let shared = shared.clone();
+                // A task of its own: an ask given up (a read's deadline) doesn't cut the start short.
+                let task = tokio::spawn(async move {
+                    let listed = async {
+                        let _used = shared.using();
+                        let server = shared.server().await?;
+                        // (One still busy under the sign-in before would list that one's.)
+                        if *lock(&server.signed_in_as) != identity {
+                            return Err(account_changed());
+                        }
+                        shared.account.refresh_models(&shared, &server).await
+                    }
+                    .await;
+                    // (Waits for the lock held until this task is kept, so it's cleared after.)
+                    lock(&shared.account.first_listing).take();
+                    listed.map_err(|error: io::Error| {
+                        eprintln!("Codex couldn't list its models: {error}");
+                        error.to_string()
+                    })
+                });
+                async move { task.await.map_err(|error| error.to_string())? }
+                    .boxed()
+                    .shared()
+            })
+            .clone();
+        listing.await.map_err(io::Error::other)
+    }
+
+    /// Update the cache from a server that runs. A change tells the model picker, even if it was
+    /// opened before the first turn.
+    pub async fn refresh_models(&self, shared: &Shared, server: &Server) -> io::Result<Models> {
         let _listing = self.listing.lock().await;
         let generation = self.generation.load(Ordering::Relaxed);
         let identity = lock(&server.signed_in_as).clone();
-        let mut models = self.list(shared, server, refresh).await?;
+        let mut models = self.list(server).await?;
         // A concurrently changed sign-in or stopped server cannot publish the old list.
         if server.closed() || *lock(&server.signed_in_as) != identity {
-            return Err(io::Error::other(
-                "Codex's account changed while listing models.",
-            ));
+            return Err(account_changed());
         }
         let changed = {
             let mut kept = lock(&self.models);
@@ -428,11 +470,7 @@ impl Account {
         Ok(models)
     }
 
-    async fn list(&self, shared: &Shared, server: &Server, refresh: bool) -> io::Result<Models> {
-        if refresh {
-            // model/list reads its cache first: only that file goes, after it started.
-            shared.program.forget_model_cache()?;
-        }
+    async fn list(&self, server: &Server) -> io::Result<Models> {
         let mut models: Vec<Model> = Vec::new();
         let mut defaults = Vec::new();
         let mut cursor: Option<String> = None;
@@ -548,6 +586,10 @@ impl Account {
             resets_at: resets(&plan),
         })
     }
+}
+
+fn account_changed() -> io::Error {
+    io::Error::other("Codex's account changed while listing models.")
 }
 
 /// Codex keeps its catalog in its own `models_cache.json` as model specifications. Until the
@@ -694,13 +736,16 @@ impl Attempt for Login {
     }
 
     fn cancel(&self) {
-        if let Some(shared) = self.account.upgrade() {
+        let used = self.account.upgrade().map(|shared| {
+            let used = shared.using();
             lock(&shared.account.logins).remove(&self.id);
             shared.note_activity();
-        }
+            used
+        });
         let rpc = self.server.rpc.clone();
         let id = self.id.clone();
         tokio::spawn(async move {
+            let _used = used;
             let _ = rpc
                 .request(
                     "account/login/cancel",

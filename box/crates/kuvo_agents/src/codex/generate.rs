@@ -36,6 +36,7 @@ pub(super) async fn answer(
     let scratch = shared.program.home.run().join("agents/tmp");
     kuvo_store::files::private_folder(&scratch)?;
     let folder = tempfile::tempdir_in(scratch)?;
+    let _used = shared.using();
     let server = shared.server().await?;
     let mut params = json!({"ephemeral":true,"cwd":folder.path(),"approvalPolicy":"never","sandbox":"read-only"});
     if let Some(model) = model.filter(|model| model.id != "default") {

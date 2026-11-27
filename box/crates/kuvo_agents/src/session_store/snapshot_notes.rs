@@ -2,13 +2,14 @@
 //! trees and ignored paths live in the shared repository's own object store.
 
 use super::{SessionStore, TRANSCRIPT, open_transcript, read_agent, write_messages};
-use kuvo_store::files;
+use kuvo_store::{files, sqlite};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, ErrorKind},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -62,7 +63,7 @@ impl TurnSnapshots {
         message: &str,
         note: Note,
     ) -> io::Result<()> {
-        if note.before.is_none() {
+        if note.before.is_none() && !note.failed {
             return Ok(());
         }
         let mut registered = self.0.lock().await;
@@ -145,12 +146,49 @@ impl SessionStore {
         };
         self.keep_snapshot(id, turn, note).await.map(|_| true)
     }
-    pub(crate) async fn open_snapshots(&self, id: &str) -> io::Result<Vec<String>> {
+    async fn unfinished_notes(&self, id: &str) -> io::Result<Vec<(String, Note)>> {
         Ok(notes(&self.snapshot_agent(id).await?)
             .into_iter()
             .filter(|(_, note)| note.before.is_some() && note.files.is_none() && !note.failed)
+            .collect())
+    }
+    pub(crate) async fn open_snapshots(&self, id: &str) -> io::Result<Vec<String>> {
+        Ok(self
+            .unfinished_notes(id)
+            .await?
+            .into_iter()
             .map(|(id, _)| id)
             .collect())
+    }
+
+    /// A recently interrupted turn can be finished with a fresh after-tree. Once it has been
+    /// stopped for a while, the files may be the user's own later edits, so don't capture them.
+    pub(super) async fn recover_snapshots(&self, id: &str) -> io::Result<()> {
+        let mut open = self.unfinished_notes(id).await?;
+        if open.is_empty() {
+            return Ok(());
+        }
+        let folder = self.folder(id).ok_or(ErrorKind::NotFound)?;
+        let recent = tokio::task::spawn_blocking(move || {
+            let stamp = ["messages-v1.sqlite-wal", TRANSCRIPT, "messages.json"]
+                .into_iter()
+                .filter_map(|name| std::fs::metadata(folder.join(name)).ok()?.modified().ok())
+                .max();
+            stamp.is_some_and(|stamp| {
+                std::time::SystemTime::now()
+                    .duration_since(stamp)
+                    .unwrap_or_default()
+                    < std::time::Duration::from_secs(120)
+            })
+        })
+        .await?;
+        if recent {
+            return self.finish_notes(id, open).await;
+        }
+        for (_, note) in &mut open {
+            note.failed = true;
+        }
+        self.save_notes(id, open).await
     }
 
     /// One after tree completes the accepted message marks of this turn, not another capture
@@ -159,12 +197,15 @@ impl SessionStore {
         if turns.is_empty() {
             return Ok(());
         }
-        let mut all = notes(&self.snapshot_agent(id).await?);
-        let mut open = turns
+        let open = self
+            .unfinished_notes(id)
+            .await?
             .into_iter()
-            .filter_map(|turn| Some((turn.clone(), all.remove(&turn)?)))
-            .filter(|(_, note)| note.before.is_some() && note.files.is_none() && !note.failed)
-            .collect::<Vec<_>>();
+            .filter(|(id, _)| turns.contains(id))
+            .collect();
+        self.finish_notes(id, open).await
+    }
+    async fn finish_notes(&self, id: &str, mut open: Vec<(String, Note)>) -> io::Result<()> {
         if open.is_empty() {
             return Ok(());
         }
@@ -191,6 +232,9 @@ impl SessionStore {
                 }
             }
         }
+        self.save_notes(id, open).await
+    }
+    async fn save_notes(&self, id: &str, open: Vec<(String, Note)>) -> io::Result<()> {
         self.snapshot_edit(id, move |agent| {
             let mut all = notes(agent);
             all.extend(open);
@@ -208,7 +252,7 @@ impl SessionStore {
             let db = folder.join(TRANSCRIPT);
             let missing = || io::Error::new(ErrorKind::NotFound, "No such message of yours.");
             if db.exists() {
-                let db = open_transcript(&db)?;
+                let db = sqlite::open_agent_index(&db, Duration::from_secs(1)).map_err(io::Error::other)?;
                 let body: String = db.query_row("SELECT body FROM message WHERE id=?1", [&message], |row| row.get(0)).map_err(|_| missing())?;
                 let row: Value = serde_json::from_str(&body)?;
                 if row["type"] != "user" { return Err(missing()); }
@@ -226,6 +270,7 @@ impl SessionStore {
     /// Stage Undo: only files changed by the marked turns follow the transcript.
     /// The per-conversation line owns exclusion from prompting during this work.
     pub(crate) async fn stage_revert(&self, id: &str, message: &str) -> io::Result<Value> {
+        self.prepare(id).await;
         let header = self.read(id).await?.ok_or(ErrorKind::NotFound)?;
         let directory = PathBuf::from(header.directory().ok_or(ErrorKind::NotFound)?);
         let header = header.into_fields();

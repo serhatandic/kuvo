@@ -1,7 +1,7 @@
 // The main and departing computer use real residents. The private relay lets
 // the test hold the removed computer offline while the main commits.
 import assert from "node:assert/strict";
-import { createHmac, createPublicKey, generateKeyPairSync, verify } from "node:crypto";
+import { createHash, createHmac, createPublicKey, generateKeyPairSync, verify } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { boxBinary, boxCommand, holdWindowsFile, isolatedEnv, launch, localRelay, privateHome, readJSON, relayAddress, request, scratch, startBox, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
+import { hasWire, relayDesktop } from "./paired.mjs";
 
 const fromMac = { "x-kuvo-from": "mac" };
 const applicant = process.env.KUVO_CONFORMANCE_JOIN_BIN
@@ -1035,6 +1036,97 @@ test("a member forwards an unlink and receives the main’s saved decision", { t
   assert.deepEqual(replay.json, answered.json);
   assert.equal(mainState().sequence, accepted.sequence);
   assert.deepEqual(accepted.value.left, [lab.key]);
+});
+
+test("unlinking the main of two computers hands its role to the other, which unlinks it", { timeout: 90000 }, async t => {
+  const { computer, leases } = await bench(t, { handover: true });
+  const studio = await computer("Studio");
+  const lab = await computer("Lab");
+  const primary = studio.connect(await studio.start().ready());
+  const accepted = (await primary("GET", "kuvo/setup")).json;
+  const offer = await primary("POST", "kuvo/computers/add/code", {}, fromMac);
+  assert.equal(offer.status, 201, offer.text);
+  await until(() => leases.leaseFor(accepted.setup), "Studio did not obtain the relay lease.");
+  const joined = await lab.join(offer.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const member = lab.connect(await lab.start().ready());
+  const labKey = (await member("GET", "kuvo/setup")).json.you.key;
+  const listed = async () => (await primary("GET", "kuvo/computers")).json.computers.find(row => row.key === accepted.you.key);
+  await until(async () => (await listed())?.actions.find(action => action.id === "remove")?.removal?.handOver?.startsWith("Lab becomes the main computer first"),
+    "Studio did not offer handing over to Lab.", 30000);
+  const unlinked = await primary("POST", `kuvo/computers/${accepted.you.key}/unlink`, {}, fromMac, 30000);
+  assert.equal(unlinked.status, 202, unlinked.text);
+  assert.deepEqual(unlinked.json, { primary: labKey, epoch: accepted.epoch + 1, unlinking: true,
+    removal: { state: "handing-over", accessRemoved: false }, message: "Lab is becoming the main computer. Then Studio is unlinked." });
+  const labLink = () => readJSON(path.join(lab.home, "run", "link.json"));
+  await until(() => {
+    const roster = labLink().shared?.membershipAndAccess?.value;
+    return roster && !roster.boxes.some(peer => peer.key === accepted.you.key) && roster.left?.includes(accepted.you.key);
+  }, "Lab did not unlink the old main once it led.", 45000);
+  await until(() => labLink().unlinkAfterHandover === undefined, "Lab did not forget the finished unlink.");
+  await until(async () => (await primary("GET", "kuvo/setup")).json.setup !== accepted.setup,
+    "Studio did not let the setup go.", 30000);
+});
+
+test("a paired device unlinks a computer through a member, decided once on the main", {
+  timeout: 150000, skip: !hasWire() && "Build the reference Noise fixture",
+}, async t => {
+  const { computer, leases, relay } = await bench(t);
+  const main = await computer("Studio");
+  const member = await computer("Workshop");
+  const others = [await computer("Lab"), await computer("Shed")];
+  const primary = main.connect(await main.start().ready());
+  const setup = (await primary("GET", "kuvo/setup")).json.setup;
+  for (const computer of [member, ...others]) {
+    const offer = await primary("POST", "kuvo/computers/add/code", {}, fromMac);
+    assert.equal(offer.status, 201, offer.text);
+    await until(() => leases.leaseFor(setup), "The main computer did not claim a relay lease.");
+    const joined = await computer.join(offer.json.code);
+    assert.equal(joined.code, 0, joined.log);
+  }
+  const ask = member.connect(await member.start().ready());
+  const keyOf = name => primary("GET", "kuvo/setup").then(reply => reply.json.computers.find(peer => peer.name === name).key);
+  const [lab, shed] = [await keyOf("Lab"), await keyOf("Shed")];
+  await until(async () => (await ask("GET", "kuvo/setup")).json.computers?.some(peer => peer.key === shed),
+    "Workshop did not see every computer.");
+  // The app on another computer, paired with the setup, reaches Workshop.
+  const connect = session => relayDesktop(t, relay, member, ask, Buffer.alloc(32, 95), session, "Laptop", { pairOn: primary });
+  let phone = await connect(418);
+  const decisionOf = operation => path.join(main.home, "run", "owned-data", "mutations",
+    createHash("sha256").update(JSON.stringify(["scoped-forward", setup, operation])).digest("base64url") + ".json");
+  const operation = Buffer.alloc(16, 152).toString("base64url");
+  const removed = await phone.ask("POST", `kuvo/computers/${lab}/unlink`, { operation }).catch(error => error);
+  const decision = await until(() => fs.existsSync(decisionOf(operation)) && readJSON(decisionOf(operation)).answer && readJSON(decisionOf(operation)),
+    "The main did not keep its decision.");
+  assert.equal(decision.forward.kind, "forwardedPrimaryDecisions");
+  assert.deepEqual(decision.forward.ref, { kind: "membershipAndAccess", id: lab });
+  assert.deepEqual(decision.forward.submitter, { kind: "paired", key: phone.key, pairing: phone.pairing });
+  assert.equal(decision.answer.status, 200);
+  // The same operation again is answered as it was decided. (The TypeScript member ends a
+  // device's session when the roster changes; the app connects again.)
+  if (removed.status === undefined) phone = await connect(419);
+  else assert.deepEqual(removed.json, decision.answer.value);
+  const again = await phone.ask("POST", `kuvo/computers/${lab}/unlink`, { operation });
+  assert.equal(again.status, 200, JSON.stringify(again.json));
+  assert.deepEqual(again.json, decision.answer.value);
+  // The main hears first that the device lost access, before Workshop does: it decides the
+  // device's next unlink once, as refused, and Shed stays.
+  const secretOf = home => Buffer.from(readJSON(path.join(home, "run", "link.json")).secret, "base64url");
+  const resume = relay.intercept(relayAddress(secretOf(main.home)), relayAddress(secretOf(member.home)), () => true);
+  const late = Buffer.alloc(16, 153).toString("base64url");
+  try {
+    const revoked = await primary("POST", "kuvo/phones/remove", { phones: [{ key: phone.key, pairing: phone.pairing }] }, fromMac);
+    assert.equal(revoked.status, 200, revoked.text);
+    phone.ask("POST", `kuvo/computers/${shed}/unlink`, { operation: late }).catch(() => {});
+    await until(() => fs.existsSync(decisionOf(late)) && readJSON(decisionOf(late)).answer,
+      "The main did not decide the revoked device's unlink.", 30000);
+  } finally {
+    resume();
+  }
+  const refusal = readJSON(decisionOf(late));
+  assert.equal(refusal.answer.status, 409);
+  assert.equal(refusal.answer.value.message, "The submitting device no longer has access. Check the record before sending again.");
+  assert.ok((await primary("GET", "kuvo/setup")).json.computers.some(peer => peer.key === shed));
 });
 
 test("a released computer enrolls again when its retained work is unchanged", {

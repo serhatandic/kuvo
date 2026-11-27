@@ -78,12 +78,73 @@ pub struct SetupHandle {
     pub(crate) files: Files,
     /// A machine outside a setup: the released beta.1 Macs that enrolled it can be let go here.
     pub(crate) legacy: Option<kuvo_peers::devices::Devices>,
+    /// What this computer hears of the others, to choose who takes over from a main unlinked.
+    pub(crate) peers: Option<kuvo_peers::setup_lists::Reader>,
 }
 
 impl SetupHandle {
     pub fn with_legacy(mut self, devices: kuvo_peers::devices::Devices) -> Self {
         self.legacy = Some(devices);
         self
+    }
+
+    pub fn with_peers(mut self, peers: kuvo_peers::setup_lists::Reader) -> Self {
+        self.peers = Some(peers);
+        self
+    }
+
+    /// Unlinking the main computer `key` of a setup with others: it hands its role over first,
+    /// to the computer that takes over, and that one unlinks it once it leads (TypeScript
+    /// `unlinkMain`). None where `key` isn't the main, or it's the only computer.
+    pub(crate) async fn unlink_main(
+        &self,
+        key: &str,
+        request: &Unlink,
+        submitter: edits::Submitter,
+    ) -> Result<Option<Response>, kuvo_server::Refusal> {
+        let refused = |message: &str| Ok(Some(Response { status: 409, value: json!({"message": message}) }));
+        let (facts, view) = {
+            let view = self.views.borrow();
+            (view.manage.setup.clone(), view.setup.clone())
+        };
+        let Some(facts) = facts.filter(|facts| facts.primary == key && facts.boxes.len() > 1) else {
+            return Ok(None);
+        };
+        if request.requires_local_app() {
+            return refused("Change the main computer before preparing its wipe.");
+        }
+        let now = lease::wall() as kuvo_peers::reach::Millis;
+        let next = self.peers.as_ref().and_then(|peers| {
+            kuvo_peers::manage::next_main(&facts, &peers.view(), key, now).map(|next| next.key.clone())
+        });
+        let Some(next) = next else {
+            return refused(kuvo_peers::manage::PRIMARY_UNLINK);
+        };
+        let wipe = request.wipe();
+        let mut answer = self
+            .request(Command::Handover {
+                primary: next.clone(),
+                epoch: view["epoch"].as_u64(),
+                submitter,
+                unlink: Some(wipe),
+            })
+            .await?;
+        if answer.status == 202 {
+            let name = |key: &str| {
+                view["computers"].as_array().into_iter().flatten()
+                    .find(|computer| computer["key"] == key)
+                    .and_then(|computer| computer["name"].as_str())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or("Another computer")
+                    .to_owned()
+            };
+            let done = if wipe { "unlinked and wiped" } else { "unlinked" };
+            answer.value["unlinking"] = json!(true);
+            answer.value["removal"] = json!({"state": "handing-over", "accessRemoved": false});
+            answer.value["message"] =
+                json!(format!("{} is becoming the main computer. Then {} is {done}.", name(&next), name(key)));
+        }
+        Ok(Some(answer))
     }
 
     /// Ask the setup owner at the point of a coordinated update decision.
@@ -398,7 +459,6 @@ pub(crate) enum Command {
         sender: String,
         request: crate::backup::boundary::Approval,
     },
-    RenameComputer(String, String, edits::Submitter),
     DeviceChange(device_access::Mutation),
     ModelStar(model_stars::Change),
     ReadEdit(edits::Target),
@@ -421,6 +481,8 @@ pub(crate) enum Command {
         primary: String,
         epoch: Option<u64>,
         submitter: edits::Submitter,
+        /// Then the new main unlinks this one, wiping it when true.
+        unlink: Option<bool>,
     },
     Usage {
         id: String,
@@ -587,6 +649,7 @@ impl PreparedSetup {
             activity: activity.clone(),
             files: files.clone(),
             legacy: None,
+            peers: None,
         };
         let actor = Owner {
             handle: handle.clone(),
@@ -1575,9 +1638,10 @@ impl Owner {
             primary,
             epoch,
             submitter,
+            unlink,
         } = command
         {
-            self.begin_handover(primary, epoch, submitter, HandoverReply::Local(reply))
+            self.begin_handover(primary, epoch, submitter, unlink, HandoverReply::Local(reply))
                 .await;
             return;
         }
@@ -1695,7 +1759,6 @@ impl Owner {
                 self.keep_ssh_address(key, invite, destination, identity, distro, by)
                     .await
             }
-            Command::RenameComputer(key, name, by) => self.rename_computer(key, name, by).await,
             Command::ReadEdit(target) => {
                 let setup = self.link.setup()?;
                 let stale = setup.role == Role::Member && !self.lease.holds(&self.link);

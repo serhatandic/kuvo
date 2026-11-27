@@ -5,9 +5,9 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, openLine, request, until, write } from "./adapter.mjs";
+import { boxBinary, openLine, readJSON, request, until, write } from "./adapter.mjs";
 import { askFirst, scriptedClaude } from "./claude.mjs";
-import { providers, scriptedAcp } from "./acp.mjs";
+import { agentsOn, providers, scriptedAcp } from "./acp.mjs";
 import { provider, scriptedCodex } from "./codex.mjs";
 
 const headers = { "x-kuvo-from": "app" };
@@ -280,3 +280,51 @@ test("a legacy transcript supplies its last conversation activity, not a later m
     assert.equal(response.status, 200, response.text);
     assert.equal(response.json.data.time.activity, 5);
   }));
+
+test("Branch from a user message copies only earlier rows and gives the copy its own model conversation", {skip,timeout:60000},async()=>{
+  const codex=await scriptedCodex(), id="ses_branchSource";
+  try{
+    codex.seed(id,{metadata:{"kuvo.pinned":true,"kuvo.archived":true,kuvo:{startedBy:"ses_earlier",beside:"ses_old",chat:codex.home,kept:"yes"}}});
+    const folder=path.join(codex.home,"agents/sessions",id);
+    write(path.join(folder,"messages.json"),JSON.stringify([{type:"user",id:"msg_before",time:{created:1},text:"Explain the parser."},{type:"assistant",id:"msg_beforeReply",time:{created:2,completed:3},agent:"build",model:{providerID:provider,id:"gpt-test"},content:[{type:"text",id:"part_before",text:"Reads a token."}]},{type:"idle",id:"msg_beforeIdle",time:{created:4},outcome:"succeeded"},{type:"user",id:"msg_branchHere",time:{created:5},text:"Try a different lexer."},{type:"assistant",id:"msg_afterReply",time:{created:6,completed:7},agent:"build",model:{providerID:provider,id:"gpt-test"},content:[{type:"text",id:"part_after",text:"Later words."}]}]));
+    const child="ses_branchChild";codex.seed(child);const childFile=path.join(codex.home,"agents/sessions",child,"session.json");const childHeader=readJSON(childFile);write(childFile,JSON.stringify({...childHeader,parentID:id}));
+    await codex.start();const before=await codex.rows(id);
+    const branch=(session,body)=>request(codex.listener,"POST",`kuvo/agents/api/kuvo/branch/${session}`,body,headers);
+    assert.equal((await branch(child,{before:"msg_before"})).status,409);
+    assert.equal((await branch(id,{before:"msg_missing"})).status,404);
+    assert.equal((await branch(id,{})).status,400);
+    const made=await branch(id,{before:"msg_branchHere"});assert.equal(made.status,200,made.text);const copy=made.json.data;
+    assert.notEqual(copy.id,id);assert.equal(copy.metadata.kuvo.branchedFrom,id);assert.equal(copy.metadata.kuvo.kept,"yes");assert.equal(copy.metadata.kuvo.startedBy,undefined);assert.equal(copy.metadata.kuvo.beside,undefined);assert.equal(copy.metadata["kuvo.pinned"],undefined);assert.equal(copy.metadata["kuvo.archived"],undefined);
+    const history=await codex.rows(copy.id);assert.deepEqual(history.map(row=>row.id),["msg_before","msg_beforeReply","msg_beforeIdle"]);assert.equal(history[0].time.usageSession,id);
+    assert.deepEqual(await codex.rows(id),before);
+    codex.script("Another direction",[["item/completed",{item:{type:"agentMessage",id:"branchReply",text:"Different answer."}}]]);
+    await codex.prompt(copy.id,"Another direction");await codex.idles(copy.id,2);
+    const sent=codex.sent("turn/start").find(row=>row.params.input[0].text.includes("Another direction"));assert.match(sent.params.input[0].text,/Explain the parser\./);assert.doesNotMatch(sent.params.input[0].text,/Later words|Try a different lexer/);
+  }finally{await codex.close();}
+});
+
+test("A model switch leaves its synthetic carry-on note for the next turn, not the old agent", {skip,timeout:120000}, async()=>{
+  const codex=await scriptedCodex();const grok=agentsOn(codex.home,codex.env);Object.assign(codex.env,grok.env);
+  const session="ses_midSwitch";const route=(suffix,body)=>request(codex.listener,"POST",codex.route(session)+suffix,body,headers,45000);
+  try{
+    codex.seed(session);
+    codex.script("Start the lexer",[[ "item/agentMessage/delta",{itemId:"started",delta:"I prepared the grammar."}],{untilTold:true}]);
+    grok.script("Finish with another approach",[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"I finished the lexer."}}}]);
+    await codex.start();await codex.prompt(session,"Start the lexer");
+    await until(async()=>(await codex.rows(session)).some(row=>row.type==="assistant"&&JSON.stringify(row).includes("prepared the grammar")),()=>codex.log(),20000);
+    const selected=await route("/model",{model:{providerID:providers.grok,id:"acp-test"}});assert.equal(selected.status,200,selected.text);
+    const note=await route("/synthetic",{text:"Finish with another approach",description:"Going on with Grok"});assert.equal(note.status,200,note.text);
+    assert.equal(codex.sent("turn/steer").length,0);
+    assert.equal(codex.sent("turn/interrupt").length,0);
+    const line=await request(codex.listener,"GET",codex.route(session)+"/inbox",undefined,headers);
+    assert.equal(line.status,200,line.text);
+    assert.match(line.text,/Finish with another approach/);
+    const stopped=await route("/interrupt?resume=true",{});assert.equal(stopped.status,200,stopped.text);
+    const heard=await until(()=>grok.prompts().at(-1),()=>codex.log(),20000);
+    assert.match(heard,/I prepared the grammar/);assert.match(heard,/Start the lexer/);assert.match(heard,/Finish with another approach/);
+    const rows=await codex.idles(session,2);
+    assert.equal(rows.filter(row=>row.type==="user").length,1);
+    assert.equal(rows.filter(row=>row.type==="synthetic"&&row.description==="Going on with Grok").length,1);
+    assert.equal(rows.at(-1).outcome,"succeeded");
+  }catch(error){throw new Error(error.message+"\n"+codex.log()+"\n"+JSON.stringify(codex.heard().slice(-8)),{cause:error});}finally{await codex.close();}
+});

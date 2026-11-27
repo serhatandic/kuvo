@@ -12,13 +12,9 @@ use std::{
 };
 
 use base64::Engine as _;
-use kuvo_os::timer_fires::{self, Timer};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use tokio::{
-    sync::{mpsc, oneshot},
-    time::Instant,
-};
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -39,7 +35,6 @@ use super::{
     worker::{self, CURSOR_SDK, SidecarError},
 };
 
-const WORKER_IDLE: Duration = Duration::from_secs(15 * 60);
 const RPC_TIMEOUT: Duration = Duration::from_secs(60);
 static RELAY_HOLDERS: AtomicU64 = AtomicU64::new(1);
 
@@ -193,6 +188,7 @@ impl LiveTurn {
         match self
             .sink
             .subagent(crate::subagent::Task {
+                requested_model: None,
                 call: call.into(),
                 title: args["description"]
                     .as_str()
@@ -286,7 +282,6 @@ struct Actor {
     commands: mpsc::Sender<Command>,
     worker: Option<Worker>,
     live: Option<LiveTurn>,
-    idle_at: Option<Instant>,
     handed_over: Vec<Arc<dyn TurnSink>>,
 }
 
@@ -307,7 +302,6 @@ impl Actor {
             commands,
             worker: recovery.map(Self::adopt_worker),
             live: None,
-            idle_at: None,
             handed_over: Vec::new(),
         }
     }
@@ -350,9 +344,6 @@ impl Actor {
 
     async fn run(mut self, mut commands: mpsc::Receiver<Command>) {
         loop {
-            let idle = self
-                .idle_at
-                .filter(|_| self.live.is_none() && self.worker.is_some());
             tokio::select! {
                 cmd = commands.recv() => {
                     let Some(cmd) = cmd else { break };
@@ -372,10 +363,6 @@ impl Actor {
                 msg = async { match self.worker.as_mut() { Some(w) => w.incoming.recv().await, None => std::future::pending().await } } => {
                     match msg { Some(f) => self.on_incoming(f).await, None => self.on_worker_gone(-1).await }
                 }
-                _ = async { match idle { Some(at) => timer_fires::sleep_until(Timer::CursorWorkerExpiry, at).await, None => std::future::pending().await } } => {
-                    self.idle_at = None;
-                    if self.live.is_none() { self.stop_worker().await; }
-                }
             }
         }
     }
@@ -385,7 +372,6 @@ impl Actor {
         input: TurnInput,
         sink: Arc<dyn TurnSink>,
     ) -> io::Result<Arc<dyn ActiveTurn>> {
-        self.idle_at = None;
         let TurnInput {
             kind,
             model,
@@ -421,9 +407,10 @@ impl Actor {
             io::Error::new(io::ErrorKind::NotFound, "No recovered Cursor holder.")
         })?;
         let run = note
-            .turn
-            .as_deref()
-            .and_then(|s| s.parse::<u64>().ok())
+            .state
+            .as_ref()
+            .and_then(|state| state["cursorRun"].as_u64())
+            .or_else(|| note.turn.as_deref().and_then(|s| s.parse::<u64>().ok()))
             .ok_or_else(|| io::Error::other("Recovered Cursor turn has no run ID."))?;
         let request_id = match note.request {
             Some(RequestId::Number(n)) => u64::try_from(n).ok(),
@@ -563,7 +550,7 @@ impl Actor {
         w.next_run = run.saturating_add(1);
         let started = projection.started();
         let mut note = Metadata::new();
-        note.insert("turns".into(), json!({ &agent_id: { "session": self.session_id, "turn": run.to_string(), "from": from_seq } }));
+        note.insert("turns".into(),json!({&agent_id:{"session":self.session_id,"turn":prompt.id,"from":from_seq,"state":{"cursorRun":run,"model":model}}}));
         w.rpc.note(note).await;
 
         let params = json!({ "agent": agent_id, "run": run, "message": message, "options": { "model": selection, "mode": "agent" } });
@@ -889,8 +876,15 @@ impl Actor {
     }
 
     async fn prepare_replacement(&mut self) -> io::Result<()> {
-        if let (Some(w), Some(live)) = (self.worker.as_ref(), self.live.as_ref()) {
-            let _ = w.rpc.prepare(live.from_seq).await;
+        if let (Some(w), Some(live)) = (self.worker.as_ref(), self.live.as_mut()) {
+            if !w.rpc.prepare(live.from_seq).await {
+                return Err(io::Error::other(
+                    "Cursor's turn no longer fits in the holder journal.",
+                ));
+            }
+            for (_, child) in live.children.drain() {
+                child.handle.detach().await;
+            }
             self.handed_over.push(live.sink.clone());
         }
         Ok(())
@@ -1013,7 +1007,6 @@ impl Actor {
             .map(|w| w.rpc.stderr())
             .unwrap_or_default();
         self.worker = None;
-        self.idle_at = None;
         let Some(mut live) = self.live.take() else {
             return;
         };
@@ -1045,8 +1038,6 @@ impl Actor {
     async fn after_turn_ended(&mut self) {
         if self.worker.as_ref().is_some_and(|w| w.outdated) {
             self.stop_worker().await;
-        } else if self.worker.is_some() {
-            self.idle_at = Some(Instant::now() + WORKER_IDLE);
         }
     }
 
@@ -1059,7 +1050,6 @@ impl Actor {
     }
 
     async fn stop_worker(&mut self) {
-        self.idle_at = None;
         if let Some(w) = self.worker.take() {
             if let Some(id) = &w.agent_id {
                 let _ = w

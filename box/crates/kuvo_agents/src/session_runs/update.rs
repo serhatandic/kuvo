@@ -1,16 +1,12 @@
 //! Through a resident update: what the resident being replaced hands to the
 //! next, and how the next takes up the turns its agents went on with.
 
-use kuvo_os::timer_fires::{self, Timer};
 use super::{Doing, Service, State};
 use crate::{
-    accounts::Provider,
-    live_asks::AskKey,
-    permissions::Allowance,
-    runtime::AdoptedTurn,
-    session::TurnKind,
-    turn_setup::turn_setup,
+    accounts::Provider, live_asks::AskKey, permissions::Allowance, runtime::AdoptedTurn,
+    session::TurnKind, turn_setup::turn_setup,
 };
+use kuvo_os::timer_fires::{self, Timer};
 use kuvo_store::files;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -34,6 +30,20 @@ const FORMAT: &str = "kuvo-agents-handover/1";
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Handover {
     pub sessions: BTreeMap<String, HandedTurn>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub children: BTreeMap<String, HandedChildren>,
+}
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct HandedChildren {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asks: Vec<ChildAsk>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub always: Vec<Allowance>,
+}
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct ChildAsk {
+    turn: String,
+    id: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -98,12 +108,15 @@ pub(super) type Restorings = watch::Sender<BTreeMap<String, Restoring>>;
 
 /// What the handover says each adopted turn was asking: a client's read
 /// waits for those from the start, before the turns are taken up.
-pub(super) fn expected_asks(update: &Update) -> BTreeMap<String, Restoring> {
+pub(super) fn expected_asks(
+    update: &Update,
+    store: &crate::session_store::SessionStore,
+) -> BTreeMap<String, Restoring> {
     let Some(handover) = &update.handover else {
         return BTreeMap::new();
     };
     let until = Instant::now() + ASK_REPLAY;
-    update
+    let mut restoring: BTreeMap<_, _> = update
         .adopted
         .iter()
         .filter_map(|adopted| {
@@ -124,7 +137,50 @@ pub(super) fn expected_asks(update: &Update) -> BTreeMap<String, Restoring> {
                 .collect();
             Some((session.clone(), Restoring { asks, until }))
         })
-        .collect()
+        .collect();
+    for (parent, children) in &handover.children {
+        if children.asks.is_empty() || store.background().children_of(parent).is_empty() {
+            continue;
+        }
+        let entry = restoring
+            .entry(parent.clone())
+            .or_insert_with(|| Restoring {
+                asks: BTreeSet::new(),
+                until,
+            });
+        entry.asks.extend(children.asks.iter().map(|ask| AskKey {
+            session: parent.clone(),
+            turn: ask.turn.clone(),
+            id: ask.id.clone(),
+        }));
+    }
+    restoring
+}
+
+pub(super) fn restore_allowances(
+    update: &Update,
+    store: &crate::session_store::SessionStore,
+    asks: &crate::live_asks::LiveAsks,
+) {
+    let Some(handover) = &update.handover else {
+        return;
+    };
+    for adopted in &update.adopted {
+        if let Some(saved) = handover
+            .sessions
+            .get(&adopted.note.session)
+            .filter(|saved| Some(saved.turn.as_str()) == adopted.note.turn.as_deref())
+        {
+            asks.remembered(&adopted.note.session)
+                .send_replace(saved.always.clone());
+        }
+    }
+    for (parent, children) in &handover.children {
+        if !children.always.is_empty() && !store.background().children_of(parent).is_empty() {
+            asks.remembered(parent)
+                .send_replace(children.always.clone());
+        }
+    }
 }
 
 impl Service {
@@ -133,16 +189,19 @@ impl Service {
     /// sending nothing new. One whose conversation is gone or has moved on
     /// is let go of. The conversations taken up.
     pub(super) async fn take_up(&self, state: &mut State, update: Update) -> BTreeSet<String> {
-        let handover = update.handover.unwrap_or_default();
         let roster = self.agents.roster();
         let mut resumed = BTreeSet::new();
         for adopted in update.adopted {
-            let Some(turn) = adopted.note.turn.clone() else {
-                continue;
-            };
             let session = adopted.note.session.clone();
-            let setup = match self.resumable(&session, &turn, &adopted.provider).await {
-                Some((folder, header)) if !resumed.contains(&session) => turn_setup(
+            let resumed_turn = self
+                .resumable(&session, &adopted.note, &adopted.provider)
+                .await;
+            let turn = resumed_turn
+                .as_ref()
+                .map(|(_, _, turn)| turn.clone())
+                .unwrap_or_default();
+            let setup = match resumed_turn {
+                Some((folder, header, _)) if !resumed.contains(&session) => turn_setup(
                     &self.settings.home,
                     folder,
                     &header,
@@ -165,29 +224,13 @@ impl Service {
                 continue;
             };
             input.model.provider = adopted.provider.to_string();
-            if let Some(handed) = handover
-                .sessions
-                .get(&session)
-                .filter(|handed| handed.turn == turn)
-            {
-                state
-                    .approvals
-                    .insert(session.clone(), watch::channel(handed.always.clone()).0);
-            }
             let conversation = state.conversation(&session);
-            conversation.doing = Doing::Starting {
-                stop: false,
-                id: turn.clone(),
-            };
             conversation.recovered = Some(adopted);
             self.spawn_start(state, session.clone(), input, policy, None, None, None);
             resumed.insert(session);
         }
         if !self.restoring.borrow().is_empty() {
-            tokio::spawn(follow_replays(
-                self.restoring.clone(),
-                self.asks.pending(),
-            ));
+            tokio::spawn(follow_replays(self.restoring.clone(), self.asks.pending()));
         }
         resumed
     }
@@ -197,27 +240,54 @@ impl Service {
     async fn resumable(
         &self,
         session: &str,
-        turn: &str,
+        note: &crate::hold::TurnNote,
         provider: &Provider,
-    ) -> Option<(PathBuf, Map<String, Value>)> {
+    ) -> Option<(PathBuf, Map<String, Value>, String)> {
         let header = self.store.read(session).await.ok()??;
         let folder = header.directory().map(PathBuf::from)?;
-        let fields = header.into_fields();
-        // (One of OpenCode's models runs on its one account: `Provider::of_model`.)
-        let runs_on = fields
-            .get("model")
-            .and_then(|model| model.get("providerID"))
-            .and_then(Value::as_str)
-            .and_then(Provider::of_model);
-        if fields.get("parentID").is_some_and(|parent| !parent.is_null())
-            || runs_on.as_ref() != Some(provider)
+        let mut fields = header.into_fields();
+        if fields
+            .get("parentID")
+            .is_some_and(|parent| !parent.is_null())
         {
             return None;
         }
         let open = self.store.open_turn(session).await.ok()??;
-        let began = open.start["id"].as_str() == Some(turn)
-            && matches!(open.start["type"].as_str(), Some("user" | "synthetic"));
-        began.then_some((folder, fields))
+        let turn = open.start["id"].as_str()?.to_owned();
+        let old_cursor = provider.kind == crate::accounts::AgentKind::Cursor
+            && note
+                .turn
+                .as_deref()
+                .is_some_and(|turn| turn.parse::<u64>().is_ok());
+        if (!old_cursor && note.turn.as_deref() != Some(&turn))
+            || !matches!(open.start["type"].as_str(), Some("user" | "synthetic"))
+        {
+            return None;
+        }
+        // Its maker and model are the ones that accepted this prompt, not the selected model for
+        // the next turn. Older holder records can use the actual step they already reported.
+        // (One of OpenCode's models runs on its one account: `Provider::of_model`.)
+        let fits = |model: &Value| {
+            model["providerID"].as_str().and_then(Provider::of_model).as_ref() == Some(provider)
+                && model["id"].as_str().is_some_and(|id| !id.is_empty())
+        };
+        let model = note
+            .state
+            .as_ref()
+            .and_then(|state| state.get("model"))
+            .filter(|model| fits(model))
+            .or_else(|| {
+                open.rows
+                    .iter()
+                    .rev()
+                    .filter(|row| row["type"] == "assistant")
+                    .filter_map(|row| row.get("model"))
+                    .find(|model| fits(model))
+            })
+            .or_else(|| fields.get("model").filter(|model| fits(model)))?
+            .clone();
+        fields.insert("model".into(), model);
+        Some((folder, fields, turn))
     }
 
     /// A recovered turn that didn't go on after all: its agent is let go of.
@@ -256,8 +326,16 @@ impl Service {
             .iter()
             .filter(|(_, conversation)| !matches!(conversation.doing, Doing::Idle))
             .map(|(session, conversation)| {
-                let handing = conversation.handing.keys().cloned().collect::<BTreeSet<_>>();
-                (session.clone(), conversation.doing.live().map(|live| live.id.clone()), handing)
+                let handing = conversation
+                    .handing
+                    .keys()
+                    .cloned()
+                    .collect::<BTreeSet<_>>();
+                (
+                    session.clone(),
+                    conversation.doing.live().map(|live| live.id.clone()),
+                    handing,
+                )
             })
             .collect::<Vec<_>>();
         for (session, turn, handing) in busy {
@@ -267,11 +345,7 @@ impl Service {
                     .filter(|key| key.session == session && key.turn == turn)
                     .map(|key| key.id.clone())
                     .collect();
-                let always = state
-                    .approvals
-                    .get(&session)
-                    .map(|approvals| approvals.borrow().clone())
-                    .unwrap_or_default();
+                let always = self.asks.saved_allowances(&session);
                 handover
                     .sessions
                     .insert(session, HandedTurn { turn, asks, always });
@@ -295,6 +369,30 @@ impl Service {
                 .await;
             if let Err(error) = kept {
                 eprintln!("Kuvo could not keep what waits in {session}: {error}");
+            }
+        }
+        for parent in self.store.background().child_parents() {
+            let turn = handover
+                .sessions
+                .get(&parent)
+                .map(|handed| handed.turn.as_str());
+            let asks = pending
+                .keys()
+                .filter(|key| key.session == parent && Some(key.turn.as_str()) != turn)
+                .map(|key| ChildAsk {
+                    turn: key.turn.clone(),
+                    id: key.id.clone(),
+                })
+                .collect::<Vec<_>>();
+            let always = if turn.is_none() {
+                self.asks.saved_allowances(&parent)
+            } else {
+                vec![]
+            };
+            if !asks.is_empty() || !always.is_empty() {
+                handover
+                    .children
+                    .insert(parent, HandedChildren { asks, always });
             }
         }
         handover

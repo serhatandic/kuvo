@@ -1210,22 +1210,32 @@ test("a project page grows in steps and keeps its running conversations first", 
   here.agents.seed("ses_pageChild", { title: "Subagent", directory: folder, parent: day(80), updated: 5, messages: finished(5) });
   here.agents.seed("ses_quietChild", { title: "Subagent", directory: folder, parent: day(80), updated: 20, messages: finished(20) });
   here.agents.script("Keep busy", [said("Working"), "hang"]);
-  const record = await here.start().ready();
+  const started = here.start();
+  const record = await started.ready();
+  const call = async (method, route, body) => {
+    try { return await request(record, method, route, body, desktop); }
+    catch (error) { throw new Error(`${method} ${route}: ${error.message}\n${started.log()}`, { cause: error }); }
+  };
   const busy = async id => {
-    const sent = await request(record, "POST", `kuvo/sessions/${id}/send`, { id: "msg_busy" + id.slice(-2), words: "Keep busy", delivery: "steer" }, desktop);
+    const sent = await call("POST", `kuvo/sessions/${id}/send`, { id: "msg_busy" + id.slice(-2), words: "Keep busy", delivery: "steer" });
     assert.equal(sent.status, 200, sent.text);
   };
   await busy(day(1));
+  let latest;
   const read = await until(async () => {
-    const result = await request(record, "GET", "kuvo/sessions/list", undefined, desktop);
+    const result = await call("GET", "kuvo/sessions/list");
+    latest = { status: result.status, total: result.json?.projects?.[folder]?.total ?? null,
+      running: result.json?.sessions?.[day(1)]?.running ?? null,
+      projectCount: Object.keys(result.json?.projects ?? {}).length,
+      sessionCount: Object.keys(result.json?.sessions ?? {}).length };
     return result.status === 200 && result.json.projects?.[folder]?.total === 80 && result.json.sessions?.[day(1)]?.running && result.json;
-  }, "The resident did not file the project conversations.", 20000, 80);
+  }, () => `The resident did not file the project conversations: ${JSON.stringify(latest)}\n${started.log()}`, 20000, 80);
   const project = read.projects[folder];
   assert.deepEqual(project.shown, [day(1), day(80), day(79), day(78), day(77), day(76)]);
   assert.deepEqual(new Set(read.sessions[day(80)].subagents), new Set(["ses_quietChild", "ses_pageChild"]));
-  const page = cursor => request(record, "GET", "kuvo/sessions/page?" +
-    new URLSearchParams({ project: folder, ...(cursor ? { cursor } : {}) }), undefined, desktop);
-  assert.equal((await request(record, "GET", "kuvo/sessions/page", undefined, desktop)).status, 400);
+  const page = cursor => call("GET", "kuvo/sessions/page?" +
+    new URLSearchParams({ project: folder, ...(cursor ? { cursor } : {}) }));
+  assert.equal((await call("GET", "kuvo/sessions/page")).status, 400);
   assert.equal((await page("s7.zz")).status, 400);
   assert.equal((await page()).json.sessions.length, 6);
   let more = project.more;
@@ -1238,7 +1248,7 @@ test("a project page grows in steps and keeps its running conversations first", 
     more = response.json.more;
     assert.equal(more?.count ?? null, next);
   }
-  assert.equal((await request(record, "POST", `kuvo/sessions/${day(1)}/stop`, undefined, desktop)).status, 200);
+  assert.equal((await call("POST", `kuvo/sessions/${day(1)}/stop`)).status, 200);
   await busy(day(30));
   const changed = await until(async () => {
     const response = await page(project.more.cursor);

@@ -562,8 +562,12 @@ impl Runner {
                 let message =
                     Self::new_message(text, Kind::Message, None, named).map_err(unavailable)?;
                 self.append(message.clone()).map_err(unavailable)?;
+                // Only steer a turn that existed before this message. A new
+                // remote turn already receives it in the initial prompt.
+                let ongoing = self.turn.as_ref().map(|turn| turn.generation);
                 self.begin(false);
                 if let Some(turn) = &self.turn
+                    && ongoing == Some(turn.generation)
                     && !turn.cancel.is_cancelled()
                     && turn.split.is_none()
                     && !turn.wrap_up
@@ -582,6 +586,7 @@ impl Runner {
                     network.steer(remote.key, &remote.id, text, message.id.clone());
                 }
                 if let Some(turn) = &self.turn
+                    && ongoing == Some(turn.generation)
                     && !turn.cancel.is_cancelled()
                     && turn.remote.is_none()
                     && turn.split.is_none()
@@ -840,6 +845,24 @@ impl Runner {
             && let Some(network) = self.network.clone()
             && let Some(peer) = network.bot(&bot)
         {
+            if !peer.takes_seats {
+                if let Ok(note) = Self::new_message(
+                    format!(
+                        "{} is on {}, which needs an update to take part.",
+                        peer.name, peer.computer
+                    ),
+                    Kind::Note,
+                    None,
+                    None,
+                ) {
+                    let _ = self.append(note);
+                }
+                if let Some(discussion) = &mut self.discussion {
+                    discussion.answered(&bot, guest, Outcome::Absent);
+                }
+                self.next();
+                return;
+            }
             self.launch_remote(peer, guest, wrap_up, split, _guest_of, network);
             return;
         }
@@ -1681,6 +1704,12 @@ impl Runner {
         if let Some(network) = self.network.clone()
             && let Some(peer) = network.bot(&task.bot)
         {
+            if !peer.takes_seats {
+                return Err(io::Error::other(format!(
+                    "{} needs an update to take part",
+                    peer.computer
+                )));
+            }
             if let Some(part) = self.task_mut(wrap_up, id) {
                 part.prompt = Some(format!("peer:{}", kuvo_wire::keys::encode(&peer.key)));
             }

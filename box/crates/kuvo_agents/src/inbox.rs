@@ -136,6 +136,19 @@ impl Input {
         }
     }
 
+    /// An app carry-on note waits for the next turn (the app may Stop with
+    /// resume after selecting a model). A parent's relayed child message is
+    /// allowed into its active turn, as is an ordinary message.
+    pub(crate) fn can_steer_now(&self) -> bool {
+        self.synthetic.as_ref().is_none_or(|note| {
+            note.metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get("kuvo"))
+                .and_then(|kuvo| kuvo["relayedTo"].as_str())
+                .is_some()
+        })
+    }
+
     pub fn is_compaction(&self) -> bool {
         self.other.get("compact").and_then(Value::as_bool) == Some(true)
     }

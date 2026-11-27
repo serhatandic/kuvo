@@ -50,6 +50,8 @@ pub(super) struct Forward {
     store: Store,
     owners: ownership::Handle,
     relay: Option<RelayHandle>,
+    /// Held while an operation a client named is bound to its change (TypeScript's scope lock).
+    pins: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
 impl Forward {
@@ -58,6 +60,7 @@ impl Forward {
             store,
             owners,
             relay,
+            pins: Default::default(),
         }
     }
 
@@ -143,7 +146,7 @@ impl Forward {
             computer,
             Outgoing {
                 item: path.into(),
-                named: None,
+                named: Some("This record".into()),
                 method: Method::Post,
                 action: None,
                 area: Some("ownership".into()),
@@ -362,8 +365,6 @@ impl Forward {
             )
         };
         // A paired device's change goes with its grant, and only as a replay of what was decided
-        // once the device lost access here.
-        // A paired device's change goes with its grant, and only as a replay of what was decided
         // once the device lost access here. Each send is new mail, as the keeper may not have taken
         // the last one in yet (it was still checking the device).
         let (mails, scoped) = match &device {
@@ -382,7 +383,8 @@ impl Forward {
             let to = spool.to.clone();
             let listed_by = view.roster.here.map(|key| kuvo_wire::keys::encode(&key)).unwrap_or_default();
             let act = serde_json::to_value(&spool.act).map_err(internal)?;
-            let pinned = tokio::task::spawn_blocking(move || scoped::pin(&run, &grant, &to, &listed_by, act))
+            let pins = self.pins.clone();
+            let pinned = tokio::task::spawn_blocking(move || scoped::pin(&run, &pins, &grant, &to, &listed_by, act))
                 .await
                 .map_err(internal)?
                 .map_err(|_| failed(StatusCode::SERVICE_UNAVAILABLE, format!("{} couldn't send it to {display}. Try again in a moment.", view.roster.name)))?;
@@ -469,27 +471,43 @@ impl kuvo_services::settings::ArchiveForward for Forward {
         session: &'a str,
         action: &'a str,
         revision: &'a str,
-        caller: &'a kuvo_server::Caller,
+        request: &'a kuvo_server::DispatchRequest,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Refusal>> + Send + 'a>> {
         Box::pin(async move {
-            if !matches!(caller, kuvo_server::Caller::Local(_)) {
-                return Err(Refusal::new(
-                    StatusCode::CONFLICT,
-                    format!(
-                        "Open this record on {} to change it.",
-                        computer["name"].as_str().unwrap_or_default()
-                    ),
-                ));
-            }
-            self.owner_write(
+            let refused = |message: String| Err(Refusal::new(StatusCode::CONFLICT, message));
+            // A paired device's change goes on with its grant (TypeScript `sendOwnerWrite`).
+            let device = match &request.caller {
+                kuvo_server::Caller::Local(_) => None,
+                caller => {
+                    let Some(pairing) = caller.pairing().filter(|pairing| pairing.is_current()) else {
+                        return refused(format!("Open this record on {} to change it.", computer["name"].as_str().unwrap_or_default()));
+                    };
+                    let body = serde_json::from_slice(&request.body).ok();
+                    let setup = self.owners.work_queue_destination(peer).ok().map(|(_, setup, _)| setup);
+                    let (Some(setup), Ok(operation)) = (setup, scoped::operation(&request.headers, body.as_ref())) else {
+                        return refused(scoped::NO_GRANT.into());
+                    };
+                    Some(scoped::Device { setup, key: pairing.key, pairing: pairing.id.clone(), operation })
+                }
+            };
+            self.request(
                 peer,
-                computer,
-                &format!("kuvo/peer-archive/{session}/{action}"),
-                json!({"was":revision}),
+                computer.clone(),
+                Outgoing {
+                    item: format!("kuvo/peer-archive/{session}/{action}"),
+                    named: Some("This record".into()),
+                    method: Method::Post,
+                    action: None,
+                    area: Some("ownership".into()),
+                    body: Some(json!({"value":{"was":revision}})),
+                    id: None,
+                    agent: None,
+                    released: false,
+                    device,
+                },
             )
             .await?;
             Ok(())
         })
     }
 }
-

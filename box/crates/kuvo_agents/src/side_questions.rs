@@ -101,12 +101,24 @@ impl Question {
             "id": self.id, "session": self.session, "question": self.question,
             "state": self.state, "asked": self.asked,
         });
-        if let Some(thread) = &self.thread { shown["thread"] = json!(thread); }
-        if let Some(model) = &self.model { shown["model"] = json!(model); }
-        if !self.files.is_empty() { shown["files"] = json!(self.files); }
-        if let Some(answer) = &self.answer { shown["answer"] = json!(answer); }
-        if let Some(error) = &self.error { shown["error"] = json!(error); }
-        if let Some(answered) = self.answered { shown["answered"] = json!(answered); }
+        if let Some(thread) = &self.thread {
+            shown["thread"] = json!(thread);
+        }
+        if let Some(model) = &self.model {
+            shown["model"] = json!(model);
+        }
+        if !self.files.is_empty() {
+            shown["files"] = json!(self.files);
+        }
+        if let Some(answer) = &self.answer {
+            shown["answer"] = json!(answer);
+        }
+        if let Some(error) = &self.error {
+            shown["error"] = json!(error);
+        }
+        if let Some(answered) = self.answered {
+            shown["answered"] = json!(answered);
+        }
         shown
     }
 }
@@ -116,8 +128,10 @@ pub struct SideQuestions {
     file: PathBuf,
     store: SessionStore,
     agents: ResidentAgents,
+    auto: crate::custom_auto::Store,
     questions: Arc<Mutex<Vec<Question>>>,
     changed: Arc<watch::Sender<u64>>,
+    stop: tokio_util::sync::CancellationToken,
 }
 
 impl SideQuestions {
@@ -132,28 +146,41 @@ impl SideQuestions {
             .filter_map(|value| serde_json::from_value::<Question>(value).ok())
             .collect();
         let has_saved = !questions.is_empty();
-        let resuming: BTreeSet<_> = questions.iter().filter(|question| question.state == State::Answering).map(|question| question.id.clone()).collect();
+        let resuming: BTreeSet<_> = questions
+            .iter()
+            .filter(|question| question.state == State::Answering)
+            .map(|question| question.id.clone())
+            .collect();
         let service = Self {
             file,
             store,
             agents,
+            auto: crate::custom_auto::Store::new(home),
             questions: Arc::new(Mutex::new(questions)),
             changed: Arc::new(watch::channel(0).0),
+            stop: Default::default(),
         };
         let start = service.clone();
         let mut feed = service.agents.feed().subscribe();
         tokio::spawn(async move {
             // A deleted conversation's questions do not come back on restart.
-            if has_saved && let Ok(headers) = start.store.headers().await
-            {
-                let known: BTreeSet<_> = headers
-                    .into_iter()
-                    .map(|header| header.id().to_owned())
-                    .collect();
-                let mut questions = start.questions.lock().await;
-                let before = questions.len();
-                questions.retain(|question| known.contains(&question.session));
-                if before != questions.len() {
+            if has_saved {
+                let ids = start
+                    .questions
+                    .lock()
+                    .await
+                    .iter()
+                    .map(|question| question.session.clone())
+                    .collect::<BTreeSet<_>>();
+                let mut gone = BTreeSet::new();
+                for id in ids {
+                    if matches!(start.store.read(&id).await, Ok(None)) {
+                        gone.insert(id);
+                    }
+                }
+                if !gone.is_empty() {
+                    let mut questions = start.questions.lock().await;
+                    questions.retain(|question| !gone.contains(&question.session));
                     start.save(&questions).await;
                 }
             }
@@ -169,7 +196,12 @@ impl SideQuestions {
                 start.answer_in_background(question);
             }
             loop {
-                match feed.recv().await {
+                let event = tokio::select! {
+                    biased;
+                    () = start.stop.cancelled() => break,
+                    event = feed.recv() => event,
+                };
+                match event {
                     Ok(event) if event.kind == "session.deleted" => {
                         if let Some(id) = event.data["sessionID"].as_str() {
                             let _ = start.remove(id, None, None).await;
@@ -183,6 +215,12 @@ impl SideQuestions {
         service
     }
 
+    /// An unanswered row remains pending when its resident stops, so the next resident
+    /// resumes it once. A native process ending during shutdown is not an answer failure.
+    pub fn stop(&self) {
+        self.stop.cancel();
+    }
+
     async fn save(&self, questions: &[Question]) {
         let file = self.file.clone();
         let bytes = match serde_json::to_vec(questions) {
@@ -192,7 +230,9 @@ impl SideQuestions {
                 return;
             }
         };
-        let result = tokio::task::spawn_blocking(move || kuvo_store::files::write_atomic(&file, &bytes)).await;
+        let result =
+            tokio::task::spawn_blocking(move || kuvo_store::files::write_atomic(&file, &bytes))
+                .await;
         if let Ok(Err(error)) = result {
             eprintln!("Kuvo could not keep side questions: {error}");
         }
@@ -403,8 +443,15 @@ impl SideQuestions {
     fn answer_in_background(&self, question: Question) {
         let service = self.clone();
         tokio::spawn(async move {
-            let result = service.answer(&question).await;
+            let result = tokio::select! {
+                biased;
+                () = service.stop.cancelled() => return,
+                result = service.answer(&question) => result,
+            };
             let mut questions = service.questions.lock().await;
+            if service.stop.is_cancelled() {
+                return;
+            }
             let Some(kept) = questions
                 .iter_mut()
                 .find(|kept| kept.id == question.id && kept.session == question.session)
@@ -484,27 +531,54 @@ impl SideQuestions {
         }
         prompt.push_str(&format!("\n<question>\n{}\n</question>", question.question));
         let roster = self.agents.roster();
-        let model = question.model.as_ref().unwrap_or(&own);
-        let entry = Provider::of_model(&model.provider).and_then(|provider| roster.find(&provider));
-        if let Some(entry) =
-            entry.filter(|entry| entry.agent.can_generate() && model.provider == own.provider)
-        {
-            return entry.agent.generate(&prompt, Some(&model.native())).await;
-        }
-        if question.model.is_some() {
-            let name = entry
-                .map(|entry| entry.account.kind.display_name())
-                .unwrap_or("That agent");
+        let candidates = if own.provider == "auto" {
+            self.auto
+                .candidates(&own.id, &roster)
+                .await?
+                .into_iter()
+                .map(|entry| entry.model_ref())
+                .collect::<Vec<_>>()
+        } else {
+            vec![own.native()]
+        };
+        let find = |provider: &str| {
+            Provider::of_model(provider).and_then(|provider| roster.find(&provider))
+        };
+        let name = |provider: &str| find(provider).map(|entry| entry.account.kind.display_name());
+        if let Some(model) = &question.model {
+            let allowed = candidates
+                .iter()
+                .any(|candidate| candidate.provider == model.provider);
+            if let Some(entry) =
+                find(&model.provider).filter(|entry| allowed && entry.agent.can_generate())
+            {
+                return entry.agent.generate(&prompt, Some(&model.native())).await;
+            }
             return Err(bad(&format!(
-                "{name} can't answer on {} for this session.",
+                "{} can't answer on {} for this session.",
+                name(&model.provider).unwrap_or("That agent"),
                 model.id
             )));
         }
+        for model in &candidates {
+            if let Some(entry) = find(&model.provider).filter(|entry| entry.agent.can_generate()) {
+                return entry.agent.generate(&prompt, Some(model)).await;
+            }
+        }
+        // Only if none of its own makers offers one-off answers, a different signed-in maker's
+        // small model can answer. Don't ask a maker already considered above again.
         for other in roster
             .all()
             .iter()
             .filter(|entry| entry.agent.can_generate())
         {
+            let provider = other.account.provider();
+            if candidates
+                .iter()
+                .any(|model| Provider::of_model(&model.provider).as_ref() == Some(&provider))
+            {
+                continue;
+            }
             if other
                 .status(false)
                 .await
@@ -515,9 +589,13 @@ impl SideQuestions {
                 return Ok(answer);
             }
         }
-        Err(bad(
-            "This session's agent can't write this outside the conversation, and no other agent you're signed in to can.",
-        ))
+        Err(bad(&format!(
+            "{} can't write this outside the conversation, and no other agent you're signed in to can.",
+            candidates
+                .first()
+                .and_then(|model| name(&model.provider))
+                .unwrap_or("This session's agent")
+        )))
     }
 }
 

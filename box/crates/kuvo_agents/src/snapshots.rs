@@ -268,7 +268,7 @@ impl Snapshots {
         for path in paths
             .iter()
             .take(200)
-            .filter(|path| repo.path(path).is_some())
+            .filter(|path| repo.scoped_path(path).is_some())
         {
             let out = repo
                 .run(
@@ -330,7 +330,7 @@ impl Snapshots {
         let _guard = self.lock(&repo).await;
         let wanted: BTreeSet<_> = paths
             .iter()
-            .filter(|path| repo.path(path).is_some())
+            .filter(|path| repo.scoped_path(path).is_some())
             .map(String::as_str)
             .collect();
         let output = checked(
@@ -359,8 +359,14 @@ impl Snapshots {
         {
             repo.remove(path)?;
         }
-        repo.checkout(tree, there.iter().copied().filter(|path| rules(path)))
-            .await?;
+        // A saved ignore file under a replaced link (or plain file) can only be put
+        // back after that path is removed. Never restore it through the old link.
+        let (rules_now, rules_later): (Vec<_>, Vec<_>) = there
+            .iter()
+            .copied()
+            .filter(|path| rules(path))
+            .partition(|path| repo.path(path).is_some());
+        repo.checkout(tree, rules_now.into_iter()).await?;
         let mut gone: Vec<_> = wanted
             .iter()
             .copied()
@@ -417,8 +423,13 @@ impl Snapshots {
         for path in gone {
             repo.remove(path)?;
         }
-        repo.checkout(tree, there.iter().copied().filter(|path| !rules(path)))
-            .await
+        repo.checkout(
+            tree,
+            rules_later
+                .into_iter()
+                .chain(there.iter().copied().filter(|path| !rules(path))),
+        )
+        .await
     }
 }
 
@@ -447,23 +458,28 @@ impl Repository {
         git(&self.top, args, Some((self, true)), input).await
     }
 
-    /// The path stays in the session's part of the repository. Never traverse
-    /// links or a repository nested there (including a linked worktree).
-    fn path(&self, path: &str) -> Option<PathBuf> {
+    /// A path named by a saved tree must remain inside the conversation's repository scope.
+    fn scoped_path(&self, path: &str) -> Option<PathBuf> {
         let path = Path::new(path);
-        if !path.starts_with(&self.prefix) || !path.components().all(|part| matches!(part, Component::Normal(name) if !name.eq_ignore_ascii_case(".git"))) {
+        if !path.starts_with(&self.prefix)
+            || !path.components().all(|part| matches!(part, Component::Normal(name) if !name.eq_ignore_ascii_case(".git")))
+        {
             return None;
         }
         let target = self.top.join(path);
-        if target == self.top {
-            return None;
-        }
+        (target != self.top).then_some(target)
+    }
+
+    /// Before physically changing a path, never traverse a link, a plain file or a nested
+    /// repository. A replaced parent may be removed first and then checked again.
+    fn path(&self, path: &str) -> Option<PathBuf> {
+        let target = self.scoped_path(path)?;
         for parent in target
             .ancestors()
             .skip(1)
             .take_while(|parent| *parent != self.top)
         {
-            if std::fs::symlink_metadata(parent).is_ok_and(|meta| meta.file_type().is_symlink())
+            if std::fs::symlink_metadata(parent).is_ok_and(|meta| !meta.is_dir())
                 || parent.join(".git").symlink_metadata().is_ok()
             {
                 return None;

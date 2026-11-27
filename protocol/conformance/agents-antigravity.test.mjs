@@ -5,9 +5,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { boxBinary, request, until, write } from "./adapter.mjs";
-import { answerSessionAsk, askFirst, assertCommandCard, assertMatch, headers, idles, sessionAsks, texts, toolCalls } from "./claude.mjs";
-import { providers, scriptedAcp } from "./acp.mjs";
+import { boxBinary, boxCommand, isolatedEnv, localRelay, privateHome, request, scratch, until, write } from "./adapter.mjs";
+import { answerSessionAsk, askFirst, assertCommandCard, assertMatch, headers, idles, sessionAsks, texts, toolCalls, keptListener, stopFixtureHolders, stopPids, transcript, twoReleases } from "./claude.mjs";
+import { providers, scriptedAcp, standInAcp, seedAgyAuth, seedAcpSession } from "./acp.mjs";
 
 const provider = providers.agy;
 const oauth = `kuvo/agents/api/integration/${provider}/connect/oauth`;
@@ -264,4 +264,55 @@ describe("Antigravity's turns", { skip }, () => {
     const brain = path.join(acp.home, "agents", "antigravity", "profile", "antigravity-acp", "brain");
     assert.equal(fs.existsSync(brain) ? fs.readdirSync(brain).length : 0, 0);
   });
+});
+
+test("Antigravity's record children and parent finish once through a resident replacement", {timeout:120000}, async t => {
+  const binary=boxBinary();if(binary.typescript){t.skip("The keeper's turn adoption is Rust-to-Rust.");return;}
+  const root=scratch(), home=path.join(root,"box"), relay=await localRelay();
+  const parent="ses_agyRecordKept",childNative="fixture-kept-child",route="kuvo/agents/api/session/"+parent;
+  let keeper;const residents=[];
+  try {
+    privateHome(home);const base=isolatedEnv(root),bin=standInAcp(base.HOME,["agy"]);
+    const system=process.platform==="win32"?[path.join(base.SystemRoot,"System32"),path.dirname(binary.file)]:["/usr/bin:/bin"];
+    const env={...base,KUVO_TEST_PATH_ONLY:"1",KUVO_SANDBOX:"off",KUVO_ACP_ROOT:base.HOME,PATH:[bin,...system].join(path.delimiter)};
+    write(path.join(home,"folder-version.json"),'{"version":23}\n');
+    write(path.join(home,"box","opencode.json"),"{}\n");
+    seedAgyAuth(home);seedAcpSession(home,parent,providers.agy);
+    const chunk=text=>({update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}});
+    write(path.join(base.HOME,"acp-script.json"),JSON.stringify({"Keep a worker":[chunk("Worker starting."),{until:"agy-after-tool"},chunk("Parent continuing."),{until:"agy-finish-parent"},chunk("Parent done.")]}));
+    const brain=path.join(home,"agents","antigravity","profile","antigravity-acp","brain");
+    const record=(id,steps)=>write(path.join(brain,id,".system_generated","logs","transcript.jsonl"),steps.map((step,index)=>JSON.stringify({step_index:index,status:"DONE",...step})).join("\n")+"\n");
+    const {old,next,control}=twoReleases(binary,home,env,relay);
+    const heard=()=>{try{return fs.readFileSync(path.join(base.HOME,"acp-heard.jsonl"),"utf8").trim().split("\n").map(JSON.parse);}catch{return[];}};
+    try{
+      await control(["select",old]);keeper=boxCommand(binary,home,env,relay,["keep"]);
+      const first=await keptListener(home,keeper);residents.push(first.pid);
+      const prompt=await request(first,"POST",route+"/prompt",{id:"msg_agyKeepWorker",text:"Keep a worker"},headers);assert.equal(prompt.status,200,prompt.text);
+      const native=await until(()=>heard().find(row=>row.message?.method==="session/prompt")?.message?.params?.sessionId,()=>keeper.log(),30000);
+      await until(async()=>texts(await transcript(first,route)).join("").includes("Worker starting."),()=>keeper.log(),30000);
+      const childSteps=[{type:"SYSTEM_MESSAGE",content:"Check the notes."},{type:"PLANNER_RESPONSE",content:"Before update."},{type:"PLANNER_RESPONSE",tool_calls:[{name:"run_command",args:{CommandLine:'"ls"'}}]},{type:"GENERIC",status:"RUNNING",content:"Running…"}];
+      record(childNative,childSteps);
+      record(native,[{type:"USER_INPUT",content:"Keep a worker"},{type:"PLANNER_RESPONSE",tool_calls:[{name:"invoke_subagent",args:{Subagents:[{Role:"Reader",TypeName:"self",Prompt:"Check the notes."}]}}]},{type:"INVOKE_SUBAGENT",content:'Created the following subagents: [{"conversationId":"fixture-kept-child"}]'}]);
+      const child=await until(async()=>toolCalls(await transcript(first,route)).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID,()=>keeper.log(),30000);
+      const childRoute="kuvo/agents/api/session/"+child;
+      await until(async()=>toolCalls(await transcript(first,childRoute)).some(tool=>tool.name==="shell"),()=>keeper.log(),30000);
+      write(path.join(base.HOME,"agy-after-tool"),"");
+      await until(async()=>texts(await transcript(first,route)).join("").includes("Parent continuing."),()=>keeper.log(),30000);
+      await control(["select",next]);const second=await keptListener(home,keeper,first.pid);residents.push(second.pid);
+      let active, observed;
+      await until(async()=>{active=await request(second,"GET","kuvo/agents/api/session/active",undefined,headers);observed=await transcript(second,childRoute);return active.json?.data?.[parent]&&active.json?.data?.[child];},()=>["The replacement did not adopt the record child.",JSON.stringify(active?.json),JSON.stringify(observed),keeper.log()].join("\n"),30000);
+      assert.equal((await transcript(second,childRoute)).filter(row=>row.type==="idle").length,0);
+      record(childNative,[...childSteps.slice(0,-1),{type:"GENERIC",content:"Completed At: y\nOne file."},{type:"PLANNER_RESPONSE",content:"After update."}]);
+      const childRows=await until(async()=>{const rows=await transcript(second,childRoute);return rows.at(-1)?.outcome==="succeeded"&&rows;},()=>keeper.log(),30000);
+      assert.deepEqual(texts(childRows),["Before update.","After update."]);
+      assert.equal(childRows.filter(row=>row.type==="user").length,1);
+      assert.equal(childRows.filter(row=>row.type==="idle").length,1);
+      assert.equal(toolCalls(childRows).filter(tool=>tool.name==="shell").length,1);
+      write(path.join(base.HOME,"agy-finish-parent"),"");
+      const final=await until(async()=>{const rows=await transcript(second,route);return rows.at(-1)?.outcome==="succeeded"&&rows;},()=>keeper.log(),30000);
+      assert.match(texts(final).join(""),/Worker starting\..*Parent continuing\..*Parent done\./s);
+      const links=toolCalls(final).filter(tool=>tool.name==="subagent");assert.equal(links.length,1);assert.equal(links[0].state.metadata.sessionID,child);
+      assert.equal(heard().filter(row=>row.message?.method==="session/prompt").length,1);
+    }finally{await control(["off"]);}
+  }finally{await keeper?.stop();await stopPids(residents);await stopFixtureHolders(home);await relay.close();fs.rmSync(root,{recursive:true,force:true,maxRetries:5});}
 });

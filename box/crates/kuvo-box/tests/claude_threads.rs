@@ -631,7 +631,8 @@ impl TurnSink for Sink {
             Ok(())
         })
     }
-
+}
+impl kuvo_agents::session::AskSink for Sink {
     fn preflight(&self, ask: PermissionAsk, _: bool) -> AdapterCall<'_, Preflight> {
         Box::pin(async move {
             if ask.id == "old-hook" {

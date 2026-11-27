@@ -21,6 +21,7 @@ pub mod opencode;
 pub mod permissions;
 mod pictures;
 pub mod program_updates;
+mod process_users;
 pub mod resident;
 pub mod roster;
 pub mod rpc;

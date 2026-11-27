@@ -260,6 +260,11 @@ impl BotEngine {
         self.engine.agent_sessions.is_some()
     }
 
+    /// Whether the coding agent needs its account signed in, from a local check.
+    pub async fn signed_out_agent(&self, provider: &str) -> Option<String> {
+        self.engine.agent_models.as_ref()?.signed_out_name(provider).await.ok()?
+    }
+
     /// The models the coding agents run here, as the picker lists them; none where they can't
     /// say.
     pub async fn agent_models(&self) -> Vec<Value> {

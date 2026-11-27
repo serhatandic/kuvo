@@ -3,6 +3,12 @@
 // engine path and the OpenCode agent can be run on the same turns, byte for byte. Live proofs run a
 // real model too; this one only makes the deterministic comparisons possible.
 import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import assert from "node:assert/strict";
+import { boxCommand, until } from "./adapter.mjs";
+import { twoReleases, keptListener } from "./claude.mjs";
 
 export const STAND_IN = { providerID: "standin", id: "scripted" };
 
@@ -87,4 +93,65 @@ export async function standInModel(script = []) {
     get stopped() { return counts.stopped; },
     close: () => { server.closeAllConnections?.(); return new Promise(resolve => server.close(resolve)); },
   };
+}
+
+// The server is not an agent holder. Capture its PID before stopping the resident, and
+// report only fixture-owned processes (names/PIDs, no command lines) on native Windows.
+export function opencodePid(home) {
+  try {
+    const record = JSON.parse(fs.readFileSync(path.join(home, "run", "agents", "opencode", "server.json"), "utf8"));
+    return Number.isInteger(record.pid) ? record.pid : undefined;
+  } catch { return undefined; }
+}
+
+export function opencodeExitDump(root, pid) {
+  if (process.platform !== "win32") return pid ? `OpenCode server PID before stop: ${pid}` : "No recorded OpenCode server.";
+  try {
+    const powershell = path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const raw = execFileSync(powershell, ["-NoProfile", "-NonInteractive", "-Command",
+      "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress"],
+      { encoding: "utf8", timeout: 10000, windowsHide: true });
+    const answer = JSON.parse(raw);
+    const rows = Array.isArray(answer) ? answer : [answer];
+    const folder = root.toLowerCase(), ids = new Set(pid ? [pid] : []);
+    for (const row of rows) {
+      if (row.ExecutablePath?.toLowerCase().startsWith(folder + path.sep) ||
+          row.CommandLine?.toLowerCase().includes(folder)) ids.add(row.ProcessId);
+    }
+    for (;;) {
+      const count = ids.size;
+      for (const row of rows) if (ids.has(row.ParentProcessId)) ids.add(row.ProcessId);
+      if (ids.size === count) break;
+    }
+    const remaining = rows.filter(row => ids.has(row.ProcessId))
+      .map(row => ({ name: row.Name, pid: row.ProcessId, parent: row.ParentProcessId }));
+    return `OpenCode server PID before stop: ${pid ?? "not recorded"}; fixture processes after stop: ${JSON.stringify(remaining)}`;
+  } catch (error) {
+    return `Could not read fixture process list: ${error.message}; OpenCode server PID before stop: ${pid ?? "not recorded"}`;
+  }
+}
+
+// A normal Windows shutdown goes through its real keeper. TerminateProcess on
+// an unsupervised resident is a crash: recoverable OpenCode is left for its successor.
+export async function keptOpenCode({ binary, home, env, relay }) {
+  const { old, control } = twoReleases(binary, home, env, relay);
+  await control(["select", old]);
+  const keeper = boxCommand(binary, home, env, relay, ["keep"]);
+  return {
+    ready: () => keptListener(home, keeper),
+    log: keeper.log,
+    async stop() {
+      await control(["off"]);
+      await until(() => keeper.child.exitCode !== null || keeper.child.signalCode !== null,
+        () => "Keeper did not stop its resident: " + keeper.log(), 30000);
+      const exit = await keeper.exited;
+      assert.equal(exit.code, 0, keeper.log());
+    },
+  };
+}
+
+export function assertOpenCodeStopped(dump) {
+  if (process.platform !== "win32") return;
+  assert.match(dump, /fixture processes after stop:/, dump);
+  assert.doesNotMatch(dump, /"name":"(?:opencode|conhost)\.exe"/i, dump);
 }

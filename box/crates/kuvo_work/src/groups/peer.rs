@@ -30,6 +30,35 @@ const REPORT_LIMIT: usize = 64_000;
 const RETRY: Duration = Duration::from_secs(15);
 const AWAY: Duration = Duration::from_secs(45);
 const HEARTBEAT: Duration = Duration::from_secs(5);
+const ACTIVITY_EVERY: Duration = Duration::from_millis(1500);
+
+/// A busy seat can change its activity more often than the host needs it.
+/// Send the first change immediately, then keep only the newest pending one.
+#[derive(Default)]
+struct ActivityPace {
+    last: Option<tokio::time::Instant>,
+    latest: Option<Vec<Value>>,
+}
+impl ActivityPace {
+    fn offer(&mut self, activity: Vec<Value>, now: tokio::time::Instant) -> Option<Vec<Value>> {
+        self.latest = Some(activity);
+        self.take(now)
+    }
+
+    fn due(&self) -> Option<tokio::time::Instant> {
+        self.latest.as_ref()?;
+        self.last.map(|last| last + ACTIVITY_EVERY)
+    }
+
+    fn take(&mut self, now: tokio::time::Instant) -> Option<Vec<Value>> {
+        if self.due().is_some_and(|due| now < due) {
+            return None;
+        }
+        let activity = self.latest.take()?;
+        self.last = Some(now);
+        Some(activity)
+    }
+}
 const TOTAL: Duration = Duration::from_secs(660);
 const RESULT_KEPT: i64 = 15 * 60 * 1000;
 const TURN_KEPT: i64 = 24 * 60 * 60 * 1000;
@@ -43,6 +72,7 @@ pub struct PeerBot {
     pub look: Option<Value>,
     pub computer: String,
     pub key: ComputerKey,
+    pub takes_seats: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -461,6 +491,7 @@ impl Network {
         if !network.pending_letters().is_empty() {
             network.follow_letters();
         }
+        network.resume_kept_work();
         network
     }
 
@@ -473,7 +504,7 @@ impl Network {
                 let takes = view.advertises(&computer.key, "groups.seats");
                 view.told_agents(&computer.key)
                     .into_iter()
-                    .filter(move |agent| takes && agent.kind == AgentKind::Bot)
+                    .filter(|agent| agent.kind == AgentKind::Bot)
                     .filter_map(move |agent| {
                         Some(PeerBot {
                             id: agent.id?,
@@ -483,6 +514,7 @@ impl Network {
                             look: agent.look.and_then(|look| serde_json::to_value(look).ok()),
                             computer: computer.name.clone(),
                             key: computer.key,
+                            takes_seats: takes,
                         })
                     })
             })
@@ -583,7 +615,7 @@ impl Network {
             Mail::Turn { turn } => self.take_turn(key, turn),
             Mail::Stop { id } => self.take_stop(key, &id),
             Mail::Steer { id, text, message } => self.take_steer(key, &id, text, message),
-            Mail::Work { work } => self.take_work(key, work, letter),
+            Mail::Work { work } => self.take_work(key, work, letter, false),
             Mail::Held { ref task, .. } | Mail::Report { ref task, .. } => {
                 let send = self.0.outgoing.lock().ok().and_then(|out| {
                     out.get(task)
@@ -760,7 +792,45 @@ impl Network {
         kuvo_store::files::write_secret(&file, &serde_json::to_vec_pretty(&all)?)?;
         Ok(result)
     }
-    fn take_work(&self, key: ComputerKey, work: WorkGiven, letter: Option<String>) {
+    /// Already admitted work is an obligation even if the group host is
+    /// offline. There is no idle worker: only saved unfinished parts spawn.
+    fn resume_kept_work(&self) {
+        let file = self.0.home.join("groups/peer-work.json");
+        let Ok(Some(bytes)) = kuvo_store::files::read(&file) else {
+            return;
+        };
+        let Ok(all) = serde_json::from_slice::<BTreeMap<String, KeptWork>>(&bytes) else {
+            return;
+        };
+        for (task, work) in all {
+            if work.done == Some(true) {
+                continue;
+            }
+            let Some(key) = kuvo_wire::keys::decode_exact(&work.host) else {
+                continue;
+            };
+            self.take_work(
+                key,
+                WorkGiven {
+                    task,
+                    chat: work.chat,
+                    wrap_up: work.wrap_up,
+                    bot: work.bot,
+                    started: work.started,
+                    text: String::new(),
+                },
+                None,
+                true,
+            );
+        }
+    }
+    fn take_work(
+        &self,
+        key: ComputerKey,
+        work: WorkGiven,
+        letter: Option<String>,
+        recovering: bool,
+    ) {
         if !group_id(&work.chat) || !bot_id(&work.bot) || !valid_letter(&work.task) {
             return;
         }
@@ -773,6 +843,9 @@ impl Network {
                 network.receipt(key, letter, false).await;
                 return;
             };
+            if recovering && known.is_none() {
+                return;
+            }
             if known.as_ref().is_some_and(|kept| {
                 kept.host != host || kept.chat != work.chat || kept.bot != work.bot
             }) {
@@ -814,7 +887,22 @@ impl Network {
                 finished: None,
             });
             let result = async {
-                let send = kept.prompt.is_none() || kept.sent == Some(false);
+                let mut send = kept.prompt.is_none() || kept.sent == Some(false);
+                if recovering && send {
+                    // The resident may have died between durable prompt
+                    // admission and recording that the prompt was sent.
+                    // Follow it if it is present; never invent a new prompt.
+                    if let Some(prompt) = kept.prompt.as_deref()
+                        && network.0.seats.has_work_prompt(&work.bot, prompt).await?
+                    {
+                        kept.sent = Some(true);
+                        send = false;
+                    } else {
+                        return Err(io::Error::other(
+                            "Kuvo Code stopped before it reached the bot",
+                        ));
+                    }
+                }
                 let prompt = match kept.prompt.clone() {
                     Some(prompt) => prompt,
                     None => network.0.seats.message_id()?,
@@ -999,10 +1087,10 @@ impl Network {
             .into_iter()
             .map(|m| (m.id, m.name))
             .collect();
-        let zone = super::settings::Settings::read(&self.0.home)
-            .unwrap_or_default()
-            .zone(None);
-        let text = super::memory::remember(&bot, &refs, &names, &zone)?;
+        let settings = super::settings::Settings::read(&self.0.home).unwrap_or_default();
+        let zone = settings.zone(None);
+        let clock = super::memory::Clock::new(&zone, settings.locale.as_deref());
+        let text = super::memory::remember(&bot, &refs, &names, &clock)?;
         self.0.seats.remember(&memory.bot, text).await
     }
     fn letter_file(&self, id: &str) -> PathBuf {
@@ -1467,15 +1555,38 @@ impl Network {
         }
         let events = self.clone();
         let id = turn.id.clone();
-        let activity: Activity =
-            Arc::new(move |activity| events.state(host, &id, State::Activity { activity }));
+        let pace = Arc::new(Mutex::new(ActivityPace::default()));
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let (pending, changed) = (pace.clone(), wake.clone());
+        let activity: Activity = Arc::new(move |activity| {
+            let ready = pending
+                .lock()
+                .ok()
+                .and_then(|mut pace| pace.offer(activity, tokio::time::Instant::now()));
+            if let Some(activity) = ready {
+                events.state(host, &id, State::Activity { activity });
+            } else {
+                changed.notify_one();
+            }
+        });
         let follow = self.0.seats.answer(&seat, &prompt, &cancel, Some(activity));
         tokio::pin!(follow);
         let mut heartbeat = tokio::time::interval(HEARTBEAT);
         let said = loop {
+            let due = pace.lock().ok().and_then(|pace| pace.due());
             tokio::select! {
                 result=&mut follow=>break result,
                 _=heartbeat.tick()=>self.state(host,&turn.id,State::Working),
+                _=wake.notified()=>(),
+                _=async {
+                    if let Some(due)=due { tokio::time::sleep_until(due).await; }
+                    else { std::future::pending::<()>().await; }
+                }=>{
+                    let ready=pace.lock().ok().and_then(|mut pace|pace.take(tokio::time::Instant::now()));
+                    if let Some(activity)=ready {
+                        self.state(host,&turn.id,State::Activity { activity });
+                    }
+                }
             }
         };
         if turn.kind.scratch() {
@@ -1568,5 +1679,29 @@ impl Network {
         {
             self.state(host, id, State::Steered { message });
         }
+    }
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::*;
+
+    #[test]
+    fn a_busy_seat_sends_the_latest_activity_at_most_every_1500_ms() {
+        let mut pace = ActivityPace::default();
+        let now = tokio::time::Instant::now();
+        let one = vec![json!({"kind":"thinking","text":"one"})];
+        let two = vec![json!({"kind":"thinking","text":"two"})];
+        let writing = vec![json!({"kind":"writing"})];
+        assert_eq!(pace.offer(one.clone(), now), Some(one));
+        assert_eq!(pace.offer(two, now + Duration::from_millis(10)), None);
+        assert_eq!(
+            pace.offer(writing.clone(), now + Duration::from_millis(20)),
+            None
+        );
+        assert_eq!(pace.due(), Some(now + ACTIVITY_EVERY));
+        assert_eq!(pace.take(now + Duration::from_millis(1499)), None);
+        assert_eq!(pace.take(now + ACTIVITY_EVERY), Some(writing));
+        assert_eq!(pace.due(), None);
     }
 }

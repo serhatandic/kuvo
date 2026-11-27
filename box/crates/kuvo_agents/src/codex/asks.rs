@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use crate::{
     rpc::RpcError,
     session::{
-        Answer, Decision, Field, FieldKind, FormOption, PermissionAsk, QuestionAsk, TurnSink,
+        Answer, AskSink, Decision, Field, FieldKind, FormOption, PermissionAsk, QuestionAsk,
     },
 };
 
@@ -65,7 +65,7 @@ fn strings(value: &Value) -> Vec<String> {
 /// Codex's request, answered through `sink` (`changes`: the file changes its turn has shown, by
 /// item). `planning`: in Plan, another server's MCP tool still asks.
 pub(super) async fn answer(
-    sink: Arc<dyn TurnSink>,
+    sink: Arc<dyn AskSink>,
     id: String,
     method: &str,
     params: Value,
@@ -297,7 +297,7 @@ fn text(value: &Value) -> String {
 }
 
 async fn elicitation(
-    sink: Arc<dyn TurnSink>,
+    sink: Arc<dyn AskSink>,
     id: String,
     params: Value,
     planning: bool,
@@ -337,7 +337,7 @@ async fn elicitation(
 
 /// An MCP server asks you something (a form), or to open a page (a sign-in): its answer.
 pub(crate) async fn elicitation_form(
-    sink: &dyn TurnSink,
+    sink: &dyn AskSink,
     id: String,
     named: &str,
     params: &Value,

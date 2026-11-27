@@ -56,11 +56,13 @@ impl OwnTurns {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ModelRef {
     /// Model provider ID, including any account suffix.
+    #[serde(rename = "providerID")]
     pub provider: String,
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
 }
 
@@ -159,6 +161,15 @@ pub trait Thread: Send + Sync {
         _running: bool,
     ) -> AdapterCall<'a, Option<String>> {
         Box::pin(async { Ok(None) })
+    }
+
+    /// The parent's maker tells whether it passed a relayed message on.
+    fn discard_own(&self) -> AdapterCall<'_, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
+    fn passed_on<'a>(&'a self, _child: &'a str) -> AdapterCall<'a, bool> {
+        Box::pin(async { Ok(false) })
     }
 
     /// Look for a previously uncertain delivery in the native conversation.
@@ -553,7 +564,33 @@ pub enum Answer {
 /// The resident owns the transcript, account policy and outstanding asks.
 /// Keep ask futures off the native output reader so it can process cancellation
 /// and further output. A cancelled or retired sink completes pending asks.
-pub trait TurnSink: Send + Sync {
+pub trait AskSink: Send + Sync {
+    fn for_role(&self, _rules: Vec<crate::permissions::Rule>) -> Option<Arc<dyn AskSink>> {
+        None
+    }
+    /// Apply resident policy before the adapter applies its native policy.
+    /// This never creates an interactive ask. Set `native_plan` if the
+    /// adapter enforces plan mode on its own.
+    fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight>;
+    /// Show the ask until it's answered. Keep `ask.id` the agent's own, so a
+    /// replay after a resident update shows the same ask, once. An `Err`
+    /// means the resident is going away: leave the native request unanswered
+    /// for the next resident, which asks again.
+    fn permission(&self, ask: PermissionAsk) -> AdapterCall<'_, Decision>;
+    fn question(&self, ask: QuestionAsk) -> AdapterCall<'_, Answer>;
+
+    /// Withdraw an ask the vendor cancelled. The matching future resolves as
+    /// a rejection or dismissal. Calling again after resolution is harmless.
+    fn cancel_ask<'a>(&'a self, id: &'a str) -> AdapterCall<'a, ()>;
+
+    /// Withdraw every ask still waiting as the turn stops: each resolves as a rejection or
+    /// dismissal, as `cancel_ask`'s.
+    fn cancel_asks(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+pub trait TurnSink: AskSink {
     fn event(&self, event: EventEnvelope) -> AdapterCall<'_, ()>;
 
     /// Replace the vendor object and persist it before acknowledging. Removing
@@ -577,24 +614,12 @@ pub trait TurnSink: Send + Sync {
         Box::pin(async { Err(std::io::ErrorKind::Unsupported.into()) })
     }
 
-    /// Apply resident policy before the adapter applies its native policy.
-    /// This never creates an interactive ask. Set `native_plan` if the
-    /// adapter enforces plan mode on its own.
-    fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight>;
-    /// Show the ask until it's answered. Keep `ask.id` the agent's own, so a
-    /// replay after a resident update shows the same ask, once. An `Err`
-    /// means the resident is going away: leave the native request unanswered
-    /// for the next resident, which asks again.
-    fn permission(&self, ask: PermissionAsk) -> AdapterCall<'_, Decision>;
-    fn question(&self, ask: QuestionAsk) -> AdapterCall<'_, Answer>;
-
-    /// Withdraw an ask the vendor cancelled. The matching future resolves as
-    /// a rejection or dismissal. Calling again after resolution is harmless.
-    fn cancel_ask<'a>(&'a self, id: &'a str) -> AdapterCall<'a, ()>;
-
-    /// Withdraw every ask still waiting as the turn stops: each resolves as a rejection or
-    /// dismissal, as `cancel_ask`'s.
-    fn cancel_asks(&self) -> AdapterCall<'_, ()> {
-        Box::pin(async { Ok(()) })
+    fn resume_subagent<'a>(
+        &'a self,
+        _id: &'a str,
+        _turn: String,
+        _background: bool,
+    ) -> AdapterCall<'a, crate::subagent::ChildTurn> {
+        Box::pin(async { Err(std::io::ErrorKind::Unsupported.into()) })
     }
 }

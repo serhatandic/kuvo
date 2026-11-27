@@ -198,8 +198,6 @@ pub(super) struct Code {
     pub address: String,
     pub primary: String,
     pub token: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    merge: Option<serde_json::Value>,
 }
 
 pub(crate) fn complete_offer(mut response: Response, token: String) -> Result<Response, Error> {

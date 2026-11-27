@@ -269,18 +269,6 @@ impl Program {
         })
         .await?
     }
-
-    /// Removes Codex's cache of its models, so the next list asks OpenAI (it doesn't follow a link
-    /// or remove a folder).
-    pub fn forget_model_cache(&self) -> io::Result<()> {
-        let Some(home) = self.codex_home() else {
-            return Ok(());
-        };
-        match fs::remove_file(home.join("models_cache.json")) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        }
-    }
 }
 
 /// A concurrent account status and plan read share one native credential lookup.
