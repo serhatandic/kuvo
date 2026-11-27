@@ -452,6 +452,13 @@ fn provider(raw: Option<&str>) -> Result<Provider, Refusal> {
         .ok_or_else(|| Refusal::new(http::StatusCode::NOT_FOUND, "No such account."))
 }
 
+/// An answer read back as the route's typed reply; one that doesn't fit is the box's own fault.
+fn typed<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Result<T, Refusal> {
+    serde_json::from_value(value).map_err(|error| {
+        Refusal::new(http::StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+    })
+}
+
 fn refuse(error: io::Error) -> Refusal {
     use http::StatusCode;
     let status = match error.kind() {

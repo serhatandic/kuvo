@@ -10,7 +10,6 @@ use std::{
     time::Duration,
 };
 
-use http::StatusCode;
 use kuvo_agents::background::{AT_WORK_LIMIT, Background, Helper, now};
 use kuvo_engine::LocalSessions;
 use kuvo_peers::setup_lists::Reader;
@@ -21,7 +20,8 @@ use kuvo_protocol::routes::{
     get_kuvo_work_background_session_commands_id_output_events as output_events,
     get_kuvo_work_background_session_events as one_events,
 };
-use kuvo_server::{Access, JsonLine, Refusal, Registry, RouteReply};
+use super::typed;
+use kuvo_server::{Access, JsonLine, Registry, RouteReply};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -260,11 +260,6 @@ async fn read_output(
         "cut": start > 0,
         "state": if job.running { "running" } else { "ended" },
     })
-}
-
-fn typed<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Refusal> {
-    serde_json::from_value(value)
-        .map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
 }
 
 fn decoded(value: Option<&str>) -> String {
