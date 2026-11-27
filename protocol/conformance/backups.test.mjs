@@ -29,6 +29,7 @@ test("the before-Rust backup preserves work beside a Unix route socket", async t
   const socket = path.join(route, "ssh");
   const kept = path.join(home, "backups/before-rust");
   const notes = "work saved before the switch";
+  write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, "workspace/notes.txt"), notes);
   write(path.join(route, "receipt.json"), '{"saved":true}');
   const server = createServer();

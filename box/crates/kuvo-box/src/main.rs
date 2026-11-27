@@ -92,7 +92,11 @@ fn run() -> Outcome {
             args,
         )?)),
         #[cfg(unix)]
-        Command::PreserveBeforeRust => {
+        Command::PreserveBeforeRust { check: true } => {
+            kuvo_setup::backup::ready_for_rust(&named_home()?)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::PreserveBeforeRust { check: false } => {
             kuvo_setup::backup::Backups::new(named_home()?).preserve_before_rust()?;
             Ok(ExitCode::SUCCESS)
         }

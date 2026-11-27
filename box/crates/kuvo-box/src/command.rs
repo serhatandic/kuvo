@@ -119,8 +119,10 @@ pub enum Command<'a> {
     HelperHandOver,
     /// `box labels …`, read by the label restore.
     Labels(&'a [OsString]),
+    /// The one switch from a TypeScript beta: `check` only asks whether this
+    /// home can be switched, before anything is stopped.
     #[cfg(unix)]
-    PreserveBeforeRust,
+    PreserveBeforeRust { check: bool },
     /// A release checks that it carries the engine it names.
     Selftest {
         engine: &'a str,
@@ -212,7 +214,11 @@ impl<'a> Command<'a> {
                 name: &args[3],
             }),
             #[cfg(unix)]
-            [Some("preserve-before-rust")] => Ok(Self::PreserveBeforeRust),
+            [Some("preserve-before-rust")] => Ok(Self::PreserveBeforeRust { check: false }),
+            #[cfg(unix)]
+            [Some("preserve-before-rust"), Some("--check")] => {
+                Ok(Self::PreserveBeforeRust { check: true })
+            }
             [Some("box"), Some("labels"), ..] => Ok(Self::Labels(&args[2..])),
             [Some("selftest"), Some("--engine"), Some(engine)] => Ok(Self::Selftest { engine }),
             [Some("rehome"), ..] => rehome(rest),
