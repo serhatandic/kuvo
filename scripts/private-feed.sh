@@ -32,6 +32,8 @@
 #   SIGN_IDENTITY   the identity your copy is signed with (default "Apple Development", as
 #                   codesign finds it in your keychain: name one by its SHA-1 when there are two)
 #   PORT            the local server's port (default 8790; the dry run's 8791); the tailnet's is 8443
+#   RUST_PROGRAMS, TYPESCRIPT_BRIDGE   for `build`: the Rust release carried in the app, as
+#                   scripts/build-desktop-app.sh takes them; every pack it carries goes in the feed
 #
 # Where it keeps things: ~/Library/Application Support/KuvoPrivateFeed (feed/ is what's served:
 # appcast.xml, boxes.json, the last three disk images and their box packs; feed-url; server.log), the login
@@ -268,14 +270,18 @@ process.stdout.write(version);
     release="$APP/Contents/Resources/box-release"
     cp "$release/boxes.json" "$FEED_DIR/boxes.json.new"
     cp "$work/$DMG" "$FEED_DIR/$DMG.partial" && mv "$FEED_DIR/$DMG.partial" "$FEED_DIR/$DMG"
-    cp "$release/box-$VERSION.tar.gz" "$FEED_DIR/box-$VERSION.tar.gz.partial"
-    mv "$FEED_DIR/box-$VERSION.tar.gz.partial" "$FEED_DIR/box-$VERSION.tar.gz"
+    # (Every pack the release carries: a Rust release's targets' and its TypeScript bridge's too,
+    # at the addresses its boxes.json names, beside it.)
+    for pack in "$release"/box-*.tar.gz; do
+        name=$(basename "$pack")
+        cp "$pack" "$FEED_DIR/$name.partial" && mv "$FEED_DIR/$name.partial" "$FEED_DIR/$name"
+    done
     mv "$FEED_DIR/boxes.json.new" "$FEED_DIR/boxes.json"
     mv "$work/appcast.xml" "$FEED_DIR/appcast.xml.new" && mv "$FEED_DIR/appcast.xml.new" "$FEED_DIR/appcast.xml"
 
     # Only the newest few builds stay (a copy downloading the last one when this lands still finds it).
     for old in $(past_keep); do
-        rm -f "$FEED_DIR/Kuvo-$old.dmg" "$FEED_DIR/box-$old.tar.gz"
+        rm -f "$FEED_DIR/Kuvo-$old.dmg" "$FEED_DIR/box-$old.tar.gz" "$FEED_DIR/box-$old"-*.tar.gz
         say "Removed $old from the feed's folder."
     done
     # (The server's log, kept small.)
