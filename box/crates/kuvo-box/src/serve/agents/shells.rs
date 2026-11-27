@@ -1,16 +1,13 @@
 //! The commands agents left running (the bars over the composer): what a coding agent's printed
-//! (`kuvo/agents/api/shell/<id>/output`), and Stop on one, the engine's or a coding agent's
-//! (`kuvo/shell/<id>/stop`).
+//! (`kuvo/agents/api/shell/<id>/output`), and Stop on one (`kuvo/shell/<id>/stop`).
 
 use http::StatusCode;
 use kuvo_agents::background::Background;
-use kuvo_engine::Engine;
 use kuvo_protocol::routes::{
     get_kuvo_agents_api_shell_id_output as output, post_kuvo_shell_id_stop as stop,
 };
 use super::typed;
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
-use kuvo_work::work::watch::{EngineCommand, stop_engine_command};
 use percent_encoding::percent_decode_str;
 use serde_json::json;
 
@@ -31,7 +28,7 @@ fn query<'a>(path: &'a str, name: &str) -> Option<std::borrow::Cow<'a, str>> {
     })
 }
 
-pub(crate) fn register(commands: Background, engine: Engine, routes: &mut Registry) {
+pub(crate) fn register(commands: Background, routes: &mut Registry) {
     let printed = commands.clone();
     routes.register::<output::Spec, _, _>(Access::Any, move |call| {
         let commands = printed.clone();
@@ -54,33 +51,11 @@ pub(crate) fn register(commands: Background, engine: Engine, routes: &mut Regist
         }
     });
     routes.register::<stop::Spec, _, _>(Access::Any, move |call| {
-        let (commands, engine) = (commands.clone(), engine.clone());
+        let commands = commands.clone();
         async move {
             let id = command_of(&call)?;
-            let folder = call
-                .request
-                .headers
-                .get("x-opencode-directory")
-                .and_then(|value| value.to_str().ok())
-                .map(|value| percent_decode_str(value).decode_utf8_lossy().into_owned());
             let stopped = |how: &str| typed(json!({ "stopped": how })).map(RouteReply::json::<200>);
             let gone = || Err(Refusal::new(StatusCode::NOT_FOUND, ""));
-            // The engine's, else a coding agent's (which runs here, so always answers).
-            if let Some(running) = engine.running_bot_engine().await {
-                match stop_engine_command(&running, &id, folder.as_deref().unwrap_or_default())
-                    .await
-                {
-                    EngineCommand::Unknown => {}
-                    EngineCommand::Ended => return gone(),
-                    EngineCommand::Stopped(how) => return stopped(how),
-                    EngineCommand::Stuck => {
-                        return Err(Refusal::new(
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            "It’s still running: neither its signal nor removing it went through.",
-                        ));
-                    }
-                }
-            }
             // (A coding agent's command has no process of its own to signal: its agent stops it.)
             match commands.command(&id) {
                 Some(command) if command.running && commands.stop(&id).await => stopped("removed"),

@@ -18,18 +18,17 @@ use crate::config::ConfigPaths;
 pub const FEATURES: &[&str] = &["integrations", "keys", "mcp.catalog"];
 
 /// Start and register integrations, keys, MCP catalog, and config routes for one box home.
-pub fn register(routes: &mut Registry, home: &Path, is_mac: bool, setup: kuvo_setup::SetupHandle, browser: crate::browser::manager::Sites) -> Arc<keys::KeyStore> {
+pub fn register(routes: &mut Registry, home: &Path, is_mac: bool, setup: kuvo_setup::SetupHandle, browser: crate::browser::manager::Sites, engine: Option<kuvo_engine::Engine>) -> Arc<keys::KeyStore> {
     let config = ConfigPaths::for_home(home, is_mac);
     let catalog_file = upgrade::integrations_file_for(home, is_mac);
     let popular_file = mcp_catalog::catalog_file_for(home);
     upgrade::upgrade_before_engine(&config, &catalog_file, &popular_file);
     let key_store = Arc::new(keys::KeyStore::for_home(home, is_mac));
-    let integrations = Arc::new(routes::IntegrationsService::new(
-        home,
-        config.clone(),
-        key_store.clone(),
-        browser,
-    ));
+    let mut integrations = routes::IntegrationsService::new(home, config.clone(), key_store.clone(), browser);
+    if let Some(engine) = engine {
+        integrations = integrations.with_engine(engine);
+    }
+    let integrations = Arc::new(integrations);
     crate::config::register(routes, config.clone(), setup.clone());
     crate::git_preferences::register(routes, config.clone());
     keys::register(routes, key_store.clone());

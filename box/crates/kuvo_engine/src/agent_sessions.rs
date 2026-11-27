@@ -127,6 +127,13 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
+    /// Read up to `idle` (ms; none: where its last turn ended), on every client, as a client
+    /// does as it shows it (`time.viewed`, never moved back). `None` when it isn't here;
+    /// `Some(false)` when there was nothing new.
+    fn view<'a>(&'a self, _id: &'a str, _idle: Option<u64>) -> AgentCall<'a, Option<bool>> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+    }
+
     /// Stop its turn and remove it. False when it wasn't here.
     fn delete<'a>(&'a self, _id: &'a str) -> AgentCall<'a, bool> {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
@@ -247,6 +254,22 @@ pub trait AgentSessionSource: Send + Sync {
         None
     }
 
+    /// What the conversation asks now, as clients read it: its permissions and its questions.
+    fn asks<'a>(&'a self, _id: &'a str) -> AgentCall<'a, (Vec<Value>, Vec<Value>)> {
+        Box::pin(async { Ok((Vec::new(), Vec::new())) })
+    }
+
+    /// Its ask `ask` answered with `body`: a permission's `decision` (`once`, `always`,
+    /// `reject`), a question's `answer`.
+    fn answer_ask<'a>(&'a self, _id: &'a str, _ask: &'a str, _body: Value) -> AgentCall<'a, ()> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+    }
+
+    /// The conversation summarized: now (`compacting`), or once its turn ends (`waiting`).
+    fn compact<'a>(&'a self, _id: &'a str) -> AgentCall<'a, &'static str> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+    }
+
     /// Stop what the conversation left running besides its turn: the commands its agent left
     /// running. False for one not here.
     fn stop_background<'a>(&'a self, _id: &'a str) -> AgentCall<'a, bool> {
@@ -350,7 +373,7 @@ mod tests {
     #[tokio::test]
     async fn a_handle_taken_before_the_agents_attach_has_them() {
         let home = tempfile::tempdir().unwrap();
-        let engine = crate::Engine::new(home.path().to_owned(), Default::default(), Default::default()).unwrap();
+        let engine = crate::Engine::new(home.path().to_owned(), Default::default()).unwrap();
         // (As the box starts: the peers take theirs before the coding agents are attached.)
         let earlier = engine.clone();
         let _attached = engine.with_agent_sessions(Arc::new(NoConversations));

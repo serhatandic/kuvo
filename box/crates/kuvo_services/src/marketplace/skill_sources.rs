@@ -101,7 +101,7 @@ fn discovered_folder(file: &str) -> Option<PathBuf> {
 
 pub async fn engine_skill_offers(engine: &EngineClient, places: &[PathBuf]) -> (Vec<BuiltinOffer>, Vec<PathBuf>) {
     let (mut builtins, mut folders) = (Vec::new(), Vec::new());
-    let Some(t) = engine.target() else { return (builtins, folders) };
+    let Some(t) = engine.target().await else { return (builtins, folders) };
     let _ = engine.call(&t, reqwest::Method::GET, "/api/provider", None).await;
     let Some(Value::Array(list)) = engine.call(&t, reqwest::Method::GET, "/api/skill", None).await else { return (builtins, folders) };
     for entry in list {

@@ -103,7 +103,7 @@ impl RemoteWork for Elsewhere {
                     "{here} doesn't take work from your other computers. Ask the user to allow it in Settings › Permissions on {here}."
                 )));
             }
-            let Some(engine) = work.list.engine().running_bot_engine().await else {
+            let Some(engine) = work.list.engine().bot_engine() else {
                 return Ok(Admission::Retry("The engine isn't running.".into()));
             };
             // Who it's for lives on the computer that called: never one of this computer's own.
@@ -140,7 +140,7 @@ impl RemoteWork for Elsewhere {
             if call.request.tool == Tool::StartSession {
                 return work.take_start(sender, call).await;
             }
-            let engine = work.list.engine().running_bot_engine().await;
+            let engine = work.list.engine().bot_engine();
             let engine = engine.ok_or_else(|| not_now("The engine isn't running."))?;
             let (lead, args) = (call.from.as_str(), &call.request.args);
             let said = match call.request.tool {
@@ -209,9 +209,8 @@ impl Work {
         let engine = self
             .list
             .engine()
-            .wake_engine(true)
-            .await
-            .ok_or_else(|| not_now("The engine isn't running."))?;
+            .agents_wake_engine()
+            .ok_or_else(|| not_now("The coding agents aren't running on this computer."))?;
         if !matches!(engine.session(session).await, Ok(Some(_))) {
             // (One that moved to another computer since hears it there: 5.1e-2, with the letters.)
             return Err(not_now("That conversation isn't here."));
@@ -296,7 +295,7 @@ impl Work {
     /// that aren't. Which computer each lives on is the peers' to say. None where the engine
     /// can't say now.
     async fn rows_elsewhere(&self) -> Option<RowsByLead> {
-        let engine = self.list.engine().running_bot_engine().await?;
+        let engine = self.list.engine().bot_engine()?;
         let all = super::watch::tools::all_work(&engine).await?;
         let here: HashSet<&str> = all.iter().filter_map(|each| each["id"].as_str()).collect();
         let by_id = |id: &str| all.iter().find(|each| each["id"] == id);
@@ -347,7 +346,7 @@ impl Work {
         let mut has_peers = !reader.view().roster.members.is_empty();
         let mut sessions = self.sessions.clone();
         let mut engine = self.list.engine().states();
-        let mut events = self.list.engine().events();
+        let mut events = self.list.engine().agent_events();
         let mut latest = None;
         let mut retry = None;
         let mut changed = true;
@@ -378,11 +377,14 @@ impl Work {
                 }
                 changed = sessions.changed() => if !changed { return } else { true },
                 changed = engine.changed() => if changed.is_err() { return } else { true },
-                event = events.recv() => match event {
-                    Ok(event) => super::watch::EVENTS.contains(&event.kind.as_str())
-                        || matches!(event.kind.as_str(), "session.created" | "session.updated" | "session.deleted"),
+                event = async { match &mut events {
+                    Some(events) => events.recv().await,
+                    None => std::future::pending().await,
+                } } => match event {
+                    Ok(event) => super::watch::EVENTS.contains(&event.kind)
+                        || matches!(event.kind, "session.created" | "session.updated" | "session.deleted"),
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => { events = None; false }
                 },
                 _ = async { match retry {
                     Some(at) => timer_fires::sleep_until(Timer::RemoteWorkRows, at).await,

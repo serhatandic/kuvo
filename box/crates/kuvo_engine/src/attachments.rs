@@ -363,15 +363,11 @@ async fn model_input(engine: &Engine, session: &str, headers: &HeaderMap) -> Opt
     let lease = engine.opencode(Demand::Passive).await?;
     let read = async {
         let route = crate::sessions::path(session);
-        let record = &lease.record;
-        let client = &engine.upstream;
-        let session = client
-            .get_data::<Value>(record, &route, headers, MODEL_WAIT)
+        let session = lease.get_data::<Value>(&route, headers, MODEL_WAIT)
             .await
             .ok()?;
         let model = if session["model"].is_null() {
-            client
-                .get_data::<Model>(record, "api/model/default", headers, MODEL_WAIT)
+            lease.get_data::<Model>("api/model/default", headers, MODEL_WAIT)
                 .await
                 .ok()?
         } else {
@@ -380,8 +376,7 @@ async fn model_input(engine: &Engine, session: &str, headers: &HeaderMap) -> Opt
         if let Some(input) = model.capabilities.and_then(|caps| caps.input) {
             return Some(input);
         }
-        client
-            .get_data::<Vec<Value>>(record, "api/model", headers, MODEL_WAIT)
+        lease.get_data::<Vec<Value>>("api/model", headers, MODEL_WAIT)
             .await
             .ok()?
             .into_iter()

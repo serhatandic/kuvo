@@ -1045,18 +1045,30 @@ impl Owner {
 }
 
 fn watch(owner: Owner) {
-    let mut events = owner.engine.events();
     let mut states = owner.engine.states();
     let mut agents = owner.engine.agent_events();
     tokio::spawn(async move {
+        use kuvo_os::watch::{Notice, Options, WatchHub};
+        // (A conversation archived, brought back or deleted changes only its file in the agents'
+        // store: their events say nothing of it.)
+        let files = WatchHub::default();
+        let mut conversations = files
+            .subscribe(owner.home.join("agents/sessions"), Options { create: true, recursive: true })
+            .await
+            .ok();
         loop {
             let _ = owner.sweep().await;
             loop {
                 let kind = tokio::select! {
-                    event = events.recv() => match event {
-                        Ok(event) => event.kind.clone(), Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break, Err(_) => return,
-                    },
                     change = states.changed() => { if change.is_err() { return; } break; },
+                    notice = async {
+                        match &mut conversations { Some(notices) => notices.recv().await, None => std::future::pending().await }
+                    } => match notice {
+                        Some(Notice::Changed { paths }) if paths.iter().any(|path| path.file_name().is_some_and(|name| name == "session.json")) => break,
+                        Some(Notice::Rescan | Notice::Failed(_)) => break,
+                        Some(_) => continue,
+                        None => { conversations = None; continue; }
+                    },
                     event = async {
                         match &mut agents { Some(events) => events.recv().await, None => std::future::pending().await }
                     } => match event {

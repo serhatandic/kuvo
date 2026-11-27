@@ -25,7 +25,7 @@ use kuvo_services::{
         OutputsSnapshot, PeerOutputRow, PendingComputer, StoreOptions,
         folders::{BotFolders, wire_record},
         local_output_copy,
-        recorder::{Event, Recorder, RecorderOptions, SessionDetails, SessionFuture, SessionSource},
+        recorder::{Recorder, RecorderOptions, SessionDetails, SessionFuture, SessionSource},
     },
     library::{
         Asked, Filter, LibraryHandle, LibraryOptions, LibraryPeers, LibraryService, PartState,
@@ -68,7 +68,6 @@ impl ResidentLibraryArtifacts {
         peers: Reader,
         relay: Option<RelayHandle>,
         reads: MemoryReads,
-        engine: kuvo_engine::Engine,
         routes: &mut Registry,
     ) -> Self {
         let (artifacts_root, library_root, bots_dir, sessions_dir, run_dir) = (
@@ -114,7 +113,6 @@ impl ResidentLibraryArtifacts {
             let hub = WatchHub::default();
             folders.start(Some(&hub)).await;
         }
-        tasks.push(tokio::spawn(follow_engine_events(run_dir.clone(), engine.events(), recorder.clone())));
         let artifact_handle = ArtifactHandle::Ready(store);
 
         let (peer_tx, peer_rx) = watch::channel(0u64);
@@ -670,18 +668,3 @@ async fn http_get_json(record: &EngineRecord, path: &str) -> Option<Value> {
         .flatten()
 }
 
-async fn follow_engine_events(run: PathBuf, mut events: tokio::sync::broadcast::Receiver<Arc<kuvo_engine::EngineEvent>>, recorder: Recorder) {
-    let source = LoopbackEngineSource { run };
-    loop {
-        let event = match events.recv().await {
-            Ok(event) => event,
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-        };
-        recorder.heard(&source, Event {
-            event_type: event.kind.clone(),
-            data: event.data.clone(),
-            directory: event.location.get("directory").and_then(Value::as_str).map(str::to_owned),
-        }).await;
-    }
-}

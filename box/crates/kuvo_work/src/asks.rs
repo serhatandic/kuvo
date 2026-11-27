@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use http::{Method, StatusCode};
+use http::StatusCode;
 use kuvo_engine::Engine;
 use kuvo_protocol::routes::{
     get_kuvo_asks as list, get_kuvo_asks_events as events, post_kuvo_asks_id as answer,
@@ -206,31 +206,22 @@ impl Asks {
     }
 
     /// The conversation an ask goes to: a subagent's is the one it works for, which shows it and
-    /// waits on you; with its name. From the engine, kept a while.
+    /// waits on you; with its name. Kept a while.
     async fn conversation_of(&self, session: &str) -> Option<Conversation> {
         if let Some(known) = self.conversations.lock().expect("asks").get(session) {
             return Some(known.clone());
         }
-        // (One the engine can't say: as asked, with no name, and asked again next time.)
+        // (One that can't be read: as asked, with no name, and asked again next time.)
         let unknown = || Conversation {
             id: session.to_owned(),
             name: None,
         };
-        let Some(engine) = self.engine.running_bot_engine().await else {
+        let Some(engine) = self.engine.bot_engine() else {
             return Some(unknown());
         };
         let read = |id: String| {
             let engine = &engine;
-            async move {
-                let path = format!(
-                    "api/session/{}",
-                    percent_encoding::utf8_percent_encode(&id, percent_encoding::NON_ALPHANUMERIC)
-                );
-                engine
-                    .call(Method::GET, &path, None, Duration::from_secs(10))
-                    .await
-                    .ok()
-            }
+            async move { engine.session_data(&id).await.ok() }
         };
         let Some(mut current) = read(session.to_owned()).await else {
             return Some(unknown());

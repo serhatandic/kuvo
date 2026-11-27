@@ -229,9 +229,10 @@ impl Work {
         let mut found = None;
         for _ in 0..6 {
             let Some((data, agents)) = engine
-                .session_found(&id)
+                .session_data(&id)
                 .await
                 .ok()
+                .map(|data| (data, true))
                 .filter(|(data, _)| data["id"] == id.as_str())
             else {
                 break;
@@ -288,9 +289,9 @@ impl Work {
         }
         if show::is_show(name) {
             let base = if name == "show_in_panel" {
-                let finder = self.list.engine().work_engine().await;
+                let finder = self.list.engine().work_engine();
                 let own = match session {
-                    Some(id) => finder.session_found(id).await.ok().map(|(data, _)| data),
+                    Some(id) => finder.session_data(id).await.ok(),
                     None => None,
                 };
                 let data = match own {
@@ -317,9 +318,9 @@ impl Work {
             .await
             .map_err(|e| e.to_string());
         }
-        let engine = self.list.engine().running_bot_engine().await;
+        let engine = self.list.engine().bot_engine();
         // (The coding agents' conversations are found while the engine isn't running.)
-        let finder = self.list.engine().work_engine().await;
+        let finder = self.list.engine().work_engine();
         let root = self.root_of(&finder, session).await;
         let caller = root.map(|(session, data, agents)| self.caller_of(session, data, agents));
         if caller
@@ -376,9 +377,10 @@ impl Work {
                         Some((caller.data.clone(), caller.agents))
                     }
                     (_, Some(session)) => finder
-                        .session_found(session)
+                        .session_data(session)
                         .await
                         .ok()
+                        .map(|data| (data, true))
                         .filter(|(data, _)| data["id"] == session),
                     _ => None,
                 };

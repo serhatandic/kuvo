@@ -233,7 +233,7 @@ impl Work {
         let (Some(text), Some(session), true) = (text, session, untold) else {
             return;
         };
-        let Some(engine) = self.list.engine().wake_engine(true).await else {
+        let Some(engine) = self.list.engine().agents_wake_engine() else {
             return;
         };
         if !matches!(engine.session(session).await, Ok(Some(_))) {

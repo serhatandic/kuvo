@@ -564,6 +564,9 @@ impl Service {
         mut input: Input,
     ) -> io::Result<()> {
         use crate::subagent::Messages;
+        // (Read from the conversation as a whole: one kept without metadata, a model or a title
+        // has none, and never stops its computer's conversations.)
+        let fields = Value::Object(fields);
         let route =
             serde_json::from_value::<Messages>(fields["metadata"]["kuvo"]["messages"].clone())
                 .unwrap_or_else(|_| Messages::None {
@@ -631,7 +634,7 @@ impl Service {
             });
             return Ok(());
         }
-        if parent_header.into_fields()["model"]["providerID"].as_str() != Some(provider) {
+        if Value::Object(parent_header.into_fields())["model"]["providerID"].as_str() != Some(provider) {
             return Err(refused(&format!(
                 "{name} no longer runs the conversation that started this subagent: write to it there."
             )));

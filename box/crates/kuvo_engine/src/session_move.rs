@@ -19,13 +19,9 @@ use tokio::time::Instant;
 
 use crate::{
     Engine, api,
-    lifetime::{Demand, Lease},
     queue,
 };
 
-const READ_WAIT: Duration = Duration::from_secs(120);
-const EXPORT_WAIT: Duration = Duration::from_secs(600);
-const IMPORTED_BY: &str = "kuvo.moveImport";
 const JOURNAL: ObjectFormat = ObjectFormat::additive("Move journal");
 const DEPARTURE: ObjectFormat = ObjectFormat::additive("Moved conversation");
 const RECENT_DEPARTURE: u64 = 2 * 24 * 60 * 60_000;
@@ -198,24 +194,14 @@ pub(crate) async fn admit(
     session: &str,
     activating: Option<&str>,
 ) -> Result<PromptWrite, Refusal> {
-    admit_write(engine, session, activating, false, true).await
-}
-
-pub(crate) async fn admit_turn(
-    engine: &Engine,
-    session: &str,
-    activating: Option<&str>,
-) -> Result<PromptWrite, Refusal> {
-    let independent = crate::release::holding(&engine.home.join("run"))
-        && engine.agent_session(session).await?.is_some();
-    admit_write(engine, session, activating, false, independent).await
+    admit_write(engine, session, activating, false).await
 }
 
 pub(crate) async fn admit_queue_hold(
     engine: &Engine,
     session: &str,
 ) -> Result<PromptWrite, Refusal> {
-    admit_write(engine, session, None, true, true).await
+    admit_write(engine, session, None, true).await
 }
 
 async fn admit_write(
@@ -223,7 +209,6 @@ async fn admit_write(
     session: &str,
     activating: Option<&str>,
     queue_hold: bool,
-    release_allowed: bool,
 ) -> Result<PromptWrite, Refusal> {
     let run = engine.home.join("run");
     let session = session.to_owned();
@@ -241,8 +226,6 @@ async fn admit_write(
         let write = PromptWrite(marker);
         if frozen(&run, &session, activating.as_deref(), queue_hold)? {
             Ok::<_, io::Error>(None)
-        } else if !release_allowed && crate::release::holding(&run) {
-            Err(io::ErrorKind::WouldBlock.into())
         } else {
             Ok(Some(write))
         }
@@ -251,9 +234,6 @@ async fn admit_write(
     match admission {
         Ok(Ok(Some(write))) => Ok(write),
         Ok(Ok(None)) => Err(Refusal::new(StatusCode::CONFLICT, HELD)),
-        Ok(Err(error)) if error.kind() == io::ErrorKind::WouldBlock => {
-            Err(crate::release::turn_refusal())
-        }
         Ok(Err(error)) => Err(fence_failure(error)),
         Err(error) => Err(fence_failure(error)),
     }
@@ -381,11 +361,6 @@ fn in_flight(folder: &Path, prefixes: Option<&HashSet<String>>) -> io::Result<bo
     Ok(false)
 }
 
-pub(crate) async fn writes_in_flight(home: &Path) -> io::Result<bool> {
-    let folder = home.join("run/move-prompt-writes");
-    tokio::task::spawn_blocking(move || in_flight(&folder, None)).await?
-}
-
 #[derive(Debug)]
 pub enum MoveEngineError {
     Unavailable,
@@ -486,42 +461,21 @@ impl From<api::Error> for MoveEngineError {
     }
 }
 
-pub struct SessionMove {
-    engine: Engine,
-    lease: Lease,
-}
-
-impl Engine {
-    pub async fn session_move(&self) -> Result<SessionMove, MoveEngineError> {
-        let lease = self
-            .acquire(Demand::Existing)
-            .await
-            .ok_or(MoveEngineError::Unavailable)?;
-        Ok(SessionMove {
-            engine: self.clone(),
-            lease,
-        })
-    }
-}
-
 impl Engine {
     pub fn letter_id(&self) -> Result<String, Refusal> {
         crate::send::new_id(self)
     }
 
-    /// Resolve letters without waking the engine for a coding-agent conversation.
+    /// The conversation a letter is to or from: the coding agents'.
     pub async fn letter_lookup(&self, session: &str) -> Result<Option<Value>, MoveEngineError> {
         if !valid_session(session) {
             return Err(MoveEngineError::InvalidTree);
         }
-        if let Some((_, header)) = self
+        Ok(self
             .agent_session(session)
             .await
             .map_err(|_| MoveEngineError::Unavailable)?
-        {
-            return Ok(Some(Value::Object(header)));
-        }
-        self.session_move().await?.lookup(session).await
+            .map(|(_, header)| Value::Object(header)))
     }
 
     /// Letters and the composer share the same conversation target and Send Now operation.
@@ -596,7 +550,6 @@ impl Engine {
                 Some(&letter.words),
                 Some(letter.from),
                 None,
-                matches!(target, queue::Target::Engine(_)),
             )
             .await
             .map_err(fence_failure)?;
@@ -629,377 +582,6 @@ impl Engine {
             queue::advance(self, target, session, &prompt.id, queue::Advance::Now).await?;
         }
         Ok(outcome())
-    }
-}
-
-impl SessionMove {
-    pub async fn recent_messages(
-        &self,
-        session: &str,
-        limit: u8,
-    ) -> Result<Option<Vec<Value>>, MoveEngineError> {
-        if !valid_session(session) {
-            return Err(MoveEngineError::InvalidTree);
-        }
-        let route = format!("api/session/{session}/message?limit={limit}&order=desc");
-        match self
-            .engine
-            .call(&self.lease, Method::GET, &route, None)
-            .await
-        {
-            Ok(messages) => Ok(Some(messages)),
-            Err(error) if error.missing() => Ok(None),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    pub async fn moved_instruction(
-        &self,
-        session: &str,
-        words: &str,
-    ) -> Result<(), MoveEngineError> {
-        if !valid_session(session) {
-            return Err(MoveEngineError::InvalidTree);
-        }
-        let route = format!("api/experimental/session/{session}/instructions/entries/kuvo.moved");
-        self.engine
-            .call_raw(
-                &self.lease,
-                Method::PUT,
-                &route,
-                Some(&json!({"value": words})),
-                READ_WAIT,
-            )
-            .await?;
-        Ok(())
-    }
-
-    pub async fn deliver_letter(
-        &self,
-        session: &str,
-        letter: LetterPrompt,
-    ) -> Result<LetterDelivery, Refusal> {
-        self.engine.deliver_letter(session, letter).await
-    }
-
-    pub async fn ready(&self) -> Result<(), MoveEngineError> {
-        self.active().await.map(|_| ())
-    }
-
-    pub async fn sign_in_needed(&self, provider: &str) -> Result<bool, MoveEngineError> {
-        let listed = self
-            .engine
-            .call::<Value>(&self.lease, Method::GET, "api/provider", None)
-            .await?;
-        Ok(listed.as_array().is_some_and(|accounts| {
-            !accounts.is_empty()
-                && !accounts
-                    .iter()
-                    .any(|row| row["id"].as_str() == Some(provider))
-        }))
-    }
-
-    pub async fn running(&self, session: &str) -> Result<bool, MoveEngineError> {
-        Ok(self
-            .active()
-            .await?
-            .as_object()
-            .is_some_and(|active| active.contains_key(session)))
-    }
-
-    pub async fn lookup(&self, session: &str) -> Result<Option<Value>, MoveEngineError> {
-        if !valid_session(session) {
-            return Err(MoveEngineError::InvalidTree);
-        }
-        let path = format!("api/session/{session}");
-        match self
-            .engine
-            .call::<Value>(&self.lease, Method::GET, &path, None)
-            .await
-        {
-            Ok(row) if row["id"].as_str() == Some(session) => Ok(Some(row)),
-            Ok(_) => Err(MoveEngineError::InvalidTree),
-            Err(error) if error.missing() => Ok(None),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    /// The journals already cover this set. Let turns already running end
-    /// and let existing prompt writes finish before reading the move's data.
-    pub async fn settle(&self, sessions: &[String]) -> Result<(), MoveEngineError> {
-        self.settle_writes(sessions).await?;
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            let active = self.active().await?;
-            let busy = sessions.iter().any(|session| {
-                active.get(session).is_some()
-                    || active
-                        .as_array()
-                        .is_some_and(|rows| rows.iter().any(|id| id == session))
-            });
-            if !busy {
-                return Ok(());
-            }
-            if Instant::now() >= deadline {
-                return Err(MoveEngineError::Busy);
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-    }
-
-    pub async fn remove_retired(&self, session: &str) -> Result<(), MoveEngineError> {
-        if !valid_session(session) {
-            return Err(MoveEngineError::InvalidTree);
-        }
-        let _turn = self.engine.turn(session).await;
-        let path = format!("api/session/{session}");
-        match self
-            .engine
-            .call_raw(&self.lease, Method::DELETE, &path, None, READ_WAIT)
-            .await
-        {
-            Ok(_) => {}
-            Err(error) if error.missing() => {}
-            Err(error) => return Err(error.into()),
-        }
-        queue::forget_moved(&self.engine, session)
-            .await
-            .map_err(MoveEngineError::Storage)
-    }
-
-    pub async fn queue_snapshot(
-        &self,
-        sessions: &[String],
-    ) -> Result<std::collections::BTreeMap<String, Value>, MoveEngineError> {
-        queue::pack_move(&self.engine, queue::Target::Engine(&self.lease), sessions).await
-    }
-
-    pub async fn place_queues(
-        &self,
-        sessions: &[String],
-        queues: std::collections::BTreeMap<String, Value>,
-    ) -> Result<Vec<String>, MoveEngineError> {
-        queue::place_move(&self.engine, sessions, queues)
-            .await
-            .map_err(MoveEngineError::Storage)
-    }
-
-    pub async fn forget_queues(&self, session: &str) -> Result<(), MoveEngineError> {
-        queue::forget_moved(&self.engine, session)
-            .await
-            .map_err(MoveEngineError::Storage)
-    }
-
-    pub async fn activate_queues(
-        &self,
-        move_id: &str,
-        unpaused: &[String],
-    ) -> Result<(), MoveEngineError> {
-        for session in unpaused {
-            queue::resume_move(
-                &self.engine,
-                queue::Target::Engine(&self.lease),
-                session,
-                move_id,
-            )
-            .await
-            .map_err(|error| {
-                MoveEngineError::Storage(io::Error::other(format!(
-                    "Activating the move queue: {}",
-                    error.reply().status
-                )))
-            })?;
-        }
-        Ok(())
-    }
-
-    async fn active(&self) -> Result<Value, MoveEngineError> {
-        Ok(self
-            .engine
-            .call::<Value>(&self.lease, Method::GET, "api/session/active", None)
-            .await?)
-    }
-
-    /// Call after the move journal fences this set of sessions, before
-    /// exporting or comparing with a copy that has arrived.
-    pub async fn settle_writes(&self, sessions: &[String]) -> Result<(), MoveEngineError> {
-        settle_writes(&self.engine, sessions).await
-    }
-
-    /// Export the entire session tree, including paginated child lists. Each
-    /// export's own ID and parent must agree with the listing that led to it.
-    pub async fn export_tree(&self, root: &str) -> Result<Vec<Value>, MoveEngineError> {
-        if !valid_session(root) {
-            return Err(MoveEngineError::InvalidTree);
-        }
-        let mut exports = vec![self.export(root, None).await?];
-        let mut seen = HashSet::from([root.to_owned()]);
-        let mut parents = vec![root.to_owned()];
-        while let Some(parent) = parents.pop() {
-            for child in self.children(&parent).await? {
-                if !seen.insert(child.clone()) {
-                    return Err(MoveEngineError::InvalidTree);
-                }
-                exports.push(self.export(&child, Some(&parent)).await?);
-                parents.push(child);
-            }
-        }
-        Ok(exports)
-    }
-
-    /// Import with the move's own receipt in the engine's metadata. The
-    /// caller has already journaled the import and reserved the destination.
-    pub async fn import(
-        &self,
-        exported: &Value,
-        directory: &Path,
-        receipt: &str,
-    ) -> Result<(), MoveEngineError> {
-        let mut info = exported["info"]
-            .as_object()
-            .cloned()
-            .ok_or(MoveEngineError::InvalidTree)?;
-        let id = info
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|id| valid_session(id))
-            .ok_or(MoveEngineError::InvalidTree)?;
-        if receipt.is_empty() {
-            return Err(MoveEngineError::MissingOwnership);
-        }
-        let _turn = self.engine.turn(id).await;
-        let directory_text = directory.to_str().ok_or(MoveEngineError::InvalidTree)?;
-        let mut metadata = info
-            .remove("metadata")
-            .and_then(|value| value.as_object().cloned())
-            .unwrap_or_default();
-        let chats = self.engine.home.join("chats");
-        if directory == chats
-            || directory
-                .canonicalize()
-                .is_ok_and(|actual| chats.canonicalize().is_ok_and(|chats| chats == actual))
-        {
-            let mut kuvo = metadata
-                .remove("kuvo")
-                .and_then(|value| value.as_object().cloned())
-                .unwrap_or_default();
-            kuvo.insert("chat".into(), json!(directory_text));
-            metadata.insert("kuvo".into(), kuvo.into());
-        } else if let Some(kuvo) = metadata.get_mut("kuvo").and_then(Value::as_object_mut) {
-            kuvo.remove("chat");
-        }
-        metadata.insert(IMPORTED_BY.into(), json!(receipt));
-        info.insert("metadata".into(), metadata.into());
-        let body = json!({"info": info, "messages": exported["messages"], "location": {"directory": directory_text}});
-        self.engine
-            .call_raw(
-                &self.lease,
-                Method::POST,
-                "api/experimental/session/import",
-                Some(&body),
-                READ_WAIT,
-            )
-            .await?;
-        Ok(())
-    }
-
-    /// Roll back an uncertain import only after OpenCode proves that this
-    /// move created the copy. Returns whether this call removed the import.
-    pub async fn discard_import(
-        &self,
-        session: &str,
-        receipt: &str,
-    ) -> Result<bool, MoveEngineError> {
-        if !valid_session(session) {
-            return Err(MoveEngineError::InvalidTree);
-        }
-        if receipt.is_empty() {
-            return Err(MoveEngineError::MissingOwnership);
-        }
-        let _turn = self.engine.turn(session).await;
-        let route = format!("api/session/{session}");
-        let page = match self
-            .engine
-            .call_raw(&self.lease, Method::GET, &route, None, READ_WAIT)
-            .await
-        {
-            Ok(found) => found,
-            Err(error) if error.missing() => return Ok(false),
-            Err(error) => return Err(error.into()),
-        };
-        let found = page.get("data").unwrap_or(&page);
-        if found["id"].as_str() != Some(session)
-            || found["metadata"][IMPORTED_BY].as_str() != Some(receipt)
-        {
-            return Ok(false);
-        }
-        match self
-            .engine
-            .call_raw(&self.lease, Method::DELETE, &route, None, READ_WAIT)
-            .await
-        {
-            Ok(_) => Ok(true),
-            Err(error) if error.missing() => Ok(false),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    async fn export(&self, session: &str, parent: Option<&str>) -> Result<Value, MoveEngineError> {
-        let route = format!("api/experimental/session/{session}/export");
-        let page = self
-            .engine
-            .call_raw(&self.lease, Method::GET, &route, None, EXPORT_WAIT)
-            .await?;
-        let export = page.get("data").unwrap_or(&page);
-        let info = &export["info"];
-        let ancestry = &info["parentID"];
-        if info["id"].as_str() != Some(session)
-            || !match parent {
-                Some(parent) => ancestry.as_str() == Some(parent),
-                None => ancestry.is_null(),
-            }
-        {
-            return Err(MoveEngineError::InvalidTree);
-        }
-        Ok(match page {
-            Value::Object(mut fields) => fields.remove("data").unwrap_or_else(|| fields.into()),
-            _ => return Err(MoveEngineError::InvalidTree),
-        })
-    }
-
-    async fn children(&self, parent: &str) -> Result<Vec<String>, MoveEngineError> {
-        let mut route = format!("api/session?parentID={parent}&limit=100&order=desc");
-        let mut children = Vec::new();
-        let mut cursors = HashSet::new();
-        loop {
-            let page = self
-                .engine
-                .call_raw(&self.lease, Method::GET, &route, None, READ_WAIT)
-                .await?;
-            let rows = page["data"]
-                .as_array()
-                .ok_or(MoveEngineError::InvalidTree)?;
-            for row in rows {
-                let id = row["id"]
-                    .as_str()
-                    .filter(|id| valid_session(id))
-                    .ok_or(MoveEngineError::InvalidTree)?;
-                children.push(id.to_owned());
-            }
-            let Some(next) = page["cursor"]["next"]
-                .as_str()
-                .filter(|value| !value.is_empty())
-            else {
-                return Ok(children);
-            };
-            if rows.is_empty() || !cursors.insert(next.to_owned()) {
-                return Err(MoveEngineError::InvalidTree);
-            }
-            route = format!(
-                "api/session?parentID={parent}&limit=100&cursor={}",
-                api::segment(next)
-            );
-        }
     }
 }
 
@@ -1112,7 +694,7 @@ impl AgentMove {
     ) -> Result<std::collections::BTreeMap<String, Value>, MoveEngineError> {
         queue::pack_move(
             &self.engine,
-            queue::Target::Agents(self.source.as_ref()),
+            queue::Target(self.source.as_ref()),
             sessions,
         )
         .await
@@ -1146,7 +728,7 @@ impl AgentMove {
         for session in sessions {
             queue::resume_move(
                 &self.engine,
-                queue::Target::Agents(self.source.as_ref()),
+                queue::Target(self.source.as_ref()),
                 session,
                 move_id,
             )

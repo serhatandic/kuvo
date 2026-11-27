@@ -2,19 +2,63 @@
 //! to its providers. Where it's set, every lease is a use of it (never a process of the engine's
 //! own): one OpenCode per computer.
 
-use std::{any::Any, io, sync::Arc};
+use std::{any::Any, io, sync::Arc, time::Duration};
 
 use futures_util::future::BoxFuture;
+use http::{HeaderMap, Method};
+use serde::de::DeserializeOwned;
 use tokio::sync::mpsc;
 
-use crate::{Engine, launch::Record, lifetime::Lease};
+use crate::{Engine, State};
 
-/// A use of the server: where it listens, held until dropped.
+/// Requests to its routes, made as it makes every one (its address and password).
+pub type Requests = Arc<dyn Fn(Method, &str) -> reqwest::RequestBuilder + Send + Sync>;
+
+/// A use of the server: which run of it, its requests, held until dropped.
 pub struct ServerUse {
     pub pid: u32,
     pub port: u16,
-    pub password: String,
+    pub requests: Requests,
     pub held: Box<dyn Any + Send + Sync>,
+}
+
+/// Which run of the server a use is of: what's kept per run (its catalog) goes with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Run {
+    pub pid: u32,
+    pub port: u16,
+}
+
+/// The engine's use of the server, let go when dropped.
+pub(crate) struct Lease {
+    pub(crate) run: Run,
+    requests: Requests,
+    _held: Box<dyn Any + Send + Sync>,
+}
+
+impl Lease {
+    pub(crate) fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
+        (self.requests)(method, path)
+    }
+
+    /// One of its routes' answers, its `data`, for the folder `headers` name.
+    pub(crate) async fn get_data<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        headers: &HeaderMap,
+        timeout: Duration,
+    ) -> Result<T, reqwest::Error> {
+        #[derive(serde::Deserialize)]
+        struct Envelope<T> {
+            data: T,
+        }
+        let mut request = self.request(Method::GET, path).timeout(timeout);
+        if let Some(directory) = headers.get(crate::proxy::DIRECTORY) {
+            request = request.header(crate::proxy::DIRECTORY, directory);
+        }
+        let answer: Envelope<T> = request.send().await?.error_for_status()?.json().await?;
+        Ok(answer.data)
+    }
 }
 
 pub trait OpenCodeServer: Send + Sync {
@@ -22,21 +66,47 @@ pub trait OpenCodeServer: Send + Sync {
     fn running(&self) -> BoxFuture<'_, Option<ServerUse>>;
     /// Used, started first where it isn't running (a sign-in, or a list nothing is kept of).
     fn start(&self) -> BoxFuture<'_, io::Result<ServerUse>>;
-    /// Its events (`type`, `data`), for as long as the box runs.
+    /// Its events (`type`, `data`), for as long as the box runs; [`SERVER_EXITED`] as it ends.
     fn events(&self) -> mpsc::UnboundedReceiver<(String, serde_json::Value)>;
 }
 
+/// The event the server's end is told as.
+pub const SERVER_EXITED: &str = "kuvo.server.exited";
+
 impl Engine {
     pub fn with_opencode_server(mut self, server: Arc<dyn OpenCodeServer>) -> Self {
-        // (What it says of its sign-ins and models, its lists read again for.)
         let mut events = server.events();
+        self.opencode_server = Some(server);
+        // (What it says of its sign-ins and models, its lists read again for; and its work ending,
+        // which a Refresh Models waits for.)
         let catalogs = self.catalogs.clone();
+        let (refresh, _refreshing) = crate::model_refresh::watch(self.clone());
+        let (state, version) = (self.state.clone(), self.version.clone());
         tokio::spawn(async move {
             while let Some((kind, data)) = events.recv().await {
+                // (Running as it's heard from, until it ends; a stop you asked for stays.)
+                let running = kind != SERVER_EXITED;
+                state.send_if_modified(|now| match (running, &*now) {
+                    (_, State::Stopped) | (true, State::Running { .. }) => false,
+                    (true, _) => {
+                        *now = State::Running {
+                            version: Some(version.clone()),
+                            started: None,
+                        };
+                        true
+                    }
+                    (false, State::Running { .. }) => {
+                        *now = State::Idle;
+                        true
+                    }
+                    (false, _) => false,
+                });
                 catalogs.event(&kind, &data);
+                if crate::model_refresh::work_ended(&kind) {
+                    let _ = refresh.try_send(());
+                }
             }
         });
-        self.opencode_server = Some(server);
         self
     }
 
@@ -56,11 +126,13 @@ impl Engine {
                 .ok(),
             false => server.running().await,
         };
-        Some(used.map(|used| {
-            Lease::held(
-                Record::of_server(used.pid, used.port, used.password, &self.version),
-                used.held,
-            )
+        Some(used.map(|used| Lease {
+            run: Run {
+                pid: used.pid,
+                port: used.port,
+            },
+            requests: used.requests,
+            _held: used.held,
         }))
     }
 }

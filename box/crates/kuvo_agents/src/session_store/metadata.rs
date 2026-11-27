@@ -16,6 +16,17 @@ pub struct SessionPatch {
     pub metadata: Option<Map<String, Value>>,
 }
 
+/// What reading a conversation did (`SessionStore::view`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Viewed {
+    /// It isn't here.
+    Gone,
+    /// Nothing new: it was read that far already.
+    Unchanged,
+    /// Read up to the turn that ended at `idle` (ms).
+    Read { idle: u64 },
+}
+
 /// A new conversation, as the bridge makes one.
 #[derive(Debug)]
 pub struct NewSession {
@@ -341,6 +352,30 @@ impl SessionStore {
             })
             .await?;
         Ok(changed.then(|| updated.try_recv().ok()).flatten())
+    }
+
+    /// Read on every client up to `idle` (ms; none: where its last turn ended): `time.viewed`,
+    /// which never goes back.
+    pub async fn view(&self, id: &str, idle: Option<u64>) -> io::Result<Viewed> {
+        let Some(header) = self.read(id).await? else {
+            return Ok(Viewed::Gone);
+        };
+        let time = header.fields.get("time");
+        let at = |key: &str| time.and_then(|time| time.get(key)).and_then(Value::as_u64);
+        let viewed = at("viewed").unwrap_or(0);
+        let Some(idle) = idle.or_else(|| at("idle")).filter(|idle| *idle > viewed) else {
+            return Ok(Viewed::Unchanged);
+        };
+        let changed = self
+            .change_header(id, move |header| {
+                let time = header.entry("time").or_insert_with(|| Value::Object(Map::new()));
+                if let Some(time) = time.as_object_mut() {
+                    let viewed = time.get("viewed").and_then(Value::as_u64).unwrap_or(0);
+                    time.insert("viewed".into(), viewed.max(idle).into());
+                }
+            })
+            .await?;
+        Ok(if changed { Viewed::Read { idle } } else { Viewed::Gone })
     }
 
     /// Its rows whose saved words contain `words`, oldest first, read without the rest.

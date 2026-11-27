@@ -1,9 +1,8 @@
 //! What's news in a conversation's events (NOTIFY_RULE), said as your notifications say it: a
 //! permission or a question asked, a run that failed, and a reply that answers you.
 
-use std::{path::Path, sync::LazyLock, time::Duration};
+use std::{path::Path, sync::LazyLock};
 
-use http::Method;
 use kuvo_engine::BotEngine;
 use kuvo_services::git::ProjectNames;
 use regex::Regex;
@@ -14,9 +13,8 @@ use super::{
     mask::{masked, shows_all},
     words::{SENTENCE_LONGEST, one_sentence, permission_line, reason_words, short_words},
 };
-use crate::work::watch::turns::{page, summary_row_at_end, turn_in, written_by_you};
+use crate::work::watch::turns::{summary_row_at_end, turn_in, written_by_you};
 
-const WAIT: Duration = Duration::from_secs(10);
 
 /// The events that can be news.
 pub const NEWS: &[&str] = &[
@@ -212,7 +210,7 @@ pub fn is_bot(session: &Value) -> bool {
             .is_some_and(|rest| rest.contains('/'))
 }
 
-fn hidden_run(session: &Value) -> bool {
+pub(crate) fn hidden_run(session: &Value) -> bool {
     let kuvo = &session["metadata"]["kuvo"];
     ["engineFor", "seat", "reviewPart"]
         .iter()
@@ -315,19 +313,13 @@ pub fn answers_you(began: Began, session: &Value) -> bool {
 
 /// The running sessions (of `folder`) with a tool of MCP server `server` under way.
 async fn waiting_on_server(engine: &BotEngine, server: &str, folder: Option<&str>) -> Vec<String> {
-    let active = engine
-        .call(Method::GET, "api/session/active", None, WAIT)
+    let ids: Vec<String> = engine
+        .agent_sessions()
         .await
-        .unwrap_or_default();
-    let ids: Vec<String> = match &active {
-        Value::Array(ids) => ids
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect(),
-        Value::Object(ids) => ids.keys().cloned().collect(),
-        _ => Vec::new(),
-    };
+        .into_iter()
+        .filter(|(_, running)| *running)
+        .filter_map(|(header, _)| header["id"].as_str().map(str::to_owned))
+        .collect();
     let name: String = server
         .chars()
         .map(|c| {
@@ -370,8 +362,8 @@ async fn waiting_on_server(engine: &BotEngine, server: &str, folder: Option<&str
     found
 }
 
-/// Where news is looked up: the engine (and the coding agents' conversations through it), and
-/// this computer's projects for their names.
+/// Where news is looked up: the coding agents' conversations, and this computer's projects for
+/// their names.
 pub struct News<'a> {
     pub engine: &'a BotEngine,
     pub home: &'a Path,
@@ -441,41 +433,12 @@ impl News<'_> {
     /// A session's latest messages, newest first, as far back as its latest turn begins, and
     /// whether they reach back to its start (or there's nothing older).
     async fn latest_turn(&self, id: &str) -> (Vec<Value>, bool) {
-        if let Some(rows) = self.engine.agent_recent(id, 400).await {
-            let whole = rows.len() < 400 || turn_in(&rows).1.is_some();
-            return (rows, whole);
-        }
-        let mut data: Vec<Value> = Vec::new();
-        let mut query = "limit=50&order=desc".to_owned();
-        for _ in 0..20 {
-            let Some(read) = page(self.engine, id, &query).await else {
-                return (data, true);
-            };
-            let rows: Vec<Value> = read["data"]
-                .as_array()
-                .or(read.as_array())
-                .cloned()
-                .unwrap_or_default();
-            let rows: Vec<Value> = rows
-                .into_iter()
-                .filter(|row| row["type"].is_string())
-                .collect();
-            let empty = rows.is_empty();
-            data.extend(rows);
-            let next = read["cursor"]["next"]
-                .as_str()
-                .or(read["cursor"]["previous"].as_str());
-            let (Some(next), false) = (next, empty) else {
-                return (data, true);
-            };
-            if turn_in(&data).1.is_some() {
-                return (data, true);
-            }
-            let next =
-                percent_encoding::utf8_percent_encode(next, percent_encoding::NON_ALPHANUMERIC);
-            query = format!("limit=100&cursor={next}");
-        }
-        (data, false)
+        const MOST: u32 = crate::work::watch::turns::TURN_READ;
+        let Some(rows) = self.engine.agent_recent(id, MOST).await else {
+            return (Vec::new(), true);
+        };
+        let whole = rows.len() < MOST as usize || turn_in(&rows).1.is_some();
+        (rows, whole)
     }
 
     /// The notice for an event, or none for one that isn't news.

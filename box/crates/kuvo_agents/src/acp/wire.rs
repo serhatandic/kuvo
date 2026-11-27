@@ -7,10 +7,11 @@ use super::tools::Call;
 
 /// What Kuvo says first: the protocol it speaks and, with `files`, that it reads and writes files
 /// for the agent.
-pub(crate) fn initialize(files: bool, meta: Option<Value>, more: Map<String, Value>) -> Value {
-    let mut capabilities = more;
-    capabilities.insert("fs".into(), json!({"readTextFile": files, "writeTextFile": files}));
-    capabilities.insert("terminal".into(), false.into());
+pub(crate) fn initialize(files: bool, meta: Option<Value>) -> Value {
+    let capabilities = json!({
+        "fs": {"readTextFile": files, "writeTextFile": files},
+        "terminal": false,
+    });
     json!({
         "protocolVersion": 1,
         "clientCapabilities": capabilities,
@@ -84,21 +85,6 @@ pub(crate) enum Update {
         kind: String,
         words: String,
     },
-}
-
-/// A count of tokens: a whole number, never negative.
-/// What a turn used, as a prompt's answer says it (`usage`).
-pub fn prompt_usage(answer: &Value) -> Option<crate::session::Usage> {
-    let usage = answer.get("usage").filter(|usage| usage.is_object())?;
-    let count = |key: &str| tokens(&usage[key]).unwrap_or_default();
-    Some(crate::session::Usage {
-        input: tokens(&usage["inputTokens"])?,
-        output: count("outputTokens"),
-        reasoning: count("thoughtTokens"),
-        cache_read: count("cachedReadTokens"),
-        cache_write: count("cachedWriteTokens"),
-        cost: None,
-    })
 }
 
 /// The title an agent gave its session `id`, from `session/list`'s answer; none while it has only
@@ -353,10 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn a_prompts_usage_and_a_listed_title_are_read_as_said_and_a_placeholder_is_no_title() {
-        let usage = prompt_usage(&json!({"stopReason": "end_turn", "usage": {"inputTokens": 100, "outputTokens": 10, "totalTokens": 140, "thoughtTokens": 5, "cachedReadTokens": 25}})).unwrap();
-        assert_eq!((usage.input, usage.output, usage.reasoning, usage.cache_read, usage.cache_write), (100, 10, 5, 25, 0));
-        assert!(prompt_usage(&json!({"stopReason": "end_turn"})).is_none());
+    fn a_listed_title_is_read_as_said_and_a_placeholder_is_no_title() {
         let listed = json!({"sessions": [
             {"sessionId": "ses_a", "cwd": "/w", "title": "New session - 2026-11-26T05:00:00.000Z"},
             {"sessionId": "ses_b", "cwd": "/w", "title": " Fix the login "}]});

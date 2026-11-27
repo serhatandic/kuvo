@@ -353,6 +353,58 @@ fn another_computers_bots_chat_opens_again_once_the_box_answers(cx: &mut TestApp
     assert!(shown(cx, "bot-chat") && !shown(cx, "bot-head"), "its conversation on screen, not its page");
 }
 
+/// The user's (#960, 11-22): Kuvo Foreman, a bot on another computer, was open; reopened, the
+/// app showed another bot. This box had answered before that computer's first copy of its bots
+/// came (`pendingComputers`), and a bot not listed yet was taken for gone: unpicked and
+/// forgotten. It's waited for: nothing else opens meanwhile, and its chat opens once it's listed.
+#[gpui::test]
+fn another_computers_bots_chat_waits_for_that_computers_first_copy(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    {
+        let (home, cx) = open_over(cx, &path, mira_on_devbox(), |_, _| {});
+        open_bot(&home, "bot_mira", cx);
+    }
+    let stand_in = mira_on_devbox();
+    stand_in.bots_pending_from("devbox", true);
+    let (home, cx) = open_over(cx, &path, stand_in.clone(), |_, _| {});
+    let here = workspace(&home, cx);
+    assert_eq!(here.read_with(cx, |workspace, _| workspace.area()), Area::Bots);
+    assert_eq!(bot_chat(&home, cx), None, "no other bot's conversation meanwhile");
+    let picked = here.read_with(cx, |workspace, cx| workspace.area_view(Area::Bots).unwrap().read(cx).selected().map(str::to_owned));
+    assert!(picked.as_deref().is_some_and(|key| key.ends_with(":bot_mira")), "its row stays picked: {picked:?}");
+    assert_eq!(file(&path)["place"]["computers"]["nearest"]["bot"], "bot_mira", "still where the window was");
+
+    stand_in.bots_pending_from("devbox", false);
+    bots_read_again(&home, cx);
+    assert_eq!(bot_chat(&home, cx).as_deref(), Some("bot_mira"), "its conversation, once it's listed");
+    assert!(shown(cx, "bot-chat") && !shown(cx, "bot-head"), "its conversation on screen, not its page");
+}
+
+/// Settings' place survives a relaunch (#997): the section open in your settings, and a
+/// computer's settings at their section, which the Settings button opens again.
+#[gpui::test]
+fn settings_opens_again_where_it_was(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    {
+        let (home, cx) = open(cx, &path);
+        let here = workspace(&home, cx);
+        here.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/shortcuts", window, cx));
+        cx.run_until_parked();
+        here.update_in(cx, |workspace, window, cx| workspace.show_setting("box//browser", window, cx));
+        cx.run_until_parked();
+    }
+    let (home, cx) = open(cx, &path);
+    let here = workspace(&home, cx);
+    assert_eq!(here.read_with(cx, |workspace, _| workspace.area()), Area::Computers);
+    let place = |area: Area, cx: &mut VisualTestContext| here.read_with(cx, |workspace, cx| workspace.area_view(area).and_then(|view| view.read(cx).selected().map(str::to_owned)));
+    assert_eq!(place(Area::Computers, cx).as_deref(), Some("box//browser"), "the computer's settings, at Browser");
+    assert_eq!(place(Area::Settings, cx).as_deref(), Some("yours/shortcuts"), "your own, at Keyboard Shortcuts");
+    here.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Sessions, window, cx));
+    here.update_in(cx, |workspace, window, cx| workspace.open_settings(window, cx));
+    cx.run_until_parked();
+    assert_eq!(here.read_with(cx, |workspace, _| workspace.area()), Area::Computers, "the Settings button opens them again");
+}
+
 #[gpui::test]
 fn the_work_queue_opens_again_in_front(cx: &mut TestAppContext) {
     let (_folder, path) = kept();

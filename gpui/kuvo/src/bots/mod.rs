@@ -734,7 +734,8 @@ impl BotsView {
                     items.push(Item::Session {
                         session: session.clone(),
                         project: session.project.as_deref().map(|project| self.project_name(project)).unwrap_or_default(),
-                        ago: session.started.map(|started| time::ago(started, self.now())).unwrap_or_default(),
+                        // (At work it says no time: its spinner says it works.)
+                        ago: session.started.filter(|_| session.state != WorkState::Working).map(|started| time::ago(started, self.now())).unwrap_or_default(),
                         first: index == 0,
                         last: index + 1 == listed && !more,
                     });

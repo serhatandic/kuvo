@@ -417,7 +417,7 @@ impl Antigravity {
                 let wait = Some(Duration::from_secs(120));
                 rpc.request(
                     "initialize",
-                    Some(initialize(true, None, Default::default())),
+                    Some(initialize(true, None)),
                     wait,
                 )
                 .await?;
@@ -560,7 +560,7 @@ impl Antigravity {
                         filter: None,
                     },
                 );
-                let init = initialize(false, None, Default::default());
+                let init = initialize(false, None);
                 if let Ok(init) = rpc
                     .request("initialize", Some(init), Some(Duration::from_secs(60)))
                     .await

@@ -107,9 +107,7 @@ pub(crate) async fn grant(
         return Ok(());
     }
     let route = format!("{}/permission?live=1", crate::sessions::path(session));
-    let pending = engine
-        .upstream
-        .get_data::<Vec<Value>>(&lease.record, &route, headers, Duration::from_secs(5))
+    let pending = lease.get_data::<Vec<Value>>(&route, headers, Duration::from_secs(5))
         .await
         .map_err(|_| {
             Refusal::new(

@@ -976,7 +976,7 @@ impl Living {
         let Ok(busy) = self.engine.work_queue_active_sessions().await else {
             return;
         };
-        let finder = self.engine.work_engine().await;
+        let finder = self.engine.work_engine();
         let agent_busy: HashSet<_> = finder
             .agent_sessions()
             .await

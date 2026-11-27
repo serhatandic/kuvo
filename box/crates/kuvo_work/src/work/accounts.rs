@@ -68,23 +68,12 @@ impl super::Work {
         let Some(rows) = answer["sessions"].as_array_mut() else {
             return;
         };
-        let list = self.sessions.latest_record().unwrap_or_default();
-        let native = |row: &Value| {
-            row["session"]
-                .as_str()
-                .is_some_and(|id| list["sessions"][id]["place"] == "bridge")
-        };
-        // Only ask on demand, and only the place whose catalog is used.
-        let (agent_models, engine_models) = rows
-            .iter()
-            .filter(|row| provider(row).is_some())
-            .fold((false, false), |(agents, engine), row| {
-                (agents || native(row), engine || !native(row))
-            });
+        // Only ask on demand: the coding agents' accounts, then OpenCode's for a provider they
+        // don't name (its sign-ins, as it says while it runs or as kept, never started for it).
+        if !rows.iter().any(|row| provider(row).is_some()) {
+            return;
+        }
         let from_agents = async {
-            if !agent_models {
-                return HashMap::new();
-            }
             let reply = dispatcher
                 .dispatch(
                     DispatchRequest {
@@ -105,32 +94,22 @@ impl super::Work {
             };
             names(serde_json::from_slice(&bytes).unwrap_or_default())
         };
-        let from_engine = async {
-            if !engine_models {
-                return HashMap::new();
-            }
-            let Some(engine) = self.list.engine().running_bot_engine().await else {
-                return HashMap::new();
-            };
-            names(
-                engine
-                    .call(Method::GET, "api/integration", None, WAIT)
-                    .await
-                    .unwrap_or_default(),
-            )
+        let agents = tokio::time::timeout(WAIT, from_agents).await.unwrap_or_default();
+        let others = rows
+            .iter()
+            .filter_map(provider)
+            .any(|id| !agents.contains_key(id));
+        let opencode = if others {
+            tokio::time::timeout(WAIT, self.list.engine().opencode_accounts_known())
+                .await
+                .map(|accounts| names(Value::Array(accounts)))
+                .unwrap_or_default()
+        } else {
+            HashMap::new()
         };
-        let (agents, engine) = tokio::join!(
-            tokio::time::timeout(WAIT, from_agents),
-            tokio::time::timeout(WAIT, from_engine)
-        );
-        let (agents, engine) = (agents.unwrap_or_default(), engine.unwrap_or_default());
         for row in rows {
             if let Some(id) = provider(row) {
-                let account = if native(row) {
-                    agents.get(id)
-                } else {
-                    engine.get(id)
-                };
+                let account = agents.get(id).or_else(|| opencode.get(id));
                 if let Some(account) = account {
                     row["account"] = serde_json::to_value(account).expect("account words");
                 }

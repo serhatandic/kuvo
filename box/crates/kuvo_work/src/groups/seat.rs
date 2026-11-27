@@ -191,7 +191,6 @@ impl Seats {
             && let Some(name) = self
                 .engine
                 .work_engine()
-                .await
                 .signed_out_agent(provider)
                 .await
         {
@@ -244,7 +243,6 @@ impl Seats {
         let made = self
             .engine
             .work_engine()
-            .await
             .agent_create(body)
             .await
             .map_err(|error| io::Error::other(error.to_string()))?;

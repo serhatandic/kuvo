@@ -153,7 +153,12 @@ pub struct SkillStore {
 impl SkillStore {
     pub fn for_home(home: &Path, account_home: &Path) -> Self {
         let cfg = crate::config::box_env(home, "KUVO_ENGINE_CONFIG").map(PathBuf::from).unwrap_or_else(|| home.join("config"));
-        Self { home: home.to_owned(), account_home: account_home.to_owned(), skills_dir: cfg.join("opencode").join("skills"), trash_dir: home.join("trash").join("skills"), engine: EngineClient::for_home(home) }
+        Self { home: home.to_owned(), account_home: account_home.to_owned(), skills_dir: cfg.join("opencode").join("skills"), trash_dir: home.join("trash").join("skills"), engine: EngineClient::new(None) }
+    }
+    /// The skills OpenCode found, read from its one server while it runs.
+    pub fn with_engine(mut self, engine: kuvo_engine::Engine) -> Self {
+        self.engine = EngineClient::new(Some(engine));
+        self
     }
     pub fn trash_record_path(&self, id: &str) -> PathBuf { self.trash_dir.join(format!(".{id}.json")) }
 
@@ -248,7 +253,7 @@ impl SkillStore {
     }
 
     pub async fn engine_skills(&self) -> Vec<EngineSkill> {
-        let Some(t) = self.engine.target() else { return Vec::new() };
+        let Some(t) = self.engine.target().await else { return Vec::new() };
         let _ = self.engine.call(&t, reqwest::Method::GET, "/api/provider", None).await;
         let Some(Value::Array(items)) = self.engine.call(&t, reqwest::Method::GET, "/api/skill", None).await else { return Vec::new() };
         items.into_iter().filter_map(|i| {

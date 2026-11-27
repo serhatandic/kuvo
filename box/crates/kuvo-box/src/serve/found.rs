@@ -9,7 +9,7 @@ use kuvo_agents::account_rows::AccountRows;
 use kuvo_os::platform::{Account, Platform};
 use kuvo_protocol::routes::{get_kuvo_accounts_found as found, post_kuvo_accounts_found_use as use_found};
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
-use kuvo_services::integrations::routes::{EngineClient, EngineTarget};
+use kuvo_services::integrations::routes::EngineClient;
 use http::Method;
 use serde_json::{Map, Value, json};
 
@@ -63,12 +63,18 @@ fn kept(file: Option<&Path>) -> Vec<Kept> {
         .collect()
 }
 
-/// The engine's integrations, or none read (not running, or no list yet).
-async fn integrations(engine: &EngineClient, target: Option<&EngineTarget>) -> Option<Vec<Map<String, Value>>> {
-    // Once its plugins are set up, which its providers' list waits for.
-    engine.call(target?, Method::GET, "/api/provider", None).await?;
-    let listed = engine.call(target?, Method::GET, "/api/integration", None).await?;
-    let listed: Vec<_> = listed.as_array()?.iter().filter_map(|each| each.as_object().filter(|each| each["id"].is_string()).cloned()).collect();
+/// OpenCode's accounts, as it says while it runs or as kept from its last run (never started to
+/// read them); none read where it never said.
+async fn integrations(engine: &kuvo_engine::Engine) -> Option<Vec<Map<String, Value>>> {
+    let listed: Vec<_> = engine
+        .opencode_accounts_known()
+        .await
+        .into_iter()
+        .filter_map(|each| match each {
+            Value::Object(each) if each.get("id").is_some_and(Value::is_string) => Some(each),
+            _ => None,
+        })
+        .collect();
     (!listed.is_empty()).then_some(listed)
 }
 
@@ -81,9 +87,8 @@ fn working(connection: &Value) -> bool {
     connection["type"] != "env" && matches!(connection["status"]["status"].as_str(), None | Some("connected"))
 }
 
-async fn list(rows: Option<&AccountRows>, engine: &EngineClient) -> Value {
-    let target = engine.target();
-    let (engine_list, agent_list) = tokio::join!(integrations(engine, target.as_ref()), async {
+async fn list(rows: Option<&AccountRows>, engine: &kuvo_engine::Engine) -> Value {
+    let (engine_list, agent_list) = tokio::join!(integrations(engine), async {
         match rows {
             Some(rows) => Some(rows.list(true).await),
             None => None,
@@ -139,7 +144,8 @@ async fn copy(id: &str, engine: &EngineClient) -> Result<(), (StatusCode, &'stat
         .and_then(|name| kept(auth_file().as_deref()).into_iter().find(|each| each.integration == name))
         .ok_or((StatusCode::NOT_FOUND, "That key isn’t in opencode’s sign-ins any more."))?;
     let key = entry.key.ok_or((StatusCode::CONFLICT, "This is a sign-in, not a key: sign in to it here instead."))?;
-    let target = engine.target().ok_or((StatusCode::SERVICE_UNAVAILABLE, "The engine isn’t running."))?;
+    // (Brought over as you asked: OpenCode starts for it where it isn't running.)
+    let target = engine.started().ok_or((StatusCode::SERVICE_UNAVAILABLE, "OpenCode isn’t set up on this computer yet."))?;
     // Brought over already (a second tap, the phone too): once is enough.
     let listed = engine.call(&target, Method::GET, "/api/integration", None).await;
     let known = listed.as_ref().and_then(Value::as_array).and_then(|all| all.iter().find(|each| each["id"] == entry.integration.as_str()));
@@ -156,9 +162,9 @@ async fn copy(id: &str, engine: &EngineClient) -> Result<(), (StatusCode, &'stat
 
 pub const FEATURE: &str = "accounts.found";
 
-pub fn register(rows: Option<AccountRows>, home: &Path, routes: &mut Registry) {
-    let engine = EngineClient::for_home(home);
+pub fn register(rows: Option<AccountRows>, engine: kuvo_engine::Engine, routes: &mut Registry) {
     let reading = engine.clone();
+    let engine = EngineClient::new(Some(engine));
     routes.register::<found::Spec, _, _>(Access::Any, move |_| {
         let (rows, engine) = (rows.clone(), reading.clone());
         async move {

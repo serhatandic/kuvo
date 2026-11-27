@@ -79,9 +79,16 @@ async fn facts(ctx: &Context) -> Result<Facts, Refusal> {
         ctx.engine_get("api/agent"),
         ctx.settings.engine.settings_models()
     );
-    let agents = agents.and_then(|v| v.as_array().cloned());
-    // An engine not answering offers no models, as the page says, not a cached list.
-    let models = models.filter(|_| agents.is_some()).map(|models| {
+    // (OpenCode starts on first use: where it isn't running, its agents as its folders keep them.)
+    let agents = match agents.and_then(|v| v.as_array().cloned()) {
+        Some(agents) => agents,
+        None => {
+            let home = ctx.settings.home.clone();
+            tokio::task::spawn_blocking(move || agents_on_disk(&home)).await.unwrap_or_default()
+        }
+    };
+    let agents = Some(agents);
+    let models = models.map(|models| {
         models.into_iter().map(|model|json!({
         "id":format!("{}/{}",model.provider,model.id),"title":model.name,"line":model.provider,
         "model":{"providerID":model.provider,"id":model.id}
@@ -100,6 +107,48 @@ async fn facts(ctx: &Context) -> Result<Facts, Refusal> {
         where_,
     })
 }
+/// The agents OpenCode reads from its own folders (`agent` and `agents` in its settings folder),
+/// one Markdown file each: its name, how it's used and what it does, from its front matter.
+fn agents_on_disk(home: &std::path::Path) -> Vec<Value> {
+    let settings = crate::config::box_env(home, "KUVO_ENGINE_CONFIG")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| home.join("config"))
+        .join("opencode");
+    let mut found = Vec::new();
+    for folder in ["agent", "agents"] {
+        for entry in std::fs::read_dir(settings.join(folder)).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|extension| extension != "md") {
+                continue;
+            }
+            let Some(id) = path.file_stem().and_then(|stem| stem.to_str()).map(str::to_owned) else {
+                continue;
+            };
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let front = text
+                .replace("\r\n", "\n")
+                .strip_prefix("---\n")
+                .and_then(|rest| rest.split_once("\n---").map(|(front, _)| front.to_owned()))
+                .unwrap_or_default();
+            let field = |key: &str| {
+                front.lines().find_map(|line| {
+                    let value = line.strip_prefix(key)?.strip_prefix(':')?.trim();
+                    Some(value.trim_matches(['"', '\'']).to_owned())
+                })
+            };
+            let mut agent = json!({"id": id, "name": id});
+            if let Some(mode) = field("mode") {
+                agent["mode"] = json!(mode);
+            }
+            if let Some(description) = field("description") {
+                agent["description"] = json!(description);
+            }
+            found.push(agent);
+        }
+    }
+    found
+}
+
 impl Facts {
     fn listed(&self) -> Vec<String> {
         let mut yours = self.config["agents"]
@@ -368,9 +417,6 @@ pub async fn read(ctx: &Context) -> Value {
     let mut notes = Vec::new();
     if !editable {
         notes.push(json!({"words":NOT_LIST,"tone":"warning"}));
-    }
-    if known.agents.is_none() {
-        notes.push(json!({"words":format!("The engine on {} isn’t answering, so the models to pick from and what each agent may do by default aren’t known. The agents are listed as the settings have them.",known.where_),"tone":"warning"}));
     }
     let mut page = page("agents", "Agents", groups);
     if !notes.is_empty() {

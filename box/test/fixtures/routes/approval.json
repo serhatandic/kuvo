@@ -11,14 +11,7 @@
       "json": {
        "fullAccess": false,
        "default": "<string>",
-       "auto": {
-        "engine": {
-         "held": "<object>"
-        },
-        "agents": {
-         "held": "<object>"
-        }
-       },
+       "auto": "<object>",
        "options": {
         "engine": {
          "<includes>": [

@@ -3,7 +3,18 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { bench } from "./bench.mjs";
+import { bench as benchOf } from "./bench.mjs";
+import { boxBinary } from "./adapter.mjs";
+import { sessionOf } from "./engine.mjs";
+
+// A conversation here as the box keeps one: a coding agent's on the Rust box (which has no engine
+// place), the engine's on the reference.
+const rust = !boxBinary().typescript;
+const bench = t => benchOf(t, { agents: rust });
+function conversation(box, fields) {
+  if (rust) box.agents.seed(fields.id, { title: fields.title, directory: fields.directory });
+  else box.engine.sessions.push(sessionOf(fields));
+}
 
 test("browser settings keep independent preferences and validate edits", async t => {
   const { computer } = await bench(t);
@@ -92,11 +103,10 @@ test("show tools say what they showed without opening the browser", async t => {
   const { computer } = await bench(t);
   const box = await computer("Show");
   const { write } = await import("./adapter.mjs");
-  const { sessionOf } = await import("./engine.mjs");
   const folder = path.join(box.home,"work");
   const file = path.join(folder,"report.txt");
   write(file,"a report");
-  box.engine.sessions.push(sessionOf({id:"ses_show",title:"Show",directory:folder}));
+  conversation(box,{id:"ses_show",title:"Show",directory:folder});
   const ask = box.connect(await box.start().ready());
   async function tool(name,args,inView) {
     const reply = await ask("POST","kuvo/agent-tools",{name,arguments:args,session:"ses_show",inView});
@@ -118,14 +128,13 @@ test("the tool server lists browser and show tools and answers an attributed sho
   const { computer,relay } = await bench(t);
   const box = await computer("Tools");
   const { boxBinary, launch, write, typescriptRuntime } = await import("./adapter.mjs");
-  const { sessionOf } = await import("./engine.mjs");
   const { createInterface } = await import("node:readline");
   const fs = await import("node:fs");
   const binary = boxBinary();
   const folder = path.join(box.home,"work");
   const file = path.join(folder,"report.txt");
   write(file,"a report");
-  box.engine.sessions.push(sessionOf({id:"ses_show",title:"Show",directory:folder}));
+  conversation(box,{id:"ses_show",title:"Show",directory:folder});
   if (binary.typescript) {
     fs.mkdirSync(path.join(box.home,"bin"),{recursive:true});
     fs.copyFileSync(binary.file,path.join(box.home,"bin","kuvo-link.js"));
@@ -345,11 +354,11 @@ async function webPage(t,requests=[]){
 // temporary files and every user setting it sees live in the scratch home.
 const chromeBuild=process.env.KUVO_CONFORMANCE_CHROME_BUILD;
 test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and streams its view",{timeout:180000,skip:!chromeBuild},async t=>{
-  const {computer,relay}=await bench(t);const fs=await import("node:fs");const {write,until,boxBinary}=await import("./adapter.mjs");const {sessionOf}=await import("./engine.mjs");
+  const {computer,relay}=await bench(t);const fs=await import("node:fs");const {write,until,boxBinary}=await import("./adapter.mjs");
   const pageRequests=[],url=await webPage(t,pageRequests);
   const box=await computer("Chrome",undefined,()=>({KUVO_BROWSER_IDLE:"15",KUVO_BROWSER_TAB_IDLE:"3600"}));
   const work=path.join(box.home,"work"),upload=path.join(work,"local.txt"),pdf=path.join(work,"page.pdf");
-  write(upload,"local upload");box.engine.sessions.push(sessionOf({id:"ses_browser",title:"Browser",directory:work}));
+  write(upload,"local upload");conversation(box,{id:"ses_browser",title:"Browser",directory:work});
   fs.mkdirSync(path.join(box.home,"browser"),{recursive:true});fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"),"junction");
   const resident=box.start(),record=await resident.ready(),ask=box.connect(record);
   assert.equal((await ask("GET","kuvo/info")).status,200);
@@ -487,11 +496,11 @@ test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and stre
 
 test("a site asking for a passkey is reported to tools, viewers and asks until the page leaves",{timeout:90000,skip:!chromeBuild},async t=>{
   const {computer,relay}=await bench(t),fs=await import("node:fs");
-  const {write,until}=await import("./adapter.mjs"),{sessionOf}=await import("./engine.mjs");
+  const {write,until}=await import("./adapter.mjs");
   const url=await webPage(t);
   const box=await computer("Passkeys",undefined,()=>({KUVO_BROWSER_IDLE:"15"}));
   const work=path.join(box.home,"work");write(path.join(work,"fixture.txt"),"fixture");
-  box.engine.sessions.push(sessionOf({id:"ses_browser",title:"Browser",directory:work}));
+  conversation(box,{id:"ses_browser",title:"Browser",directory:work});
   fs.mkdirSync(path.join(box.home,"browser"),{recursive:true});
   fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"),"junction");
   const record=await box.start().ready(),ask=box.connect(record);

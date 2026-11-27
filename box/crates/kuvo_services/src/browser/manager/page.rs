@@ -566,7 +566,7 @@ impl<'a> Context<'a> {
         Ok(None)
     }
     async fn ask_user(&mut self, mut params: Value) -> io::Result<Value> {
-        let finder = self.live.engine.work_engine().await;
+        let finder = self.live.engine.work_engine();
         if let Some(caller) = self.caller
             && let Ok(data) = finder.session_data(caller).await
             && data["metadata"]["kuvo"]["autopilot"] == true

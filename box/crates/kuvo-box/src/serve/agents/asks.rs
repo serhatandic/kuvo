@@ -131,7 +131,7 @@ async fn read_session(store: &SessionStore, given: Option<&str>) -> Result<Strin
 }
 
 /// Where each card's tool call is in the conversation: its step and call.
-async fn with_sources(store: &SessionStore, session: &str, cards: &mut [Value]) {
+pub(crate) async fn with_sources(store: &SessionStore, session: &str, cards: &mut [Value]) {
     if !cards.iter().any(|card| card.get("tool").is_some()) {
         return;
     }
@@ -165,7 +165,7 @@ async fn with_sources(store: &SessionStore, session: &str, cards: &mut [Value]) 
     }
 }
 
-fn cards(runs: &SessionRuns, session: &str, questions: bool) -> Vec<Value> {
+pub(crate) fn cards(runs: &SessionRuns, session: &str, questions: bool) -> Vec<Value> {
     let pending = runs.asks().pending();
     let current = pending.borrow();
     current
@@ -176,7 +176,7 @@ fn cards(runs: &SessionRuns, session: &str, questions: bool) -> Vec<Value> {
 }
 
 /// One ask as clients see it: a permission's card, or a question's form.
-fn card(key: &AskKey, ask: &Ask) -> Value {
+pub(crate) fn card(key: &AskKey, ask: &Ask) -> Value {
     let session = &key.session;
     match ask {
         Ask::Permission(ask) => {
@@ -272,6 +272,24 @@ pub(crate) fn follow(runs: SessionRuns, store: SessionStore, feed: Feed) {
             }
         }
     });
+}
+
+/// One of a conversation's asks answered, as a lead's `answer_ask` gives it: a question's
+/// `answer`, else a permission's `decision`.
+pub(crate) async fn answer(runs: &SessionRuns, session: &str, ask: &str, body: &Value) -> io::Result<()> {
+    let questions = body.get("answer").is_some();
+    let missing = || io::Error::from(io::ErrorKind::NotFound);
+    let (key, _) = pending(runs, Some(session), Some(ask), questions).map_err(|_| missing())?;
+    if questions {
+        let fields = body["answer"].as_object().cloned().unwrap_or_default();
+        return runs.asks().reply(key, Reply::Question(Answer::Submitted(fields))).await;
+    }
+    let decision = match body["decision"].as_str() {
+        Some("once") => Decision::Once,
+        Some("always") => Decision::Always,
+        _ => Decision::Reject,
+    };
+    runs.reply_permission(key, decision, || false).await
 }
 
 fn pending(
