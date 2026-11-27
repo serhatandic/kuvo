@@ -191,7 +191,8 @@ export function isUpdateMain(): boolean {
   return followedSetup(readLink())?.role !== "member";
 }
 
-export interface FleetTarget { version: string; sha256?: string }
+/** `compatibility`: going on to Rust, the release's compatibility pack, as far on as the Rust pack. */
+export interface FleetTarget { version: string; sha256?: string; compatibility?: string }
 interface Candidate extends FleetTarget { peer?: string; boxes?: string; onward?: true }
 const heldFolders = [HELD, RUNNING, PREVIOUS_CHOICE];
 
@@ -257,7 +258,7 @@ function onward(): Candidate | undefined {
     const boxes = textOf(path.join(folder, "boxes.json"));
     const manifest = boxes ? goesOnToRust(boxes, keys) : null;
     if (!manifest) continue;
-    const found: Candidate = { version: manifest.version, sha256: manifest.pack.sha256, boxes: boxes!, onward: true };
+    const found: Candidate = { version: manifest.version, sha256: manifest.pack.sha256, boxes: boxes!, onward: true, compatibility: installedPack()! };
     const setup = followedSetup(readLink());
     if (setup?.role !== "member") return found;
     const main = readPeerAgents()[setup.primary]?.computer;
@@ -271,7 +272,7 @@ export function fleetTarget(now = Date.now()): FleetTarget | undefined {
   const next = nextCandidate(now);
   if (next) {
     const kept = matchingPack(next);
-    return { version: next.version, sha256: next.sha256 ?? kept?.sha256 };
+    return { version: next.version, sha256: next.sha256 ?? kept?.sha256, ...(next.compatibility ? { compatibility: next.compatibility } : {}) };
   }
   const setup = followedSetup(readLink());
   if (setup?.role === "member") {

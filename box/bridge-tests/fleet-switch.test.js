@@ -746,3 +746,29 @@ test("a compatibility pack stays put without a trusted Rust manifest, or once it
   assert.equal(hosted.hits.includes("/" + rust.name), false);
   assert.equal(fs.readlinkSync(path.join(main.root, "bin")), `versions/${RUST}-${compatibility.ref.sha256.slice(0, 12)}/bin`);
 });
+
+test("a member ready with the compatibility pack still reads ready while its main goes on to Rust", requiresBun, async t => {
+  const hosted = await packs(t);
+  const { nodes: [main, member], tell } = fleet(["0.8.0-beta.48", "0.8.0-beta.48"]);
+  const compatibility = release({ version: RUST, origin: hosted.origin });
+  hosted.serve(compatibility);
+  const rust = rustRelease(hosted.origin, compatibility);
+  assert.equal((await share(main, compatibility)).status, 202);
+  assert.equal((await prepare(main, compatibility)).result, "waiting");
+  tell(member, main, await facts(main));
+  assert.equal((await getPack(member)).result, "waiting");
+  const ready = await facts(member);
+  assert.deepEqual(ready.staged, compatibility.ref);
+  tell(main, member, ready);
+  assert.equal((await activate(main, compatibility)).result, "updated");
+  commit(main);
+  write(path.join(main.root, "updates", "release", "boxes.json"), rust.boxes);
+  const row = () => call(main, "return (await box.listComputers('Node', null)).find(row => row.key === input.key).fleetUpdate", { key: member.peer.key });
+  assert.equal((await row()).state, "ready");
+  // Switching, it's away a moment: switching still, and up to date once it runs the version.
+  json(path.join(main.run, "peer-reach.json"), { [member.peer.key]: CLOCK - 3 * 60_000 });
+  assert.equal((await row()).stage, "switching");
+  json(path.join(main.run, "peer-reach.json"), {});
+  tell(main, member, { kuvo: RUST, installedSha256: compatibility.ref.sha256 });
+  assert.equal((await row()).state, "up-to-date");
+});
