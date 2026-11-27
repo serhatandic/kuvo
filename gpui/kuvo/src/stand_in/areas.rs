@@ -16,6 +16,8 @@ pub struct Areas {
     /// What Insights answers, where a test or shot chose.
     pub insights: Option<super::insights::Sample>,
     pub usage_refresh_failed: bool,
+    /// The resets used (`limits/reset`, confirmed): Codex's card has that many fewer.
+    pub resets_used: u32,
     pub usage_refresh_delayed: bool,
     pub usage_refresh_pending: bool,
     pub usage_refresh_completed: bool,
@@ -247,7 +249,7 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
             let (rows, rail) = match areas.usage {
                 _ if areas.empty => (Vec::new(), None),
                 UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf => {
-                    let (rows, rail) = carded(now, areas.usage);
+                    let (rows, rail) = carded(now, areas.usage, areas.resets_used);
                     (rows, Some(rail))
                 }
                 sample => (accounts(now, sample), None),
@@ -887,7 +889,7 @@ pub fn fleet(areas: &mut Areas, method: &str, route: &str, body: &Value) -> Opti
 
 /// What the box says of accounts with their cards and the rail's rings (#952, PROTOCOL.md "Cards
 /// and the rail"), worded as the box words them, for the samples that show them.
-fn carded(now: f64, sample: UsageSample) -> (Vec<Value>, Value) {
+fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value) {
     let sep = json!({ "text": " · ", "tone": "faint" });
     let five = |at: f64| (at / (5.0 * MINUTE)).round() * 5.0 * MINUTE;
     // A window, and its line as the box words it: `runs` (when it runs out), else used up at 100%, else lasting.
@@ -946,10 +948,12 @@ fn carded(now: f64, sample: UsageSample) -> (Vec<Value>, Value) {
     ], json!({ "title": "Claude · $20", "name": "$20" }));
     let codex = |resets: bool| {
         let mut card = json!({ "title": "Codex", "name": "Pro" });
-        if resets {
+        let left = 2u32.saturating_sub(resets_used);
+        if resets && left > 0 {
             let next = now + 8.0 * DAY;
+            let count = if left == 1 { "1 reset left".to_owned() } else { format!("{left} resets left") };
             card["resets"] = json!({
-                "words": [{ "text": "2 resets left", "tone": "muted" }, sep, { "text": "next expires ", "at": next, "as": "date", "tone": "muted" }],
+                "words": [{ "text": count, "tone": "muted" }, sep, { "text": "next expires ", "at": next, "as": "date", "tone": "muted" }],
                 "action": "Use a reset",
                 "confirm": { "title": [{ "text": "Use the reset that expires ", "at": next, "as": "date" }, { "text": "?" }], "message": "Codex\u{2019}s usage limits start over now.", "button": "Use Reset", "cancel": "Cancel" },
             });

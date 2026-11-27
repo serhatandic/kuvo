@@ -2413,6 +2413,7 @@ impl StandIn {
             return if body.get("confirm").is_none() {
                 answer(200, json!({ "data": { "confirm": "rsc_stand_in", "row": row, "service": "codex", "count": 2, "on": { "key": "here-key", "name": "This Mac", "here": true }, "always": false, "expires": made + 60_000.0 } }))
             } else {
+                state.areas.resets_used += 1;
                 answer(200, json!({ "data": { "outcome": "reset" } }))
             };
         }
