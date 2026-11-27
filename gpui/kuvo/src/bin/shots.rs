@@ -3978,7 +3978,92 @@ fn main() -> anyhow::Result<()> {
     }
     first_run_shots(&mut cx, &only, &out)?;
     launch_shots(&mut cx, &only, &out)?;
-    home_shots(&mut cx, &only, &out)
+    home_shots(&mut cx, &only, &out)?;
+    dots_shots(&mut cx, &only, &out)
+}
+
+/// The quiet dots (`dots1127-*`): the rail with a grey dot, a blue dot and none; the Bots list;
+/// the sessions list; and the usage circles, in light and dark.
+fn dots_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
+    use serde_json::json;
+
+    // (slug, what's marked, the area open)
+    let cases = [
+        ("dots1127-rail-new", "new", Area::Queue),
+        ("dots1127-rail-needs-you", "needs-you", Area::Queue),
+        ("dots1127-rail-none", "none", Area::Bots),
+        ("dots1127-bots", "mixed", Area::Bots),
+        ("dots1127-sessions", "mixed", Area::Sessions),
+        ("dots1127-rings", "none", Area::Queue),
+    ];
+    for (slug, marked, open) in cases {
+        if !only.is_empty() && !only.iter().any(|wanted| wanted == slug || wanted == "dots1127") {
+            continue;
+        }
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            cx.update(|cx| {
+                Theme::set_appearance(appearance, cx);
+                use kuvo::yours::{Change, change};
+                change(Change::TextSize(kuvo::yours::TextSize::Default), cx);
+                change(Change::SidebarWidth(kuvo::sidebar::WIDTH), cx);
+            });
+            let stand_in = StandIn::at(Replies::Never, NOW);
+            stand_in.set_usage_sample(UsageSample::Cards);
+            let bot = |state: &str, working: u32, asking: u32, ago: f64| json!({ "working": working, "asking": asking, "state": state, "since": NOW - ago });
+            let (inbox, release) = match marked {
+                "needs-you" => (bot("needsYou", 0, 1, 600_000.), bot("idle", 0, 0, 3_600_000.)),
+                "new" => (bot("idle", 0, 0, 3_600_000.), bot("done", 0, 0, 300_000.)),
+                "mixed" => (bot("needsYou", 0, 1, 600_000.), bot("done", 0, 0, 300_000.)),
+                _ => (bot("idle", 0, 0, 3_600_000.), bot("idle", 0, 0, 3_600_000.)),
+            };
+            stand_in.set_bot_now("bot_mira", if marked == "none" { bot("idle", 0, 0, 3_600_000.) } else { bot("working", 1, 0, 90_000.) });
+            stand_in.set_bot_now("bot_inbox", inbox);
+            stand_in.set_bot_now("bot_release", release);
+            stand_in.set_bot_now("bot_docs", bot("idle", 0, 0, 3_600_000.));
+            if marked != "mixed" && marked != "needs-you" {
+                for id in ["ses_cms", "ses_limits", "ses_move"] {
+                    stand_in.set_facts(id, |facts| {
+                        facts.as_object_mut().map(|facts| facts.remove("asked"));
+                    });
+                }
+            }
+            if marked == "new" || marked == "mixed" {
+                stand_in.set_facts("ses_dark", |facts| facts["unread"] = json!(NOW - 8. * 60_000.));
+            }
+            let client = BoxClient::new(stand_in.clone());
+            let window = cx.open_window(size(px(960.), px(820.)), |window, cx| {
+                cx.new(|cx| Workspace::new(client, false, window, cx))
+            })?;
+            let any = window.into();
+            cx.update_window(any, |root, window, cx| {
+                let workspace = root.downcast::<Workspace>().expect("the workspace");
+                workspace.update(cx, |workspace, cx| {
+                    workspace.set_now(NOW, cx);
+                    workspace.set_sky_hour(12., cx);
+                    workspace.read_at_once(cx);
+                    // The queue seen, so its icon shows only what these shots mark.
+                    kuvo::yours::change(kuvo::yours::Change::QueueOpened("here".into(), NOW, 99), cx);
+                    // (The Bots list read once, so the rail knows what's new there.)
+                    workspace.show_area(Area::Bots, window, cx);
+                    workspace.show_area(open, window, cx);
+                    if open == Area::Sessions {
+                        workspace.open_read_at_once("ses_signup", window, cx);
+                    }
+                });
+            })?;
+            cx.run_until_parked();
+            cx.advance_clock(kuvo_ui::motion::MotionDuration::Fast.duration());
+            cx.update_window(any, |_, window, _| window.refresh())?;
+            cx.run_until_parked();
+            let image = cx.capture_screenshot(any)?;
+            let name = format!("{slug}-{}.png", if appearance.is_dark() { "dark" } else { "light" });
+            image.save(out.join(&name))?;
+            println!("{name}: {}x{}", image.width(), image.height());
+            cx.update_window(any, |_, window, _| window.remove_window())?;
+            cx.run_until_parked();
+        }
+    }
+    Ok(())
 }
 
 /// The app opening on a computer (`launch-*`: this Mac's row in the Welcome card as it's set up,

@@ -240,6 +240,12 @@ pub(crate) fn watch(
                 if let Some(attachments) = &attachments {
                     let _ = attachments.send(None);
                 }
+                // (What was asked or answered while the feed was closed went unheard: read now,
+                // with the feed open, so nothing after slips between.)
+                if crate::asks::reconcile(&engine, &lease, &mut asks).await {
+                    ask_updates.send_replace(std::sync::Arc::new(asks.clone()));
+                    crate::asks::checkpoint(&engine, pin, &asks).await;
+                }
                 let mut chunks = response.bytes_stream();
                 let mut summaries = tokio::task::JoinSet::new();
                 let mut line = Vec::new();

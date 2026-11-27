@@ -19,6 +19,7 @@ pub mod confirm_you;
 pub mod create_project;
 pub mod computers;
 pub mod conversation;
+pub mod dots;
 pub mod entries;
 pub mod first_run;
 pub mod fleet;

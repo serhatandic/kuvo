@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { boxBinary, openLine, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { askFirst } from "./claude.mjs";
+import { sessionOf } from "./engine.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const words = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
@@ -158,6 +159,7 @@ test("a question changes the conversation's asks and the waiting counts on the l
   assert.equal(accepted.status, 200, accepted.text);
   await next(frame => frame.t === "asks" && frame.d?.asks?.length === 0, "the answered question");
   await next(frame => frame.t === "counts" && frame.d?.sessions === 0, "zero waiting sessions");
+  await until(() => answers().length, "the answer to reach the agent", 10000, 50);
   assert.deepEqual(answers(), [{ outcome: "accepted", answers: { "Which language?": ["Rust"] } }]);
 });
 
@@ -225,4 +227,64 @@ test("waiting counts include a bot’s delegated ask and open Work Queue items o
   assert.equal(dismissed.status, 200, dismissed.text);
   await until(async () => (await counts()).sessions === 0, "the dismissed ask to stop counting", 20000, 100);
   assert.deepEqual(await counts(), { sessions: 0, bots: 0, queue: 2 });
+});
+
+test("a bot’s own question counts under Bots only, and once on the dock", { timeout: 60000, skip: boxBinary().typescript ? "The reference counts a bot’s own ask under Sessions as well as Bots (#983)." : undefined }, async t => {
+  const bot = "bot_scout";
+  const { computer } = await bench(t, { agents: true });
+  const here = await computer("engine-waiting-bot");
+  const folder = path.join(here.home, "bots", bot);
+  const root = "ses_root";
+  here.agents.seed(root, { directory: folder });
+  here.agents.script("Ask about it", [question("q1", { id: "step", question: "Choose next step", options: [{ label: "Ship" }] }), words("Shipping.")]);
+  write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id: bot, name: "Scout" }));
+  write(path.join(folder, "session"), root);
+  const record = await here.start().ready();
+  const counts = async () => (await request(record, "GET", "kuvo/waiting", undefined, headers)).json;
+  const setup = async () => {
+    const { sessions, bots, dock } = (await request(record, "GET", "kuvo/setup/waiting/counts", undefined, headers)).json;
+    return { sessions, bots, dock };
+  };
+  const sent = await request(record, "POST", `kuvo/sessions/${root}/send`, { id: "msg_askAbout", words: "Ask about it", delivery: "steer" }, headers);
+  assert.equal(sent.status, 200, sent.text);
+  await until(async () => (await counts()).bots === 1, "the bot to ask", 20000, 100);
+  assert.deepEqual(await counts(), { sessions: 0, bots: 1, queue: 0 });
+  let last;
+  await until(async () => (last = (await request(record, "GET", "kuvo/setup/waiting/counts", undefined, headers)).json).bots === 1, () => "the setup’s counts to have the bot’s ask: " + JSON.stringify(last), 20000, 100);
+  assert.deepEqual(await setup(), { sessions: 0, bots: 1, dock: 1 });
+  const form = (await request(record, "GET", `kuvo/sessions/${root}/asks`, undefined, headers)).json.asks[0];
+  const dismissed = await request(record, "POST", `kuvo/sessions/${root}/asks/${form.id}`, { dismiss: true }, headers);
+  assert.equal(dismissed.status, 200, dismissed.text);
+  await until(async () => (await counts()).bots === 0, "the dismissed ask to stop counting", 20000, 100);
+  await until(async () => (await setup()).dock === 0, "the dock to stop counting it", 20000, 100);
+});
+
+test("an ask answered while the box wasn't listening stops waiting, and one asked meanwhile waits", { timeout: 60000, skip: boxBinary().typescript ? "The reference forgets every ask it didn't hear itself, and shows none asked while it wasn't listening (#983)." : undefined }, async t => {
+  const { computer } = await bench(t);
+  const here = await computer("engine-asks-unheard");
+  const [answered, meanwhile] = ["ses_answered", "ses_meanwhile"].map(id => sessionOf({ id, title: id, directory: here.home }));
+  here.engine.sessions.push(answered, meanwhile);
+  for (const session of [answered, meanwhile]) here.engine.running.add(session.id);
+  const waiting = async record => {
+    const list = await request(record, "GET", "kuvo/sessions/list", undefined, headers);
+    assert.equal(list.status, 200, list.text);
+    return (list.json.needsYou ?? []).map(row => row.session).sort();
+  };
+  const first = here.start();
+  let record = await first.ready();
+  await until(() => here.engine.subscribers() > 0, "the box to follow the engine");
+  const permission = { id: "per_edit", sessionID: answered.id, action: "edit", resources: [path.join(here.home, "a.txt")] };
+  here.engine.permissions.set(answered.id, [permission]);
+  here.engine.emit({ type: "permission.asked", data: permission });
+  await until(async () => (await waiting(record)).includes(answered.id), "the heard ask", 20000, 100);
+  await first.stop();
+  // Answered while no box listened, and a question asked meanwhile, both unheard.
+  here.engine.permissions.set(answered.id, []);
+  const form = { id: "frm_next", sessionID: meanwhile.id, title: "Next?", metadata: { kind: "question" }, fields: [] };
+  here.engine.forms.set(meanwhile.id, [form]);
+  record = await here.start().ready();
+  await until(async () => (await waiting(record)).includes(meanwhile.id), "the ask made meanwhile", 20000, 100);
+  assert.deepEqual(await waiting(record), [meanwhile.id]);
+  const counts = (await request(record, "GET", "kuvo/waiting", undefined, headers)).json;
+  assert.equal(counts.sessions, 1);
 });

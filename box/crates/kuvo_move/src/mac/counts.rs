@@ -27,10 +27,21 @@ pub(super) struct Comparison {
 }
 
 impl Comparison {
-    pub(super) fn new(before: Inventory, after: Inventory) -> Result<Self, Error> {
+    /// What staging made of what it cloned: never fewer of anything but what it left out on
+    /// purpose (sessions the engine can't read, with their messages), never more broken links.
+    pub(super) fn new(
+        before: Inventory,
+        after: Inventory,
+        left_out: &super::check::LeftOut,
+    ) -> Result<Self, Error> {
         let this = Self { before, after };
         for (field, old, new) in this.pairs() {
-            if (field == "brokenLinks" && new > old) || (field != "brokenLinks" && new < old) {
+            let kept = match field {
+                "sessions" => new + left_out.sessions.len() as u64,
+                "messages" => new + left_out.messages,
+                _ => new,
+            };
+            if (field == "brokenLinks" && new > old) || (field != "brokenLinks" && kept < old) {
                 return Err(invalid(&format!(
                     "The staged move changed {field} from {old} to {new}."
                 )));
