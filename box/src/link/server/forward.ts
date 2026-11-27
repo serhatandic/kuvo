@@ -473,6 +473,7 @@ export async function* agentsRoute(context: RouteContext): AsyncGenerator<Answer
 
 // What's left goes to the engine (the paths a phone may ask for), and a command stopped to whichever
 // runs it.
+// COMPAT(0.7 engine-passthrough): an older Mac's `api/…`, passed on as it sent it. Goes on the user's word, once no Mac from before 1.0 connects.
 export async function* engineRoute(context: RouteContext): AsyncGenerator<AnswerPiece> {
   const { request, signal, route, readEngine, bridge, json, text } = context;
   const stop = route.match(/^kuvo\/shell\/([^/]+)\/stop$/);

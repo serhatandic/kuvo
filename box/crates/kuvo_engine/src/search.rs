@@ -16,11 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
-use crate::{
-    Engine, api, disk,
-    lifetime::{Demand, Lease},
-    sessions,
-};
+use crate::{Engine, disk, sessions};
 
 const MOST_TEXT: usize = 400_000;
 
@@ -341,33 +337,19 @@ fn snippet(text: &str, at: usize, length: usize) -> String {
     )
 }
 
-/// Where a conversation is read: the engine's server, or the coding agents.
+/// Where a conversation is read: the coding agents'.
 #[derive(Clone, Copy)]
-enum Place<'a> {
-    Engine(&'a Lease),
-    Agents(&'a dyn crate::AgentSessionSource),
-}
+struct Place<'a>(&'a dyn crate::AgentSessionSource);
 
 impl Place<'_> {
+    /// (The name its kept index goes by.)
     fn name(self) -> &'static str {
-        match self {
-            Self::Engine(_) => "engine",
-            Self::Agents(_) => "agents",
-        }
+        "agents"
     }
 
-    /// Its whole transcript, oldest first; none where it can't be read (or, for the coding
-    /// agents, isn't kept here yet).
-    async fn messages(self, engine: &Engine, id: &str) -> Option<Vec<Value>> {
-        match self {
-            Self::Engine(lease) => {
-                let route = format!("{}/message", sessions::path(id));
-                let mut messages = api::Scan::Messages.read(engine, lease, &route).await.ok()?;
-                messages.reverse();
-                Some(messages)
-            }
-            Self::Agents(source) => source.transcript(id).await.ok().flatten(),
-        }
+    /// Its whole transcript, oldest first; none where it can't be read or isn't kept here yet.
+    async fn messages(self, _engine: &Engine, id: &str) -> Option<Vec<Value>> {
+        self.0.transcript(id).await.ok().flatten()
     }
 }
 
@@ -524,32 +506,17 @@ impl Engine {
         if words.is_empty() {
             return Err(missing_words());
         }
-        // The engine's conversations while it runs (it isn't started for a search), and the
-        // coding agents'.
-        let lease = self.acquire(Demand::Passive).await;
         let mut places = Vec::new();
-        if let Some(lease) = &lease {
-            let rows = api::Scan::Sessions
-                .read(self, lease, "api/session")
-                .await
-                .map_err(|_| {
-                    Refusal::new(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "This computer's engine didn't answer. Search again in a moment.",
-                    )
-                })?;
-            places.push((Place::Engine(lease), rows));
-        }
         if let Some(source) = self.agent_sessions.get()
             && let Ok(rows) = source.inventory().await
         {
             let rows = rows.into_iter().map(|row| Value::Object(row.header)).collect();
-            places.push((Place::Agents(source.as_ref()), rows));
+            places.push((Place(source.as_ref()), rows));
         }
         if places.is_empty() {
             return Err(Refusal::new(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "This computer's engine isn't running yet. Search again in a moment.",
+                "This computer's coding agents aren't answering yet. Search again in a moment.",
             ));
         }
         Ok(query(self, &places, words, limit.clamp(1, 50)).await)

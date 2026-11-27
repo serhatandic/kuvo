@@ -1,30 +1,21 @@
-//! The engine's side of wake-ups and watches. The resident's wake-up rounds and Wake Up Now reach
-//! a conversation through this handle, as `kuvo-wake fire` reached the engine over HTTP; the
-//! handle keeps the engine up for as long as it's held.
+//! The box's side of wake-ups and watches: the resident's wake-up rounds and Wake Up Now reach a
+//! coding agent's conversation through this handle.
 
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::sync::Arc;
 
-use http::{HeaderMap, HeaderValue, Method};
 use serde_json::{Value, json};
 
 use crate::{
     AgentSessionSource, Engine, api,
-    lifetime::{Demand, Lease},
     queue::{self, Delivery, Prompt, Target},
-    sessions,
 };
 
 /// What a wake-up's message starts with, as the Mac words it.
 pub const WAKE_MARKER: &str = "[Wake-up] ";
 /// Who a wake-up waiting on the box is from, as its queue shows it.
 pub const WAKE_FROM: &str = "Wake-up";
-const MCP_WAIT: Duration = Duration::from_secs(20);
-const CALL_WAIT: Duration = Duration::from_secs(5);
 
-/// Why the engine couldn't be asked or written to now; a later round tries again.
+/// Why a conversation couldn't be asked or written to now; a later round tries again.
 #[derive(Debug)]
 pub struct Unreachable(pub String);
 
@@ -62,147 +53,36 @@ pub struct BoxMessage<'a> {
     pub steer: bool,
 }
 
-/// The engine, held up for a round of wake-ups, and the coding agents for theirs; or the coding
-/// agents alone, for a round only they have anything in.
+/// The coding agents' conversations, for a round of wake-ups.
 pub struct WakeEngine {
     engine: Engine,
-    lease: Option<Lease>,
 }
 
 impl Engine {
-    /// The engine for wake-ups: started when `start` (one is due), else only one already running.
-    pub async fn wake_engine(&self, start: bool) -> Option<WakeEngine> {
-        let lease = self
-            .acquire(if start {
-                Demand::Start
-            } else {
-                Demand::Existing
-            })
-            .await?;
-        Some(WakeEngine {
-            engine: self.clone(),
-            lease: Some(lease),
-        })
-    }
-
-    /// The coding agents alone for wake-ups, the engine left as it is; none where they don't run
-    /// here.
+    /// The coding agents for wake-ups; none where they don't run here.
     pub fn agents_wake_engine(&self) -> Option<WakeEngine> {
         self.agent_sessions.get()?;
-        Some(WakeEngine {
-            engine: self.clone(),
-            lease: None,
-        })
+        Some(WakeEngine { engine: self.clone() })
     }
 }
 
 impl WakeEngine {
-    /// Whether this round reaches the coding agents' conversations (`agents`), or the engine's.
-    pub fn reaches(&self, agents: bool) -> bool {
-        if agents {
-            self.engine.agent_sessions.get().is_some()
-        } else {
-            self.lease.is_some()
-        }
-    }
-
-    fn lease(&self) -> Result<&Lease, Unreachable> {
-        let down = || Unreachable("The engine isn't running.".into());
-        self.lease.as_ref().ok_or_else(down)
-    }
-
     /// The coding agents, where the conversation is theirs.
-    async fn theirs(
-        &self,
-        session: &str,
-    ) -> Result<Option<Arc<dyn AgentSessionSource>>, Unreachable> {
+    async fn theirs(&self, session: &str) -> Result<Option<Arc<dyn AgentSessionSource>>, Unreachable> {
         let down = |_| Unreachable("The coding agents on this computer aren't answering.".into());
-        Ok(self
-            .engine
-            .agent_session(session)
-            .await
-            .map_err(down)?
-            .map(|(source, _)| source))
+        Ok(self.engine.agent_session(session).await.map_err(down)?.map(|(source, _)| source))
     }
 
-    /// The session as the engine, or its coding agents, have it now; `None` once it's gone.
+    /// The conversation as its coding agent has it now; `None` once it's gone.
     pub async fn session(&self, session: &str) -> Result<Option<Value>, Unreachable> {
         let down = |_| Unreachable("The coding agents on this computer aren't answering.".into());
-        if let Some((_, header)) = self.engine.agent_session(session).await.map_err(down)? {
-            return Ok(Some(Value::Object(header)));
-        }
-        if !sessions::valid_id(session) {
-            return Ok(None);
-        }
-        match self
-            .engine
-            .call_raw(
-                self.lease()?,
-                Method::GET,
-                &sessions::path(session),
-                None,
-                CALL_WAIT,
-            )
-            .await
-        {
-            Ok(mut value) => {
-                if let Some(data) = value.get_mut("data").filter(|data| data.is_object()) {
-                    value = data.take();
-                }
-                Ok(Some(value))
-            }
-            Err(error) if error.missing() => Ok(None),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    /// Until the MCP servers of the folder a conversation works in are connected, twenty seconds
-    /// at most, as the engine's watchdog waits before a wake-up: one sent sooner reaches a model
-    /// without their tools. A folder it has only just opened lists none for a moment first.
-    pub async fn wait_for_tools(&self, directory: &str) {
-        let Some(lease) = &self.lease else {
-            return;
-        };
-        let started = Instant::now();
-        let mut headers = HeaderMap::new();
-        let Ok(folder) = HeaderValue::from_str(&api::segment(directory)) else {
-            return;
-        };
-        headers.insert("x-opencode-directory", folder);
-        let mut pended = false;
-        while started.elapsed() < MCP_WAIT {
-            let Ok(listed) = self
-                .engine
-                .call_with_headers(
-                    lease,
-                    Method::GET,
-                    "api/mcp",
-                    None,
-                    CALL_WAIT,
-                    headers.clone(),
-                )
-                .await
-            else {
-                return;
-            };
-            let listed = listed.to_string();
-            let none = !listed.contains("\"status\"");
-            if listed.contains("\"pending\"") {
-                pended = true;
-            } else if !none || started.elapsed() >= Duration::from_secs(3) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(if none { 100 } else { 250 })).await;
-        }
-        if pended {
-            tokio::time::sleep(Duration::from_millis(1500)).await;
-        }
+        Ok(self.engine.agent_session(session).await.map_err(down)?.map(|(_, header)| Value::Object(header)))
     }
 
     /// A conversation archived while it waits on you stops, as a phone's Archive has it.
     pub async fn stop_if_waiting(&self, session: &str) {
-        if let Some(lease) = &self.lease {
-            crate::asks::stop_waiting(&self.engine, lease, session).await;
+        if let Ok(Some(source)) = self.theirs(session).await {
+            let _ = source.stop_if_waiting(session).await;
         }
     }
 
@@ -215,18 +95,13 @@ impl WakeEngine {
             .is_ok_and(|queue| queue.is_paused())
     }
 
-    /// Whether this wake-up's note waits in the conversation's own inbox still (the engine's, or
-    /// the line its coding agent keeps).
+    /// Whether this wake-up's note waits in the line its coding agent keeps still.
     pub async fn waits_in_inbox(&self, session: &str, note: &str) -> bool {
         let text = format!("{WAKE_MARKER}{note}");
-        let Ok(theirs) = self.theirs(session).await else {
+        let Ok(Some(source)) = self.theirs(session).await else {
             return false;
         };
-        let target = match (&theirs, &self.lease) {
-            (Some(source), _) => Target::Agents(source.as_ref()),
-            (None, Some(lease)) => Target::Engine(lease),
-            (None, None) => return false,
-        };
+        let target = Target(source.as_ref());
         queue::inbox(&self.engine, target, session)
             .await
             .is_ok_and(|inbox| inbox.iter().any(|item| item.text_is(&text)))
@@ -264,7 +139,7 @@ impl WakeEngine {
         self.tell(session, message).await
     }
 
-    /// A new message's id, in the engine's order.
+    /// A new message's id, in the box's order.
     pub fn message_id(&self) -> Result<String, Unreachable> {
         crate::send::new_id(&self.engine).map_err(|_| Unreachable("No ID".into()))
     }
@@ -308,16 +183,13 @@ impl WakeEngine {
                 Some(words),
                 Some(from.to_owned()),
                 None,
-                true,
             )
             .await
             .map_err(|error| Unreachable(error.to_string()))?;
         if !held {
             let theirs = self.theirs(session).await?;
-            let target = match &theirs {
-                Some(source) => Target::Agents(source.as_ref()),
-                None => Target::Engine(self.lease()?),
-            };
+            let source = theirs.ok_or_else(|| Unreachable("That conversation isn't here.".into()))?;
+            let target = Target(source.as_ref());
             crate::send::post(&self.engine, target, session, &prompt)
                 .await
                 .map_err(|_| Unreachable("The message couldn’t be sent.".into()))?;

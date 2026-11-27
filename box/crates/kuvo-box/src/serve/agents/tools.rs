@@ -66,17 +66,9 @@ pub(in crate::serve) async fn relay(
             mac,
         )?);
         relay.set_native(server.clone());
-        if let Some(connection) = relay.engine_tools().await? {
-            let program = std::env::current_exe()?;
-            engine.set_own_tool_server(serde_json::json!({
-                "type":"local", "command":[program,"mcp"], "codemode":false,
-                "environment":{
-                    "KUVO_TOOL_RELAY":connection.url,
-                    "KUVO_TOOL_RELAY_KEY":connection.authorization,
-                    "KUVO_TOOL_TIMEOUT":connection.timeout.as_millis().to_string(),
-                }, "timeout":{"execution":connection.timeout.as_millis()}
-            }));
-        }
+        // OpenCode's one server reaches Kuvo's tools with this key, and one taken up from the box
+        // before keeps the key it was given: held from the start, it's kept for it.
+        relay.engine_tools().await?;
         Some(server)
     } else {
         None

@@ -3,20 +3,15 @@
 use std::{
     collections::{BTreeSet, VecDeque},
     fmt,
-    time::Duration,
 };
 
-use http::{Method, StatusCode};
+use http::StatusCode;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
-use crate::{
-    Engine, api,
-    lifetime::{Demand, Lease},
-    parts, sessions,
-};
+use crate::{Engine, parts, sessions};
 
 #[derive(Clone, Copy)]
 pub enum TranscriptScope {
@@ -52,18 +47,6 @@ impl fmt::Display for TranscriptError {
 }
 
 impl std::error::Error for TranscriptError {}
-
-#[derive(Deserialize)]
-struct Page {
-    data: Vec<Message>,
-    cursor: Option<Cursor>,
-}
-
-#[derive(Deserialize)]
-struct Cursor {
-    next: Option<String>,
-    previous: Option<String>,
-}
 
 #[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -133,53 +116,53 @@ struct ToolState {
 }
 
 impl Engine {
-    /// The owner's unrendered message page for another computer's snapshot.
+    /// The coding agents' whole transcript of the conversation, oldest first.
+    async fn agent_transcript(&self, session: &str) -> Result<Option<(Value, Vec<Value>)>, TranscriptError> {
+        let down = |_| {
+            TranscriptError::Unavailable(
+                "Its coding agents are restarting or aren't running.".into(),
+            )
+        };
+        let Some((source, header)) = self.agent_session(session).await.map_err(down)? else {
+            return Ok(None);
+        };
+        let rows = source.transcript(session).await.map_err(|error| {
+            TranscriptError::Unavailable(format!("Its coding agents couldn't return the messages: {error}"))
+        })?;
+        Ok(rows.map(|rows| (Value::Object(header), rows)))
+    }
+
+    /// The owner's unrendered message page for another computer's snapshot: 40 messages, newest
+    /// first, before `offset` (a message's id) where given.
     pub async fn owner_message_page(
         &self,
         session: &str,
         offset: Option<&str>,
     ) -> Result<Value, kuvo_server::Refusal> {
-        let unavailable = || {
-            kuvo_server::Refusal::new(
-                http::StatusCode::SERVICE_UNAVAILABLE,
-                "The engine isn't answering. Try again in a moment.",
-            )
+        let refused = |error: TranscriptError| match error {
+            TranscriptError::Gone => kuvo_server::Refusal::new(
+                StatusCode::NOT_FOUND,
+                "This conversation is no longer available.",
+            ),
+            other => kuvo_server::Refusal::new(StatusCode::SERVICE_UNAVAILABLE, other.to_string()),
         };
-        let lease = self
-            .acquire(Demand::Passive)
+        let (_, mut rows) = self
+            .agent_transcript(session)
             .await
-            .ok_or_else(unavailable)?;
-        let path = sessions::path(session);
-        sessions::read(self, &lease, &path).await?;
-        let after = offset.map_or_else(String::new, |offset| {
-            format!("&cursor={}", api::segment(offset))
-        });
-        let mut page = self
-            .call_raw(
-                &lease,
-                Method::GET,
-                &format!("{path}/message?limit=40&order=desc{after}"),
-                None,
-                Duration::from_secs(8),
-            )
-            .await
-            .map_err(|error| match error {
-                api::Error::Status(
-                    status @ (StatusCode::UNAUTHORIZED
-                    | StatusCode::FORBIDDEN
-                    | StatusCode::CONFLICT),
-                    message,
-                ) => kuvo_server::Refusal::new(status, message),
-                _ => unavailable(),
-            })?;
-        let messages = page
-            .get_mut("data")
-            .filter(|rows| rows.is_array())
-            .ok_or_else(unavailable)?
-            .take();
+            .map_err(refused)?
+            .ok_or_else(|| refused(TranscriptError::Gone))?;
+        if let Some(offset) = offset {
+            let before = rows.iter().position(|row| row["id"] == offset).unwrap_or(0);
+            rows.truncate(before);
+        }
+        let start = rows.len().saturating_sub(PAGE);
+        let older = (start > 0)
+            .then(|| rows[start]["id"].as_str().map(str::to_owned))
+            .flatten();
+        let messages: Vec<Value> = rows.drain(start..).rev().collect();
         let mut result = serde_json::json!({"messages": messages});
-        if let Some(cursor) = page.get_mut("cursor") {
-            result["cursor"] = cursor.take();
+        if let Some(next) = older {
+            result["cursor"] = serde_json::json!({"next": next});
         }
         Ok(result)
     }
@@ -198,140 +181,32 @@ impl Engine {
                 if !sessions::valid_id(session) {
                     return Err(TranscriptError::Gone);
                 }
-                let lease = self.acquire(Demand::Passive).await.ok_or_else(|| {
-                    TranscriptError::Unavailable(
-                        "Its engine or coding agents are restarting or aren't running.".into(),
-                    )
-                })?;
-                let path = sessions::path(session);
-                let session: Value =
-                    self.call(&lease, Method::GET, &path, None)
-                        .await
-                        .map_err(|error| {
-                            if error.missing() {
-                                TranscriptError::Gone
-                            } else {
-                                read_error(error)
-                            }
-                        })?;
-                let revert = session.pointer("/revert/messageID").and_then(Value::as_str);
-                let route = format!("{path}/message?limit=200");
-                let latest = page(self, &lease, &format!("{route}&order=desc")).await?;
-                let mut cursor = latest.cursor;
-                let mut messages: VecDeque<_> = latest.data.into_iter().rev().collect();
-                let mut ids = messages
-                    .iter()
-                    .map(|message| message.id.clone())
-                    .collect::<BTreeSet<_>>();
-                let mut partial = None;
-                for _ in 0..100 {
-                    if messages.is_empty() {
-                        break;
-                    }
-                    let Some(after) = cursor
-                        .take()
-                        .and_then(|cursor| cursor.next.or(cursor.previous))
-                    else {
-                        break;
-                    };
-                    let older = match page(
-                        self,
-                        &lease,
-                        &format!("{route}&cursor={}", api::segment(&after)),
-                    )
-                    .await
-                    {
-                        Ok(older) => older,
-                        Err(error) if revert.is_some_and(|id| !ids.contains(id)) => {
-                            return Err(error);
-                        }
-                        Err(error) => {
-                            partial = Some(error);
-                            break;
-                        }
-                    };
-                    if older
-                        .data
-                        .first()
-                        .is_none_or(|message| ids.contains(&message.id))
-                    {
-                        break;
-                    }
-                    for message in older.data {
-                        ids.insert(message.id.clone());
-                        messages.push_front(message);
-                    }
-                    cursor = older.cursor;
-                }
-                if let Some(before) =
-                    revert.and_then(|id| messages.iter().position(|message| message.id == id))
+                let (header, rows) = self
+                    .agent_transcript(session)
+                    .await?
+                    .ok_or(TranscriptError::Gone)?;
+                let mut messages = rows
+                    .into_iter()
+                    .filter_map(|row| serde_json::from_value::<Message>(row).ok())
+                    .collect::<Vec<_>>();
+                if let Some(before) = header
+                    .pointer("/revert/messageID")
+                    .and_then(Value::as_str)
+                    .and_then(|id| messages.iter().position(|message| message.id == id))
                 {
                     messages.truncate(before);
                 }
                 let text = markdown(title, messages.iter());
-                let text = excerpt(&text, query, scope.limit(), partial.is_some());
-                Ok(match partial {
-                    Some(error) => {
-                        format!("Some older messages couldn't be read: {error}\n\n{text}")
-                    }
-                    None => text,
-                })
+                Ok(excerpt(&text, query, scope.limit(), false))
             })
             .await
             .ok_or(TranscriptError::Cancelled)?
     }
 }
 
-async fn page(engine: &Engine, lease: &Lease, route: &str) -> Result<Page, TranscriptError> {
-    let read = |wait| async move {
-        let answer = engine
-            .call_raw(lease, Method::GET, route, None, Duration::from_secs(wait))
-            .await
-            .map_err(read_error)?;
-        serde_json::from_value(answer).map_err(|_| {
-            TranscriptError::Unavailable("Its engine didn't return the messages.".into())
-        })
-    };
-    match read(10).await {
-        reply @ (Ok(_) | Err(TranscriptError::Refused(_))) => reply,
-        Err(_) => {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            read(20).await
-        }
-    }
-}
+/// How many messages an owner's page carries.
+const PAGE: usize = 40;
 
-fn read_error(error: api::Error) -> TranscriptError {
-    let words = |status: StatusCode, message: String| {
-        if message == format!("It answered {}.", status.as_u16()) {
-            format!(
-                "Its engine couldn't return the messages (HTTP {}).",
-                status.as_u16()
-            )
-        } else {
-            message
-        }
-    };
-    match error {
-        api::Error::Status(status, message)
-            if status.is_client_error()
-                && !matches!(
-                    status,
-                    StatusCode::NOT_FOUND | StatusCode::TOO_MANY_REQUESTS
-                ) =>
-        {
-            TranscriptError::Refused(words(status, message))
-        }
-        api::Error::Status(status, message) => TranscriptError::Unavailable(words(status, message)),
-        api::Error::Transport(ref error) if error.is_timeout() => TranscriptError::Unavailable(
-            "Its engine or coding agents didn't answer in time.".into(),
-        ),
-        other if other.connection_refused() => TranscriptError::Unavailable(
-            "Its engine or coding agents are restarting or aren't running.".into(),
-        ),
-        other => TranscriptError::Unavailable(other.to_string()),
-    }
-}
 
 struct Markdown<'a> {
     agent: &'a str,

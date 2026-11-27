@@ -17,15 +17,25 @@ const skip = !pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode (u
 const role = row => row.role ?? row.type;
 const parts = row => row.content ?? row.parts ?? [];
 
-for (const asking of [false, true]) test(asking
-  ? "an OpenCode turn waiting on its ask through a box update is asked once more, and answered once"
-  : "an OpenCode turn mid-tool while the box is replaced finishes on the next one and is shown once",
-{ skip, timeout: 120000 }, async t => {
+const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+for (const mode of ["tool", "ask", "older"]) test({
+  tool: "an OpenCode turn mid-tool while the box is replaced finishes on the next one and is shown once",
+  ask: "an OpenCode turn waiting on its ask through a box update is asked once more, and answered once",
+  older: "an OpenCode turn on an earlier box's other OpenCode finishes there, and the next turn has this box's",
+}[mode], { skip, timeout: 120000 }, async t => {
   const binary = boxBinary();
   if (binary.typescript) {
     t.skip("A Rust-to-Rust release switch uses the Rust resident.");
     return;
   }
+  // (Its other OpenCode is this one, moved to another version's folder while it runs, which
+  // Windows doesn't let a running program's folder be.)
+  if (mode === "older" && process.platform === "win32") {
+    t.skip("Windows can't rename the folder of a program that runs.");
+    return;
+  }
+  const asking = mode === "ask", older = mode === "older";
   const root = fs.realpathSync(scratch());
   const home = path.join(root, "box");
   const work = path.join(root, "work");
@@ -40,7 +50,7 @@ for (const asking of [false, true]) test(asking
     write(path.join(home, "folder-version.json"), '{"version":23}\n');
     const program = path.join(home, "engine", version, process.platform === "win32" ? "opencode.exe" : "opencode");
     fs.mkdirSync(path.dirname(program), { recursive: true });
-    if (process.platform === "win32") fs.copyFileSync(fs.realpathSync(pinned), program);
+    if (process.platform === "win32" || older) fs.copyFileSync(fs.realpathSync(pinned), program);
     else fs.symlinkSync(fs.realpathSync(pinned), program);
     write(path.join(home, "config", "opencode", "opencode.json"), JSON.stringify(standInSettings(model.url)));
     write(path.join(home, "box", "opencode.json"), "{}\n");
@@ -54,6 +64,7 @@ for (const asking of [false, true]) test(asking
     script.push(
       { tools: [{ name: "shell", args: { command, description: "Make a file slowly" } }] },
       { text: "After the switch." },
+      { text: "On this box's OpenCode." },
     );
     const { old, next, control } = twoReleases(binary, home, env, relay);
     try {
@@ -89,6 +100,13 @@ for (const asking of [false, true]) test(asking
         assert.ok(!tools(await messages(first)).some(part => part.state?.status === "completed"), "It finished before the switch.");
       }
       server = readJSON(path.join(home, "run", "agents", "opencode", "server.json"));
+      if (older) {
+        // (The server runs from what's now another version's folder; this box's is a copy of its own.)
+        fs.renameSync(path.dirname(program), path.join(home, "engine", "2.2.5"));
+        fs.mkdirSync(path.dirname(program), { recursive: true });
+        fs.copyFileSync(fs.realpathSync(pinned), program);
+        fs.chmodSync(program, 0o755);
+      }
       await control(["select", next]);
       const second = await keptListener(home, keeper, first.pid);
       residents.push(second.pid);
@@ -122,8 +140,24 @@ for (const asking of [false, true]) test(asking
       }
       // The same server carried it, the one OpenCode process there is.
       assert.equal(readJSON(path.join(home, "run", "agents", "opencode", "server.json")).pid, server.pid);
+      if (older) {
+        // Nothing uses the earlier one now: it goes, and the next turn starts this box's.
+        await until(() => !alive(server.pid), () => `The earlier OpenCode kept running.\n${keeper.log().slice(-4000)}`, 30000, 200);
+        const again = await call(second, "POST", `kuvo/sessions/${id}/send`, { id: message + "b", words: "Once more.", delivery: "steer" });
+        assert.equal(again.status, 200, again.text);
+        await until(async () => (await messages(second)).some(row => role(row) === "assistant"
+          && parts(row).some(part => part.text === "On this box's OpenCode.")),
+        () => `The next turn never ran.\n${keeper.log().slice(-4000)}`, 60000, 250);
+        const now = readJSON(path.join(home, "run", "agents", "opencode", "server.json"));
+        assert.notEqual(now.pid, server.pid);
+        residents.push(now.pid);
+      }
     } finally {
       await control(["off"]);
+      // (Its keeper stops its resident and OpenCode as it goes, as a computer does: a Windows
+      // folder stays held until they're gone.)
+      await until(() => keeper.child.exitCode !== null || keeper.child.signalCode !== null,
+        () => "The keeper did not stop: " + keeper.log().slice(-4000), 30000, 200).catch(() => {});
     }
   } finally {
     await keeper?.stop();
@@ -132,6 +166,6 @@ for (const asking of [false, true]) test(asking
     await stopFixtureHolders(home);
     await relay.close();
     await model.close();
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });

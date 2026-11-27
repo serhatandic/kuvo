@@ -19,16 +19,12 @@ struct Stand {
 }
 
 impl Reach for Stand {
-    fn reaches(&self, agents: bool) -> bool {
-        !agents
-    }
     async fn session(&self, id: &str) -> Result<Option<Value>, Unreachable> {
         if self.down {
             return Err(Unreachable("down".into()));
         }
         Ok(self.sessions.get(id).cloned())
     }
-    async fn wait_for_tools(&self, _: &str) {}
     async fn stopped(&self, session: &str) -> bool {
         self.stopped.iter().any(|each| each == session)
     }
@@ -324,9 +320,9 @@ async fn held_moving_and_restoring_folders_wait() {
     .wakes()
     .await;
     assert!(engine.sent.lock().unwrap().is_empty());
-    assert!(!wanted_by(&home.roots, NOW).0);
+    assert!(!wanted_by(&home.roots, NOW));
     fs::remove_file(folder.join("paused")).unwrap();
-    assert!(wanted_by(&home.roots, NOW).0);
+    assert!(wanted_by(&home.roots, NOW));
     fs::create_dir_all(home.roots.run.parent().unwrap().join("backup")).unwrap();
     fs::write(
         home.roots.run.parent().unwrap().join("backup/restoring"),

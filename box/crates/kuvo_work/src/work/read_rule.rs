@@ -12,9 +12,6 @@ use kuvo_engine::BotEngine;
 use crate::notices::news::{answers_you, hidden_run, is_bot, turn_for};
 use crate::work::watch::{started_by, turns, wakes_of, works_for};
 
-/// How far back a conversation's messages are read for the turns that ended since you read it.
-const PAGES: usize = 20;
-
 /// Whether the session is one whose turns are read for you when they hold nothing for you.
 pub(crate) fn read_for_you(session: &Value) -> bool {
     let top = session["parentID"].as_str().is_none_or(str::is_empty);
@@ -59,29 +56,10 @@ async fn since(engine: &BotEngine, id: &str, viewed: f64) -> Option<(Vec<Value>,
     let before = |rows: &[Value]| {
         rows.iter().any(|row| row["type"] == "idle" && created(row).is_some_and(|at| at <= viewed))
     };
-    if let Some(rows) = engine.agent_recent(id, 400).await {
-        let whole = rows.len() < 400 || before(&rows);
-        return Some((rows, whole));
-    }
-    let mut rows: Vec<Value> = Vec::new();
-    let mut query = "limit=50&order=desc".to_owned();
-    for _ in 0..PAGES {
-        let read = turns::page(engine, id, &query).await?;
-        let page = read["data"].as_array().or(read.as_array()).cloned()?;
-        let page: Vec<Value> = page.into_iter().filter(|row| row["type"].is_string()).collect();
-        let empty = page.is_empty();
-        rows.extend(page);
-        let next = read["cursor"]["next"].as_str().or(read["cursor"]["previous"].as_str());
-        let (Some(next), false) = (next, empty) else {
-            return Some((rows, true));
-        };
-        if before(&rows) {
-            return Some((rows, true));
-        }
-        let next = percent_encoding::utf8_percent_encode(next, percent_encoding::NON_ALPHANUMERIC);
-        query = format!("limit=100&cursor={next}");
-    }
-    Some((rows, false))
+    // (Every conversation is a coding agent's: one they can't read is left as it is.)
+    let rows = engine.agent_recent(id, 400).await?;
+    let whole = rows.len() < 400 || before(&rows);
+    Some((rows, whole))
 }
 
 impl super::Work {

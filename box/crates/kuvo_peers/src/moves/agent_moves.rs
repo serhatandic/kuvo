@@ -1,8 +1,8 @@
-//! The move's local conversation port. Legacy imports remain separate from the
-//! native agents' file inventory and do not start a model engine for a native lane.
+//! The move's local conversation port: the coding agents' file inventory. (The engine's own
+//! conversations, which an export and import moved, are gone with the engine place.)
 
 use kuvo_agents::session_store::carry::{Carrying, DestinationAccount};
-use kuvo_engine::{AgentMove, MoveEngineError, SessionMove};
+use kuvo_engine::{AgentMove, MoveEngineError};
 use serde_json::Value;
 use std::{collections::BTreeMap, io, path::Path, sync::Arc};
 
@@ -33,20 +33,12 @@ pub trait BotMovePort: Send + Sync {
 
 pub(super) enum Session {
     Agent(AgentMoves),
-    Legacy(SessionMove),
 }
 
 impl Session {
-    pub(super) fn legacy(&self) -> Result<&SessionMove, MoveEngineError> {
-        match self {
-            Self::Legacy(port) => Ok(port),
-            Self::Agent(_) => Err(MoveEngineError::Unavailable),
-        }
-    }
     pub(super) fn carrying(&self) -> Option<&Carrying> {
         match self {
             Self::Agent(port) => Some(&port.carrying),
-            Self::Legacy(_) => None,
         }
     }
 }
@@ -56,7 +48,6 @@ macro_rules! either {
         impl Session { $(pub(super) async fn $method(&self,$($argument:$kind),*) -> Result<$answer,MoveEngineError> {
             match self {
                 Self::Agent(port) => port.sessions.$method($($argument),*).await,
-                Self::Legacy(port) => port.$method($($argument),*).await,
             }
         })* }
     };
@@ -77,13 +68,11 @@ impl Session {
     pub(super) async fn prepare(&self, session: &str) -> Result<(), MoveEngineError> {
         match self {
             Self::Agent(port) => port.sessions.prepare(session).await,
-            Self::Legacy(_) => Ok(()),
         }
     }
     pub(super) async fn ready(&self) -> Result<(), MoveEngineError> {
         match self {
             Self::Agent(_) => Ok(()),
-            Self::Legacy(port) => port.ready().await,
         }
     }
     pub(super) async fn destination_account(
@@ -92,31 +81,21 @@ impl Session {
     ) -> Result<DestinationAccount, MoveEngineError> {
         match self {
             Self::Agent(port) => Ok(port.carrying.destination_account(provider).await),
-            Self::Legacy(port) => port.sign_in_needed(provider).await.map(|needed| {
-                if needed {
-                    DestinationAccount::NeedsModelSignIn
-                } else {
-                    DestinationAccount::Ready
-                }
-            }),
         }
     }
-    pub(super) async fn export_tree(&self, root: &str) -> Result<Vec<Value>, MoveEngineError> {
-        self.legacy()?.export_tree(root).await
+    // (An engine conversation's export and import: none is left to move.)
+    pub(super) async fn export_tree(&self, _root: &str) -> Result<Vec<Value>, MoveEngineError> {
+        Err(MoveEngineError::Unavailable)
     }
     pub(super) async fn import(
         &self,
-        exported: &Value,
-        directory: &Path,
-        receipt: &str,
+        _exported: &Value,
+        _directory: &Path,
+        _receipt: &str,
     ) -> Result<(), MoveEngineError> {
-        self.legacy()?.import(exported, directory, receipt).await
+        Err(MoveEngineError::Unavailable)
     }
-    pub(super) async fn discard_import(
-        &self,
-        id: &str,
-        receipt: &str,
-    ) -> Result<bool, MoveEngineError> {
-        self.legacy()?.discard_import(id, receipt).await
+    pub(super) async fn discard_import(&self, _id: &str, _receipt: &str) -> Result<bool, MoveEngineError> {
+        Err(MoveEngineError::Unavailable)
     }
 }

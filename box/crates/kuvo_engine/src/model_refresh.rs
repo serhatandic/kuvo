@@ -33,7 +33,7 @@ struct Due {
 }
 
 fn identity(lease: &Lease) -> String {
-    format!("{}:{}", lease.record.pid, lease.record.port)
+    format!("{}:{}", lease.run.pid, lease.run.port)
 }
 
 fn unavailable() -> Refusal {
@@ -104,15 +104,13 @@ async fn close_quiet(
         if session_locations(engine, lease)
             .await
             .is_none_or(|active| active.contains(&folder))
-            || crate::proxy::folder_busy(&engine.upstream, &lease.record, &folder).await
+            || crate::proxy::folder_busy(&lease, &folder).await
         {
             waiting.push(folder);
             continue;
         }
         let query = url_for_close(&folder);
-        let closed = engine
-            .upstream
-            .request(&lease.record, Method::DELETE, &query)
+        let closed = lease.request(Method::DELETE, &query)
             .timeout(Duration::from_secs(30))
             .send()
             .await;
@@ -153,7 +151,7 @@ async fn reopen_all(
         let active = session_locations(engine, lease).await.ok_or_else(later)?;
         for folder in &folders {
             if active.contains(folder)
-                || crate::proxy::folder_busy(&engine.upstream, &lease.record, folder).await
+                || crate::proxy::folder_busy(&lease, folder).await
             {
                 return Err(later());
             }
@@ -271,11 +269,7 @@ async fn settle_in_turn(engine: &Engine, lease: &Lease) {
 
 pub(crate) async fn revalidate_picker(engine: &Engine, lease: &Lease, directory: &str) {
     let _turn = engine.turn("model-refresh").await;
-    let Ok(providers) = engine
-        .upstream
-        .get_data::<Vec<Value>>(
-            &lease.record,
-            "api/provider",
+    let Ok(providers) = lease.get_data::<Vec<Value>>("api/provider",
             &api::folder_header(directory),
             api::WAIT,
         )

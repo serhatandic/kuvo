@@ -1,7 +1,7 @@
 //! Live questions and permissions from a conversation and its local descendants.
 
 use kuvo_os::timer_fires::{self, Timer};
-use std::{borrow::Cow, collections::BTreeSet, io, time::Duration};
+use std::{borrow::Cow, io, time::Duration};
 
 use http::{Method, StatusCode};
 use kuvo_protocol::routes::{
@@ -16,7 +16,6 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     Engine, ExternalAskKind, ExternalCard, ExternalDecision, ExternalReply, LocalSessions, api,
-    lifetime::{Demand, Lease},
     sessions::{Session, id, typed},
 };
 
@@ -112,12 +111,9 @@ struct Ask {
     shared_folder: Option<String>,
 }
 
-/// Where a conversation runs, its asks read and answered the same way there: the engine's API, or
-/// the coding agents' same routes (`kuvo/agents/…`), through this box's own dispatcher as asked.
-enum Target<'a> {
-    Engine(&'a Lease),
-    Agents(&'a Dispatcher, &'a DispatchRequest),
-}
+/// Where a conversation runs, its asks read and answered there: the coding agents' routes
+/// (`kuvo/agents/…`), through this box's own dispatcher as asked.
+struct Target<'a>(&'a Dispatcher, &'a DispatchRequest);
 
 impl Target<'_> {
     async fn raw(
@@ -129,12 +125,8 @@ impl Target<'_> {
         headers: http::HeaderMap,
         wait: Duration,
     ) -> Result<Value, api::Error> {
-        let (dispatcher, asked) = match self {
-            Self::Engine(lease) => {
-                return engine.call_with_headers(lease, method, path, body, wait, headers).await;
-            }
-            Self::Agents(dispatcher, asked) => (dispatcher, asked),
-        };
+        let Self(dispatcher, asked) = self;
+        let _ = (engine, wait);
         let request = DispatchRequest {
             method,
             path: format!("kuvo/agents/{path}"),
@@ -161,11 +153,6 @@ impl Target<'_> {
             value = data.take();
         }
         serde_json::from_value(value).map_err(api::Error::Invalid)
-    }
-
-    /// A coding agent's conversation: its Always lasts for it, not the project.
-    fn for_conversation(&self) -> bool {
-        matches!(self, Self::Agents(..))
     }
 }
 
@@ -691,11 +678,8 @@ impl Permission {
     }
 }
 
-/// Where `session` runs here: with the coding agents, else on the engine while it runs.
-enum Place {
-    Engine(Lease),
-    Agents(Dispatcher, DispatchRequest),
-}
+/// Where `session` runs here: with the coding agents.
+struct Place(Dispatcher, DispatchRequest);
 
 impl Place {
     async fn of(
@@ -704,22 +688,16 @@ impl Place {
         dispatcher: Dispatcher,
         viewer: &DispatchRequest,
     ) -> Result<Self, Refusal> {
-        if let Some(agents) = engine.agent_sessions.get()
-            && agents.session(session).await.ok().flatten().is_some()
-        {
-            return Ok(Self::Agents(dispatcher, viewer.clone()));
+        match engine.agent_sessions.get() {
+            Some(agents) if agents.session(session).await.ok().flatten().is_some() => {
+                Ok(Self(dispatcher, viewer.clone()))
+            }
+            _ => Err(Refusal::new(StatusCode::NOT_FOUND, "There's no such conversation here.")),
         }
-        let lease = engine.acquire(Demand::Passive).await.ok_or_else(|| {
-            Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running.")
-        })?;
-        Ok(Self::Engine(lease))
     }
 
     fn target(&self) -> Target<'_> {
-        match self {
-            Self::Engine(lease) => Target::Engine(lease),
-            Self::Agents(dispatcher, viewer) => Target::Agents(dispatcher, viewer),
-        }
+        Target(&self.0, &self.1)
     }
 }
 
@@ -751,31 +729,8 @@ async fn found_on(
                 unavailable()
             }
         })?;
-    let mut askers = vec![session.to_owned()];
-    let mut seen = BTreeSet::from([session.to_owned()]);
     // (A coding agent's subagents aren't conversations of their own here.)
-    let depth = if target.for_conversation() { 0 } else { 40 };
-    for index in 0..depth {
-        if index > 0 && askers.len() > 30 {
-            break;
-        }
-        let Some(parent) = askers.get(index).cloned() else {
-            break;
-        };
-        let route = format!(
-            "api/session?limit=50&order=desc&parentID={}",
-            api::segment(&parent)
-        );
-        let rows = target
-            .call::<Vec<Session>>(engine, &route)
-            .await
-            .map_err(|_| unavailable())?;
-        askers.extend(
-            rows.into_iter()
-                .filter(|row| row.parent.as_deref() == Some(&parent) && seen.insert(row.id.clone()))
-                .map(|row| row.id),
-        );
-    }
+    let askers = vec![session.to_owned()];
 
     let home = engine.account_home.to_string_lossy();
     let mut found = Vec::new();
@@ -794,8 +749,8 @@ async fn found_on(
         };
         for permission in permissions {
             let command = permission.command(engine, target, &at).await;
-            let conversation = target.for_conversation();
-            found.push(permission.card(asker, top.directory(), &home, command, conversation));
+            // (A coding agent's conversation: its Always lasts for it, not the project.)
+            found.push(permission.card(asker, top.directory(), &home, command, true));
         }
         found.extend(forms.into_iter().map(|form| form.card(asker)));
     }
@@ -817,16 +772,6 @@ async fn found_on(
                 answer: Answer::External(kind),
                 shared_folder: None,
             });
-        }
-    }
-    if !found.is_empty()
-        && let Target::Engine(lease) = target
-    {
-        let heard = restore(engine, (lease.record.pid, lease.record.port)).await;
-        for ask in &mut found {
-            if let Some(pending) = heard.get(&ask.id) {
-                ask.at = pending.at;
-            }
         }
     }
     found.sort_by_key(|ask| {
@@ -955,35 +900,6 @@ async fn server_owner(
         }
     }
     None
-}
-
-pub(crate) async fn stop_waiting(engine: &Engine, lease: &Lease, session: &str) {
-    let Ok(asks) = found_on(engine, &Target::Engine(lease), session, false, None).await else {
-        return;
-    };
-    if asks.is_empty() {
-        return;
-    }
-    if crate::queue::hold_on(
-        engine,
-        crate::queue::Target::Engine(lease),
-        session,
-        Vec::new(),
-        crate::queue::Hold::Queue,
-    )
-    .await
-    .is_ok()
-    {
-        let _ = crate::queue::interrupt(engine, crate::queue::Target::Engine(lease), session, false).await;
-    }
-    let children = asks
-        .into_iter()
-        .map(|ask| ask.session)
-        .filter(|id| id != session)
-        .collect::<BTreeSet<_>>();
-    for child in children {
-        let _ = crate::queue::interrupt(engine, crate::queue::Target::Engine(lease), &child, false).await;
-    }
 }
 
 async fn reading(
@@ -1117,19 +1033,11 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
             if matches!(found.answer, Answer::Permission)
                 && let Some(decision) = body.as_ref().and_then(|body| body["decision"].as_str())
             {
-                match &target {
-                    Target::Engine(lease) => {
-                        crate::consent::grant(&here, lease, &found.session, &ask, decision, &headers)
-                            .await?;
-                    }
-                    Target::Agents(..) => {
-                        let route = format!("api/session/{}/permission?live=1", api::segment(&found.session));
-                        let pending = target.call::<Vec<Value>>(&here, &route).await.map_err(|_| {
-                            Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "This computer couldn’t verify the live permission.")
-                        })?;
-                        crate::consent::allowed(&here, &pending, &ask, decision).await?;
-                    }
-                }
+                let route = format!("api/session/{}/permission?live=1", api::segment(&found.session));
+                let pending = target.call::<Vec<Value>>(&here, &route).await.map_err(|_| {
+                    Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "This computer couldn’t verify the live permission.")
+                })?;
+                crate::consent::allowed(&here, &pending, &ask, decision).await?;
                 crate::consent::live(&here, &call.request.caller, &call.cancel, [&session, &found.session])?;
             }
             target
@@ -1209,192 +1117,6 @@ pub(crate) fn include_external(book: &mut Book, asks: &[crate::ExternalWaiting])
             },
         );
     }
-}
-
-#[derive(Deserialize, Serialize)]
-struct Checkpoint {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    engine: Option<(u32, u16)>,
-    asks: Book,
-}
-
-#[derive(Deserialize, Serialize)]
-struct CheckpointSource {
-    engine: (u32, u16),
-    fingerprint: String,
-}
-
-pub(crate) async fn restore(engine: &Engine, source: (u32, u16)) -> Book {
-    let kept = crate::disk::read::<Checkpoint>(&engine.home.join("run/glance/asks.json"))
-        .await
-        .ok()
-        .flatten();
-    let Some(kept) = kept else {
-        return Book::new();
-    };
-    let matches = if let Some(earlier) = kept.engine {
-        earlier == source
-    } else {
-        crate::disk::read::<CheckpointSource>(&engine.home.join("run/glance-source.json"))
-            .await
-            .ok()
-            .flatten()
-            .is_some_and(|earlier| {
-                earlier.engine == source
-                    && earlier.fingerprint == crate::submissions::fingerprint(json!(kept.asks))
-            })
-    };
-    if matches { kept.asks } else { Book::new() }
-}
-
-pub(crate) async fn checkpoint(engine: &Engine, source: (u32, u16), asks: &Book) {
-    let tag = CheckpointSource {
-        engine: source,
-        fingerprint: crate::submissions::fingerprint(json!(asks)),
-    };
-    let checkpoint = Checkpoint {
-        engine: None,
-        asks: asks.clone(),
-    };
-    let tagged = crate::disk::durable(engine.home.join("run/glance-source.json"), tag).await;
-    if tagged.is_ok() {
-        let _ = crate::disk::durable(engine.home.join("run/glance/asks.json"), checkpoint).await;
-    }
-}
-
-/// The book squared with what the engine asks now, as its feed (re)opens: an ask answered while
-/// nobody heard (a restart, a dropped feed) goes, and one asked meanwhile comes, so a mark never
-/// stays for what no longer waits. Read are the sessions the book has asks of and those at work;
-/// one that couldn't be read is left as it was. Whether it changed.
-pub(crate) async fn reconcile(engine: &Engine, lease: &Lease, book: &mut Book) -> bool {
-    let target = Target::Engine(lease);
-    let mut sessions: BTreeSet<String> = book
-        .values()
-        .filter(|ask| ask.place == "engine")
-        .map(|ask| ask.session.clone())
-        .collect();
-    let active = target
-        .raw(engine, Method::GET, "api/session/active", None, Default::default(), api::WAIT)
-        .await;
-    if let Some(ids) = active.as_ref().ok().and_then(|active| api::active_ids(&active["data"])) {
-        let valid = ids.into_iter().filter(|id| crate::sessions::valid_id(id));
-        sessions.extend(valid.map(str::to_owned));
-    }
-    let mut changed = false;
-    for session in sessions {
-        let Some(live) = live_asks(engine, &target, &session).await else {
-            continue;
-        };
-        let ids: BTreeSet<&str> = live.iter().filter_map(|(_, item)| item["id"].as_str()).collect();
-        let before = book.len();
-        book.retain(|id, ask| {
-            ask.place != "engine" || ask.session != session || ids.contains(id.as_str())
-        });
-        changed |= before != book.len();
-        for (kind, item) in &live {
-            changed |= note(book, kind, item);
-        }
-    }
-    changed
-}
-
-/// What `session` itself asks now, each as the event that asked it says it; `None` where it
-/// couldn't be read (a session that's gone asks nothing).
-async fn live_asks(
-    engine: &Engine,
-    target: &Target<'_>,
-    session: &str,
-) -> Option<Vec<(&'static str, Value)>> {
-    let at = format!("api/session/{}", api::segment(session));
-    let (permission, form) = (format!("{at}/permission"), format!("{at}/form"));
-    let (permissions, forms) = tokio::join!(
-        target.call::<Vec<Value>>(engine, &permission),
-        target.call::<Vec<Value>>(engine, &form),
-    );
-    let read = |listed: Result<Vec<Value>, api::Error>| match listed {
-        Ok(rows) => Some(rows),
-        Err(error) if error.missing() => Some(Vec::new()),
-        Err(_) => None,
-    };
-    let (permissions, forms) = (read(permissions)?, read(forms)?);
-    let asked = permissions.into_iter().map(|item| ("permission.asked", item));
-    let asked = asked.chain(forms.into_iter().map(|item| ("form.created", item)));
-    Some(
-        asked
-            .map(|(kind, mut item)| {
-                if let Some(fields) = item.as_object_mut() {
-                    fields.entry("sessionID").or_insert_with(|| json!(session));
-                }
-                (kind, item)
-            })
-            .collect(),
-    )
-}
-
-pub(crate) fn note(book: &mut Book, kind: &str, data: &Value) -> bool {
-    match kind {
-        "permission.asked" | "form.created" => {
-            let item = data
-                .get("form")
-                .filter(|form| form.is_object())
-                .unwrap_or(data);
-            let (Some(id), Some(session)) = (item["id"].as_str(), item["sessionID"].as_str())
-            else {
-                return false;
-            };
-            if !crate::sessions::valid_id(session) || book.contains_key(id) {
-                return false;
-            }
-            let (kind, summary) = match kind {
-                "permission.asked" => ("permission", permission_words(item)),
-                _ if item["metadata"]["kind"] == "question" => {
-                    ("question", "has a question for you".into())
-                }
-                _ => ("other", "needs your answer".into()),
-            };
-            book.insert(
-                id.to_owned(),
-                Pending {
-                    session: session.to_owned(),
-                    at: crate::disk::now(),
-                    place: "engine".into(),
-                    asks: Words {
-                        kind: kind.into(),
-                        summary,
-                    },
-                },
-            );
-            true
-        }
-        "permission.replied" | "permission.rejected" | "form.replied" | "form.cancelled" => {
-            data["requestID"]
-                .as_str()
-                .or_else(|| data["id"].as_str())
-                .is_some_and(|id| book.remove(id).is_some())
-        }
-        "session.execution.succeeded"
-        | "session.execution.failed"
-        | "session.execution.interrupted"
-        | "session.deleted" => {
-            let Some(id) = data["sessionID"].as_str() else {
-                return false;
-            };
-            let before = book.len();
-            book.retain(|_, item| item.session != id);
-            before != book.len()
-        }
-        _ => false,
-    }
-}
-
-fn permission_words(item: &Value) -> String {
-    let files = item["resources"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect::<Vec<_>>();
-    action_words(item["action"].as_str(), &files)
 }
 
 fn action_words(action: Option<&str>, files: &[&str]) -> String {

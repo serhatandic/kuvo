@@ -179,7 +179,18 @@ async fn preview(
             continue;
         };
         let checkout = crate::files::real(checkout).unwrap_or_else(|| checkout.to_owned());
-        let id = ids.get(&checkout);
+        // (OpenCode starts on first use: where it isn't running, the id it keeps in the
+        // repository, once it has opened it.)
+        let kept = (!ids.contains_key(&checkout))
+            .then(|| std::fs::read_to_string(common.join("opencode")).ok())
+            .flatten()
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty());
+        let id = match &kept {
+            Some(kept) => Some(Some(kept.as_str())),
+            None => ids.get(&checkout).copied(),
+        };
+        let id = id.as_ref();
         if id == Some(&None)
             || (id.is_none()
                 && git(&project, &["rev-list", "-n", "1", "--all"])

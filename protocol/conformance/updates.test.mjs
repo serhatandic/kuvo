@@ -15,11 +15,12 @@ import { gzipSync } from "node:zlib";
 
 import { boxBinary, boxCommand, isolatedEnv, launch, localRelay, openLine, readJSON, relayAddress, request, scratch, startBox, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { askFirst } from "./claude.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import "./update-helper.mjs";
 
-const { peerTransferMs, keeperTrialMs, releaseDrainMs, releaseDrainRetryMs } = readJSON(new URL("../../box/src/shared/fleet-timing.json", import.meta.url));
+const { peerTransferMs, keeperTrialMs } = readJSON(new URL("../../box/src/shared/fleet-timing.json", import.meta.url));
 const releaseReturnMs = peerTransferMs + keeperTrialMs;
 const firstPreparationMs = 90_000;
 const leaseElectionMs = 30_000;
@@ -1504,8 +1505,8 @@ test("a failed fleet download can be retried for the same signed target", { time
   assert.equal((await request(resident, "GET", "kuvo/update")).json.version, installed);
 });
 
-async function pairedUpdateComputers(t) {
-  const { computer, leases, relay } = await bench(t);
+async function pairedUpdateComputers(t, { agents = false } = {}) {
+  const { computer, leases, relay } = await bench(t, { agents });
   const make = name => computer(name, undefined, folder => {
     privateWindowsHome(path.join(folder, "box"));
     return {};
@@ -1537,7 +1538,8 @@ async function runsOn(record) {
 test("the returning bridge stays out of work placement during its Rust trial", { timeout: 60000 }, async t => {
   const binary = boxBinary();
   if (binary.typescript) return t.skip("Uses the Rust resident's trial announcement.");
-  const { main, member, relay } = await pairedUpdateComputers(t);
+  // (Their conversations are the coding agents', on the scripted Grok.)
+  const { main, member, relay } = await pairedUpdateComputers(t, { agents: true });
   const { body, key } = box(t);
   const feed = createServer((_request, response) => response.writeHead(404).end());
   feed.listen(0, "127.0.0.1");
@@ -1564,13 +1566,17 @@ test("the returning bridge stays out of work placement during its Rust trial", {
   for (const [computer, id, child, toolChild, lead] of [[main, sender, mainChild, mainToolChild, recipient], [member, recipient, memberChild, memberToolChild, sender]]) {
     const directory = path.join(computer.home, "chats");
     fs.mkdirSync(directory, { recursive: true });
-    computer.engine.sessions.push(sessionOf({ id, title: id, directory }));
-    for (const id of [child, toolChild]) computer.engine.sessions.push({ ...sessionOf({ id, title: id, directory }), metadata: {
+    computer.agents.seed(id, { title: id, directory });
+    for (const id of [child, toolChild]) computer.agents.seed(id, { title: id, directory, metadata: {
       kuvo: { startedBy: lead, line: [lead], wake: ["finished"], depth: 1 },
     } });
   }
   const updateEnv = { KUVO_TEST_RELEASE_FEED: `${url}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key };
   const [observer, returning] = await Promise.all([main.start(binary, updateEnv).ready(), member.start(binary, updateEnv).ready()]);
+  // The children are at work, so a stop that reaches one ends its turn.
+  for (const [computer, children] of [[main, [mainChild, mainToolChild]], [member, [memberChild, memberToolChild]]]) {
+    for (const child of children) await computer.agents.holdTurn(child);
+  }
   const peerKey = (await request(returning, "GET", "kuvo/setup")).json.you.key;
   const announced = path.join(main.home, "run/peer-agents.json");
   const facts = () => fs.existsSync(announced) && readJSON(announced)[peerKey]?.computer;
@@ -1654,7 +1660,7 @@ test("the returning bridge stays out of work placement during its Rust trial", {
     pending.push(remoteFile);
   }
   for (const [resident, id, to] of [[observer, sender, peerKey], [returning, recipient, mainKey]]) {
-    await until(async () => (await request(resident, "GET", `api/session/${id}`)).status === 200,
+    await until(async () => (await request(resident, "GET", `kuvo/agents/api/session/${id}`)).status === 200,
       "the saved conversation should be readable");
     const direct = await request(resident, "POST", "kuvo/moves", { kind: "chat", id, to, receipt: true });
     assert.equal(direct.status, 409, direct.text);
@@ -1667,12 +1673,12 @@ test("the returning bridge stays out of work placement during its Rust trial", {
   await new Promise(resolve => setTimeout(resolve, 2000));
   for (const { saved, to, child } of requested) {
     assert.equal(readJSON(saved).sentTo, undefined);
-    assert.equal(to.engine.interrupted.filter(each => each.session === child).length, 0);
+    assert.equal(to.agents.cancels(child), 0);
   }
   for (const { file, to, child, result } of calls) {
     assert.equal(readJSON(file).sentTo, undefined, "the held call must not be marked sent");
     assert.equal(fs.existsSync(result), false, "an in-flight call must not be accepted on trial");
-    assert.equal(to.engine.interrupted.filter(each => each.session === child).length, 0);
+    assert.equal(to.agents.cancels(child), 0);
   }
 
   // The keeper owns confirmation. Publish its saved result and let the resident observe it.
@@ -1684,9 +1690,9 @@ test("the returning bridge stays out of work placement during its Rust trial", {
   }, "the confirmed Rust resident should be available for work");
   await until(() => pending.every(file => !fs.existsSync(file)), "both saved remote letters should settle after confirmation");
   for (const [computer, session] of [[main, sender], [member, recipient]]) {
-    await until(() => computer.engine.messages.get(session)?.some(message => message.text?.includes("Work after confirmation")),
+    await until(() => computer.agents.prompts().some(text => text.includes("Work after confirmation")),
       "the remote work should arrive in the conversation");
-    assert.equal(computer.engine.messages.get(session).filter(message => message.text?.includes("Work after confirmation")).length, 1);
+    assert.equal(computer.agents.prompts().filter(text => text.includes("Work after confirmation")).length, 1);
   }
   await until(() => calls.every(({ result }) => fs.existsSync(result)),
     "the saved work calls should reach the actual resident adapter after confirmation", 20000);
@@ -1701,14 +1707,14 @@ test("the returning bridge stays out of work placement during its Rust trial", {
       const value = JSON.parse(codec.openOneWay(packet.body, inFlight.secret, inFlight.key).payload);
       return value.delivered?.id === id && value.delivered.ok === true;
     }), "the receiver should acknowledge a replay of the previously held call");
-    assert.equal(to.engine.interrupted.filter(each => each.session === child).length, 1,
-      "the real stop call must take effect once, only after confirmation");
+    await until(() => to.agents.cancels(child) > 0, "the real stop call must take effect after confirmation");
+    assert.equal(to.agents.cancels(child), 1, "the real stop call must take effect once");
   }
   for (const { from, to, lead, child, saved } of requested) {
     await until(() => !fs.existsSync(saved), "the caller's real work call must settle", 20000);
-    const heard = () => from.engine.asked.filter(each => each.method === "POST" && each.path === `/api/session/${lead}/prompt` && each.json?.text?.includes(`Stopped "${child}".`));
+    const heard = () => from.agents.prompts().filter(text => text.includes(`Stopped "${child}".`));
     await until(() => heard().length === 1, "the caller's lead should hear the actual result", 20000);
-    assert.equal(to.engine.interrupted.filter(each => each.session === child).length, 1);
+    assert.equal(to.agents.cancels(child), 1);
     const id = path.basename(saved, ".json");
     assert.ok(fs.existsSync(path.join(to.home, "run/work/call-results", id + ".json")));
     const source = readJSON(path.join(from.home, "run/link.json")), destination = readJSON(path.join(to.home, "run/link.json"));
@@ -1727,7 +1733,7 @@ test("the returning bridge stays out of work placement during its Rust trial", {
       const packet = codec.readFrame(payload);
       return packet?.kind === codec.Frame.mail && JSON.parse(codec.openOneWay(packet.body, sourceSecret, codec.publicOf(destinationSecret)).payload).delivered?.id === id;
     }), "a repeated actual call receives its saved receipt");
-    assert.equal(to.engine.interrupted.filter(each => each.session === child).length, 1);
+    assert.equal(to.agents.cancels(child), 1);
     assert.equal(heard().length, 1);
   }
   const direct = await request(observer, "POST", "kuvo/moves", { kind: "chat", id: sender, to: peerKey, receipt: true });
@@ -2159,388 +2165,9 @@ async function engineFeed(t, release, fixture, { damageFirst = !fixture, holdDow
   };
 }
 
-for (const mode of ["switch", "rollback", "borrowed", "holder-switch", "holder-rollback", "same-engine", "same-engine-rollback"]) test({
-  switch: "a differing engine finishes its turn and carries waiting work through a release switch",
-  rollback: "a differing engine restores waiting work after a failed release trial",
-  borrowed: "a differing engine leaves a borrowed worker's inbox alone",
-  "holder-switch": "a signed differing-engine switch adopts the actual coding-agent holder",
-  "holder-rollback": "a failed signed differing-engine trial adopts the same coding-agent holder after rollback",
-  "same-engine": "a signed server-only release keeps the actual engine and coding-agent holder running",
-  "same-engine-rollback": "a failed signed server-only trial retains the engine and coding-agent holder on rollback",
-}[mode], { timeout: firstPreparationMs + releaseReturnMs + releaseDrainRetryMs }, async t => {
-  const rollback = mode.endsWith("rollback");
-  const borrowed = mode === "borrowed";
-  const sameEngine = mode.startsWith("same-engine");
-  const held = mode.startsWith("holder-") || sameEngine;
-  const holderProbe = process.env.KUVO_CONFORMANCE_HOLDER_PROBE;
-  if (held && (!holderProbe || !path.isAbsolute(holderProbe) || !fs.existsSync(holderProbe))) {
-    return t.skip("Set KUVO_CONFORMANCE_HOLDER_PROBE to the dedicated agent_holders test executable.");
-  }
-  const binary = boxBinary();
-  if (binary.typescript) return t.skip("Uses the Rust keeper and engine supervisor.");
-  const { computer } = await bench(t);
-  const here = await computer("engine-release-drain", undefined, folder => {
-    privateWindowsHome(path.join(folder, "box"));
-    return {};
-  });
-  const { home, engine } = here;
-  const workspace = path.join(home, "workspace");
-  const oldVersion = sameEngine || rollback ? "2.2.6" : "2.2.5";
-  const newVersion = sameEngine ? oldVersion : rollback ? "2.2.7" : "2.2.6";
-  const exe = process.platform === "win32" ? "opencode.exe" : "opencode";
-  const oldEngine = borrowed ? path.join(here.env.HOME, `borrowed-${exe}`) : path.join(home, "engine", oldVersion, exe);
-  const runtime = typescriptRuntime();
-  const fixture = process.platform === "darwin" && !path.isAbsolute(runtime)
-    ? process.env.PATH.split(path.delimiter).map(folder => path.join(folder, runtime)).find(file => fs.existsSync(file))
-    : process.platform === "darwin" ? runtime : process.execPath;
-  assert.ok(fixture, "The Mac engine fixture needs a self-contained Bun executable");
-  const engineBytes = fs.readFileSync(fixture);
-  write(oldEngine, engineBytes, { mode: 0o700 });
-  // The stand-in's durable session data stays in the test harness, like the
-  // engine's database. Each verified engine process has its own listening address.
-  write(path.join(workspace, "serve"), `const http = require("node:http");
-const fs = require("node:fs");
-const path = require("node:path");
-const portArg = process.argv.indexOf("--port");
-// The failed trial is a signed fixture that passes the release probe but
-// exits rather than answering as a resident. Engine workers get --port.
-if (portArg < 0) process.exit(1);
-const port = Number(process.argv[portArg + 1]);
-const server = http.createServer((request, response) => {
-  const forward = http.request({ host: "127.0.0.1", port: ${engine.record.port}, path: request.url,
-    method: request.method, headers: request.headers }, reply => {
-    response.writeHead(reply.statusCode, reply.headers); reply.pipe(response);
-  });
-  forward.on("error", () => response.destroy());
-  response.on("close", () => forward.destroy());
-  request.pipe(forward);
-});
-server.listen(port, "127.0.0.1", () => console.log(server.address().port));
-process.on("exit", () => fs.writeFileSync(path.join(__dirname, "exit-" + process.pid), ""));
-process.on("SIGTERM", () => process.exit(0));
-setInterval(() => { if (fs.existsSync(path.join(__dirname, "fixture-stop"))) process.exit(0); }, 50).unref();
-`);
-  if (rollback) write(path.join(home, "selftest"), `process.exit(process.argv.slice(2).join(" ") === "--engine ${newVersion}" ? 0 : 1);`);
-  const worker = launch(oldEngine, ["serve", "--port", "0", "--hostname", "127.0.0.1"], here.env, workspace, "pipe");
-  let port = "";
-  worker.child.stdout.on("data", chunk => { port += chunk; });
-  const program = process.platform === "win32" ? "kuvo-box.exe" : "kuvo-box";
-  const previous = "versions/0.8.0-beta.1-000000000000";
-  const current = "0.8.0-beta.1";
-  const targetVersion = "0.8.0";
-  const release = path.join(here.env.HOME, "release");
-  let keeper;
-  let keeperEnv, startedHolder;
-  const keep = (...args) => {
-    const result = spawnSync(binary.file, ["keep", ...args], { env: keeperEnv, cwd: home, encoding: "utf8", timeout: 15000 });
-    assert.equal(result.status, 0, result.error?.message ?? result.stderr);
-  };
-  try {
-    await until(() => /^\d+\s*$/.test(port), () => "the earlier engine did not listen\n" + worker.log());
-    const oldRecord = { ...engine.record, version: oldVersion, pid: worker.child.pid, port: Number(port) };
-    write(path.join(home, "run/engine.json"), encode(oldRecord));
-    const session = "ses_engineDrain";
-    engine.sessions.push(sessionOf({ id: session, title: "Engine drain", directory: workspace }));
-    engine.runAfterPrompt = "msg_originalEngine";
-    for (const [id, text] of [["msg_originalEngine", "original turn"], ["msg_inboxEngine", "earlier inbox"]]) {
-      const response = await fetch(`http://127.0.0.1:${oldRecord.port}/api/session/${session}/prompt`, {
-        method: "POST", body: JSON.stringify({ id, text, delivery: "queue" }) });
-      assert.equal(response.status, 200);
-    }
-    assert.ok(engine.running.has(session));
-    const tree = path.join(release, "tree");
-    const oldBinary = fs.readFileSync(binary.file);
-    const members = { [`bin/${program}`]: rollback ? engineBytes : oldBinary, "bin/box-version": Buffer.from(targetVersion + "\n"), ...windowsRuntimeFiles(binary) };
-    for (const [file, bytes] of Object.entries(members)) write(path.join(tree, file), bytes, { mode: 0o700 });
-    write(path.join(tree, "box.json"), encode({ kuvo: "box/1", launch: "rust", version: targetVersion, engine: newVersion,
-      downgradeSafe: true, engines: [...new Set([oldVersion, newVersion])],
-      files: Object.fromEntries(Object.entries(members).map(([file, bytes]) => [file, digest(bytes)])) }));
-    const tar = path.join(release, "box.tar");
-    assert.equal(spawnSync("tar", ["cf", tar, "-C", tree, "box.json", "bin"], { timeout: 90000 }).status, 0);
-    const assets = await engineFeed(t, path.join(release, "engine"), engineBytes, { damageFirst: false });
-    const system = process.platform === "win32" ? "windows" : process.platform;
-    const architecture = process.arch === "arm64" ? "aarch64" : "x86_64";
-    const { hash, updateEnv, releasePack } = await fixtureReleaseFeed(t, gzipSync(fs.readFileSync(tar), { level: 1 }), { holdPack: sameEngine, engineVersion: newVersion, engines: { [system]: { [architecture]: assets.build } } });
-    write(path.join(home, previous, "box.json"), encode({ kuvo: "box/1", version: current, launch: "rust", engine: oldVersion }));
-    write(path.join(home, previous, "bin", program), oldBinary, { mode: 0o700 });
-    write(path.join(home, previous, "bin/box-version"), current + "\n");
-    const heldSession = path.join(home, "agents/sessions/ses_keeper_fixture");
-    if (held) {
-      write(path.join(home, "run/agent-fixture-program"), holderProbe);
-      write(path.join(heldSession, "session.json"), encode({
-        id: "ses_keeper_fixture", projectID: "fixture", agent: "build", location: { directory: home },
-        time: { created: 1, updated: 1 }, model: { providerID: "codex-cli", id: "stand-in" },
-      }));
-    }
-    keeperEnv = { ...here.env, KUVO_HOME: home, ...updateEnv };
-    keep("select", `${previous}/bin`);
-    keeper = launch(binary.file, ["keep"], keeperEnv, home);
-    const serve = path.join(home, "run/serve.json");
-    const before = await until(async () => {
-      try { const record = readJSON(serve); return (await request(record, "GET", "kuvo/info")).status === 200 && record; } catch { return false; }
-    }, () => "the earlier resident did not answer\n" + keeper.log(), 25000);
-    const checkpoint = name => {
-      const file = path.join(home, "run", name);
-      try { return readJSON(file); } catch { return false; }
-    };
-    if (held) {
-      write(path.join(home, "run/agent-fixture-begin"), "");
-      startedHolder = await until(() => checkpoint("agent-fixture-started"),
-        () => "the first resident must start its actual holder\n" + keeper.log(), 25000);
-      assert.equal(startedHolder.resident, before.pid);
-      assert.equal(startedHolder.generation, 1);
-    }
-    const finishHolder = async () => {
-      const finished = await until(() => checkpoint("agent-fixture-finished"),
-        () => "the replacement resident must adopt the actual holder\n" + keeper.log(), 30000);
-      assert.notEqual(finished.resident, startedHolder.resident);
-      assert.equal(finished.resident, readJSON(serve).pid);
-      assert.equal(finished.holder, startedHolder.holder);
-      assert.equal(finished.agent, startedHolder.agent);
-      assert.equal(finished.generation, 2);
-      const { DatabaseSync } = await import("node:sqlite");
-      const db = new DatabaseSync(path.join(heldSession, "messages-v1.sqlite"), { readOnly: true });
-      try {
-        const message = id => JSON.parse(db.prepare("SELECT body FROM message WHERE id = ?").get(id).body);
-        assert.equal(message("msg_keeper_fixture_1").content[0].text, "before after");
-        assert.equal(message("msg_keeper_fixture_2").outcome, "succeeded");
-        assert.equal(db.prepare("SELECT count(*) AS n FROM message WHERE id = ?").get("msg_keeper_fixture_2").n, 1);
-      } finally { db.close(); }
-    };
-    if (sameEngine) {
-      // These are the installed engine's generated files, not release assets.
-      const generated = ["config/opencode/plugins/kuvo-sandbox.js", "config/opencode/plugins/kuvo-defaults.js", "bin/kuvo-fence", "bin/kuvo-fence.js"];
-      const timestamp = new Date(1_700_000_000_000);
-      for (const file of generated) {
-        const destination = path.join(home, file);
-        write(destination, `generated ${file}\n`, { mode: 0o700 });
-        fs.utimesSync(destination, timestamp, timestamp);
-      }
-      const snapshot = () => generated.map(file => {
-        const destination = path.join(home, file), info = fs.statSync(destination);
-        return [file, digest(fs.readFileSync(destination)), info.mtimeMs, info.mode];
-      });
-      const originalFiles = snapshot();
-      const hold = path.join(home, "run/fleet-engine-hold.json");
-      const selected = `versions/${targetVersion}-${hash.slice(0, 12)}/bin`;
-      const selector = path.join(home, "active-release");
-      const sameWorker = () => {
-        const record = readJSON(path.join(home, "run/engine.json"));
-        assert.deepEqual([record.pid, record.port, record.version], [oldRecord.pid, oldRecord.port, oldVersion]);
-        assert.doesNotThrow(() => process.kill(worker.child.pid, 0));
-        assert.ok(engine.running.has(session), "the native turn is still running");
-        assert.deepEqual(snapshot(), originalFiles);
-        assert.equal(fs.existsSync(hold), false, "a server-only release must not hold the engine queue");
-        assert.equal(fs.existsSync(assets.calls), false, "the pin already installed is not downloaded again");
-      };
-      releasePack();
-      await until(() => {
-        sameWorker();
-        return fs.readFileSync(selector, "utf8") === selected;
-      }, "the signed server-only release should select without waiting for the native turn", peerTransferMs + keeperTrialMs);
-      sameWorker();
-      if (rollback) {
-        assert.doesNotThrow(() => process.kill(startedHolder.holder, 0));
-        assert.doesNotThrow(() => process.kill(startedHolder.agent, 0));
-        await until(() => {
-          sameWorker();
-          return fs.readFileSync(selector, "utf8") === `${previous}/bin` && fs.existsSync(path.join(home, "run/update-cannot")) && !fs.existsSync(path.join(home, "run/previous"));
-        }, "the actual failed trial should restore the earlier resident but not the engine", keeperTrialMs + peerTransferMs);
-      }
-      const after = await until(async () => {
-        try {
-          const record = readJSON(serve);
-          return record.pid !== before.pid && !fs.existsSync(path.join(home, "run/previous")) && (await request(record, "GET", "kuvo/info")).status === 200 && record;
-        } catch { return false; }
-      }, "the replacement resident should answer after its keeper verdict", keeperTrialMs + peerTransferMs);
-      sameWorker();
-      await finishHolder();
-      const active = await request(oldRecord, "GET", "api/session/active");
-      assert.equal(active.json.data[session].type, "busy");
-      const queued = await request(after, "POST", `api/session/${session}/prompt`, { id: "msg_sameEngineAfter", text: "queue after update", delivery: "queue" }, { "x-kuvo-from": "app" });
-      assert.equal(queued.status, 200, queued.text);
-      await until(() => engine.inboxes.get(session)?.some(row => row.id === "msg_sameEngineAfter"), "the new message should join the same engine's inbox");
-      assert.deepEqual(engine.inboxes.get(session).map(row => row.id), ["msg_inboxEngine", "msg_sameEngineAfter"]);
-      assert.deepEqual(engine.messages.get(session).map(row => row.id), ["msg_originalEngine"]);
-      assert.deepEqual(engine.interrupted, []);
-      assert.equal(engine.asked.filter(row => row.method === "DELETE" && row.path.includes("/inbox/")).length, 0);
-      assert.equal(engine.asked.filter(row => row.method === "POST" && row.path.endsWith("/prompt") && row.json?.text === "continue").length, 0);
-      assert.equal(fs.existsSync(path.join(home, "run/continue-after-update.json")), false);
-      const status = (await request(after, "GET", "kuvo/update")).json;
-      assert.equal(status.engineChange, undefined);
-      assert.equal(status.updating, null);
-      assert.equal(status.last.result, rollback ? "failed" : "updated");
-      assert.equal(status.version, rollback ? current : targetVersion);
-      return;
-    }
-    await until(() => {
-      const failed = path.join(home, "run/fleet-cannot.json");
-      if (fs.existsSync(failed)) assert.fail(fs.readFileSync(failed, "utf8"));
-      return fs.existsSync(path.join(home, "run/fleet-ready.json"));
-    }, () => `the signed target should be prepared\n${fs.readFileSync(path.join(home, "run/serve.log"), "utf8").slice(-4000)}\n${keeper.log()}`, 120000);
-    const hold = path.join(home, "run/fleet-engine-hold.json");
-    await until(() => fs.existsSync(hold), "the updater should hold new engine work while the old turn finishes", 15000);
-    assert.equal(fs.readFileSync(path.join(home, "active-release"), "utf8"), `${previous}/bin`);
-    assert.equal(readJSON(path.join(home, "run/engine.json")).pid, oldRecord.pid);
-    assert.ok(engine.running.has(session));
-    const app = { "x-kuvo-from": "app" };
-    const changeHold = fields => {
-      write(hold + ".test", encode({ ...readJSON(hold), ...fields }));
-      fs.renameSync(hold + ".test", hold);
-    };
-    if (borrowed) {
-      // An engine outside this home's engine directory is borrowed, even when
-      // its authenticated health endpoints answer. Give several fleet rounds
-      // to check it before its hold expires.
-      const engineRecord = path.join(home, "run/engine.json");
-      assert.deepEqual(readJSON(engineRecord), oldRecord);
-      // Losing the record must not make an already borrowed process ours.
-      fs.rmSync(engineRecord);
-      changeHold({ since: Date.now() - releaseDrainMs + 12000 });
-      engine.running.delete(session);
-      await until(() => readJSON(hold).stage === "deferred", "a borrowed worker should defer the switch", releaseDrainRetryMs);
-      assert.equal(fs.readFileSync(path.join(home, "active-release"), "utf8"), `${previous}/bin`);
-      assert.equal(worker.child.exitCode, null);
-      assert.equal(fs.existsSync(engineRecord), false);
-      assert.equal(engine.asked.filter(row => row.method === "DELETE" && row.path.includes("/inbox/")).length, 0, "a borrowed inbox must never be moved");
-      assert.deepEqual(engine.inboxes.get(session).map(item => item.id), ["msg_inboxEngine"]);
-      return;
-    }
-    if (!rollback) {
-      // Exercise the persisted deadline instead of sleeping five minutes.
-      const deferred = await request(before, "POST", `api/session/${session}/prompt`, { id: "msg_deferredEngine", text: "wait then retry", delivery: "queue" }, app);
-      assert.equal(deferred.status, 200, deferred.text);
-      assert.deepEqual(deferred.json, { waits: true });
-      changeHold({ since: Date.now() - releaseDrainMs - 1000 });
-      await until(() => readJSON(hold).stage === "deferred", "an expired drain should release the queue and defer the update", releaseDrainRetryMs);
-      assert.ok(readJSON(hold).retryAt > Date.now());
-      assert.equal(readJSON(path.join(home, "run/engine.json")).pid, oldRecord.pid);
-      assert.deepEqual(engine.inboxes.get(session).map(item => item.id), ["msg_inboxEngine", "msg_deferredEngine"]);
-      changeHold({ retryAt: Date.now() - 1 });
-      await until(() => fs.existsSync(hold) && readJSON(hold).stage === "holding", "the signed release should retry after the defer time", releaseDrainRetryMs);
-    }
-    const queued = await request(before, "POST", `kuvo/sessions/${session}/send`, { id: "msg_afterEngine", words: "after the switch" }, { "x-kuvo-from": "app" });
-    assert.equal(queued.status, 200, queued.text);
-    assert.deepEqual(queued.json, { waits: true });
-    const inline = { name: "held-note.txt", uri: "data:text/plain;base64," + Buffer.from("held note bytes").toString("base64") };
-    const raw = { id: "msg_rawEngine", text: "a raw prompt behind the held send", delivery: "queue", files: [inline] };
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const response = await request(before, "POST", `api/session/${session}/prompt`, raw, app);
-      assert.equal(response.status, 200, response.text);
-      assert.deepEqual(response.json, { waits: true });
-    }
-    if (!rollback) {
-      const promoted = await request(before, "POST", `kuvo/sessions/${session}/queue/${raw.id}/now`, {}, app);
-      assert.equal(promoted.status, 200, promoted.text);
-      assert.equal(promoted.json.waiting[0].id, raw.id);
-      assert.deepEqual(engine.interrupted, []);
-    }
-    const status = await request(before, "GET", "kuvo/update", undefined, app);
-    assert.equal(status.status, 200, status.text);
-    assert.equal(status.json.updating, "installing");
-    assert.deepEqual(status.json.engineChange, { stage: "holding", from: oldVersion, to: newVersion,
-      line: "Kuvo’s engine is updating once the running sessions finish. New messages wait and go right after." });
-    const blocked = await request(before, "POST", `api/session/${session}/command`, { command: "test" }, app);
-    assert.equal(blocked.status, 503, blocked.text);
-    assert.equal(blocked.json.engineChanging, true);
-    const ask = { id: "per_drain", sessionID: session, action: "edit", resources: ["notes.txt"] };
-    engine.permissions.set(session, [ask]);
-    const answered = await request(before, "POST", `api/session/${session}/permission/${ask.id}/reply`, { decision: "once" }, app);
-    assert.equal(answered.status, 200, answered.text);
-    assert.deepEqual(engine.permissions.get(session), []);
-    const made = await request(before, "POST", "kuvo/sessions", { title: "Made during drain", task: "Start when the engine is ready", chat: true, approval: "askFirst" }, app);
-    assert.equal(made.status, 200, made.text);
-    const madeSession = made.json.session;
-    assert.ok(madeSession);
-    assert.equal(engine.messages.get(madeSession)?.length ?? 0, 0, "a new conversation's first task must also wait");
-    if (!rollback) {
-      // A saved queue can outlive its engine session (for example after a
-      // deletion that occurred while the resident was away). It must not
-      // prevent the other conversations from resuming or updates from finishing.
-      const gone = "ses_goneDuringDrain";
-      engine.sessions.push(sessionOf({ id: gone, title: "Vanished", directory: workspace }));
-      const saved = await request(before, "POST", `api/session/${gone}/prompt`, { id: "msg_goneEngine", text: "keep these words", delivery: "queue" }, app);
-      assert.deepEqual(saved.json, { waits: true });
-      engine.sessions = engine.sessions.filter(row => row.id !== gone);
-    }
-    const earlier = rollback ? ["msg_inboxEngine"] : ["msg_inboxEngine", "msg_deferredEngine"];
-    assert.deepEqual(engine.inboxes.get(session).map(item => item.id), earlier);
-    const earlierReads = engine.asked.length;
-    engine.open.add(workspace);
-    engine.shells = [{ id: "shell_drain", status: "running", folder: workspace }];
-    engine.running.delete(session);
-    engine.emit({ type: "session.execution.succeeded", data: { sessionID: session } });
-    await until(() => engine.asked.slice(earlierReads).filter(row => row.path === "/api/shell").length >= 2, "the updater must check commands left running after a turn");
-    assert.equal(fs.readFileSync(path.join(home, "active-release"), "utf8"), `${previous}/bin`);
-    assert.equal(readJSON(path.join(home, "run/engine.json")).pid, oldRecord.pid);
-    assert.ok(fs.existsSync(hold));
-    engine.shells = [];
-    const selected = `versions/${targetVersion}-${hash.slice(0, 12)}/bin`;
-    if (rollback) {
-      await until(() => fs.readFileSync(path.join(home, "active-release"), "utf8") === selected && fs.existsSync(path.join(home, "run/previous")), "the keeper should try the signed target", keeperTrialMs);
-      assert.ok(fs.existsSync(hold), "the queue stays held during the failed health trial");
-      if (held) {
-        assert.doesNotThrow(() => process.kill(startedHolder.holder, 0));
-        assert.doesNotThrow(() => process.kill(startedHolder.agent, 0));
-        assert.equal(checkpoint("agent-fixture-finished"), false, "the held provider has not been completed before the keeper's verdict");
-      }
-      assert.equal(fs.existsSync(path.join(home, "run/engine.json")), false, "no engine starts before the keeper verdict");
-      assert.deepEqual(engine.messages.get(session).map(message => message.id), ["msg_originalEngine"]);
-      await until(() => fs.readFileSync(path.join(home, "active-release"), "utf8") === `${previous}/bin` && fs.existsSync(path.join(home, "run/update-cannot")) && !fs.existsSync(path.join(home, "run/previous")),
-        () => "the keeper did not restore the previous release\n" + keeper.log(), keeperTrialMs + 15000);
-    } else {
-      await until(() => fs.readFileSync(path.join(home, "active-release"), "utf8") === selected && !fs.existsSync(path.join(home, "run/previous")),
-        () => "the keeper did not confirm the new release\n" + keeper.log(), keeperTrialMs);
-    }
-    await until(() => {
-      try { const record = readJSON(path.join(home, "run/engine.json")); return record.version === (rollback ? oldVersion : newVersion) && record.pid !== oldRecord.pid; } catch { return false; }
-    }, "the selected release's engine should start after the trial", 30000);
-    await worker.exited;
-    await until(() => !fs.existsSync(hold) && engine.messages.get(session)?.some(message => message.id === "msg_rawEngine"),
-      () => `the waiting work should reach the selected engine and clear the fleet hold: ${fs.existsSync(hold) ? fs.readFileSync(hold, "utf8") : "no hold"}`, 30000);
-    assert.deepEqual(engine.messages.get(session).filter(message => message.type === "user").map(message => message.id),
-      rollback ? ["msg_originalEngine", ...earlier, "msg_afterEngine", raw.id]
-        : ["msg_originalEngine", raw.id, ...earlier, "msg_afterEngine"]);
-    const attachedRoot = path.join(home, "attachments", session);
-    const attached = fs.readdirSync(attachedRoot).map(folder => path.join(attachedRoot, folder, inline.name));
-    assert.equal(attached.length, 1, "retrying the held raw prompt doesn't copy its attachment twice");
-    assert.equal(fs.readFileSync(attached[0], "utf8"), "held note bytes");
-    const received = engine.messages.get(session).find(message => message.id === raw.id);
-    assert.ok(received.text.includes(attached[0]));
-    assert.deepEqual(received.files, [inline]);
-    assert.deepEqual(engine.messages.get(madeSession).filter(message => message.type === "user").map(message => message.text), ["Start when the engine is ready"]);
-    if (held) await finishHolder();
-    const settled = (await request(readJSON(path.join(home, "run/serve.json")), "GET", "kuvo/update")).json;
-    assert.equal(settled.updating, null);
-    assert.equal(settled.engineChange, undefined);
-    if (rollback) {
-      const [seconds] = fs.readFileSync(path.join(home, "run/update-cannot"), "utf8").trim().split(/\s+/);
-      assert.deepEqual(settled.last, { at: Number(seconds) * 1000, result: "failed", to: targetVersion, message: `${targetVersion} didn't start here` });
-    } else {
-      assert.deepEqual(settled.last, { at: settled.last.at, result: "updated", from: current, to: targetVersion });
-    }
-    if (!rollback) {
-      assert.equal(readJSON(path.join(home, "run/waiting/msg_goneEngine.json")).text, "keep these words");
-      assert.deepEqual(readJSON(path.join(home, "run/queues.json")).ses_goneDuringDrain.waiting.map(row => row.id), ["msg_goneEngine"]);
-    }
-  } finally {
-    let currentEngine;
-    try { currentEngine = readJSON(path.join(home, "run/engine.json")); } catch {}
-    if (keeper) {
-      try { keep("off"); await until(() => keeper.child.exitCode !== null, () => keeper.log(), 15000); }
-      finally { await keeper.stop(); }
-    }
-    write(path.join(workspace, "fixture-stop"), "");
-    if (currentEngine && currentEngine.pid !== worker.child.pid) {
-      await until(() => {
-        if (fs.existsSync(path.join(workspace, `exit-${currentEngine.pid}`))) return true;
-        try { process.kill(currentEngine.pid, 0); return false; }
-        catch (error) { return error.code === "ESRCH"; }
-      }, "the replacement fixture engine should exit");
-    }
-    await worker.stop();
-  }
-});
+// (The Rust box has no engine release to hold: OpenCode updates beside the one running, as a
+// coding agent does.)
+const noEngineHold = !boxBinary().typescript && "The Rust box has no engine release to hold: OpenCode updates side by side, as a coding agent.";
 
 async function releaseHeldSession(t) {
   const binary = boxBinary();
@@ -2568,7 +2195,7 @@ async function releaseHeldSession(t) {
   return { ...here, ready, session, route: `kuvo/sessions/${session}/queue`, app: { "x-kuvo-from": "app" } };
 }
 
-test("a release hold lets the waiting queue be edited without starting a turn", async t => {
+test("a release hold lets the waiting queue be edited without starting a turn", { skip: noEngineHold }, async t => {
   const { engine, ready, session, route, app } = await releaseHeldSession(t);
   const ids = ["msg_holdFirst", "msg_holdSecond", "msg_holdThird"];
   for (const id of ids) {
@@ -2602,7 +2229,7 @@ test("a release hold lets the waiting queue be edited without starting a turn", 
   assert.deepEqual(engine.interrupted, []);
 });
 
-test("the update status explains the engine release hold", async t => {
+test("the update status explains the engine release hold", { skip: noEngineHold }, async t => {
   const { ready, app } = await releaseHeldSession(t);
   const answer = await request(ready, "GET", "kuvo/update", undefined, app);
   assert.equal(answer.status, 200, answer.text);
@@ -2610,7 +2237,7 @@ test("the update status explains the engine release hold", async t => {
     line: "Kuvo’s engine is updating once the running sessions finish. New messages wait and go right after." });
 });
 
-test("a release hold saves a raw prompt's inline attachment", async t => {
+test("a release hold saves a raw prompt's inline attachment", { skip: noEngineHold }, async t => {
   const { engine, home, ready, session, app } = await releaseHeldSession(t);
   const id = "msg_heldAttachment";
   const words = "the attached note";
@@ -3547,13 +3174,18 @@ Buffer.from = function (value, encoding, ...args) {
     const [chunk] = await answer;
     assert.equal(chunk.toString(), text + "\n");
   };
-  const runningTurn = () => until(async () => {
-    try {
-      const resident = readJSON(path.join(member.home, "run/serve.json"));
-      const answer = await request(resident, "GET", "api/session/active");
-      return answer.status === 200 && answer.json?.data?.[sessionId]?.type === "busy";
-    } catch { return false; }
-  }, "the resident must still see the stand-in engine's running turn");
+  const held = path.join(member.home, "run/agents/hold", `${turnId}.json`);
+  // (The Rust box has no engine turn to see: the turn is a coding agent's, whose holder answers
+  // above, and the resident keeps its record.)
+  const runningTurn = () => !boxBinary().typescript
+    ? until(() => fs.existsSync(held), "the resident must keep the coding agent's held turn")
+    : until(async () => {
+      try {
+        const resident = readJSON(path.join(member.home, "run/serve.json"));
+        const answer = await request(resident, "GET", "api/session/active");
+        return answer.status === 200 && answer.json?.data?.[sessionId]?.type === "busy";
+      } catch { return false; }
+    }, "the resident must still see the stand-in engine's running turn");
   if (shellKeepers) member.engine.running.add(sessionId);
   write(path.join(member.home, "run/agents/hold", `${turnId}.json`), encode({
     proto: "hold/1", holder: "release-fixture", id: turnId, kind: "codex", pid: turn.child.pid, fixture: true,
@@ -5534,7 +5166,10 @@ async function menuBackground(file, sessions) {
 }
 
 test("the Helper menu counts local turns, asks and background work and follows changes", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  // (On the Rust box the conversations are the coding agents', on the scripted Grok: their turns
+  // held, the ask one of its own.)
+  const rust = !boxBinary().typescript;
+  const { computer } = await bench(t, { agents: rust });
   const here = await computer("Helper menu facts");
   const now = Date.now();
   const work = Array.from({ length: 25 }, (_, n) => sessionOf({ id: `ses_work${n}`, title: `Work ${n}`, directory: here.home, updated: now - 100 + n }));
@@ -5554,20 +5189,40 @@ test("the Helper menu counts local turns, asks and background work and follows c
   write(path.join(here.home, "run/work-queue/queues/usr_you.json"), JSON.stringify({ formatVersion: 1, items: [
     { id: "wqi_" + "a".repeat(20), title: "Needs you", status: "needs-you" },
   ] }));
+  if (rust) {
+    for (const each of [...work, asking, finished, archived, sub, lead]) {
+      here.agents.seed(each.id, { title: each.title, directory: each.location.directory, created: each.time.created,
+        updated: each.time.updated, parent: each.parentID, metadata: each.metadata, ...(each === asking && { permissions: askFirst }) });
+    }
+  }
   const resident = await here.start().ready();
   const read = async () => {
     const reply = await request(resident, "GET", "kuvo/box/at-work");
     assert.equal(reply.status, 200, reply.text);
     return reply.json;
   };
-  await until(() => here.engine.subscribers() > 0, "the resident to follow asks and sessions");
-  const form = { id: "form_helper", sessionID: asking.id, title: "Choose next step", fields: [] };
-  here.engine.forms.set(asking.id, [form]);
-  here.engine.emit({ type: "form.created", data: { form } });
+  if (rust) {
+    // (A subagent's turn is its parent's agent's to run: here it's only listed. The archived one
+    // isn't written to.)
+    for (const each of work) await here.agents.holdTurn(each.id);
+    const options = [{ optionId: "yes", kind: "allow_once", name: "Allow" }, { optionId: "no", kind: "reject_once", name: "No" }];
+    here.agents.script("Choose the next step.", [
+      { update: { sessionUpdate: "tool_call", toolCallId: "call_helper", status: "pending", kind: "edit", title: "Edit plan.md", locations: [{ path: "plan.md" }], rawInput: {} } },
+      { ask: ["session/request_permission", { toolCall: { toolCallId: "call_helper" }, options }] },
+    ]);
+    const asked = await request(resident, "POST", `kuvo/agents/api/session/${asking.id}/prompt`, { id: "msg_helperAsk", text: "Choose the next step." }, { "x-kuvo-from": "app" });
+    assert.equal(asked.status, 200, asked.text);
+  } else {
+    await until(() => here.engine.subscribers() > 0, "the resident to follow asks and sessions");
+    const form = { id: "form_helper", sessionID: asking.id, title: "Choose next step", fields: [] };
+    here.engine.forms.set(asking.id, [form]);
+    here.engine.emit({ type: "form.created", data: { form } });
+  }
+  let last;
   const initial = await until(async () => {
-    const facts = await read();
+    const facts = last = await read();
     return facts.working === 25 && facts.asking.some(row => row.id === asking.id) && facts.waiting.bots === 1 && facts;
-  }, "the real session and ask facts");
+  }, () => `the real session and ask facts: ${JSON.stringify({ ...last, sessions: last?.sessions?.length, computers: undefined })}`);
   assert.equal(initial.applies, false);
   assert.equal(initial.sessions.length, 20);
   assert.equal(initial.sessions[0].bot, "Scout");
@@ -5581,7 +5236,8 @@ test("the Helper menu counts local turns, asks and background work and follows c
   assert.equal(initial.computers[0].waiting, 1);
   assert.deepEqual(initial.computers[0].sessions, initial.sessions);
   assert.deepEqual(initial.computers[0].asking, initial.asking);
-  assert.deepEqual(initial.rings, []);
+  // (The scripted Grok's account has its plan's rings.)
+  assert.deepEqual(initial.rings.filter(ring => !rust || ring.service !== "grok"), []);
   assert.equal((await request(resident, "POST", "kuvo/box/at-work", {})).status, 405);
   const background = path.join(here.home, "run/work/background.json");
   const task = id => ({ tasks: [{ id, since: Date.now() }] });
@@ -5601,8 +5257,11 @@ test("the Helper menu counts local turns, asks and background work and follows c
     const first = (await frames.next()).value;
     assert.equal(first.working, 25);
     assert.equal(first.background, 0);
-    here.engine.running.delete(work[1].id);
-    here.engine.emit({ type: "session.execution.succeeded", data: { sessionID: work[1].id } });
+    if (rust) await here.agents.finishTurn(work[1].id);
+    else {
+      here.engine.running.delete(work[1].id);
+      here.engine.emit({ type: "session.execution.succeeded", data: { sessionID: work[1].id } });
+    }
     await until(async () => (await read()).working === 24, "the finished turn to leave the active list");
     let changed;
     do { changed = await frames.next(); assert.equal(changed.done, false); } while (changed.value.working !== 24);
@@ -5616,7 +5275,9 @@ test("the Helper menu counts local turns, asks and background work and follows c
 });
 
 test("the Helper menu uses authenticated peer facts, and omits unknown and away counts", { timeout: 45000 }, async t => {
-  const { computer, relay } = await bench(t);
+  // (On the Rust box the conversations are the coding agents', on the scripted Grok.)
+  const rust = !boxBinary().typescript;
+  const { computer, relay } = await bench(t, { agents: rust });
   const here = await computer("Helper peer facts");
   const { main, member, spare } = seedPeerSetup(here.home, relay.url, 1, 3);
   const peer = await releaseMailPeer(t, relay, main, 2);
@@ -5624,11 +5285,13 @@ test("the Helper menu uses authenticated peer facts, and omits unknown and away 
   const local = sessionOf({ id: "ses_local", title: "Local work", directory: here.home });
   const bot = "bot_menu", folder = path.join(here.home, "bots", bot);
   const lead = sessionOf({ id: "ses_menulead", directory: folder });
-  here.engine.sessions.push(local, lead);
+  if (rust) for (const each of [local, lead]) here.agents.seed(each.id, { title: each.title, directory: each.location.directory });
+  else here.engine.sessions.push(local, lead);
   write(path.join(folder, "bot.json"), encode({ kuvo: 1, id: bot, name: "Menu bot" }));
   write(path.join(folder, "session"), lead.id);
-  here.engine.running.add(local.id);
+  if (!rust) here.engine.running.add(local.id);
   const resident = await here.start().ready();
+  if (rust) await here.agents.holdTurn(local.id);
   await peer.ready();
   const menu = async () => {
     const answer = await request(resident, "GET", "kuvo/box/at-work");
@@ -5778,11 +5441,14 @@ test("the Helper menu applies only to an own-home Mac", async t => {
 
 
 test("the Helper menu includes a known session's background work in the list", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  // (On the Rust box the conversation is a coding agent's, on the scripted Grok.)
+  const rust = !boxBinary().typescript;
+  const { computer } = await bench(t, { agents: rust });
   const here = await computer("Helper retained background");
   const bot = "bot_background", folder = path.join(here.home, "bots", bot);
   const session = sessionOf({ id: "ses_background", title: "Background task", directory: folder });
-  here.engine.sessions.push(session);
+  if (rust) here.agents.seed(session.id, { title: session.title, directory: folder });
+  else here.engine.sessions.push(session);
   write(path.join(folder, "bot.json"), encode({ kuvo: 1, id: bot, name: "Background bot" }));
   write(path.join(folder, "session"), session.id);
   const file = path.join(here.home, "run/work/background.json");
@@ -5805,8 +5471,9 @@ test("the Helper menu includes a known session's background work in the list", {
     const frames = events.frames();
     assert.equal((await frames.next()).value.working, 1);
     await menuBackground(file, {});
-    // The engine's next session event observes the new background inventory too.
-    here.engine.emit({ type: "session.updated", data: { sessionID: session.id, info: session } });
+    // The engine's next session event observes the new background inventory too (the Rust box
+    // follows the inventory itself).
+    if (!rust) here.engine.emit({ type: "session.updated", data: { sessionID: session.id, info: session } });
     let changed;
     do { changed = await frames.next(); assert.equal(changed.done, false); } while (changed.value.busy);
     assert.equal(changed.value.working, 0);

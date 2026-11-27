@@ -379,7 +379,7 @@ impl Work {
         let Some(sentence) = crate::notices::notify::sentence_of(given) else {
             return refused("Give the text: one sentence saying what you need from the user.");
         };
-        let engine = self.list.engine().work_engine().await;
+        let engine = self.list.engine().work_engine();
         let news = crate::notices::news::News {
             engine: &engine,
             home: &self.home,

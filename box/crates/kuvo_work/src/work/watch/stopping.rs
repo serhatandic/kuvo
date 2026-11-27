@@ -6,21 +6,19 @@
 
 use std::{collections::HashSet, time::Duration};
 
-use http::{Method, StatusCode};
+use http::StatusCode;
 use kuvo_engine::{BotEngine, WorkStopped, WorkStops};
 use kuvo_server::Refusal;
 use serde_json::Value;
 
 use super::{
-    background::Running,
-    catchup::{asks_in, ids_of, work_sessions},
-    encoded, is_archived, started_by,
+    catchup::{asks_in, work_sessions},
+    is_archived, started_by,
     told::Kept,
     wakes_of, works_for,
 };
 use crate::{bots::here::BotHere, work::Work};
 
-const WAIT: Duration = Duration::from_secs(10);
 
 fn session_id(session: &str) -> bool {
     (1..=100).contains(&session.len())
@@ -29,76 +27,15 @@ fn session_id(session: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
-/// The sessions at work in the engine now.
+/// The sessions at work now.
 async fn working_now(engine: &BotEngine) -> HashSet<String> {
-    let active = engine.call(Method::GET, "api/session/active", None, WAIT);
-    let mut working: HashSet<String> = active
-        .await
-        .map(|active| ids_of(&active))
-        .unwrap_or_default()
-        .into_iter()
-        .collect();
-    // (And the coding agents' conversations in a turn.)
-    let agents = engine.agent_sessions().await.into_iter();
-    let turns = agents.filter(|(_, running)| *running);
-    working.extend(turns.filter_map(|(data, _)| data["id"].as_str().map(str::to_owned)));
-    working
+    engine.running_ids().await
 }
 
 /// Whether a session (or one of its subagents) asks something now.
 async fn asking_now(engine: &BotEngine, session: &str) -> bool {
     let (permissions, questions, _) = asks_in(engine, session).await;
     !permissions.is_empty() || !questions.is_empty()
-}
-
-/// A command a session left running ended: its process group signalled, as Stop on its row does,
-/// else the engine asked to end it. How (`signal`, `removed`), or none when neither went through.
-async fn end_command(engine: &BotEngine, job: &Value, folder: &str) -> Option<&'static str> {
-    #[cfg(unix)]
-    if let Some(pid) = job["pid"].as_i64().filter(|pid| *pid > 1)
-        && let Ok(group) = i32::try_from(pid)
-        // SAFETY: a signal to the process group the engine says leads this command.
-        && unsafe { libc::kill(-group, libc::SIGTERM) } == 0
-    {
-        return Some("signal");
-    }
-    let path = format!(
-        "api/shell/{}",
-        encoded(job["id"].as_str().unwrap_or_default())
-    );
-    let removed = match folder {
-        "" => engine.call(Method::DELETE, &path, None, WAIT).await,
-        folder => engine.call_in(Method::DELETE, &path, folder, WAIT).await,
-    };
-    removed.is_ok().then_some("removed")
-}
-
-/// The engine's command `id` (in `folder`, where it runs), as Stop on it finds it.
-pub enum EngineCommand {
-    /// The engine doesn't have it.
-    Unknown,
-    /// It has it, ended already.
-    Ended,
-    /// Stopped now: how (`signal`, `removed`).
-    Stopped(&'static str),
-    /// Running still: neither its signal nor removing it went through.
-    Stuck,
-}
-
-/// Stop on one of the engine's commands (`kuvo/shell/<id>/stop`).
-pub async fn stop_engine_command(engine: &BotEngine, id: &str, folder: &str) -> EngineCommand {
-    let path = format!("api/shell/{}", encoded(id));
-    let job = match folder {
-        "" => engine.call(Method::GET, &path, None, WAIT).await,
-        folder => engine.call_in(Method::GET, &path, folder, WAIT).await,
-    };
-    match job {
-        Err(_) => EngineCommand::Unknown,
-        Ok(job) if job["status"] != "running" => EngineCommand::Ended,
-        Ok(job) => end_command(engine, &job, folder)
-            .await
-            .map_or(EngineCommand::Stuck, EngineCommand::Stopped),
-    }
 }
 
 impl Work {
@@ -146,52 +83,26 @@ impl Work {
     async fn end_background(&self, engine: &BotEngine, session: &str) {
         // (A coding agents' conversation: through its agent, and again once its turn ended, as
         // its agent tells what that left running only then; never into a turn since.)
-        if engine.stop_agent_background(session).await.is_some() {
-            let (engine, session) = (self.list.engine().clone(), session.to_owned());
-            tokio::spawn(async move {
-                if !engine
-                    .agent_turn_ended(&session, Duration::from_secs(20))
-                    .await
-                {
+        if engine.stop_agent_background(session).await.is_none() {
+            return;
+        }
+        let (engine, session) = (self.list.engine().clone(), session.to_owned());
+        tokio::spawn(async move {
+            if !engine
+                .agent_turn_ended(&session, Duration::from_secs(20))
+                .await
+            {
+                return;
+            }
+            for wait in [200, 1000, 3000] {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                if !engine.agent_turn_ended(&session, Duration::ZERO).await {
                     return;
                 }
-                for wait in [200, 1000, 3000] {
-                    tokio::time::sleep(Duration::from_millis(wait)).await;
-                    if !engine.agent_turn_ended(&session, Duration::ZERO).await {
-                        return;
-                    }
-                    let stops = engine.work_engine().await;
-                    stops.stop_agent_background(&session).await;
-                }
-            });
-            return;
-        }
-        let path = format!("api/session/{}/background", encoded(session));
-        if engine.call(Method::DELETE, &path, None, WAIT).await.is_ok() {
-            return;
-        }
-        let file = self.home.join("run/work/background.json");
-        let kept = kuvo_store::files::text_of(&file)
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-            .unwrap_or_default();
-        let work: Running =
-            serde_json::from_value(kept["engine"]["sessions"][session].clone()).unwrap_or_default();
-        for command in &work.commands {
-            // (The engine knows a command only in its own folder.)
-            let folder = command.folder.as_deref().unwrap_or_default();
-            let path = format!("api/shell/{}", encoded(&command.id));
-            let job = match folder {
-                "" => engine.call(Method::GET, &path, None, WAIT).await,
-                folder => engine.call_in(Method::GET, &path, folder, WAIT).await,
-            };
-            if let Some(job) = job.ok().filter(|job| job["status"] == "running") {
-                let _ = end_command(engine, &job, folder).await;
+                let stops = engine.work_engine();
+                stops.stop_agent_background(&session).await;
             }
-        }
-        for helper in &work.subagents {
-            let path = format!("api/session/{}/interrupt", encoded(&helper.id));
-            let _ = engine.call(Method::POST, &path, None, WAIT).await;
-        }
+        });
     }
 
     /// Stop for a session someone started: its turn (`holds` as Stop's), what it left running, and
@@ -252,7 +163,7 @@ impl Work {
         session: &str,
         items: Vec<String>,
     ) -> Option<Result<Value, Refusal>> {
-        let engine = self.list.engine().work_engine().await;
+        let engine = self.list.engine().work_engine();
         let data = engine.session_data(session).await.ok()?;
         started_by(&data)?;
         let lead = self.lead_waiting_on(&engine, &data, None).await;
@@ -280,12 +191,10 @@ impl Work {
                 "There's no such bot here.",
             ));
         };
-        // (The coding agents' conversations stop with the engine down too.)
-        let engine = self.list.engine().work_engine().await;
-        if !engine.reachable() {
-            let down = "The engine isn't running.";
+        let Some(engine) = self.list.engine().bot_engine() else {
+            let down = "The coding agents on this computer aren't answering.";
             return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, down));
-        }
+        };
         let (own, engine_here) = (here.session.as_str(), self.list.engine());
         // A due reset mustn't start the bot while its sessions are stopped.
         let _ = engine_here.pause_for_user(own, true).await;

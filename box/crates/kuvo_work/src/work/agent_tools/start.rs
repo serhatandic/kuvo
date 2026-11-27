@@ -210,25 +210,16 @@ impl Work {
         args: &Map<String, Value>,
     ) -> Result<Option<Said>, String> {
         let progress = operation.progress();
-        let Some(engine) = self.list.engine().running_bot_engine().await else {
-            return Err("Waiting for the new session's engine.".into());
+        let Some(engine) = self.list.engine().bot_engine() else {
+            return Err("Waiting for the coding agents to answer.".into());
         };
-        let page = engine
-            .call(
-                http::Method::GET,
-                "api/session?limit=50&order=desc&parentID=null",
-                None,
-                std::time::Duration::from_secs(10),
-            )
+        let list: Vec<Value> = engine
+            .agent_sessions()
             .await
-            .map_err(|_| {
-                "Waiting for the engine to confirm the new session and its task.".to_owned()
-            })?;
-        let list = page["data"]
-            .as_array()
-            .or(page.as_array())
-            .cloned()
-            .unwrap_or_default();
+            .into_iter()
+            .map(|(header, _)| header)
+            .filter(|header| header["parentID"].is_null())
+            .collect();
         let Some(session) = list
             .iter()
             .find(|each| each["metadata"]["kuvo"]["call"] == operation.key.as_str())
@@ -245,12 +236,6 @@ impl Work {
                 let starter = json!({ "session": caller.session, "name": caller.name });
                 link.link(Some(item), task, starter, session).await;
             }
-            let mover = self
-                .list
-                .engine()
-                .session_move()
-                .await
-                .map_err(|error| error.to_string())?;
             let letter = kuvo_engine::LetterPrompt {
                 id: making["prompt"]["id"]
                     .as_str()
@@ -265,7 +250,7 @@ impl Work {
                 words: text.to_owned(),
                 timing: kuvo_engine::LetterTiming::Legacy { steer: false },
             };
-            if mover.deliver_letter(session, letter).await.is_err() {
+            if self.list.engine().deliver_letter(session, letter).await.is_err() {
                 return Err("Waiting for the new session to confirm its task.".into());
             }
             let mut progress = progress.clone();

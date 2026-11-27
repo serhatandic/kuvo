@@ -13,9 +13,6 @@ use super::{
     told::{ENGINE, Waited},
 };
 
-/// How long after what it left running ended a session is looked at again: its agent is woken by
-/// the end, and a turn of its own begins within this; else its word goes as it stands.
-pub const SETTLE: Duration = Duration::from_secs(10);
 /// How often a finish that waits looks whether that's over, in case its end wasn't heard.
 pub const WAITING_LOOK: Duration = Duration::from_secs(10 * 60);
 /// The first of those looks, sooner: a server just started may not listen yet.
@@ -92,9 +89,7 @@ impl Watcher {
             let Some(waited) = waited.filter(|_| !watcher.inner.over()) else {
                 return;
             };
-            let folder = watcher.folder_of(&session).await;
-            let still = watcher.inner.background.of(&session, &folder).await;
-            if !holds(still.as_ref(), waited.asked, waited.asked_order.as_ref()) {
+            if !holds(None, waited.asked, waited.asked_order.as_ref()) {
                 let _ = watcher.settle(&session).await;
             }
             if watcher
@@ -105,14 +100,6 @@ impl Watcher {
                 watcher.look_while_waiting(&session, WAITING_LOOK);
             }
         });
-    }
-
-    async fn folder_of(&self, session: &str) -> String {
-        let Some(engine) = self.work().list.engine().running_bot_engine().await else {
-            return String::new();
-        };
-        let data = Self::session(&engine, session).await.unwrap_or_default();
-        super::lines::folder_of(&data).to_owned()
     }
 
     /// One whose finish waits, looked at now: gone, at work again (its end comes back here), or
@@ -130,8 +117,7 @@ impl Watcher {
             .work()
             .list
             .engine()
-            .running_bot_engine()
-            .await
+            .bot_engine()
             .ok_or(())?;
         // (Gone, or moved away: nothing to wait for.)
         let Some(session) = Self::session(&engine, id).await else {
@@ -149,86 +135,12 @@ impl Watcher {
         Ok(())
     }
 
-    fn look_again(&self, session: String, after: Duration) {
-        let watcher = self.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(after).await;
-            watcher
-                .inner
-                .settling
-                .lock()
-                .expect("settling")
-                .remove(&session);
-            // (Couldn't be read now: again in a while, or a command that never ends would never be told.)
-            if watcher.settle(&session).await.is_err() && !watcher.inner.over() {
-                watcher.look_again(session, AGAIN);
-            }
-        });
-    }
-
-    /// What its sessions left running ended, as an event says: those it held looked at again in a
-    /// moment; a bot's session no one is told of shown to it finishing, once it's really done.
-    pub(super) fn background_ended(&self) {
-        for (id, waited) in self.kept().all_waited() {
-            let still = self.inner.background.known(&id);
-            if waited.from != ENGINE
-                || holds(still.as_ref(), waited.asked, waited.asked_order.as_ref())
-            {
-                continue;
-            }
-            if self
-                .inner
-                .settling
-                .lock()
-                .expect("settling")
-                .insert(id.clone())
-            {
-                self.look_again(id, SETTLE);
-            }
-        }
-        let done: Vec<(String, String)> = {
-            let mut later = self.inner.mark_later.lock().expect("later");
-            let done: Vec<String> = later
-                .keys()
-                .filter(|id| {
-                    self.inner
-                        .background
-                        .known(id)
-                        .and_then(|work| work.awaited())
-                        .is_none()
-                })
-                .cloned()
-                .collect();
-            done.into_iter()
-                .filter_map(|id| later.remove_entry(&id))
-                .collect()
-        };
-        let stopped = self.kept().stopped();
-        for (id, bot) in done.into_iter().filter(|(id, _)| !stopped.contains_key(id)) {
-            self.work().records.note_oversight(&bot, &id, "finished");
-        }
-    }
-
-    /// A bot's session that finished quietly (no one asked to hear of it): shown to its bot finishing
-    /// now, or once what it left running is over.
+    /// A bot's session that finished quietly (no one asked to hear of it): shown to its bot finishing.
     pub(super) async fn finished_quietly(&self, session: &Value, bot: &str) {
         let id = session["id"].as_str().unwrap_or_default();
         if is_archived(session) || self.kept().stopped().contains_key(id) {
             return;
         }
-        let still = self
-            .inner
-            .background
-            .of(id, super::lines::folder_of(session))
-            .await;
-        if still.and_then(|work| work.awaited()).is_some() {
-            self.inner
-                .mark_later
-                .lock()
-                .expect("later")
-                .insert(id.to_owned(), bot.to_owned());
-        } else {
-            self.work().records.note_oversight(bot, id, "finished");
-        }
+        self.work().records.note_oversight(bot, id, "finished");
     }
 }

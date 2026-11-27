@@ -212,16 +212,10 @@ impl Engine {
         list: &mut LocalSessions,
         cancel: &CancellationToken,
     ) -> Option<Arc<Snapshot>> {
-        let snapshot = list.snapshot_now();
-        if snapshot.is_none()
-            && self
-                .acquire(crate::lifetime::Demand::Passive)
-                .await
-                .is_some()
-        {
-            return list.current(cancel).await.ok();
+        match list.snapshot_now() {
+            Some(snapshot) => Some(snapshot),
+            None => list.current(cancel).await.ok(),
         }
-        snapshot
     }
 
     /// The Helper reads the same list and counts as the Waiting route, from one snapshot.

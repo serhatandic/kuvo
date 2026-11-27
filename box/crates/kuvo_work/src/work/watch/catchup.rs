@@ -5,9 +5,8 @@
 //! it's looked at again (a few times, on a few starts). And answers given after their tool stopped
 //! waiting, told to their conversations as the box starts and every few minutes.
 
-use std::{collections::HashSet, time::Duration};
+use std::time::Duration;
 
-use http::Method;
 use kuvo_engine::BotEngine;
 use serde_json::{Value, json};
 
@@ -20,24 +19,12 @@ use super::{
     wakes_of,
 };
 
-const WAIT: Duration = Duration::from_secs(10);
 // How many times a catch-up that couldn't read some of the sessions is tried again, before they're
 // let go of until the box starts the next time; and on how many starts in a row, before for good.
 const TRIES: u32 = 10;
 const UNREAD_STARTS: u64 = 3;
 // How often answers given late that couldn't be told yet are tried again.
 const LATE_AGAIN: Duration = Duration::from_secs(300);
-
-pub(super) fn ids_of(active: &Value) -> Vec<String> {
-    match active {
-        Value::Array(ids) => ids
-            .iter()
-            .filter_map(|id| id.as_str().map(str::to_owned))
-            .collect(),
-        Value::Object(ids) => ids.keys().cloned().collect(),
-        _ => Vec::new(),
-    }
-}
 
 impl Watcher {
     /// As the box starts: what happened while it was down, and late answers, told; tried again as
@@ -92,25 +79,18 @@ impl Watcher {
     async fn catch_up_once(&self, before: Option<&Value>, tries: &mut u32) -> bool {
         let Some(before) = before else {
             self.inner.caught();
-            self.inner.background.start().await;
             return true;
         };
-        let Some(engine) = self.work().list.engine().running_bot_engine().await else {
+        let Some(engine) = self.work().list.engine().bot_engine() else {
             return false;
         };
         let since = before["since"].as_u64().unwrap_or(0);
         // (What changes from here on is looked at the next time, if it isn't heard of as it happens.)
         let looked = now();
-        let (Some(listed), Ok(active)) = (
-            work_sessions(&engine).await,
-            engine
-                .call(Method::GET, "api/session/active", None, WAIT)
-                .await,
-        ) else {
+        let Some(listed) = work_sessions(&engine).await else {
             return false;
         };
-        self.inner.background.start().await;
-        let working = ids_of(&active);
+        let working: Vec<String> = engine.running_ids().await.into_iter().collect();
         let ours = |key: &str| -> Vec<String> {
             let each = before[key].as_object().into_iter().flatten();
             each.filter(|(_, each)| each["from"] == ENGINE)
@@ -392,93 +372,29 @@ pub(super) async fn work_sessions_as(engine: &BotEngine, archived: bool) -> Opti
             && (archived || !is_archived(data))
             && started_by(data).is_some()
     };
-    let mut found = Vec::new();
-    let mut query = Some("limit=200&order=desc&parentID=null".to_owned());
-    for _ in 0..15 {
-        let Some(asked) = query.take() else {
-            break;
-        };
-        let path = format!("api/session?{asked}");
-        // (None of the engine's while it isn't running.)
-        let page = match engine.call_whole(Method::GET, &path, WAIT).await {
-            Ok(page) => page,
-            Err(_) if !engine.running() => break,
-            Err(_) => return None,
-        };
-        let listed = page["data"].as_array().cloned()?;
-        let next = page["cursor"]["next"].as_str().map(super::encoded);
-        query = next
-            .filter(|_| listed.len() == 200)
-            .map(|next| format!("limit=200&parentID=null&cursor={next}"));
-        found.extend(listed.into_iter().filter(theirs));
-    }
-    // (The coding agents' conversations too: someone's work as the engine's are.)
-    let agents = engine.agent_sessions().await;
-    // An imported conversation can still appear in OpenCode's old list. Its current
-    // agent record owns the address; don't count the old copy as another session.
-    let owned: HashSet<_> = agents.iter().filter_map(|(data, _)| data["id"].as_str()).collect();
-    found.retain(|data| data["id"].as_str().is_some_and(|id| !owned.contains(id)));
-    found.extend(agents.into_iter().map(|(data, _)| data).filter(theirs));
+    let mut found: Vec<Value> = engine
+        .agent_sessions()
+        .await
+        .into_iter()
+        .map(|(data, _)| data)
+        .filter(theirs)
+        .collect();
     let created = |data: &Value| data["time"]["created"].as_f64().unwrap_or(0.0);
     found.sort_by(|a, b| created(b).total_cmp(&created(a)));
     Some(found)
 }
 
 /// What a session (or one of its subagents) asks now: its permissions and questions, and whether
-/// its questions could all be read.
+/// its questions could all be read. (A coding agent's subagents ask in its own conversation.)
 pub(super) async fn asks_in(engine: &BotEngine, session: &str) -> (Vec<Value>, Vec<Value>, bool) {
-    let mut askers = vec![session.to_owned()];
-    let mut at = 0;
-    while at < askers.len() && at < 40 && !(at > 0 && askers.len() > 30) {
-        let path = format!(
-            "api/session?limit=50&order=desc&parentID={}",
-            super::encoded(&askers[at])
-        );
-        let listed = engine
-            .call(Method::GET, &path, None, WAIT)
-            .await
-            .unwrap_or_default();
-        for child in listed.as_array().into_iter().flatten() {
-            let id = child["id"].as_str().filter(|id| {
-                child["parentID"] == askers[at].as_str() && !askers.iter().any(|each| each == id)
-            });
-            if let Some(id) = id {
-                askers.push(id.to_owned());
-            }
-        }
-        at += 1;
-    }
-    let (mut permissions, mut questions, mut whole) = (Vec::new(), Vec::new(), true);
-    for asker in &askers {
-        let at = format!("api/session/{}", super::encoded(asker));
-        let listed = engine
-            .call(Method::GET, &format!("{at}/permission"), None, WAIT)
-            .await
-            .unwrap_or_default();
-        // (Each with who asks it: the session, or a subagent of it.)
-        let asked = |mut each: Value| {
-            each["asker"] = Value::from(asker.as_str());
-            each
-        };
-        let listed = listed.as_array().cloned().unwrap_or_default();
-        permissions.extend(
-            listed
-                .into_iter()
-                .filter(|each| each["id"].is_string())
-                .map(asked),
-        );
-        match engine
-            .call(Method::GET, &format!("{at}/form"), None, WAIT)
-            .await
-        {
-            Ok(Value::Array(forms)) => questions.extend(
-                forms
-                    .into_iter()
-                    .filter(|each| each["id"].is_string())
-                    .map(asked),
-            ),
-            _ => whole = false,
-        }
-    }
-    (permissions, questions, whole)
+    let Some((permissions, questions)) = engine.asks(session).await else {
+        return (Vec::new(), Vec::new(), false);
+    };
+    let asked = |mut each: Value| {
+        each["asker"] = Value::from(session);
+        each
+    };
+    let permissions = permissions.into_iter().filter(|each| each["id"].is_string()).map(asked).collect();
+    let questions = questions.into_iter().filter(|each| each["id"].is_string()).map(asked).collect();
+    (permissions, questions, true)
 }

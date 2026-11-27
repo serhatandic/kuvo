@@ -22,7 +22,6 @@ struct Book {
 
 #[derive(Default)]
 struct Remembered {
-    engine: (u32, u16),
     used: u64,
     read: u64,
     items: Reply,
@@ -55,22 +54,12 @@ impl Views {
             });
             return Sample::default();
         };
-        let identity = match &place {
-            super::Place::Engine(lease) => (lease.record.pid, lease.record.port),
-            super::Place::Agents(_) => (std::process::id(), 0),
-        };
         let mut sample = Sample::default();
         let mut start = None;
         self.0.send_modify(|book| {
             book.clock = book.clock.wrapping_add(1);
             let age = book.clock;
             let entry = book.sessions.entry(session.to_owned()).or_default();
-            if entry.engine != identity {
-                *entry = Remembered {
-                    engine: identity,
-                    ..Remembered::default()
-                };
-            }
             entry.used = age;
             sample.items.clone_from(&entry.items);
             if entry.pending.is_none() {

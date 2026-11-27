@@ -14,9 +14,9 @@ pub async fn apply(home: &Home) -> Result<SshSeedReport, kuvo_setup::Error> {
         .await
         .map_err(|source| failed(home, "provisioning the engine at", source))?;
     let keys = copy.settings()?;
-    let engine =
+    let (engine, server) =
         coordinator(home).map_err(|source| failed(home, "preparing the engine at", source))?;
-    engine
+    let copied = engine
         .with_install_engine(async {
             {
                 let mut output = io::stdout().lock();
@@ -28,8 +28,10 @@ pub async fn apply(home: &Home) -> Result<SshSeedReport, kuvo_setup::Error> {
                 .await
                 .map_err(io::Error::other)
         })
-        .await
-        .map_err(|source| failed(home, "copying the selected sign-ins at", source))
+        .await;
+    // (OpenCode was started for the copy alone: it doesn't stay for the resident.)
+    server.stop().await;
+    copied.map_err(|source| failed(home, "copying the selected sign-ins at", source))
 }
 
 fn read_phase(input: &mut impl BufRead) -> io::Result<Vec<u8>> {
@@ -48,20 +50,31 @@ fn read_phase(input: &mut impl BufRead) -> io::Result<Vec<u8>> {
 
 pub async fn rollback(home: &Home) -> Result<(), kuvo_setup::Error> {
     let copy = SshSeedCopy::resume_rollback(home)?;
-    let engine =
-        coordinator(home).map_err(|source| failed(home, "preparing the engine at", source))?;
-    engine
-        .stop_install_engine()
-        .await
-        .map_err(|source| failed(home, "stopping the staged engine at", source))?;
+    // (An OpenCode a copy that stopped half way left running goes.)
+    if let Some(server) = crate::serve::agents::opencode_server(home.root(), environment(), None) {
+        server.running().await;
+        server.stop().await;
+    }
     copy.rollback()
 }
 
-fn coordinator(home: &Home) -> io::Result<kuvo_engine::Engine> {
-    let env = std::env::vars_os()
+/// The installation's environment, without the account token it was given.
+fn environment() -> kuvo_os::platform::Environment {
+    std::env::vars_os()
         .filter(|(key, _)| key != "KUVO_SSH_ACCOUNT_TOKEN")
-        .collect();
-    kuvo_engine::Engine::new(home.root().to_owned(), env, kuvo_engine::Timing::default())
+        .collect()
+}
+
+/// The engine for the copy, on OpenCode's one server.
+fn coordinator(
+    home: &Home,
+) -> io::Result<(kuvo_engine::Engine, kuvo_agents::opencode::Server)> {
+    let server = crate::serve::agents::opencode_server(home.root(), environment(), None)
+        .ok_or_else(|| io::Error::other("OpenCode isn't set up on this computer."))?;
+    let engine = kuvo_engine::Engine::new(home.root().to_owned(), environment())?.with_opencode_server(
+        std::sync::Arc::new(crate::serve::agents::OpenCodePort(server.clone())),
+    );
+    Ok((engine, server))
 }
 
 fn failed(home: &Home, action: &'static str, source: io::Error) -> kuvo_setup::Error {

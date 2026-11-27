@@ -56,7 +56,6 @@ pub async fn verify_sign_ins(
     service: &Service,
     agents: Option<&ResidentAgents>,
     standalone: Option<&kuvo_services::usage::standalone::Readers>,
-    engine: &kuvo_engine::Engine,
     home: &std::path::Path,
 ) {
     let native = async {
@@ -82,7 +81,7 @@ pub async fn verify_sign_ins(
         // blocked legacy process delay drawing the rings.
         let current = tokio::time::timeout(
             std::time::Duration::from_millis(250),
-            engine_credentials(engine, home.to_owned()),
+            engine_credentials(home.to_owned()),
         )
         .await;
         match current {
@@ -290,33 +289,13 @@ pub fn engine_reader(
     Reader::new().ok()
 }
 
-async fn engine_credentials(
-    engine: &kuvo_engine::Engine,
-    home: std::path::PathBuf,
-) -> Result<Option<Value>, String> {
-    match kuvo_services::usage::engine_readers::kept_credentials(home).await? {
-        Some(credentials) => Ok(Some(credentials)),
-        None => {
-            let Some(engine) = engine.running_bot_engine().await else {
-                return Ok(None);
-            };
-            engine
-                .call(
-                    http::Method::GET,
-                    "api/credential",
-                    None,
-                    std::time::Duration::from_secs(15),
-                )
-                .await
-                .map(Some)
-                .map_err(|e| e.to_string())
-        }
-    }
+async fn engine_credentials(home: std::path::PathBuf) -> Result<Option<Value>, String> {
+    // (As OpenCode keeps them: nothing is started to ask it.)
+    kuvo_services::usage::engine_readers::kept_credentials(home).await
 }
 
 pub async fn refresh_engine(
     service: Service,
-    engine: kuvo_engine::Engine,
     reader: kuvo_services::usage::engine_readers::Reader,
     home: std::path::PathBuf,
     selected: Option<String>,
@@ -330,7 +309,7 @@ pub async fn refresh_engine(
     {
         return false;
     }
-    let credentials = match engine_credentials(&engine, home.clone()).await {
+    let credentials = match engine_credentials(home.clone()).await {
         Ok(Some(credentials)) => credentials,
         Ok(None) => {
             service.confirm_engine_sign_ins(&[], limits::now());
@@ -366,7 +345,7 @@ pub async fn refresh_engine(
     };
     // A maker's reply can arrive after the user has changed or removed a key.
     // The current SQLite credential is authoritative, never the old response.
-    match engine_credentials(&engine, home).await {
+    match engine_credentials(home).await {
         Ok(Some(credentials)) => {
             let Some(accounts) =
                 kuvo_services::usage::engine_readers::admitted_accounts(&credentials)
@@ -545,7 +524,6 @@ pub struct ResetPort {
     pub agents: Option<ResidentAgents>,
     pub limits: Service,
     pub engine: Option<(
-        kuvo_engine::Engine,
         kuvo_services::usage::engine_readers::Reader,
         std::path::PathBuf,
     )>,
@@ -577,8 +555,8 @@ impl kuvo_services::usage::resets::Port for ResetPort {
         use kuvo_services::usage::resets::Outcome;
         Box::pin(async move {
             if account.provider == "openai" && account.account.is_none() {
-                let (engine, reader, home) = self.engine.as_ref().ok_or(Outcome::NotNow)?;
-                let credentials = engine_credentials(engine, home.clone())
+                let (reader, home) = self.engine.as_ref().ok_or(Outcome::NotNow)?;
+                let credentials = engine_credentials(home.clone())
                     .await
                     .map_err(|_| Outcome::NotNow)?
                     .ok_or(Outcome::NotNow)?;
@@ -609,10 +587,10 @@ impl kuvo_services::usage::resets::Port for ResetPort {
         use kuvo_services::usage::resets::{Completion, Outcome};
         Box::pin(async move {
             if account.provider == "openai" && account.account.is_none() {
-                let Some((engine, reader, home)) = &self.engine else {
+                let Some((reader, home)) = &self.engine else {
                     return Outcome::NotNow.into();
                 };
-                let Ok(Some(credentials)) = engine_credentials(engine, home.clone()).await else {
+                let Ok(Some(credentials)) = engine_credentials(home.clone()).await else {
                     return Outcome::NotNow.into();
                 };
                 return reader
@@ -651,10 +629,9 @@ impl kuvo_services::usage::resets::Port for ResetPort {
     fn refresh<'a>(&'a self, provider: &'a str) -> futures_core::future::BoxFuture<'a, ()> {
         Box::pin(async move {
             if provider == "openai" {
-                if let Some((engine, reader, home)) = &self.engine {
+                if let Some((reader, home)) = &self.engine {
                     refresh_engine(
                         self.limits.clone(),
-                        engine.clone(),
                         reader.clone(),
                         home.clone(),
                         Some(provider.into()),

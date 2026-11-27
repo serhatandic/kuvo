@@ -6,10 +6,8 @@
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
-use http::Method;
 use kuvo_engine::{RemoteLead, StartSteps};
 use kuvo_peers::{
     calls::{Answer, MailedCall, known_home, note_homes, plain},
@@ -28,7 +26,6 @@ const FIELDS: &[&str] = &[
 ];
 const APPROVALS: &[&str] = &["askFirst", "acceptEdits", "auto", "fullAccess"];
 const LIMITS: &[&str] = &["atOnce", "perDay", "depth", "tokensPerDay"];
-const WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Done {
@@ -328,17 +325,14 @@ impl Work {
         let engine = self.list.engine();
         if let (Some(session), Some(making)) = (&journal.session, &journal.making) {
             if journal.prompted != Some(true) {
-                let bot = engine
-                    .running_bot_engine()
-                    .await
-                    .ok_or_else(|| std::io::Error::other("The engine isn't running."))?;
                 let prompt = &making["prompt"];
-                let message =
-                    json!({ "id": prompt["id"], "text": prompt["text"], "delivery": "steer" });
-                let path = format!("api/session/{session}/prompt");
-                bot.call(Method::POST, &path, Some(&message), WAIT)
-                    .await
-                    .map_err(|error| std::io::Error::other(error.0))?;
+                let (message, text) = (
+                    prompt["id"].as_str().unwrap_or_default(),
+                    prompt["text"].as_str().unwrap_or_default(),
+                );
+                if !engine.work_engine().agent_prompt(session, message, text).await {
+                    return Err(std::io::Error::other("The task didn't reach its conversation."));
+                }
                 kept.prompted();
             }
             return Ok(Done {

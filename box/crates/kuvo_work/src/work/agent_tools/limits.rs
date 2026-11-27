@@ -308,7 +308,7 @@ impl Work {
         depth: u64,
         before: &[Start],
     ) -> Option<(String, bool)> {
-        let engine = self.list.engine().running_bot_engine().await;
+        let engine = self.list.engine().bot_engine();
         let all = match &engine {
             Some(engine) => all_work(engine).await.unwrap_or_default(),
             None => Vec::new(),

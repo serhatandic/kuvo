@@ -22,10 +22,7 @@ use super::{
 
 /// What a round needs of the engine; `WakeEngine` in the resident, a stand-in in tests.
 pub(crate) trait Reach: Sync {
-    /// Whether this round reaches the coding agents' conversations (`agents`), or the engine's.
-    fn reaches(&self, agents: bool) -> bool;
     async fn session(&self, id: &str) -> Result<Option<Value>, Unreachable>;
-    async fn wait_for_tools(&self, directory: &str);
     async fn stopped(&self, session: &str) -> bool;
     async fn waits_in_inbox(&self, session: &str, note: &str) -> bool;
     async fn waits_on_box(&self, session: &str, note: &str) -> bool;
@@ -38,14 +35,8 @@ pub(crate) trait Reach: Sync {
 }
 
 impl Reach for WakeEngine {
-    fn reaches(&self, agents: bool) -> bool {
-        WakeEngine::reaches(self, agents)
-    }
     async fn session(&self, id: &str) -> Result<Option<Value>, Unreachable> {
         WakeEngine::session(self, id).await
-    }
-    async fn wait_for_tools(&self, directory: &str) {
-        WakeEngine::wait_for_tools(self, directory).await;
     }
     async fn stopped(&self, session: &str) -> bool {
         WakeEngine::stopped(self, session).await
@@ -124,14 +115,11 @@ fn retry_at(folder: &Path) -> Option<i64> {
         .ok()
 }
 
-/// Whether a round now has anything for the engine, and for the coding agents: a wake-up due, or a
-/// watch, in a folder that's neither held nor waiting to try again, of a conversation each runs.
-pub fn wanted_by(roots: &Roots, now: i64) -> (bool, bool) {
-    let (mut engine, mut agents) = (false, false);
+/// Whether a round now has anything for the coding agents' conversations: a wake-up due, or a
+/// watch, in a folder that's neither held nor waiting to try again. (One an earlier box kept for
+/// its engine's conversation is OpenCode's, reached as the agents' too.)
+pub fn wanted_by(roots: &Roots, now: i64) -> bool {
     for (_, folder) in roots.folders() {
-        if engine && agents {
-            break;
-        }
         if folder.join("paused").exists() || !folder.join("session").exists() {
             continue;
         }
@@ -144,18 +132,10 @@ pub fn wanted_by(roots: &Roots, now: i64) -> (bool, bool) {
                 .filter_map(|name| WakeName::parse(name))
                 .any(|wake| wake.due <= now as f64);
         if due {
-            match via_agents(&folder) {
-                true => agents = true,
-                false => engine = true,
-            }
+            return true;
         }
     }
-    (engine, agents)
-}
-
-/// A conversation the coding agents run (its folder says `via` bridge): theirs to reach.
-fn via_agents(folder: &Path) -> bool {
-    text(&folder.join("via")).trim() == "bridge"
+    false
 }
 
 fn archived(session: &Value) -> bool {
@@ -214,7 +194,7 @@ impl<R: Reach> Round<'_, R> {
         let session = text(&folder.join("session"));
         if let Some(hold) = folder::hold(folder) {
             let moving = folder::moving(folder) || hold.trim() == "moving";
-            if !moving && !session.is_empty() && self.reach.reaches(via_agents(folder)) {
+            if !moving && !session.is_empty() {
                 self.settle(folder, kind, &session, true).await;
             }
             if folder.join("paused").exists() || !folder.is_dir() {
@@ -228,7 +208,7 @@ impl<R: Reach> Round<'_, R> {
         if names(&folder.join("wakes")).is_empty() && names(&folder.join("watches")).is_empty() {
             return;
         }
-        if session.is_empty() || !self.reach.reaches(via_agents(folder)) {
+        if session.is_empty() {
             return;
         }
         if matches!(
@@ -238,8 +218,6 @@ impl<R: Reach> Round<'_, R> {
             return;
         }
         let stopped = self.reach.stopped(&session).await;
-        // (A coding agent's tools are its own, not the engine's to wait for.)
-        let mut tools = via_agents(folder);
         let mut failed = false;
         for name in names(&folder.join("wakes")) {
             let path = folder.join("wakes").join(&name);
@@ -260,16 +238,7 @@ impl<R: Reach> Round<'_, R> {
             let waits = repeating
                 && (self.reach.waits_in_inbox(&session, &note).await
                     || (stopped && self.reach.waits_on_box(&session, &note).await));
-            let went = waits || {
-                if !stopped && !tools {
-                    tools = true;
-                    let directory = text(&folder.join("directory"));
-                    if folder.join("directory").is_file() {
-                        self.reach.wait_for_tools(&directory).await;
-                    }
-                }
-                self.reach.deliver(&session, &note, summary).await.is_ok()
-            };
+            let went = waits || self.reach.deliver(&session, &note, summary).await.is_ok();
             if !went {
                 failed = true;
                 continue;
@@ -419,7 +388,7 @@ impl<R: Reach> Round<'_, R> {
                     continue;
                 }
                 let session = text(&folder.join("session"));
-                if session.is_empty() || !self.reach.reaches(via_agents(&folder)) {
+                if session.is_empty() {
                     continue;
                 }
                 if kind == Kind::Session

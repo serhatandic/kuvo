@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { boxBinary, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, relayAddress, typescriptRuntime, until, write } from "./adapter.mjs";
 import { currentChecks } from "./compat/current-checks.mjs";
 import { sessionOf, standInEngine } from "./engine.mjs";
+import { providers, seedAcpSession } from "./acp.mjs";
 import { generateCurrent, generateRelease } from "./compat/generate.mjs";
 import { fixed, runSync, tags, withTag } from "./compat/tagged.mjs";
 
@@ -169,9 +170,15 @@ test("the beta.1 Mac alone replaces its peer list, even before its address is kn
     const home = path.join(seed, "machine"), env = isolatedEnv(root);
     privateHome(home);
     engine = await standInEngine(root, env);
-    engine.sessions.push(sessionOf({ id: "ses_machineWork", title: "API work", directory: home }),
-      sessionOf({ id: "ses_machineNew", directory: home, updated: 2 }));
-    write(path.join(home, "run/engine.json"), JSON.stringify(engine.record));
+    if (boxBinary().typescript) {
+      engine.sessions.push(sessionOf({ id: "ses_machineWork", title: "API work", directory: home }),
+        sessionOf({ id: "ses_machineNew", directory: home, updated: 2 }));
+      write(path.join(home, "run/engine.json"), JSON.stringify(engine.record));
+    } else {
+      // (The Rust box has no engine: the machine's conversations are its coding agents'.)
+      seedAcpSession(home, "ses_machineWork", providers.grok, { title: "API work", directory: home });
+      seedAcpSession(home, "ses_machineNew", providers.grok, { title: "", directory: home, updated: 2 });
+    }
     const releasedRead = await releasedReader(root);
     const file = path.join(home, "run/link.json");
     const before = readJSON(file), { setup, mail, roster } = readJSON(path.join(seed, "vectors.json"));
