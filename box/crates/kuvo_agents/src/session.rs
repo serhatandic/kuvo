@@ -56,11 +56,13 @@ impl OwnTurns {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ModelRef {
     /// Model provider ID, including any account suffix.
+    #[serde(rename = "providerID")]
     pub provider: String,
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
 }
 
@@ -89,6 +91,7 @@ pub enum PermissionMode {
     ApproveAll,
 }
 
+#[derive(Clone)]
 pub enum TurnKind {
     Prompt(Prompt),
     Compact,
@@ -101,6 +104,7 @@ pub enum TurnKind {
     },
 }
 
+#[derive(Clone)]
 pub struct TurnInput {
     pub id: String,
     pub kind: TurnKind,
@@ -143,6 +147,11 @@ pub trait Thread: Send + Sync {
         Box::pin(async { Ok(false) })
     }
 
+    /// Other native background tasks, distinct from child turns and commands, stopped in place.
+    fn stop_helpers(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// A direct message port for a child native thread the parent still knows.
     fn child_input<'a>(
         &'a self,
@@ -159,6 +168,15 @@ pub trait Thread: Send + Sync {
         _running: bool,
     ) -> AdapterCall<'a, Option<String>> {
         Box::pin(async { Ok(None) })
+    }
+
+    /// The parent's maker tells whether it passed a relayed message on.
+    fn discard_own(&self) -> AdapterCall<'_, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
+    fn passed_on<'a>(&'a self, _child: &'a str) -> AdapterCall<'a, bool> {
+        Box::pin(async { Ok(false) })
     }
 
     /// Look for a previously uncertain delivery in the native conversation.
@@ -198,6 +216,25 @@ pub struct SteerReceipt {
     pub thread: String,
     pub turn: String,
     pub message: String,
+}
+
+/// What a native maker needs before the original user prompt. A maker that took the same
+/// message on an earlier Auto attempt is asked to carry on, not to run it twice.
+#[derive(Default)]
+pub struct Handover {
+    pub history: Option<String>,
+    pub has_prompt: bool,
+}
+impl Handover {
+    pub fn apply(self, prompt: &mut Prompt) {
+        if self.has_prompt {
+            prompt.text="Carry on with my last message from where you left off: you're on another model now.".into();
+            prompt.files.clear();
+        }
+        if let Some(history) = self.history {
+            prompt.text = format!("{history}\n\nUser message:\n{}", prompt.text);
+        }
+    }
 }
 
 /// Events are sent in adapter order. When a holder frame generates several
@@ -303,6 +340,8 @@ pub enum LimitScope {
 pub struct Limit {
     pub scope: LimitScope,
     pub resets_at: Option<u64>,
+    /// Requests too close together, rather than the plan's allowance.
+    pub brief: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -553,30 +592,10 @@ pub enum Answer {
 /// The resident owns the transcript, account policy and outstanding asks.
 /// Keep ask futures off the native output reader so it can process cancellation
 /// and further output. A cancelled or retired sink completes pending asks.
-pub trait TurnSink: Send + Sync {
-    fn event(&self, event: EventEnvelope) -> AdapterCall<'_, ()>;
-
-    /// Replace the vendor object and persist it before acknowledging. Removing
-    /// a key here also removes it from disk, for example after clearing a
-    /// native conversation.
-    fn save_state(&self, state: VendorState) -> AdapterCall<'_, ()>;
-
-    /// The prior conversation this agent hasn't seen; a fresh native thread sees none of it yet.
-    fn handover<'a>(&'a self, _prompt: &'a str, _fresh: bool) -> AdapterCall<'a, Option<String>> {
-        Box::pin(async { Ok(None) })
+pub trait AskSink: Send + Sync {
+    fn for_role(&self, _rules: Vec<crate::permissions::Rule>) -> Option<Arc<dyn AskSink>> {
+        None
     }
-
-    fn custom_subagents(&self) -> AdapterCall<'_, crate::custom_subagents::Subagents> {
-        Box::pin(async { Ok(Default::default()) })
-    }
-
-    fn subagent(
-        &self,
-        _task: crate::subagent::Task,
-    ) -> AdapterCall<'_, crate::subagent::ChildTurn> {
-        Box::pin(async { Err(std::io::ErrorKind::Unsupported.into()) })
-    }
-
     /// Apply resident policy before the adapter applies its native policy.
     /// This never creates an interactive ask. Set `native_plan` if the
     /// adapter enforces plan mode on its own.
@@ -596,5 +615,39 @@ pub trait TurnSink: Send + Sync {
     /// dismissal, as `cancel_ask`'s.
     fn cancel_asks(&self) -> AdapterCall<'_, ()> {
         Box::pin(async { Ok(()) })
+    }
+}
+
+pub trait TurnSink: AskSink {
+    fn event(&self, event: EventEnvelope) -> AdapterCall<'_, ()>;
+
+    /// Replace the vendor object and persist it before acknowledging. Removing
+    /// a key here also removes it from disk, for example after clearing a
+    /// native conversation.
+    fn save_state(&self, state: VendorState) -> AdapterCall<'_, ()>;
+
+    /// The prior conversation this agent hasn't seen; a fresh native thread sees none of it yet.
+    fn handover<'a>(&'a self, _prompt: &'a str, _fresh: bool) -> AdapterCall<'a, Handover> {
+        Box::pin(async { Ok(Handover::default()) })
+    }
+
+    fn custom_subagents(&self) -> AdapterCall<'_, crate::custom_subagents::Subagents> {
+        Box::pin(async { Ok(Default::default()) })
+    }
+
+    fn subagent(
+        &self,
+        _task: crate::subagent::Task,
+    ) -> AdapterCall<'_, crate::subagent::ChildTurn> {
+        Box::pin(async { Err(std::io::ErrorKind::Unsupported.into()) })
+    }
+
+    fn resume_subagent<'a>(
+        &'a self,
+        _id: &'a str,
+        _turn: String,
+        _background: bool,
+    ) -> AdapterCall<'a, crate::subagent::ChildTurn> {
+        Box::pin(async { Err(std::io::ErrorKind::Unsupported.into()) })
     }
 }

@@ -66,7 +66,8 @@ impl TurnSink for FakeSink {
         *self.state.lock().unwrap() = state;
         Box::pin(async { Ok(()) })
     }
-
+}
+impl kuvo_agents::session::AskSink for FakeSink {
     fn preflight(&self, _: PermissionAsk, _: bool) -> AdapterCall<'_, Preflight> {
         Box::pin(async { Ok(Preflight::NoOverride) })
     }

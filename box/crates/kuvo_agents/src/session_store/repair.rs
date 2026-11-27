@@ -38,7 +38,22 @@ impl SessionStore {
             if read_header(&folder, &id)?.is_none() {
                 return Ok(None);
             }
-            open_turn(&folder)
+            open_turn(&folder, None)
+        })
+        .await?
+    }
+
+    pub(crate) async fn open_turn_for(&self, id: &str, turn: &str) -> io::Result<Option<OpenTurn>> {
+        let Some(folder) = self.folder(id) else {
+            return Ok(None);
+        };
+        let id = id.to_owned();
+        let turn = turn.to_owned();
+        tokio::task::spawn_blocking(move || {
+            if read_header(&folder, &id)?.is_none() {
+                return Ok(None);
+            };
+            open_turn(&folder, Some(&turn))
         })
         .await?
     }
@@ -79,9 +94,7 @@ impl SessionStore {
         }
         self.change_header(id, move |header| {
             header.insert("outcome".into(), json!("interrupted"));
-            let time = header
-                .entry("time")
-                .or_insert_with(|| json!({}));
+            let time = header.entry("time").or_insert_with(|| json!({}));
             if let Some(time) = time.as_object_mut() {
                 time.insert("idle".into(), json!(at));
             }
@@ -112,14 +125,14 @@ impl SessionStore {
     }
 }
 
-fn open_turn(folder: &Path) -> io::Result<Option<OpenTurn>> {
+fn open_turn(folder: &Path, exact: Option<&str>) -> io::Result<Option<OpenTurn>> {
     let file = folder.join(TRANSCRIPT);
     let mut after = Vec::new();
     let mut visit = |row: Value| -> Option<Option<OpenTurn>> {
         if row["type"] == "idle" {
             return Some(None);
         }
-        if begins_turn(&row) {
+        if begins_turn(&row) && exact.is_none_or(|id| row["id"].as_str() == Some(id)) {
             after.reverse();
             return Some(Some(OpenTurn {
                 start: row,
@@ -130,7 +143,8 @@ fn open_turn(folder: &Path) -> io::Result<Option<OpenTurn>> {
         None
     };
     if file.try_exists()? {
-        let db = sqlite::open_agent_index(&file, Duration::from_secs(1)).map_err(io::Error::other)?;
+        let db =
+            sqlite::open_agent_index(&file, Duration::from_secs(1)).map_err(io::Error::other)?;
         let mut statement = db
             .prepare("SELECT body FROM message ORDER BY position DESC")
             .map_err(io::Error::other)?;
@@ -174,7 +188,8 @@ pub(crate) fn close_rows(rows: &mut [Value]) -> Vec<Value> {
                 if let Some(parts) = row["content"].as_array_mut() {
                     for part in parts {
                         let status = part["state"]["status"].as_str();
-                        if part["type"] != "tool" || !matches!(status, Some("running" | "streaming"))
+                        if part["type"] != "tool"
+                            || !matches!(status, Some("running" | "streaming"))
                         {
                             continue;
                         }

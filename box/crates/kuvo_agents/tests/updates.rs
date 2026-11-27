@@ -179,7 +179,9 @@ async fn say_and_end(sink: Arc<dyn TurnSink>, words: Vec<String>) {
         delivery: kuvo_agents::session::Delivery::Live,
         event,
     };
-    let _ = sink.event(say(TurnEvent::StepStarted { model: None })).await;
+    let _ = sink
+        .event(say(TurnEvent::StepStarted { model: None }))
+        .await;
     for delta in words {
         let _ = sink
             .event(say(TurnEvent::TextDelta {
@@ -406,8 +408,10 @@ async fn a_handover_without_its_held_agent_cannot_hold_up_the_conversations_appr
                 turn: TURN.into(),
                 asks: vec!["missing".into()],
                 always: Vec::new(),
+                auto: None,
             },
         )]),
+        ..Default::default()
     };
     let runs = case.next(Vec::new(), Some(handover)).await;
     tokio::time::timeout(Duration::from_millis(200), runs.asks_restored("ses_held"))
@@ -434,8 +438,10 @@ async fn a_turn_taken_up_shows_its_ask_again_once_and_keeps_what_you_approved() 
                     action: "edit".into(),
                     patterns: vec!["b.txt".into()],
                 }],
+                auto: None,
             },
         )]),
+        ..Default::default()
     };
     let runs = case.next(vec![case.adopted()], Some(handover)).await;
     // A client's read waits for the ask to come again, and finds it once,
@@ -448,7 +454,13 @@ async fn a_turn_taken_up_shows_its_ask_again_once_and_keeps_what_you_approved() 
         turn: TURN.into(),
         id: "900".into(),
     };
-    let shown = runs.asks().pending().borrow().keys().cloned().collect::<Vec<_>>();
+    let shown = runs
+        .asks()
+        .pending()
+        .borrow()
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
     assert_eq!(shown, std::slice::from_ref(&key));
     // An answer for an ask that isn't waiting is refused.
     let stale = AskKey {
@@ -490,7 +502,10 @@ async fn what_waits_behind_a_turn_that_wont_go_on_goes_once_in_order_after_the_u
     };
     // A turn under way, whose agent won't go on with it, and one behind it.
     send("msg_held00000002", "wait", Delivery::Steer).await;
-    until("the turn under way", || script.lock().unwrap().prompts.len() == 1).await;
+    until("the turn under way", || {
+        script.lock().unwrap().prompts.len() == 1
+    })
+    .await;
     send("msg_held00000003", "second", Delivery::Queue).await;
     let handover = runs.hand_over(Default::default()).await.unwrap();
     assert!(handover.sessions.is_empty());
@@ -500,7 +515,10 @@ async fn what_waits_behind_a_turn_that_wont_go_on_goes_once_in_order_after_the_u
     assert_eq!(script.lock().unwrap().prompts, ["wait"]);
     let line = case.store.line("ses_held").await.unwrap().unwrap();
     assert_eq!(line.len(), 2);
-    assert!(line.iter().all(|input| input.held && input.delivery == Delivery::Steer));
+    assert!(
+        line.iter()
+            .all(|input| input.held && input.delivery == Delivery::Steer)
+    );
     drop(runs);
     // The next resident closes the turn and sends them, once each, in order.
     let runs = case.next(Vec::new(), None).await;

@@ -415,8 +415,12 @@ impl Antigravity {
             );
             let checked = async {
                 let wait = Some(Duration::from_secs(120));
-                rpc.request("initialize", Some(initialize(true, None, Default::default())), wait)
-                    .await?;
+                rpc.request(
+                    "initialize",
+                    Some(initialize(true, None, Default::default())),
+                    wait,
+                )
+                .await?;
                 rpc.request("authenticate", Some(json!({"methodId": METHOD})), wait)
                     .await?;
                 rpc.request(
@@ -832,15 +836,29 @@ impl Flavour for Antigravity {
             .map(|secret| local::fingerprint(&secret))
     }
 
-    fn custom_subagents(&self, subagents: &crate::custom_subagents::Subagents) -> io::Result<super::flavour::CustomLaunch> {
+    fn custom_subagents(
+        &self,
+        subagents: &crate::custom_subagents::Subagents,
+    ) -> io::Result<super::flavour::CustomLaunch> {
         let stamps = subagents.antigravity(&self.profile())?;
-        let key = if stamps.is_empty() { String::new() } else { serde_json::to_string(&stamps)? };
-        Ok(super::flavour::CustomLaunch { key, plugin: None, config: None })
+        let key = if stamps.is_empty() {
+            String::new()
+        } else {
+            serde_json::to_string(&stamps)?
+        };
+        Ok(super::flavour::CustomLaunch {
+            key,
+            plugin: None,
+            config: None,
+        })
     }
 
     fn launch_key(&self, mode: &Mode, _directory: &Path, _model: &str) -> io::Result<String> {
-        let mut key = json!({"runtime": format!("{:?}", self.runtime()), "credential": self.credential()});
-        if !mode.custom.key.is_empty() { key["subagents"] = json!(mode.custom.key); }
+        let mut key =
+            json!({"runtime": format!("{:?}", self.runtime()), "credential": self.credential()});
+        if !mode.custom.key.is_empty() {
+            key["subagents"] = json!(mode.custom.key);
+        }
         Ok(key.to_string())
     }
 
@@ -1070,60 +1088,8 @@ impl Flavour for Antigravity {
         self.save_models(setup, credential);
     }
 
-    fn record_mark(&self, session: &str) -> Option<i64> {
-        Some(
-            self.steps(session, false)
-                .iter()
-                .map(|step| step.index)
-                .max()
-                .unwrap_or(-1),
-        )
-    }
-
-    /// Its durable record can finish a prompt whose ACP answer never comes: the latest step, after
-    /// this prompt's input, is a finished answer with no tools whose words are the ones it said.
-    fn record_answer(
-        &self,
-        session: &str,
-        mark: i64,
-        sent_ms: u64,
-        said: &str,
-        said_length: usize,
-    ) -> Option<i64> {
-        if said_length == 0 {
-            return None;
-        }
-        let steps = self.steps(session, false);
-        let input = steps
-            .iter()
-            .rev()
-            .find(|step| step.kind == "USER_INPUT" && step.index > mark)?;
-        let sent_second = sent_ms / 1000 * 1000;
-        let created = input
-            .created
-            .as_deref()
-            .and_then(|at| at.parse::<jiff::Timestamp>().ok())
-            .map(|at| at.as_millisecond());
-        if created.is_none_or(|at| at < sent_second as i64) {
-            return None;
-        }
-        let latest = steps.iter().max_by_key(|step| step.index)?;
-        if latest.index <= input.index
-            || latest.kind != "PLANNER_RESPONSE"
-            || latest.status != "DONE"
-            || latest.tools
-        {
-            return None;
-        }
-        let content = if latest.truncated {
-            self.steps(session, true)
-                .into_iter()
-                .find(|step| step.index == latest.index)?
-                .content
-        } else {
-            latest.content.clone()
-        };
-        (content.len() == said_length && content.ends_with(said)).then_some(latest.index)
+    fn record_brain(&self) -> Option<PathBuf> {
+        Some(self.acp_folder().join("brain"))
     }
 }
 
@@ -1205,54 +1171,6 @@ impl Attempt for Takeover {
         if let Some(page) = lock(&self.page).as_ref() {
             page.cancel();
         }
-    }
-}
-
-/// One step of Antigravity's record of a conversation (`brain/<id>/.system_generated/logs`).
-struct Step {
-    index: i64,
-    kind: String,
-    status: String,
-    created: Option<String>,
-    content: String,
-    tools: bool,
-    truncated: bool,
-}
-
-impl Antigravity {
-    fn steps(&self, session: &str, full: bool) -> Vec<Step> {
-        let name = if full {
-            "transcript_full.jsonl"
-        } else {
-            "transcript.jsonl"
-        };
-        let file = self
-            .acp_folder()
-            .join("brain")
-            .join(session)
-            .join(".system_generated/logs")
-            .join(name);
-        let Ok(text) = std::fs::read_to_string(file) else {
-            return Vec::new();
-        };
-        text.lines()
-            .filter_map(|line| {
-                let step: Value = serde_json::from_str(line).ok()?;
-                Some(Step {
-                    index: step["step_index"].as_i64()?,
-                    kind: step["type"].as_str().unwrap_or("").into(),
-                    status: step["status"].as_str().unwrap_or("").into(),
-                    created: step["created_at"].as_str().map(str::to_owned),
-                    content: step["content"].as_str().unwrap_or("").into(),
-                    tools: step["tool_calls"]
-                        .as_array()
-                        .is_some_and(|calls| !calls.is_empty()),
-                    truncated: step["truncated_fields"]
-                        .as_array()
-                        .is_some_and(|fields| fields.iter().any(|field| field == "content")),
-                })
-            })
-            .collect()
     }
 }
 

@@ -34,7 +34,7 @@ use super::{
     wire::{Capabilities, SessionUpdate, initialize},
 };
 
-const IDLE: Duration = Duration::from_secs(15 * 60);
+use crate::process_users::{RELEASE_GRACE, Use, Users};
 pub(super) const INITIALIZE: Duration = Duration::from_secs(120);
 pub(super) const AUTHENTICATE: Duration = Duration::from_secs(300);
 /// How long a stopped process, or a start under way, is waited for to end.
@@ -74,7 +74,8 @@ pub(super) struct Process {
     /// Its own folder, removed as it ends.
     temporary: Option<PathBuf>,
     started: Instant,
-    last_use: Plain<Instant>,
+    release_at: Plain<Option<Instant>>,
+    users: Users,
     idle_changes: watch::Sender<u64>,
     /// Takes no new sessions, and stops once nothing uses it.
     outdated: AtomicBool,
@@ -99,7 +100,9 @@ struct Staging {
 impl Process {
     pub fn close_children(&self, parent: &str) {
         for owner in lock(&self.children).values_mut() {
-            if owner.as_deref() == Some(parent) { *owner = None; }
+            if owner.as_deref() == Some(parent) {
+                *owner = None;
+            }
         }
     }
 
@@ -111,10 +114,16 @@ impl Process {
         self.capabilities.get().cloned().unwrap_or_default()
     }
 
-    /// Used now: it isn't idle.
+    pub(super) fn using(&self) -> Use {
+        let used = self.users.acquire(&self.idle_changes);
+        *lock(&self.release_at) = None;
+        used
+    }
+
+    /// Its sessions or work changed.
     pub fn touch(&self) {
-        *lock(&self.last_use) = Instant::now();
-        self.idle_changes.send_modify(|change| *change = change.wrapping_add(1));
+        self.idle_changes
+            .send_modify(|change| *change = change.wrapping_add(1));
     }
 
     pub fn outdated(&self) -> bool {
@@ -124,7 +133,8 @@ impl Process {
     /// Takes no new sessions; stops once nothing uses it.
     pub fn retire(&self) {
         self.outdated.store(true, Ordering::Relaxed);
-        self.idle_changes.send_modify(|change| *change = change.wrapping_add(1));
+        self.idle_changes
+            .send_modify(|change| *change = change.wrapping_add(1));
     }
 
     /// Keeps `session`'s turn (none: it ended) in its holder's record, for a resident taking it up.
@@ -173,7 +183,17 @@ impl Process {
         let mut waiting = lock(&self.waiting);
         waiting.remove(session);
         if waiting.is_empty() {
-            self.gate.send_replace(true);
+            self.open_gate();
+        }
+    }
+
+    fn open_gate(&self) {
+        if self.gate.send_if_modified(|open| {
+            let changed = !*open;
+            *open = true;
+            changed
+        }) {
+            self.touch();
         }
     }
 
@@ -201,6 +221,7 @@ pub(super) enum Event {
     Update {
         process: u64,
         update: SessionUpdate,
+        sequence: u64,
     },
     Extension {
         extension: Extension,
@@ -284,7 +305,16 @@ impl Shared {
         lock(&self.routes)
     }
 
-    pub(super) fn note_activity(&self) { self.idle_changes.send_modify(|change| *change = change.wrapping_add(1)); }
+    fn used(&self, process: &Process) -> bool {
+        process.users.any()
+            || !*process.gate.borrow()
+            || self.routes().values().any(|route| route.process == Some(process.id))
+    }
+
+    pub(super) fn note_activity(&self) {
+        self.idle_changes
+            .send_modify(|change| *change = change.wrapping_add(1));
+    }
 
     /// Whether a turn or kept work uses `process`.
     fn busy(&self, process: u64) -> bool {
@@ -337,7 +367,7 @@ impl Shared {
         key: &str,
         launch: impl FnOnce() -> io::Result<Launch> + Send + 'static,
         cancel: &CancellationToken,
-    ) -> io::Result<Arc<Process>> {
+    ) -> io::Result<(Arc<Process>, Use)> {
         let shutdowns = *self.shutdowns.borrow();
         let _starting = tokio::select! {
             biased;
@@ -355,8 +385,7 @@ impl Shared {
                 .iter()
                 .find(|process| process.key == key && !process.outdated())
             {
-                process.touch();
-                return Ok(process.clone());
+                return Ok((process.clone(), process.using()));
             }
         }
         self.watch_idle();
@@ -370,9 +399,9 @@ impl Shared {
             process.rpc.stop().await;
             return Err(stopped(self.name()));
         }
+        let used = process.using();
         slots.processes.push(process.clone());
-        process.touch();
-        Ok(process)
+        Ok((process, used))
     }
 
     /// The processes running now.
@@ -689,7 +718,8 @@ impl Shared {
             credential,
             temporary,
             started: Instant::now(),
-            last_use: Plain::new(Instant::now()),
+            release_at: Plain::new(None),
+            users: Users::default(),
             idle_changes: self.idle_changes.clone(),
             outdated: AtomicBool::new(false),
             stopping,
@@ -705,6 +735,9 @@ impl Shared {
         tokio::spawn(async move {
             let _ =
                 tokio::time::timeout(Duration::from_secs(60), open.wait_for(|open| *open)).await;
+            if let Some(process) = own.upgrade() {
+                process.open_gate();
+            }
             loop {
                 let message = tokio::select! {
                     message = incoming.recv() => message,
@@ -746,29 +779,47 @@ impl Shared {
                 // (Under the routes' lock: a session being opened is known, or what's said of it
                 // waits for it.)
                 let routes = self.routes();
-                let destination = route_in(&routes, process, update.session.as_deref()).or_else(|| {
-                    let native = update.session.as_deref()?;
-                    if update.replay || lock(&process.opening).opening > 0
-                        || !matches!(&update.update, super::wire::Update::UserChunk(_) | super::wire::Update::Chunk { .. } | super::wire::Update::Tool(_)) {
-                        return None;
-                    }
-                    let mut children = lock(&process.children);
-                    // A previously associated child's late frames must not go to another parent.
-                    if children.contains_key(native) { return None; }
-                    let turns = lock(&process.turns);
-                    let mut parents = routes.iter().filter(|(_, route)| {
-                        route.process == Some(process.id) && (route.native.as_ref().is_some_and(|id| turns.contains_key(id)) || route.busy.load(Ordering::Acquire))
+                let destination =
+                    route_in(&routes, process, update.session.as_deref()).or_else(|| {
+                        let native = update.session.as_deref()?;
+                        if update.replay
+                            || lock(&process.opening).opening > 0
+                            || !matches!(
+                                &update.update,
+                                super::wire::Update::UserChunk(_)
+                                    | super::wire::Update::Chunk { .. }
+                                    | super::wire::Update::Tool(_)
+                            )
+                        {
+                            return None;
+                        }
+                        let mut children = lock(&process.children);
+                        // A previously associated child's late frames must not go to another parent.
+                        if children.contains_key(native) {
+                            return None;
+                        }
+                        let turns = lock(&process.turns);
+                        let mut parents = routes.iter().filter(|(_, route)| {
+                            route.process == Some(process.id)
+                                && (route
+                                    .native
+                                    .as_ref()
+                                    .is_some_and(|id| turns.contains_key(id))
+                                    || route.busy.load(Ordering::Acquire))
+                        });
+                        let (parent, route) = parents.next()?;
+                        if parents.next().is_some() {
+                            return None;
+                        }
+                        children.insert(native.to_owned(), Some(parent.clone()));
+                        Some(route.events.clone())
                     });
-                    let (parent, route) = parents.next()?;
-                    if parents.next().is_some() { return None; }
-                    children.insert(native.to_owned(), Some(parent.clone()));
-                    Some(route.events.clone())
-                });
                 match destination {
                     Some(events) => {
                         let _ = events.send(Event::Update {
                             process: process.id,
                             update,
+                            sequence,
                         });
                     }
                     None => {
@@ -880,17 +931,20 @@ impl Shared {
 
     /// Stop idle and outdated processes at their real deadlines or on a route/turn change.
     fn watch_idle(self: &Arc<Self>) {
-        if self.idle_check.swap(true, Ordering::Relaxed) { return; }
+        if self.idle_check.swap(true, Ordering::Relaxed) {
+            return;
+        }
         let shared = Arc::downgrade(self);
         let mut changes = self.idle_changes.subscribe();
         tokio::spawn(async move {
             loop {
-                let Some(here) = shared.upgrade() else { return; };
-                here.stop_quiet(false).await;
+                let Some(here) = shared.upgrade() else {
+                    return;
+                };
+                here.stop_quiet().await;
                 let next = {
                     let slots = here.slots.lock().await;
-                    slots.processes.iter().filter(|process| !here.busy(process.id))
-                        .map(|process| if process.outdated() { Instant::now() } else { *lock(&process.last_use) + IDLE }).min()
+                    slots.processes.iter().filter_map(|process| *lock(&process.release_at)).min()
                 };
                 drop(here);
                 tokio::select! {
@@ -904,15 +958,22 @@ impl Shared {
         });
     }
 
-    /// Stops outdated processes nothing is busy on, and (`idle` or after a while) those no
-    /// conversation is in.
-    pub async fn stop_quiet(&self, idle: bool) {
+    /// Stops outdated processes once their work ends, and released processes after a short grace.
+    pub async fn stop_quiet(&self) {
         let mut slots = self.slots.lock().await;
         let mut stopping = Vec::new();
         for process in &slots.processes {
-            if self.busy(process.id) {
-                *lock(&process.last_use) = Instant::now();
-            } else if process.outdated() || idle || lock(&process.last_use).elapsed() >= IDLE {
+            let mut release = lock(&process.release_at);
+            if process.outdated() {
+                *release = None;
+                if !self.busy(process.id) && !process.users.any() && *process.gate.borrow() {
+                    stopping.push(process.clone());
+                }
+            } else if self.used(process) {
+                *release = None;
+            } else if *release.get_or_insert_with(|| Instant::now() + RELEASE_GRACE)
+                <= Instant::now()
+            {
                 stopping.push(process.clone());
             }
         }
@@ -939,7 +1000,7 @@ impl Shared {
         for process in self.running().await {
             process.retire();
         }
-        self.stop_quiet(false).await;
+        self.stop_quiet().await;
     }
 
     /// A start under way fails, and stops what it started.

@@ -50,7 +50,7 @@ fn members(given: &Value, joinable: &[Member], strict: bool) -> Result<Vec<Strin
     }
     if let Some(id) = members
         .iter()
-        .find(|id| !joinable.iter().any(|bot| &bot.id == *id))
+        .find(|id| !joinable.iter().any(|bot| bot.joinable && &bot.id == *id))
     {
         return Err(missing(id));
     }
@@ -206,6 +206,7 @@ mod tests {
             directory: "".into(),
             agents: true,
             computer: None,
+            joinable: true,
         }
     }
 

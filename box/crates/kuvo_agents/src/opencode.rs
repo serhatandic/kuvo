@@ -4,9 +4,11 @@
 //! providers (`opencode-go`, `anthropic`…), its MCP servers the computer's settings it reads
 //! itself, and it never offers its plan mode.
 
+mod carried;
 mod events;
 pub mod server;
 mod thread;
+mod titles;
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -85,20 +87,35 @@ pub struct OpenCodeFactory {
     home: Home,
     server: Option<Server>,
     feed: Option<crate::feed::Feed>,
+    /// Its turns under way, for the next box if this one makes way while they run.
+    carried: Arc<carried::Carried>,
+    /// OpenCode's titles, taken whenever it gives them.
+    titles: Option<Arc<titles::Titles>>,
 }
 
 impl OpenCodeFactory {
     /// `server`: the computer's one, where OpenCode is set up ([`Server::for_home`]).
     pub fn new(home: Home, server: Option<Server>) -> Self {
+        let carried = Arc::new(carried::Carried::load(&home.run().join("agents/opencode")));
+        let titles = server.clone().map(|server| {
+            let store =
+                crate::session_store::SessionStore::new(home.root().join("agents/sessions"));
+            titles::Titles::follow(server, store)
+        });
         Self {
             home,
             server,
             feed: None,
+            carried,
+            titles,
         }
     }
 
     /// Where its accounts say their models changed.
     pub fn with_feed(mut self, feed: crate::feed::Feed) -> Self {
+        if let Some(titles) = &self.titles {
+            titles.tell(feed.clone());
+        }
         self.feed = Some(feed);
         self
     }
@@ -127,6 +144,7 @@ impl Factory for OpenCodeFactory {
             server: self.server.clone(),
             feed: self.feed.clone(),
             threads: Mutex::default(),
+            carried: self.carried.clone(),
         }))
     }
 }
@@ -137,6 +155,7 @@ struct OpenCode {
     server: Option<Server>,
     feed: Option<crate::feed::Feed>,
     threads: Mutex<HashMap<String, thread::Conversation>>,
+    carried: Arc<carried::Carried>,
 }
 
 impl OpenCode {
@@ -192,6 +211,39 @@ impl Agent for OpenCode {
         })
     }
 
+    fn choice_models(&self) -> AdapterCall<'_, Models> {
+        Box::pin(async move {
+            let file = self.catalog_file();
+            let provider = self.provider.clone();
+            tokio::task::spawn_blocking(move || {
+                let catalog = Catalog::read(&file, Some(CATALOG));
+                let complete = catalog.is_some();
+                let mut models = catalog
+                    .into_iter()
+                    .flat_map(|catalog| catalog.models)
+                    .map(|model| crate::catalog::Model {
+                        id: model.id,
+                        name: model.name,
+                        efforts: model.efforts,
+                        ..Default::default()
+                    })
+                    .collect::<Vec<_>>();
+                // A previously saved choice of the maker's default remains usable.
+                models.push(crate::catalog::Model {
+                    id: format!("{provider}/default"),
+                    name: "OpenCode (its default model)".into(),
+                    ..Default::default()
+                });
+                Ok(Models {
+                    complete,
+                    models,
+                    ..Default::default()
+                })
+            })
+            .await?
+        })
+    }
+
     fn open_thread(&self, context: SessionContext) -> AdapterCall<'_, Arc<dyn Thread>> {
         Box::pin(async move {
             let server = self.installed().cloned().ok_or_else(not_set_up)?;
@@ -208,6 +260,7 @@ impl Agent for OpenCode {
                         self.provider.clone(),
                         context,
                         Box::new(move |used| keep.from(used)),
+                        self.carried.clone(),
                     )
                 })
                 .clone();
@@ -215,10 +268,20 @@ impl Agent for OpenCode {
         })
     }
 
+    fn open_sessions(&self) -> AdapterCall<'_, Vec<String>> {
+        Box::pin(async move {
+            let threads = self.threads.lock().await;
+            Ok(threads.keys().cloned().collect())
+        })
+    }
+
     fn close_thread(&self, session: &str) -> AdapterCall<'_, ()> {
         let session = session.to_owned();
         Box::pin(async move {
-            self.threads.lock().await.remove(&session);
+            let thread = self.threads.lock().await.remove(&session);
+            if let Some(thread) = thread {
+                thread.release().await;
+            }
             Ok(())
         })
     }
@@ -257,10 +320,25 @@ impl Agent for OpenCode {
         })
     }
 
-    /// Its server goes on for the next box, which takes it up as it runs.
+    /// Its server goes on for the next box, which takes it up as it runs, with its turns under
+    /// way.
     fn prepare_replacement(&self) -> AdapterCall<'_, ()> {
         Box::pin(async {
             if let Some(server) = &self.server {
+                let threads = self
+                    .threads
+                    .lock()
+                    .await
+                    .values()
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let frozen =
+                    futures_util::future::join_all(threads.iter().map(|thread| thread.freeze()))
+                        .await;
+                self.carried.keep()?;
+                for each in frozen.into_iter().flatten() {
+                    each.commit().await;
+                }
                 server.hand_over().await;
             }
             Ok(())
@@ -282,6 +360,23 @@ impl Adoption for OpenCode {
         _controller: Controller,
     ) -> AdapterCall<'a, ()> {
         Box::pin(async { Ok(()) })
+    }
+
+    /// The next box doesn't go on with it: it's stopped on the server.
+    fn let_go<'a>(&'a self, turn: &'a TurnNote) -> AdapterCall<'a, ()> {
+        Box::pin(async move {
+            self.carried.ended(&turn.session);
+            if let Some(server) = &self.server
+                && let Some(under) = carried::Under::of(turn)
+            {
+                thread::stop_left(server, &under).await;
+            }
+            Ok(())
+        })
+    }
+
+    fn carried_turns(&self) -> AdapterCall<'_, Vec<TurnNote>> {
+        Box::pin(async { Ok(self.carried.all()) })
     }
 }
 

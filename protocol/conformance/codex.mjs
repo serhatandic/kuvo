@@ -93,7 +93,18 @@ async function play(threadId, turnId, steps) {
     if (step.until) { await wait(step.until); continue; }
     if (step.end) { end = step.end; break; }
     if (step.spawn) {
-      send({ method: "thread/started", params: { thread: { id: step.spawn, source: { subAgent: { thread_spawn: { parent_thread_id: threadId, depth: 1 } } }, canAcceptDirectInput: step.direct === true } } });
+      send({ method: "thread/started", params: { thread: { id: step.spawn, source: { subAgent: { thread_spawn: { parent_thread_id: threadId, depth: 1 } } }, ...(step.omitDirect ? {} : {canAcceptDirectInput: step.direct === true}) } } });
+      continue;
+    }
+    if (step.backgroundAsk) {
+      void wait(step.afterFile).then(async () => {
+        const [method, params] = step.backgroundAsk;
+        const id = "ask-" + ++asked;
+        send({ id, method, params: fill(params) });
+        heard({ asked: { id, method, params: fill(params) } });
+        await new Promise(resolve => waiting.set(id, resolve));
+        for (const [method, params] of step.then ?? []) send({ method, params: fill(params) });
+      });
       continue;
     }
     if (step.background) {
@@ -241,15 +252,24 @@ process.stdin.on("data", (chunk) => {
       if (read("codex-gone.json", []).includes(params.threadId)) refuse(-32600, "no rollout found for thread id " + params.threadId);
       else { if (!threads.has(params.threadId)) threads.set(params.threadId, []); answer({ thread: { id: params.threadId } }); }
     } else if (method === "turn/start") {
+      // A model that refuses before accepting a user message, unlike one that starts and later fails.
+      const refusal = read("codex-turn-refusals.json", {})[params.model];
+      if (typeof refusal === "string") { refuse(-32600, refusal); continue; }
+
       const turnId = "u" + ++turns + "-" + process.pid;
       const text = params.input?.[0]?.text ?? "";
       threads.get(params.threadId)?.push({ id: turnId, status: "inProgress", items: [{ type: "userMessage", id: "m" + turnId, clientId: params.clientUserMessageId, content: params.input }] });
       running = { threadId: params.threadId, turnId, input: params.input, client: params.clientUserMessageId };
       quirk(params.threadId).steers = 0;
-      answer({ turn: { id: turnId, status: "inProgress" } });
       const script = read("codex-script.json", {});
       const key = Object.keys(script).find((each) => text.includes(each));
-      void play(params.threadId, turnId, key ? script[key] : [["item/completed", { item: { type: "agentMessage", id: "a" + turnId, text: "Done." } }]]);
+      const steps = key ? script[key] : [["item/completed", { item: { type: "agentMessage", id: "a" + turnId, text: "Done." } }]];
+      const begin = () => {
+        answer({ turn: { id: turnId, status: "inProgress" } });
+        void play(params.threadId, turnId, steps);
+      };
+      if (steps[0]?.ackAfterFile) void wait(steps.shift().ackAfterFile).then(begin);
+      else begin();
     } else if (method === "turn/steer") {
       const q = quirk(params.threadId);
       const inTurn = (more) => ({ threadId: params.threadId, turnId: running.turnId, ...more });

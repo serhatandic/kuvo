@@ -17,7 +17,10 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
-use std::io::{self, ErrorKind};
+use std::{
+    io::{self, ErrorKind},
+    sync::Arc,
+};
 use tokio::sync::{mpsc, oneshot};
 
 /// How a user can write to the child. The parent adapter supplies this when
@@ -45,10 +48,14 @@ impl Messages {
 pub struct Task {
     /// The native parent's call that started this child, stable during replay.
     pub call: String,
+    /// Makers with a native conversation ID use it directly.
+    pub native_id: Option<String>,
     pub title: String,
     pub prompt: Option<String>,
     pub agent: Option<String>,
     pub model: ModelRef,
+    /// The model the native task asked for, when the maker has not said what ran.
+    pub requested_model: Option<String>,
     pub background: bool,
     pub messages: Messages,
 }
@@ -64,9 +71,18 @@ fn child_id(parent: &str, turn: &str, call: &str) -> String {
     format!("ses_{}", hex::encode(hash.finalize()))
 }
 
-struct Write {
-    event: EventEnvelope,
-    done: oneshot::Sender<io::Result<()>>,
+/// A later native run of the same child has a stable logical row prefix.
+pub(crate) fn continued_turn(child: &str, parent_turn: &str, native_event: &str) -> String {
+    child_id(child, parent_turn, native_event).replacen("ses_", "msg_", 1)
+}
+
+enum Write {
+    Event {
+        event: EventEnvelope,
+        done: oneshot::Sender<io::Result<()>>,
+    },
+    /// The native parent goes on in the next resident; leave this child's saved turn open.
+    Detach { done: oneshot::Sender<()> },
 }
 
 /// The adapter's handle to a serialized transcript writer for a child. A
@@ -74,13 +90,78 @@ struct Write {
 /// already committed by a previous resident.
 pub struct ChildTurn {
     id: String,
+    turn: String,
     store: SessionStore,
+    feed: Option<Feed>,
     writes: Option<mpsc::Sender<Write>>,
+    permissions: Arc<std::sync::OnceLock<Arc<crate::turn_sink::AskPort>>>,
 }
 
 impl ChildTurn {
     pub fn id(&self) -> &str {
         &self.id
+    }
+    pub(crate) fn running_turn(&self) -> Option<&str> {
+        self.writes
+            .as_ref()
+            .filter(|writes| !writes.is_closed())
+            .map(|_| self.turn.as_str())
+    }
+
+    pub(crate) fn asks(&self) -> Option<Arc<dyn crate::session::AskSink>> {
+        self.permissions
+            .get()
+            .cloned()
+            .map(|port| port as Arc<dyn crate::session::AskSink>)
+    }
+    pub(crate) fn attach_parent_asks(&self, parent: &crate::turn_sink::AskPort) {
+        if let Some(turn) = self.running_turn() {
+            let _ = self.permissions.set(Arc::new(crate::turn_sink::AskPort {
+                asks: parent.asks.child(turn.into()),
+                policy: parent.policy.clone(),
+            }));
+        }
+    }
+    pub(crate) fn attach_resumed_asks(
+        &self,
+        parent: String,
+        thread: Arc<dyn crate::session::Thread>,
+    ) {
+        if let Some(turn) = self.running_turn() {
+            let book = self.store.ask_book();
+            let remembered = book.remembered(&parent);
+            let _ = self.permissions.set(Arc::new(crate::turn_sink::AskPort {
+                asks: book.for_turn(parent.clone(), turn.into()),
+                policy: Arc::new(ChildRules {
+                    parent,
+                    store: self.store.clone(),
+                    thread,
+                    remembered,
+                    base: Default::default(),
+                    role: None,
+                }),
+            }));
+        }
+    }
+    pub(crate) async fn spawn_nested(&self, task: Task) -> io::Result<Self> {
+        let parent = self
+            .store
+            .read(&self.id)
+            .await?
+            .and_then(|header| header.parent().map(str::to_owned))
+            .ok_or(ErrorKind::NotFound)?;
+        let child = Self::start(
+            self.store.clone(),
+            self.feed.clone(),
+            &parent,
+            &self.turn,
+            task,
+        )
+        .await?;
+        if let Some(port) = self.permissions.get() {
+            child.attach_parent_asks(port);
+        }
+        Ok(child)
     }
 
     pub(crate) async fn save_parent_state(
@@ -121,7 +202,7 @@ impl ChildTurn {
         };
         let (done, written) = oneshot::channel();
         if writes
-            .send(Write {
+            .send(Write::Event {
                 event: EventEnvelope {
                     position: None,
                     delivery: Delivery::Live,
@@ -138,6 +219,16 @@ impl ChildTurn {
         written.await.unwrap_or(Ok(()))
     }
 
+    pub async fn detach(mut self) {
+        let Some(writes) = self.writes.take() else {
+            return;
+        };
+        let (done, detached) = oneshot::channel();
+        if writes.send(Write::Detach { done }).await.is_ok() {
+            let _ = detached.await;
+        }
+    }
+
     pub async fn finish(&self, outcome: Outcome) -> io::Result<()> {
         self.event(ended(outcome)).await
     }
@@ -149,7 +240,10 @@ impl ChildTurn {
         turn: &str,
         task: Task,
     ) -> io::Result<Self> {
-        let id = child_id(parent, turn, &task.call);
+        let id = task
+            .native_id
+            .clone()
+            .unwrap_or_else(|| child_id(parent, turn, &task.call));
         let parent_header = store.read(parent).await?.ok_or(ErrorKind::NotFound)?;
         let parent_fields = Value::Object(parent_header.into_fields());
         let directory = parent_fields["location"]["directory"]
@@ -172,8 +266,11 @@ impl ChildTurn {
             if saved.outcome().is_some() {
                 return Ok(Self {
                     id,
+                    turn: String::new(),
                     store,
+                    feed,
                     writes: None,
+                    permissions: Default::default(),
                 });
             }
         }
@@ -194,6 +291,9 @@ impl ChildTurn {
                 "location":{"directory":directory},
                 "metadata":{"kuvoSubagent":true,"kuvo":{"messages":task.messages}},
             });
+            if let Some(model) = &task.requested_model {
+                header["metadata"]["kuvo"]["requestedModel"] = json!(model);
+            }
             if let Some(project) = parent_fields
                 .get("projectID")
                 .filter(|value| !value.is_null())
@@ -278,11 +378,16 @@ impl ChildTurn {
         background: bool,
     ) -> io::Result<Self> {
         let activity = store.background().begin_child(parent, &id, background);
+        let turn = input.id.clone();
         let mut writer = Projection::start(store.clone(), id.clone(), agent, &input, None, None)
             .await?
             .for_child();
         let (writes, mut inbox) = mpsc::channel::<Write>(32);
         let session = id.clone();
+        let child_feed = feed.clone();
+        let permissions: Arc<std::sync::OnceLock<Arc<crate::turn_sink::AskPort>>> =
+            Default::default();
+        let asks = permissions.clone();
         if let Some(feed) = &feed {
             feed.emit_from(
                 "session.execution.started",
@@ -297,20 +402,34 @@ impl ChildTurn {
                     biased;
                     () = stop.cancelled() => break Outcome::Interrupted,
                     write = inbox.recv() => {
-                        let Some(write) = write else { break Outcome::Interrupted };
-                        let ending = match &write.event.event {
-                            TurnEvent::Finished(result) => Some(result.outcome.clone()),
-                            _ => None,
-                        };
-                        let result = writer.apply(&write.event).await;
-                        let failed = result.is_err();
-                        let _ = write.done.send(result);
-                        if failed { return; }
-                        if let Some(outcome) = ending {
-                            inbox.close();
-                            drop(activity);
-                            tell_end(feed.as_ref(), &session, &directory, &outcome);
-                            return;
+                        match write {
+                            Some(Write::Detach { done }) => {
+                                inbox.close();
+                                drop(activity);
+                                let _ = done.send(());
+                                return;
+                            }
+                            Some(Write::Event { event, done }) => {
+                                let ending = match &event.event {
+                                    TurnEvent::Finished(result) => Some(result.outcome.clone()),
+                                    _ => None,
+                                };
+                                let result = writer.apply(&event).await;
+                                let failed = result.is_err();
+                                let _ = done.send(result);
+                                if failed {
+                                    if let Some(port) = asks.get() { let _ = port.asks.end().await; }
+                                    return;
+                                }
+                                if let Some(outcome) = ending {
+                                    inbox.close();
+                                    if let Some(port) = asks.get() { let _ = port.asks.end().await; }
+                                    drop(activity);
+                                    tell_end(feed.as_ref(), &session, &directory, &outcome);
+                                    return;
+                                }
+                            }
+                            None => break Outcome::Interrupted,
                         }
                     }
                 }
@@ -322,13 +441,19 @@ impl ChildTurn {
                 event: ended(outcome.clone()),
             };
             let _ = writer.apply(&event).await;
+            if let Some(port) = asks.get() {
+                let _ = port.asks.end().await;
+            }
             drop(activity);
             tell_end(feed.as_ref(), &session, &directory, &outcome);
         });
         Ok(Self {
             id,
+            turn,
             store,
+            feed: child_feed,
             writes: Some(writes),
+            permissions,
         })
     }
 }
@@ -339,14 +464,30 @@ pub struct ResumeChild {
     pub(crate) store: SessionStore,
     pub(crate) feed: Feed,
     pub(crate) id: String,
+    pub(crate) parent: String,
+    pub(crate) thread: Arc<dyn crate::session::Thread>,
 }
 impl ResumeChild {
     pub(crate) async fn start(&self, turn: String) -> io::Result<ChildTurn> {
-        let header = self
-            .store
-            .read(&self.id)
-            .await?
-            .ok_or(ErrorKind::NotFound)?;
+        let child = Self::start_for(
+            self.store.clone(),
+            Some(self.feed.clone()),
+            &self.id,
+            turn,
+            true,
+        )
+        .await?;
+        child.attach_resumed_asks(self.parent.clone(), self.thread.clone());
+        Ok(child)
+    }
+    pub(crate) async fn start_for(
+        store: SessionStore,
+        feed: Option<Feed>,
+        id: &str,
+        turn: String,
+        background: bool,
+    ) -> io::Result<ChildTurn> {
+        let header = store.read(id).await?.ok_or(ErrorKind::NotFound)?;
         let parent = header.parent().ok_or(ErrorKind::InvalidData)?.to_owned();
         let directory = header.directory().ok_or(ErrorKind::InvalidData)?.to_owned();
         let fields = header.into_fields();
@@ -362,9 +503,24 @@ impl ResumeChild {
                 .into(),
             variant: fields["model"]["variant"].as_str().map(str::to_owned),
         };
+        let prior = store.turn_messages(id, format!("msg_{turn}_")).await?;
+        let kind = if prior.is_empty() {
+            TurnKind::AgentStarted
+        } else {
+            TurnKind::Recover {
+                note: TurnNote {
+                    session: id.into(),
+                    from: 0,
+                    turn: Some(turn.clone()),
+                    request: None,
+                    sent_at: None,
+                    state: None,
+                },
+            }
+        };
         let input = TurnInput {
             id: turn,
-            kind: TurnKind::AgentStarted,
+            kind,
             model,
             instructions: String::new(),
             permissions: PermissionMode::AskFirst,
@@ -373,42 +529,53 @@ impl ResumeChild {
             start_cancel: Default::default(),
         };
         ChildTurn::writer(
-            self.store.clone(),
-            Some(self.feed.clone()),
-            self.id.clone(),
+            store,
+            feed,
+            id.to_owned(),
             &parent,
             directory,
             agent,
             input,
-            true,
+            background,
         )
         .await
     }
     pub(crate) async fn notice(&self, text: String) -> io::Result<()> {
+        Self::notice_for(&self.store, &self.feed, &self.id, text).await
+    }
+    pub(crate) async fn notice_for(
+        store: &SessionStore,
+        feed: &Feed,
+        session: &str,
+        text: String,
+    ) -> io::Result<()> {
         let id = SessionStore::make_id("msg")?;
         let data = json!({"type":"synthetic","id":id,"time":{"created":now()},"text":text,"metadata":{"kuvo":{"notice":true}}});
-        let directory = self
-            .store
-            .read(&self.id)
+        let directory = store
+            .read(session)
             .await?
             .and_then(|h| h.directory().map(str::to_owned));
-        if self
-            .store
-            .write_messages(&self.id, vec![data.clone()])
-            .await?
-        {
-            self.feed.emit_from(
+        if store.write_messages(session, vec![data.clone()]).await? {
+            feed.emit_from(
                 "session.synthetic",
-                json!({"sessionID":self.id,"text":data["text"],"metadata":data["metadata"]}),
+                json!({"sessionID":session,"text":data["text"],"metadata":data["metadata"]}),
                 directory,
             );
         }
         Ok(())
     }
 }
+/// Queue the native message before returning its eventual acknowledgement.
+/// This orders a concurrent Stop after the prompt without blocking the inbox
+/// actor on the agent's reply.
 pub type ChildSender = Box<
-    dyn FnOnce(Prompt, ResumeChild) -> futures_util::future::BoxFuture<'static, io::Result<bool>>
-        + Send,
+    dyn FnOnce(
+            Prompt,
+            ResumeChild,
+        ) -> futures_util::future::BoxFuture<
+            'static,
+            io::Result<oneshot::Receiver<io::Result<bool>>>,
+        > + Send,
 >;
 
 fn ended(outcome: Outcome) -> TurnEvent {
@@ -439,4 +606,105 @@ fn tell_end(feed: Option<&Feed>, id: &str, directory: &str, outcome: &Outcome) {
         json!({"sessionID":id}),
         Some(directory.to_owned()),
     );
+}
+
+#[derive(Clone)]
+struct ChildRules {
+    parent: String,
+    store: SessionStore,
+    thread: Arc<dyn crate::session::Thread>,
+    remembered: tokio::sync::watch::Sender<Vec<crate::permissions::Allowance>>,
+    base: Arc<tokio::sync::OnceCell<crate::permissions::turn::TurnRules>>,
+    role: Option<Vec<crate::permissions::Rule>>,
+}
+impl ChildRules {
+    async fn rules(&self) -> io::Result<crate::permissions::turn::TurnRules> {
+        let base = self
+            .base
+            .get_or_try_init(|| async {
+                let settings = self.store.child_settings().await?;
+                let header = self
+                    .store
+                    .read(&self.parent)
+                    .await?
+                    .ok_or(ErrorKind::NotFound)?;
+                let directory = header.directory().ok_or(ErrorKind::InvalidData)?.into();
+                let (_, mut policy) = crate::turn_setup::turn_setup(
+                    &settings.home,
+                    directory,
+                    &header.into_fields(),
+                    "child",
+                    TurnKind::AgentStarted,
+                )?;
+                policy
+                    .own_folders
+                    .extend([settings.home.join("agents"), settings.home.join("tmp")]);
+                Ok::<_, io::Error>(crate::permissions::turn::TurnRules {
+                    settings,
+                    current: policy,
+                    plan: false,
+                    thread: self.thread.clone(),
+                    remembered: self.remembered.clone(),
+                    store: self.store.clone(),
+                    session: self.parent.clone(),
+                })
+            })
+            .await?;
+        let mut rules = base.clone();
+        if let Some(role) = &self.role {
+            rules.current.agent_rules = role.clone();
+        }
+        Ok(rules)
+    }
+}
+impl crate::turn_sink::TurnPolicy for ChildRules {
+    fn for_role(
+        &self,
+        rules: Vec<crate::permissions::Rule>,
+    ) -> Option<Arc<dyn crate::turn_sink::TurnPolicy>> {
+        let mut policy = self.clone();
+        policy.role = Some(rules);
+        Some(Arc::new(policy))
+    }
+    fn preflight(
+        &self,
+        ask: crate::session::PermissionAsk,
+        native_plan: bool,
+    ) -> crate::runtime::AdapterCall<'_, crate::session::Preflight> {
+        Box::pin(async move {
+            crate::turn_sink::TurnPolicy::preflight(&self.rules().await?, ask, native_plan).await
+        })
+    }
+    fn permission(
+        &self,
+        ask: &crate::session::PermissionAsk,
+    ) -> crate::runtime::AdapterCall<'_, Option<crate::session::Decision>> {
+        let ask = ask.clone();
+        Box::pin(async move {
+            crate::turn_sink::TurnPolicy::permission(&self.rules().await?, &ask).await
+        })
+    }
+    fn card(
+        &self,
+        ask: crate::session::PermissionAsk,
+    ) -> crate::runtime::AdapterCall<'_, crate::session::PermissionAsk> {
+        Box::pin(async move { crate::turn_sink::TurnPolicy::card(&self.rules().await?, ask).await })
+    }
+    fn verify_reply<'a>(
+        &'a self,
+        ask: &'a crate::session::PermissionAsk,
+    ) -> crate::runtime::AdapterCall<'a, ()> {
+        Box::pin(async move { self.rules().await?.verify_reply(ask).await })
+    }
+    fn remember(&self, ask: &crate::session::PermissionAsk) {
+        let saved = crate::permissions::remember(ask);
+        self.remembered.send_if_modified(|allowed| {
+            if allowed.contains(&saved) {
+                false
+            } else {
+                allowed.push(saved.clone());
+                true
+            }
+        });
+    }
 }

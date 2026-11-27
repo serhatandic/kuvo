@@ -39,8 +39,8 @@ pub(super) mod background;
 pub(super) mod rows;
 pub(super) mod sessions;
 pub(super) mod shells;
-pub(super) mod tools;
 pub(super) mod side_questions;
+pub(super) mod tools;
 pub(super) mod turns;
 
 /// What a resident making way leaves for the next about the coding agents'
@@ -62,7 +62,7 @@ pub(super) async fn hand_over(
             tokio::time::timeout(std::time::Duration::from_secs(2), runs.hand_over(held))
                 .await
                 .map_err(io::Error::other)??;
-        if handover.sessions.is_empty() {
+        if handover.sessions.is_empty() && handover.children.is_empty() {
             return Ok(());
         }
         handover.save(&handover_file(home))
@@ -137,7 +137,11 @@ pub(super) fn opencode_server(
         .inspect_err(|error| eprintln!("Kuvo could not prepare OpenCode: {error}"))
         .ok()?;
     let home = kuvo_store::home::Home::new(home.to_owned()).ok()?;
-    Some(kuvo_agents::opencode::Server::for_home(&home, program, Some(relay.clone())))
+    Some(kuvo_agents::opencode::Server::for_home(
+        &home,
+        program,
+        Some(relay.clone()),
+    ))
 }
 
 type Call<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
@@ -193,12 +197,20 @@ pub(super) struct Models {
 impl AgentModelSource for Models {
     fn signed_out_name<'a>(&'a self, provider: &'a str) -> CatalogRead<'a, Option<String>> {
         Box::pin(async move {
-            let Some(provider) = Provider::of_model(provider) else { return Ok(None) };
+            let Some(provider) = Provider::of_model(provider) else {
+                return Ok(None);
+            };
             let roster = self.agents.roster();
-            let Some(entry) = roster.find(&provider) else { return Ok(None) };
-            let Ok(status) = entry.status(false).await else { return Ok(None) };
-            Ok((provider.kind.in_accounts() && status.installed && !status.signed_in)
-                .then(|| provider.kind.display_name().to_owned()))
+            let Some(entry) = roster.find(&provider) else {
+                return Ok(None);
+            };
+            let Ok(status) = entry.status(false).await else {
+                return Ok(None);
+            };
+            Ok(
+                (provider.kind.in_accounts() && status.installed && !status.signed_in)
+                    .then(|| provider.kind.display_name().to_owned()),
+            )
         })
     }
 
@@ -217,7 +229,10 @@ impl AgentModelSource for Models {
             let rows = roster.catalog(refresh).await.into_iter();
             let listed = |row: &kuvo_agents::catalog::CatalogEntry| {
                 row.account.kind.in_accounts()
-                    || row.models.as_ref().is_some_and(|models| !models.models.is_empty())
+                    || row
+                        .models
+                        .as_ref()
+                        .is_some_and(|models| !models.models.is_empty())
             };
             for row in rows.filter(listed) {
                 let provider = row.account.provider().to_string();

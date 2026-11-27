@@ -15,6 +15,8 @@ function gitOnFixture(claude) {
   }
 }
 
+import { scriptedAcp, providers } from "./acp.mjs";
+
 const skip = boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
 
 test("Undo and Redo restore the turn's repository files without changing the Git index or unrelated edits", { skip, timeout: 120000 }, async () => {
@@ -59,6 +61,9 @@ test("Undo and Redo restore the turn's repository files without changing the Git
     const undo = await ask("POST", "/revert/stage", { messageID });
     assert.equal(undo.status, 200, undo.text);
     assert.equal(undo.json.data.messageID, messageID);
+    const summarize = await claude.compact(id);
+    assert.equal(summarize.status, 400, summarize.text);
+    assert.match(summarize.text, /Redo what you undid or send a message first/);
     assert.equal(read("a.txt"), "before\n");
     assert.equal(fs.existsSync(path.join(folder, "made.txt")), false);
     assert.equal(read("other.txt"), "edited independently\n");
@@ -180,4 +185,313 @@ test("Undo from a steered message restores the repository as it was before that 
     const redo=await ask("DELETE","/revert");assert.equal(redo.status,200,redo.text);assert.equal(read("a.txt"),"after\n");assert.equal(read("made.txt"),"new\n");
   }catch(error){throw new Error([error.message,codex.log(),JSON.stringify(codex.heard().slice(-8))].join("\n"),{cause:error});
   }finally{await codex.close();}
+});
+
+test("a recent interrupted snapshot can be undone, but an old one leaves later edits alone", {skip,timeout:120000},async()=>{
+  const claude=await scriptedClaude();gitOnFixture(claude);
+  const cases=[{id:"ses_recentCut",message:"Recent cut",old:false},{id:"ses_oldCut",message:"Old cut",old:true}];
+  try{
+    for(const item of cases){
+      item.folder=path.join(claude.home,"projects",item.id);fs.mkdirSync(item.folder,{recursive:true});
+      execFileSync("git",["-C",item.folder,"init","-q"],{env:claude.env});
+      fs.writeFileSync(path.join(item.folder,"a.txt"),"before\n");claude.seed(item.id,{directory:item.folder,model:"default"});
+      claude.script("First "+item.message,[...streams("$UUID",[{type:"text",text:"First change."}]),{until:item.id+"-first"},result(["$UUID"])]);
+      claude.script(item.message,[...streams("$UUID",[{type:"text",text:"Working."}]),{until:item.id+"-finish"},result(["$UUID"])]);
+    }
+    await claude.start();
+    for(const item of cases){
+      await claude.prompt(item.id,"First "+item.message);await until(async()=>texts(await claude.rows(item.id)).join("").includes("First change."),"The first turn didn't start.");
+      fs.writeFileSync(path.join(item.folder,"a.txt"),"middle\n");
+      if(process.platform!=="win32")fs.writeFileSync(path.join(item.folder,":(new)"),"literal git path\n");
+      claude.go(item.id+"-first");const earlier=await claude.idles(item.id);item.first=earlier.find(row=>row.type==="user").id;
+      await claude.prompt(item.id,item.message);await until(async()=>texts(await claude.rows(item.id)).join("").includes("Working."),"The turn didn't start.");
+      fs.writeFileSync(path.join(item.folder,"a.txt"),"changed\n");claude.go(item.id+"-finish");
+      const rows=await claude.idles(item.id,2);item.input=rows.findLast(row=>row.type==="user").id;item.rows=rows.slice(0,-1);
+      item.record=path.join(claude.home,"agents/sessions",item.id);item.file=path.join(item.record,"agent.json");
+      await until(()=>{try{return Array.isArray(JSON.parse(fs.readFileSync(item.file,"utf8")).snapshots?.[item.input]?.files)}catch{return false}},"The original snapshot didn't finish.");
+    }
+    await claude.stop();
+    // The before-tree is real. Recreate only the durable state an unexpected stop can leave.
+    for(const item of cases){
+      const agent=JSON.parse(fs.readFileSync(item.file,"utf8"));delete agent.snapshots[item.input].files;fs.writeFileSync(item.file,JSON.stringify(agent));
+      const headerFile=path.join(item.record,"session.json"),head=JSON.parse(fs.readFileSync(headerFile,"utf8"));delete head.outcome;delete head.time.idle;fs.writeFileSync(headerFile,JSON.stringify(head));
+      // A legacy portable array is a valid saved layout too. Avoid mixing two SQLite runtimes
+      // in the fixture; the snapshot's real before tree and original message IDs stay intact.
+      for(const file of ["messages-v1.sqlite","messages-v1.sqlite-wal","messages-v1.sqlite-shm"])fs.rmSync(path.join(item.record,file),{force:true});
+      fs.writeFileSync(path.join(item.record,"messages.json"),JSON.stringify(item.rows));
+      if(item.old){const past=new Date(Date.now()-5*60*1000);for(const name of ["messages-v1.sqlite","messages-v1.sqlite-wal","messages.json"]){const file=path.join(item.record,name);if(fs.existsSync(file))fs.utimesSync(file,past,past);}fs.writeFileSync(path.join(item.folder,"a.txt"),"my later edit\n");}
+    }
+    await claude.start();
+    for(const item of cases){
+      await claude.rows(item.id);
+      await until(()=>{try{const note=JSON.parse(fs.readFileSync(item.file,"utf8")).snapshots[item.input];return item.old?note.failed===true:Array.isArray(note.files)}catch{return false}},"The interrupted snapshot wasn't settled.",20000);
+      const undo=await request(claude.listener,"POST",claude.route(item.id)+"/revert/stage",{messageID:item.first},headers,45000);
+      assert.equal(undo.status,item.old?400:200,undo.text);
+      assert.equal(fs.readFileSync(path.join(item.folder,"a.txt"),"utf8"),item.old?"my later edit\n":"before\n");
+      if(process.platform!=="win32")assert.equal(fs.existsSync(path.join(item.folder,":(new)")),item.old);
+    }
+  }catch(error){throw new Error(error.message+"\n"+claude.log(),{cause:error});}finally{await claude.close();}
+});
+
+test("Undo shows the file's own lines, and literal Git pathspec-looking names are restored or removed", {skip,timeout:120000},async()=>{
+  const claude=await scriptedClaude();gitOnFixture(claude);
+  const id="ses_undoGitLines",folder=path.join(claude.home,"project-lines"),settings=path.join(claude.home,"gitconfig");
+  const literal=":(new)";
+  try{
+    fs.mkdirSync(folder,{recursive:true});
+    fs.writeFileSync(settings,"[diff]\n\tsuppressBlankEmpty = true\n[diff \"shout\"]\n\ttextconv = tr a-z A-Z <\n");
+    claude.env.GIT_CONFIG_GLOBAL=settings;
+    execFileSync("git",["-C",folder,"init","-q"],{env:claude.env});
+    fs.writeFileSync(path.join(folder,".gitattributes"),"*.txt diff=shout\n");
+    fs.writeFileSync(path.join(folder,"a.txt"),"one\n\ntwo\n");
+    claude.seed(id,{directory:folder,model:"opus"});
+    claude.script("Change the file",[...streams("$UUID",[{type:"text",text:"Editing."}]),{until:"lines-changed"},result(["$UUID"])]);
+    await claude.start();await claude.prompt(id,"Change the file");
+    await until(async()=>texts(await claude.rows(id)).includes("Editing."),()=>claude.log());
+    fs.writeFileSync(path.join(folder,"a.txt"),"one\n\nthree\n");
+    if(process.platform!=="win32")fs.writeFileSync(path.join(folder,literal),"made\n");
+    claude.go("lines-changed");
+    const rows=await claude.idles(id);const messageID=rows.find(row=>row.type==="user").id;
+    const saved=path.join(claude.home,"agents/sessions",id,"agent.json");
+    await until(()=>{try{return Array.isArray(JSON.parse(fs.readFileSync(saved,"utf8")).snapshots[messageID].files);}catch{return false;}},()=>claude.log(),30000);
+    const undo=await request(claude.listener,"POST",claude.route(id)+"/revert/stage",{messageID},headers,45000);
+    assert.equal(undo.status,200,undo.text);
+    const patch=undo.json.data.files.find(diff=>path.basename(diff.file??diff.path??"")==="a.txt")?.patch;
+    assert.ok(patch,undo.text);assert.ok(patch.includes("\n one\n \n-two\n+three"),patch);
+    assert.equal(fs.readFileSync(path.join(folder,"a.txt"),"utf8"),"one\n\ntwo\n");
+    if(process.platform!=="win32")assert.ok(!fs.existsSync(path.join(folder,literal)));
+    const redo=await request(claude.listener,"DELETE",claude.route(id)+"/revert",undefined,headers,45000);
+    assert.equal(redo.status,200,redo.text);
+    assert.equal(fs.readFileSync(path.join(folder,"a.txt"),"utf8"),"one\n\nthree\n");
+    if(process.platform!=="win32")assert.equal(fs.readFileSync(path.join(folder,literal),"utf8"),"made\n");
+  }finally{await claude.close();}
+});
+
+test("Undo keeps a held queue stopped until Resume, so it is not made final immediately", {skip,timeout:120000},async()=>{
+  const claude=await scriptedClaude();gitOnFixture(claude);
+  const id="ses_undoHeld",folder=path.join(claude.home,"held-project"),file=path.join(folder,"a.txt");
+  const api=(method,suffix,body)=>request(claude.listener,method,"kuvo/sessions/"+id+suffix,body,headers,45000);
+  try{
+    fs.mkdirSync(folder,{recursive:true});execFileSync("git",["-C",folder,"init","-q"],{env:claude.env});
+    fs.writeFileSync(file,"one\n");claude.seed(id,{directory:folder,model:"opus"});
+    claude.script("Change it",[...streams("$UUID",[{type:"text",text:"Changing."}]),{until:"first-changed"},result(["$UUID"])]);
+    claude.script("Work again",[...streams("$UUID",[{type:"text",text:"Working."}]),{until:"never-finish"}]);
+    claude.script("Waits here",[...streams("$UUID",[{type:"text",text:"Resumed."}]),result(["$UUID"])]);
+    await claude.start();await claude.prompt(id,"Change it");
+    await until(async()=>texts(await claude.rows(id)).includes("Changing."),()=>claude.log());
+    fs.writeFileSync(file,"two\n");claude.go("first-changed");const first=await claude.idles(id);
+    const earlier=first.find(row=>row.type==="user").id;
+    await claude.prompt(id,"Work again");
+    await until(async()=>texts(await claude.rows(id)).includes("Working."),()=>claude.log());
+    const queued=await api("POST","/queue/add",{id:"msg_undoWaits",text:"Waits here",delivery:"queue"});
+    assert.equal(queued.status,200,queued.text);
+    const stopped=await api("POST","/stop");assert.equal(stopped.status,200,stopped.text);
+    await claude.idles(id,2);
+    const undo=await request(claude.listener,"POST",claude.route(id)+"/revert/stage",{messageID:earlier},headers,45000);
+    assert.equal(undo.status,200,undo.text);
+    assert.equal(fs.readFileSync(file,"utf8"),"one\n");
+    const queue=await api("GET","/queue?items=1");
+    assert.equal(queue.json.paused,true,queue.text);
+    const inbox=await request(claude.listener,"GET",claude.route(id)+"/inbox",undefined,headers);assert.equal(inbox.status,200,inbox.text);
+    assert.deepEqual(inbox.json.data.map(item=>item.id),["msg_undoWaits"]);
+    const head=await request(claude.listener,"GET",claude.route(id),undefined,headers);
+    assert.equal(head.json.data.revert.messageID,earlier);
+    assert.ok(!(await claude.rows(id)).some(row=>row.id==="msg_undoWaits"));
+    const resume=await api("POST","/queue/resume");assert.equal(resume.status,200,resume.text);
+    const final=await until(async()=>{const rows=await claude.rows(id);return rows.at(-1)?.outcome==="succeeded"&&texts(rows).includes("Resumed.")&&rows;},()=>claude.log(),30000);
+    assert.deepEqual(final.filter(row=>row.type==="user").map(row=>row.id),["msg_undoWaits"]);
+    assert.equal(fs.readFileSync(file,"utf8"),"one\n");
+  }finally{await claude.close();}
+});
+
+test("a message sent while a stopped turn's file snapshot is closing goes exactly once after it", {
+  skip:skip||(process.platform==="win32"&&"The controlled Git shim is a Unix fixture."),timeout:120000,
+},async()=>{
+  const claude=await scriptedClaude();
+  const id="ses_undoFinishSend",folder=path.join(claude.home,"finish-project"),gate=path.join(claude.home,"git-gate"),bin=path.join(claude.home,"git-bin");
+  const real=execFileSync("which",["git"],{encoding:"utf8"}).trim();
+  const marker=name=>path.join(gate,name);
+  try{
+    fs.mkdirSync(folder,{recursive:true});fs.mkdirSync(gate,{recursive:true});fs.mkdirSync(bin,{recursive:true});
+    execFileSync(real,["-C",folder,"init","-q"],{env:claude.env});
+    fs.writeFileSync(path.join(folder,"a.txt"),"before\n");
+    fs.writeFileSync(path.join(bin,"git"),`#!/bin/sh
+if [ -f "$KUVO_TEST_GIT_GATE/block" ]; then
+  for arg in "$@"; do
+    if [ "$arg" = write-tree ]; then
+      : > "$KUVO_TEST_GIT_GATE/started"
+      while [ ! -f "$KUVO_TEST_GIT_GATE/release" ]; do sleep 0.02; done
+      break
+    fi
+  done
+fi
+exec "$KUVO_TEST_GIT_REAL" "$@"
+`,{mode:0o700});
+    claude.env.PATH=bin+path.delimiter+claude.env.PATH;
+    claude.env.KUVO_TEST_GIT_GATE=gate;claude.env.KUVO_TEST_GIT_REAL=real;
+    claude.seed(id,{directory:folder,model:"opus"});
+    claude.script("Work",[...streams("$UUID",[{type:"text",text:"Working."}]),{until:"never-finish"}]);
+    claude.script("Now this",[...streams("$UUID",[{type:"text",text:"Next is done."}]),result(["$UUID"])]);
+    await claude.start();await claude.prompt(id,"Work");
+    await until(async()=>texts(await claude.rows(id)).includes("Working."),()=>claude.log());
+    fs.writeFileSync(path.join(folder,"a.txt"),"after\n");fs.writeFileSync(marker("block"),"");
+    const stopped=claude.interrupt(id);
+    await until(()=>fs.existsSync(marker("started")),()=>claude.log(),20000);
+    await claude.prompt(id,"Now this");
+    const heard=()=>claude.heard().filter(row=>row.type==="user"&&row.message?.content?.some(part=>part.type==="text"&&part.text.includes("Now this")));
+    assert.equal(heard().length,0);
+    fs.writeFileSync(marker("release"),"");
+    await stopped;
+    const resultRows=await claude.idles(id,2);
+    assert.equal(resultRows.at(-1).outcome,"succeeded");
+    assert.equal(resultRows.filter(row=>row.type==="user"&&row.text.startsWith("Now this")).length,1);
+    assert.equal(heard().length,1);
+    assert.equal(fs.readFileSync(path.join(folder,"a.txt"),"utf8"),"after\n");
+  }finally{
+    // Always let the fixture Git process leave, even on failed assertions.
+    if(fs.existsSync(gate))fs.writeFileSync(marker("release"),"");
+    await claude.close();
+  }
+});
+
+test("Undo restores a replaced file and link without deleting through that link", {skip,timeout:120000},async()=>{
+  const claude=await scriptedClaude();gitOnFixture(claude);
+  const id="ses_undoLink",folder=path.join(claude.home,"link-project"),outside=path.join(claude.home,"outside-fixture");
+  const config=path.join(folder,"config"),lib=path.join(folder,"lib");
+  try{
+    fs.mkdirSync(folder,{recursive:true});fs.mkdirSync(outside,{recursive:true});
+    execFileSync("git",["-C",folder,"init","-q"],{env:claude.env});
+    fs.writeFileSync(config,"plain\n");fs.writeFileSync(path.join(outside,"lib.js"),"keep me\n");
+    if(process.platform!=="win32")fs.symlinkSync(outside,lib);
+    claude.seed(id,{directory:folder,model:"opus"});
+    claude.script("Vendor the files",[...streams("$UUID",[{type:"text",text:"Working."}]),{until:"vendor-made"},result(["$UUID"])]);
+    await claude.start();await claude.prompt(id,"Vendor the files");
+    await until(async()=>texts(await claude.rows(id)).includes("Working."),()=>claude.log());
+    fs.unlinkSync(config);fs.mkdirSync(config);fs.writeFileSync(path.join(config,"main.json"),"{}\n");
+    if(process.platform!=="win32"){
+      fs.unlinkSync(lib);fs.mkdirSync(lib);fs.writeFileSync(path.join(lib,"lib.js"),"copy\n");
+    }
+    claude.go("vendor-made");const rows=await claude.idles(id);const messageID=rows.find(row=>row.type==="user").id;
+    const saved=path.join(claude.home,"agents/sessions",id,"agent.json");
+    await until(()=>{try{return Array.isArray(JSON.parse(fs.readFileSync(saved,"utf8")).snapshots[messageID].files);}catch{return false;}},()=>claude.log(),30000);
+    const undo=await request(claude.listener,"POST",claude.route(id)+"/revert/stage",{messageID},headers,45000);
+    assert.equal(undo.status,200,undo.text);assert.equal(fs.readFileSync(config,"utf8"),"plain\n");
+    if(process.platform!=="win32"){assert.ok(fs.lstatSync(lib).isSymbolicLink());assert.equal(fs.readlinkSync(lib),outside);}
+    assert.equal(fs.readFileSync(path.join(outside,"lib.js"),"utf8"),"keep me\n");
+    const redo=await request(claude.listener,"DELETE",claude.route(id)+"/revert",undefined,headers,45000);
+    assert.equal(redo.status,200,redo.text);assert.equal(fs.readFileSync(path.join(config,"main.json"),"utf8"),"{}\n");
+    if(process.platform!=="win32"){assert.ok(fs.lstatSync(lib).isDirectory());assert.equal(fs.readFileSync(path.join(lib,"lib.js"),"utf8"),"copy\n");}
+    assert.equal(fs.readFileSync(path.join(outside,"lib.js"),"utf8"),"keep me\n");
+  }finally{await claude.close();}
+});
+
+for(const during of [true,false])test(during?"an agent's own turn during Undo is turned away without committing the Undo":"an agent's own turn after Undo is staged is turned away without committing it",{
+  skip:skip||(process.platform==="win32"&&"The controlled Git shim is a Unix fixture."),timeout:120000
+},async()=>{
+  const acp=await scriptedAcp({names:["grok"],agy:false});
+  const id="ses_undoOwn"+(during?"During":"After"),folder=path.join(acp.home,"own-project"),gate=path.join(acp.home,"git-gate"),bin=path.join(acp.home,"git-bin");
+  const real=execFileSync("which",["git"],{encoding:"utf8"}).trim(),marker=name=>path.join(gate,name);
+  try{
+    fs.mkdirSync(folder,{recursive:true});fs.mkdirSync(gate,{recursive:true});fs.mkdirSync(bin,{recursive:true});
+    execFileSync(real,["-C",folder,"init","-q"],{env:acp.env});fs.writeFileSync(path.join(folder,"a.txt"),"before\n");
+    fs.writeFileSync(path.join(bin,"git"),`#!/bin/sh
+if [ -f "$KUVO_TEST_GIT_GATE/block" ]; then
+  for arg in "$@"; do
+    if [ "$arg" = ls-tree ]; then
+      : > "$KUVO_TEST_GIT_GATE/started"
+      while [ ! -f "$KUVO_TEST_GIT_GATE/release" ]; do sleep 0.02; done
+      break
+    fi
+  done
+fi
+exec "$KUVO_TEST_GIT_REAL" "$@"
+`,{mode:0o700});
+    acp.env.PATH=bin+path.delimiter+acp.env.PATH;acp.env.KUVO_TEST_GIT_GATE=gate;acp.env.KUVO_TEST_GIT_REAL=real;
+    acp.seed(id,providers.grok,{directory:folder});
+    const words=text=>({update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}});
+    acp.script("Change my file",[words("Working."),{until:"finish"},words("Done."),{own:{until:"own-go",steps:[words("A background task carried on."),{ext:["_x.ai/session/prompt_complete",{promptId:"own-undo",stopReason:"end_turn"}]}]}}]);
+    await acp.start();await acp.prompt(id,"Change my file");
+    await until(async()=>texts(await acp.rows(id)).join("").includes("Working."),()=>acp.log(),30000);
+    fs.writeFileSync(path.join(folder,"a.txt"),"after\n");acp.go("finish");
+    const rows=await acp.idles(id);const messageID=rows.find(row=>row.type==="user").id;
+    await until(()=>{
+      try{return Array.isArray(JSON.parse(fs.readFileSync(path.join(acp.home,"agents/sessions",id,"agent.json"),"utf8")).snapshots?.[messageID]?.files);}catch{return false;}
+    },()=>acp.log(),30000);
+    if(during)fs.writeFileSync(marker("block"),"");
+    const stage=request(acp.listener,"POST",acp.route(id)+"/revert/stage",{messageID},headers,45000);
+    if(during){
+      await until(()=>fs.existsSync(marker("started")),()=>acp.log(),20000);
+      acp.go("own-go");
+      await until(()=>acp.heard().some(row=>row.ownTurn), "The native own-turn frames did not reach the pipe.");
+      fs.writeFileSync(marker("release"),"");
+    }
+    const staged=await stage;assert.equal(staged.status,200,staged.text);
+    if(!during)acp.go("own-go");
+    await until(()=>acp.sent("session/cancel").length>0,()=>["The agent was not turned away.",JSON.stringify(acp.heard().slice(-5)),acp.log()].join("\n"),15000);
+    const head=await request(acp.listener,"GET",acp.route(id),undefined,headers);assert.equal(head.json.data.revert.messageID,messageID);
+    assert.equal(fs.readFileSync(path.join(folder,"a.txt"),"utf8"),"before\n");
+    assert.equal((await acp.rows(id)).filter(row=>row.type==="idle").length,1);
+    assert.doesNotMatch(texts(await acp.rows(id)).join(""),/A background task carried on/);
+  }finally{if(fs.existsSync(gate))fs.writeFileSync(marker("release"),"");await acp.close();}
+});
+
+test("Stop before a native own turn is taken interrupts it even during repository capture",{skip:skip||(process.platform==="win32"&&"The controlled Git shim is a Unix fixture."),timeout:90000},async()=>{
+  const acp=await scriptedAcp({names:["grok"],agy:false});
+  const id="ses_ownStopCapture",folder=path.join(acp.home,"own-project"),gate=path.join(acp.home,"git-gate"),bin=path.join(acp.home,"git-bin");
+  const real=execFileSync("which",["git"],{encoding:"utf8"}).trim(),marker=name=>path.join(gate,name);
+  try{
+    fs.mkdirSync(folder,{recursive:true});fs.mkdirSync(gate,{recursive:true});fs.mkdirSync(bin,{recursive:true});
+    execFileSync(real,["-C",folder,"init","-q"],{env:acp.env});fs.writeFileSync(path.join(folder,"a.txt"),"before\n");
+    fs.writeFileSync(path.join(bin,"git"),`#!/bin/sh
+if [ -f "$KUVO_TEST_GIT_GATE/block" ]; then
+  for arg in "$@"; do
+    if [ "$arg" = write-tree ]; then
+      : > "$KUVO_TEST_GIT_GATE/started"
+      while [ ! -f "$KUVO_TEST_GIT_GATE/release" ]; do sleep 0.02; done
+      break
+    fi
+  done
+fi
+exec "$KUVO_TEST_GIT_REAL" "$@"
+`,{mode:0o700});
+    acp.env.PATH=bin+path.delimiter+acp.env.PATH;acp.env.KUVO_TEST_GIT_GATE=gate;acp.env.KUVO_TEST_GIT_REAL=real;
+    acp.seed(id,providers.grok,{directory:folder});
+    const words=text=>({update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}});
+    acp.script("Change my file",[words("Working."),{until:"finish"},words("Done."),{own:{until:"own-go",steps:[words("A background task carried on."),{ext:["_x.ai/session/prompt_complete",{promptId:"own-undo",stopReason:"end_turn"}]}]}}]);
+    await acp.start();await acp.prompt(id,"Change my file");
+    await until(async()=>texts(await acp.rows(id)).join("").includes("Working."),()=>acp.log(),30000);
+    fs.writeFileSync(path.join(folder,"a.txt"),"after\n");acp.go("finish");
+    const rows=await acp.idles(id);const messageID=rows.find(row=>row.type==="user").id;
+    await until(()=>{
+      try{return Array.isArray(JSON.parse(fs.readFileSync(path.join(acp.home,"agents/sessions",id,"agent.json"),"utf8")).snapshots?.[messageID]?.files);}catch{return false;}
+    },()=>acp.log(),30000);
+    fs.writeFileSync(marker("block"),"");acp.go("own-go");
+    await until(()=>fs.existsSync(marker("started")),()=>["Own-turn snapshot didn't start.",JSON.stringify(acp.heard().slice(-5)),acp.log()].join("\n"),15000);
+    const stopped=await request(acp.listener,"POST",acp.route(id)+"/interrupt",{},headers,20000);assert.equal(stopped.status,200,stopped.text);
+    fs.writeFileSync(marker("release"),"");
+    await until(()=>acp.sent("session/cancel").length>0,()=>["The agent was not turned away.",JSON.stringify(acp.heard().slice(-5)),acp.log()].join("\n"),15000);
+    const completed=await acp.idles(id,2);assert.equal(completed.at(-1).outcome,"interrupted");
+    assert.doesNotMatch(texts(completed).join(""),/A background task carried on/);
+    const synthetic=completed.filter(row=>row.type==="synthetic");assert.equal(synthetic.length,1);assert.equal(synthetic[0].metadata?.source,"agent");
+  }finally{if(fs.existsSync(gate))fs.writeFileSync(marker("release"),"");await acp.close();}
+});
+
+test("Undo and Redo restore one Custom Auto turn across two native makers as a single repository change",{skip,timeout:120000},async()=>{
+ const {scriptedCodex,provider}=await import("./codex.mjs");const {agentsOn}=await import("./acp.mjs");const codex=await scriptedCodex();const grok=agentsOn(codex.home,codex.env);Object.assign(codex.env,grok.env);gitOnFixture(codex);
+ const id="ses_autoUndo",folder=path.join(codex.home,"auto-project"),a=path.join(folder,"a.txt"),b=path.join(folder,"b.txt");
+ try{
+  fs.mkdirSync(folder,{recursive:true});execFileSync("git",["-C",folder,"init","-q"],{env:codex.env});fs.writeFileSync(a,"first before\n");fs.writeFileSync(b,"second before\n");codex.seed(id,{directory:folder});
+  const header=path.join(codex.home,"agents/sessions",id,"session.json"),saved=JSON.parse(fs.readFileSync(header,"utf8"));fs.writeFileSync(header,JSON.stringify({...saved,model:{providerID:"auto",id:"work"}}));
+  fs.writeFileSync(path.join(codex.home,"agents/auto.json"),JSON.stringify({lists:[{id:"work",name:"Work",entries:[{providerID:provider,modelID:"gpt-test"},{providerID:providers.grok,modelID:"acp-test"}]}],limits:[]}));
+  const limited={message:"You've hit your usage limit.",codexErrorInfo:"usageLimitExceeded"};codex.script("Edit two files",[["item/completed",{item:{type:"agentMessage",id:"first-change",text:"First change."}}],{until:"first-change-made"},["error",{error:limited,willRetry:false}],{end:{status:"failed",error:limited}}]);
+  const words=text=>({update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}});grok.script("Edit two files",[words("Second change."),{until:"second-change-made"},words("Both finished.")]);
+  await codex.start();await codex.prompt(id,"Edit two files");await until(async()=>texts(await codex.rows(id)).join("").includes("First change."),()=>codex.log());fs.writeFileSync(a,"first after\n");codex.go("first-change-made");
+  await until(async()=>texts(await codex.rows(id)).join("").includes("Second change."),()=>codex.log());fs.writeFileSync(b,"second after\n");grok.go("second-change-made");
+  const rows=await codex.idles(id);assert.equal(rows.at(-1).outcome,"succeeded");const user=rows.filter(row=>row.type==="user");assert.equal(user.length,1);
+  await until(()=>{try{return Array.isArray(JSON.parse(fs.readFileSync(path.join(codex.home,"agents/sessions",id,"agent.json"),"utf8")).snapshots?.[user[0].id]?.files)}catch{return false}},"The one repository mark was not finalized.");
+  const undo=await request(codex.listener,"POST",codex.route(id)+"/revert/stage",{messageID:user[0].id},headers,45000);assert.equal(undo.status,200,undo.text);
+  assert.equal(fs.readFileSync(a,"utf8"),"first before\n");assert.equal(fs.readFileSync(b,"utf8"),"second before\n");
+  const redo=await request(codex.listener,"DELETE",codex.route(id)+"/revert",undefined,headers,45000);assert.equal(redo.status,200,redo.text);
+  assert.equal(fs.readFileSync(a,"utf8"),"first after\n");assert.equal(fs.readFileSync(b,"utf8"),"second after\n");
+ }finally{await codex.close();}
 });

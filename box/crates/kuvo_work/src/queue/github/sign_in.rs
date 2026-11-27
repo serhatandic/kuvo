@@ -22,6 +22,9 @@ const LIFETIME: Duration = Duration::from_secs(900);
 pub(in crate::queue) struct SignIn {
     /// Where OpenCode's providers' sign-ins go (its server).
     engine: Option<kuvo_engine::Engine>,
+    /// This computer's name, as the other computers know it (none: not named yet).
+    name: Arc<dyn Fn() -> String + Send + Sync>,
+    returns: Arc<super::returns::Returns>,
     temporary: PathBuf,
     directory: PathBuf,
     attempt: Arc<Mutex<Option<Attempt>>>,
@@ -120,9 +123,37 @@ impl SignIn {
             );
 
         let service = self.clone();
+        registry.register::<get_kuvo_accounts_catalog::Spec, _, _>(Access::Any, move |call| {
+            let service = service.clone();
+            async move { typed(service.catalog(&call.request, call.dispatcher()).await) }
+        });
+
+        // (For clients from before the catalog: one side's accounts, each with its facts.)
+        let service = self.clone();
+        registry.register::<get_kuvo_sign_in_accounts::Spec, _, _>(Access::Any, move |call| {
+            let service = service.clone();
+            async move {
+                let agents = query(&call.request.path, "agents").as_deref() == Some("1");
+                let (engine, listed, computer) = service.sides(&call.request, call.dispatcher()).await;
+                let side = if agents { listed } else { engine };
+                let accounts = side.map_err(|why| Refusal::json(StatusCode::SERVICE_UNAVAILABLE, why))?;
+                let facts: Vec<Value> = super::account_facts::describe(&accounts, agents, &computer)
+                    .into_iter()
+                    .map(|(_, facts)| facts)
+                    .collect();
+                typed(json!({ "accounts": facts }))
+            }
+        });
+
+        let service = self.clone();
         registry.register::<get_kuvo_sign_in_methods::Spec, _, _>(Access::Any, move |call| {
             let service = service.clone();
             async move {
+                // (One of OpenCode's providers, on its server, or a coding agent's.)
+                if let Some(integration) = provider(&call.request.path) {
+                    let side = service.side(&call.request, call.dispatcher())?;
+                    return typed(super::providers::methods(&side, &integration).await?);
+                }
                 require_integration(&call.request.path)?;
                 if service.integration().await.is_null() {
                     return Err(Refusal::new(StatusCode::NOT_FOUND, "Install GitHub CLI on this computer to sign in for Work Queue."));
@@ -135,9 +166,14 @@ impl SignIn {
         registry.register::<post_kuvo_sign_in_start::Spec, _, _>(Access::Any, move |call| {
             let service = service.clone();
             async move {
+                let body: Value = serde_json::from_slice(&call.request.body).unwrap_or_default();
+                if let Some(integration) = provider(&call.request.path) {
+                    let side = service.side(&call.request, call.dispatcher())?;
+                    let asker = service.asker(&call.request);
+                    return typed(super::providers::start(&side, &integration, &body, &asker, &service.returns).await?);
+                }
                 require_integration(&call.request.path)?;
                 let owner = asking(&call.request.caller, &call.request.headers)?;
-                let body: Value = serde_json::from_slice(&call.request.body).unwrap_or_default();
                 if body["methodID"] != "device" {
                     return Err(Refusal::new(
                         StatusCode::BAD_REQUEST,
@@ -156,13 +192,23 @@ impl SignIn {
         registry.register::<get_kuvo_sign_in_status::Spec, _, _>(Access::Any, move |call| {
             let service = service.clone();
             async move {
-                require_integration(&call.request.path)?;
-                let owner = asking(&call.request.caller, &call.request.headers)?;
-                let attempt = attempt_id(query(&call.request.path, "attempt").as_deref())?;
                 let wait = query(&call.request.path, "wait")
                     .and_then(|seconds| seconds.parse::<u64>().ok())
                     .unwrap_or(0)
                     .min(25);
+                if let Some(integration) = provider(&call.request.path) {
+                    let attempt = query(&call.request.path, "attempt")
+                        .filter(|attempt| !attempt.trim().is_empty())
+                        .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Say which sign-in (integration, attempt)."))?;
+                    let side = service.side(&call.request, call.dispatcher())?;
+                    let asker = service.asker(&call.request);
+                    let wait = Duration::from_secs(wait);
+                    let said = super::providers::status(&side, &integration, attempt.trim(), wait, &asker, &service.returns, &call.cancel);
+                    return typed(said.await?);
+                }
+                require_integration(&call.request.path)?;
+                let owner = asking(&call.request.caller, &call.request.headers)?;
+                let attempt = attempt_id(query(&call.request.path, "attempt").as_deref())?;
                 let mut progress = service.status(&attempt, &owner).await;
                 let first = progress.clone();
                 let expires = Instant::now() + Duration::from_secs(wait);
@@ -192,9 +238,7 @@ impl SignIn {
             async move {
                 let body: Value = serde_json::from_slice(&call.request.body).unwrap_or_default();
                 // (One of OpenCode's providers: on its server, started for it.)
-                if let Some(provider) = provider(&call.request.path)
-                    && let Some(engine) = &service.engine
-                {
+                if let Some((provider, engine)) = service.provider_sign_in(&call.request.path) {
                     let action = Action::parse(&body).ok_or_else(|| {
                         Refusal::new(StatusCode::BAD_REQUEST, "Name the sign-in action and what it needs.")
                     })?;
@@ -217,11 +261,32 @@ impl SignIn {
                 typed(json!({"data":{}}))
             }
         });
+
+        // A sign-in's page came back to this computer: the address a client elsewhere pasted.
+        let service = self.clone();
+        registry.register::<post_kuvo_sign_in_return::Spec, _, _>(Access::Any, move |call| {
+            let service = service.clone();
+            async move {
+                let given: Value = serde_json::from_slice(&call.request.body).unwrap_or_default();
+                let owner = owner(&call.request.caller, &call.request.headers);
+                let agents = super::providers::Side::Agents { dispatcher: call.dispatcher(), asked: &call.request };
+                let refused = || Refusal::new(StatusCode::BAD_REQUEST, "Paste the address from this sign-in, or start again.");
+                let opencode = service.engine.as_ref().map(super::providers::Side::OpenCode);
+                let opencode = opencode.as_ref().unwrap_or(&agents);
+                if given["agents"] != true && service.engine.is_none() {
+                    return Err(refused());
+                }
+                typed(service.returns.take(&given, owner.as_deref(), opencode, &agents).await?)
+            }
+        });
     }
 
-    pub fn new(temporary: PathBuf, directory: PathBuf) -> Self {
+    /// `run`: the box's `run` folder, where sign-ins started elsewhere are kept until they return.
+    pub fn new(temporary: PathBuf, directory: PathBuf, run: &std::path::Path) -> Self {
         Self {
             engine: None,
+            name: Arc::new(String::new),
+            returns: Arc::new(super::returns::Returns::new(run)),
             temporary,
             directory,
             attempt: Arc::default(),
@@ -237,6 +302,109 @@ impl SignIn {
     pub fn with_engine(mut self, engine: kuvo_engine::Engine) -> Self {
         self.engine = Some(engine);
         self
+    }
+
+    /// This computer named by `name`, as its sentences name it.
+    pub fn with_name(mut self, name: impl Fn() -> String + Send + Sync + 'static) -> Self {
+        self.name = Arc::new(name);
+        self
+    }
+
+    /// This computer, as a sentence to `caller` names it: "this Mac" to the Mac's own app, else
+    /// by its name.
+    fn computer(&self, caller: &Caller) -> String {
+        let mac = std::env::var_os("KUVO_BOX").is_some_and(|kind| kind == "mac");
+        if mac && local_work_queue_app(caller) {
+            return "this Mac".into();
+        }
+        match (self.name)() {
+            name if name.is_empty() => "this computer".into(),
+            name => name,
+        }
+    }
+
+    /// Every account Accounts lists here, each side read once: OpenCode's providers (with GitHub
+    /// for Work Queue) and the coding agents'. A side that can't be read is left out, saying why.
+    async fn catalog(&self, asked: &kuvo_server::DispatchRequest, dispatcher: kuvo_server::Dispatcher) -> Value {
+        let (engine, agents, computer) = self.sides(asked, dispatcher).await;
+        let rows = |side: &Result<Vec<Value>, Value>, agents: bool| -> Vec<Value> {
+            let listed = side.as_ref().map(Vec::as_slice).unwrap_or_default();
+            super::account_facts::describe(listed, agents, &computer)
+                .into_iter()
+                .filter(|(account, facts)| facts["listed"] == true && account["name"].is_string())
+                .map(|(account, mut facts)| {
+                    let section = match (agents, facts["state"].as_str()) {
+                        (true, _) => "codingAgents",
+                        (false, Some("signedOut")) => "addProvider",
+                        (false, _) => "providers",
+                    };
+                    facts["name"] = account["name"].clone();
+                    facts["metadata"] = shown_metadata(&account["metadata"]);
+                    facts["section"] = section.into();
+                    facts
+                })
+                .collect()
+        };
+        let mut answer = json!({ "engine": rows(&engine, false), "agents": rows(&agents, true) });
+        if let Err(why) = engine {
+            answer["engineDown"] = why;
+        }
+        if let Err(why) = agents {
+            answer["agentsDown"] = why;
+        }
+        answer
+    }
+
+    /// Both sides' accounts as listed, each read once, and this computer as named to `asked`.
+    async fn sides(
+        &self,
+        asked: &kuvo_server::DispatchRequest,
+        dispatcher: kuvo_server::Dispatcher,
+    ) -> (Result<Vec<Value>, Value>, Result<Vec<Value>, Value>, String) {
+        let computer = self.computer(&asked.caller);
+        let mut engine = match &self.engine {
+            Some(engine) => match engine.opencode_accounts().await {
+                Ok(accounts) => Ok(accounts),
+                Err(refusal) => Err(said(refusal.reply()).await.1),
+            },
+            None => Ok(Vec::new()),
+        };
+        if let Ok(accounts) = &mut engine {
+            let github = self.integration().await;
+            if !github.is_null() {
+                accounts.push(github);
+            }
+        }
+        let agents = agents_accounts(asked, dispatcher).await;
+        (engine, agents, computer)
+    }
+
+    /// The provider of OpenCode's `path` asks to sign in to (not GitHub for Work Queue, nor a coding
+    /// agent's account), with where that goes.
+    fn provider_sign_in(&self, path: &str) -> Option<(String, &kuvo_engine::Engine)> {
+        let engine = self.engine.as_ref()?;
+        (query(path, "agents").as_deref() != Some("1")).then_some(())?;
+        Some((provider(path)?, engine))
+    }
+
+    /// Where `asked`'s sign-in is: a coding agent's (`agents=1`), else on OpenCode's server.
+    fn side<'a>(&'a self, asked: &'a kuvo_server::DispatchRequest, dispatcher: kuvo_server::Dispatcher) -> Result<super::providers::Side<'a>, Refusal> {
+        if query(&asked.path, "agents").as_deref() == Some("1") {
+            return Ok(super::providers::Side::Agents { dispatcher, asked });
+        }
+        self.engine
+            .as_ref()
+            .map(super::providers::Side::OpenCode)
+            .ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "OpenCode isn't set up on this computer."))
+    }
+
+    /// Who asks: here or elsewhere, which client, and this computer as named to them.
+    fn asker(&self, asked: &kuvo_server::DispatchRequest) -> super::providers::Asker {
+        super::providers::Asker {
+            local: local_work_queue_app(&asked.caller),
+            owner: owner(&asked.caller, &asked.headers),
+            computer: self.computer(&asked.caller),
+        }
     }
 
     pub fn located(&self, data: Value) -> Value {
@@ -516,6 +684,60 @@ fn asking(caller: &Caller, headers: &HeaderMap) -> Result<String, Refusal> {
             "Start GitHub sign-in from Accounts.",
         )
     })
+}
+
+/// Only an account's display fields: its connections and metadata can carry more.
+fn shown_metadata(metadata: &Value) -> Value {
+    let mut shown = serde_json::Map::new();
+    for key in ["accountLabel", "version"] {
+        if let Some(text) = metadata[key].as_str() {
+            shown.insert(key.into(), text.into());
+        }
+    }
+    let update = &metadata["programUpdate"];
+    if let Some(state) = update["state"].as_str() {
+        let mut kept = json!({ "state": state });
+        for key in ["version", "message"] {
+            if let Some(text) = update[key].as_str() {
+                kept[key] = text.into();
+            }
+        }
+        shown.insert("programUpdate".into(), kept);
+    }
+    Value::Object(shown)
+}
+
+/// What a reply said: its status and its JSON.
+async fn said(reply: kuvo_server::Reply) -> (StatusCode, Value) {
+    use http_body_util::BodyExt;
+    let status = reply.status;
+    let bytes = reply.body.collect().await.map(|body| body.to_bytes()).unwrap_or_default();
+    (status, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+}
+
+/// The coding agents' accounts, as Settings › Accounts lists them (`kuvo/agents/api/integration`).
+async fn agents_accounts(asked: &kuvo_server::DispatchRequest, dispatcher: kuvo_server::Dispatcher) -> Result<Vec<Value>, Value> {
+    let request = kuvo_server::DispatchRequest {
+        method: http::Method::GET,
+        path: "kuvo/agents/api/integration".into(),
+        headers: asked.headers.clone(),
+        body: Default::default(),
+        caller: asked.caller.clone(),
+    };
+    let (status, mut value) = said(dispatcher.dispatch(request, Default::default()).await).await;
+    if !status.is_success() {
+        let mut why = json!({ "message": value["message"].as_str().map_or_else(|| format!("It said no ({}).", status.as_u16()), str::to_owned) });
+        for key in ["reason", "action"] {
+            if !value[key].is_null() {
+                why[key] = value[key].take();
+            }
+        }
+        return Err(why);
+    }
+    match value["data"].take() {
+        Value::Array(accounts) => Ok(accounts),
+        _ => Err(json!({ "message": "The accounts couldn’t be read. Try again." })),
+    }
 }
 
 fn query(url: &str, field: &str) -> Option<String> {

@@ -47,6 +47,12 @@ pub trait Agent: Adoption {
     fn probe_account(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>>;
     fn models(&self, refresh: bool) -> AdapterCall<'_, Models>;
 
+    /// Models to choose explicitly for a turn, including every provider of a multi-provider maker.
+    /// The picker can have a separate source for those models.
+    fn choice_models(&self) -> AdapterCall<'_, Models> {
+        self.models(false)
+    }
+
     /// A tool-free answer outside any saved conversation.
     fn can_generate(&self) -> bool {
         false
@@ -105,6 +111,16 @@ pub trait Agent: Adoption {
                 "This agent doesn't run sessions here.",
             ))
         })
+    }
+
+    /// Conversations whose threads this adapter still holds (including adopted ones).
+    fn open_sessions(&self) -> AdapterCall<'_, Vec<String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Native work not yet represented by the conversation's running tasks.
+    fn keeps_working(&self, _session: &str) -> AdapterCall<'_, bool> {
+        Box::pin(async { Ok(false) })
     }
 
     /// The conversation's own process let go, the conversation deleted: nothing of it keeps

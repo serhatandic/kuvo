@@ -8,17 +8,17 @@ mod tests;
 pub(crate) mod turn;
 
 pub use allowance::{covers, remember};
-pub use settings::{ConfigLocation, read_blocks};
 pub(crate) use settings::settings_object;
+pub use settings::{ConfigLocation, read_blocks};
 
 use crate::session::PermissionAsk;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
     path::{Component, Path, PathBuf},
 };
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Effect {
     Allow,
@@ -27,7 +27,7 @@ pub enum Effect {
     Deny,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct Rule {
     pub action: String,
     pub resource: String,

@@ -104,6 +104,63 @@ pub struct LeftOf {
     directory: String,
 }
 
+/// What the destination can run, with an account reassignment kept distinct
+/// from a refusal. The same account choice places the native lane later.
+pub enum DestinationAccount {
+    Ready,
+    Other {
+        agent: &'static str,
+        label: Option<String>,
+    },
+    NotInstalled {
+        agent: &'static str,
+    },
+    SignedOut {
+        agent: &'static str,
+    },
+    NeedsModelSignIn,
+}
+
+enum AccountPick<'a> {
+    Signed {
+        entry: &'a crate::roster::Entry,
+        status: crate::account_check::AccountStatus,
+    },
+    Unavailable {
+        installed: bool,
+        fallback: Option<&'a crate::roster::Entry>,
+    },
+}
+impl<'a> AccountPick<'a> {
+    fn entry(self) -> Option<&'a crate::roster::Entry> {
+        match self {
+            Self::Signed { entry, .. } => Some(entry),
+            Self::Unavailable { fallback, .. } => fallback,
+        }
+    }
+}
+async fn pick_account<'a>(roster: &'a Roster, provider: &Provider) -> AccountPick<'a> {
+    let own = roster.find(provider);
+    let others = roster.all().iter().filter(|entry| {
+        entry.account.kind == provider.kind && entry.account.provider() != *provider
+    });
+    let mut installed = false;
+    let mut fallback = own;
+    for entry in own.into_iter().chain(others) {
+        fallback = fallback.or(Some(entry));
+        if let Ok(status) = entry.status(false).await {
+            installed |= status.installed;
+            if status.installed && status.signed_in {
+                return AccountPick::Signed { entry, status };
+            }
+        }
+    }
+    AccountPick::Unavailable {
+        installed,
+        fallback,
+    }
+}
+
 pub struct Packed {
     pub sessions: Vec<String>,
     pub digest: String,
@@ -159,25 +216,35 @@ impl Carrying {
         Ok(family)
     }
 
-    pub async fn signed_in(&self, provider: &str) -> bool {
-        let roster = self.agents.roster();
-        let Some(provider) = Provider::of_model(provider) else {
-            return false;
-        };
-        for entry in roster
-            .all()
-            .iter()
-            .filter(|entry| entry.account.kind == provider.kind)
-        {
-            if entry
-                .status(false)
-                .await
-                .is_ok_and(|status| status.signed_in)
-            {
-                return true;
-            }
+    pub async fn destination_account(&self, provider: &str) -> DestinationAccount {
+        if provider == "auto" {
+            return DestinationAccount::Ready;
         }
-        false
+        let Some(provider) = Provider::of_model(provider) else {
+            return DestinationAccount::NeedsModelSignIn;
+        };
+        let roster = self.agents.roster();
+        let agent = provider.kind.display_name();
+        match pick_account(&roster, &provider).await {
+            AccountPick::Signed { entry, .. } if entry.account.provider() == provider => {
+                DestinationAccount::Ready
+            }
+            AccountPick::Signed { status, .. } => DestinationAccount::Other {
+                agent,
+                label: status.label,
+            },
+            AccountPick::Unavailable { .. }
+                if provider.kind == crate::accounts::AgentKind::OpenCode =>
+            {
+                DestinationAccount::NeedsModelSignIn
+            }
+            AccountPick::Unavailable {
+                installed: true, ..
+            } => DestinationAccount::SignedOut { agent },
+            AccountPick::Unavailable {
+                installed: false, ..
+            } => DestinationAccount::NotInstalled { agent },
+        }
     }
 
     async fn settle(&self, family: &[String]) -> io::Result<()> {
@@ -391,7 +458,8 @@ impl Carrying {
     ) -> io::Result<Placement> {
         let placing = self.placement.clone().lock_owned().await;
         let (path, id) = (from.to_owned(), root.to_owned());
-        let mut manifest = tokio::task::spawn_blocking(move || manifest(&path, &id)).await??;
+        let mut verified = tokio::task::spawn_blocking(move || manifest(&path, &id)).await??;
+        let manifest = &mut verified.manifest;
         if manifest
             .sessions
             .iter()
@@ -402,39 +470,25 @@ impl Carrying {
         }
         let roster = self.agents.roster();
         let mut hosts = BTreeMap::new();
-        for lane in &manifest.lanes {
-            if hosts.contains_key(&lane.provider) {
+        let providers = manifest
+            .lanes
+            .iter()
+            .map(|lane| lane.provider.clone())
+            .chain(
+                verified
+                    .headers
+                    .values()
+                    .filter_map(selected_model)
+                    .map(|model| Provider::slot(&model.provider)),
+            )
+            .collect::<BTreeSet<_>>();
+        for name in providers {
+            let Some(provider) = Provider::of_model(&name) else {
                 continue;
-            }
-            let own =
-                Provider::of_model(&lane.provider).and_then(|provider| roster.find(&provider));
-            let kind = Provider::of_model(&lane.provider).map(|provider| provider.kind);
-            let mut selected = None;
-            if let Some(entry) = own
-                && entry.status(false).await.is_ok_and(|said| said.signed_in)
-            {
-                selected = Some(entry);
-            }
-            if selected.is_none() {
-                for entry in roster
-                    .all()
-                    .iter()
-                    .filter(|entry| Some(entry.account.kind) == kind)
-                {
-                    if entry.status(false).await.is_ok_and(|said| said.signed_in) {
-                        selected = Some(entry);
-                        break;
-                    }
-                }
-            }
-            if let Some(entry) = selected.or(own).or_else(|| {
-                roster
-                    .all()
-                    .iter()
-                    .find(|entry| Some(entry.account.kind) == kind)
-            }) {
+            };
+            if let Some(entry) = pick_account(&roster, &provider).await.entry() {
                 hosts.insert(
-                    lane.provider.clone(),
+                    name,
                     (entry.account.provider().to_string(), entry.agent.clone()),
                 );
             }
@@ -443,7 +497,7 @@ impl Carrying {
             let Some(model) = session.model.as_ref() else {
                 continue;
             };
-            let available = if let Some((_, host)) = hosts.get(&model.provider) {
+            let available = if let Some((_, host)) = hosts.get(&Provider::slot(&model.provider)) {
                 host.models(false).await.ok().is_some_and(|models| {
                     models.models.iter().any(|candidate| {
                         model.id == candidate.id
@@ -465,7 +519,7 @@ impl Carrying {
         );
         let placed = placement_work(placing, move || {
             let result = place_now(
-                &store, &roster, &hosts, &manifest, &from, &keep, &directory, &rewritten, chat,
+                &store, &roster, &hosts, &verified, &from, &keep, &directory, &rewritten, chat,
             );
             if result.is_err() {
                 let _ = undo_now(&store, &keep);
@@ -925,7 +979,11 @@ fn digest_of(records: &[FileProof], lanes: &[Lane], said: &[String]) -> String {
     URL_SAFE_NO_PAD.encode(hash.finalize())
 }
 
-fn manifest(from: &Path, root: &str) -> io::Result<Manifest> {
+struct Verified {
+    manifest: Manifest,
+    headers: BTreeMap<String, Map<String, Value>>,
+}
+fn manifest(from: &Path, root: &str) -> io::Result<Verified> {
     let manifest: Manifest =
         serde_json::from_reader(files::open_payload(&from.join("carry.json"))?)?;
     if manifest.root != root || !valid_id(root) {
@@ -933,6 +991,7 @@ fn manifest(from: &Path, root: &str) -> io::Result<Manifest> {
     }
     let mut ids = BTreeSet::new();
     let mut said = Vec::new();
+    let mut headers = BTreeMap::new();
     for session in &manifest.sessions {
         if !valid_id(&session.id)
             || !ids.insert(session.id.clone())
@@ -966,6 +1025,7 @@ fn manifest(from: &Path, root: &str) -> io::Result<Manifest> {
             ])
             .to_string(),
         );
+        headers.insert(session.id.clone(), fields);
     }
     if manifest
         .sessions
@@ -1028,7 +1088,7 @@ fn manifest(from: &Path, root: &str) -> io::Result<Manifest> {
     if digest_of(&manifest.records, &manifest.lanes, &said) != manifest.digest {
         return Err(invalid("Its conversation didn't come whole."));
     }
-    Ok(manifest)
+    Ok(Verified { manifest, headers })
 }
 
 fn checked(from: &Path, proof: &FileProof) -> io::Result<()> {
@@ -1085,13 +1145,14 @@ fn place_now(
     store: &SessionStore,
     roster: &Roster,
     hosts: &BTreeMap<String, (String, Arc<dyn Agent>)>,
-    manifest: &Manifest,
+    verified: &Verified,
     from: &Path,
     keep: &Path,
     directory: &Path,
     rewritten: &BTreeMap<String, Vec<Value>>,
     chat: bool,
 ) -> io::Result<Placement> {
+    let manifest = &verified.manifest;
     files::private_folder(keep)?;
     if keep.join("placed.json").exists() {
         return Err(io::Error::new(
@@ -1117,11 +1178,11 @@ fn place_now(
     placed.save(keep)?;
     for session in &manifest.sessions {
         let source = under(from, &clean(&format!("sessions/{}", session.id))?)?;
-        let header = read_header(&source, &session.id)?.ok_or(ErrorKind::InvalidData)?;
-        if header.parent() != session.parent.as_deref() {
-            return Err(invalid("Its conversations aren't its own."));
-        }
-        let mut header = header.into_fields();
+        let mut header = verified
+            .headers
+            .get(&session.id)
+            .cloned()
+            .ok_or(ErrorKind::InvalidData)?;
         if session.id == manifest.root {
             came = selected_model(&header);
         }
@@ -1246,14 +1307,13 @@ fn place_now(
             } else {
                 kept.insert(here.clone(), json!({"state":{}}));
             }
-            if Some(provider.as_str()) == selected.as_deref()
-                && Provider::of_model(&provider)
-                    .is_some_and(|provider| provider.kind != crate::accounts::AgentKind::OpenCode)
-            {
-                if let Some(model) = header.get_mut("model") {
-                    model["providerID"] = json!(here);
-                }
-            }
+        }
+        if let Some(provider) = selected.as_deref()
+            && Provider::of_model(provider)
+                .is_some_and(|provider| provider.kind != crate::accounts::AgentKind::OpenCode)
+            && let Some((here, _)) = hosts.get(provider)
+        {
+            header["model"]["providerID"] = json!(here);
         }
         if session.id == manifest.root {
             final_model = selected_model(&header);

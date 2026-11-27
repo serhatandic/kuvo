@@ -98,16 +98,30 @@ impl Provider {
     /// The agent a model's provider runs on: a coding agent's own, else OpenCode's (its providers
     /// are OpenCode's own, `opencode-go`, `anthropic`…: it has one account).
     pub fn of_model(provider: &str) -> Option<Self> {
-        Self::parse(provider).or_else(|| Self::legacy(provider)).or_else(|| {
-            let opencode = !provider.is_empty()
-                && provider
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
-            opencode.then(|| Self {
-                kind: AgentKind::OpenCode,
-                account: "default".into(),
+        if provider == crate::custom_auto::PROVIDER {
+            return None;
+        }
+        Self::parse(provider)
+            .or_else(|| Self::legacy(provider))
+            .or_else(|| {
+                let opencode = !provider.is_empty()
+                    && provider
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+                opencode.then(|| Self {
+                    kind: AgentKind::OpenCode,
+                    account: "default".into(),
+                })
             })
-        })
+    }
+
+    /// The model selection's stored conversation kind, including Custom Auto.
+    pub fn model_kind(provider: &str) -> Option<&'static str> {
+        if provider == crate::custom_auto::PROVIDER {
+            Some(crate::custom_auto::PROVIDER)
+        } else {
+            Self::of_model(provider).map(|provider| provider.kind.name())
+        }
     }
 
     /// Older records' names for the coding agents' providers (before `claude-code`, `codex-cli`
@@ -484,7 +498,11 @@ mod tests {
             ("anthropic", AgentKind::OpenCode, "default"),
         ] {
             let parsed = Provider::of_model(named).unwrap();
-            assert_eq!((parsed.kind, parsed.account.as_str()), (kind, account), "{named}");
+            assert_eq!(
+                (parsed.kind, parsed.account.as_str()),
+                (kind, account),
+                "{named}"
+            );
         }
         // Their state stays where it was kept; OpenCode's providers share its account's.
         assert_eq!(Provider::slot("codex"), "codex");

@@ -1,11 +1,7 @@
 //! Translate Cursor SDK updates and results into Kuvo's shared [`TurnEvent`]s.
 
-use std::{
-    collections::{HashMap, HashSet},
-    sync::OnceLock,
-};
+use std::collections::{HashMap, HashSet};
 
-use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -339,41 +335,12 @@ pub fn limit_of(message: &str, err: &Value, now_ms: u64) -> Option<Limit> {
         .any(|k| msg.contains(k));
     hit.then(|| Limit {
         scope: LimitScope::Provider,
+        brief: false,
         resets_at: resets_in(message, now_ms),
     })
 }
 
-pub fn resets_in(text: &str, now_ms: u64) -> Option<u64> {
-    static OUTER: OnceLock<Regex> = OnceLock::new();
-    static PART: OnceLock<Regex> = OnceLock::new();
-    let outer = OUTER.get_or_init(|| Regex::new(r"(?i)(?:resets?|try again|available again)\s+in\s+((?:\d+(?:\.\d+)?\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms])(?:[^a-z]|$)[\s,]*(?:and\s+)?)+)").unwrap());
-    let part = PART.get_or_init(|| {
-        Regex::new(
-            r"(?i)(\d+(?:\.\d+)?)\s*(days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms])",
-        )
-        .unwrap()
-    });
-    let matched = outer.captures(text)?.get(1)?.as_str();
-    let mut total = 0.0_f64;
-    for cap in part.captures_iter(matched) {
-        let n: f64 = cap.get(1)?.as_str().parse().ok()?;
-        let mult = match cap
-            .get(2)?
-            .as_str()
-            .as_bytes()
-            .first()?
-            .to_ascii_lowercase()
-        {
-            b'd' => 86_400_000.0,
-            b'h' => 3_600_000.0,
-            b'm' => 60_000.0,
-            b's' => 1_000.0,
-            _ => 0.0,
-        };
-        total += n * mult;
-    }
-    (total > 0.0).then(|| now_ms.saturating_add(total.min(31.0 * 86_400_000.0) as u64))
-}
+use kuvo_store::time_labels::resets_in;
 
 pub fn kuvo_tool(call: &Value) -> (String, Value) {
     let a = &call["args"];
