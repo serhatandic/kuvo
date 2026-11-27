@@ -704,7 +704,7 @@ impl Place {
         dispatcher: Dispatcher,
         viewer: &DispatchRequest,
     ) -> Result<Self, Refusal> {
-        if let Some(agents) = &engine.agent_sessions
+        if let Some(agents) = engine.agent_sessions.get()
             && agents.session(session).await.ok().flatten().is_some()
         {
             return Ok(Self::Agents(dispatcher, viewer.clone()));

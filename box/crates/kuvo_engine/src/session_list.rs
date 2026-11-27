@@ -180,10 +180,10 @@ impl LocalSessions {
         );
         let known_asks = ask_changes.clone();
         let mut external = engine.external_asks.as_ref().map(|source| source.waiting());
-        let mut agent_asks = engine.agent_sessions.as_ref().and_then(|source| source.waiting());
+        let mut agent_asks = engine.agent_sessions.get().and_then(|source| source.waiting());
         let mut agent_runs = engine
             .agent_sessions
-            .as_ref()
+            .get()
             .and_then(|source| source.running_changes());
         let list = tokio::spawn(async move {
             let kept = load(&engine.home).await;
@@ -225,7 +225,7 @@ impl LocalSessions {
                 )
                 .await
                 .ok();
-            let mut agent_edits = if engine.agent_sessions.is_some() {
+            let mut agent_edits = if engine.agent_sessions.get().is_some() {
                 files
                     .subscribe(
                         engine.home.join("agents/sessions"),
@@ -982,7 +982,7 @@ impl Inventory {
         let engine_known = engine_rows.is_some();
         let bridge_known = engine
             .agent_sessions
-            .as_ref()
+            .get()
             .map(|_| bridge_rows.is_some());
         Some(Self {
             engine_rows: engine_rows.unwrap_or_default(),
@@ -1055,7 +1055,7 @@ async fn refresh_agents(
 
 /// The coding agents' conversations, or `None` when they can't be read.
 pub(crate) async fn agent_rows(engine: &Engine) -> Option<Vec<Observed>> {
-    let source = engine.agent_sessions.as_ref()?;
+    let source = engine.agent_sessions.get()?;
     let rows = source.inventory().await.ok()?;
     let mut rows: Vec<_> = rows
         .into_iter()
