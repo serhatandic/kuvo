@@ -276,6 +276,12 @@ impl LocalSessions {
                 }
                 tokio::select! {
                     biased;
+                    // (A finished read first: notices that change nothing mustn't keep it from landing.)
+                    finished = reads.join_next(), if !reads.is_empty() => {
+                        let Some(Ok(Some((at, rows, facts)))) = finished else { continue; };
+                        if at != *revisions.borrow() { continue; }
+                        inventory = Some((at, rows, facts));
+                    },
                     next = requests.recv() => {
                         if next.is_none() { break; }
                         refresh_agents(&engine, &mut agents, &agent_revision).await;
@@ -348,11 +354,6 @@ impl LocalSessions {
                             agent_runs = None;
                         }
                         continue;
-                    },
-                    finished = reads.join_next(), if !reads.is_empty() => {
-                        let Some(Ok(Some((at, rows, facts)))) = finished else { continue; };
-                        if at != *revisions.borrow() { continue; }
-                        inventory = Some((at, rows, facts));
                     },
                 }
                 let Some((began, inventory, facts)) = &inventory else {
@@ -1147,7 +1148,7 @@ async fn agent_changes(edits: &mut Option<Subscription>) -> Option<()> {
             Notice::Changed { paths }
                 if paths.iter().any(|path| {
                     path.file_name().is_some_and(|name| name == "session.json")
-                        || path.components().count() == 1
+                        || (path.components().count() == 1 && !hidden(path))
                 }) =>
             {
                 return Some(());
@@ -1156,6 +1157,12 @@ async fn agent_changes(edits: &mut Option<Subscription>) -> Option<()> {
         }
     }
     None
+}
+
+/// The store's own files beside the conversations (its locks, a write on its way): no
+/// conversation came or went.
+fn hidden(path: &Path) -> bool {
+    path.to_str().is_some_and(|name| name.starts_with('.'))
 }
 
 struct Filing<'a> {
