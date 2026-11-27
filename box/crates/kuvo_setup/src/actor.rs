@@ -172,6 +172,40 @@ impl SetupHandle {
         decision.await.is_ok_and(|result| result.is_ok())
     }
 
+    /// Whether this computer can bring its released machines into its setup now: the main,
+    /// writing its setup under its relay lease.
+    pub async fn may_bring_machines(&self) -> bool {
+        self.request_command(Command::SshAdmission(edits::Submitter::Computer))
+            .await
+            .is_ok_and(|answer| answer.status == 200)
+    }
+
+    /// Bring a released Mac's own machine into this setup (`installer::brought`), as its signed
+    /// released-machine update reaches it: the signed roster and relay it adopts, or why not.
+    pub async fn bring_machine(
+        &self,
+        destination: &str,
+        identity: &str,
+        computer: crate::BroughtComputer,
+    ) -> Result<crate::installer::brought::Brought, String> {
+        let answer = self
+            .request_command(Command::BringMachine {
+                destination: destination.into(),
+                identity: identity.into(),
+                computer,
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+        match answer.status {
+            200 => serde_json::from_value(answer.value).map_err(|error| error.to_string()),
+            403 => Ok(crate::installer::brought::Brought::Stays),
+            _ => Err(answer.value["message"]
+                .as_str()
+                .unwrap_or("The machine couldn't be brought along now.")
+                .to_owned()),
+        }
+    }
+
     /// Settings and setup-wide installations changed. Followers compare the part they use.
     pub async fn changed(&mut self) -> bool {
         self.views.changed().await.is_ok()
@@ -459,6 +493,11 @@ pub(crate) enum Command {
         identity: String,
         distro: Option<String>,
         by: edits::Submitter,
+    },
+    BringMachine {
+        destination: String,
+        identity: String,
+        computer: crate::BroughtComputer,
     },
     BackupMatch {
         source: crate::backup::Source,
@@ -842,6 +881,11 @@ impl Owner {
                 self.keep_ssh_address(key, invite, destination, identity, distro, by)
                     .await
             }
+            Command::BringMachine {
+                destination,
+                identity,
+                computer,
+            } => self.bring_machine(&destination, &identity, computer).await,
             Command::ReadEdit(target) => {
                 let setup = self.link.setup()?;
                 let stale = setup.role == Role::Member && !self.lease.holds(&self.link);

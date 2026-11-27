@@ -1,6 +1,7 @@
 //! The installer code and the link records shared with the TypeScript box.
 
 pub(crate) mod credentials;
+pub mod brought;
 mod join;
 mod queue_work;
 pub(crate) mod released;

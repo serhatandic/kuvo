@@ -124,9 +124,13 @@ fn run() -> Outcome {
             start,
         } => Ok(install_media::run(source, root, bundle, start)),
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        Command::InstallReleased { source, identity } => {
-            Ok(install_released::run(source, identity))
-        }
+        Command::InstallReleased {
+            source,
+            identity,
+            hold,
+        } => Ok(install_released::run(source, identity, hold)),
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Command::InstallReleasedMember { identity } => Ok(install_released::member(identity)),
         #[cfg(target_os = "linux")]
         Command::InstallLinux { verb, source, name } => {
             Ok(install_linux::run(verb, source, name))
