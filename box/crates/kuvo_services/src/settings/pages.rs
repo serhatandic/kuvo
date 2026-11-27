@@ -271,7 +271,11 @@ fn conversations(ctx: &Context) -> Value {
         })],
     );
     card["title"] = json!("Context");
-    page("conversations", "Conversations", vec![card])
+    page(
+        "conversations",
+        "Conversations",
+        vec![card, activity::rows(&ctx.settings.usage)],
+    )
 }
 
 struct GitRow {
@@ -443,6 +447,9 @@ pub async fn change(
                 )
                 .await
                 .map(Some);
+        }
+        Section::Conversations if activity::is_row(at) => {
+            activity::change(&ctx.settings.usage, at, value.as_bool().unwrap_or_default()).await?;
         }
         Section::Conversations => {
             let choice = CHOICES

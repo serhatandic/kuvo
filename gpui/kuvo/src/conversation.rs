@@ -234,7 +234,7 @@ impl ConversationView {
             asked_earlier: Rc::default(),
             open: HashSet::new(),
             asks: cx.new(|cx| AskCard::new(client.clone(), session.clone(), cx)),
-            bars: cx.new(|cx| WorkBars::new(client.clone(), session.clone(), live, cx)),
+            bars: cx.new(|cx| WorkBars::new(client.clone(), nearest.clone(), session.clone(), live, cx)),
             composer,
             refuses: None,
             follow: None,
@@ -276,8 +276,6 @@ impl ConversationView {
             shown_open: HashMap::new(),
             now: None,
         };
-        // Its Activity pinned or unpinned: drawn again, with the card or without.
-        cx.subscribe(&view.bars, |_, _, _: &crate::work_bars::PinChanged, cx| cx.notify()).detach();
         if live {
             // (Another computer's through this computer's box, which keeps its last copy for while
             // that computer's away.)
@@ -2201,8 +2199,6 @@ impl Render for ConversationView {
         let gone = matches!(self.problem, Some(Problem::Gone(_)));
         // (Words in the list's place sit centred above the composer.)
         let (listed, inset) = (self.read && !self.entries.is_empty(), self.list.bottom_inset());
-        // Its Activity pinned: floating at the top right, the column kept clear of it where it fits.
-        let (pinned, reserve) = self.bars.read(cx).pinned_layer().map_or((None, px(0.)), |(layer, reserve)| (Some(layer), reserve));
         div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
@@ -2216,7 +2212,6 @@ impl Render for ConversationView {
             .size_full()
             .flex()
             .flex_col()
-            .pr(reserve)
             // The transcript fills the height and scrolls under the composer, which floats over
             // its bottom; the list's end is padded by the composer's height, as it's measured.
             .child(div().relative().flex_1().min_h_0().child(div().size_full().when(!listed, |d| d.pb(inset)).child(body)).child(
@@ -2263,7 +2258,6 @@ impl Render for ConversationView {
                     })),
             ))
             .children(self.selection_card(cx))
-            .children(pinned)
     }
 }
 

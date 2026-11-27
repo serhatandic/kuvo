@@ -270,6 +270,12 @@ pub enum InboxEvent {
         session: String,
         kind: &'static str,
     },
+    /// One of its tool calls finished: what it was given and what it gave back, so what it made
+    /// (a file it wrote, an image it made, showed or looked at) is kept with its outputs.
+    ToolDone {
+        session: String,
+        call: crate::session::FinishedTool,
+    },
 }
 
 impl InboxEvent {
@@ -355,6 +361,7 @@ impl InboxEvent {
                 ),
             },
             Self::Idle { session } => (session, "session.idle", json!({"sessionID": session})),
+            Self::ToolDone { session, call } => (session, "session.tool.success", call.engine_words(session)),
         }
     }
 }

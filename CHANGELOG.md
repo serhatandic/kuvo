@@ -6,6 +6,10 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A conversation's Activity is one card that floats over the chat from its toolbar button, so the chat keeps its full width. Pin, Summary and Full are gone. **Customize** in the card picks its sections (Context, Wake-ups, Outputs, Sessions, Subagents, Side chats, Processes). Your choice follows you to all your computers, and it also appears in Settings › Conversations.
+- A section you fold in the Activity card, or a sessions list you open with Show all, stays that way as sessions start and end.
+- A file reached two ways (through a link to its project, for example) shows once in Outputs.
+- Outputs now show what Claude Code, Codex, OpenCode and the other coding agents make in a conversation: images they make, look at or show you, and files they write.
 - Help in the rail opens a short menu: What's New, the changelog, the documentation, Keyboard Shortcuts and Send Feedback, with Kuvo's version at its foot. After an update, What's New shows the release's highlights once.
 - The + at Projects opens Create project: name the project and add several source folders, all on one computer you pick (this one or another of yours).
 - A Work Queue item's chip in a conversation step no longer overlaps the step's own text.
