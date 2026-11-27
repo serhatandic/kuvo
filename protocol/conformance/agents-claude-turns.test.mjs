@@ -524,6 +524,10 @@ describe("summarizing when you ask (/compact)", { skip }, () => {
     const rows = await box.claude.idles(id, 2);
     assertMatch(rows.find(row => row.type === "compaction"), { status: "failed" });
     assert.equal(idles(rows)[1].error?.message, "Claude Code couldn't summarize the conversation: Not enough messages to compact.");
+    box.claude.script("After failed summary", [...streams("$UUID", [{type:"text",text:"Continuing."}]),result(["$UUID"])]);
+    await box.claude.prompt(id,"After failed summary");await box.claude.idles(id,3);
+    const next=box.claude.heard().filter(row=>row.type==="user").at(-1);
+    assert.equal(next.message.content.findLast(part=>part.type==="text").text.split("\n\n<from-phone>")[0],"After failed summary");
   });
 
   test("Stop during it: Claude Code is told to stop, and the row says it didn't", async () => {
@@ -959,8 +963,7 @@ describe("what Claude Code says as it stops", { skip }, () => {
       try {
         assertMatch(ended, { outcome: "failed", error: { message: `${plain}: ${told}` } });
       } catch (error) {
-        error.message += `\nFixture resident log:\n${box.claude.log()}`;
-        throw error;
+        throw new Error(`${error.message}\nFixture resident log:\n${box.claude.log()}`, { cause:error });
       }
     }
     // Its stack, and the runtime's banner, aren't why.
@@ -1058,7 +1061,8 @@ describe("what Claude Code says as it stops", { skip }, () => {
       const before = box.claude.heard().filter(line => line.argv).length;
       await box.claude.prompt(id, `go ${id}`);
       await until(() => box.claude.heard().filter(line => line.argv).length > before, "Claude Code never started.");
-      await box.claude.interrupt(id);
+      try { await box.claude.interrupt(id); }
+      catch(error) { throw new Error(`Stop refused for ${id} at ${Date.now()}: ${error.message}\nRows: ${JSON.stringify(await box.claude.rows(id))}\nFixture resident log:\n${box.claude.log()}`, {cause:error}); }
       assertMatch(idles(await box.claude.idles(id, 1))[0], { outcome: "interrupted" });
     } finally {
       box.claude.go("waits-goes");

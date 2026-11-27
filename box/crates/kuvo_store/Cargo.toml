@@ -9,6 +9,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+regex = "1"
+jiff = "0.2"
 getrandom = "0.4"
 hex = "0.4"
 kuvo_os = { path = "../kuvo_os" }

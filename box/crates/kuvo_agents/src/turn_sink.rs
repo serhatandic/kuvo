@@ -129,7 +129,11 @@ impl TurnSink for ResidentSink {
         })
     }
 
-    fn handover<'a>(&'a self, prompt: &'a str, fresh: bool) -> AdapterCall<'a, Option<String>> {
+    fn handover<'a>(
+        &'a self,
+        prompt: &'a str,
+        fresh: bool,
+    ) -> AdapterCall<'a, crate::session::Handover> {
         Box::pin(self.store.handover(
             &self.session,
             &self.provider,

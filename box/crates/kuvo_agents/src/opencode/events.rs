@@ -194,7 +194,10 @@ impl Projection {
     fn replay_step(&mut self, row: &Value) -> Vec<TurnEvent> {
         let id = row["id"].as_str().unwrap_or("").to_owned();
         let done = !row["time"]["completed"].is_null();
-        let mut events = self.on(Kind::StepStarted, &serde_json::json!({"assistantMessageID": id, "model": row["model"]}));
+        let mut events = self.on(
+            Kind::StepStarted,
+            &serde_json::json!({"assistantMessageID": id, "model": row["model"]}),
+        );
         let parts = row["content"].as_array().cloned().unwrap_or_default();
         for (at, part) in parts.iter().enumerate() {
             let last = at + 1 == parts.len();
@@ -207,7 +210,11 @@ impl Projection {
                     let text = part["text"].as_str().unwrap_or("");
                     if !text.is_empty() {
                         events.push(TurnEvent::TextDelta {
-                            kind: if kind == "text" { TextKind::Text } else { TextKind::Reasoning },
+                            kind: if kind == "text" {
+                                TextKind::Text
+                            } else {
+                                TextKind::Reasoning
+                            },
                             block: Some(format!("taken-{id}-{at}")),
                             delta: text.to_owned(),
                         });
@@ -224,7 +231,10 @@ impl Projection {
                     merge(&mut tool.metadata, &state["metadata"]);
                     let input = tool.input.clone();
                     let told = match state["status"].as_str() {
-                        Some("completed") => ToolState::Completed { input, content: outputs(&state["content"]) },
+                        Some("completed") => ToolState::Completed {
+                            input,
+                            content: outputs(&state["content"]),
+                        },
                         Some("error") => ToolState::Failed {
                             input,
                             content: outputs(&state["content"]),
@@ -463,7 +473,12 @@ fn limit_of(error: &Value) -> Option<Limit> {
     };
     Some(Limit {
         scope,
-        resets_at: error["limit"]["resetsAt"].as_u64(),
+        resets_at: error["limit"]["resetsAt"].as_u64().or_else(|| {
+            error["message"].as_str().and_then(|message| {
+                kuvo_store::time_labels::resets_in(message, crate::turn_projection::now())
+            })
+        }),
+        brief: false,
     })
 }
 
@@ -609,17 +624,47 @@ mod tests {
         let mut turn = Projection::default();
         let (events, ended) = turn.replay(&rows, "msg_1");
         assert!(ended.is_none());
-        assert_eq!(names(&events), ["step", "text Running.", "shell completed", "context 110", "ended tool-calls", "step", "shell running"]);
+        assert_eq!(
+            names(&events),
+            [
+                "step",
+                "text Running.",
+                "shell completed",
+                "context 110",
+                "ended tool-calls",
+                "step",
+                "shell running"
+            ]
+        );
         // (Its message under way goes on: what streams isn't told twice, the block is told whole.)
         let step = json!({"assistantMessageID": "msg_a2", "ordinal": 0});
-        assert!(turn.on(Kind::StepStarted, &json!({"assistantMessageID": "msg_a2"})).is_empty());
-        assert!(turn.on(Kind::TextDelta, &json!({"assistantMessageID": "msg_a2", "ordinal": 0, "delta": "f done."})).is_empty());
+        assert!(
+            turn.on(Kind::StepStarted, &json!({"assistantMessageID": "msg_a2"}))
+                .is_empty()
+        );
+        assert!(
+            turn.on(
+                Kind::TextDelta,
+                &json!({"assistantMessageID": "msg_a2", "ordinal": 0, "delta": "f done."})
+            )
+            .is_empty()
+        );
         let mut later = turn.on(Kind::ToolSucceeded, &json!({"assistantMessageID": "msg_a2", "id": "call_2", "content": [{"type": "text", "text": "slept"}]}));
-        later.extend(turn.on(Kind::TextEnded, &json!({"ordinal": 0, "text": "Half done.", "assistantMessageID": "msg_a2"})));
+        later.extend(turn.on(
+            Kind::TextEnded,
+            &json!({"ordinal": 0, "text": "Half done.", "assistantMessageID": "msg_a2"}),
+        ));
         assert_eq!(names(&later), ["shell completed", "text Half done."]);
         let _ = step;
-        let idle = [rows.clone(), vec![json!({"id": "msg_i", "type": "idle", "outcome": "succeeded"})]].concat();
-        assert!(matches!(Projection::default().replay(&idle, "msg_1").1, Some(Ended::Succeeded)));
+        let idle = [
+            rows.clone(),
+            vec![json!({"id": "msg_i", "type": "idle", "outcome": "succeeded"})],
+        ]
+        .concat();
+        assert!(matches!(
+            Projection::default().replay(&idle, "msg_1").1,
+            Some(Ended::Succeeded)
+        ));
     }
 
     #[test]

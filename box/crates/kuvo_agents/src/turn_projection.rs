@@ -49,6 +49,8 @@ pub(crate) struct Projection {
     own: bool,
     summary_started: Option<u64>,
     snapshots: Option<crate::session_store::TurnSnapshots>,
+    /// The first saved step of this actual model's Auto attempt.
+    attempt_from: Option<usize>,
     limits: Arc<dyn PlanLimits>,
 }
 
@@ -107,6 +109,7 @@ impl Projection {
             own: matches!(input.kind, TurnKind::AgentStarted),
             summary_started: None,
             snapshots: None,
+            attempt_from: None,
             limits: Arc::new(Unheard),
         };
         let mut projection = projection;
@@ -144,6 +147,86 @@ impl Projection {
             projection.write(vec![row]).await?;
         }
         Ok(projection)
+    }
+
+    pub(crate) fn auto(&mut self) {
+        self.attempt_from = Some(self.steps.len());
+    }
+    pub(crate) fn auto_recovered(&mut self) {
+        self.attempt_from = Some(
+            self.steps
+                .iter()
+                .rposition(|step| {
+                    step.model.provider != self.model.provider || step.model.id != self.model.id
+                })
+                .map_or(0, |at| at + 1),
+        );
+    }
+    pub(crate) fn next_model(&mut self, model: ModelRef) {
+        self.model = model;
+        self.calls.clear();
+        self.attempt_from = Some(self.steps.len());
+    }
+    fn worked(&self) -> Option<bool> {
+        self.attempt_from.map(|from| {
+            self.steps[from..].iter().any(|step| {
+                step.parts.iter().any(|part| match part {
+                    Part::Text {
+                        kind: TextKind::Text,
+                        text,
+                        ..
+                    } => !text.trim().is_empty(),
+                    Part::Tool { .. } => true,
+                    _ => false,
+                })
+            })
+        })
+    }
+    pub(crate) async fn notice(&mut self, text: String) -> io::Result<()> {
+        self.apply(&EventEnvelope {
+            position: None,
+            delivery: crate::session::Delivery::Live,
+            event: TurnEvent::Notice(text),
+        })
+        .await
+    }
+    pub(crate) async fn finish(&mut self, result: TurnResult) -> io::Result<()> {
+        self.apply(&EventEnvelope {
+            position: None,
+            delivery: crate::session::Delivery::Live,
+            event: TurnEvent::Finished(result),
+        })
+        .await
+    }
+    /// A maker stopped during Auto. Keep its partial steps and what it saw, but not an idle row,
+    /// a second user row, or a second repository snapshot. The next maker continues this writer.
+    pub(crate) async fn finish_attempt(&mut self, result: &TurnResult) -> io::Result<()> {
+        let error = match &result.outcome {
+            Outcome::Failed(error) => Some(error.clone()),
+            _ => None,
+        };
+        let mut rows = self
+            .finish_compaction(false)
+            .into_iter()
+            .collect::<Vec<_>>();
+        rows.extend(self.finish_step(None, None, error));
+        rows.extend(self.stop_tools_as("aborted", "Stopped: going on with another model."));
+        let last = if self.next == 0 {
+            self.turn.clone()
+        } else {
+            format!("{}{}", row_prefix(&self.turn), self.next)
+        };
+        self.store
+            .note_seen(
+                &self.session,
+                &self.model.provider,
+                &self.turn,
+                &last,
+                result,
+                self.worked(),
+            )
+            .await?;
+        self.write(rows).await
     }
 
     async fn write(&self, rows: Vec<Value>) -> io::Result<()> {
@@ -274,6 +357,9 @@ impl Projection {
         } else {
             ("tool", "")
         };
+        self.stop_tools_as(kind, message)
+    }
+    fn stop_tools_as(&mut self, kind: &str, message: &str) -> Vec<Value> {
         let mut touched = std::collections::BTreeSet::new();
         for &(step, part) in self.calls.values() {
             let Part::Tool { body } = &mut self.steps[step].parts[part] else {
@@ -499,25 +585,28 @@ pub(crate) async fn record_turned_away(
 }
 
 /// A turn's end as failed with `error`, as one whose agent broke.
-fn failed(error: &io::Error) -> EventEnvelope {
+pub(crate) fn failed_result(error: &io::Error) -> TurnResult {
     let message = error.to_string();
+    TurnResult {
+        outcome: Outcome::Failed(TurnError {
+            kind: "agent".into(),
+            message: if message.is_empty() {
+                "The agent stopped with an error.".into()
+            } else {
+                message
+            },
+            status: None,
+            limit: None,
+        }),
+        took_prompt: false,
+        missed: vec![],
+    }
+}
+fn failed(error: &io::Error) -> EventEnvelope {
     EventEnvelope {
         position: None,
         delivery: crate::session::Delivery::Live,
-        event: TurnEvent::Finished(TurnResult {
-            outcome: Outcome::Failed(TurnError {
-                kind: "agent".into(),
-                message: if message.is_empty() {
-                    "The agent stopped with an error.".into()
-                } else {
-                    message
-                },
-                status: None,
-                limit: None,
-            }),
-            took_prompt: false,
-            missed: Vec::new(),
-        }),
+        event: TurnEvent::Finished(failed_result(error)),
     }
 }
 
@@ -556,6 +645,7 @@ impl TurnWriter for Projection {
                         &self.turn,
                         last,
                         result,
+                        self.worked(),
                     )
                     .await?;
             }

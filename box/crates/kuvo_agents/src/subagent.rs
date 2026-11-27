@@ -48,6 +48,8 @@ impl Messages {
 pub struct Task {
     /// The native parent's call that started this child, stable during replay.
     pub call: String,
+    /// Makers with a native conversation ID use it directly.
+    pub native_id: Option<String>,
     pub title: String,
     pub prompt: Option<String>,
     pub agent: Option<String>,
@@ -238,7 +240,10 @@ impl ChildTurn {
         turn: &str,
         task: Task,
     ) -> io::Result<Self> {
-        let id = child_id(parent, turn, &task.call);
+        let id = task
+            .native_id
+            .clone()
+            .unwrap_or_else(|| child_id(parent, turn, &task.call));
         let parent_header = store.read(parent).await?.ok_or(ErrorKind::NotFound)?;
         let parent_fields = Value::Object(parent_header.into_fields());
         let directory = parent_fields["location"]["directory"]

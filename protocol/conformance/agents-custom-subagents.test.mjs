@@ -182,6 +182,6 @@ test("Cursor uses only native models for its custom roles and updates them on th
   cursor.script("Check roles",{steps:[{type:"text-delta",text:"Checked."}]});await cursor.start();await cursor.prompt(id,"Check roles");await cursor.idles(id);
   const made=()=>cursor.heard().filter(row=>row.op==="create"||row.op==="resume");const first=made().at(-1);assert.deepEqual(first.agents.reviewer.model,{id:"composer-2"});assert.equal(first.agents.research.model,"inherit");assert.deepEqual(first.agents.fixer.model,{id:"composer-1"});
   settings(cursor.home,undefined,{});cursor.script("Check again",{steps:[{type:"text-delta",text:"Checked again."}]});await cursor.prompt(id,"Check again");await cursor.idles(id,2);
-  assert.equal(made().length,2);assert.ok(!made().at(-1).agents||Object.keys(made().at(-1).agents).length===0);
+  assert.equal(made().length,2,JSON.stringify(made()));assert.ok(!made().at(-1).agents||Object.keys(made().at(-1).agents).length===0,JSON.stringify(made()));
  }finally{await cursor.close();}
 });

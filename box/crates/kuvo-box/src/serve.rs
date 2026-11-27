@@ -253,12 +253,6 @@ pub async fn run(
             .map(|(executable, env)| kuvo_agents::acp::OpenCodeProgram { executable, env }),
         sessions.clone(),
     );
-    agents::sessions::register(
-        sessions.clone(),
-        Some(opencode_history.clone()),
-        engine.clone(),
-        &mut routes,
-    );
     let agent_background = sessions.background().clone();
     let shell_commands = agent_background.clone();
     let engine = if let Some((runtime, accounts)) = resident_agents {
@@ -330,13 +324,20 @@ pub async fn run(
     } else {
         found::register(None, home, &mut routes);
         engine.with_agent_sessions(Arc::new(agents::sessions::Inventory {
-            store: sessions,
+            store: sessions.clone(),
             running: None,
             home: home.to_owned(),
             agents: None,
-            opencode: Some(opencode_history),
+            opencode: Some(opencode_history.clone()),
         }))
     };
+    // The native background-stop route uses the same attached agent-session source as bot work.
+    agents::sessions::register(
+        sessions,
+        Some(opencode_history),
+        engine.clone(),
+        &mut routes,
+    );
     if let (Some(carrying), Some(sessions)) = (carrying, engine.agent_move()) {
         peers
             .bind_agent_moves(kuvo_peers::moves::AgentMoves {

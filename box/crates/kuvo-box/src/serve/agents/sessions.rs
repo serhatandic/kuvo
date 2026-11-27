@@ -417,13 +417,25 @@ impl AgentSessionSource for Inventory {
 
     fn create(&self, new: NewAgentSession) -> AgentCall<'_, Map<String, Value>> {
         Box::pin(async move {
-            let provider = new.model["providerID"]
+            let model = new.model["id"]
                 .as_str()
-                .and_then(Provider::of_model)
-                .filter(|_| new.model["id"].as_str().is_some_and(|id| !id.is_empty()))
+                .filter(|id| !id.is_empty())
                 .ok_or_else(no_model)?;
+            let provider = new.model["providerID"].as_str().ok_or_else(no_model)?;
             let agents = self.agents.as_ref().ok_or_else(no_model)?;
-            if agents.roster().find(&provider).is_none() {
+            if provider == kuvo_agents::custom_auto::PROVIDER {
+                if !kuvo_agents::custom_auto::Store::new(&self.home)
+                    .has_models(model)
+                    .await?
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        kuvo_agents::custom_auto::EMPTY,
+                    ));
+                }
+            } else if !Provider::of_model(provider)
+                .is_some_and(|provider| agents.roster().find(&provider).is_some())
+            {
                 return Err(no_model());
             }
             let NewAgentSession {
@@ -440,7 +452,6 @@ impl AgentSessionSource for Inventory {
                 .begin(NewSession {
                     id,
                     directory,
-                    kind: provider.kind,
                     agent,
                     model,
                     title,
@@ -657,7 +668,12 @@ impl AgentSessionSource for Inventory {
     }
 
     fn stop_background<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
-        Box::pin(self.store.stop_background(id))
+        Box::pin(async move {
+            match &self.running {
+                Some(runs) => runs.stop_background(id.to_owned()).await,
+                None => Ok(self.store.read(id).await?.is_some()),
+            }
+        })
     }
 
     fn decline_seat_asks<'a>(&'a self, id: &'a str) -> AgentCall<'a, ()> {
@@ -724,7 +740,9 @@ pub(crate) fn register(
     engine: kuvo_engine::Engine,
     routes: &mut Registry,
 ) {
-    let stops = sessions.clone();
+    let stops = engine
+        .agent_source()
+        .expect("agent-session source attached");
     routes.register::<stop_background::Spec, _, _>(Access::DesktopOrPaired, move |call| {
         let sessions = stops.clone();
         async move {
