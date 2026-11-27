@@ -140,6 +140,19 @@ pub fn menus_for(updates: bool, library: bool) -> Vec<Menu> {
     ]
 }
 
+/// The app menu where there's no menu bar (Windows: behind a button in the title bar,
+/// `crate::chrome`): the Mac's app menu's items that are the app's own, in its order, each with
+/// its action, a separator as none. Check for Updates… where the app updates itself.
+pub fn title_bar_items(cx: &App) -> Vec<Option<(&'static str, Box<dyn gpui::Action>)>> {
+    let updates = cx.try_global::<Shown>().is_some_and(|shown| shown.updates);
+    let mut items: Vec<Option<(&'static str, Box<dyn gpui::Action>)>> = vec![Some(("Settings…", Box::new(ShowSettings))), Some(("Accounts…", Box::new(ShowAccounts)))];
+    if updates {
+        items.push(Some(("Check for Updates…", Box::new(CheckForUpdates))));
+    }
+    items.extend([None, Some(("Kuvo Help", Box::new(OpenHelp) as Box<dyn gpui::Action>)), None, Some(("Quit Kuvo", Box::new(Quit)))]);
+    items
+}
+
 /// Acts on the window in front, once the action that asked is through with it.
 fn on_active_window(cx: &mut App, act: impl FnOnce(&mut Window) + 'static) {
     cx.defer(move |cx| {

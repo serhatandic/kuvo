@@ -46,6 +46,7 @@ struct KeptTile {
     /// System Settings' window as it was when the tile was last put beside it: put there again
     /// only when that window moves, so from one permission to the next it stays where it is, or
     /// where you moved it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     beside: Option<gpui::Bounds<gpui::Pixels>>,
     /// Hearing it closed with its own button.
     _closed: Subscription,

@@ -1,15 +1,21 @@
-//! Fresh Linux installation from the signed media carried by kuvo-install.
+//! A computer's first box, from the signed media its installer carries: `kuvo-install` on Linux,
+//! the desktop app on native Windows. One flow; the systems differ only in how the selected
+//! release is published and how its keeper starts (`start_keeper`).
 
+#[cfg(unix)]
+use std::process::{Command, Stdio};
 use std::{
     ffi::OsStr,
     fs, io,
     path::{Component, Path, PathBuf},
-    process::{Command, ExitCode, Stdio},
+    process::ExitCode,
     time::Duration,
 };
 
+#[cfg(unix)]
+use kuvo_keeper::crontab;
 use kuvo_keeper::{
-    Release, crontab,
+    Release,
     manifest::{SignedRelease, UPDATE_KEY, local_target},
     staging,
 };
@@ -21,7 +27,15 @@ use serde_json::json;
 
 use crate::command::InstallVerb;
 
-use super::install_released::{check_stopped, regular, wait_for_resident};
+#[cfg(unix)]
+use crate::install_checks::wait_for_resident;
+use crate::install_checks::{check_stopped, regular};
+
+/// The system whose home folder and installations are judged.
+#[cfg(unix)]
+const PLATFORM: Platform = Platform::Linux;
+#[cfg(windows)]
+const PLATFORM: Platform = Platform::Windows;
 
 const JOURNAL: &str = "fresh-machine.json";
 const STAGED: &str = "fresh-machine-media";
@@ -99,9 +113,13 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
         return Err(io::Error::other("The release or Kuvo home has an invalid path.").into());
     }
     let account = Account::current()?;
-    let profile = account
-        .home_folder(Platform::Linux, &std::env::vars_os().collect())?
-        .canonicalize()?;
+    // (Windows canonicalizes to an extended `\\?\` path; the box's homes use the plain one.)
+    let plain = |path: PathBuf| kuvo_os::platform::windows_conventional_path(&path).unwrap_or(path);
+    let profile = plain(
+        account
+            .home_folder(PLATFORM, &std::env::vars_os().collect())?
+            .canonicalize()?,
+    );
     let home = Home::new(profile.join(name))?;
     let updates = home.updates();
     let install = updates.join("install");
@@ -115,13 +133,13 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     if wipe.waiting() {
         return Ok(wipe_waiting(&home, verb));
     }
-    let scratch = profile != account.home.canonicalize()?;
+    let scratch = profile != plain(account.home.canonicalize()?);
     let key = scratch
         .then(|| std::env::var("KUVO_TEST_RELEASE_KEY").ok())
         .flatten();
     let key = key.as_deref().unwrap_or(UPDATE_KEY);
     let marker = install.join(JOURNAL);
-    let judgement = install::judge(&home, None, Platform::Linux, None)?;
+    let judgement = install::judge(&home, None, PLATFORM, None)?;
     let pending = Attempt::read(&marker)?.is_some() && judgement.verdict != Verdict::Waits;
     let verdict = if pending {
         Verdict::Fresh
@@ -153,12 +171,12 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
         return Ok(refuse_new(verdict));
     }
     if name != Path::new(".kuvo-code") {
-        return Ok(answer(
-            "refused",
-            verdict,
-            "On Linux, Kuvo is always in ~/.kuvo-code.",
-            1,
-        ));
+        let message = if cfg!(windows) {
+            "On Windows, Kuvo is always in .kuvo-code in your user folder."
+        } else {
+            "On Linux, Kuvo is always in ~/.kuvo-code."
+        };
+        return Ok(answer("refused", verdict, message, 1));
     }
     if !pending && let Some(code) = running_refusal(&home)? {
         return Ok(code);
@@ -171,6 +189,9 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     let selected = signed
         .reference(signed.pack_for(local_target()?)?)
         .target()?;
+    // Windows: the home is made with its final, user-only ACL, which the box checks at each start.
+    #[cfg(windows)]
+    kuvo_os::windows::private_home(home.root(), true)?;
     files::create_private_dirs(&install)?;
     let install_lock = updates.join(".install-media.lock");
     regular(&install_lock, false)?;
@@ -192,7 +213,7 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
             return Err(io::Error::other("A different installation is still pending.").into());
         }
     } else {
-        let verdict = install::judge(&home, None, Platform::Linux, None)?.verdict;
+        let verdict = install::judge(&home, None, PLATFORM, None)?.verdict;
         if verdict != Verdict::Fresh {
             return Ok(refuse_new(verdict));
         }
@@ -201,15 +222,12 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
         }
     }
     let mut attempt = prepare(&home, &staged, &marker, &signed, source, &envelope, saved)?;
-    // WSL 2 starts at Windows sign-in, by its task; cron runs only while WSL does.
-    let wsl = Platform::current() == Platform::Wsl
-        && (!scratch || std::env::var_os("KUVO_TEST_WSL_TASK").is_some());
-    let start = wsl || crontab::install(&home)?.is_some() || !scratch;
+    let start = starts(&home, scratch)?;
     let mut value = json!({"result":"done","verdict":"machine","started":start});
     if !attempt.entries.is_empty() {
         value["setAside"] = json!(home.root().join("trash").join(&attempt.aside));
     }
-    if start && let Err(error) = start_keeper(&home, &profile, wsl) {
+    if start && let Err(error) = start_keeper(&home, &profile, scratch) {
         attempt.start_failed = true;
         attempt.write(&marker)?;
         value["result"] = "failed".into();
@@ -232,7 +250,7 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     if let Err(error) = files::remove_tree_synced(&retired) {
         eprintln!("Removing retired installer staging: {error}");
     }
-    let result = install::judge(&home, None, Platform::Linux, None)?;
+    let result = install::judge(&home, None, PLATFORM, None)?;
     value["verdict"] = json!(result.verdict);
     value["status"] = result.status;
     if !start {
@@ -302,11 +320,41 @@ fn running_refusal(home: &Home) -> io::Result<Option<u8>> {
     }
 }
 
-fn start_keeper(home: &Home, profile: &Path, wsl: bool) -> io::Result<()> {
+/// Whether the new box starts now. A scratch home starts only where a test asks for its startup
+/// entry (WSL's and Windows' sign-in task), or, on Linux, where cron takes its entry.
+#[cfg(unix)]
+fn starts(home: &Home, scratch: bool) -> io::Result<bool> {
+    Ok(wsl(scratch) || crontab::install(home)?.is_some() || !scratch)
+}
+
+#[cfg(windows)]
+fn starts(_home: &Home, scratch: bool) -> io::Result<bool> {
+    Ok(!scratch || std::env::var_os("KUVO_TEST_WINDOWS_TASK").is_some())
+}
+
+/// WSL 2 starts at Windows sign-in, by its task; cron runs only while WSL does.
+#[cfg(unix)]
+fn wsl(scratch: bool) -> bool {
+    Platform::current() == Platform::Wsl
+        && (!scratch || std::env::var_os("KUVO_TEST_WSL_TASK").is_some())
+}
+
+/// Windows: Task Scheduler starts the keeper at sign-in, and now.
+#[cfg(windows)]
+fn start_keeper(home: &Home, _profile: &Path, _scratch: bool) -> io::Result<()> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(super::start_windows(home))
+        .map(drop)
+}
+
+#[cfg(unix)]
+fn start_keeper(home: &Home, profile: &Path, scratch: bool) -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    if wsl {
+    if wsl(scratch) {
         return runtime.block_on(async {
             let task = kuvo_keeper::wsl_task::WslTask::for_home(home)
                 .await
@@ -442,7 +490,8 @@ fn prepare_launch(home: &Home) -> Result<(), Box<dyn std::error::Error>> {
     files::create_private_dirs(&run)?;
     let launch = run.join("launch.env");
     regular(&launch, false)?;
-    if !has_entry(&launch)? {
+    // (A Unix keeper's environment; Windows' keeper takes its account's.)
+    if cfg!(unix) && !has_entry(&launch)? {
         let mut env = String::from("OPENCODE_CLIENT=desktop\n");
         for (name, value) in std::env::vars_os() {
             if let (Some(name), Some(value)) = (name.to_str(), value.to_str())

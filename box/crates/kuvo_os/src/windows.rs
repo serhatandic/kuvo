@@ -48,9 +48,30 @@ impl Drop for LocalAllocation {
 }
 
 pub fn user_sid() -> io::Result<String> {
+    // SAFETY: the current process pseudohandle is always valid and needs no closing.
+    unsafe { process_user_sid(GetCurrentProcess()) }
+}
+
+/// The account a process of this computer runs as; an error for one this account may not ask
+/// about (another account's, a protected one) or that has gone.
+pub fn user_sid_of(pid: u32) -> io::Result<String> {
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: OpenProcess validates the PID and returns a new handle or null.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a successful OpenProcess returned a new owned handle.
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    // SAFETY: the handle is live and has query access.
+    unsafe { process_user_sid(process.as_raw_handle()) }
+}
+
+/// The caller supplies a live process handle with query access.
+unsafe fn process_user_sid(process: windows_sys::Win32::Foundation::HANDLE) -> io::Result<String> {
     let mut token = null_mut();
-    // SAFETY: token is a writable handle output, and the process pseudohandle is valid.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+    // SAFETY: token is a writable handle output, and the caller's process handle is valid.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: successful OpenProcessToken returned a new owned handle.
