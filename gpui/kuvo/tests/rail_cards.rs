@@ -64,17 +64,36 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
 #[gpui::test]
 fn each_rings_card_shows_only_its_own_account_and_no_ring_carries_a_dot(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
-    // Claude · Max is on pace to run out, Claude · $20 is used up, Codex lasts: their arcs say so,
-    // with no dot on any ring.
-    assert!(shown(cx, "ring-0") && shown(cx, "ring-1") && shown(cx, "ring-2"));
+    // Claude's two accounts (Max on pace to run out, $20 used up), Codex lasting, and
+    // Antigravity's many: their arcs say so, with no dot on any ring.
+    assert!(shown(cx, "ring-0") && shown(cx, "ring-1") && shown(cx, "ring-2") && !shown(cx, "ring-3"));
     assert!(!shown(cx, "ring-0-dot") && !shown(cx, "ring-1-dot") && !shown(cx, "ring-2-dot"));
 
-    rest_on(cx, "ring-0");
-    assert!(shown(cx, "card-claude-Max-line-five_hour") && shown(cx, "card-claude-Max-line-seven_day"));
-    assert!(!shown(cx, "card-claude-$20-line-five_hour"), "nothing of Claude · $20 on Claude · Max's card");
+    rest_on(cx, "ring-1");
+    assert!(shown(cx, "card-codex-line-primary") && shown(cx, "card-codex-line-secondary"));
+    assert!(!shown(cx, "card-claude-Max-line-five_hour"), "nothing of Claude on Codex's card");
     // 5-hour first, then Weekly.
-    assert!(bounds(cx, "card-claude-Max-line-five_hour").unwrap().top() < bounds(cx, "card-claude-Max-line-seven_day").unwrap().top());
-    assert!(!shown(cx, "ring-card-resets"), "Claude · Max has no reset to use");
+    assert!(bounds(cx, "card-codex-line-primary").unwrap().top() < bounds(cx, "card-codex-line-secondary").unwrap().top());
+}
+
+/// The user, looking at the rail (#5076): "why is the claude accounts listed seperately? shouldnt it
+/// be grouped together like agy". Two accounts are one ring, drawn as an agent's many are: their
+/// count beside it, the one closest to its limit leading, each in the card's strip.
+#[gpui::test]
+fn an_agents_two_accounts_are_one_ring_with_both_in_its_card(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
+    assert!(shown(cx, "ring-0-count"), "its count beside it, as Antigravity's many");
+    rest_on(cx, "ring-0");
+    assert!(shown(cx, "ring-card-aside"), "how many are fine");
+    assert!(shown(cx, "ring-strip-0") && shown(cx, "ring-strip-1") && !shown(cx, "ring-strip-2"));
+    // The used-up $20 in full, as closest to its limit; resting on Max shows Max instead.
+    assert!(shown(cx, "card-claude-$20-line-five_hour") && !shown(cx, "card-claude-Max-line-five_hour"));
+    assert!(!shown(cx, "ring-card-resets"), "Claude has no reset to use");
+    let max = bounds(cx, "ring-strip-1").unwrap().center();
+    cx.simulate_mouse_move(max, None, Modifiers::default());
+    cx.run_until_parked();
+    assert!(shown(cx, "card-claude-Max-line-five_hour") && shown(cx, "card-claude-Max-line-seven_day"));
+    assert!(!shown(cx, "card-claude-$20-line-five_hour"));
 }
 
 /// The user's card (#977): "Use a reset" asked in a popover half over the card, and pressing its
@@ -84,7 +103,7 @@ fn each_rings_card_shows_only_its_own_account_and_no_ring_carries_a_dot(cx: &mut
 #[gpui::test]
 fn use_a_reset_asks_in_place_in_the_card_then_uses_it_and_the_card_says_so(cx: &mut TestAppContext) {
     let (stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
-    rest_on(cx, "ring-2");
+    rest_on(cx, "ring-1");
     let footer = bounds(cx, "ring-card-resets").expect("Codex's resets, below its windows");
     assert!(footer.top() >= bounds(cx, "card-codex-line-secondary").unwrap().bottom(), "below the windows");
     assert!(shown(cx, "ring-card-resets-2 resets left"));
@@ -116,7 +135,7 @@ fn use_a_reset_asks_in_place_in_the_card_then_uses_it_and_the_card_says_so(cx: &
 #[gpui::test]
 fn cancel_closes_the_confirm_and_uses_nothing(cx: &mut TestAppContext) {
     let (stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
-    rest_on(cx, "ring-2");
+    rest_on(cx, "ring-1");
     click(cx, "ring-card-use-reset");
     click(cx, "ring-card-confirm-cancel");
     assert!(!shown(cx, "ring-card-confirm"));
@@ -136,9 +155,9 @@ fn no_reset_offered_means_no_footer(cx: &mut TestAppContext) {
 #[gpui::test]
 fn an_agents_many_accounts_are_one_ring_and_its_card_shows_each_in_a_strip(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
-    // Two Claude, Codex, and Antigravity's twenty as one ring with their count.
-    assert!(shown(cx, "ring-3") && shown(cx, "ring-3-count") && !shown(cx, "ring-4"));
-    rest_on(cx, "ring-3");
+    // Claude's two, Codex, and Antigravity's twenty as one ring with their count.
+    assert!(shown(cx, "ring-2") && shown(cx, "ring-2-count") && !shown(cx, "ring-3"));
+    rest_on(cx, "ring-2");
     assert!(shown(cx, "ring-card-aside"), "how many are fine");
     assert!((0..20).all(|ix| shown(cx, &format!("ring-strip-{ix}"))) && !shown(cx, "ring-strip-20"));
     // The one in use in full; resting on another shows that one instead.

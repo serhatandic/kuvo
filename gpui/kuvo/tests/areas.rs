@@ -454,8 +454,8 @@ fn settle_entry_motion(cx: &mut VisualTestContext) {
     }
 }
 
-/// Resting on a ring opens its card to the ring's right, raised to fit in a short window. The rings
-/// below remain in view. The card captures clicks, stays open as the pointer enters it, and closes
+/// Resting on a ring opens its card to the ring's right, raised to fit in a short window. What's
+/// below it ("+N") remains in view. The card captures clicks, stays open as the pointer enters it, and closes
 /// when the pointer leaves both the ring and card.
 #[gpui::test]
 fn a_rings_card_opens_to_its_right_and_takes_its_own_clicks(cx: &mut TestAppContext) {
@@ -465,7 +465,9 @@ fn a_rings_card_opens_to_its_right_and_takes_its_own_clicks(cx: &mut TestAppCont
     cx.simulate_resize(size(px(1000.), px(560.)));
     cx.run_until_parked();
     let ring = bounds(cx, "ring-0").unwrap();
-    let below = bounds(cx, "ring-1").unwrap();
+    // (Room for one ring here: the rest are behind "+N", under it.)
+    assert!(bounds(cx, "ring-1").is_none());
+    let below = bounds(cx, "more-rings").unwrap();
     cx.simulate_mouse_move(ring.center(), None, Modifiers::default());
     cx.run_until_parked();
     assert!(bounds(cx, "ring-card").is_none(), "not before the pointer rests");
@@ -476,7 +478,7 @@ fn a_rings_card_opens_to_its_right_and_takes_its_own_clicks(cx: &mut TestAppCont
     assert!(card.left() >= ring.right() - px(0.5), "to the ring's right: {card:?} beside {ring:?}");
     assert!(ring.top() + card.size.height > px(560.), "top alignment would cut off the card");
     assert!((card.bottom() - ring.bottom()).abs() < px(1.), "raised to the ring's bottom edge: {card:?} beside {ring:?}");
-    assert!(card.left() >= below.right() - px(0.5), "the ring below stays in view");
+    assert!(card.left() >= below.right() - px(0.5), "the \"+N\" below stays in view");
 
     // Onto the card: it stays open. A click on it reaches nothing under it (a section of Settings).
     let sections = ["general", "appearance", "notifications", "updates"];
@@ -1062,10 +1064,13 @@ fn compact_sidebar_width_leaves_room_for_the_conversation_with_both_panes(cx: &m
     click(cx, "session-project-ses_signup");
     drag_sidebar(cx, 400.);
     click(cx, "toggle-panel");
-    cx.simulate_resize(size(px(820.), px(800.)));
+    // (Narrow enough that the sidebar gives way for the panel to stay beside the conversation; a
+    // window narrower still shows the panel as a sheet over it.)
+    cx.simulate_resize(size(px(1000.), px(800.)));
     cx.run_until_parked();
     assert!(bounds(cx, "area-sidebar").is_some());
     assert!(bounds(cx, "panel-edge").is_some());
+    assert!(resizable_sidebar_width(cx) < px(440.), "the sidebar gives way");
     assert!(bounds(cx, "workspace-content").unwrap().size.width >= px(360.));
     drag_sidebar(cx, 100.);
     assert!(bounds(cx, "workspace-content").unwrap().size.width >= px(360.));
@@ -1164,3 +1169,4 @@ fn compact_sidebar_marks_remote_bot_changes(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(bounds(cx, "tooltip-Scout · Waiting for studio-mini").is_some());
 }
+

@@ -604,3 +604,44 @@ pub(super) fn cursor_extras_are_from_the_newest_successful_read_and_ended_plan_h
             .contains("its plan has ended")
     );
 }
+
+fn railed_row(id: &str, name: &str, left: f64, ringed: bool) -> Value {
+    let rings = if ringed {
+        json!({"short":{"used":1.0-left}})
+    } else {
+        json!({})
+    };
+    json!({"id":id,"agent":"claude","windows":[{"id":"five_hour"}],"boxes":[{"here":true}],"rings":rings,"card":{"title":format!("Claude · {name}"),"name":name,"tone":"calm","left":left}})
+}
+
+#[test]
+pub(super) fn an_agent_with_two_or_more_accounts_shares_one_ring_led_by_the_closest_to_its_limit() {
+    let one = rail(&[railed_row("a", "Work", 0.6, true)]);
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0]["rows"], json!(["a"]));
+    assert_eq!(one[0]["title"], "Claude · Work");
+    assert!(one[0].get("count").is_none() && one[0].get("strip").is_none());
+
+    for ids in [vec!["a", "b"], vec!["a", "b", "c"]] {
+        let rows = ids
+            .iter()
+            .enumerate()
+            .map(|(n, id)| railed_row(id, &format!("Account {n}"), [0.6, 0.1, 0.4][n], true))
+            .collect::<Vec<_>>();
+        let items = rail(&rows);
+        assert_eq!(items.len(), 1, "{} accounts share one ring", ids.len());
+        let item = &items[0];
+        assert_eq!(item["title"], "Claude");
+        assert_eq!(item["count"], ids.len());
+        assert_eq!(item["ring"], "b", "the ring is the account closest to its limit");
+        assert_eq!(item["selected"], "b");
+        let strip = item["strip"].as_array().unwrap();
+        assert_eq!(strip.len(), ids.len(), "the card lists every account");
+        assert_eq!(strip[0]["row"], "b");
+        assert_eq!(item["rows"].as_array().unwrap().len(), ids.len());
+    }
+
+    let unread = rail(&[railed_row("a", "Work", 0.1, false), railed_row("b", "Home", 0.5, true)]);
+    assert_eq!(unread[0]["ring"], "b", "an account with no ring yet doesn't lead it");
+    assert_eq!(unread[0]["strip"][0]["row"], "a");
+}

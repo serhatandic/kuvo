@@ -9,7 +9,7 @@
 //! word at a time, as the engine streams one. Tests use [`Replies::Never`], so nothing happens on a
 //! clock, and read what was sent with [`StandIn::seen`].
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, Read};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -107,6 +107,8 @@ struct State {
     /// It's from before it took the release its app carries the moment its work ended, saying how
     /// that stands itself (no `computers.update.here`): the app brings it up with its installer.
     before_update_here: bool,
+    /// Conversations its list knows as the coding agents' (`place: agents`), not its engine's.
+    agent_sessions: BTreeSet<String>,
     sessions_down: bool,
     sessions: BTreeMap<String, Value>,
     projects: BTreeMap<String, Value>,
@@ -129,6 +131,8 @@ struct State {
     seen: Vec<Seen>,
     /// Sends answered as an engine that's gone away answers them (`503`).
     sends_fail: bool,
+    /// What it says, refusing every message sent (a 4xx: asking again gives the same answer).
+    sends_refused: Option<String>,
     /// Files on its computer that `kuvo/file` serves, by path.
     files: HashMap<String, Vec<u8>>,
     /// Its copy of a message sent leaves out the files that came with it (a box that lost them).
@@ -800,6 +804,12 @@ impl StandIn {
         self.state().before_update_here = true;
     }
 
+    /// A conversation of the coding agents' (Claude Code, Codex…), as its list knows it: read
+    /// through the agents' bridge (`kuvo/agents/api/…`).
+    pub fn add_agent_session(&self, session: &str) {
+        self.state().agent_sessions.insert(session.to_owned());
+    }
+
     /// The release its app carries waits for it (`computers.update.here`): its own row says how
     /// (`waiting`, `updating`, `failed`) with Update Now, asked first while `working` sessions are
     /// at work on it.
@@ -1082,7 +1092,9 @@ impl StandIn {
     /// What `bot` is doing now, as its box says it (`bots.now`): those following the bots hear it.
     pub fn set_bot_now(&self, bot: &str, now: Value) {
         let mut state = self.state();
-        if let Some(listed) = state.bots.bots.iter_mut().find(|each| each["id"] == json!(bot)) {
+        // Its own, or one on another computer as that computer told this box.
+        let bots = &mut state.bots;
+        if let Some(listed) = bots.bots.iter_mut().chain(bots.elsewhere.iter_mut()).find(|each| each["id"] == json!(bot)) {
             listed["now"] = now;
         }
         state.sync_bots();
@@ -1091,6 +1103,16 @@ impl StandIn {
     /// A bot's schedule, as its computer says it on both routes.
     pub fn set_bot_wakes(&self, bot: &str, wakes: Vec<Value>, watches: Vec<Value>) {
         let mut state = self.state();
+        // One on another computer: its row carries what that computer told this box of them.
+        if let Some(there) = state.bots.elsewhere.iter_mut().find(|each| each["id"] == bot) {
+            // (As the box words it: with what it's doing there, idle unless told otherwise.)
+            if there.get("now").is_none_or(Value::is_null) {
+                there["now"] = json!({ "working": 0, "asking": 0, "state": "idle" });
+            }
+            there["wakes"] = wakes.first().map(|wake| wake["due"].clone()).unwrap_or_default();
+            state.sync_bots();
+            return;
+        }
         let Some(listed) = state.bots.bots.iter_mut().find(|each| each["id"] == bot) else { return };
         let session = listed["session"].as_str().expect("bot session").to_owned();
         listed["wakes"] = wakes.first().map(|wake| wake["due"].clone()).unwrap_or_default();
@@ -1393,9 +1415,17 @@ impl StandIn {
         self.state().messages.entry(session.to_owned()).or_default().push(message);
     }
 
-    /// From now on, messages sent go again (after `fail_sends`).
+    /// From now on, it turns every message sent down, in these words (`409`): each says Not sent,
+    /// with Retry and Edit, rather than waiting for it.
+    pub fn refuse_sends(&self, words: &str) {
+        self.state().sends_refused = Some(words.to_owned());
+    }
+
+    /// From now on, messages sent go again (after `fail_sends` or `refuse_sends`).
     pub fn sends_go(&self) {
-        self.state().sends_fail = false;
+        let mut state = self.state();
+        state.sends_fail = false;
+        state.sends_refused = None;
     }
 
     /// From now on, no model runs here (`kuvo/models/offered` says `starting: null`).
@@ -2365,7 +2395,8 @@ impl StandIn {
                 return answer(status, value);
             }
         }
-        if (method, route) == ("GET", "kuvo/artifacts") {
+        // (The setup's Outputs: here, the one computer's; `kuvo/artifacts` is a box's own.)
+        if method == "GET" && matches!(route, "kuvo/setup/outputs" | "kuvo/artifacts") {
             let session = query(path, "session").map(decoded).unwrap_or_default();
             return answer(200, json!({ "artifacts": state.outputs.get(&session).cloned().unwrap_or_default(), "next": null }));
         }
@@ -2676,7 +2707,8 @@ impl StandIn {
                     None => answer(400, json!({ "message": "That cursor isn't one this box gave. Read the list again." })),
                 }
             }
-            ("GET", ["kuvo", "search"]) => {
+            // (A box's own search, and the setup's: here, the one computer's.)
+            ("GET", ["kuvo", "search"] | ["kuvo", "setup", "search"]) => {
                 let Some(query) = query(path, "q").map(decoded).map(|q| q.replace('+', " ")).filter(|q| !q.trim().is_empty()) else {
                     return answer(400, json!({ "message": "Say what to search for: q=<words>." }));
                 };
@@ -3089,6 +3121,9 @@ impl StandIn {
                 if !state.sessions.contains_key(&session) {
                     return answer(404, json!({ "message": "There's no such session." }));
                 }
+                if let Some(words) = &state.sends_refused {
+                    return answer(409, json!({ "message": words }));
+                }
                 if state.sends_fail {
                     return answer(503, json!({ "message": "The engine isn't answering. Try again in a moment." }));
                 }
@@ -3189,6 +3224,9 @@ impl StandIn {
             ("GET", ["kuvo", "sessions", session, "location"]) => {
                 if state.sessions.contains_key(*session) {
                     return answer(200, json!({ "place": "engine", "running": state.running.contains(*session) }));
+                }
+                if state.agent_sessions.contains(*session) {
+                    return answer(200, json!({ "place": "agents", "running": false }));
                 }
                 // Another computer's, as the setup's lists say it: on that computer, as it stands.
                 let peers: Vec<(String, StandIn)> = state.peers.iter().map(|(key, peer)| (key.clone(), peer.clone())).collect();
@@ -3510,7 +3548,7 @@ impl Transport for StandIn {
         let followed = match parts.as_slice() {
             ["kuvo", "sessions", session, "asks", "events"] => Some((*session, Followed::Asks)),
             ["kuvo", "sessions", session, "queue", "events"] => Some((*session, Followed::Queue)),
-            ["kuvo", "artifacts", "events"] => output_session.as_deref().map(|session| (session, Followed::Outputs)),
+            ["kuvo", "setup", "outputs", "events"] => output_session.as_deref().map(|session| (session, Followed::Outputs)),
             ["kuvo", "wakes", session, "events"] => {
                 if self.state().down {
                     return Err(kuvo_box::Error::Unreachable("The computer is away.".into()));
