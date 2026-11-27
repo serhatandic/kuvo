@@ -3886,7 +3886,9 @@ fn main() -> anyhow::Result<()> {
     first_run_shots(&mut cx, &only, &out)?;
     launch_shots(&mut cx, &only, &out)?;
     home_shots(&mut cx, &only, &out)?;
-    dot_draft_shots(&mut cx, &only, &out)
+    dot_draft_shots(&mut cx, &only, &out)?;
+    dot_draft2_shots(&mut cx, &only, &out)?;
+    bots_icon_shots(&mut cx, &only, &out)
 }
 
 /// Quiet unread / needs-you dot drafts (Options A, B and C), each drawn on the real Bots and
@@ -3989,6 +3991,318 @@ fn dot_draft_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path
                     cx.remove_global::<DotDraft>();
                 });
             }
+        }
+    }
+    Ok(())
+}
+
+/// Round 2 Option B rail-dot refinements (`dot-draft2-*`): Codex-matched 8 px saturated blue dot,
+/// 2 px cutout ring, 8 px rail spacing and high-contrast filled selected icon, comparing tucked
+/// vs. tile-corner overlap and grey+blue vs. blue-only on the rail.
+fn dot_draft2_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
+    use kuvo::dot_draft::DotDraft;
+    use serde_json::json;
+
+    let cases: [(&str, DotDraft, &str); 5] = [
+        ("dot-draft2-tucked-bots", DotDraft::OptionB2Tucked, "bots"),
+        ("dot-draft2-tucked-sessions", DotDraft::OptionB2Tucked, "sessions"),
+        ("dot-draft2-corner-bots", DotDraft::OptionB2Corner, "bots"),
+        ("dot-draft2-corner-sessions", DotDraft::OptionB2Corner, "sessions"),
+        ("dot-draft2-blue-rail", DotDraft::OptionB2BlueRail, "clean"),
+    ];
+
+    for (slug, draft, view) in cases {
+        if !only.is_empty() && !only.iter().any(|wanted| wanted == slug || wanted == "dot-draft2") {
+            continue;
+        }
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            cx.update(|cx| {
+                Theme::set_appearance(appearance, cx);
+                cx.set_global(draft);
+                use kuvo::yours::{Change, change};
+                change(Change::TextSize(kuvo::yours::TextSize::Default), cx);
+                change(Change::SidebarWidth(kuvo::sidebar::WIDTH), cx);
+            });
+            let stand_in = StandIn::at(Replies::Never, NOW);
+            stand_in.set_usage_sample(UsageSample::Cards);
+            stand_in.set_facts("ses_dark", |facts| {
+                facts["unread"] = json!(NOW - 8. * 60_000.);
+            });
+            if view == "bots" || view == "clean" {
+                stand_in.set_bot_now("bot_mira", json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 90_000. }));
+                stand_in.set_bot_now("bot_inbox", json!({ "working": 0, "asking": 1, "state": "needsYou", "since": NOW - 600_000. }));
+                stand_in.set_bot_now("bot_release", json!({ "working": 0, "asking": 0, "state": "done", "since": NOW - 300_000. }));
+                stand_in.set_bot_now("bot_docs", json!({ "working": 0, "asking": 0, "state": "idle", "since": NOW - 3_600_000. }));
+                for id in ["ses_limits", "ses_move"] {
+                    stand_in.set_facts(id, |facts| {
+                        if let Some(map) = facts.as_object_mut() {
+                            map.remove("asked");
+                        }
+                        facts["unread"] = json!(NOW - 15. * 60_000.);
+                    });
+                }
+            } else {
+                stand_in.set_bot_now("bot_mira", json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 90_000. }));
+                stand_in.set_bot_now("bot_inbox", json!({ "working": 0, "asking": 0, "state": "done", "since": NOW - 300_000. }));
+                stand_in.set_bot_now("bot_release", json!({ "working": 0, "asking": 0, "state": "idle", "since": NOW - 3_600_000. }));
+                stand_in.set_bot_now("bot_docs", json!({ "working": 0, "asking": 0, "state": "idle", "since": NOW - 3_600_000. }));
+                let mut second = kuvo::stand_in::redis_permission();
+                second["id"] = json!("per_push");
+                stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission(), second]);
+            }
+            let client = BoxClient::new(stand_in.clone());
+            let window = cx.open_window(size(px(960.), px(820.)), |window, cx| {
+                cx.new(|cx| Workspace::new(client, false, window, cx))
+            })?;
+            let any = window.into();
+            cx.update_window(any, |root, window, cx| {
+                let workspace = root.downcast::<Workspace>().expect("the workspace");
+                workspace.update(cx, |workspace, cx| {
+                    workspace.set_now(NOW, cx);
+                    workspace.set_sky_hour(12., cx);
+                    workspace.read_at_once(cx);
+                    kuvo::yours::change(kuvo::yours::Change::QueueOpened("here".into(), NOW, 99), cx);
+                    if view == "bots" {
+                        workspace.show_area(Area::Bots, window, cx);
+                    } else if view == "clean" {
+                        workspace.show_area(Area::Bots, window, cx);
+                        workspace.show_area(Area::Queue, window, cx);
+                    } else {
+                        workspace.show_area(Area::Bots, window, cx);
+                        workspace.show_area(Area::Sessions, window, cx);
+                        workspace.open_read_at_once("ses_signup", window, cx);
+                    }
+                });
+            })?;
+            cx.run_until_parked();
+            cx.advance_clock(kuvo_ui::motion::MotionDuration::Fast.duration());
+            cx.update_window(any, |_, window, _| window.refresh())?;
+            cx.run_until_parked();
+            let image = cx.capture_screenshot(any)?;
+            let name = format!("{slug}-{}.png", if appearance.is_dark() { "dark" } else { "light" });
+            image.save(out.join(&name))?;
+            println!("{name}: {}x{}", image.width(), image.height());
+            cx.update_window(any, |_, window, _| window.remove_window())?;
+            cx.run_until_parked();
+            cx.update(|cx| {
+                cx.remove_global::<DotDraft>();
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Four Bots rail icon alternatives (`bots-icon-*`): each drawn on the real rail (selected and
+/// unselected, light and dark) next to the existing icons, plus one side-by-side large sheet.
+fn bots_icon_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
+    use gpui::{IntoElement, ParentElement, Render, Styled, div, prelude::FluentBuilder as _, svg};
+    use kuvo::dot_draft::{BotsIconDraft, DotDraft, DotKind, rail_dot};
+    use kuvo_ui::{ActiveTheme, Icon, IconSize, TypeSize, theme::space};
+    use serde_json::json;
+
+    let alts = [
+        ("1", "Twin Sparkles", "Autonomous helpers", BotsIconDraft::Alt1),
+        ("2", "Helper & Spark", "Person with a small spark", BotsIconDraft::Alt2),
+        ("3", "Kuvo Buddy", "Abstract squircle face", BotsIconDraft::Alt3),
+        ("4", "Crew Bubbles", "Two bubbles with a spark", BotsIconDraft::Alt4),
+    ];
+
+    for (num, _title, _subtitle, alt) in alts {
+        for (state, area) in [("selected", Area::Bots), ("unselected", Area::Sessions)] {
+            let slug = format!("bots-icon-{num}-{state}");
+            if !only.is_empty() && !only.iter().any(|wanted| wanted == &slug || wanted == "bots-icon") {
+                continue;
+            }
+            for appearance in [Appearance::Light, Appearance::Dark] {
+                cx.update(|cx| {
+                    Theme::set_appearance(appearance, cx);
+                    cx.set_global(DotDraft::OptionB2Tucked);
+                    cx.set_global(alt);
+                    use kuvo::yours::{Change, change};
+                    change(Change::TextSize(kuvo::yours::TextSize::Default), cx);
+                    change(Change::SidebarWidth(kuvo::sidebar::WIDTH), cx);
+                });
+                let stand_in = StandIn::at(Replies::Never, NOW);
+                stand_in.set_usage_sample(UsageSample::Cards);
+                stand_in.set_bot_now("bot_mira", json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 90_000. }));
+                stand_in.set_bot_now("bot_inbox", json!({ "working": 0, "asking": 1, "state": "needsYou", "since": NOW - 600_000. }));
+                stand_in.set_bot_now("bot_release", json!({ "working": 0, "asking": 0, "state": "done", "since": NOW - 300_000. }));
+                stand_in.set_bot_now("bot_docs", json!({ "working": 0, "asking": 0, "state": "idle", "since": NOW - 3_600_000. }));
+                if area == Area::Bots {
+                    for id in ["ses_limits", "ses_move"] {
+                        stand_in.set_facts(id, |facts| {
+                            if let Some(map) = facts.as_object_mut() {
+                                map.remove("asked");
+                            }
+                            facts["unread"] = json!(NOW - 15. * 60_000.);
+                        });
+                    }
+                }
+                let client = BoxClient::new(stand_in.clone());
+                let window = cx.open_window(size(px(360.), px(680.)), |window, cx| {
+                    cx.new(|cx| Workspace::new(client, false, window, cx))
+                })?;
+                let any = window.into();
+                cx.update_window(any, |root, window, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.set_now(NOW, cx);
+                        workspace.set_sky_hour(12., cx);
+                        workspace.read_at_once(cx);
+                        kuvo::yours::change(kuvo::yours::Change::QueueOpened("here".into(), NOW, 99), cx);
+                        workspace.show_area(Area::Bots, window, cx);
+                        if area == Area::Sessions {
+                            workspace.show_area(Area::Sessions, window, cx);
+                        }
+                    });
+                })?;
+                cx.run_until_parked();
+                cx.advance_clock(kuvo_ui::motion::MotionDuration::Fast.duration());
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+                let image = cx.capture_screenshot(any)?;
+                let name = format!("{slug}-{}.png", if appearance.is_dark() { "dark" } else { "light" });
+                image.save(out.join(&name))?;
+                println!("{name}: {}x{}", image.width(), image.height());
+                cx.update_window(any, |_, window, _| window.remove_window())?;
+                cx.run_until_parked();
+                cx.update(|cx| {
+                    cx.remove_global::<DotDraft>();
+                    cx.remove_global::<BotsIconDraft>();
+                });
+            }
+        }
+    }
+
+    // One large side-by-side comparison sheet (light and dark) with all 4 alternatives.
+    let sheet_slug = "bots-icon-sheet";
+    if only.is_empty() || only.iter().any(|wanted| wanted == sheet_slug || wanted == "bots-icon") {
+        struct IconSheet {
+            alts: [(&'static str, &'static str, &'static str, BotsIconDraft); 4],
+        }
+        impl Render for IconSheet {
+            fn render(&mut self, _window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let c = &cx.theme().colors;
+                let dark = cx.theme().appearance.is_dark();
+                let filled_ink = if dark { c.primary_hover } else { c.primary_pressed };
+                let cards = self.alts.into_iter().map(|(num, title, subtitle, alt)| {
+                    let tile = |selected: bool, dot: Option<DotKind>| {
+                        let icon = if selected { alt.filled() } else { alt.outline() };
+                        let color = if selected { filled_ink } else { c.icon };
+                        div()
+                            .relative()
+                            .size(px(36.))
+                            .rounded(px(10.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(selected, |t| t.bg(c.selected))
+                            .child(Icon::new(icon).size(IconSize::Rail).color(color))
+                            .when_some(dot, |t, kind| t.child(rail_dot(DotDraft::OptionB2Tucked, kind, selected, cx)))
+                    };
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(space::S3)
+                        .p(space::S4)
+                        .rounded(px(14.))
+                        .bg(c.surface)
+                        .border_1()
+                        .border_color(c.border)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(px(2.))
+                                .child(div().text_size(TypeSize::Body.size()).font_weight(gpui::FontWeight::MEDIUM).text_color(c.text).child(format!("{num}. {title}")))
+                                .child(div().text_size(TypeSize::Caption.size()).text_color(c.text_muted).child(subtitle)),
+                        )
+                        // Large outline + large filled side by side (56 px each)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(space::S4)
+                                .py(space::S2)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .gap(space::S1)
+                                        .child(svg().path(alt.outline().path_at(IconSize::Rail)).size(px(56.)).text_color(c.icon))
+                                        .child(div().text_size(TypeSize::Caption.size()).text_color(c.text_faint).child("Outline")),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .gap(space::S1)
+                                        .child(svg().path(alt.filled().path()).size(px(56.)).text_color(filled_ink))
+                                        .child(div().text_size(TypeSize::Caption.size()).text_color(c.text_faint).child("Filled")),
+                                ),
+                        )
+                        // 1:1 rail preview strip (unselected, selected, selected + dot)
+                        .child(
+                            div()
+                                .w_full()
+                                .pt(space::S2)
+                                .border_t_1()
+                                .border_color(c.border)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(space::S2)
+                                .bg(c.background)
+                                .py(space::S2)
+                                .rounded(px(10.))
+                                .child(tile(false, None))
+                                .child(tile(true, None))
+                                .child(tile(true, Some(DotKind::NeedsYou))),
+                        )
+                });
+                div()
+                    .size_full()
+                    .bg(c.background)
+                    .p(space::S5)
+                    .flex()
+                    .flex_col()
+                    .gap(space::S4)
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .justify_between()
+                            .child(div().text_size(px(16.)).font_weight(gpui::FontWeight::MEDIUM).text_color(c.text).child("Bots rail icon alternatives"))
+                            .child(div().text_size(TypeSize::Caption.size()).text_color(c.text_muted).child("Large (56 px) + 1:1 rail tiles (rest / selected / dot)")),
+                    )
+                    .child(div().flex().flex_row().gap(space::S3).children(cards))
+            }
+        }
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            cx.update(|cx| {
+                Theme::set_appearance(appearance, cx);
+                cx.set_global(DotDraft::OptionB2Tucked);
+            });
+            let window = cx.open_window(size(px(860.), px(320.)), |_window, cx| {
+                cx.new(|_| IconSheet { alts })
+            })?;
+            let any = window.into();
+            cx.run_until_parked();
+            let image = cx.capture_screenshot(any)?;
+            let name = format!("{sheet_slug}-{}.png", if appearance.is_dark() { "dark" } else { "light" });
+            image.save(out.join(&name))?;
+            println!("{name}: {}x{}", image.width(), image.height());
+            cx.update_window(any, |_, window, _| window.remove_window())?;
+            cx.run_until_parked();
+            cx.update(|cx| {
+                cx.remove_global::<DotDraft>();
+            });
         }
     }
     Ok(())
