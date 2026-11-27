@@ -23,7 +23,7 @@ use kuvo_box::follow::Followed;
 use kuvo_box::{BoxClient, BoxInfo, Listing, Where};
 use kuvo_ui::{
     ActiveTheme, StyledType, TextField, TextFieldEvent, TypeSize,
-    menu::Menu,
+    menu::{Menu, PopoverMenuHandle},
     theme::radius,
 };
 
@@ -372,6 +372,15 @@ pub struct Workspace {
     area: Area,
     areas: Vec<(Area, Entity<AreaView>)>,
     rings: Entity<Rings>,
+    /// What the Help menu and What's New show, as the box says (`kuvo/help`), once it's said;
+    /// whether that's being asked now; the Help menu, when it's open; What's New's sheet, when
+    /// it's up, and whether it takes the keyboard as it's next drawn.
+    help: Option<kuvo_box::help::Help>,
+    help_asking: bool,
+    help_menu: PopoverMenuHandle,
+    whats_new: bool,
+    whats_new_focus: FocusHandle,
+    focus_whats_new: bool,
     /// The bot's conversation last opened in Bots (kept while its page shows), and whether it's
     /// what Bots shows now.
     bot_chat: Option<BotChat>,
@@ -635,6 +644,12 @@ impl Workspace {
             library,
             marketplace,
             rings,
+            help: None,
+            help_asking: false,
+            help_menu: PopoverMenuHandle::default(),
+            whats_new: false,
+            whats_new_focus: cx.focus_handle(),
+            focus_whats_new: false,
             bot_chat: None,
             in_bot_chat: false,
             groups_on_screen: false,
@@ -795,6 +810,7 @@ impl Workspace {
             self.welcome = Welcome::Unknown;
             self.ask_welcomed(cx);
         }
+        self.ask_help(cx);
     }
 
     /// Opens `session` and reads it at once, on this thread (shots and tests, against a stand-in).
@@ -912,6 +928,7 @@ impl Workspace {
         }
         if self.box_state == BoxState::Connected {
             self.ask_welcomed(cx);
+            self.ask_help(cx);
         }
     }
 
@@ -4521,6 +4538,17 @@ impl Render for Workspace {
         {
             settings.update(cx, |settings, _| settings.hidden());
         }
+        // What's New, over the window once the first run is behind you; it takes the keyboard as
+        // it comes up, so Esc puts it away.
+        let whats_new = match &self.help {
+            Some(help) if self.whats_new && matches!(self.welcome, Welcome::Had) => {
+                if std::mem::take(&mut self.focus_whats_new) {
+                    window.focus(&self.whats_new_focus, cx);
+                }
+                Some(crate::help::whats_new(help, &self.whats_new_focus, cx))
+            }
+            _ => None,
+        };
         let theme = cx.theme().clone();
         let c = &theme.colors;
         let viewport = window.viewport_size().width;
@@ -4739,7 +4767,10 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowAccounts, window, cx| this.show_setting(&crate::settings::box_key("", "accounts"), window, cx)))
             .on_action(cx.listener(|this, _: &Back, window, cx| this.go_back(window, cx)))
             .on_action(cx.listener(|this, _: &Forward, window, cx| this.go_forward(window, cx)))
-            .on_action(|_: &OpenHelp, _, cx| cx.open_url(crate::area::HELP))
+            .on_action(cx.listener(|this, _: &OpenHelp, _, cx| {
+                let docs = this.help.as_ref().map_or(crate::area::HELP, |help| help.links.docs.as_str());
+                cx.open_url(docs);
+            }))
             // A drag of the panel's edge, wherever the pointer goes meanwhile.
             .when(self.resizing.is_some(), |d| {
                 d.cursor_col_resize()
@@ -4812,6 +4843,97 @@ impl Render for Workspace {
             .children(self.create_project.as_ref().map(|(sheet, _)| sheet.clone()))
             .child(self.moves.clone())
             .child(self.image_viewer.clone())
+            .children(whats_new)
+    }
+}
+
+// MARK: Help
+
+impl Workspace {
+    /// What the Help menu shows, once the box has said.
+    pub fn help(&self) -> Option<&kuvo_box::help::Help> {
+        self.help.as_ref()
+    }
+
+    pub fn help_menu(&self) -> &PopoverMenuHandle {
+        &self.help_menu
+    }
+
+    /// The rail's Help: opens its menu, or closes it.
+    pub fn toggle_help_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.help_menu.is_open() {
+            self.help_menu.close(window, cx);
+        } else {
+            let menu = crate::help::menu(self.help.as_ref(), cx.entity().downgrade(), cx);
+            self.help_menu.open(menu, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Asks the box what Help shows, once it's reached; What's New comes up by itself where the
+    /// box says it's due (once after an update). A box that can't say yet (or has no Help, an
+    /// older one) leaves the menu its own items until it's reached again.
+    fn ask_help(&mut self, cx: &mut Context<Self>) {
+        if self.help.is_some() || self.help_asking {
+            return;
+        }
+        let client = self.client.clone();
+        if !self.live {
+            let said = client.help();
+            self.take_help(said, cx);
+            return;
+        }
+        self.help_asking = true;
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let said = cx.background_executor().spawn(async move { client.help() }).await;
+            this.update(cx, |this, cx| {
+                this.help_asking = false;
+                this.take_help(said, cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn take_help(&mut self, said: kuvo_box::Result<kuvo_box::help::Help>, cx: &mut Context<Self>) {
+        match said {
+            Ok(help) => {
+                let due = help.news.show;
+                self.help = Some(help);
+                if due {
+                    self.show_whats_new(cx);
+                }
+            }
+            Err(error) => kuvo_box::link::log::note(format!("Help isn't available yet: {error}")),
+        }
+        cx.notify();
+    }
+
+    /// Shows What's New over the window, and tells the box it was shown for this version.
+    pub fn show_whats_new(&mut self, cx: &mut Context<Self>) {
+        let Some(help) = &self.help else { return };
+        self.whats_new = true;
+        self.focus_whats_new = true;
+        if help.news.show {
+            let (client, version) = (self.client.clone(), help.version.clone());
+            let seen = cx.background_executor().spawn(async move { client.help_seen(&version) });
+            self.tasks.push(cx.spawn(async move |this, cx| {
+                let said = seen.await;
+                this.update(cx, |this, cx| match said {
+                    Ok(help) => {
+                        this.help = Some(help);
+                        cx.notify();
+                    }
+                    Err(error) => kuvo_box::link::log::note(format!("What's New couldn't be marked shown: {error}")),
+                })
+                .ok();
+            }));
+        }
+        cx.notify();
+    }
+
+    pub fn close_whats_new(&mut self, cx: &mut Context<Self>) {
+        self.whats_new = false;
+        cx.notify();
     }
 }
 

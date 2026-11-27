@@ -140,6 +140,7 @@ export const FEATURES = [
   "groups.mentions",
   "groups.seats",
   "groups.task-title",
+  "help",
   "info",
   "integrations",
   "keys",

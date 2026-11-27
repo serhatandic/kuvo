@@ -237,6 +237,9 @@ fn bot_wake_list(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
 }
 
 const SCREENS: &[Screen] = &[
+    Screen { slug: "help-menu", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(help_menu) },
+    Screen { slug: "whats-new", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(whats_new) },
+    Screen { slug: "help-shortcuts", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_shortcuts) },
     Screen { slug: "bot-wake-row-waking", width: 1200., height: 800., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
     Screen { slug: "bot-wake-row-scheduled", width: 1200., height: 800., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
     Screen { slug: "bot-wake-badge-hover", width: 1200., height: 800., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
@@ -4414,3 +4417,6 @@ fn yours_panel(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
 }
 
 fn yours_shortcuts(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "yours/shortcuts", window, cx); }
+
+fn help_menu(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { w.toggle_help_menu(window, cx); }
+fn whats_new(w: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { w.show_whats_new(cx); }

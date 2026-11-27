@@ -1,0 +1,21 @@
+{
+  "about": "The Help menu and What's New (kuvo/help): this computer's version, where the menu's links open, and the release's highlights from its changelog, never shown by itself on a first run.",
+  "scenarios": [
+    {
+      "name": "the menu's links and the release's highlights, never shown on a first run",
+      "steps": [
+        {
+          "send": "GET kuvo/help",
+          "why": "A first run takes this version as seen: What's New waits for an update.",
+          "expect": { "status": 200, "json": {
+            "version": "<string>",
+            "links": { "changelog": "<string>", "docs": "<string>", "feedback": { "<contains>": "issues/new?template=feedback.yml&environment=Kuvo" } },
+            "news": { "version": "<string>", "highlights": "<array>", "show": false }
+          } }
+        },
+        { "send": "POST kuvo/help/seen", "body": {}, "expect": { "status": 400, "json": { "message": "<string>" } } },
+        { "send": "POST kuvo/help/seen", "body": { "version": "0.0.1" }, "expect": { "status": 200, "json": { "news": { "show": false } } } }
+      ]
+    }
+  ]
+}

@@ -8,7 +8,7 @@ use kuvo_ui::anchor::{Placement, Popover};
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, Hsla, InteractiveElement, IntoElement, LineCap, ParentElement, PathBuilder, PathStyle, Pixels, Render, SharedString,
+    AnyElement, App, Context, Hsla, InteractiveElement, IntoElement, LineCap, MouseButton, ParentElement, PathBuilder, PathStyle, Pixels, Render, SharedString,
     StatefulInteractiveElement, StrokeOptions, Styled, Task, Window, canvas, div, point, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::areas::{Account, BotState, Waiting, Card, CardLine, CardResets, CardTone, CardWord, Level, RailItem, UsageSnapshot};
@@ -22,7 +22,7 @@ use kuvo_ui::{
 };
 
 use crate::dots::Dot;
-use crate::area::{Area, OpenHelp, ShowAccounts, ShowUsage, UsageFilter};
+use crate::area::{Area, ShowAccounts, ShowUsage, UsageFilter};
 use crate::time;
 use crate::workspace::Workspace;
 
@@ -79,13 +79,31 @@ pub fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement 
         .children(top)
         .child(div().flex_1())
         .child(workspace.rings().clone())
-        .child(
-            button("rail-help", IconName::Question, false, None, cx)
-                .tooltip(|_, cx| Tooltip::new("Help").build(cx))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenHelp), cx)),
-        )
-        .child(area_button(Area::Settings, open == Area::Settings, None, cx))
+        .child(foot(workspace, open, cx))
         .into_any_element()
+}
+
+/// Help and Settings, with Help's menu opening beside them, its foot level with theirs.
+fn foot(workspace: &Workspace, open: Area, cx: &mut Context<Workspace>) -> impl IntoElement {
+    let menu = workspace.help_menu().clone();
+    let help = button("rail-help", IconName::Question, menu.is_open(), None, cx)
+        .when(!menu.is_open(), |d| d.tooltip(|_, cx| Tooltip::new("Help").build(cx)))
+        // (On the press, as a dropdown's trigger: a press while it's open closes it, rather than
+        // closing on the press and opening again on the release.)
+        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+            window.prevent_default();
+            this.toggle_help_menu(window, cx);
+            cx.stop_propagation();
+        }));
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(space::S1_5)
+        .child(help)
+        .child(area_button(Area::Settings, open == Area::Settings, None, cx))
+        .children(crate::help::menu_popover(&menu))
 }
 
 /// An area's dot: blue where something waits on you there, as the box counts it (`kuvo/waiting`);

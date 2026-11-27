@@ -1,7 +1,7 @@
 blank_issues_enabled: false
 contact_links:
   - name: Report a security vulnerability
-    url: https://github.com/serhatandic/kuvo-code/security/advisories/new
+    url: https://github.com/serhatandic/kuvo/security/advisories/new
     about: Send security reports privately instead of opening a public issue.
   - name: Documentation
     url: https://kuvo.run/code/docs/
