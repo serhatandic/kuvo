@@ -3,6 +3,7 @@ const areas = new Map([
   ["app-routes", "./app-routes.test.mjs"],
   ["permissions", "./permissions.test.mjs"],
   ["mentions", "./mentions.test.mjs"],
+  ["subagents-panel", "./subagents-panel.test.mjs"],
   ["resident", "./resident.test.mjs"],
   ["peers", "./peers.test.mjs"],
   ["removal", "./removal.test.mjs"],

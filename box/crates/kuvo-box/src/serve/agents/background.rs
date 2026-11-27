@@ -3,6 +3,8 @@
 //! keeps what it has going (the coding agents here as `bridge`); and what a command a coding agent
 //! left running printed, read through the agents and cut here, so no client reads or cuts it.
 
+mod subagents;
+
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
     collections::BTreeMap,
@@ -19,6 +21,8 @@ use kuvo_protocol::routes::{
     get_kuvo_work_background_session_commands_id_output as output,
     get_kuvo_work_background_session_commands_id_output_events as output_events,
     get_kuvo_work_background_session_events as one_events,
+    get_kuvo_work_subagents_session as panel,
+    get_kuvo_work_subagents_session_events as panel_events,
 };
 use super::typed;
 use kuvo_server::{Access, JsonLine, Registry, RouteReply};
@@ -269,42 +273,44 @@ fn decoded(value: Option<&str>) -> String {
 }
 
 /// Re-read only on the work file or facts it uses changing, or when an actual row ages out.
-fn followed<F>(
+fn followed<F, T>(
     background: &Background,
     file: PathBuf,
     mut listed: Option<Listed>,
+    activity: bool,
     mut read: F,
     cancel: tokio_util::sync::CancellationToken,
-) -> impl futures_core::Stream<Item = std::io::Result<Value>> + Send + 'static
+) -> impl futures_core::Stream<Item = std::io::Result<T>> + Send + 'static
 where
-    F: FnMut() -> (Value, Option<u64>) + Send + 'static,
+    F: FnMut() -> std::io::Result<(T, Option<u64>)> + Send + 'static,
+    T: Clone + PartialEq + Send + 'static,
 {
     let mut changes = background.changes();
     let hub = kuvo_os::watch::WatchHub::default();
     let mut files = kuvo_os::watch::FileSet::new(hub.clone());
     files.set_files(vec![file]);
     let mut bots = kuvo_os::watch::FileSet::new(hub);
-    if let Some(listed) = &listed { bots.set_child_files(listed.bots.clone(), ["bot.json", "session"]); }
+    if activity && let Some(listed) = &listed { bots.set_child_files(listed.bots.clone(), ["bot.json", "session"]); }
     async_stream::try_stream! {
-        let mut previous: Option<Value> = None;
+        let mut previous: Option<T> = None;
         loop {
-            let (value, age) = read();
+            let (value, age) = read()?;
             if previous.as_ref() != Some(&value) {
                 previous = Some(value.clone());
                 yield value;
             }
-            let activity = listed.as_ref().and_then(|listed| {
+            let activity_due = listed.as_ref().filter(|_| activity).and_then(|listed| {
                 let peer_now = listed.peers.now();
                 listed.peers.view().next_activity_change(peer_now)
                     .map(|at| now().saturating_add(at.saturating_sub(peer_now).max(0) as u64))
             });
-            let due = age.into_iter().chain(activity).min();
+            let due = age.into_iter().chain(activity_due).min();
             tokio::select! {
                 () = cancel.cancelled() => break,
                 changed = changes.changed() => if changed.is_err() { break; },
                 _ = files.changed() => {},
-                _ = bots.changed(), if listed.is_some() => {},
-                live = listed_change(&mut listed) => if !live { break; },
+                _ = bots.changed(), if activity && listed.is_some() => {},
+                live = listed_change(&mut listed, activity) => if !live { break; },
                 _ = async {
                     match due {
                         Some(at) => timer_fires::sleep(Timer::AgentBackground, Duration::from_millis(at.saturating_sub(now()).max(1))).await,
@@ -316,11 +322,11 @@ where
     }
 }
 
-async fn listed_change(listed: &mut Option<Listed>) -> bool {
+async fn listed_change(listed: &mut Option<Listed>, activity: bool) -> bool {
     let Some(listed) = listed else { return std::future::pending().await; };
     tokio::select! {
         changed = listed.sessions.changed() => changed,
-        changed = listed.peers.changed() => changed.is_ok(),
+        changed = listed.peers.changed(), if activity => changed.is_ok(),
     }
 }
 
@@ -341,12 +347,12 @@ pub(in crate::serve) fn register(
         let (file, agents) = (here.clone(), agents.clone());
         async move {
             let lines = followed(
-                &agents, file.clone(), None,
+                &agents, file.clone(), None, false,
                 move || {
                     let value = read_list(&file, now());
                     let due = value["sessions"].as_object().into_iter().flat_map(|rows| rows.values())
                         .filter_map(|row| row["since"].as_u64()).map(|at| at.saturating_add(AT_WORK_LIMIT)).min();
-                    (value, due)
+                    Ok((value, due))
                 },
                 call.cancel.clone(),
             );
@@ -367,19 +373,41 @@ pub(in crate::serve) fn register(
             )?))
         }
     });
-    let (here, agents) = (file.clone(), background.clone());
+    let (here, agents, event_lists) = (file.clone(), background.clone(), listed.clone());
     routes.register::<one_events::Spec, _, _>(Access::Any, move |call| {
-        let (file, agents, listed) = (here.clone(), agents.clone(), listed.clone());
+        let (file, agents, listed) = (here.clone(), agents.clone(), event_lists.clone());
         async move {
             let session = decoded(call.param("session"));
             let lines = followed(
-                &agents, file.clone(), Some(listed.clone()),
-                move || (listed.session(&file, &session), None),
+                &agents, file.clone(), Some(listed.clone()), true,
+                move || Ok((listed.session(&file, &session), None)),
                 call.cancel.clone(),
             );
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
                 for await value in lines {
                     yield JsonLine::new(serde_json::from_value(value?)?)?;
+                }
+            }))
+        }
+    });
+    let (here, lists) = (file.clone(), listed.clone());
+    routes.register::<panel::Spec, _, _>(Access::Any, move |call| {
+        let (file, listed) = (here.clone(), lists.clone());
+        async move {
+            let session = decoded(call.param("session"));
+            Ok(RouteReply::json::<200>(listed.subagents(&file, &session).map_err(|error| kuvo_server::Refusal::new(http::StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?))
+        }
+    });
+    let (here, agents) = (file.clone(), background.clone());
+    routes.register::<panel_events::Spec, _, _>(Access::Any, move |call| {
+        let (file, agents, listed) = (here.clone(), agents.clone(), listed.clone());
+        async move {
+            let session = decoded(call.param("session"));
+            let lines = followed(&agents, file.clone(), Some(listed.clone()), false,
+                move || Ok((listed.subagents(&file, &session)?, None)), call.cancel.clone());
+            Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
+                for await value in lines {
+                    yield JsonLine::new(value?)?;
                 }
             }))
         }
