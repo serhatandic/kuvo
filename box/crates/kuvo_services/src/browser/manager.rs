@@ -1095,16 +1095,15 @@ fn append_history(folder: &Path, line: Value) {
     if prior > 4 * 1024 * 1024 {
         return;
     }
-    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
-        if writeln!(file, "{line}").is_ok()
-            && prior <= 256 * 1024
-            && file.metadata().is_ok_and(|m| m.len() > 256 * 1024)
-        {
-            let folder = folder.to_owned();
-            tokio::task::spawn_blocking(move || {
-                let _ = super::history::fold_journal(&folder);
-            });
-        }
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path)
+        && writeln!(file, "{line}").is_ok()
+        && prior <= 256 * 1024
+        && file.metadata().is_ok_and(|m| m.len() > 256 * 1024)
+    {
+        let folder = folder.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let _ = super::history::fold_journal(&folder);
+        });
     }
 }
 
@@ -1280,7 +1279,7 @@ async fn manager(
             command=inbox.recv()=>match command {
                 Some(Command::Acquire(reply))=>{
                     if reply.is_closed(){continue;}
-                    if current.as_ref().is_some_and(|live|!live.pipe.running()){if let Some(old)=current.take(){old.stop().await;}}
+                    if current.as_ref().is_some_and(|live|!live.pipe.running())&& let Some(old)=current.take(){old.stop().await;}
                     if current.is_none(){
                         let launched=tokio::select!{()=stop.cancelled()=>break,result=Living::launch(home.clone(),config.clone(),engine.clone(),&installer,browser.asks.clone(),browser.events.clone())=>result};
                         match launched{Ok(live)=>{current=Some(live);generation+=1;users=0;tidy_at=Instant::now()+tab_interval;},Err(error)=>{let _=reply.send(Err(error));continue;}}

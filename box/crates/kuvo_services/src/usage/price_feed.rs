@@ -88,7 +88,7 @@ fn compact(source: Source, body: &Value) -> Result<Value, String> {
         }
     } else {
         let mut providers = root.iter().collect::<Vec<_>>();
-        providers.sort_by(|(a, _), (b, _)| a.cmp(b));
+        providers.sort_by_key(|(a, _)| *a);
         for (_, provider) in providers {
             let Some(items) = provider["models"].as_object() else {
                 continue;
@@ -197,10 +197,8 @@ impl Feeds {
                 }
             }
         }
-        if checked {
-            if let Ok(bytes) = serde_json::to_vec(&self.states) {
-                let _ = kuvo_store::files::write_secret(&self.folder.join("state.json"), &bytes);
-            }
+        if checked && let Ok(bytes) = serde_json::to_vec(&self.states) {
+            let _ = kuvo_store::files::write_secret(&self.folder.join("state.json"), &bytes);
         }
         changed
     }

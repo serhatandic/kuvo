@@ -215,7 +215,7 @@ pub(super) fn validate_version(
 }
 
 fn signature(key: &Key, file: File, generation: Generation, data: &str) -> String {
-    URL_SAFE_NO_PAD.encode(&*crypto::hmac(
+    URL_SAFE_NO_PAD.encode(*crypto::hmac(
         &**key,
         &[
             file.filename().as_bytes(),

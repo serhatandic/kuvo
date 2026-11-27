@@ -281,6 +281,7 @@ struct Row<'a> {
     #[serde(flatten)]
     detail: BTreeMap<&'static str, Value>,
 }
+#[allow(clippy::too_many_arguments)]
 async fn row<'a>(
     root: &Path,
     entry: &Entry<'a>,

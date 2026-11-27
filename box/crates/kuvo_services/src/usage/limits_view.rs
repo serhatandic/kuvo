@@ -292,21 +292,19 @@ pub(super) fn display(entry: &Entry, members: &[Member], now: u64) -> Value {
                 .unwrap_or(0);
             add(index, usage_title(w), w.used, w.read, w.resets_at);
         }
-        if let Some(b) = &entry.facts.balance {
-            if let Some(limit) = b.limit.filter(|n| *n > 0.) {
-                if let Some(index) = members
-                    .iter()
-                    .position(|m| m.entry.facts.balance.as_ref() == Some(b))
-                {
-                    add(
-                        index,
-                        "Credits".into(),
-                        1. - b.left / limit,
-                        members[index].entry.facts.meter_read().unwrap_or(0),
-                        None,
-                    );
-                }
-            }
+        if let Some(b) = &entry.facts.balance
+            && let Some(limit) = b.limit.filter(|n| *n > 0.)
+            && let Some(index) = members
+                .iter()
+                .position(|m| m.entry.facts.balance.as_ref() == Some(b))
+        {
+            add(
+                index,
+                "Credits".into(),
+                1. - b.left / limit,
+                members[index].entry.facts.meter_read().unwrap_or(0),
+                None,
+            );
         }
         for e in &entry.facts.extras {
             if let Extra::Capped {
@@ -316,21 +314,18 @@ pub(super) fn display(entry: &Entry, members: &[Member], now: u64) -> Value {
                 resets_at,
                 ..
             } = e
+                && *limit > 0.
+                && let Some(index) = members
+                    .iter()
+                    .position(|m| m.entry.facts.extras.contains(e))
             {
-                if *limit > 0. {
-                    if let Some(index) = members
-                        .iter()
-                        .position(|m| m.entry.facts.extras.contains(e))
-                    {
-                        add(
-                            index,
-                            name.clone(),
-                            amount / limit,
-                            members[index].entry.facts.meter_read().unwrap_or(0),
-                            *resets_at,
-                        );
-                    }
-                }
+                add(
+                    index,
+                    name.clone(),
+                    amount / limit,
+                    members[index].entry.facts.meter_read().unwrap_or(0),
+                    *resets_at,
+                );
             }
         }
     }

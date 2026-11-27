@@ -827,15 +827,14 @@ async fn watch_root(root: Root, hub: WatchHub, tx: tokio::sync::mpsc::Sender<Cha
                     if !send(&tx, Change::Scan(root.clone())).await {
                         return;
                     }
-                } else if !files.is_empty() {
-                    if !send(
+                } else if !files.is_empty()
+                    && !send(
                         &tx,
                         Change::Files(root.clone(), files.into_iter().collect()),
                     )
                     .await
-                    {
-                        return;
-                    }
+                {
+                    return;
                 }
             }
         } else {

@@ -181,6 +181,7 @@ pub fn known(db: &Connection, provider: &str, user: &str) -> Result<Option<i64>>
         .optional()?
         .flatten())
 }
+#[allow(clippy::too_many_arguments)]
 pub fn account(
     db: &Connection,
     provider: &str,

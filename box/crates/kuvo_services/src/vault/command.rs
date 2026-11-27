@@ -170,7 +170,7 @@ impl Resident {
                     None,
                 )?;
             }
-            let mut spawn = shell(environment, &folder, command)?;
+            let mut spawn = shell(environment, folder, command)?;
             spawn.stdout = Stdio::Pipe;
             spawn.stderr = Stdio::Pipe;
             Ok((spawn, scratch, hidden, credentials))
@@ -179,11 +179,10 @@ impl Resident {
         let output = tokio::task::spawn_blocking(move || {
             let _scratch = scratch;
             let outcome = run(spawn, &variables, Duration::from_secs_f64(seconds), &cancel);
-            let answer = match outcome {
+            match outcome {
                 Ok(ended) => ended.answer(&hidden, seconds),
                 Err(_) => Answer::failure("The vault command couldn't be started or read."),
-            };
-            answer
+            }
         })
         .await
         .map_err(|_| Error::refused(503, "The vault's command worker stopped."))?;

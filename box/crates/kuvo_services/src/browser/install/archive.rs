@@ -313,17 +313,16 @@ pub(super) fn package(file: &Path, bundle: &Path) -> io::Result<()> {
             let path = bundle.join("lib").join(name);
             if regular {
                 keep_file(&path, entry.data, 0o755)?;
-            } else if let Ok(destination) = std::str::from_utf8(entry.data) {
-                if safe_name(destination)
-                    && destination
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
-                {
-                    match link(Path::new(destination), &path) {
-                        Ok(()) => {}
-                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                        Err(e) => return Err(e),
-                    }
+            } else if let Ok(destination) = std::str::from_utf8(entry.data)
+                && safe_name(destination)
+                && destination
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+            {
+                match link(Path::new(destination), &path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(e),
                 }
             }
         } else if regular

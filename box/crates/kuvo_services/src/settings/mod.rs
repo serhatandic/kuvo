@@ -603,6 +603,7 @@ impl ArchiveHandle {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn register(
     routes: &mut Registry,
     home: PathBuf,

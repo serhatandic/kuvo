@@ -57,18 +57,18 @@ impl Service {
                     refusals: 0,
                     borrowed_until: None,
                 });
-            if entry.trails.is_empty() && entry.facts.checked.is_none() {
-                if let Some((facts, trails, order)) = self
+            if entry.trails.is_empty()
+                && entry.facts.checked.is_none()
+                && let Some((facts, trails, order)) = self
                     .legacy
                     .lock()
                     .expect("legacy plan readings")
                     .import(account, now)
-                {
-                    entry.facts = facts;
-                    entry.trails = trails;
-                    entry.window_order = order;
-                    imported = true;
-                }
+            {
+                entry.facts = facts;
+                entry.trails = trails;
+                entry.window_order = order;
+                imported = true;
             }
             // Cursor's stable maker identity is learned during the token exchange.
             // The same unchanged key keeps that identity between demand reads.
@@ -93,7 +93,7 @@ impl Service {
         let mut order = state
             .order
             .iter()
-            .filter(|id| state.entries.get(*id).is_some())
+            .filter(|id| state.entries.contains_key(*id))
             .cloned()
             .collect::<Vec<_>>();
         for account in accounts {
@@ -133,12 +133,12 @@ impl Service {
                 .get(id)
                 .is_none_or(|e| a.sign_in != e.account.sign_in || !same_sign_in(a, &e.account))
         });
-        if (imported || removed && self.file.exists()) && self.cache_error.is_none() {
-            if let Ok(bytes) = serde_json::to_vec(&*state) {
-                if let Err(error) = kuvo_store::files::write_secret(&self.file, &bytes) {
-                    eprintln!("Couldn't keep the current plan sign-ins: {error}");
-                }
-            }
+        if (imported || removed && self.file.exists())
+            && self.cache_error.is_none()
+            && let Ok(bytes) = serde_json::to_vec(&*state)
+            && let Err(error) = kuvo_store::files::write_secret(&self.file, &bytes)
+        {
+            eprintln!("Couldn't keep the current plan sign-ins: {error}");
         }
         self.publish(&state, now);
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
@@ -194,12 +194,12 @@ impl Service {
             .cloned()
             .collect::<std::collections::BTreeSet<_>>();
         state.order.retain(|id| keep.contains(id));
-        if self.file.exists() && self.cache_error.is_none() {
-            if let Ok(bytes) = serde_json::to_vec(&*state) {
-                if let Err(error) = kuvo_store::files::write_secret(&self.file, &bytes) {
-                    eprintln!("Couldn't keep the current engine plan sign-ins: {error}");
-                }
-            }
+        if self.file.exists()
+            && self.cache_error.is_none()
+            && let Ok(bytes) = serde_json::to_vec(&*state)
+            && let Err(error) = kuvo_store::files::write_secret(&self.file, &bytes)
+        {
+            eprintln!("Couldn't keep the current engine plan sign-ins: {error}");
         }
         self.publish(&state, now);
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
@@ -227,10 +227,12 @@ impl Service {
             return;
         }
         state.order = order;
-        if state.entries.len() < before && self.file.exists() && self.cache_error.is_none() {
-            if let Ok(bytes) = serde_json::to_vec(&*state) {
-                let _ = kuvo_store::files::write_secret(&self.file, &bytes);
-            }
+        if state.entries.len() < before
+            && self.file.exists()
+            && self.cache_error.is_none()
+            && let Ok(bytes) = serde_json::to_vec(&*state)
+        {
+            let _ = kuvo_store::files::write_secret(&self.file, &bytes);
         }
         self.publish(&state, now);
         self.changes.send_modify(|n| *n = n.wrapping_add(1));

@@ -212,7 +212,6 @@ impl Service {
                 );
             }
         }
-        drop(add);
         // Reconcile in observation order against the already accepted account window,
         // not by whichever computer's checked timestamp happened to be newest.
         let before = serde_json::to_vec(&book.groups).ok();
@@ -281,14 +280,13 @@ impl Service {
                 let unread = extras
                     .iter()
                     .position(|e| e["kind"] == "unreadable" && e["id"] == "resets");
-                if let Some(index) = unread {
-                    if let Some((_, extra, _, _)) = group
+                if let Some(index) = unread
+                    && let Some((_, extra, _, _)) = group
                         .reset_members
                         .iter()
                         .max_by_key(|(_, _, checked, _)| *checked)
-                    {
-                        extras[index] = serde_json::to_value(extra).unwrap_or_default();
-                    }
+                {
+                    extras[index] = serde_json::to_value(extra).unwrap_or_default();
                 }
                 if let Some(extra) = extras.iter_mut().find(|e| e["kind"] == "resets") {
                     let can = |(_, e, _, _): &&(

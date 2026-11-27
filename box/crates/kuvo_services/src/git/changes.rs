@@ -149,10 +149,9 @@ impl Comparison {
         .to_owned();
         if scope == Scope::Branch
             && let Some(base) = base.filter(|base| !base.is_empty() && !base.starts_with('-'))
+            && let Some(fork) = read(&root, &["merge-base", "HEAD", base]).await
         {
-            if let Some(fork) = read(&root, &["merge-base", "HEAD", base]).await {
-                against = fork.trim().to_owned();
-            }
+            against = fork.trim().to_owned();
         }
         Some(Self {
             root,

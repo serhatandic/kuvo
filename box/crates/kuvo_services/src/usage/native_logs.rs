@@ -731,26 +731,24 @@ pub fn read(file: &Path, kind: Kind, previous: &Cursor, since: i64) -> io::Resul
                                 .any(|mark| buf.windows(mark.len()).any(|w| w == *mark))
                     }
                 };
-                if keep {
-                    if let Ok(row) = serde_json::from_slice::<Value>(&buf) {
-                        if kind == Kind::Codex {
-                            limits.extend(codex_limits(&row));
-                        }
-                        let events = match kind {
-                            Kind::Claude => claude(&row),
-                            Kind::Grok => grok(&row),
-                            Kind::Antigravity => vec![],
-                            Kind::Codex if codex_usage => cursor.codex.line(&row),
-                            Kind::Codex => vec![],
-                        };
-                        let at = cursor.offset;
-                        observed.extend(
-                            events
-                                .into_iter()
-                                .filter(|e| e.at >= since)
-                                .map(|e| (at, e)),
-                        );
+                if keep && let Ok(row) = serde_json::from_slice::<Value>(&buf) {
+                    if kind == Kind::Codex {
+                        limits.extend(codex_limits(&row));
                     }
+                    let events = match kind {
+                        Kind::Claude => claude(&row),
+                        Kind::Grok => grok(&row),
+                        Kind::Antigravity => vec![],
+                        Kind::Codex if codex_usage => cursor.codex.line(&row),
+                        Kind::Codex => vec![],
+                    };
+                    let at = cursor.offset;
+                    observed.extend(
+                        events
+                            .into_iter()
+                            .filter(|e| e.at >= since)
+                            .map(|e| (at, e)),
+                    );
                 }
             }
             cursor.offset = position + n as u64;

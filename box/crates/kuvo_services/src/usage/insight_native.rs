@@ -51,13 +51,12 @@ impl Service {
                 if !matches!(result, Ok(Ok(()))) {
                     eprintln!("Couldn't fold native usage: {result:?}");
                 }
-                if pending.is_empty() {
-                    if !service
+                if pending.is_empty()
+                    && !service
                         .native_ready
                         .swap(true, std::sync::atomic::Ordering::AcqRel)
-                    {
-                        service.changed_index();
-                    }
+                {
+                    service.changed_index();
                 }
             }
         })
@@ -203,6 +202,7 @@ impl Service {
 
 /// Reconcile independently of the source transcript. A file notification can
 /// refine a completed portable step using only the saved metadata, not its words.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn reconcile_native_step(
     db: &Connection,
     seq: &mut u64,

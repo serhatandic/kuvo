@@ -33,8 +33,8 @@ impl Service {
                             .is_none_or(|old| window.read > old.current.read)
                 })
             });
-            if fresh {
-                if let Err(error) = self.observe_facts_inner(
+            if fresh
+                && let Err(error) = self.observe_facts_inner(
                     account.clone(),
                     vec![window],
                     None,
@@ -42,9 +42,9 @@ impl Service {
                     true,
                     false,
                     None,
-                ) {
-                    eprintln!("Couldn't keep logged plan limits: {error}");
-                }
+                )
+            {
+                eprintln!("Couldn't keep logged plan limits: {error}");
             }
         }
     }
@@ -116,6 +116,7 @@ impl Service {
     ) -> std::io::Result<()> {
         self.observe_facts_inner(account, vec![], Some(facts), now, true, true, None)
     }
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn observe_facts_inner(
         &self,
         account: Account,
@@ -165,17 +166,17 @@ impl Service {
             refusals: 0,
             borrowed_until: None,
         });
-        if entry.trails.is_empty() && entry.facts.checked.is_none() {
-            if let Some((facts, trails, order)) = self
+        if entry.trails.is_empty()
+            && entry.facts.checked.is_none()
+            && let Some((facts, trails, order)) = self
                 .legacy
                 .lock()
                 .expect("legacy plan readings")
                 .import(&account, now)
-            {
-                entry.facts = facts;
-                entry.trails = trails;
-                entry.window_order = order;
-            }
+        {
+            entry.facts = facts;
+            entry.trails = trails;
+            entry.window_order = order;
         }
         // All local sign-ins to the same maker account keep the same accepted window.
         // A turn reading of one must not create a second trail or second warning for it.

@@ -67,7 +67,7 @@ pub fn observe(db: &Connection, key: &str, record: &Record) -> Result<()> {
     }
     let n = |v: &serde_json::Value| {
         super::engine_readers::number(v)
-            .map(|n| n.max(0.).min(1e15))
+            .map(|n| if n.is_nan() { 0. } else { n.clamp(0., 1e15) })
             .unwrap_or(0.)
     };
     let usage = record.usage.as_ref().unwrap_or(&serde_json::Value::Null);

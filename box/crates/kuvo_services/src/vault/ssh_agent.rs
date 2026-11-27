@@ -250,11 +250,11 @@ impl Folder {
     fn listen(&self, note: &str) -> io::Result<Socket> {
         let prefix = digest(note.as_bytes());
         let random = crypto::random::<9>().map_err(io::Error::other)?;
-        let filename = format!("{}{}.sock", &prefix[..16], URL_SAFE_NO_PAD.encode(&*random));
+        let filename = format!("{}{}.sock", &prefix[..16], URL_SAFE_NO_PAD.encode(*random));
         let path = self.path.join(filename);
         let temporary = self
             .path
-            .join(format!(".{}", URL_SAFE_NO_PAD.encode(&*random)));
+            .join(format!(".{}", URL_SAFE_NO_PAD.encode(*random)));
         let listener = UnixListener::bind(&temporary)?;
         let install = (|| {
             fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))?;
@@ -438,10 +438,13 @@ impl Registration {
     }
 }
 
+/// Keys read from the vault, by item: the item's change stamp, and the key (none if it can't be read).
+type ReadKeys = HashMap<String, (u64, Option<Arc<Key>>)>;
+
 struct Source {
     caller: Registration,
     resident: Arc<Resident>,
-    keys: Mutex<HashMap<String, (u64, Option<Arc<Key>>)>>,
+    keys: Mutex<ReadKeys>,
     decisions: Arc<Mutex<Decisions>>,
 }
 

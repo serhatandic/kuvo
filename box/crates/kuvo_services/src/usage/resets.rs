@@ -261,6 +261,8 @@ struct Inner {
     journal: Result<Journal, String>,
     confirms: BTreeMap<String, Confirm>,
 }
+/// Answers awaited from other computers, by (computer, ask).
+type PendingAnswers = BTreeMap<(String, String), tokio::sync::oneshot::Sender<RemoteAnswer>>;
 #[derive(Clone)]
 pub struct Resets {
     limits: Service,
@@ -268,9 +270,7 @@ pub struct Resets {
     port: Arc<dyn Port>,
     inner: Arc<Mutex<Inner>>,
     transport: Option<Arc<dyn PeerTransport>>,
-    pending: Arc<
-        std::sync::Mutex<BTreeMap<(String, String), tokio::sync::oneshot::Sender<RemoteAnswer>>>,
-    >,
+    pending: Arc<std::sync::Mutex<PendingAnswers>>,
     remote_gate: Arc<Mutex<()>>,
 }
 
@@ -412,10 +412,10 @@ impl Resets {
                         // Only a different known identity revokes a previous Always Allow. Merely
                         // opening the box with an unknown sign-in creates no journal.
                         for (account, row) in accounts {
-                            if journal.seen.contains_key(&account.provider) {
-                                if resets.see(journal, &account, &row).is_err() {
-                                    eprintln!("Couldn't keep the reset's current sign-in.");
-                                }
+                            if journal.seen.contains_key(&account.provider)
+                                && resets.see(journal, &account, &row).is_err()
+                            {
+                                eprintln!("Couldn't keep the reset's current sign-in.");
                             }
                         }
                     }
@@ -438,12 +438,12 @@ impl Resets {
             return Ok(());
         }
         let mut changed = journal.clone();
-        if let Some(old) = changed.seen.insert(account.provider.clone(), row.into()) {
-            if let Some(decision) = changed.allowed.get_mut(&old) {
-                decision.on = false;
-                decision.from = None;
-                decision.at = now().max(decision.at.saturating_add(1));
-            }
+        if let Some(old) = changed.seen.insert(account.provider.clone(), row.into())
+            && let Some(decision) = changed.allowed.get_mut(&old)
+        {
+            decision.on = false;
+            decision.from = None;
+            decision.at = now().max(decision.at.saturating_add(1));
         }
         self.save(&changed)?;
         *journal = changed;
@@ -642,17 +642,18 @@ impl Resets {
         } else if ticket.is_none() {
             return Err(missing("That confirmation has expired: ask again."));
         }
-        if existing.is_none() && (!unasked || Self::allowed(journal, row)) {
-            if let Some(i) = overlap(journal, row, None, entered) {
-                let mut changed = journal.clone();
-                let kept = &mut changed.spends[i];
-                attach_alias(kept, confirm);
-                let outcome = kept.outcome.unwrap_or(Outcome::Unknown);
-                let until = kept.until;
-                self.save(&changed)?;
-                *journal = changed;
-                return Ok(self.done_with(row, outcome, false, until));
-            }
+        if existing.is_none()
+            && (!unasked || Self::allowed(journal, row))
+            && let Some(i) = overlap(journal, row, None, entered)
+        {
+            let mut changed = journal.clone();
+            let kept = &mut changed.spends[i];
+            attach_alias(kept, confirm);
+            let outcome = kept.outcome.unwrap_or(Outcome::Unknown);
+            let until = kept.until;
+            self.save(&changed)?;
+            *journal = changed;
+            return Ok(self.done_with(row, outcome, false, until));
         }
         let open = existing.or_else(|| {
             journal.spends.iter().rposition(|s| {

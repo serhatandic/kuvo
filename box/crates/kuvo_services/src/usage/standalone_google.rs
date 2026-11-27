@@ -317,20 +317,19 @@ impl Readers {
                     .unwrap_or_default(),
                 at,
             );
-            if windows.is_empty() {
-                if let Ok((code, body, _)) = self
+            if windows.is_empty()
+                && let Ok((code, body, _)) = self
                     .google_local_call(state, &client, &endpoint, "GetCommandModelConfigs", at)
                     .await
-                    && (200..300).contains(&code)
-                {
-                    windows = antigravity_legacy(
-                        body["clientModelConfigs"]
-                            .as_array()
-                            .map(Vec::as_slice)
-                            .unwrap_or_default(),
-                        at,
-                    );
-                }
+                && (200..300).contains(&code)
+            {
+                windows = antigravity_legacy(
+                    body["clientModelConfigs"]
+                        .as_array()
+                        .map(Vec::as_slice)
+                        .unwrap_or_default(),
+                    at,
+                );
             }
             if !windows.is_empty() {
                 return Ok(Some((
@@ -493,8 +492,8 @@ impl Readers {
                 }
             }
             windows = Some(antigravity_legacy(&configurations, at));
-            if windows.as_ref().is_none_or(Vec::is_empty) {
-                if let Ok((status, value, _)) = self
+            if windows.as_ref().is_none_or(Vec::is_empty)
+                && let Ok((status, value, _)) = self
                     .google_held_call(
                         state,
                         main,
@@ -504,19 +503,18 @@ impl Readers {
                         at,
                     )
                     .await
-                    && (200..300).contains(&status)
-                {
-                    let configs = value["buckets"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|v| {
-                            str_at(&v["modelId"])
-                                .map(|id| json!({"label":id,"modelID":id,"quotaInfo":v}))
-                        })
-                        .collect::<Vec<_>>();
-                    windows = Some(antigravity_legacy(&configs, at));
-                }
+                && (200..300).contains(&status)
+            {
+                let configs = value["buckets"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| {
+                        str_at(&v["modelId"])
+                            .map(|id| json!({"label":id,"modelID":id,"quotaInfo":v}))
+                    })
+                    .collect::<Vec<_>>();
+                windows = Some(antigravity_legacy(&configs, at));
             }
         }
         let windows = windows.filter(|w| !w.is_empty()).ok_or_else(|| {
