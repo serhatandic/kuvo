@@ -534,3 +534,54 @@ fn listing_saved_conversations_does_not_hold_their_pictures() {
         );
     }
 }
+
+#[tokio::test]
+async fn legacy_header_is_stamped_on_write_and_future_header_is_not_replaced_or_deleted() {
+    use kuvo_agents::session_store::{SessionPatch, SessionStore};
+    use serde_json::{Value, json};
+
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("ses_legacy_format");
+    std::fs::create_dir(&folder).unwrap();
+    let file = folder.join("session.json");
+    let legacy =
+        json!({"id":"ses_legacy_format","location":{"directory":"project"},"extra":"keep"});
+    std::fs::write(&file, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let store = SessionStore::new(home.path().into());
+    assert!(store.read("ses_legacy_format").await.unwrap().is_some());
+    assert!(
+        store
+            .update(
+                "ses_legacy_format",
+                SessionPatch {
+                    title: Some("Updated".into()),
+                    ..Default::default()
+                }
+            )
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let current: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(current["formatVersion"], 1);
+    assert_eq!(current["extra"], "keep");
+    assert_eq!(current["title"], "Updated");
+
+    let future = br#"{"id":"ses_legacy_format","formatVersion":2,"extra":"keep this"}"#;
+    std::fs::write(&file, future).unwrap();
+    assert!(store.read("ses_legacy_format").await.is_err());
+    assert!(
+        store
+            .create(legacy.as_object().unwrap().clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .update("ses_legacy_format", SessionPatch::default())
+            .await
+            .is_err()
+    );
+    assert!(store.delete("ses_legacy_format").await.is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), future);
+}

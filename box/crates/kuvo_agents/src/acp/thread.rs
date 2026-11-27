@@ -887,12 +887,9 @@ impl Actor {
             TurnKind::Prompt(prompt) => {
                 let images = process.capabilities().images;
                 let mut prompt = prompt.clone();
-                if let Some(history) = sink
-                    .handover(&prompt.id, previous.is_none() || previous != self.native)
+                sink.handover(&prompt.id, previous.is_none() || previous != self.native)
                     .await?
-                {
-                    prompt.text = format!("{history}\n\nUser message:\n{}", prompt.text);
-                }
+                    .apply(&mut prompt);
                 self.prompt_content(&prompt, &input.instructions, images)
                     .await
             }
@@ -1313,6 +1310,7 @@ impl Actor {
                     let handle = active
                         .sink
                         .subagent(crate::subagent::Task {
+                            native_id: None,
                             requested_model: None,
                             call: id.clone(),
                             title: input["description"]
@@ -1927,6 +1925,12 @@ impl Actor {
     fn limited(&self, words: Option<String>) -> Outcome {
         let name = self.shared.name();
         let scope = self.shared.flavour.limit_scope();
+        let resets_at = words.as_deref().and_then(|words| {
+            kuvo_store::time_labels::resets_in(
+                &words.replace(['#', '*', '_', '>', '`'], " "),
+                now(),
+            )
+        });
         let message = match scope {
             crate::session::LimitScope::Model => {
                 format!("You've reached your {name} usage limit for this model.")
@@ -1941,7 +1945,8 @@ impl Actor {
             status: None,
             limit: Some(Limit {
                 scope,
-                resets_at: None,
+                resets_at,
+                brief: false,
             }),
         })
     }
@@ -2164,13 +2169,6 @@ impl Actor {
         Ok(())
     }
     async fn look_at_record(&mut self) -> io::Result<()> {
-        if let Some(record) = self
-            .active
-            .as_mut()
-            .and_then(|active| active.record.as_mut())
-        {
-            record.next = Instant::now() + RECORD_LOOK;
-        }
         self.read_children().await?;
         let (Some(active), Some(records)) = (&mut self.active, &self.records) else {
             return Ok(());

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
 import { boxBinary, openLine, readJSON, request, until, write } from "./adapter.mjs";
-import { askFirst, scriptedClaude } from "./claude.mjs";
+import { askFirst, scriptedClaude, streams, result, texts } from "./claude.mjs";
 import { agentsOn, providers, scriptedAcp } from "./acp.mjs";
 import { provider, scriptedCodex } from "./codex.mjs";
 
@@ -327,4 +327,364 @@ test("A model switch leaves its synthetic carry-on note for the next turn, not t
     assert.equal(rows.filter(row=>row.type==="synthetic"&&row.description==="Going on with Grok").length,1);
     assert.equal(rows.at(-1).outcome,"succeeded");
   }catch(error){throw new Error(error.message+"\n"+codex.log()+"\n"+JSON.stringify(codex.heard().slice(-8)),{cause:error});}finally{await codex.close();}
+});
+
+test("Custom Auto carries the same message to the next maker at a provider limit, then returns when it resets", {skip,timeout:120000},async()=>{
+  const codex=await scriptedCodex();const grok=agentsOn(codex.home,codex.env);Object.assign(codex.env,grok.env);
+  const session="ses_autoCarry", folder=path.join(codex.home,"agents/sessions",session), autoFile=path.join(codex.home,"agents/auto.json");
+  try{
+    codex.seed(session);const header=path.join(folder,"session.json");write(header,JSON.stringify({...readJSON(header),model:{providerID:"auto",id:"work"}}));
+    write(autoFile,JSON.stringify({lists:[{id:"work",name:"Work",entries:[{providerID:provider,modelID:"gpt-test"},{providerID:provider,modelID:"gpt-other"},{providerID:providers.grok,modelID:"acp-test"}]}],limits:[]}));
+    const limited={message:"You've hit your usage limit.",codexErrorInfo:"usageLimitExceeded"};
+    codex.script("Build the parser now",[["item/completed",{item:{type:"agentMessage",id:"partial",text:"I prepared the lexer."}}],["error",{error:limited,willRetry:false}],{end:{status:"failed",error:limited}}]);
+    grok.script("Build the parser now",[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"Finished the parser."}}}]);
+    await codex.start();await codex.prompt(session,"Build the parser now");
+    const first=await codex.idles(session);assert.equal(first.at(-1).outcome,"succeeded",JSON.stringify(first));
+    assert.equal(codex.sent("turn/start").length,1,"The provider's held second model must not run");
+    assert.equal(grok.prompts().length,1);assert.match(grok.prompts()[0],/I prepared the lexer\./);assert.match(grok.prompts()[0],/Build the parser now/);
+    assert.deepEqual(first.filter(row=>row.type==="user").map(row=>row.text.split("\n")[0]),["Build the parser now"]);assert.equal(first.filter(row=>row.type==="idle").length,1);
+    assert.ok(first.some(row=>row.type==="assistant"&&row.model.providerID===provider));assert.ok(first.some(row=>row.type==="assistant"&&row.model.providerID===providers.grok));
+    assert.match(first.filter(row=>row.type==="synthetic").map(row=>row.text).join("\n"),/usage limit.*Going on with/i);
+    const saved=readJSON(autoFile);assert.ok(saved.limits.some(limit=>limit.key===provider&&limit.scope==="provider"&&limit.until>Date.now()));
+    await codex.prompt(session,"Check the finished parser");await codex.idles(session,2);assert.equal(codex.sent("turn/start").length,1);assert.equal(grok.prompts().length,2);
+    await codex.stop();write(autoFile,JSON.stringify({...readJSON(autoFile),limits:saved.limits.map(limit=>({...limit,until:1}))}));
+    codex.script("Explain the result",[["item/completed",{item:{type:"agentMessage",id:"back",text:"Back on Codex."}}]]);
+    await codex.start();await codex.prompt(session,"Explain the result");const last=await codex.idles(session,3);
+    assert.equal(codex.sent("turn/start").length,2);assert.match(codex.sent("turn/start").at(-1).params.input[0].text,/Finished the parser\./);
+    assert.match(last.filter(row=>row.type==="synthetic").map(row=>row.text).join("\n"),/Back on.*limit has reset/i);
+    assert.equal(readJSON(header).model.providerID,"auto");assert.equal(last.filter(row=>row.type==="user").length,3);
+  }catch(error){throw new Error(error.message+"\n"+codex.log()+"\n"+JSON.stringify(codex.heard().slice(-8)),{cause:error});}finally{await codex.close();}
+});
+
+test("Custom Auto creation refuses an empty list and a fully held list records one failed turn with its first reset", {skip,timeout:120000},async()=>{
+  const codex=await scriptedCodex();
+  const file=path.join(codex.home,"agents/auto.json");
+  const list={id:"work",name:"Work",entries:[{providerID:provider,modelID:"gpt-test"},{providerID:provider,modelID:"gpt-other"}]};
+  const soon=Date.now()+3600000,later=soon+3600000;
+  const held=[{key:provider+"/gpt-test",until:soon,scope:"model",known:true},{key:provider+"/gpt-other",until:later,scope:"model",known:true},{key:"unrelated",until:soon-5000,scope:"provider",known:true}];
+  try{
+    write(file,JSON.stringify({lists:[{...list,entries:[]}],limits:[]}));
+    await codex.start();
+    const make=()=>request(codex.listener,"POST","kuvo/sessions",{title:"Custom fallback work",chat:true,approval:"askFirst",model:{providerID:"auto",id:"work"}},headers,45000);
+    const refused=await make();
+    assert.equal(refused.status,502,refused.text);assert.match(refused.text,/Custom Auto.*empty/i);
+    await codex.stop();write(file,JSON.stringify({lists:[list],limits:held}));await codex.start();
+    const made=await make();assert.equal(made.status,200,made.text);
+    const id=made.json.session;
+    await codex.prompt(id,"Do the work.");
+    const rows=await codex.idles(id);
+    assert.equal(rows.at(-1).outcome,"failed");
+    assert.match(rows.at(-1).error.message,/Every model in your Custom Auto list is at a usage limit/);
+    assert.deepEqual(rows.at(-1).error.limit,{scope:"model",resetsAt:soon});
+    assert.equal(rows.filter(row=>row.type==="user").length,1);
+    assert.equal(codex.sent("turn/start").length,0);
+    await codex.stop();await codex.start();
+    assert.equal((await codex.rows(id)).filter(row=>row.type==="user").length,1);
+    await codex.prompt(id,"Try again.");
+    const last=await codex.idles(id,2);
+    assert.equal(last.filter(row=>row.type==="user").length,2);
+    assert.deepEqual(last.at(-1).error.limit,{scope:"model",resetsAt:soon});
+    assert.equal(codex.sent("turn/start").length,0);
+  }finally{await codex.close();}
+});
+
+test("Custom Auto retries the next model of the same agent on the same native thread after an accepted prompt, with or without partial work", {skip,timeout:120000},async()=>{
+  const codex=await scriptedCodex();
+  const autos=path.join(codex.home,"agents/auto.json");
+  const list={id:"work",name:"Work",entries:[{providerID:provider,modelID:"gpt-test"},{providerID:provider,modelID:"gpt-other"}]};
+  const limited={message:"Too many requests.",codexErrorInfo:"rateLimitExceeded"};
+  try{
+    for(const partial of [false,true]){
+      const id=partial?"ses_autoPartial":"ses_autoUnseen",words=partial?"Work with a partial result":"Work before any result";
+      codex.seed(id);const header=path.join(codex.home,"agents/sessions",id,"session.json");
+      write(header,JSON.stringify({...readJSON(header),model:{providerID:"auto",id:"work"}}));
+      write(autos,JSON.stringify({lists:[list],limits:[]}));
+      const gate=partial?"limit-with-work":"limit-before-work";
+      const before=partial?[["item/completed",{item:{type:"agentMessage",id:"partial",text:"I built the lexer."}}]]:[];
+      codex.script(words,[...before,{until:gate},["error",{error:limited,willRetry:false}],{end:{status:"failed",error:limited}}]);
+      const done=[["item/completed",{item:{type:"agentMessage",id:"finished",text:"The next model finished."}}]];
+      codex.script("Carry on with my last message",done);
+      await codex.start();const previous=codex.sent("turn/start").length;
+      await codex.prompt(id,words);
+      await until(()=>codex.sent("turn/start").length===previous+1,()=>codex.log());
+      codex.script(words,done);codex.go(gate);
+      const rows=await codex.idles(id);
+      assert.equal(rows.at(-1).outcome,"succeeded",JSON.stringify(rows));
+      const starts=codex.sent("turn/start").slice(previous);
+      assert.deepEqual(starts.map(each=>each.params.model),["gpt-test","gpt-other"]);
+      const actual=starts[1].params.input[0].text;
+      assert.match(actual,/Carry on with my last message/);assert.doesNotMatch(actual,new RegExp(words));
+      assert.equal(starts[0].params.threadId,starts[1].params.threadId);
+      const hold=readJSON(autos).limits.find(each=>each.key===provider+"/gpt-test");
+      assert.equal(hold.scope,"model");assert.ok(hold.until>Date.now()&&hold.until-Date.now()<4*60000);
+      assert.equal(rows.filter(row=>row.type==="user").length,1);
+      assert.equal(rows.filter(row=>row.type==="idle").length,1);
+      await codex.stop();
+    }
+  }finally{await codex.close();}
+});
+
+test("Custom Auto retries an unaccepted user message on the next model, but Stop never advances the list", {skip,timeout:120000},async()=>{
+  const codex=await scriptedCodex();
+  const grok=agentsOn(codex.home,codex.env);Object.assign(codex.env,grok.env);
+  const file=path.join(codex.home,"agents/auto.json");
+  const list={id:"work",name:"Work",entries:[{providerID:provider,modelID:"gpt-test"},{providerID:provider,modelID:"gpt-other"},{providerID:providers.grok,modelID:"acp-test"}]};
+  const seed=id=>{
+    codex.seed(id);const header=path.join(codex.home,"agents/sessions",id,"session.json");
+    write(header,JSON.stringify({...readJSON(header),model:{providerID:"auto",id:"work"}}));
+  };
+  try{
+    seed("ses_autoRefused");seed("ses_autoStop");
+    write(file,JSON.stringify({lists:[list],limits:[]}));
+    write(path.join(codex.env.HOME,"codex-turn-refusals.json"),JSON.stringify({"gpt-test":"Unknown model gone"}));
+    await codex.start();
+    await codex.prompt("ses_autoRefused","Build after the refusal.");
+    const rows=await codex.idles("ses_autoRefused");
+    assert.equal(rows.at(-1).outcome,"succeeded",JSON.stringify(rows));
+    assert.equal(rows.filter(row=>row.type==="idle").length,1);
+    assert.equal(rows.filter(row=>row.type==="user").length,1);
+    assert.match(rows.filter(row=>row.type==="synthetic").map(row=>row.text).join("\n"),/stopped:.*Unknown model gone.*Going on with/i);
+    const starts=codex.sent("turn/start");
+    assert.deepEqual(starts.map(each=>each.params.model),["gpt-test","gpt-other"]);
+    assert.match(starts[1].params.input[0].text,/Build after the refusal\./);
+    assert.doesNotMatch(starts[1].params.input[0].text,/Carry on with my last message/);
+    assert.equal(grok.prompts().length,0);
+    write(path.join(codex.env.HOME,"codex-turn-refusals.json"),"{}");
+    codex.script("Wait for stop",[["item/completed",{item:{type:"agentMessage",id:"waiting",text:"Working now."}}],"stop"]);
+    await codex.prompt("ses_autoStop","Wait for stop");await until(async()=> (await codex.rows("ses_autoStop")).some(row=>row.type==="assistant"),()=>codex.log());
+    await codex.interrupt("ses_autoStop");
+    const stopped=await codex.idles("ses_autoStop");
+    assert.equal(stopped.at(-1).outcome,"interrupted");
+    assert.equal(codex.sent("turn/start").length,starts.length+1);
+    assert.equal(grok.prompts().length,0);
+  }finally{await codex.close();}
+});
+
+test("Custom Auto summarizes on the maker that actually ran last, and an explicit turn clears the session's remembered limits", {skip,timeout:120000},async()=>{
+  const codex=await scriptedCodex();const grok=agentsOn(codex.home,codex.env);Object.assign(codex.env,grok.env);
+  const id="ses_autoCompact",folder=path.join(codex.home,"agents/sessions",id),file=path.join(codex.home,"agents/auto.json");
+  const list={id:"work",name:"Work",entries:[{providerID:providers.grok,modelID:"acp-test"},{providerID:provider,modelID:"gpt-test"}]};
+  try{
+    codex.seed(id);const header=path.join(folder,"session.json");write(header,JSON.stringify({...readJSON(header),model:{providerID:"auto",id:"work"}}));
+    write(file,JSON.stringify({lists:[list],limits:[{key:providers.grok,scope:"provider",known:true,until:Date.now()+3600000}]}));
+    codex.script("Build", [["item/completed",{item:{type:"agentMessage",id:"last-maker",text:"Codex did the work."}}]]);
+    await codex.start();await codex.prompt(id,"Build");
+    const rows=await codex.idles(id);assert.equal(rows.at(-1).outcome,"succeeded");assert.match(texts(rows).join(""),/Codex did the work/);
+    assert.equal(grok.prompts().length,0);
+    const compact=await codex.compact(id);assert.equal(compact.status,200,compact.text);
+    await until(()=>codex.sent("thread/compact/start").length===1,"The last native thread was not asked to summarize.");
+    await codex.idles(id,2);
+    assert.equal(grok.prompts().length,0);
+    assert.equal(codex.sent("thread/compact/start")[0].params.threadId,codex.sent("turn/start")[0].params.threadId);
+    assert.equal(readJSON(header).model.providerID,"auto");
+    const meta=path.join(folder,"agent.json");
+    assert.ok(readJSON(meta).autoHeld?.length,"The comparison needs the remembered list limit.");
+    const selected=await request(codex.listener,"POST",codex.route(id)+"/model",{model:{providerID:provider,id:"gpt-test"}},headers);assert.equal(selected.status,200,selected.text);
+    await codex.prompt(id,"Explicit message");await codex.idles(id,3);
+    assert.equal(readJSON(meta).autoHeld,undefined);
+  }finally{await codex.close();}
+});
+
+test("Custom Auto skips a signed-out account, but retries an ordinary failure next time", {skip,timeout:120000},async()=>{
+  const codex=await scriptedCodex({signedIn:false});const grok=agentsOn(codex.home,codex.env);Object.assign(codex.env,grok.env);
+  const file=path.join(codex.home,"agents/auto.json"),id="ses_autoSignedOut";
+  const list={id:"work",name:"Work",entries:[{providerID:provider,modelID:"gpt-test"},{providerID:providers.grok,modelID:"acp-test"}]};
+  try{
+    codex.seed(id);const header=path.join(codex.home,"agents/sessions",id,"session.json");write(header,JSON.stringify({...readJSON(header),model:{providerID:"auto",id:"work"}}));
+    write(file,JSON.stringify({lists:[list],limits:[]}));grok.script("First request",[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"The signed-in agent answered."}}}]);
+    await codex.start();await codex.prompt(id,"First request");const first=await codex.idles(id);
+    assert.equal(first.at(-1).outcome,"succeeded");assert.equal(codex.sent("turn/start").length,0);assert.equal(grok.prompts().length,1);
+    assert.equal(readJSON(file).limits.length,0);
+    // The only available agent has an ordinary failure. It must not be held as quota-limited.
+    grok.script("Ordinary failure",[{error:{code:-32602,message:"The requested model isn't available for this call."}}]);
+    await codex.prompt(id,"Ordinary failure");const failed=await codex.idles(id,2);assert.equal(failed.at(-1).outcome,"failed");
+    assert.equal(readJSON(file).limits.length,0);assert.equal(grok.prompts().length,2);
+    const recovered=[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"It worked now."}}}];
+    grok.script("Ordinary failure",recovered);grok.script("Try again",recovered);
+    await codex.prompt(id,"Try again");const last=await codex.idles(id,3);assert.equal(last.at(-1).outcome,"succeeded",JSON.stringify(last.at(-1)));assert.equal(grok.prompts().length,3);assert.match(grok.prompts().at(-1),/Try again/);
+    assert.equal(codex.sent("turn/start").length,0);
+  }finally{await codex.close();}
+});
+
+test("Custom Auto folds a resolved alias without retrying a held model at another effort, while preserving its saved alias",{skip,timeout:120000},async()=>{
+  const claude=await scriptedClaude({stands:"sonnet"});const grok=agentsOn(claude.home,claude.env);Object.assign(claude.env,grok.env);
+  const file=path.join(claude.home,"agents/auto.json"),id="ses_autoAlias",warm="ses_autoAliasWarm",maker="claude-code";
+  const list={id:"work",name:"Work",entries:[{providerID:maker,modelID:"sonnet"},{providerID:maker,modelID:"default"},{providerID:maker,modelID:"default",variant:"high"},{providerID:providers.grok,modelID:"acp-test"}]};
+  try{
+    claude.seed(warm,{model:"default"});claude.seed(id,{model:"default"});const header=path.join(claude.home,"agents/sessions",id,"session.json");write(header,JSON.stringify({...readJSON(header),model:{providerID:"auto",id:"work"}}));
+    write(file,JSON.stringify({lists:[list],limits:[]}));
+    claude.script("Warm the catalog",[...streams("$UUID",[{type:"text",text:"Warm."}]),result(["$UUID"])]);
+    await claude.start();await claude.prompt(warm,"Warm the catalog");await claude.idles(warm);
+    const route="kuvo/agents/api/kuvo/auto",get=()=>request(claude.listener,"GET",route,undefined,headers,45000);
+    const displayed=(await get()).json.data.lists.find(each=>each.id==="work");
+    assert.deepEqual(displayed.entries.map(each=>[each.providerID,each.modelID,each.variant??""]),[[maker,"sonnet",""],[maker,"sonnet","high"],[providers.grok,"acp-test",""]]);
+    const save=await request(claude.listener,"PUT",route+"/work",{revision:displayed.revision,entries:displayed.entries},headers,45000);
+    assert.equal(save.status,200,save.text);assert.equal(readJSON(file).lists[0].entries.find(each=>each.variant==="high").modelID,"default");
+    const resetsAt=Math.floor(Date.now()/1000)+3600;
+    claude.script("Try the aliases",[...streams("$UUID",[{type:"text",text:"Started it."}]),{type:"rate_limit_event",rate_limit_info:{status:"rejected",rateLimitType:"seven_day_sonnet",resetsAt}},result(["$UUID"],"error_during_execution")]);
+    grok.script("Try the aliases",[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"Finished."}}}]);
+    await claude.prompt(id,"Try the aliases");const final=await claude.idles(id);assert.equal(final.at(-1).outcome,"succeeded",JSON.stringify(final));
+    assert.equal(claude.heard().filter(line=>line.type==="user"&&JSON.stringify(line.message).includes("Try the aliases")).length,1);
+    assert.equal(grok.prompts().length,1);assert.match(grok.prompts()[0],/Started it\./);
+    const hold=readJSON(file).limits.find(each=>each.key===maker+"/sonnet");assert.equal(hold.scope,"model");assert.equal(hold.until,resetsAt*1000);
+    assert.match(final.filter(row=>row.type==="synthetic").map(row=>row.text).join("\n"),/Sonnet 5\.5.*reached this model's limit.*Going on with/i);
+  }finally{await claude.close();}
+});
+
+test("Custom Auto records every actual limit and the first known reset after exhausting an interleaved list",{skip,timeout:120000},async()=>{
+  const codex=await scriptedCodex();const grok=agentsOn(codex.home,codex.env);Object.assign(codex.env,grok.env);
+  const id="ses_autoAllHit",file=path.join(codex.home,"agents/auto.json"),header=path.join(codex.home,"agents/sessions",id,"session.json");
+  const list={id:"work",name:"Work",entries:[{providerID:providers.grok,modelID:"acp-test"},{providerID:provider,modelID:"gpt-test"},{providerID:providers.grok,modelID:"acp-other"},{providerID:provider,modelID:"gpt-other"}]};
+  try{
+    codex.seed(id);write(header,JSON.stringify({...readJSON(header),model:{providerID:"auto",id:"work"}}));write(file,JSON.stringify({lists:[list],limits:[{key:"unrelated",scope:"provider",known:true,until:Date.now()+10000}]}));
+    grok.script("Attempt the job",[{error:{code:-32602,message:"Usage limit exceeded. Try again in 3h 20m."}}]);
+    const error={message:"Too many requests.",codexErrorInfo:"rateLimitExceeded"};
+    const limited=[["error",{error,willRetry:false}],{end:{status:"failed",error}}];
+    codex.script("Attempt the job",limited);codex.script("Carry on with my last message",limited);
+    await codex.start();const begun=Date.now();await codex.prompt(id,"Attempt the job");const rows=await codex.idles(id);
+    assert.equal(rows.at(-1).outcome,"failed");assert.match(rows.at(-1).error.message,/No other model in your Custom Auto list can run now.*At a usage limit: Grok until/i);
+    assert.equal(rows.filter(row=>row.type==="user").length,1);assert.equal(rows.filter(row=>row.type==="idle").length,1);assert.equal(rows.filter(row=>row.type==="synthetic").length,3);
+    assert.equal(grok.prompts().length,1);assert.deepEqual(codex.sent("turn/start").map(each=>each.params.model),["gpt-test","gpt-other"]);
+    const limits=readJSON(file).limits;const providerHold=limits.find(each=>each.key===providers.grok);assert.equal(providerHold.scope,"provider");assert.equal(providerHold.known,true);assert.ok(providerHold.until>=begun+12000000&&providerHold.until<=Date.now()+12000000);
+    assert.deepEqual(rows.at(-1).error.limit,{scope:"model",resetsAt:providerHold.until});
+    assert.equal(limits.filter(each=>each.key.startsWith(provider+"/")).length,2);
+    await codex.stop();await codex.start();await codex.prompt(id,"One more time");const second=await codex.idles(id,2);
+    assert.deepEqual(second.at(-1).error.limit,rows.at(-1).error.limit);assert.equal(grok.prompts().length,1);assert.equal(codex.sent("turn/start").length,2);
+  }finally{await codex.close();}
+});
+
+
+test("Custom Auto runs the fourth model with three held, then the second when it resets, not the still-held first",{skip,timeout:120000},async()=>{
+ const codex=await scriptedCodex();const grok=agentsOn(codex.home,codex.env);Object.assign(codex.env,grok.env);
+ const id="ses_autoSecondReset",folder=path.join(codex.home,"agents/sessions",id),file=path.join(codex.home,"agents/auto.json");
+ const entries=[{providerID:provider,modelID:"gpt-test"},{providerID:provider,modelID:"gpt-other"},{providerID:providers.grok,modelID:"acp-test"},{providerID:providers.grok,modelID:"acp-fast"}];
+ const limits=entries.slice(0,3).map(entry=>({key:entry.providerID+"/"+entry.modelID,scope:"model",known:true,until:Date.now()+3600000}));
+ try{
+  codex.seed(id);const header=path.join(folder,"session.json");write(header,JSON.stringify({...readJSON(header),model:{providerID:"auto",id:"work"}}));
+  write(file,JSON.stringify({lists:[{id:"work",name:"Work",entries}],limits}));
+  await codex.start();await codex.prompt(id,"Work from the fourth model");await codex.idles(id);
+  assert.equal(grok.prompts().length,1);assert.equal(codex.sent("turn/start").length,0);
+  await codex.stop();const saved=readJSON(file);write(file,JSON.stringify({...saved,limits:saved.limits.map(limit=>limit.key===limits[1].key?{...limit,until:1}:limit)}));
+  await codex.start();await codex.prompt(id,"Continue on the next available model");const rows=await codex.idles(id,2);
+  assert.deepEqual(codex.sent("turn/start").map(row=>row.params.model),["gpt-other"]);assert.equal(grok.prompts().length,1);
+  assert.match(rows.filter(row=>row.type==="synthetic").at(-1).text,/Back on.*gpt-other.*limit has reset/i);
+  // Explicitly choosing a maker clears the previous Auto-held session marks.
+  await codex.stop();write(file,JSON.stringify({...readJSON(file),limits:[]}));await codex.start();
+  const select=async model=>{const r=await request(codex.listener,"POST",codex.route(id)+"/model",{model},headers);assert.equal(r.status,200,r.text);};
+  await select({providerID:provider,id:"gpt-test"});await codex.prompt(id,"Explicit choice");await codex.idles(id,3);
+  await select({providerID:"auto",id:"work"});await codex.prompt(id,"Choose automatically again");const final=await codex.idles(id,4);
+  assert.deepEqual(codex.sent("turn/start").map(row=>row.params.model),["gpt-other","gpt-test","gpt-test"]);
+  assert.equal(final.filter(row=>row.type==="synthetic"&&row.text.startsWith("Back on ")).length,1);
+ }finally{await codex.close();}
+});
+
+test("an earlier maker can carry on by itself without claiming messages it never saw",{skip,timeout:120000},async()=>{
+ const codex=await scriptedCodex();const grok=agentsOn(codex.home,codex.env);Object.assign(codex.env,grok.env);const id="ses_ownMissedHistory";
+ try{
+  grok.seed(id);const words=text=>({update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}});
+  grok.script("For Grok",[words("Grok did the first part."),{own:{until:"own-after-other",steps:[words("A background task finished."),{ext:["_x.ai/session/prompt_complete",{promptId:"task-completed-own-missed",stopReason:"end_turn"}]}]}}]);
+  codex.script("For Codex",[["item/completed",{item:{type:"agentMessage",id:"other-part",text:"Codex did the intervening part."}}]]);
+  await codex.start();await codex.prompt(id,"For Grok");await codex.idles(id,1);
+  const choose=async(providerID,model)=>{const r=await request(codex.listener,"POST",codex.route(id)+"/model",{model:{providerID,id:model}},headers);assert.equal(r.status,200,r.text);};
+  await choose(provider,"gpt-test");await codex.prompt(id,"For Codex");await codex.idles(id,2);
+  grok.go("own-after-other");const own=await codex.idles(id,3);assert.equal(own.at(-1).outcome,"succeeded");assert.match(texts(own).join(""),/A background task finished/);assert.equal(codex.saved(id).model.providerID,provider);
+  await choose(providers.grok,"acp-test");grok.script("Back to Grok",[words("Grok did the last part.")]);await codex.prompt(id,"Back to Grok");const final=await codex.idles(id,4);
+  assert.equal(final.at(-1).outcome,"succeeded");const sent=grok.prompts().at(-1);assert.match(sent,/For Codex/);assert.match(sent,/Codex did the intervening part/);assert.match(sent,/Back to Grok/);assert.doesNotMatch(sent,/For Grok\n/);
+ }finally{await codex.close();}
+});
+
+
+test("a maker you stopped is not told its own stopped turn as missed history",{skip,timeout:90000},async()=>{
+ const codex=await scriptedCodex();const id="ses_carryOwnStop";
+ try{
+  codex.seed(id);codex.script("Wait here",[["item/completed",{item:{type:"agentMessage",id:"partial",text:"I began."}}],{until:"continue-after-stop"}]);
+  await codex.start();await codex.prompt(id,"Wait here");await until(async()=>(await codex.rows(id)).some(row=>row.content?.some(part=>part.text==="I began.")),"No partial answer.");
+  await codex.interrupt(id);const stopped=await codex.idles(id);assert.equal(stopped.at(-1).outcome,"interrupted");
+  await codex.prompt(id,"Continue now");await codex.idles(id,2);
+  const text=codex.sent("turn/start").at(-1).params.input[0].text.split("\n\n<from-phone>")[0];assert.equal(text,"Continue now");
+ }finally{await codex.close();}
+});
+
+
+test("Claude Code is told a steered message it never got to on the next turn",{skip,timeout:90000},async()=>{
+ const claude=await scriptedClaude();const id="ses_carryMissedSteer";
+ try{
+  claude.seed(id,{model:"default"});
+  claude.script("First task",[...streams("$UUID",[{type:"text",text:"The first part."}]),{wait:"user"},{wait:"interrupt"},result(["$UUID"],"error_during_execution")]);
+  await claude.start();await claude.prompt(id,"First task");
+  await until(async()=>texts(await claude.rows(id)).some(text=>text.includes("The first part.")),"No first part.");
+  const heard=text=>claude.heard().filter(row=>row.type==="user"&&JSON.stringify(row.message.content).includes(text));
+  await claude.prompt(id,"The missed one",{delivery:"steer"});await until(()=>heard("The missed one").length===1,"Claude didn't get the steer bytes.");
+  await claude.interrupt(id);await claude.idles(id);
+  claude.script("Go on now",[...streams("$UUID",[{type:"text",text:"I can go on."}]),result(["$UUID"])]);
+  await claude.prompt(id,"Go on now");await claude.idles(id,2);
+  const next=heard("Go on now").at(-1);assert.ok(next);const text=next.message.content.findLast(part=>part.type==="text").text;
+  assert.match(text,/The missed one/);assert.match(text,/Go on now/);assert.notEqual(next.pid,heard("First task")[0].pid);
+ }finally{await claude.close();}
+});
+
+
+test("a native run whose process broke is handed the missed history on its next conversation",{skip,timeout:90000},async()=>{
+ const claude=await scriptedClaude();const id="ses_brokenRunCarry";
+ try{
+  claude.seed(id,{model:"default"});claude.script("First broken request",[{stderr:"the fixture process died\n",exit:1}]);
+  await claude.start();await claude.prompt(id,"First broken request");const rows=await claude.idles(id);
+  assert.notEqual(rows.at(-1).outcome,"succeeded");
+  claude.script("After the break",[...streams("$UUID",[{type:"text",text:"Working again."}]),result(["$UUID"])]);
+  await claude.prompt(id,"After the break");await claude.idles(id,2);
+  const heard=claude.heard().filter(row=>row.type==="user");const next=heard.findLast(row=>JSON.stringify(row.message.content).includes("After the break"));assert.ok(next);
+  const text=next.message.content.findLast(part=>part.type==="text").text;assert.match(text,/First broken request/);assert.match(text,/After the break/);assert.notEqual(next.pid,heard[0].pid);
+ }finally{await claude.close();}
+});
+
+for(const maker of ["Antigravity","Cursor"])test(`Custom Auto runs ${maker}'s own selected model without changing the conversation model`,{skip,timeout:120000},async()=>{
+ const isCursor=maker==="Cursor";const native=isCursor?"cursor":providers.agy;const desired=isCursor?"composer-2":"acp-test";
+ const fixture=isCursor?await (await import("./cursor.mjs")).scriptedCursor():await scriptedAcp({names:["agy"]});const id="ses_autoMaker"+maker;
+ try{
+  if(isCursor)fixture.seed(id,{model:desired});else fixture.seed(id,native,{model:desired});
+  const header=path.join(fixture.home,"agents/sessions",id,"session.json");write(header,JSON.stringify({...readJSON(header),model:{providerID:"auto",id:"work"}}));
+  write(path.join(fixture.home,"agents/auto.json"),JSON.stringify({lists:[{id:"work",name:"Work",entries:[{providerID:native,modelID:desired}]}],limits:[]}));
+  if(isCursor)fixture.script("Choose this model",{steps:[{type:"text-delta",text:"Used the model."}]});else fixture.script("Choose this model",[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"Used the model."}}}]);
+  await fixture.start();await fixture.prompt(id,"Choose this model");const rows=await fixture.idles(id);assert.equal(rows.at(-1).outcome,"succeeded",JSON.stringify(rows));
+  assert.match(texts(rows).join(""),/Used the model/);assert.equal(rows.filter(row=>row.type==="user").length,1);assert.equal(rows.find(row=>row.type==="assistant").model.providerID,native);
+  assert.deepEqual(readJSON(header).model,{providerID:"auto",id:"work"});
+ }finally{await fixture.close();}
+});
+
+test("an ACP model that refused a message gets the original instructions with the next Auto model",{skip,timeout:120000},async()=>{
+ const acp=await scriptedAcp({names:["grok"],agy:false});const id="ses_autoAcpRefusal",folder=path.join(acp.home,"agents/sessions",id);
+ try{
+  acp.seed(id,providers.grok);const header=path.join(folder,"session.json");write(header,JSON.stringify({...readJSON(header),model:{providerID:"auto",id:"work"}}));
+  write(path.join(folder,"agent.json"),JSON.stringify({kuvoInstructions:{worktree:"Keep the work in this fixture's worktree."}}));
+  write(path.join(acp.home,"agents/auto.json"),JSON.stringify({lists:[{id:"work",name:"Work",entries:[{providerID:providers.grok,modelID:"acp-test"},{providerID:providers.grok,modelID:"acp-fast"}]}],limits:[]}));
+  acp.script("Build the fixture",[{until:"refuse-first"},{error:{code:-32602,message:"Cannot use this model"}}]);
+  await acp.start();await acp.prompt(id,"Build the fixture");await until(()=>acp.sent("session/prompt").length===1,()=>acp.log());
+  acp.script("Build the fixture",[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"Built on the next model."}}}]);acp.go("refuse-first");
+  const rows=await acp.idles(id);assert.equal(rows.at(-1).outcome,"succeeded",JSON.stringify(rows));assert.match(texts(rows).join(""),/Built on the next model/);
+  const sent=acp.sent("session/prompt");assert.equal(sent.length,2);for(const prompt of sent){const text=prompt.params.prompt.filter(part=>part.type==="text").map(part=>part.text).join("\n");assert.match(text,/Keep the work in this fixture's worktree/);assert.match(text,/Build the fixture/);}
+  assert.equal(rows.filter(row=>row.type==="user").length,1);
+ }finally{await acp.close();}
+});
+
+test("an explicitly selected model that refused the first message passes that message to the next model",{skip,timeout:90000},async()=>{
+ const codex=await scriptedCodex();const id="ses_explicitModelRefusal";
+ try{
+  codex.seed(id);write(path.join(codex.env.HOME,"codex-turn-refusals.json"),JSON.stringify({"gpt-test":"Cannot use this model"}));
+  await codex.start();await codex.prompt(id,"Please build the first fixture");const first=await codex.idles(id);assert.notEqual(first.at(-1).outcome,"succeeded");
+  const r=await request(codex.listener,"POST",codex.route(id)+"/model",{model:{providerID:provider,id:"gpt-other"}},headers);assert.equal(r.status,200,r.text);
+  await codex.prompt(id,"Try it again please");const final=await codex.idles(id,2);assert.equal(final.at(-1).outcome,"succeeded");
+  const text=codex.sent("turn/start").at(-1).params.input[0].text;assert.match(text,/Please build the first fixture/);assert.match(text,/Try it again please/);
+ }finally{await codex.close();}
+});
+
+test("Custom Auto passes a maker whose native process refuses initialization to the next maker",{skip,timeout:120000},async()=>{
+ const codex=await scriptedCodex();const grok=agentsOn(codex.home,codex.env);Object.assign(codex.env,grok.env);const id="ses_autoStartRefused";
+ try{
+  codex.seed(id);const header=path.join(codex.home,"agents/sessions",id,"session.json");write(header,JSON.stringify({...readJSON(header),model:{providerID:"auto",id:"work"}}));
+  write(path.join(codex.home,"agents/auto.json"),JSON.stringify({lists:[{id:"work",name:"Work",entries:[{providerID:provider,modelID:"gpt-test"},{providerID:providers.grok,modelID:"acp-test"}]}],limits:[]}));
+  write(path.join(codex.root,"codex-refuses-initialize"),"");grok.script("Try the available maker",[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"The other maker did it."}}}]);
+  await codex.start();await codex.prompt(id,"Try the available maker");const rows=await codex.idles(id);
+  assert.equal(rows.at(-1).outcome,"succeeded",JSON.stringify(rows));assert.match(texts(rows).join(""),/The other maker did it/);
+  assert.ok(codex.sent("initialize").length>=1);assert.equal(codex.sent("turn/start").length,0);assert.equal(grok.prompts().length,1);assert.equal(rows.filter(row=>row.type==="user").length,1);
+ }finally{await codex.close();}
 });

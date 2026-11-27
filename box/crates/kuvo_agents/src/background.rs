@@ -405,16 +405,13 @@ impl Background {
         })
     }
 
-    pub(crate) fn stop_children(&self, parent: &str) {
+    pub(crate) fn has_helpers(&self, session: &str) -> bool {
         self.read(|state| {
-            for child in state
-                .children
-                .values()
-                .filter(|child| child.parent == parent)
-            {
-                child.cancel.cancel();
-            }
-        });
+            state
+                .tasks
+                .get(session)
+                .is_some_and(|tasks| !tasks.is_empty())
+        })
     }
 
     pub(crate) fn has_child(&self, id: &str) -> bool {
@@ -434,9 +431,15 @@ impl Background {
     /// Work that must survive a conversation letting go of its agent.
     pub(crate) fn keeps_working(&self, session: &str) -> bool {
         self.read(|state| {
-            state.commands.values().any(|kept| kept.job.session == session && kept.job.running)
+            state
+                .commands
+                .values()
+                .any(|kept| kept.job.session == session && kept.job.running)
                 || state.children.values().any(|child| child.parent == session)
-                || state.tasks.get(session).is_some_and(|tasks| !tasks.is_empty())
+                || state
+                    .tasks
+                    .get(session)
+                    .is_some_and(|tasks| !tasks.is_empty())
         })
     }
 

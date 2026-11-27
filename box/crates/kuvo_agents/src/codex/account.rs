@@ -570,6 +570,7 @@ impl Account {
             {
                 return Some(Limit {
                     scope: LimitScope::Model,
+                    brief: false,
                     resets_at: resets(snapshot),
                 });
             }
@@ -578,11 +579,13 @@ impl Account {
         if info == "rateLimitExceeded" && !reached(&plan) {
             return Some(Limit {
                 scope: LimitScope::Model,
+                brief: true,
                 resets_at: None,
             });
         }
         Some(Limit {
             scope: LimitScope::Provider,
+            brief: false,
             resets_at: resets(&plan),
         })
     }
