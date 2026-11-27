@@ -1729,7 +1729,7 @@ test("a Codex child outliving its parent keeps running through a resident replac
   try{
     privateHome(home);const base=isolatedEnv(root),bin=standInCodex(base.HOME);
     const system=process.platform==="win32"?[path.join(base.SystemRoot,"System32"),path.dirname(binary.file)]:["/usr/bin:/bin"];
-    const env={...base,KUVO_TEST_PATH_ONLY:"1",KUVO_SANDBOX:"off",KUVO_CODEX_ROOT:base.HOME,PATH:[bin,...system].join(path.delimiter)};
+    const env={...base,KUVO_TEST_PATH_ONLY:"1",KUVO_SANDBOX:"off",KUVO_TEST_AGENT_IDLE_MS:"5000",KUVO_CODEX_ROOT:base.HOME,PATH:[bin,...system].join(path.delimiter)};
     write(path.join(home,"folder-version.json"),'{"version":23}\n');seedCodexSession(home,parent,{permissions:askFirst});
     const call={type:"collabAgentToolCall",id:"spawn-kept",tool:"spawnAgent",prompt:"Check the parser.",receiverThreadIds:[native],status:"inProgress"};
     write(path.join(base.HOME,"codex-script.json"),JSON.stringify({"Delegate over update":[
@@ -1758,6 +1758,9 @@ test("a Codex child outliving its parent keeps running through a resident replac
         return !active.json?.data?.[parent]&&active.json?.data?.[child];
       },()=>["The replacement did not adopt the background child.",JSON.stringify(active?.json),JSON.stringify(observed),keeper.log()].join("\n"),30000);
       assert.equal((await transcript(second,childRoute)).filter(row=>row.type==="idle").length,0,"The old resident must not end the child during its handoff.");
+      // The successor's conversation deadline must not release a restored working child.
+      await new Promise(resolve=>setTimeout(resolve,5500));
+      assert.equal(heldCodex(home)?.pid,initial.pid,"The idle parent closed its working child.");
       write(path.join(base.HOME,"child-after-update"),"");
       const final=await until(async()=>{const rows=await transcript(second,childRoute);return rows.at(-1)?.outcome==="succeeded"&&rows;},()=>keeper.log(),30000);
       assert.deepEqual(texts(final),["Before update.","After update."]);

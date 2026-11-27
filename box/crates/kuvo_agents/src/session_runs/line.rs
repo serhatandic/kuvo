@@ -571,6 +571,7 @@ impl Service {
             )
         })?;
         if matches!(route, Messages::Direct) {
+            self.arm_idle(state, parent);
             let thread=self.thread(parent,provider).await.map_err(|_|refused("This subagent's agent isn't connected: write to the conversation that started it."))?;
             let send=thread.child_input(session).await?.ok_or_else(||refused(&format!("{name} has let this subagent go: write to the conversation that started it, which can pick it up again.")))?;
             input.delivery = Delivery::Steer;
@@ -588,11 +589,18 @@ impl Service {
             };
             let name = name.to_owned();
             let answer = send(input.prompt(), resume.clone()).await;
+            state.conversation(parent).child_inputs.insert(input.id.clone());
+            let id = input.id;
+            let commands = self.commands.clone();
+            let parent = parent.to_owned();
             tokio::spawn(async move {
                 let taken = match answer {
                     Ok(answer) => matches!(answer.await, Ok(Ok(true))),
                     Err(_) => false,
                 };
+                if let Some(commands) = commands.upgrade() {
+                    let _ = commands.send(Command::ChildInputFinished { parent, id }).await;
+                }
                 if !taken {
                     let _=resume.notice(format!("{name} didn't take that message: write to the conversation that started it.")).await;
                 }
@@ -624,6 +632,7 @@ impl Service {
             .doing
             .live()
             .is_some_and(|live| !live.turn.is_finishing());
+        self.arm_idle(state, parent);
         let thread = self.thread(parent, provider).await.map_err(|_| {
             refused(
                 "This subagent's agent isn't connected: write to the conversation that started it.",
@@ -1063,6 +1072,7 @@ impl Service {
                 return;
             }
         }
+        self.arm_idle(state, session);
         let succeeded = self.last_succeeded(session).await;
         let conversation = state.conversation(session);
         if matches!(conversation.doing, Doing::Idle)

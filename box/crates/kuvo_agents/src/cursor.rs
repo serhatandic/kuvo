@@ -429,6 +429,18 @@ impl Agent for Cursor {
         })
     }
 
+    fn open_sessions(&self) -> AdapterCall<'_, Vec<String>> {
+        Box::pin(async move {
+            let threads = self.threads.lock().await;
+            Ok(threads
+                .open
+                .keys()
+                .chain(threads.held.keys())
+                .cloned()
+                .collect())
+        })
+    }
+
     fn close_thread(&self, session: &str) -> AdapterCall<'_, ()> {
         let session = session.to_owned();
         Box::pin(async move {
