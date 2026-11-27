@@ -50,6 +50,19 @@ pub struct DiskSpace {
     pub total: u64,
 }
 
+/// The folder a path is in; `.` for a bare name.
+pub fn parent(path: &Path) -> io::Result<&Path> {
+    path.parent()
+        .map(|parent| {
+            if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            }
+        })
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))
+}
+
 /// Opens a file to read without following a link at its leaf or waiting on a pipe's writer.
 /// Windows has no pipes in folders to wait on; a link there is refused by looking first.
 pub fn open_plain(file: &Path) -> io::Result<File> {

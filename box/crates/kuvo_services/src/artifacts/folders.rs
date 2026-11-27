@@ -6,7 +6,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering}},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use kuvo_os::watch::{Notice, Options as WatchOptions, WatchHub};
@@ -59,9 +59,7 @@ fn bot_folder(rel: &str) -> bool {
     }
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
-}
+use kuvo_store::now_ms;
 
 #[derive(Clone)]
 pub struct BotFolders {

@@ -151,24 +151,12 @@ pub fn sync_dir(_: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn parent(path: &Path) -> io::Result<&Path> {
-    path.parent()
-        .map(|parent| {
-            if parent.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                parent
-            }
-        })
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))
-}
-
 fn wide(path: &Path) -> io::Result<Vec<u16>> {
     // Canonicalize the parent only. The leaf may be new or a reparse point to replace.
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing file name"))?;
-    let parent = parent(path)?;
+    let parent = super::parent(path)?;
     let mut wide: Vec<_> = parent
         .canonicalize()?
         .join(name)

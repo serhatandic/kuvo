@@ -52,9 +52,7 @@ struct Standing {
     failed_at: i64,
     problem: Option<String>,
 }
-fn now() -> i64 {
-    jiff::Timestamp::now().as_millisecond()
-}
+use kuvo_store::now_ms as now;
 fn kept(home: &Path) -> Option<Sizes> {
     std::fs::read(home.join("run/storage-sizes.json"))
         .ok()

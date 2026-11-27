@@ -20,7 +20,7 @@ impl Kind {
     }
 }
 
-fn extension(path: &str) -> String {
+pub(crate) fn extension(path: &str) -> String {
     let name = basename(path);
     match name.rfind('.') {
         Some(dot) if dot > 0 => name[dot + 1..].to_ascii_lowercase(),
