@@ -560,3 +560,171 @@ test("Check for Updates on a member asks its main to look at the feed, at once o
   fs.unlinkSync(path.join(member.run, "peer-reach.json"));
   assert.deepEqual(await consume(), [[main.peer.key, { check: true }]], "sent once the main is back");
 });
+
+// The deployed beta (beta.48), handed a Rust release, takes its compatibility pack (the manifest's
+// `pack`: TypeScript, at the release's version) and keeps the signed manifest beside it. From there
+// the compatibility pack goes on to this computer's Rust pack in the same offer.
+const RUST = "0.8.0";
+const here = `${{ x64: "x86_64", arm64: "aarch64" }[process.arch]}-${process.platform === "darwin" ? "apple-darwin" : "unknown-linux-musl"}`;
+function sign(body, key = privateKey, pin = pinned) {
+  const manifest = Buffer.from(JSON.stringify(body));
+  return JSON.stringify({ manifest: manifest.toString("base64"), key: pin,
+    signature: crypto.sign(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), manifest]), key).toString("base64") });
+}
+function rustRelease(origin, compatibility) {
+  const folder = fs.mkdtempSync(path.join(directory, "rust-"));
+  const files = path.join(folder, "files");
+  const contents = {
+    "bin/kuvo-start": `#!/bin/sh
+# Kuvo release switch v1
+V=1.0.0
+[ "$1" = stop ] && [ "$2" = --switch ] || exit 1
+exec ${shell(process.execPath)} -e 'const fs=require("node:fs"); fs.symlinkSync(process.argv[1],"bin.next"); fs.renameSync("bin.next","bin")' "$3"
+`,
+    "bin/kuvo-box": '#!/bin/sh\n[ "$1" = selftest ]\n',
+    "bin/box-version": RUST + "\n",
+  };
+  for (const [file, bytes] of Object.entries(contents)) write(path.join(files, file), bytes, file === "bin/box-version" ? 0o600 : 0o700);
+  json(path.join(files, "box.json"), { version: RUST, engine: "1.0.0", launch: "rust", files: Object.fromEntries(Object.entries(contents).map(([name, bytes]) => [name, sha256(bytes)])) });
+  const name = `box-${RUST}-${here}.tgz`;
+  const made = spawnSync("tar", ["czf", path.join(folder, name), "-C", files, "."], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+  assert.equal(made.status, 0, made.stderr.toString());
+  const pack = fs.readFileSync(path.join(folder, name));
+  const ref = { version: RUST, sha256: sha256(pack) };
+  const body = { kuvo: "box/1", version: RUST, engine: "1.0.0", spreads: true, released: new Date().toISOString(), launch: "rust",
+    pack: { url: `${origin}/${compatibility.name}`, sha256: compatibility.ref.sha256 },
+    packs: { [here]: { url: `${origin}/${name}`, sha256: ref.sha256 } } };
+  const boxes = sign(body);
+  write(path.join(folder, "boxes.json"), boxes);
+  return { folder, name, boxes, pack, ref, body };
+}
+
+async function packs(t) {
+  const hits = [], served = new Map();
+  const server = http.createServer((request, response) => {
+    hits.push(request.url);
+    const pack = served.get(request.url);
+    if (pack) return response.end(pack);
+    response.writeHead(404).end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  return { origin: `http://127.0.0.1:${server.address().port}`, hits,
+    serve(release) { served.set("/" + release.name, release.pack); }, unplug(release) { served.delete("/" + release.name); } };
+}
+
+// Each computer on the compatibility pack as the deployed beta leaves it: switched to it, with the
+// Rust release's signed manifest kept beside the pack it took.
+async function onCompatibility(nodes, hosted, tell) {
+  const compatibility = release({ version: RUST, origin: hosted.origin });
+  hosted.serve(compatibility);
+  const rust = rustRelease(hosted.origin, compatibility);
+  hosted.serve(rust);
+  const [main, ...members] = nodes;
+  assert.equal((await share(main, compatibility)).status, 202);
+  assert.equal((await prepare(main, compatibility)).result, "waiting");
+  for (const member of members) {
+    tell(member, main, await facts(main));
+    assert.equal((await getPack(member)).result, "waiting");
+    tell(main, member, await facts(member));
+  }
+  assert.equal((await activate(main, compatibility)).result, "updated");
+  commit(main);
+  for (const member of members) {
+    tell(member, main, await facts(main));
+    assert.equal((await activate(member, compatibility)).result, "updated");
+    commit(member);
+  }
+  for (const node of nodes) {
+    assert.equal(fs.readlinkSync(path.join(node.root, "bin")), `versions/${RUST}-${compatibility.ref.sha256.slice(0, 12)}/bin`);
+    write(path.join(node.root, "updates", "release", "boxes.json"), rust.boxes);
+  }
+  return { compatibility, rust };
+}
+const onRust = (node, rust) => fs.readlinkSync(path.join(node.root, "bin")) === `versions/${RUST}-${rust.ref.sha256.slice(0, 12)}/bin`;
+const startsNothing = node => call(node, `
+  let started = null, asked = null;
+  box.followPeers({ ...opts, start(options) { started = options; return true; }, send(peer, mail) { asked = mail; return true; } });
+  await new Promise(resolve => setTimeout(resolve, 1500));
+  return { started, asked, staged: box.fleetFacts().staged ?? null };
+`);
+
+test("the deployed beta's compatibility pack goes on to Rust in the same offer, on the main and then a member", requiresBun, async t => {
+  const hosted = await packs(t);
+  const { nodes: [main, member], tell } = fleet(["0.8.0-beta.48", "0.8.0-beta.48"]);
+  const { compatibility, rust } = await onCompatibility([main, member], hosted, tell);
+  // A member waits for its main to run Rust.
+  tell(member, main, { kuvo: RUST, installedSha256: compatibility.ref.sha256 });
+  assert.deepEqual(await startsNothing(member), { started: null, asked: null, staged: null });
+
+  // The main takes its pack from the signed address, prepares it and switches, nothing pressed.
+  const prepared = await getPack(main);
+  assert.equal(prepared.result, "waiting", prepared.message);
+  assert.deepEqual((await facts(main)).staged, rust.ref);
+  tell(main, member, await facts(member));
+  const switched = await activate(main, rust);
+  assert.equal(switched.result, "updated", switched.message);
+  commit(main);
+  assert.ok(onRust(main, rust));
+  assert.equal(read(path.join(main.root, fs.readlinkSync(path.join(main.root, "bin")), "..", "box.json")).launch, "rust");
+
+  // Its member then takes its own from the main (the address unreachable there) and switches.
+  hosted.unplug(rust);
+  tell(member, main, { kuvo: RUST, installedSha256: rust.ref.sha256, runningManifest: rust.boxes });
+  const caught = await getPack(member, { peer: main.peer.key, boxes: rust.boxes, file: path.join(rust.folder, rust.name) });
+  assert.equal(caught.result, "waiting", caught.message);
+  const followed = await activate(member, rust);
+  assert.equal(followed.result, "updated", followed.message);
+  commit(member);
+  assert.ok(onRust(member, rust));
+  // (The main's download, then the member's try at the address before it asked the main.)
+  assert.deepEqual(hosted.hits.filter(hit => hit === "/" + rust.name), ["/" + rust.name, "/" + rust.name]);
+});
+
+test("a member that was off while its main went on to Rust catches up the same way", requiresBun, async t => {
+  const hosted = await packs(t);
+  const { nodes: [main, member, off], tell } = fleet(["0.8.0-beta.48", "0.8.0-beta.48", "0.8.0-beta.48"]);
+  const { rust } = await onCompatibility([main, member, off], hosted, tell);
+  json(path.join(main.run, "peer-reach.json"), { [off.peer.key]: CLOCK - 3 * 60_000 });
+  assert.equal((await getPack(main)).result, "waiting");
+  tell(main, member, await facts(member));
+  assert.equal((await activate(main, rust)).result, "updated", "the one that's off doesn't hold up the switch");
+  commit(main);
+  hosted.unplug(rust);
+  for (const node of [member, off]) {
+    assert.equal(fs.readlinkSync(path.join(node.root, "bin")).includes(rust.ref.sha256.slice(0, 12)), false);
+    tell(node, main, { kuvo: RUST, installedSha256: rust.ref.sha256, runningManifest: rust.boxes });
+    assert.equal((await getPack(node, { peer: main.peer.key, boxes: rust.boxes, file: path.join(rust.folder, rust.name) })).result, "waiting");
+    assert.equal((await activate(node, rust)).result, "updated");
+    commit(node);
+    assert.ok(onRust(node, rust));
+  }
+});
+
+test("a compatibility pack stays put without a trusted Rust manifest, or once its Rust pack didn't start here", requiresBun, async t => {
+  const hosted = await packs(t);
+  const { nodes: [main], tell } = fleet(["0.8.0-beta.48"]);
+  const { compatibility, rust } = await onCompatibility([main], hosted, tell);
+  const kept = path.join(main.root, "updates", "release", "boxes.json");
+  const stranger = crypto.generateKeyPairSync("ed25519");
+  const strangerPin = stranger.publicKey.export({ type: "spki", format: "der" }).subarray(-32).toString("base64");
+  const { launch, packs: _, ...typescript } = rust.body;
+  const cases = {
+    "no Rust launch": sign({ ...typescript, pack: rust.body.pack }),
+    "another key": sign(rust.body, stranger.privateKey, strangerPin),
+    "a changed signature": JSON.stringify({ ...JSON.parse(rust.boxes), signature: JSON.parse(compatibility.boxes).signature }),
+  };
+  for (const [why, boxes] of Object.entries(cases)) {
+    write(kept, boxes);
+    assert.deepEqual(await startsNothing(main), { started: null, asked: null, staged: null }, why);
+    const offered = await call(main, 'return await box.update({ ...opts, from: input.folder, phase: "prepare" })', { folder: path.dirname(kept) });
+    assert.notEqual(offered.result, "waiting", why);
+  }
+  // Its Rust pack failed its first start here (the keeper went back and said so): not again.
+  write(kept, rust.boxes);
+  write(path.join(main.run, "update-cannot"), `${Math.floor(CLOCK / 1000)} ${RUST} ${rust.ref.sha256.slice(0, 12)}\n`);
+  assert.deepEqual(await startsNothing(main), { started: null, asked: null, staged: null });
+  assert.equal(hosted.hits.includes("/" + rust.name), false);
+  assert.equal(fs.readlinkSync(path.join(main.root, "bin")), `versions/${RUST}-${compatibility.ref.sha256.slice(0, 12)}/bin`);
+});
