@@ -1,6 +1,7 @@
 //! What each session wrote to another with send_message lately (`run/work/sent.json`, the
-//! TypeScript box's file), so a lead isn't told the same again (#768): a session that sends its
-//! starter its report and then finishes saying it doesn't wake the lead a second time with it.
+//! TypeScript box's file, which reads it so a lead isn't told the same again, #768). Here a
+//! session's message to its starter isn't delivered at all (its turn's end is its report), so
+//! nothing here needs reading it.
 
 use std::time::Duration;
 
@@ -15,8 +16,6 @@ const EACH: usize = 4;
 const MOST_KEPT: usize = 16;
 const SESSIONS: usize = 100;
 const KEPT_FOR: i64 = 86_400_000;
-/// How long what a reply says must be to count as said already when what was sent holds it.
-const SAID_ALREADY: usize = 200;
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Sent {
@@ -98,33 +97,5 @@ impl Work {
         if let Ok(bytes) = serde_json::to_vec(&map) {
             let _ = kuvo_store::files::write_secret(&folder.join("sent.json"), &bytes);
         }
-    }
-
-    /// Whether `session` has written `to` what `reply` says, since `since`: the same words, a long
-    /// enough reply that's part of what it sent, or one that holds a long enough message it sent
-    /// with little else ("I sent Pixel this: …").
-    pub fn said_already(&self, session: &str, to: &str, reply: &str, since: i64) -> bool {
-        let words = plain(reply);
-        if words.is_empty() {
-            return false;
-        }
-        let shown = cut(&words);
-        let (count, kept_text) = (words.chars().count(), |each: &Sent| {
-            each.text.chars().count()
-        });
-        self.read_sent()
-            .into_iter()
-            .filter(|(id, _)| id == session)
-            .flat_map(|(_, list)| list)
-            .any(|each| {
-                each.to == to
-                    && each.at >= since
-                    && (each.text == shown
-                        || (count >= SAID_ALREADY && each.text.contains(&shown))
-                        || (kept_text(&each) >= SAID_ALREADY
-                            && kept_text(&each) < KEPT_TEXT
-                            && words.contains(&each.text)
-                            && count - kept_text(&each) < SAID_ALREADY))
-            })
     }
 }

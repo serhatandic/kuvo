@@ -226,10 +226,10 @@ pub fn started_words(started: &Value) -> String {
         .collect();
     let hears = match wakes.as_slice() {
         [] => " Write to it with send_message; it can write back to you the same way.".to_owned(),
-        [_, _] => {
-            " You'll be woken when it finishes or asks for something, so don't check on it.".into()
+        [_, _] => " You'll be woken with its report, whole, each time its turn ends, and with what it asks as it asks, so don't check on it.".into(),
+        ["finished"] => {
+            " You'll be woken with its report, whole, each time its turn ends, so don't check on it.".into()
         }
-        ["finished"] => " You'll be woken when it finishes, so don't check on it.".into(),
         _ => " You'll be woken when it asks for something, so don't check on it.".into(),
     };
     let warned = text("warning")

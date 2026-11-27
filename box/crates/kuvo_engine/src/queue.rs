@@ -499,6 +499,12 @@ impl Queue {
         self.paused |= inbox.iter().any(Inbox::is_message) || !self.waiting.is_empty();
     }
 
+    /// Why it's held at a usage limit, in words; none where it isn't.
+    pub(crate) fn limit_line(&self, home: &Path) -> Option<String> {
+        let stop = self.limit_stop.as_ref().filter(|_| self.paused)?;
+        Some(limit::line(home, stop))
+    }
+
     fn display_deadline(&self, home: &Path) -> Option<u64> {
         if !self.paused { return None; }
         limit::next_display_change(home, self.limit_stop.as_ref()?)
