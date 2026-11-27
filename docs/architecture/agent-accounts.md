@@ -69,6 +69,9 @@ notice when it changes, and never sends a token anywhere:
   `GetUserStatus` on its loopback port), with no credential sent; while it isn't running, the
   row says its usage shows once it runs. `agy` keeps its sign-in itself, so Kuvo has no token to
   read Google's quota service with. An account still on 1.3 reads as before.
+  **Off for now:** Google doesn't let other programs use an Antigravity sign-in to reach its
+  services, so Kuvo neither reads nor shows Antigravity's plan limits
+  (`ANTIGRAVITY_PLAN_LIMITS` in `box/crates/kuvo_services/src/usage/limits.rs`).
 
 ## Install, updates and notices
 

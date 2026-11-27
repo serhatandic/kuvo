@@ -6,6 +6,8 @@ import { bench } from './bench.mjs';
 
 const route = 'kuvo/agents/api/kuvo/usage/settings';
 const isolated = folder => ({ CODEX_HOME: path.join(folder, 'codex'), GROK_HOME: path.join(folder, 'grok'), CLAUDE_CONFIG_DIR: path.join(folder, 'claude'), KUVO_TEST_PRICE_FEEDS: 'off', KUVO_TEST_PATH_ONLY: '1' });
+// Antigravity's plan limits are off in Kuvo (Google's terms); these cases turn the switch on to keep its reader proven.
+const antigravityOn = folder => ({ ...isolated(folder), KUVO_TEST_ANTIGRAVITY_LIMITS: '1' });
 
 test('usage settings survive restart and stale changes do not replace them', async t => {
   const { computer } = await bench(t);
@@ -399,7 +401,10 @@ test('the empty limits answer states every service and refresh state in the cont
   const answer=await request(listener,'GET','kuvo/agents/api/kuvo/limits');
   assert.equal(answer.status,200,answer.text);
   const data=answer.json.data;
-  assert.deepEqual(data.services,['claude','codex','cursor','grok','antigravity','copilot','openrouter','zai','opencode']);
+  // Intended difference: Kuvo leaves Antigravity out while its plan limits are off (Google's
+  // terms); the frozen TypeScript reference still names it.
+  const services=['claude','codex','cursor','grok','antigravity','copilot','openrouter','zai','opencode'];
+  assert.deepEqual(data.services,boxBinary().typescript?services:services.filter(s=>s!=='antigravity'));
   assert.equal(data.refreshFailed,false);
   assert.equal(data.refreshPending,false);
   assert.deepEqual(data.accounts,[]);
@@ -690,7 +695,7 @@ test('reset routes refuse missing or unknown accounts without creating a spend (
   assert.equal(invalid.json.message,'Say which account (row or provider), and always.');
 });
 
-test('standalone Grok, Cursor and Antigravity read their own fixture accounts (Rust reader)',async t=>{
+test('standalone Grok, Cursor and Antigravity read their own fixture accounts, the Antigravity switch on (Rust reader)',async t=>{
   if(boxBinary().typescript)return t.skip('The TypeScript scratch bridge disables live provider reads.');
   const http=await import('node:http');
   const fs=await import('node:fs');
@@ -720,7 +725,7 @@ test('standalone Grok, Cursor and Antigravity read their own fixture accounts (R
   t.after(()=>new Promise(resolve=>{provider.close(resolve);provider.closeAllConnections();}));
   const {computer}=await bench(t);
   const box=await computer('Standalone',undefined,folder=>{
-    const env=isolated(folder);
+    const env=antigravityOn(folder);
     const bin=path.join(folder,'bin');fs.mkdirSync(bin,{recursive:true});
     const program=String.raw`
 const fs=require('node:fs'),path=require('node:path'),readline=require('node:readline');
@@ -824,6 +829,71 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   const bin=box.env.PATH.split(path.delimiter)[0];fs.unlinkSync(path.join(bin,process.platform==='win32'?'grok.cmd':'grok'));
   const missing=await call('GET','kuvo/agents/api/kuvo/limits');assert.ok(!missing.json.data.rows.some(r=>r.provider==='grok-cli'));
   assert.deepEqual((await accountRow()).connections,[],'Accounts and live limits also agree when the CLI disappears');
+});
+
+test('Antigravity’s plan limits are off: a full refresh asks Google and a running Antigravity nothing, and shows none (Rust reader)',async t=>{
+  if(boxBinary().typescript)return t.skip('The TypeScript scratch bridge disables live provider reads; the frozen reference still reads Antigravity’s limits (intended difference).');
+  const http=await import('node:http');
+  const net=await import('node:net');
+  const fs=await import('node:fs');
+  const now=Date.now();
+  const access=['e30',Buffer.from(JSON.stringify({sub:'workos|cursor-fixture',exp:Math.floor(now/1000)+3600})).toString('base64url'),'fixture'].join('.');
+  const google=[],local=[];
+  const replies={
+    '/cursor/exchange':{accessToken:access},
+    '/cursor/GetCurrentPeriodUsage':{enabled:true,billingCycleStart:now-10*86400000,billingCycleEnd:now+20*86400000,planUsage:{limit:10000,totalSpend:2000,totalPercentUsed:20}},
+    '/cursor/GetPlanInfo':{planInfo:{planName:'pro'}},
+  };
+  // One stand-in for every Google endpoint (token, quota, models, tier) and Cursor's.
+  const provider=http.createServer((req,res)=>{
+    if(req.url.startsWith('/antigravity/'))google.push(req.url);
+    const body=req.url.startsWith('/antigravity/')?{access_token:'fixture-renewed',expires_in:3600,groups:[]}:replies[req.url];
+    res.writeHead(body?200:404,{'Content-Type':'application/json'});res.end(JSON.stringify(body??{}));
+  });
+  await new Promise(resolve=>provider.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>{provider.close(resolve);provider.closeAllConnections();}));
+  // A running Antigravity's own server, as the local reader would find it: any connection counts.
+  const running=net.createServer(socket=>{local.push(socket.remoteAddress);socket.destroy();});
+  await new Promise(resolve=>running.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>running.close(resolve)));
+  const {computer}=await bench(t);
+  const box=await computer('AntigravityOff',undefined,folder=>({...isolated(folder),KUVO_TEST_AG_PROC_ROOT:path.join(folder,'account','fixture-proc'),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+provider.address().port+'/'}));
+  const profile=path.join(box.home,'agents','antigravity','profile');
+  // An expired access token with a refresh token: a reader would renew it first.
+  const token=path.join(profile,'antigravity-acp','acp_token.json');
+  const saved=JSON.stringify({access_token:'fixture-expired',refresh_token:'fixture-refresh',expires_at:Math.floor(now/1000)-60,client_id:'fixture',client_secret:'fixture'});
+  write(token,saved);
+  write(path.join(profile,'antigravity-acp','kuvo-sign-in.json'),JSON.stringify({id:'fixture-local-sign-in'}));
+  write(path.join(box.home,'agents','cursor','auth.json'),JSON.stringify({apiKey:'fixture-cursor'}));
+  if(process.platform!=='win32'){
+    const folder=path.join(box.env.KUVO_TEST_AG_PROC_ROOT,'102');
+    write(path.join(folder,'cmdline'),'/bin/language_server\0--csrf_token\0fixture-csrf\0');
+    write(path.join(folder,'environ'),'GEMINI_HOME='+profile+'\0');
+    fs.mkdirSync(path.join(folder,'fd'),{recursive:true});
+    fs.symlinkSync('socket:[102]',path.join(folder,'fd','5'));
+    write(path.join(folder,'net','tcp'),'sl local_address rem_address st tx_queue tr tm->when retrnsmt uid timeout inode\n0: 0100007F:'+running.address().port.toString(16).padStart(4,'0')+' 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 102\n');
+  }
+  const resident=box.start();
+  const call=box.connect(await resident.ready());
+  const base='kuvo/agents/api/kuvo/limits';
+  const refresh=async()=>{
+    const reply=await call('POST',base+'/refresh',{});
+    assert.equal(reply.status,200,reply.text);
+    return until(async()=>{const view=await call('GET',base);return !view.json.data.refreshPending&&view.json.data.rows.some(r=>r.provider==='cursor')&&view.json.data;},'The refresh did not settle');
+  };
+  const data=await refresh();
+  // A changed sign-in file is not followed for limits either.
+  write(token,saved.replace('fixture-expired','fixture-changed'));
+  const again=await refresh();
+  for(const view of [data,again]){
+    const said=JSON.stringify({accounts:view.accounts,rows:view.rows,rail:view.rail,services:view.services,notices:view.notices});
+    assert.ok(!said.includes('antigravity'),said);
+  }
+  assert.equal(again.rows.find(r=>r.provider==='cursor').plan,'Pro','The other agents are still read');
+  assert.deepEqual(google,[],'No Google endpoint is asked, not even to renew the token');
+  assert.deepEqual(local,[],'The running Antigravity is not asked');
+  assert.ok(!fs.existsSync(path.join(box.home,'agents','usage','antigravity')),'No refusal record is kept for it');
+  await resident.stop();
 });
 
 function writeGrokHistory(folder,at){
@@ -1844,7 +1914,7 @@ test('Antigravity never resends a refused bearer or refresh token after restart'
   });
   await new Promise(resolve=>maker.listen(0,'127.0.0.1',resolve));
   t.after(()=>new Promise(resolve=>{maker.close(resolve);maker.closeAllConnections();}));
-  const box=await computer('AntigravityRefusals',undefined,folder=>({...isolated(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'}));
+  const box=await computer('AntigravityRefusals',undefined,folder=>({...antigravityOn(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'}));
   const auth=path.join(box.home,'agents','antigravity','profile','antigravity-acp','acp_token.json');
   const credential=(access)=>JSON.stringify({access_token:access,refresh_token:'fixture-antigravity-refresh',expires_at:Math.floor(at/1000)+3600});
   write(auth,credential('fixture-antigravity-bad'));
@@ -1879,7 +1949,7 @@ test('Antigravity keeps another host’s usable windows while one quota call is 
   await new Promise(resolve=>maker.listen(0,'127.0.0.1',resolve));
   t.after(()=>new Promise(resolve=>{maker.close(resolve);maker.closeAllConnections();}));
   const {computer}=await bench(t);
-  const box=await computer('AntigravityHostHold',undefined,folder=>({...isolated(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'}));
+  const box=await computer('AntigravityHostHold',undefined,folder=>({...antigravityOn(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'}));
   write(path.join(box.home,'agents','antigravity','profile','antigravity-acp','acp_token.json'),JSON.stringify({access_token:'fixture-ag-held',expires_at:Math.floor(at/1000)+3600}));
   const call=box.connect(await box.start().ready());const base='kuvo/agents/api/kuvo/limits';
   const refresh=async()=>{assert.equal((await call('POST',base+'/refresh',{})).status,200);return until(async()=>{const data=(await call('GET',base)).json.data;return !data.refreshPending&&data.rows.find(r=>r.provider==='antigravity'&&r.rings.short?.used===0.8);},'The usable host’s quota did not arrive');};
@@ -1905,7 +1975,7 @@ test('Antigravity reads only its running profile’s owned loopback TLS server w
   await new Promise(resolve=>cloud.listen(0,'127.0.0.1',resolve));
   t.after(()=>new Promise(resolve=>{cloud.close(resolve);cloud.closeAllConnections();}));
   // Temporary self-signed fixture, never an installed trust root or a real key.
-  const box=await computer('Antigravity Owned [profile] (fixture)+',undefined,folder=>({...isolated(folder),KUVO_TEST_AG_PROC_ROOT:path.join(folder,'account','fixture-proc'),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+cloud.address().port+'/'}));
+  const box=await computer('Antigravity Owned [profile] (fixture)+',undefined,folder=>({...antigravityOn(folder),KUVO_TEST_AG_PROC_ROOT:path.join(folder,'account','fixture-proc'),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+cloud.address().port+'/'}));
   const key=path.join(box.env.HOME,'fixture-key.pem'),cert=path.join(box.env.HOME,'fixture-cert.pem');
   const made=spawnSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-subj','/CN=fixture.invalid','-days','1','-keyout',key,'-out',cert],{stdio:'ignore'});
   assert.equal(made.status,0,'The fixture certificate could not be generated');
@@ -2069,7 +2139,7 @@ test('Codex history prefers a live session’s tier to its copied archive and re
 test('native Windows finds only the listening language server of its own Antigravity ACP profile',async t=>{
   if(boxBinary().typescript||process.platform!=='win32')return t.skip('Native Windows process and TCP ownership fixture.');
   const fs=await import('node:fs');const {spawn}=await import('node:child_process');const {computer}=await bench(t);
-  const box=await computer('AntigravityWindowsProfile',undefined,folder=>({...isolated(folder),KUVO_TEST_AG_WINDOWS_ROOT:path.join(folder,'account','fixture agy windows'),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:1/'}));
+  const box=await computer('AntigravityWindowsProfile',undefined,folder=>({...antigravityOn(folder),KUVO_TEST_AG_WINDOWS_ROOT:path.join(folder,'account','fixture agy windows'),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:1/'}));
   const root=box.env.KUVO_TEST_AG_WINDOWS_ROOT;fs.mkdirSync(root,{recursive:true});
   const profile=path.join(box.home,'agents','antigravity','profile');const wrongProfile=profile+'-not-ours';
   fs.mkdirSync(wrongProfile,{recursive:true});
@@ -2129,7 +2199,7 @@ test('Antigravity retains a missing reset-less pool only for its first partial r
   });
   await new Promise(resolve=>maker.listen(0,'127.0.0.1',resolve));
   t.after(()=>new Promise(resolve=>{maker.close(resolve);maker.closeAllConnections();}));
-  const box=await computer('AntigravityPartial',undefined,folder=>({...isolated(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'}));
+  const box=await computer('AntigravityPartial',undefined,folder=>({...antigravityOn(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'}));
   write(path.join(box.home,'agents','antigravity','profile','antigravity-acp','acp_token.json'),JSON.stringify({access_token:'fixture-ag-partial',expires_at:Math.floor(at/1000)+3600}));
   let resident=box.start(),call=box.connect(await resident.ready());const base='kuvo/agents/api/kuvo/limits';
   const refresh=async()=>{assert.equal((await call('POST',base+'/refresh',{})).status,200);return until(async()=>{const data=(await call('GET',base)).json.data;return !data.refreshPending&&data.rows.find(r=>r.provider==='antigravity'&&r.windows?.length);},'The partial quota reading did not settle');};
@@ -2147,7 +2217,7 @@ test('Antigravity’s menu takes both rings from the same tightest quota pool',a
     const buckets=[['gemini-5h',0.8],['gemini-weekly',0.09],['3p-5h',0.2],['3p-weekly',second?0.04:0.3]].map(([bucketId,remainingFraction])=>({bucketId,remainingFraction,resetTime:new Date(at+7200000).toISOString()}));
     res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(req.url.endsWith('loadCodeAssist')?{paidTier:{id:'g1-pro-tier'}}:{groups:[{displayName:'Fixture pools',buckets}]}));
   });await new Promise(resolve=>maker.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>{maker.close(resolve);maker.closeAllConnections();}));
-  const box=await computer('AntigravityPool',undefined,folder=>({...isolated(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'}));
+  const box=await computer('AntigravityPool',undefined,folder=>({...antigravityOn(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'}));
   write(path.join(box.home,'agents','antigravity','profile','antigravity-acp','acp_token.json'),JSON.stringify({access_token:'fixture-ag-pool',expires_at:Math.floor(at/1000)+3600}));
   const call=box.connect(await box.start().ready()),base='kuvo/agents/api/kuvo/limits';
   const refresh=async()=>{assert.equal((await call('POST',base+'/refresh',{})).status,200);return until(async()=>{const data=(await call('GET',base)).json.data;return !data.refreshPending&&data.rows.find(r=>r.provider==='antigravity'&&r.windows?.length===4);},'Quota pools did not reach the rail');};
@@ -4258,7 +4328,7 @@ test('Antigravity accepts either cloud host, preserves all three pools, and a he
     send(503,{});
   });
   await new Promise(resolve=>maker.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>{maker.close(resolve);maker.closeAllConnections();}));
-  const box=await computer('AntigravityCloudRounds',undefined,folder=>({...isolated(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'}));
+  const box=await computer('AntigravityCloudRounds',undefined,folder=>({...antigravityOn(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'}));
   const token=path.join(box.home,'agents','antigravity','profile','antigravity-acp','acp_token.json');
   write(token,JSON.stringify({access_token:'fixture-ag-host',expires_at:Math.floor(at/1000)+3600}));
   let resident=box.start(),call=box.connect(await resident.ready());const base='kuvo/agents/api/kuvo/limits';
@@ -4293,7 +4363,7 @@ test('Antigravity renews a refused access once with its own OAuth metadata and r
   await new Promise(resolve=>maker.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>{maker.close(resolve);maker.closeAllConnections();}));
   const corpus=JSON.parse(fs.readFileSync(new URL('../../box/test/fixtures/usage/antigravity-acp-oauth.json',import.meta.url),'utf8'));
   for(const metadata of [true,false]){
-    ++serial;const box=await computer('AntigravityOAuth'+serial,undefined,folder=>({...isolated(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'}));
+    ++serial;const box=await computer('AntigravityOAuth'+serial,undefined,folder=>({...antigravityOn(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'}));
     const token=path.join(box.home,'agents','antigravity','profile','antigravity-acp','acp_token.json');
     const cred={access_token:'fixture-original-'+serial,refresh_token:'fixture-refresh-'+serial,expires_at:Math.floor(at/1000)+3600};
     if(metadata){cred.client_id='fixture-client';cred.client_secret='fixture-secret';}
