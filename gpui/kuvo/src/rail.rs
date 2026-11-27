@@ -57,7 +57,7 @@ pub fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement 
     // (The Library only where this computer's Kuvo has one: nothing to explain where it hasn't.)
     let library = workspace.client().drawn_gate().has("library");
     let marketplace = workspace.client().drawn_gate().has("marketplace");
-    let top = [Area::Bots, Area::Sessions, Area::Queue, Area::Library, Area::Marketplace, Area::Computers, Area::Insights]
+    let top: Vec<AnyElement> = [Area::Bots, Area::Sessions, Area::Queue, Area::Library, Area::Marketplace, Area::Computers, Area::Insights]
         .into_iter()
         .filter(|area| (*area != Area::Library || library) && (*area != Area::Marketplace || marketplace))
         .map(|area| {
@@ -69,7 +69,25 @@ pub fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement 
             _ => 0,
         };
         area_button(area, area == open, count, cx)
-    });
+    }).collect();
+    let help_draft = workspace.help_draft().filter(|draft| draft.is_menu());
+    let help_btn = button("rail-help", IconName::Question, help_draft.is_some(), 0, cx)
+        .tooltip(|_, cx| Tooltip::new("Help").build(cx))
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenHelp), cx))
+        .when_some(help_draft.filter(|draft| !draft.anchors_to_foot()), |d, draft| {
+            d.child(crate::help_draft::menu_popover(draft, cx))
+        });
+    let foot = div()
+        .relative()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(space::S1_5)
+        .child(help_btn)
+        .child(area_button(Area::Settings, open == Area::Settings, 0, cx))
+        .when_some(help_draft.filter(|draft| draft.anchors_to_foot()), |d, draft| {
+            d.child(crate::help_draft::menu_popover(draft, cx))
+        });
     div()
         .id("rail")
         .w(WIDTH)
@@ -84,12 +102,7 @@ pub fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement 
         .children(top)
         .child(div().flex_1())
         .child(workspace.rings().clone())
-        .child(
-            button("rail-help", IconName::Question, false, 0, cx)
-                .tooltip(|_, cx| Tooltip::new("Help").build(cx))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenHelp), cx)),
-        )
-        .child(area_button(Area::Settings, open == Area::Settings, 0, cx))
+        .child(foot)
         .into_any_element()
 }
 

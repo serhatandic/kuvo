@@ -367,6 +367,7 @@ pub struct Workspace {
     area: Area,
     areas: Vec<(Area, Entity<AreaView>)>,
     rings: Entity<Rings>,
+    help_draft: Option<crate::help_draft::Draft>,
     /// The bot's conversation last opened in Bots (kept while its page shows), and whether it's
     /// what Bots shows now.
     bot_chat: Option<BotChat>,
@@ -625,6 +626,7 @@ impl Workspace {
             library,
             marketplace,
             rings,
+            help_draft: None,
             bot_chat: None,
             in_bot_chat: false,
             groups_on_screen: false,
@@ -4551,7 +4553,9 @@ impl Render for Workspace {
         // quiet line, with what moves it on, in every area but Settings: never a page of its own,
         // never one opened empty. One that can't be reached keeps the rows it last had.
         let blocked = (self.area != Area::Settings).then(|| self.blocked(cx)).flatten().filter(|blocked| blocked.kind == "held");
-        let content: AnyElement = if let Some(blocked) = &blocked {
+        let content: AnyElement = if self.help_draft == Some(crate::help_draft::Draft::WhatsNewPage) {
+            crate::help_draft::whats_new_page(cx)
+        } else if let Some(blocked) = &blocked {
             let title = match self.area_view(self.area) {
                 Some(view) if self.area != Area::Sessions => view.read(cx).title(cx),
                 _ => self.area.name().into(),
@@ -4725,6 +4729,20 @@ impl Render for Workspace {
             .children(self.render_quick_search(cx))
             .child(self.moves.clone())
             .child(self.image_viewer.clone())
+            .when(self.help_draft == Some(crate::help_draft::Draft::WhatsNewSheet), |d| {
+                d.child(crate::help_draft::whats_new_sheet(cx))
+            })
+    }
+}
+
+impl Workspace {
+    pub fn help_draft(&self) -> Option<crate::help_draft::Draft> {
+        self.help_draft
+    }
+
+    pub fn set_help_draft(&mut self, draft: Option<crate::help_draft::Draft>, cx: &mut Context<Self>) {
+        self.help_draft = draft;
+        cx.notify();
     }
 }
 
