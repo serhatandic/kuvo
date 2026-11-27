@@ -588,6 +588,8 @@ impl BotsView {
         let (line, waiting) = super::session_line(&project, session.state);
         let title = session.title.clone().filter(|title| !title.trim().is_empty()).unwrap_or_else(|| "New Session".into());
         let (selector, line_selector) = (format!("work-{id}"), format!("work-{id}-line"));
+        // (What its time says, for tests.)
+        let ago_selector = format!("work-{id}-ago-{ago}");
         let row = div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
@@ -612,7 +614,7 @@ impl BotsView {
                             .child(div().truncate().text_ui(TypeSize::Body).text_color(c.text).child(title))
                             .when(!line.is_empty(), |d| d.child(div().debug_selector(move || line_selector).truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(kuvo_ui::small::status_words(line, waiting, cx)))),
                     )
-                    .child(div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(ago))
+                    .child(div().flex_none().debug_selector(move || ago_selector).text_ui(TypeSize::Caption).text_color(c.text_faint).child(ago))
                     .child(Icon::new(IconName::ChevronRight).color(c.icon)),
             );
         grouped_row(first, last, cx)
@@ -668,7 +670,7 @@ impl BotsView {
             .items_center()
             .justify_center()
             .gap(space::S3)
-            .child(div().flex().items_center().justify_center().size(px(48.)).rounded(radius::PILL).bg(c.sunken).child(Icon::new(IconName::Bot).size(IconSize::Card).color(c.icon)))
+            .child(div().flex().items_center().justify_center().size(px(48.)).rounded(radius::PILL).bg(c.sunken).child(Icon::new(IconName::Bots).size(IconSize::Card).color(c.icon)))
             .child(div().text_ui(TypeSize::Title).medium().text_color(c.text).child("Bots"))
             .child(div().max_w(px(420.)).text_center().text_ui(TypeSize::Body).text_color(c.text_muted).child(words))
             .child(div().pt(space::S2).child(Button::new("bots-empty-new", "New Bot").disabled(self.client.gate().is_held()).icon(IconName::Plus).on_click(cx.listener(|this, _, _, cx| this.act(Act::New, cx)))))

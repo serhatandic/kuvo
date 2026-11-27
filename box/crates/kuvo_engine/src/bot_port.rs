@@ -1,145 +1,40 @@
-//! The engine's side of bots: a bot's conversation made, told what it is, renamed, put on another
-//! model and read, as the box's bot routes reach the engine. The handle keeps the engine up for as
-//! long as it's held.
+//! Bots' side of the coding agents: a bot's conversation made, told what it is, renamed, put on
+//! another model and read, as the box's bot routes reach the agents.
 
-use std::time::Duration;
-
-use http::Method;
 use kuvo_server::Refusal;
 use serde_json::Value;
 
-use crate::{
-    Engine, NoteEdits,
-    lifetime::{Demand, Lease},
-    sessions,
-    wake_port::Unreachable,
-};
+use crate::{Engine, NoteEdits, lifetime::Demand, wake_port::Unreachable};
 
-/// The engine, held up for a bot's change; or, for the coding agents' conversations alone while
-/// it isn't running, not held (its own routes answer that it isn't).
+/// The coding agents' conversations here, for bots and the work they do.
 pub struct BotEngine {
     engine: Engine,
-    lease: Option<Lease>,
 }
 
 impl Engine {
-    /// The engine for a bot's change, started where it isn't running; none where it can't be.
-    pub async fn bot_engine(&self) -> Option<BotEngine> {
-        self.bot_engine_as(Demand::Start).await
+    /// The coding agents' conversations, where they run on this computer.
+    pub fn bot_engine(&self) -> Option<BotEngine> {
+        let bots = self.work_engine();
+        bots.agents_here().then_some(bots)
     }
 
-    /// The engine for bots, only while it's running already.
-    pub async fn running_bot_engine(&self) -> Option<BotEngine> {
-        self.bot_engine_as(Demand::Existing).await
-    }
-
-    /// As `running_bot_engine`, else one for the coding agents' conversations alone.
-    pub async fn work_engine(&self) -> BotEngine {
+    /// As `bot_engine`, also where they don't run here (each read then finds nothing).
+    pub fn work_engine(&self) -> BotEngine {
         BotEngine {
             engine: self.clone(),
-            lease: self.acquire(Demand::Existing).await,
         }
-    }
-
-    async fn bot_engine_as(&self, demand: Demand) -> Option<BotEngine> {
-        let lease = self.acquire(demand).await?;
-        Some(BotEngine {
-            engine: self.clone(),
-            lease: Some(lease),
-        })
     }
 }
 
 impl BotEngine {
-    fn lease(&self) -> Result<&Lease, Unreachable> {
-        let down = || Unreachable("The engine isn't running.".into());
-        self.lease.as_ref().ok_or_else(down)
-    }
-
-    /// Whether the engine is running (held).
-    pub fn running(&self) -> bool {
-        self.lease.is_some()
-    }
-
-    /// Whether anything keeps conversations here now: the engine, or the coding agents.
-    pub fn reachable(&self) -> bool {
-        self.lease.is_some() || self.engine.agent_sessions.get().is_some()
-    }
-
-    /// One of the engine's routes, its answer's `data` where it has one; why not where it failed.
-    pub async fn call(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<&Value>,
-        wait: Duration,
-    ) -> Result<Value, Unreachable> {
-        let mut value = self
-            .engine
-            .call_raw(self.lease()?, method, path, body, wait)
-            .await?;
-        if let Some(data) = value.get_mut("data").filter(|data| !data.is_null()) {
-            value = data.take();
-        }
-        Ok(value)
-    }
-
-    /// One of the engine's routes about `folder` (its commands, its tools), its answer's `data`.
-    pub async fn call_in(
-        &self,
-        method: Method,
-        path: &str,
-        folder: &str,
-        wait: Duration,
-    ) -> Result<Value, Unreachable> {
-        let named = http::HeaderValue::from_str(&crate::api::segment(folder));
-        let named =
-            named.map_err(|_| Unreachable("That folder can't be named to the engine.".into()))?;
-        let headers = http::HeaderMap::from_iter([(
-            http::HeaderName::from_static("x-opencode-directory"),
-            named,
-        )]);
-        let mut value = self
-            .engine
-            .call_with_headers(self.lease()?, method, path, None, wait, headers)
-            .await?;
-        if let Some(data) = value.get_mut("data").filter(|data| !data.is_null()) {
-            value = data.take();
-        }
-        Ok(value)
-    }
-
-    /// One of the engine's routes, its answer whole (a page of sessions with its `cursor`).
-    pub async fn call_whole(
-        &self,
-        method: Method,
-        path: &str,
-        wait: Duration,
-    ) -> Result<Value, Unreachable> {
-        Ok(self
-            .engine
-            .call_raw(self.lease()?, method, path, None, wait)
-            .await?)
-    }
-
-    /// A conversation's record, the coding agents' or the engine's, as clients read it.
+    /// A conversation's record, as clients read it; why not where it isn't here.
     pub async fn session_data(&self, session: &str) -> Result<Value, Unreachable> {
-        Ok(self.session_found(session).await?.0)
-    }
-
-    /// As `session_data`, and whether it's the coding agents' (else the engine's).
-    pub async fn session_found(&self, session: &str) -> Result<(Value, bool), Unreachable> {
         let theirs = self.engine.agent_session(session).await.map_err(|_| {
             Unreachable("The coding agents on this computer aren't answering.".into())
         });
         match theirs? {
-            Some((_, header)) => Ok((Value::Object(header), true)),
-            None => {
-                let data = self
-                    .call(Method::GET, &sessions::path(session), None, WAIT)
-                    .await?;
-                Ok((data, false))
-            }
+            Some((_, header)) => Ok(Value::Object(header)),
+            None => Err(Unreachable("That conversation isn't here.".into())),
         }
     }
 
@@ -155,59 +50,70 @@ impl BotEngine {
             .collect()
     }
 
-    /// A coding agents' conversation's last `limit` rows, newest first; none for the engine's.
+    /// The conversation's turn stopped; whether it was.
+    pub async fn interrupt(&self, session: &str) -> bool {
+        let Some(source) = self.theirs(session).await else {
+            return false;
+        };
+        source.interrupt(session, false).await.unwrap_or(false)
+    }
+
+    /// The conversation summarized: `compacting` now, or `waiting` for its turn to end; why not.
+    pub async fn compact(&self, session: &str) -> Result<&'static str, Unreachable> {
+        let source = self.theirs(session).await;
+        let source = source.ok_or_else(|| Unreachable("That conversation isn't here.".into()))?;
+        let summarized = source.compact(session).await;
+        summarized.map_err(|error| Unreachable(error.to_string()))
+    }
+
+    /// What the conversation asks now: its permissions and its questions; none where it isn't
+    /// here.
+    pub async fn asks(&self, session: &str) -> Option<(Vec<Value>, Vec<Value>)> {
+        self.theirs(session).await?.asks(session).await.ok()
+    }
+
+    /// Its ask `ask` answered with `body` (a permission's `decision`, a question's `answer`).
+    pub async fn answer(&self, session: &str, ask: &str, body: Value) -> Result<(), Unreachable> {
+        let source = self.theirs(session).await;
+        let source = source.ok_or_else(|| Unreachable("That conversation isn't here.".into()))?;
+        let answered = source.answer_ask(session, ask, body).await;
+        answered.map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => Unreachable("That was answered already.".into()),
+            _ => Unreachable(error.to_string()),
+        })
+    }
+
+    /// The conversations in a turn now.
+    pub async fn running_ids(&self) -> std::collections::HashSet<String> {
+        let rows = self.agent_sessions().await.into_iter();
+        let turns = rows.filter(|(_, running)| *running);
+        turns.filter_map(|(header, _)| header["id"].as_str().map(str::to_owned)).collect()
+    }
+
+    /// A conversation's last `limit` rows, newest first; none where it isn't here.
     pub async fn agent_recent(&self, session: &str, limit: u32) -> Option<Vec<Value>> {
         let (source, _) = self.engine.agent_session(session).await.ok()??;
         source.recent(session, limit).await.ok()
     }
 
     /// What a coding agents' conversation left running besides its turn, stopped through its
-    /// agent; `None` for the engine's own conversation, or agents that aren't answering.
+    /// agent; `None` where it isn't here, or the agents aren't answering.
     pub async fn stop_agent_background(&self, session: &str) -> Option<bool> {
         let (source, _) = self.engine.agent_session(session).await.ok()??;
         source.stop_background(session).await.ok()
     }
 
-    /// Whether the engine, or the coding agents, have the conversation.
+    /// Whether the coding agents have the conversation.
     pub async fn has_session(&self, session: &str) -> bool {
-        if self.theirs(session).await.is_some() {
-            return true;
-        }
-        sessions::valid_id(session)
-            && self
-                .call(Method::GET, &sessions::path(session), None, WAIT)
-                .await
-                .is_ok()
-    }
-
-    /// The conversation deleted; whether it's gone (or was).
-    pub async fn delete_session(&self, session: &str) -> bool {
-        if !sessions::valid_id(session) {
-            return true;
-        }
-        let Ok(lease) = self.lease() else {
-            return false;
-        };
-        match self
-            .engine
-            .call_raw(
-                lease,
-                Method::DELETE,
-                &sessions::path(session),
-                None,
-                WAIT * 3,
-            )
-            .await
-        {
-            Ok(_) => true,
-            Err(error) => error.missing(),
-        }
+        self.theirs(session).await.is_some()
     }
 
     /// The model a new conversation starts on here, by the box's rule (`models.rs`): the default,
-    /// else the first that runs. `None` while the engine can't say; `Some(None)` for none.
+    /// else the first that runs. `None` while that can't be said; `Some(None)` for none.
+    /// (OpenCode's kept models stand in while it isn't running: nothing is started for this.)
     pub async fn starting_model(&self, directory: &str) -> Option<Option<Value>> {
-        crate::models::starting_here(&self.engine, self.lease.as_ref(), directory).await
+        let lease = self.engine.opencode(Demand::Existing).await;
+        crate::models::starting_here(&self.engine, lease.as_ref(), directory).await
     }
 
     /// The conversation's rules and notes changed in its turn, as `change` makes them from the
@@ -243,12 +149,10 @@ impl BotEngine {
                 Refusal::new(http::StatusCode::NOT_FOUND, "That conversation isn't here.")
             });
         }
-        let mut writer = self.engine.note_writer(session).await?;
-        let now = writer.current().await?;
-        if let Some(edits) = change(&now) {
-            writer.edit(edits).await?;
-        }
-        Ok(())
+        Err(Refusal::new(
+            http::StatusCode::NOT_FOUND,
+            "That conversation isn't here.",
+        ))
     }
 }
 
@@ -292,36 +196,26 @@ impl BotEngine {
             .map_err(|error| Unreachable(error.to_string()))
     }
 
-    /// The conversation renamed, the engine's or the coding agents'; whether it was.
+    /// The conversation renamed; whether it was.
     pub async fn rename(&self, session: &str, title: &str) -> bool {
-        if let Some(source) = self.theirs(session).await {
-            let patch = crate::AgentSessionPatch {
-                title: Some(title.to_owned()),
-                permissions: None,
-                metadata: None,
-            };
-            return matches!(source.update(session, patch).await, Ok(Some(_)));
-        }
-        let path = sessions::path(session);
-        let body = serde_json::json!({ "title": title });
-        self.call(Method::PATCH, &path, Some(&body), WAIT)
-            .await
-            .is_ok()
+        let Some(source) = self.theirs(session).await else {
+            return false;
+        };
+        let patch = crate::AgentSessionPatch {
+            title: Some(title.to_owned()),
+            permissions: None,
+            metadata: None,
+        };
+        matches!(source.update(session, patch).await, Ok(Some(_)))
     }
 
     /// The conversation put on `model` from its next turn; whether it was.
     pub async fn select_model(&self, session: &str, model: &Value) -> bool {
-        if let Some(source) = self.theirs(session).await {
-            return source
-                .select_model(session, model.clone())
-                .await
-                .unwrap_or(false);
-        }
-        let path = format!("{}/model", sessions::path(session));
-        let body = serde_json::json!({ "model": model });
-        self.call(Method::POST, &path, Some(&body), WAIT)
-            .await
-            .is_ok()
+        let Some(source) = self.theirs(session).await else {
+            return false;
+        };
+        let chosen = source.select_model(session, model.clone());
+        chosen.await.unwrap_or(false)
     }
 
     /// What a coding agents' conversation is told under `key`: `None` where it isn't theirs
@@ -338,6 +232,20 @@ impl BotEngine {
         let source = self.theirs(session).await?;
         let told = source.set_instruction(session, key, Some(text.to_owned()));
         Some(told.await.unwrap_or(false))
+    }
+
+    /// `text` sent into the conversation as `message`, its turn started; whether it got there.
+    pub async fn agent_prompt(&self, session: &str, message: &str, text: &str) -> bool {
+        let Some(source) = self.theirs(session).await else {
+            return false;
+        };
+        let parts = serde_json::json!({ "kuvo": { "parts": crate::parts::read_parts(text) } });
+        let prompt = crate::AgentPrompt {
+            id: message.to_owned(),
+            text: text.to_owned(),
+            metadata: parts.as_object().cloned(),
+        };
+        source.prompt(session, prompt).await.is_ok()
     }
 
     /// A message from Kuvo Code into a coding agent's conversation.
@@ -365,4 +273,3 @@ impl BotEngine {
     }
 }
 
-const WAIT: Duration = Duration::from_secs(10);

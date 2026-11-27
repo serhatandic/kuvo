@@ -8,15 +8,10 @@ use std::{
     time::Duration,
 };
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http::StatusCode;
-use kuvo_protocol::{
-    routes::{delete_kuvo_integrations_id, get_kuvo_integrations, post_kuvo_integrations_id},
-    version::{ROUTE_VERSION, ROUTE_VERSION_HEADER},
-};
+use kuvo_protocol::routes::{delete_kuvo_integrations_id, get_kuvo_integrations, post_kuvo_integrations_id};
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
-use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::config::{ConfigPaths, SERVERS, SettingsChanged, SettingsRead, UNOWNED_SETTINGS, map_value_at};
@@ -30,48 +25,37 @@ use super::{
 pub const FEATURES: &[&str] = &["integrations"];
 const SEGMENT_ENCODE: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct EngineTarget {
-    pub port: u16,
-    pub password: String,
-}
+/// OpenCode's one server: running now, what its answers are read from (it's never started for a
+/// read); or, for a change you asked for, started for it (`start`).
+#[derive(Debug, Clone)]
+pub struct EngineTarget { start: bool }
 
-impl EngineTarget {
-    pub fn read(home: &Path) -> Option<Self> {
-        let p: Self = serde_json::from_str(&fs::read_to_string(home.join("run/engine.json")).ok()?).ok()?;
-        (p.port > 0).then_some(p)
-    }
-    pub fn auth_header(&self) -> String { format!("Basic {}", STANDARD.encode(format!("opencode:{}", self.password))) }
-}
-
+/// What a part of the box asks of OpenCode's one server, through the box's engine.
 #[derive(Clone)]
-pub struct EngineClient { home: PathBuf, client: reqwest::Client }
+pub struct EngineClient { engine: Option<kuvo_engine::Engine> }
 
 impl EngineClient {
-    pub fn for_home(home: &Path) -> Self {
-        Self { home: home.to_owned(), client: reqwest::Client::builder().no_proxy().build().unwrap_or_default() }
+    pub fn new(engine: Option<kuvo_engine::Engine>) -> Self {
+        Self { engine }
     }
-    pub fn target(&self) -> Option<EngineTarget> { EngineTarget::read(&self.home) }
+    /// Its server, where it's running.
+    pub async fn target(&self) -> Option<EngineTarget> {
+        let engine = self.engine.as_ref()?;
+        engine.opencode_running().await.then_some(EngineTarget { start: false })
+    }
+    /// Its server, started where it isn't running: for a change you asked for.
+    pub fn started(&self) -> Option<EngineTarget> {
+        self.engine.as_ref().map(|_| EngineTarget { start: true })
+    }
 
     pub async fn call(&self, t: &EngineTarget, method: reqwest::Method, route: &str, folder: Option<&str>) -> Option<Value> {
-        let mut req = self.client.request(method, format!("http://127.0.0.1:{}{route}", t.port))
-            .header(ROUTE_VERSION_HEADER, ROUTE_VERSION).header("authorization", t.auth_header()).timeout(Duration::from_secs(10));
-        if let Some(dir) = folder { req = req.header("x-opencode-directory", utf8_percent_encode(dir, SEGMENT_ENCODE).to_string()); }
-        let resp = req.send().await.ok()?;
-        if !resp.status().is_success() { return None; }
-        let text = resp.text().await.ok()?;
-        if text.is_empty() { return Some(Value::Null); }
-        let val: Value = serde_json::from_str(&text).ok()?;
+        let val = self.engine.as_ref()?.call_opencode(method, route.trim_start_matches('/'), None, folder, t.start).await.ok()?;
         Some(val.get("data").cloned().unwrap_or(val))
     }
 
     /// A JSON body sent to the engine; its answer's data, or none when it refused.
     pub async fn post(&self, t: &EngineTarget, route: &str, body: &Value) -> Option<Value> {
-        let resp = self.client.post(format!("http://127.0.0.1:{}{route}", t.port))
-            .header(ROUTE_VERSION_HEADER, ROUTE_VERSION).header("authorization", t.auth_header())
-            .json(body).timeout(Duration::from_secs(10)).send().await.ok()?;
-        if !resp.status().is_success() { return None; }
-        let val: Value = resp.json().await.unwrap_or(Value::Null);
+        let val = self.engine.as_ref()?.call_opencode(reqwest::Method::POST, route.trim_start_matches('/'), Some(body), None, t.start).await.ok()?;
         Some(val.get("data").cloned().unwrap_or(val))
     }
 
@@ -117,7 +101,13 @@ pub struct IntegrationsService {
 impl IntegrationsService {
     pub fn new(home: &Path, config: ConfigPaths, keys: Arc<KeyStore>, browser: crate::browser::manager::Sites) -> Self {
         let integration_data = crate::config::box_env(home, "KUVO_INTEGRATIONS").map(PathBuf::from).unwrap_or_else(|| home.join("integrations"));
-        Self { catalog_file: integrations_file_for(home, config.is_mac), config, keys, engine: EngineClient::for_home(home), integration_data, browser }
+        Self { catalog_file: integrations_file_for(home, config.is_mac), config, keys, engine: EngineClient::new(None), integration_data, browser }
+    }
+
+    /// Its MCP servers' state and sign-ins, read from OpenCode's one server while it runs.
+    pub fn with_engine(mut self, engine: kuvo_engine::Engine) -> Self {
+        self.engine = EngineClient::new(Some(engine));
+        self
     }
 
     fn health(&self, entry: &CatalogIntegration, srv: Option<&EngineServer>, off: bool, signed_in: Option<&HashSet<String>>) -> &'static str {
@@ -180,7 +170,7 @@ impl IntegrationsService {
         self.require_owned()?;
         let catalog = integration_catalog(&self.catalog_file, self.config.is_mac);
         let read = self.config.read_settings();
-        let (entries, engine_down) = self.entries(&catalog, self.engine.target().as_ref()).await;
+        let (entries, engine_down) = self.entries(&catalog, self.engine.target().await.as_ref()).await;
         let mut out = json!({ "integrations": entries });
         if engine_down { out["engineDown"] = Value::Bool(true); }
         if let Some(p) = read.problem() { out["problem"] = json!(p); }
@@ -231,7 +221,7 @@ impl IntegrationsService {
         let now = map_value_at(&self.read_settings_ok()?, &[SERVERS[0], SERVERS[1], &entry.id]).cloned();
         if added && now.is_none() { return Err(Refusal::new(StatusCode::CONFLICT, format!("{} was removed meanwhile.", entry.title))); }
         self.change(json!([{ "path": [SERVERS[0], SERVERS[1], &entry.id], "value": now.clone().unwrap_or_else(|| entry_settings.clone()), "was": now.unwrap_or(Value::Null) }])).await?;
-        let target = self.engine.target();
+        let target = self.engine.target().await;
         if new_keys && let Some(t) = target.clone() {
             let (eng, eid) = (self.engine.clone(), entry.id.clone());
             tokio::spawn(async move { tokio::time::sleep(Duration::from_secs(2)).await; eng.reconnect_everywhere(&t, &eid).await; });
@@ -254,7 +244,7 @@ impl IntegrationsService {
         if !own_vars.is_empty() && let Err(e) = self.keys.key_names().await {
             return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, format!("{} wasn't removed: its key couldn't be taken away. {}", entry.title, e.0)));
         }
-        let target = self.engine.target();
+        let target = self.engine.target().await;
         let sign_in = match &target {
             Some(t) => parse_servers(self.engine.call(t, reqwest::Method::GET, "/api/mcp", None).await).and_then(|s| s.into_iter().find(|x| x.name == entry.id)?.integration_id),
             None => None,

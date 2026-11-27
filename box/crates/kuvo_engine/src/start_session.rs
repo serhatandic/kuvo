@@ -17,7 +17,6 @@ use crate::{
     Engine, api, disk,
     lifetime::Lease,
     parts,
-    queue::{Delivery, Prompt},
     send,
     session_list::LocalSessions,
     sessions::{self, Session},
@@ -113,6 +112,9 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
             let mut started = tokio::spawn(async move {
                 let started = create(&engine, &given).await?;
                 list.refresh();
+                if let Some(id) = started["session"].as_str() {
+                    list.until_listed(id, std::time::Duration::from_secs(10)).await;
+                }
                 Ok::<_, Refusal>(started)
             })
             .await
@@ -196,16 +198,9 @@ async fn create_as(
         None
     };
 
-    // The engine starts only for what needs it: its own conversations, a
-    // worktree, or a parent it keeps.
-    let mut lease = Engaged::new(engine);
     let parent = match starter {
         Some(value) => Some(
-            root(
-                engine,
-                &mut lease,
-                value.as_str().filter(|id| sessions::valid_id(id)),
-            )
+            root(engine, value.as_str().filter(|id| sessions::valid_id(id)))
             .await
             .ok_or_else(|| {
                 Refusal::new(StatusCode::NOT_FOUND, "There's no such conversation here.")
@@ -469,6 +464,11 @@ async fn create_as(
             .cloned()
             .or(own_model)
     };
+    // (None named: the one this computer starts on, as its picker shows it.)
+    let model = match model {
+        Some(model) => Some(model),
+        None => starting_model(engine).await,
+    };
     if let Some(model) = &model {
         let model: ModelRef = serde_json::from_value(model.clone())
             .map_err(|_| bad("Choose a model by its provider and id."))?;
@@ -489,11 +489,22 @@ async fn create_as(
                 )
             })?)
         }
-        // OpenCode's own providers: the OpenCode agent, where this box runs the coding agents and
-        // its program is here; else the engine, which still serves its conversations.
-        Some(_) if crate::launch::agent_here(&engine.home) => engine.agent_sessions.get().cloned(),
-        Some(_) | None => None,
+        // OpenCode's own providers: the OpenCode agent's.
+        Some(_) if engine.agent_sessions.get().is_some() => engine.agent_sessions.get().cloned(),
+        Some(_) => {
+            return Err(Refusal::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The coding agents aren't running on this computer.",
+            ));
+        }
+        None => {
+            return Err(Refusal::new(
+                StatusCode::CONFLICT,
+                "Choose a model to start a session.",
+            ));
+        }
     };
+    let agents = agents.expect("the coding agents, checked");
 
     let created_tree = if flag("worktree") {
         let under = under
@@ -504,9 +515,11 @@ async fn create_as(
                 "Give a folder or worktree: true, not both: a new worktree is made from the project.",
             ));
         }
-        let tree = make_tree(engine, lease.get().await?, &settings, under).await?;
+        // (OpenCode makes the checkout, where it keeps its worktrees.)
+        let lease = api::start(engine).await?;
+        let tree = make_tree(engine, &lease, &settings, under).await?;
         folder = tree.folder.clone();
-        Some(tree)
+        Some((tree, lease))
     } else {
         None
     };
@@ -581,20 +594,12 @@ async fn create_as(
     if let Some(model) = model {
         body["model"] = model;
     }
-    let result = match &agents {
-        Some(source) => create_on_agents(engine, source.as_ref(), body).await,
-        None => engine
-            .call::<Value>(lease.get().await?, Method::POST, "api/session", Some(&body))
-            .await
-            .map_err(Made::Engine),
-    };
+    let result = create_on_agents(engine, agents.as_ref(), body).await;
     let made = match result {
         Ok(info) if info["id"].as_str().is_some_and(sessions::valid_id) => info,
         result => {
-            if let Some(tree) = &created_tree
-                && !matches!(&result, Err(Made::Engine(api::Error::Transport(_))))
-                && let Some(lease) = lease.held()
-                && tree_unused(engine, lease, tree).await
+            if let Some((tree, lease)) = &created_tree
+                && tree_unused(engine, tree).await
             {
                 undo_tree(engine, lease, tree).await;
             }
@@ -611,9 +616,7 @@ async fn create_as(
     if let Some(steps) = steps {
         steps.made(id);
     }
-    if created_tree.is_some() || agents.is_some() {
-        let _ = engine.tell_worktree(id).await;
-    }
+    let _ = engine.tell_worktree(id).await;
     if parent.is_none() && requested.is_some() {
         let _turn = engine.turn("approval-settings").await;
         if let Ok(latest) = disk::read::<Value>(&approval_file).await {
@@ -747,64 +750,21 @@ async fn create_as(
         if let Some(steps) = steps {
             steps.prompting(id).await;
         }
-        let prompt = Prompt {
-            id: message,
-            text,
-            metadata: Some(metadata),
-            files: Vec::new(),
-            delivery: Delivery::Steer,
+        let metadata = match metadata {
+            Value::Object(notes) => Some(notes),
+            _ => None,
         };
-        let sent = match &agents {
-            Some(source) => {
-                let Prompt {
+        let sent = agents
+            .prompt(
+                id,
+                crate::AgentPrompt {
                     id: message,
                     text,
                     metadata,
-                    ..
-                } = prompt;
-                source
-                    .prompt(
-                        id,
-                        crate::AgentPrompt {
-                            id: message,
-                            text,
-                            metadata: metadata.and_then(|notes| match notes {
-                                Value::Object(notes) => Some(notes),
-                                _ => None,
-                            }),
-                        },
-                    )
-                    .await
-                    .is_ok()
-            }
-            None => {
-                // A newly made conversation's first prompt observes the same
-                // release hold and writer fence as every later message.
-                let _turn = engine.turn(id).await;
-                match crate::session_move::admit(engine, id, None).await {
-                    Ok(_admitted) => match engine
-                        .queues
-                        .keep(id, &prompt, None, None, None, true)
-                        .await
-                    {
-                        Ok(true) => true,
-                        Ok(false) => send::post(
-                            engine,
-                            crate::queue::Target::Engine(lease.get().await?),
-                            id,
-                            &prompt,
-                        )
-                        .await
-                        .is_ok(),
-                        Err(error) => {
-                            eprintln!("Saving the conversation's first task: {error}");
-                            false
-                        }
-                    },
-                    Err(_) => false,
-                }
-            }
-        };
+                },
+            )
+            .await
+            .is_ok();
         if !sent {
             return Err(Refusal::json(
                 StatusCode::BAD_GATEWAY,
@@ -820,16 +780,13 @@ async fn create_as(
         }
     } else {
         // A coding agent's conversation is told as clients read it.
-        answer["info"] = match &agents {
-            Some(source) => source
-                .session(id)
-                .await
-                .ok()
-                .flatten()
-                .map_or(made, Value::Object),
-            None => made,
-        };
-        if let Some(tree) = created_tree {
+        answer["info"] = agents
+            .session(id)
+            .await
+            .ok()
+            .flatten()
+            .map_or(made, Value::Object);
+        if let Some((tree, _)) = created_tree {
             answer["worktree"] = tree.record;
         }
     }
@@ -935,44 +892,30 @@ impl Engine {
     }
 }
 
-struct Engaged<'a> {
-    engine: &'a Engine,
-    lease: Option<Lease>,
-}
-
-impl<'a> Engaged<'a> {
-    fn new(engine: &'a Engine) -> Self {
-        Self {
-            engine,
-            lease: None,
-        }
-    }
-
-    async fn get(&mut self) -> Result<&Lease, Refusal> {
-        if self.lease.is_none() {
-            self.lease = Some(api::start(self.engine).await?);
-        }
-        Ok(self.lease.as_ref().expect("the lease was just taken"))
-    }
-
-    fn held(&self) -> Option<&Lease> {
-        self.lease.as_ref()
-    }
-}
-
 /// Why no conversation was made.
 pub(crate) enum Made {
-    Engine(api::Error),
     Agents(std::io::Error),
 }
 
 impl std::fmt::Display for Made {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Engine(error) => error.fmt(out),
             Self::Agents(error) => error.fmt(out),
         }
     }
+}
+
+/// The model a new conversation starts on here with none named: OpenCode's by its kept list, else
+/// the coding agents' first.
+/// Said where OpenCode's server, which makes checkouts, can't be started here.
+const OPENCODE_DOWN: &str = "OpenCode couldn't be started on this computer to make its checkout. Try again in a moment.";
+
+pub(crate) async fn starting_model(engine: &Engine) -> Option<Value> {
+    if let Some(Some(model)) = crate::models::starting_here(engine, None, "").await {
+        return Some(model);
+    }
+    let catalog = engine.agent_models.as_ref()?.catalog(false).await.ok()?;
+    serde_json::to_value(catalog.first()?).ok()
 }
 
 /// OpenCode started to read its models only where none are kept (it never ran here).
@@ -1014,7 +957,7 @@ pub(crate) async fn create_on_agents(
         .map_err(Made::Agents)
 }
 
-async fn root(engine: &Engine, lease: &mut Engaged<'_>, id: Option<&str>) -> Option<Session> {
+async fn root(engine: &Engine, id: Option<&str>) -> Option<Session> {
     let mut found: Option<Session> = None;
     let mut next = id.map(str::to_owned);
     for _ in 0..6 {
@@ -1023,15 +966,7 @@ async fn root(engine: &Engine, lease: &mut Engaged<'_>, id: Option<&str>) -> Opt
         };
         let session = match engine.agent_session(&id).await.ok()? {
             Some((_, header)) => serde_json::from_value::<Session>(Value::Object(header)).ok(),
-            None => engine
-                .call::<Session>(
-                    lease.get().await.ok()?,
-                    Method::GET,
-                    &sessions::path(&id),
-                    None,
-                )
-                .await
-                .ok(),
+            None => None,
         };
         let Some(session) = session else {
             break;
@@ -1360,13 +1295,12 @@ pub(crate) async fn linked_location(folder: &Path) -> Option<PathBuf> {
 
 impl Engine {
     /// The same creation path used by a session starter, without starting a session.
+    /// A checkout made for `project` by OpenCode's one server, started for it where it isn't
+    /// running (OpenCode keeps its checkouts, where a released Mac looks for them).
     pub async fn create_worktree(&self, project: &Path) -> Result<Value, Refusal> {
-        let lease = self
-            .acquire(crate::lifetime::Demand::Existing)
-            .await
-            .ok_or_else(|| {
-                Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running.")
-            })?;
+        let lease = self.acquire(crate::lifetime::Demand::Start).await.ok_or_else(|| {
+            Refusal::new(StatusCode::SERVICE_UNAVAILABLE, OPENCODE_DOWN)
+        })?;
         let config = if self.is_mac_box().await {
             "config/opencode/opencode.json"
         } else {
@@ -1382,7 +1316,7 @@ impl Engine {
             .map(|tree| tree.record)
     }
 
-    /// Remove a checkout the engine created. The owner has already checked the inventory.
+    /// Remove a checkout OpenCode made, starting its server for it. The owner has already checked the inventory.
     pub async fn remove_worktree(
         &self,
         project: &Path,
@@ -1390,13 +1324,12 @@ impl Engine {
         force: bool,
     ) -> Result<(), String> {
         let lease = self
-            .acquire(crate::lifetime::Demand::Existing)
+            .acquire(crate::lifetime::Demand::Start)
             .await
-            .ok_or_else(|| "The engine isn't running.".to_owned())?;
+            .ok_or_else(|| OPENCODE_DOWN.to_owned())?;
         let header = api::segment(&project.to_string_lossy());
         let send = |method, path| {
-            self.upstream
-                .request(&lease.record, method, path)
+            lease.request(method, path)
                 .header("x-opencode-directory", &header)
                 .timeout(api::WAIT)
         };
@@ -1476,9 +1409,7 @@ async fn make_tree(
         .await;
     let project_header = api::segment(&project.to_string_lossy());
     let send = |method, path| {
-        engine
-            .upstream
-            .request(&lease.record, method, path)
+        lease.request(method, path)
             .header("x-opencode-directory", &project_header)
             .timeout(api::WAIT)
     };
@@ -1653,36 +1584,22 @@ async fn store_tree(engine: &Engine, tree: &Tree, keep: bool) -> std::io::Result
     disk::durable(path, record).await
 }
 
-async fn tree_unused(engine: &Engine, lease: &Lease, tree: &Tree) -> bool {
-    if let Some(source) = engine.agent_sessions.get() {
-        let Ok(rows) = source.worktree_inventory().await else {
-            return false;
-        };
-        if rows.into_iter().any(|row| {
-            serde_json::from_value::<Session>(Value::Object(row.header)).map_or(true, |session| {
-                Path::new(session.directory()).starts_with(&tree.root)
-            })
-        }) {
-            return false;
-        }
-    }
-    api::Scan::Sessions
-        .read(engine, lease, "api/session")
-        .await
-        .is_ok_and(|rows| {
-            rows.into_iter().all(|row| {
-                serde_json::from_value::<Session>(row).is_ok_and(|session| {
-                    let directory = Path::new(session.directory());
-                    !directory.starts_with(&tree.root)
-                })
-            })
-        })
+/// Whether no conversation here is in the checkout (one the coding agents can't list counts).
+async fn tree_unused(engine: &Engine, tree: &Tree) -> bool {
+    let Some(source) = engine.agent_sessions.get() else {
+        return true;
+    };
+    let Ok(rows) = source.worktree_inventory().await else {
+        return false;
+    };
+    !rows.into_iter().any(|row| {
+        serde_json::from_value::<Session>(Value::Object(row.header))
+            .map_or(true, |session| Path::new(session.directory()).starts_with(&tree.root))
+    })
 }
 
 async fn undo_tree(engine: &Engine, lease: &Lease, tree: &Tree) {
-    let removed = engine
-        .upstream
-        .request(&lease.record, Method::DELETE, "api/worktree")
+    let removed = lease.request(Method::DELETE, "api/worktree")
         .header(
             "x-opencode-directory",
             api::segment(&tree.project.to_string_lossy()),

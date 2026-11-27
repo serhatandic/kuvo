@@ -654,7 +654,10 @@ fn a_computers_settings_open_from_its_page_and_are_read_from_its_own_box(cx: &mu
     click(cx, "settings-foot");
     assert!(shown(cx, "computer-settings") && !shown(cx, "setting-permissions"));
     assert_eq!(title(&workspace, cx).as_deref(), Some("devbox"));
-    // Settings is your own alone: none of a computer's sections, nothing duplicated.
+    // The Settings button opens the settings last shown: devbox's Permissions (#997).
+    click(cx, "rail-settings");
+    assert!(shown(cx, "row-allowed-alw_srv"), "devbox's Permissions, as it was left");
+    // Pressed there: Settings, your own alone, with none of a computer's sections.
     click(cx, "rail-settings");
     assert!(shown(cx, "settings-yours-title"));
     assert!(!shown(cx, "setting-permissions") && !shown(cx, "settings-computer"));

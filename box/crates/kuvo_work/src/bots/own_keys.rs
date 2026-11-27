@@ -344,40 +344,18 @@ fn keychain_owed(home: &Path, is_mac: bool) -> bool {
 /// What's left here of bots' own keys gone: every bot's folder's settings first, then the keys, then
 /// an earlier box's note of deleted bots' keys still to go. Whether it's all done: not while an
 /// update is on trial (a key can't come back with the version before), nor while this Mac's keys
-/// can't be reached or its move still owes the Keychain. `reconnect`: told each folder whose
-/// servers went, for a conversation open there to take this computer's own.
+/// can't be reached or its move still owes the Keychain.
 pub async fn drop_bots_own_keys(
     home: &Path,
     is_mac: bool,
     bots: &Path,
     keys: &KeyStore,
-    reconnect: &(dyn Fn(PathBuf, Vec<String>) + Send + Sync),
 ) -> bool {
     keys.key_work(|| async {
         if upgrade::update_on_trial(home) {
             return false;
         }
-        let before: Vec<(PathBuf, Vec<String>)> = crate::wakes::folder::names(bots)
-            .into_iter()
-            .map(|name| bots.join(name))
-            .map(|folder| {
-                let had = keys_gone_of(&folder);
-                (folder, had)
-            })
-            .collect();
-        let (changed, keep) = drop_bots_own_servers(home, bots);
-        for folder in changed {
-            let had = before
-                .iter()
-                .find(|(each, _)| *each == folder)
-                .map(|(_, had)| had.clone())
-                .unwrap_or_default();
-            let gone = keys_gone_of(&folder)
-                .into_iter()
-                .filter(|id| !had.contains(id))
-                .collect();
-            reconnect(folder, gone);
-        }
+        let (_, keep) = drop_bots_own_servers(home, bots);
         if keychain_owed(home, is_mac) || keys.drop_bot_keys(&keep).await.is_err() {
             return false;
         }
@@ -394,12 +372,11 @@ pub fn keep_bots_own_keys_gone(
     is_mac: bool,
     bots: PathBuf,
     keys: Arc<KeyStore>,
-    reconnect: Arc<dyn Fn(PathBuf, Vec<String>) + Send + Sync>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut wait = Duration::from_secs(60);
         loop {
-            if drop_bots_own_keys(&home, is_mac, &bots, &keys, reconnect.as_ref()).await
+            if drop_bots_own_keys(&home, is_mac, &bots, &keys).await
                 || upgrade::update_on_trial(&home)
             {
                 return;
@@ -407,37 +384,6 @@ pub fn keep_bots_own_keys_gone(
             tokio::time::sleep(wait).await;
             wait = (wait * 2).min(Duration::from_secs(12 * 3600));
         }
-    })
-}
-
-/// What's done for each folder whose servers went: in a conversation open there (its server
-/// started with the bot's key in memory), each connected again a moment later, as its settings are
-/// now: this computer's own.
-pub fn reconnecting(
-    engine: kuvo_engine::Engine,
-) -> Arc<dyn Fn(PathBuf, Vec<String>) + Send + Sync> {
-    Arc::new(move |folder, gone| {
-        let engine = engine.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            let Some(engine) = engine.running_bot_engine().await else {
-                return;
-            };
-            let workspace = folder.join("workspace").to_string_lossy().into_owned();
-            for id in gone {
-                let id =
-                    percent_encoding::utf8_percent_encode(&id, percent_encoding::NON_ALPHANUMERIC);
-                let path = format!("api/experimental/mcp/{id}/connect");
-                let _ = engine
-                    .call_in(
-                        http::Method::POST,
-                        &path,
-                        &workspace,
-                        Duration::from_secs(10),
-                    )
-                    .await;
-            }
-        });
     })
 }
 

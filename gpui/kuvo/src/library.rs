@@ -171,6 +171,8 @@ pub struct LibraryView {
     #[cfg(feature = "stand-in")]
     menu_open: Option<String>,
     _search: Subscription,
+    /// Where its sidebar is scrolled: kept while it's hidden.
+    sidebar_scroll: gpui::ScrollHandle,
 }
 
 impl LibraryView {
@@ -183,6 +185,7 @@ impl LibraryView {
             }
         });
         Self {
+            sidebar_scroll: gpui::ScrollHandle::new(),
             client,
             live,
             reading: None,
@@ -632,6 +635,7 @@ impl LibraryView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.sidebar_scroll)
                     .flex()
                     .flex_col()
                     .gap(px(2.))

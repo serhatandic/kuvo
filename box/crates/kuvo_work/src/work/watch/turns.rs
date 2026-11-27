@@ -1,18 +1,14 @@
 //! A session's latest turn as its starter hears of it: past the summaries you asked for (which end
 //! turns of their own, with nothing done to tell of), what began it, what it said, and whether
 //! that's news to whoever started the session. Conversations here are newest first, as the
-//! engine's `order=desc` pages give them.
+//! agents' recent rows give them.
 
-use std::time::Duration;
-
-use http::Method;
 use kuvo_engine::BotEngine;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::told::SessionTold;
 
-const WAIT: Duration = Duration::from_secs(10);
 /// What a turn nobody asked for must say, once a session's finish was told, to be told too (its
 /// length in characters): a timer's "nothing new yet" isn't news.
 pub const SUBSTANCE: usize = 200;
@@ -244,54 +240,20 @@ pub struct LastReply {
     pub whole: Vec<Value>,
 }
 
-pub(crate) async fn page(engine: &BotEngine, session: &str, query: &str) -> Option<Value> {
-    let session =
-        percent_encoding::utf8_percent_encode(session, percent_encoding::NON_ALPHANUMERIC);
-    let path = format!("api/session/{session}/message?{query}");
-    let read = engine.call_whole(Method::GET, &path, WAIT).await.ok()?;
-    Some(read)
-}
-
 /// A session's newest messages (at most `limit`), or none when they can't be read.
 pub async fn newest(engine: &BotEngine, session: &str, limit: usize) -> Option<Vec<Value>> {
-    let read = page(engine, session, &format!("limit={limit}&order=desc")).await?;
-    read["data"].as_array().or(read.as_array()).cloned()
+    let limit = u32::try_from(limit).unwrap_or(u32::MAX);
+    engine.agent_recent(session, limit).await
 }
 
+/// How far back a session's latest turn is looked for, in messages.
+pub(crate) const TURN_READ: u32 = 400;
+
 /// A session's messages, newest first, back as far as its latest turn begins (a long one is many
-/// steps, each a message); none when the first page can't be read.
+/// steps, each a message); none when they can't be read.
 async fn latest_messages(engine: &BotEngine, session: &str) -> Option<Vec<Value>> {
-    let mut messages = Vec::new();
-    let mut query = "limit=50&order=desc".to_owned();
-    for pages in 0..20 {
-        let Some(read) = page(engine, session, &query).await else {
-            if pages == 0 {
-                return None;
-            }
-            break;
-        };
-        let data = read["data"]
-            .as_array()
-            .or(read.as_array())
-            .cloned()
-            .unwrap_or_default();
-        messages.extend(
-            data.iter()
-                .filter(|message| message["id"].is_string())
-                .cloned(),
-        );
-        let cursor = &read["cursor"];
-        let next = cursor["next"].as_str().or(cursor["previous"].as_str());
-        if data.is_empty() || turn_in(&past_summaries(&messages)).1.is_some() {
-            break;
-        }
-        let Some(next) = next else {
-            break;
-        };
-        let next = percent_encoding::utf8_percent_encode(next, percent_encoding::NON_ALPHANUMERIC);
-        query = format!("limit=100&cursor={next}");
-    }
-    Some(messages)
+    let rows = engine.agent_recent(session, TURN_READ).await?;
+    Some(rows.into_iter().filter(|message| message["id"].is_string()).collect())
 }
 
 fn said_in(message: &Value, separator: &str) -> String {

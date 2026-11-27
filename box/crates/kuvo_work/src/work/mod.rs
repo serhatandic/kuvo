@@ -10,6 +10,7 @@ pub mod bot;
 pub mod elsewhere;
 pub mod policy;
 pub mod projects;
+mod read_rule;
 pub mod records;
 pub mod sent;
 pub mod settings;
@@ -124,8 +125,9 @@ impl Work {
         self
     }
 
-    /// Follows the engine's events for what they change here: which models can't answer, and what
-    /// each conversation hears of the sessions it started (the work watcher).
+    /// Follows the coding agents' conversations for what they change here: which models can't
+    /// answer, what's news, and what each conversation hears of the sessions it started (the work
+    /// watcher).
     pub fn watch(&self) -> tokio::task::JoinHandle<()> {
         struct Stops(Option<tokio::task::JoinHandle<()>>);
         impl Drop for Stops {
@@ -135,32 +137,26 @@ impl Work {
         }
         let added = self.added.lock().expect("added").take();
         let watcher = added.map(|added| watch::Watcher::new(self.clone()).start(added));
-        let (work, mut events) = (self.clone(), self.list.engine().events());
-        // The coding agents' conversations' turns that ended: news as the engine's are.
-        let agents = self.list.engine().agent_events().map(|mut agents| {
-            let work = self.clone();
-            tokio::spawn(async move {
-                loop {
-                    match agents.recv().await {
-                        Ok(event) => work.news(event.kind, event.data, Value::Null),
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                        Err(_) => return,
-                    }
-                }
-            })
-        });
+        let (work, events) = (self.clone(), self.list.engine().agent_events());
         tokio::spawn(async move {
             let _watcher = Stops(watcher);
-            let _agents = Stops(agents);
+            let Some(mut events) = events else {
+                return std::future::pending().await;
+            };
             loop {
                 let event = match events.recv().await {
                     Ok(event) => event,
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(_) => return,
+                    Err(_) => return std::future::pending().await,
                 };
-                let engine = work.list.engine().running_bot_engine().await;
-                work.unanswering.follow(&event, engine.as_ref()).await;
-                work.news(&event.kind, event.data.clone(), event.location.clone());
+                let engine = work.list.engine().bot_engine();
+                let heard = kuvo_engine::EngineEvent {
+                    kind: event.kind.to_owned(),
+                    data: event.data,
+                    location: Value::Null,
+                };
+                work.unanswering.follow(&heard, engine.as_ref()).await;
+                work.news(&heard.kind, heard.data, Value::Null);
             }
         })
     }
@@ -172,7 +168,7 @@ impl Work {
         }
         let (work, kind) = (self.clone(), kind.to_owned());
         tokio::spawn(async move {
-            let engine = work.list.engine().work_engine().await;
+            let engine = work.list.engine().work_engine();
             let news = crate::notices::news::News {
                 engine: &engine,
                 home: &work.home,
@@ -180,6 +176,10 @@ impl Work {
             };
             if let Some(notice) = news.notice_for(&kind, &data, &location).await {
                 work.notices.tell(notice);
+            } else if kind == "session.execution.succeeded"
+                && let Some(id) = data["sessionID"].as_str()
+            {
+                work.read_if_nothing_for_you(&engine, id).await;
             }
         });
     }
@@ -349,17 +349,13 @@ impl Work {
             let work = work.clone();
             async move {
                 let held = work.unanswering.now();
-                // (Which of an account's models a hold on its paid or free ones covers: as its
-                // engine prices them.)
+                // (Which of an account's models a hold on its paid or free ones covers: as the
+                // coding agents' models are priced.)
                 let mut listed = None;
                 if held.iter().any(|each| each.paid || each.free)
-                    && let Some(engine) = work.list.engine().running_bot_engine().await
+                    && let Some(engine) = work.list.engine().bot_engine()
                 {
-                    let wait = Duration::from_secs(10);
-                    let models = engine
-                        .call(http::Method::GET, "api/model", None, wait)
-                        .await;
-                    listed = models.ok().and_then(|models| models.as_array().cloned());
+                    listed = Some(engine.agent_models().await).filter(|models| !models.is_empty());
                 }
                 let list = Unanswerings::list(&held, listed.as_deref());
                 Ok(RouteReply::json::<200>(typed(list)?))

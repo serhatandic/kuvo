@@ -67,6 +67,8 @@ const areas = new Map([
   ["stored-formats", "./stored-formats.test.mjs"],
   ["work-queue", "./work-queue.test.mjs"],
   ["work-elsewhere", "./work-elsewhere.test.mjs"],
+  ["first-run", "./first-run.test.mjs"],
+  ["work-held", "./work-held.test.mjs"],
   ["agent-tools", "./agent-tools.test.mjs"],
   ["files", "./files.test.mjs"],
   ["git", "./git.test.mjs"],

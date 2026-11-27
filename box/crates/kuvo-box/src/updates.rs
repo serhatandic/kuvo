@@ -299,7 +299,6 @@ async fn update_peers_changed(
 struct Status {
     home: Home,
     profile: PathBuf,
-    engine: kuvo_engine::Engine,
     step: Option<watch::Receiver<Option<Step>>>,
 }
 
@@ -308,12 +307,6 @@ impl Status {
         let mut body = update_status::read(&self.home, &self.profile)?;
         if let Some(step) = self.step.as_ref().and_then(|step| *step.borrow()) {
             body["updating"] = step.words().into();
-        }
-        if let Some((change, installing)) = self.engine.release_change().await? {
-            body["engineChange"] = change;
-            if installing {
-                body["updating"] = Step::Installing.words().into();
-            }
         }
         Ok(body)
     }
@@ -324,7 +317,6 @@ pub fn register_check(
     home: Home,
     profile: PathBuf,
     worker: Option<&Worker>,
-    engine: kuvo_engine::Engine,
 ) {
     use kuvo_protocol::routes::{get_kuvo_update as read, post_kuvo_update as update};
     use kuvo_server::{Access, Refusal, RouteReply};
@@ -333,7 +325,6 @@ pub fn register_check(
     let status = Status {
         home,
         profile,
-        engine,
         step: worker.map(|worker| worker.step.clone()),
     };
     let read_status = status.clone();
@@ -687,7 +678,6 @@ impl Fleet {
     async fn round(&mut self) -> io::Result<()> {
         update_status::settle_shell_trial(&self.home)?;
         update_status::settle_legacy_trial(&self.home)?;
-        self.engine.recover_release_drain().await?;
         if self.pending.as_ref().is_some_and(JoinHandle::is_finished)
             && let Some(pending) = self.pending.take()
         {
@@ -1119,59 +1109,45 @@ impl Fleet {
                 && !fleet::stopped(&self.home)
                 && !self.home.run().join("previous").exists()
             {
-                let local = candidate.local()?;
-                let release = format!("{}:{}", local.version, local.sha256);
-                if self
-                    .engine
-                    .drain_for_release(&release, candidate.engine())
-                    .await?
-                {
-                    let fresh = reader.view();
-                    let now = reader.now();
-                    let still_authorized = if fresh.roster.main != main {
-                        false
-                    } else if standalone || local_main {
-                        let (ready, reachable) = barrier(&fresh, now, &candidate);
-                        candidate.primary_may_switch(&self.home, now, ready, reachable)?
-                            && if standalone {
-                                fresh.roster.members.is_empty()
-                            } else {
-                                self.setup.may_switch_fleet().await
-                            }
-                    } else if let Some(main) = main {
-                        let (away, facts) = fresh.peer_updates(&main, now);
-                        !away
-                            && facts.kuvo.as_deref() == Some(candidate.version())
-                            && peer_installed(
-                                &candidate,
-                                &facts.release_target,
-                                &facts.installed_sha256,
-                            )
-                            && self
-                                .setup
-                                .rosters()
-                                .borrow()
-                                .as_ref()
-                                .is_some_and(|roster| roster.main == Some(main))
-                    } else {
-                        false
-                    };
-                    if still_authorized && !fleet::stopped(&self.home) {
-                        self.step.send_replace(Some(Step::Installing));
-                        let result = candidate.activate(&self.home).await;
-                        self.step.send_replace(None);
-                        if let Err(error) = result {
-                            self.engine.cancel_release_drain().await?;
-                            return Err(error);
+                let fresh = reader.view();
+                let now = reader.now();
+                let still_authorized = if fresh.roster.main != main {
+                    false
+                } else if standalone || local_main {
+                    let (ready, reachable) = barrier(&fresh, now, &candidate);
+                    candidate.primary_may_switch(&self.home, now, ready, reachable)?
+                        && if standalone {
+                            fresh.roster.members.is_empty()
+                        } else {
+                            self.setup.may_switch_fleet().await
                         }
-                        return Ok(());
-                    }
-                    self.engine.cancel_release_drain().await?;
+                } else if let Some(main) = main {
+                    let (away, facts) = fresh.peer_updates(&main, now);
+                    !away
+                        && facts.kuvo.as_deref() == Some(candidate.version())
+                        && peer_installed(
+                            &candidate,
+                            &facts.release_target,
+                            &facts.installed_sha256,
+                        )
+                        && self
+                            .setup
+                            .rosters()
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|roster| roster.main == Some(main))
+                } else {
+                    false
+                };
+                if still_authorized && !fleet::stopped(&self.home) {
+                    self.step.send_replace(Some(Step::Installing));
+                    let result = candidate.activate(&self.home).await;
+                    self.step.send_replace(None);
+                    return result;
                 }
                 return Ok(());
             }
         }
-        self.engine.cancel_release_drain().await?;
         Ok(())
     }
 

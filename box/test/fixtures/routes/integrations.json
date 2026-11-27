@@ -28,13 +28,13 @@
       "steps": [
         { "send": "POST kuvo/integrations/todoist", "body": {}, "expect": { "status": 400, "json": { "message": "Todoist needs API token: send them as {\"keys\": {\"TODOIST_API_KEY\": …}}." } } },
         {
-          "send": "POST kuvo/integrations/todoist", "body": { "keys": { "TODOIST_API_KEY": " tok_123 " } },
-          "expect": { "status": 200, "json": { "integration": { "id": "todoist", "added": true, "keysSaved": true, "health": "starting" } } }
+          "send": "POST kuvo/integrations/todoist", "body": { "keys": { "TODOIST_API_KEY": " tok_123 " } }, "why": "How one is doing is OpenCode's to say while it runs: the Rust box doesn't start it for this, so it says none.", 
+          "expect": { "status": 200, "json": { "integration": { "id": "todoist", "added": true, "keysSaved": true, "health": "starting" } }, "rust": { "status": 200, "json": { "integration": { "id": "todoist", "added": true, "keysSaved": true, "health": "<absent>" } } } }
         },
         { "send": "GET kuvo/keys/KUVO_KEY_TODOIST_TODOIST_API_KEY", "expect": { "status": 200, "json": { "value": "tok_123" } } },
         { "send": "GET kuvo/config", "expect": { "status": 200, "json": { "mcp": { "servers": { "todoist": { "environment": { "TODOIST_API_KEY": "{file:{{keys}}/KUVO_KEY_TODOIST_TODOIST_API_KEY}" } } } } } } },
         { "send": "POST kuvo/integrations/todoist", "body": {}, "expect": { "status": 200, "json": { "integration": { "id": "todoist", "added": true } } } },
-        { "send": "GET kuvo/integrations", "expect": { "status": 200, "json": { "integrations": { "<includes>": [ { "id": "todoist", "added": true, "keysSaved": true, "health": "starting" } ] } } } },
+        { "send": "GET kuvo/integrations", "why": "How one is doing is OpenCode's to say while it runs: the Rust box doesn't start it for this, so it says none.", "expect": { "status": 200, "json": { "integrations": { "<includes>": [ { "id": "todoist", "added": true, "keysSaved": true, "health": "starting" } ] } }, "rust": { "status": 200, "json": { "integrations": { "<includes>": [ { "id": "todoist", "added": true, "keysSaved": true, "health": "<absent>" } ] } } } } },
         { "send": "DELETE kuvo/integrations/todoist", "expect": { "status": 200, "json": {} } },
         { "send": "GET kuvo/keys/KUVO_KEY_TODOIST_TODOIST_API_KEY", "expect": { "status": 404 } },
         { "send": "GET kuvo/integrations", "expect": { "status": 200, "json": { "integrations": { "<includes>": [ { "id": "todoist", "added": false, "keysSaved": false, "health": "<absent>" } ] } } } },
@@ -48,7 +48,7 @@
         { "send": "PATCH kuvo/config", "body": { "changes": [ { "path": [ "mcp", "servers", "todoist", "disabled" ], "value": true } ] }, "expect": { "status": 200 } },
         { "send": "GET kuvo/integrations", "expect": { "status": 200, "json": { "integrations": { "<includes>": [ { "id": "todoist", "added": true, "health": "disabled" } ] } } } },
         { "send": "PATCH kuvo/config", "body": { "changes": [ { "path": [ "mcp", "servers", "todoist", "disabled" ], "value": null } ] }, "expect": { "status": 200 } },
-        { "send": "GET kuvo/integrations", "expect": { "status": 200, "json": { "integrations": { "<includes>": [ { "id": "todoist", "added": true, "health": "starting" } ] } } } },
+        { "send": "GET kuvo/integrations", "why": "How one is doing is OpenCode's to say while it runs: the Rust box doesn't start it for this, so it says none.", "expect": { "status": 200, "json": { "integrations": { "<includes>": [ { "id": "todoist", "added": true, "health": "starting" } ] } }, "rust": { "status": 200, "json": { "integrations": { "<includes>": [ { "id": "todoist", "added": true, "health": "<absent>" } ] } } } } },
         { "send": "DELETE kuvo/integrations/todoist", "expect": { "status": 200 } }
       ]
     },

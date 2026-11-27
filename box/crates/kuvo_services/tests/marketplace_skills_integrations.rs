@@ -84,7 +84,7 @@ async fn make_marketplace_box(root: &Path) -> (Dispatcher, ResidentMarketplace, 
     fs::write(home.join("box/opencode.json"), "{}").unwrap();
     let vault = VaultResident::new(&home, false, Launch::default(), account.clone(), &account, Some("TestBox".into()));
     let mut reg = Registry::new();
-    let skills = ResidentSkills::start(&mut reg, &home, &account);
+    let skills = ResidentSkills::start(&mut reg, &home, &account, None);
     let mp = ResidentMarketplace::start(
         &mut reg, &home, &account, false, "TestBox".into(), None,
         vault.clone(), skills.store.clone(), skills.library.clone(), Arc::new(StandalonePeers),

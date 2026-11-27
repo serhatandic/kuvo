@@ -508,7 +508,6 @@ impl Shared {
         let said = initialize(
             self.flavour.file_system(),
             self.flavour.initialize_meta(),
-            self.flavour.client_capabilities(),
         );
         let initialize = process
             .rpc

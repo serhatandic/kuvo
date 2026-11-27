@@ -13,7 +13,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use http::Method;
 use kuvo_engine::{BotEngine, NoteEdits};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, watch};
@@ -22,8 +21,8 @@ use super::{
     AGENTS_DOWN, Bots,
     here::{DESCRIPTION, js_string, plain_name_of},
     job::{first_message_of, stamp},
-    kit::{JobText, NO_KIT, runs_on_agents},
-    reach::{self, BOT_STEP, segment},
+    kit::{JobText, NO_KIT},
+    reach,
     tell::{digest, note_told, permission},
 };
 use crate::approval::Rule;
@@ -122,7 +121,7 @@ impl Bots {
             ));
         };
         // (OpenCode's kept models stand in while it isn't running: opening New Bot starts nothing.)
-        let starting = reach::starting_model(&self.inner.engine.work_engine().await).await;
+        let starting = reach::starting_model(&self.inner.engine.work_engine()).await;
         let machine = self.inner.machine.as_deref();
         let projects = box_projects(&self.inner.home)
             .into_iter()
@@ -289,14 +288,8 @@ impl Bots {
             })
         };
         let given_model = given.get("model").and_then(bot_model);
-        let agents = runs_on_agents(given_model.as_ref());
-        // (The engine for a model of its own, and for its conversation; the coding agents', which
-        // run in this box, for one of theirs.)
-        let engine = if agents {
-            Some(self.inner.engine.work_engine().await).filter(BotEngine::agents_here)
-        } else {
-            self.inner.engine.bot_engine().await
-        };
+        // (Its conversation is the coding agents', which run in this box.)
+        let engine = self.inner.engine.bot_engine();
         let model = match given_model {
             Some(model) => model,
             None => match &engine {
@@ -324,19 +317,8 @@ impl Bots {
             },
         };
         let Some(engine) = engine else {
-            return no(
-                503,
-                if agents {
-                    AGENTS_DOWN
-                } else {
-                    "The engine isn’t running."
-                },
-            );
+            return no(503, AGENTS_DOWN);
         };
-        if !agents && let Some(refused) = reach::sign_in_refusal(&engine, &model, self.here()).await
-        {
-            return no(422, &refused);
-        }
 
         let id = new_id();
         let folder = self.inner.bots.join(&id);
@@ -361,18 +343,13 @@ impl Bots {
                         .as_ref()
                         .map(|each| (each.id.as_str(), each.instruction.as_str())),
                     setup,
-                    agents,
                 },
                 &mut session,
             )
             .await;
         if let Err(error) = made {
             if let Some(session) = &session {
-                if agents {
-                    engine.delete_agent_session(session).await;
-                } else {
-                    engine.delete_session(session).await;
-                }
+                engine.delete_agent_session(session).await;
             }
             let _ = std::fs::remove_dir_all(&folder);
             return no(503, &format!("The bot couldn’t be made: {error}"));
@@ -395,20 +372,9 @@ impl Bots {
             })
             .filter(|message| !message.is_empty())
             .or(shared);
-        if first.is_none() && !made_for && agents {
+        if first.is_none() && !made_for {
             engine
                 .agent_synthetic(&session, &kit.greeting, "A new bot's first message")
-                .await;
-        } else if first.is_none() && !made_for {
-            let _ = engine
-                .call(
-                    Method::POST,
-                    &format!("api/session/{}/synthetic", segment(&session)),
-                    Some(
-                        &json!({"text": kit.greeting, "description": "A new bot's first message"}),
-                    ),
-                    BOT_STEP,
-                )
                 .await;
         }
         self.changed();
@@ -432,7 +398,6 @@ impl Bots {
             look,
             personality,
             setup,
-            agents,
         } = making;
         let fail = |error: std::io::Error| error.to_string();
         std::fs::create_dir_all(folder.join("workspace")).map_err(fail)?;
@@ -465,14 +430,7 @@ impl Bots {
             "permissions": rules,
             "metadata": {"kuvo": {"bot": id}},
         });
-        let made = if agents {
-            engine.agent_create(body).await
-        } else {
-            engine
-                .call(Method::POST, "api/session", Some(&body), BOT_STEP)
-                .await
-        }
-        .map_err(|error| error.to_string())?;
+        let made = engine.agent_create(body).await            .map_err(|error| error.to_string())?;
         let made = made["id"]
             .as_str()
             .filter(|made| !made.is_empty())
@@ -527,9 +485,7 @@ impl Bots {
             ],
         );
         std::fs::write(folder.join("directory"), directory).map_err(fail)?;
-        if agents {
-            std::fs::write(folder.join("via"), "bridge").map_err(fail)?;
-        }
+        std::fs::write(folder.join("via"), "bridge").map_err(fail)?;
         // Its wake-ups go by your time zone.
         self.zone_files().write(folder).map_err(fail)?;
         let now = stamp();
@@ -568,8 +524,6 @@ struct Making<'a> {
     look: &'a Value,
     personality: Option<(&'a str, &'a str)>,
     setup: Option<Setup>,
-    /// It runs with the coding agents.
-    agents: bool,
 }
 
 /// Whether a value counts as given, as JavaScript tests it.

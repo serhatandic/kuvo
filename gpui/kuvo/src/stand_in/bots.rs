@@ -31,6 +31,9 @@ pub struct Bots {
     next: u64,
     /// Its list can't be read now (503).
     pub down: bool,
+    /// Your other computers whose first copy of their bots is still coming (`pendingComputers`),
+    /// by name: their bots aren't listed until it comes.
+    pub pending: Vec<String>,
     /// It can't check what it holds now: `held` and `refused` are left out of its list.
     pub unsealed: bool,
     /// Nothing can be made or changed now (503, as with its engine stopped).
@@ -88,6 +91,7 @@ impl Bots {
             edited_personality: None,
             next: 1,
             down: false,
+            pending: Vec::new(),
             unsealed: false,
             stopped: false,
         }
@@ -200,7 +204,14 @@ impl Bots {
             ("GET", ["kuvo", "bots"]) if self.down => (503, json!({ "message": "Kuvo on this computer isn’t answering." })),
             ("GET", ["kuvo", "bots"]) => {
                 // The lists, empty too; none of the three while it can't check its seals (as a box does).
-                if self.unsealed { (200, json!({ "bots": self.listed() })) } else { (200, json!({ "bots": self.listed(), "held": self.held, "refused": self.refused, "elsewhere": self.elsewhere_said() })) }
+                let mut said = if self.unsealed { json!({ "bots": self.listed() }) } else { json!({ "bots": self.listed(), "held": self.held, "refused": self.refused, "elsewhere": self.elsewhere_said() }) };
+                if !self.pending.is_empty() {
+                    if let Some(elsewhere) = said["elsewhere"].as_array_mut() {
+                        elsewhere.retain(|bot| !self.pending.iter().any(|computer| bot["computer"] == json!(computer)));
+                    }
+                    said["pendingComputers"] = json!(self.pending.iter().map(|computer| json!({ "id": format!("key_{computer}"), "name": computer })).collect::<Vec<_>>());
+                }
+                (200, said)
             }
             ("GET", ["kuvo", "bots", "templates"]) => {
                 let mut offered = templates(projects);

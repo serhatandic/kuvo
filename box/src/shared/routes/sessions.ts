@@ -245,10 +245,14 @@ export type ModelAction = Infer<typeof MODEL_ACTION>;
 const MODEL_REF = object({ providerID: string, id: string, "variant?": string });
 const STARRED = object({ providerID: string, id: string });
 const SPEED = object({ id: string, name: string, "description?": string });
+/** Which of your accounts with a coding agent a provider is (`models.offered.accounts`): its agent
+ * (`claude`), the account's id with it (`default` for the agent's own sign-in), the agent's name,
+ * the account's to show ("Work", "sam@example.com"), and its plan where it's been read. */
+const OFFERED_ACCOUNT = object({ agent: string, id: string, agentName: string, name: string, "plan?": string });
 export const MODELS_OFFERED = object({
   models: list(object({ providerID: string, id: string, name: string, side: words("engine", "agents"), efforts: list(string), aliases: list(string), "retiring?": bool, "hidden?": bool, "free?": bool, "speeds?": list(SPEED) })),
   known: object({ engine: bool, agents: bool }),
-  "providers?": list(object({ id: string, name: string, "label?": string, "speed?": string })),
+  "providers?": list(object({ id: string, name: string, "label?": string, "account?": OFFERED_ACCOUNT, "speed?": string })),
   "starred?": list(STARRED),
   "listing?": list(string),
   "unavailable?": list(object({ id: string })),
@@ -471,7 +475,10 @@ export const SESSION_ROUTES: RouteShape[] = [
   { route: "POST kuvo/sessions/:id/archive", feature: "sessions.actions", answers: { 200: SESSION_CHANGED, 400: REFUSED, 404: REFUSED, 405: REFUSED, 409: LIVES_ELSEWHERE, 502: REFUSED, 503: REFUSED } },
   // Pin or unpin (`pinned`); with `was`, refused (409) if it changed since it was read.
   { route: "POST kuvo/sessions/:id/pin", feature: "sessions.actions", answers: { 200: SESSION_CHANGED, 400: REFUSED, 404: REFUSED, 405: REFUSED, 409: LIVES_ELSEWHERE, 502: REFUSED, 503: REFUSED } },
-  { route: "POST kuvo/sessions/:id/rename", feature: "sessions.actions", answers: { 200: SESSION_CHANGED, 400: REFUSED, 404: REFUSED, 405: REFUSED, 409: LIVES_ELSEWHERE, 502: REFUSED, 503: REFUSED } },
+  // Read up to where its last turn ended, as a client opens it, wherever it lives on this box;
+  // `read` false where there was nothing new. What it asks still waits on you.
+  { route: "POST kuvo/sessions/:id/read", feature: "sessions.actions", answers: { 200: object({ read: bool }), 404: REFUSED, 405: REFUSED, 503: REFUSED } },
+  { route: "POST kuvo/sessions/:id/rename", feature: "sessions.actions",answers: { 200: SESSION_CHANGED, 400: REFUSED, 404: REFUSED, 405: REFUSED, 409: LIVES_ELSEWHERE, 502: REFUSED, 503: REFUSED } },
   // Delete a session where it runs, with its wake-ups and watches; one already gone counts as done.
   { route: "DELETE kuvo/sessions/:id", feature: "sessions.actions", answers: { 200: object({ session: string }), 400: REFUSED, 405: REFUSED, 409: LIVES_ELSEWHERE, 502: REFUSED, 503: REFUSED } },
   // Start a session here, with a task or empty for your first message; Runs on asks the chosen box.

@@ -1,10 +1,10 @@
-//! Resident-owned actions on engine sessions.
+//! Resident-owned actions on conversations: their menu, rename, archive, pin and delete.
 
 mod confirmation;
 
 use std::collections::BTreeSet;
 
-use http::{Method, StatusCode};
+use http::StatusCode;
 use kuvo_protocol::routes::{
     delete_kuvo_sessions_id as delete, get_kuvo_sessions_id_actions as actions,
     post_kuvo_sessions_deletes as deletes, post_kuvo_sessions_id_archive as archive,
@@ -15,7 +15,7 @@ use percent_encoding::percent_decode_str;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::{Engine, api, lifetime::Lease};
+use crate::{Engine, api};
 
 #[derive(Deserialize, PartialEq)]
 pub(crate) struct Session {
@@ -122,22 +122,6 @@ pub(crate) fn typed<T: serde::de::DeserializeOwned>(answer: Value) -> Result<T, 
         .map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
 }
 
-pub(crate) async fn read(engine: &Engine, lease: &Lease, path: &str) -> Result<Value, Refusal> {
-    engine
-        .call(lease, Method::GET, path, None)
-        .await
-        .map_err(|error| {
-            if error.missing() {
-                Refusal::new(StatusCode::NOT_FOUND, "That conversation isn't here.")
-            } else {
-                Refusal::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "The engine isn't answering. Try again in a moment.",
-                )
-            }
-        })
-}
-
 pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
     let local = engine.clone();
     routes.register::<actions::Spec, _, _>(Access::Any, move |call| {
@@ -145,38 +129,15 @@ pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
         async move {
             let id = id(&call)?;
             let fence = crate::session_move::action_state(&engine, &id).await?;
-            let (session, confirm) = if let Some((_, header)) = engine.agent_session(&id).await? {
-                let session: Session = typed(Value::Object(header))?;
-                session.check_independent()?;
-                let confirm = confirmation::one(&engine, None, &session).await?;
-                (session, confirm)
-            } else {
-                let lease = api::start(&engine).await?;
-                let session: Session = match engine
-                    .call::<Session>(&lease, Method::GET, &path(&id), None)
-                    .await
-                {
-                    Ok(session) => session,
-                    Err(error) if error.missing() => {
-                        if let Some((computer, name)) = fence.elsewhere {
-                            return Err(crate::session_move::moved_elsewhere(&computer, &name));
-                        }
-                        return Err(Refusal::new(
-                            StatusCode::NOT_FOUND,
-                            "That conversation isn't here.",
-                        ));
-                    }
-                    Err(_) => {
-                        return Err(Refusal::new(
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            "The engine isn't answering. Try again in a moment.",
-                        ));
-                    }
-                };
-                session.check_independent()?;
-                let confirm = confirmation::one(&engine, Some(&lease), &session).await?;
-                (session, confirm)
+            let Some((_, header)) = engine.agent_session(&id).await? else {
+                if let Some((computer, name)) = fence.elsewhere {
+                    return Err(crate::session_move::moved_elsewhere(&computer, &name));
+                }
+                return Err(Refusal::new(StatusCode::NOT_FOUND, "That conversation isn't here."));
             };
+            let session: Session = typed(Value::Object(header))?;
+            session.check_independent()?;
+            let confirm = confirmation::one(&engine, &session).await?;
             let mut menu = Vec::new();
             if session.archived() {
                 if !session.archived_by_engine() {
@@ -217,8 +178,7 @@ pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
                     "Say which sessions (sessions, their ids).",
                 ));
             }
-            let lease = api::start(&engine).await?;
-            let confirm = confirmation::many(&engine, &lease, ids).await?;
+            let confirm = confirmation::many(&engine, ids).await?;
             Ok(RouteReply::json::<200>(typed(json!(confirm))?))
         }
     });
@@ -258,7 +218,7 @@ pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
                 let session: Session = typed(Value::Object(header))?;
                 session.check_independent()?;
                 if given.contains_key("was") {
-                    let confirm = confirmation::one(&engine, None, &session).await?;
+                    let confirm = confirmation::one(&engine, &session).await?;
                     check_was(&given, &session, Some(confirm))?;
                 }
                 let deleted = source.delete(&id).await.map_err(|error| {
@@ -273,46 +233,9 @@ pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
                 forget(&engine, &id).await;
                 return Ok(RouteReply::json::<200>(typed(json!({ "session": id }))?));
             }
-            let lease = api::start(&engine).await?;
-            let path = path(&id);
-            match engine
-                .call::<Session>(&lease, Method::GET, &path, None)
-                .await
-            {
-                Ok(session) => {
-                    session.check_independent()?;
-                    if given.contains_key("was") {
-                        let confirm = confirmation::one(&engine, Some(&lease), &session).await?;
-                        check_was(&given, &session, Some(confirm))?;
-                    }
-                    match engine
-                        .call::<Value>(&lease, Method::DELETE, &path, None)
-                        .await
-                    {
-                        Ok(_) => {}
-                        Err(error) if error.missing() && given.contains_key("was") => {
-                            return Err(stale());
-                        }
-                        Err(error) if error.missing() => {}
-                        Err(error) => {
-                            return Err(Refusal::new(
-                                StatusCode::BAD_GATEWAY,
-                                format!("It couldn't be deleted: {error}"),
-                            ));
-                        }
-                    }
-                    if let Some(folder) = wakes(&engine, &id) {
-                        let _ = tokio::fs::remove_dir_all(folder).await;
-                    }
-                }
-                Err(error) if error.missing() && !given.contains_key("was") => {}
-                Err(error) if error.missing() => return Err(stale()),
-                Err(_) => {
-                    return Err(Refusal::new(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "The engine isn't answering. Try again in a moment.",
-                    ));
-                }
+            // (One that isn't here is gone already, unless the client read it as it was.)
+            if given.contains_key("was") {
+                return Err(stale());
             }
             if let Err(error) = engine.queues.discard(&id).await {
                 eprintln!("Removing the deleted conversation's saved queue: {error}");
@@ -413,7 +336,6 @@ async fn change_info(
             )
         })?;
 
-    let path = path(&id);
     let action = if matches!(change, Change::Rename) {
         "renamed"
     } else {
@@ -423,14 +345,13 @@ async fn change_info(
     let prepare = async {
         let turn = engine.note_turn(&id).await;
         crate::session_move::check_action(&crate::session_move::action_state(engine, &id).await?)?;
-        if let Some((source, header)) = engine.agent_session(&id).await? {
-            return Ok((turn, Keeper::Agents(source), Value::Object(header)));
-        }
-        let lease = api::start(engine).await?;
-        let info = read(engine, &lease, &path).await?;
-        Ok::<_, Refusal>((turn, Keeper::Engine(lease), info))
+        let (source, header) = engine
+            .agent_session(&id)
+            .await?
+            .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "That conversation isn't here."))?;
+        Ok::<_, Refusal>((turn, source, Value::Object(header)))
     };
-    let (_turn, keeper, mut info) = cancel
+    let (_turn, source, mut info) = cancel
         .run_until_cancelled(prepare)
         .await
         .ok_or_else(|| cancelled(action))??;
@@ -441,6 +362,7 @@ async fn change_info(
         Change::Rename => (session.title != value).then(|| json!({ "title": value })),
         Change::Archive | Change::Pin => {
             let archive = matches!(change, Change::Archive);
+            // (An older OpenCode conversation it archived itself stays so.)
             if archive && value == false && session.archived_by_engine() {
                 return Err(Refusal::new(
                     StatusCode::CONFLICT,
@@ -473,27 +395,16 @@ async fn change_info(
                 format!("It couldn't be {action}: {error}"),
             )
         };
-        let updated = match &keeper {
-            Keeper::Engine(lease) => engine
-                .call::<Value>(lease, Method::PATCH, &path, Some(&patch))
-                .await
-                .map_err(|error| failed(&error))?,
-            Keeper::Agents(source) => {
-                let header = source
-                    .update(&id, agent_patch(patch.clone()))
-                    .await
-                    .map_err(|error| failed(&error))?
-                    .ok_or_else(|| {
-                        Refusal::new(StatusCode::NOT_FOUND, "That conversation isn't here.")
-                    })?;
-                // The bridge answers a rename with the saved header; notes
-                // are written onto the conversation as it was read.
-                if matches!(change, Change::Rename) {
-                    Value::Object(header)
-                } else {
-                    Value::Null
-                }
-            }
+        let header = source
+            .update(&id, agent_patch(patch.clone()))
+            .await
+            .map_err(|error| failed(&error))?
+            .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "That conversation isn't here."))?;
+        // (A rename is answered with the saved header; notes are written onto the conversation as
+        // it was read.)
+        let updated = match change {
+            Change::Rename => Value::Object(header),
+            Change::Archive | Change::Pin => Value::Null,
         };
         if updated.is_object() {
             info = updated;
@@ -503,14 +414,9 @@ async fn change_info(
             }
         }
         if matches!(change, Change::Archive) {
-            match &keeper {
-                Keeper::Engine(lease) => after_archive(engine, lease, &id, value == true).await,
-                Keeper::Agents(source) => {
-                    hold_wakes(engine, &id, value == true).await;
-                    if value == true {
-                        let _ = source.stop_if_waiting(&id).await;
-                    }
-                }
+            hold_wakes(engine, &id, value == true).await;
+            if value == true {
+                let _ = source.stop_if_waiting(&id).await;
             }
         }
     }
@@ -519,7 +425,6 @@ async fn change_info(
 
 impl Engine {
     /// Archive the project's conversations, including those filed under it from another folder.
-    /// No engine is started solely to remove a project.
     pub async fn archive_project_sessions(
         &self,
         project: &str,
@@ -530,23 +435,13 @@ impl Engine {
         let unavailable = || {
             Refusal::new(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "Its sessions can’t be archived now: the engine isn’t running. Try again in a moment.",
+                "Its sessions can’t be archived now: the coding agents aren’t answering. Try again in a moment.",
             )
         };
-        let lease = self
-            .acquire(crate::lifetime::Demand::Existing)
-            .await
-            .ok_or_else(unavailable)?;
-        let mut rows = crate::session_list::read_inventory(self, &lease)
-            .await
-            .map_err(|_| unavailable())?;
-        if self.agent_sessions.get().is_some() {
-            rows.extend(
-                crate::session_list::agent_rows(self)
-                    .await
-                    .ok_or_else(unavailable)?,
-            );
-        }
+        let rows = match self.agent_sessions.get() {
+            Some(_) => crate::session_list::agent_rows(self).await.ok_or_else(unavailable)?,
+            None => Vec::new(),
+        };
         let mut ids = BTreeSet::new();
         for row in rows {
             let session = row.session;
@@ -597,12 +492,6 @@ impl Engine {
     }
 }
 
-/// Where a conversation is kept: the engine, or the coding agents.
-enum Keeper {
-    Engine(Lease),
-    Agents(std::sync::Arc<dyn crate::AgentSessionSource>),
-}
-
 fn agent_patch(patch: Value) -> crate::AgentSessionPatch {
     let Value::Object(mut patch) = patch else {
         return crate::AgentSessionPatch::default();
@@ -633,13 +522,6 @@ fn wakes(engine: &Engine, id: &str) -> Option<std::path::PathBuf> {
     id.strip_prefix("ses_")
         .filter(|suffix| !suffix.is_empty() && suffix.bytes().all(|c| c.is_ascii_alphanumeric()))?;
     Some(engine.home.join("wakes").join(id))
-}
-
-pub(crate) async fn after_archive(engine: &Engine, lease: &Lease, id: &str, archived: bool) {
-    hold_wakes(engine, id, archived).await;
-    if archived {
-        crate::asks::stop_waiting(engine, lease, id).await;
-    }
 }
 
 async fn hold_wakes(engine: &Engine, id: &str, archived: bool) {

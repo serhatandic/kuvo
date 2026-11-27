@@ -61,6 +61,14 @@ export async function bench(t, { handover = false, orderedMessages = false, pres
         children.unshift(bridge);
       };
       const launchBox = (runWith, overrides) => {
+        // (The Rust box runs no engine: what a scenario gave the stand-in's catalog is OpenCode's
+        // answers as the box keeps them from its last run, read without starting it.)
+        if (!runWith.typescript && ((engine.providers.length && engine.models.length) || engine.integrations?.length)) {
+          write(path.join(home, "run", "engine", "catalog.json"), JSON.stringify({ source: "engine", agent: 0, raw: {
+            providers: engine.providers, models: engine.models, accounts: engine.integrations ?? [],
+            ...(engine.defaultModel && !engine.defaultUnavailable ? { fallback: engine.defaultModel } : {}),
+          } }));
+        }
         const child = startBox({ binary: runWith, home, env: { ...env, ...overrides }, relay });
         children.push(child);
         return child;

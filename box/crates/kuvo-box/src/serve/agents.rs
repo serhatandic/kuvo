@@ -127,34 +127,32 @@ pub(super) async fn factories(
 }
 
 /// OpenCode's one server on this computer, where it's set up: the pinned program, the same
-/// settings and data as before, and Kuvo Code's tools from `relay`.
-pub(super) fn opencode_server(
+/// settings and data as before, run with `env`, and Kuvo Code's tools from `relay`.
+pub(crate) fn opencode_server(
     home: &std::path::Path,
-    relay: &kuvo_agents::tool_relay::ToolRelay,
+    env: kuvo_os::platform::Environment,
+    relay: Option<&kuvo_agents::tool_relay::ToolRelay>,
 ) -> Option<kuvo_agents::opencode::Server> {
-    let program = kuvo_engine::agent_program(home, std::env::vars_os().collect())
+    let program = kuvo_engine::agent_program(home, env)
         .map(|(executable, env)| kuvo_agents::opencode::OpenCodeProgram { executable, env })
         .inspect_err(|error| eprintln!("Kuvo could not prepare OpenCode: {error}"))
         .ok()?;
     let home = kuvo_store::home::Home::new(home.to_owned()).ok()?;
-    Some(kuvo_agents::opencode::Server::for_home(
-        &home,
-        program,
-        Some(relay.clone()),
-    ))
+    Some(kuvo_agents::opencode::Server::for_home(&home, program, relay.cloned()))
 }
 
 type Call<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
 /// The engine side's reads of OpenCode (its models, its providers' sign-ins), on that server.
-pub(super) struct OpenCodePort(pub kuvo_agents::opencode::Server);
+pub(crate) struct OpenCodePort(pub kuvo_agents::opencode::Server);
 
 impl OpenCodePort {
     fn port(used: kuvo_agents::opencode::server::Use) -> kuvo_engine::ServerUse {
+        let caller = used.caller();
         kuvo_engine::ServerUse {
             pid: used.record.pid,
             port: used.record.port,
-            password: used.record.password.clone(),
+            requests: Arc::new(move |method, path| caller.request(method, path)),
             held: Box::new(used),
         }
     }
@@ -176,7 +174,13 @@ impl kuvo_engine::OpenCodeServer for OpenCodePort {
             loop {
                 match heard.recv().await {
                     Ok(event) => {
-                        if send.send((event.name.clone(), event.data.clone())).is_err() {
+                        let name = match event.kind {
+                            kuvo_agents::opencode::server::Kind::Exited => {
+                                kuvo_engine::SERVER_EXITED.to_owned()
+                            }
+                            _ => event.name.clone(),
+                        };
+                        if send.send((name, event.data.clone())).is_err() {
                             return;
                         }
                     }

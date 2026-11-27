@@ -206,6 +206,8 @@ struct Running {
     record: Record,
     process: Process,
     feed: tokio::task::AbortHandle,
+    /// An earlier box's, of another pinned OpenCode than this box's.
+    older: bool,
 }
 
 enum Process {
@@ -283,6 +285,11 @@ pub struct Caller {
 }
 
 impl Caller {
+    /// A request of its own to one of its routes (an older Mac's, passed through as it sent it).
+    pub fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
+        self.inner.request(&self.record, method, path)
+    }
+
     pub async fn call(
         &self,
         method: Method,
@@ -433,6 +440,15 @@ impl Server {
             state.epoch += 1;
             self.0.stop_running(&mut state).await;
         }
+        // (An earlier box's of another version, with nothing on it: a new turn has the pinned one.)
+        if wanted.is_some()
+            && state.users == 0
+            && state.threads == 0
+            && state.running.as_ref().is_some_and(|running| self.0.older(running))
+        {
+            state.epoch += 1;
+            self.0.stop_running(&mut state).await;
+        }
         if state.running.is_none() {
             let running = self.0.start(wanted.flatten()).await?;
             state.running = Some(running);
@@ -505,10 +521,17 @@ impl Inner {
             return;
         };
         let executable = self.program.executable.clone();
+        // (An earlier box's, of another pinned version, is taken up too: it finishes the turns it
+        // runs, and goes once nothing uses it.)
+        let older = std::cell::Cell::new(false);
         let opened = AdoptedProcess::open(
             record.pid,
             Some(&record.start_identity),
-            |exe| same_file(exe, &executable),
+            |exe| {
+                let other = !same_file(exe, &executable) && pinned_here(exe, &executable);
+                older.set(other);
+                other || same_file(exe, &executable)
+            },
             Some(&record.recovery_name()),
         );
         match opened {
@@ -518,6 +541,7 @@ impl Inner {
                     record,
                     process: Process::Adopted(process),
                     feed,
+                    older: older.get(),
                 });
                 state.epoch += 1;
                 // (Nothing here uses it yet: it stops in a while unless something does.)
@@ -617,6 +641,7 @@ impl Inner {
             record,
             process: Process::Spawned(child),
             feed,
+            older: false,
         })
     }
 
@@ -660,8 +685,16 @@ impl Inner {
         }
         state.epoch += 1;
         if state.users == 0 && state.threads == 0 {
-            self.plan_stop(state.epoch);
+            match state.running.as_ref().is_some_and(|running| self.older(running)) {
+                true => self.stop_running(&mut state).await,
+                false => self.plan_stop(state.epoch),
+            }
         }
+    }
+
+    /// Whether it's an earlier box's, of another pinned OpenCode than this box's.
+    fn older(&self, running: &Running) -> bool {
+        running.older
     }
 
     fn plan_stop(self: &Arc<Self>, epoch: u64) {
@@ -685,6 +718,13 @@ impl Inner {
         let _ = self.events.send(Arc::new(Event::own(Kind::Exited)));
     }
 
+    /// A request to one of its routes, as every one to it is made: its address and password.
+    fn request(&self, record: &Record, method: Method, path: &str) -> reqwest::RequestBuilder {
+        self.client
+            .request(method, record.url(path))
+            .basic_auth("opencode", Some(&record.password))
+    }
+
     async fn call(
         &self,
         record: &Record,
@@ -694,11 +734,7 @@ impl Inner {
         directory: Option<&Path>,
         wait: Duration,
     ) -> Result<Value, Failure> {
-        let mut request = self
-            .client
-            .request(method, record.url(path))
-            .basic_auth("opencode", Some(&record.password))
-            .timeout(wait);
+        let mut request = self.request(record, method, path).timeout(wait);
         if let Some(directory) = directory {
             request = request.header("x-opencode-directory", encode(&directory.to_string_lossy()));
         }
@@ -733,9 +769,7 @@ impl Inner {
             let mut first = true;
             loop {
                 let request = self
-                    .client
-                    .get(record.url("api/event"))
-                    .basic_auth("opencode", Some(&record.password))
+                    .request(&record, Method::GET, "api/event")
                     .header("accept", "text/event-stream");
                 if let Ok(response) = request.send().await
                     && response.status().is_success()
@@ -795,6 +829,14 @@ fn parse(frame: &[u8]) -> Option<Event> {
         name,
         data,
     })
+}
+
+/// Another pinned OpenCode in the same engine folder as `executable` (`engine/<version>/opencode`):
+/// an earlier box's release.
+fn pinned_here(found: &Path, executable: &Path) -> bool {
+    let root = |file: &Path| file.parent()?.parent().map(Path::to_owned);
+    found.file_name() == executable.file_name()
+        && matches!((root(found), root(executable)), (Some(found), Some(expected)) if same_file(&found, &expected))
 }
 
 fn same_file(found: &Path, expected: &Path) -> bool {

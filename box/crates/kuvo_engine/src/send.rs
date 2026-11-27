@@ -3,7 +3,7 @@
 
 use std::{io, path::PathBuf, sync::atomic::Ordering, time::Duration};
 
-use http::{Method, StatusCode};
+use http::StatusCode;
 use kuvo_protocol::routes::{
     post_kuvo_sessions_id_queue_add as add, post_kuvo_sessions_id_send as send,
 };
@@ -342,34 +342,13 @@ pub(crate) async fn post(
     session: &str,
     prompt: &Prompt,
 ) -> Result<Value, Refusal> {
-    let queue::Target::Engine(lease) = target else {
-        return target
-            .prompt(engine, session, prompt, Duration::from_secs(120))
-            .await
-            .map_err(|error| match error {
-                api::Error::Status(status, message) => {
-                    Refusal::json(status, json!({ "message": message }))
-                }
-                _ => engine_busy(),
-            });
-    };
-    let path = format!("{}/prompt", sessions::path(session));
-    let response = engine
-        .upstream
-        .request(&lease.record, Method::POST, &path)
-        .timeout(Duration::from_secs(120))
-        .json(prompt)
-        .send()
+    target
+        .prompt(engine, session, prompt, Duration::from_secs(120))
         .await
-        .map_err(|_| engine_busy())?;
-    let status = response.status();
-    let bytes = response.bytes().await.map_err(|_| engine_busy())?;
-    let value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
-    if status.is_success() {
-        Ok(value)
-    } else {
-        Err(Refusal::json(status, value))
-    }
+        .map_err(|error| match error {
+            api::Error::Status(status, message) => Refusal::json(status, json!({ "message": message })),
+            _ => engine_busy(),
+        })
 }
 
 async fn deliver(
@@ -403,7 +382,7 @@ async fn deliver(
             .map_err(disk_failure)?
             .contains(&arrival.id)
     {
-        delivery_target(engine, list, session, arrival.form).await?
+        Some(delivery_target(engine, session).await?)
     } else {
         None
     };
@@ -429,22 +408,20 @@ async fn deliver(
     let mut answer = json!({});
     if !admitted {
         let place = match lease {
-            Some(lease) => Some(lease),
-            None => delivery_target(engine, list, session, request.form).await?,
+            Some(lease) => lease,
+            None => delivery_target(engine, session).await?,
         };
         if interrupted {
-            if let Some(place) = &place {
-                delivered = queue::reached(engine, place.target(), session, id)
-                    .await
-                    .map_err(|_| engine_busy())?;
-            }
+            delivered = queue::reached(engine, place.target(), session, id)
+                .await
+                .map_err(|_| engine_busy())?;
         } else {
             disk::durable(path.clone(), receipt.clone())
                 .await
                 .map_err(disk_failure)?;
         }
         if !delivered {
-            let inbox = if let Some(place) = place.as_ref().filter(|_| request.before.is_some()) {
+            let inbox = if request.before.is_some() {
                 queue::inbox(engine, place.target(), session)
                     .await
                     .unwrap_or_default()
@@ -462,14 +439,10 @@ async fn deliver(
                         .before
                         .as_deref()
                         .map(|anchor| (anchor, inbox.as_slice())),
-                    place
-                        .as_ref()
-                        .is_none_or(|place| matches!(place, queue::Place::Engine(_))),
                 )
                 .await
                 .map_err(|error| waiting_failure(request.form, error))?;
             if !admitted {
-                let place = place.as_ref().ok_or_else(engine_busy)?;
                 let mut prompt = request.prompt.clone();
                 if arriving {
                     prompt.delivery = Delivery::Queue;
@@ -491,8 +464,7 @@ async fn deliver(
                 }
             }
         }
-        if let Some(place) = &place
-            && delivered
+        if delivered
             && (arriving
                 || engine
                     .queues
@@ -533,45 +505,8 @@ async fn deliver(
     Ok(answer)
 }
 
-async fn delivery_target(
-    engine: &Engine,
-    list: &crate::LocalSessions,
-    session: &str,
-    form: Form,
-) -> Result<Option<queue::Place>, Refusal> {
-    if let Some(place) = queue::Place::agents(engine, session).await? {
-        return Ok(Some(place));
-    }
-    let lease = match api::start(engine).await {
-        Ok(lease) => lease,
-        Err(_)
-            if crate::release::holding(&engine.home.join("run"))
-                && list
-                    .snapshot_now()
-                    .is_some_and(|snapshot| snapshot.has_local(session)) =>
-        {
-            return Ok(None);
-        }
-        Err(error) => return Err(error),
-    };
-    if form == Form::Add {
-        queue::check_add_target(engine, queue::Target::Engine(&lease), session).await?;
-    } else {
-        match engine
-            .call::<Value>(&lease, Method::GET, &sessions::path(session), None)
-            .await
-        {
-            Ok(_) => {}
-            Err(error) if error.missing() => {
-                return Err(Refusal::new(
-                    StatusCode::NOT_FOUND,
-                    "There's no such conversation here.",
-                ));
-            }
-            Err(_) => return Err(engine_busy()),
-        }
-    }
-    Ok(Some(queue::Place::Engine(lease)))
+async fn delivery_target(engine: &Engine, session: &str) -> Result<queue::Place, Refusal> {
+    queue::command_target(engine, session).await
 }
 
 async fn apply(

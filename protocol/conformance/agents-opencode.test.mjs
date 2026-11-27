@@ -245,7 +245,9 @@ describe("OpenCode conversations", { skip }, () => {
     await answered(id, "Heard both.");
   });
 
-  test("a letter to OpenCode reaches it at its next step, without stopping the one it's on", { timeout: 90000 }, async () => {
+  test("a letter to OpenCode reaches it at its next step, without stopping the one it's on", {
+    timeout: 90000, skip: binary.typescript && "The reference delivers it the same way but doesn't say how (no delivery in its answer), and it's frozen.",
+  }, async () => {
     script.push({ wait: "letter", text: "Still working." }, messages => ({
       text: JSON.stringify(messages).includes("A letter now.") ? "Heard letter." : "Missing letter.",
     }));
@@ -497,6 +499,47 @@ describe("OpenCode conversations", { skip }, () => {
       return session?.title === "Late title" && session;
     }, () => `Never titled: ${last.slice(0, 600)}`, 30000, 500);
     assert.equal(titled.title, "Late title");
+  });
+
+  // COMPAT(0.7 engine-passthrough): a released Mac sends its prompt raw, under `api/…`, its
+  // attachments inline; the box keeps them as files and passes the prompt on to OpenCode's server.
+  test("a released Mac's raw prompt keeps its inline attachments as files, and is sent once", { timeout: 90000 }, async () => {
+    script.push({ text: "Read them." });
+    const mac = { "x-kuvo-from": "mac", "x-opencode-directory": encodeURIComponent(work) };
+    const made = await request(listener, "POST", "api/session",
+      { title: "Raw", location: { directory: work }, agent: "build", model: STAND_IN }, mac, 30000);
+    assert.equal(made.status, 200, made.text);
+    const session = (made.json.data ?? made.json).id;
+    assert.match(session ?? "", /^ses_/, made.text);
+    const files = [
+      { name: "data.json", uri: "data:application/json;base64,e30=" },
+      { name: "diagram.png", uri: "data:image/png;base64,cGljdHVyZQ==" },
+    ];
+    const prompt = { id: "msg_rawAttachments", text: "Check these", files };
+    const result = await request(listener, "POST", `api/session/${session}/prompt`, prompt, mac, 30000);
+    assert.equal(result.status, 200, result.text);
+    // Kept as files of the conversation's own, as they came.
+    const kept = path.join(home, "attachments", session);
+    const saved = fs.readdirSync(kept, { recursive: true }).map(name => path.join(kept, name))
+      .filter(file => fs.statSync(file).isFile()).sort((a, b) => path.basename(a).localeCompare(path.basename(b)));
+    assert.deepEqual(saved.map(file => path.basename(file)), ["data.json", "diagram.png"]);
+    assert.deepEqual(saved.map(file => fs.readFileSync(file, "utf8")), ["{}", "picture"]);
+    // The model read the words, with where the files are.
+    const reads = () => model.requests.find(each => JSON.stringify(each.messages ?? []).includes("Check these"));
+    const asked = await until(reads, "The model never read it.", 30000, 200).catch(async error => {
+      const there = await request(listener, "GET", `api/session/${session}/message?limit=50&order=asc`, undefined, mac);
+      throw new Error(`${error.message} It answered ${result.text.slice(0, 800)}\nOpenCode keeps: ${there.text.slice(0, 2000)}`);
+    });
+    for (const file of saved) assert.ok(JSON.stringify(asked.messages).includes(JSON.stringify(file).slice(1, -1)), file);
+    // The same message again isn't a second one.
+    const again = await request(listener, "POST", `api/session/${session}/prompt`, prompt, mac, 30000);
+    assert.deepEqual([again.status, again.json], [result.status, result.json]);
+    const read = await request(listener, "GET", `api/session/${session}/message?limit=50&order=asc`, undefined, mac, 30000);
+    assert.equal(read.status, 200, read.text);
+    const users = (read.json.data ?? read.json).filter(row => role(row) === "user");
+    assert.equal(users.length, 1, read.text.slice(0, 1500));
+    // (Kept once, too.)
+    assert.equal(fs.readdirSync(kept, { recursive: true }).filter(name => fs.statSync(path.join(kept, name)).isFile()).length, 2);
   });
 });
 

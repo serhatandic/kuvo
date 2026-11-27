@@ -1102,11 +1102,12 @@ Counts: 11 moved, 1 covered, 5 left out. The moved cases are the area agents-ope
 cases on the pinned OpenCode: the reference 8/8, Rust 0/8 until 4.7d step 5 gives the OpenCode
 agent's catalog what the engine's showed). Cases 1–2 run as they were.
 
-## OpenCode's older conversations and bots (4.7d, in progress)
+## OpenCode's older conversations and bots (4.7d)
 
 Conversations made on the engine before OpenCode was a coding agent here, and bots on OpenCode's
-models, move to the OpenCode agent. Removing the engine's place (`Place::Engine`, its start
-triggers and the `api/…` passthrough) is still to come.
+models, move to the OpenCode agent. The engine's place (`Place::Engine`, its start triggers and
+feed) is removed; the `api/…` passthrough stays only for released 0.7 Macs
+([engine coverage](rust-engine-coverage.md)).
 
 - **Listed without OpenCode.** `acp/opencode_history.rs` reads OpenCode's database read-only
   (`session_v2`) into the agents' inventory, each row as OpenCode's server gave it
@@ -1264,8 +1265,8 @@ stand-in model (`opencode-model.mjs`).
   whenever it comes, turn or no turn (`opencode/titles.rs`). As a turn ends, the title is also
   read from OpenCode's session, in case the event went unheard (placeholders aside). On native
   Windows the title came after the turn's end; the turn's listener had stopped, so it was dropped.
-  The late-title case failed on the old code. A turn's tokens are the prompt answer's `usage`
-  (`Flavour::answers_usage`), not how full the context is.
+  The late-title case failed on the old code. A turn's tokens are what its steps said they
+  used (`session.step.ended`), not how full the context is.
 - **Light.** The app opened with no OpenCode conversation starts no OpenCode. Measured on debug
   builds, on a home holding a copy of this Mac's OpenCode database, after the app's opening
   requests (picker, conversation lists, accounts, feeds):

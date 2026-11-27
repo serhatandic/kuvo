@@ -275,6 +275,17 @@ export const SETUP = object({
  * you, by id, and the sides that can't say yet. */
 export const SETUP_READY = object({ ready: bool, runs: bool, needsYou: list(string), pending: list(words("engine", "agents")) });
 
+/** The Help menu and What's New (`kuvo/help`): this computer's Kuvo `version`; where Changelog,
+ * Documentation and Send Feedback open (the feedback form comes filled with the version and the
+ * kinds of computers in your setup, nothing private); and the release's highlights, in plain words,
+ * from its section of the changelog (`title` and `icon` where the release gave them). `show`: once
+ * after an update, until `kuvo/help/seen` says it was shown; never on a first run. */
+export const HELP = object({
+  version: string,
+  links: object({ changelog: string, docs: string, feedback: string }),
+  news: object({ version: string, highlights: list(object({ "title?": string, body: string, "icon?": string })), show: bool }),
+});
+
 /** Whether you've had the first run with this box, as `POST kuvo/setup/welcomed` left it. */
 export const WELCOMED = object({ welcomed: bool });
 
@@ -677,6 +688,10 @@ export const BOX_ROUTES: RouteShape[] = [
   { route: "GET kuvo/setup/ready", feature: "setup.ready", answers: { 200: SETUP_READY } },
   // Set whether you've had the first run with this box (`false`: have it again).
   { route: "POST kuvo/setup/welcomed", feature: "setup.welcomed", answers: { 200: WELCOMED, 400: object({ message: string }) } },
+  // The Help menu's links and What's New, as this computer's release has them.
+  { route: "GET kuvo/help", feature: "help", answers: { 200: HELP } },
+  // What's New was shown for this version: it doesn't show again by itself.
+  { route: "POST kuvo/help/seen", feature: "help", body: object({ version: string }), answers: { 200: HELP, 400: object({ message: string }) } },
   // Whether a client is in use here, and how many notices are held for it.
   { route: "GET kuvo/attention", feature: "attention", answers: { 200: ATTENTION } },
   // A client in use says so for `for` seconds (renewed, at most 60), so phone notices wait.

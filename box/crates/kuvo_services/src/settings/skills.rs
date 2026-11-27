@@ -33,17 +33,40 @@ async fn facts(ctx: &Context) -> Result<Known, Refusal> {
             files.insert(name.into(), text.into());
         }
     }
-    let engine = ctx
-        .engine_get("api/skill")
-        .await
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default();
+    // (OpenCode starts on first use: where it isn't running, the skills it finds on its own, as
+    // their folders keep them. Its built-in ones show while it runs.)
+    let engine = match ctx.engine_get("api/skill").await.and_then(|v| v.as_array().cloned()) {
+        Some(found) => found,
+        None => {
+            let account = ctx.settings.account.clone();
+            tokio::task::spawn_blocking(move || skills_on_disk(&account)).await.unwrap_or_default()
+        }
+    };
     Ok(Known {
         config,
         own,
         files,
         engine,
     })
+}
+/// The skills an agent finds by itself in `~/.claude/skills` and `~/.agents/skills`: each folder
+/// with a `SKILL.md`, named and described as its front matter says.
+fn skills_on_disk(account: &std::path::Path) -> Vec<Value> {
+    let mut found = Vec::new();
+    for place in [".claude/skills", ".agents/skills"] {
+        for entry in std::fs::read_dir(account.join(place)).into_iter().flatten().flatten() {
+            let file = entry.path().join("SKILL.md");
+            let (Some(id), Ok(text)) = (entry.file_name().to_str().map(str::to_owned), std::fs::read_to_string(&file)) else {
+                continue;
+            };
+            let about = skill_about(&text);
+            found.push(json!({
+                "id": id, "name": about.name.unwrap_or_else(|| id.clone()),
+                "description": about.description.unwrap_or_default(), "path": file.to_string_lossy(),
+            }));
+        }
+    }
+    found
 }
 fn encoded(value: &str) -> String {
     percent_encoding::utf8_percent_encode(value, percent_encoding::NON_ALPHANUMERIC).to_string()

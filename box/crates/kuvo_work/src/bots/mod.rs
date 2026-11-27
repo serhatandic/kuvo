@@ -243,32 +243,13 @@ impl Bots {
         Some(Value::Object(list::listed(&self.place(), here).value))
     }
 
-    /// As the box starts, and the engine does: every bot told what it is now and its rules put
-    /// right, and what deleted bots left behind gone.
-    pub fn follow_engine(&self) -> tokio::task::JoinHandle<()> {
+    /// As the box starts: every bot told what it is now and its rules put right, and what
+    /// deleted bots left behind gone.
+    pub fn settle_at_start(&self) -> tokio::task::JoinHandle<()> {
         let bots = self.clone();
         tokio::spawn(async move {
-            // (The coding agents' run with this box: theirs at once.)
             bots.finish_deletes().await;
-            bots.freshen_those(true).await;
-            let mut states = bots.inner.engine.states();
-            let mut last = None;
-            loop {
-                let started = match &*states.borrow_and_update() {
-                    kuvo_engine::State::Running { started, .. } => Some(*started),
-                    _ => None,
-                };
-                if let Some(started) = started
-                    && last != Some(started)
-                {
-                    last = Some(started);
-                    bots.finish_deletes().await;
-                    bots.freshen_all().await;
-                }
-                if states.changed().await.is_err() {
-                    return;
-                }
-            }
+            bots.freshen_all().await;
         })
     }
 

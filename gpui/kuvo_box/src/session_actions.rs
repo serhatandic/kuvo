@@ -57,16 +57,31 @@ impl BoxClient {
         self.change(session, "pin", json!({ "pinned": pinned }))
     }
 
+    /// Reads it up to where its last turn ended, as it's opened, on every client: its box says
+    /// what that clears (`POST kuvo/sessions/<id>/read`). Whether there was anything new.
+    pub fn read_session(&self, session: &str) -> Result<bool> {
+        let answer: Value = self.value(&Request::post(format!("kuvo/sessions/{}/read", segment(session)), json!({})))?;
+        Ok(answer["read"] == true)
+    }
+
     /// Archives it, or brings it back.
     pub fn archive_session(&self, session: &str, archived: bool) -> Result<Value> {
         self.change(session, "archive", json!({ "archived": archived }))
     }
 
-    /// Keeps `directory` (an absolute folder on its computer) as one of its box's projects, or
-    /// brings back one removed; one kept already stays as it is (`PUT kuvo/projects`).
-    pub fn add_project(&self, directory: &str) -> Result<()> {
-        let path = format!("kuvo/projects?directory={}", crate::paths::query_value(directory));
-        let _: Value = self.value(&Request::put(path, json!({})))?;
+    /// Keeps a project of folders on this box, or brings back one removed (Create Project,
+    /// `PUT kuvo/projects`): `directory` its main folder (absolute, on its computer),
+    /// `folders` its others, `name` where it isn't the main folder's own (the box drops one that
+    /// is). A project is one computer's: every folder is on this box.
+    pub fn make_project(&self, directory: &str, name: Option<&str>, folders: &[String]) -> Result<()> {
+        let mut body = serde_json::Map::new();
+        if let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) {
+            body.insert("name".into(), json!(name));
+        }
+        if !folders.is_empty() {
+            body.insert("folders".into(), json!(folders));
+        }
+        let _: Value = self.value(&Request::put(format!("kuvo/projects?directory={}", crate::paths::query_value(directory)), Value::Object(body)))?;
         Ok(())
     }
 

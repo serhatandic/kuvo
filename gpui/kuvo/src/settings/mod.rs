@@ -247,7 +247,30 @@ pub struct SettingsView {
     focus: FocusHandle,
     tasks: HashMap<String, Task<()>>,
     list_filters: HashMap<String, String>,
+    /// Where each page was scrolled to as it was left, by its place: it opens there again.
+    scrolled: HashMap<String, gpui::ListOffset>,
+    /// Where the page just opened goes back to, once it has the items to be scrolled there.
+    scroll_back: Option<gpui::ListOffset>,
+    /// Each other computer's settings as they were left (its section, what was read and typed,
+    /// the rows open): its own, never another's, and back as it's shown again.
+    left: HashMap<String, Left>,
+    /// The editors on this Mac are being looked up (once, off the main thread), and its task.
+    editors_asked: bool,
+    _editors: Option<Task<()>>,
+    /// Where its sidebar's sections are scrolled: kept while it's hidden.
+    sections_scroll: gpui::ScrollHandle,
     _subscriptions: Vec<Subscription>,
+}
+
+/// A computer's settings as they were left, by its key (`""`: the window's own).
+struct Left {
+    section: String,
+    sections: Reading<Vec<Section>>,
+    pages: HashMap<String, Reading<Page>>,
+    fields: HashMap<String, (Entity<TextField>, Option<String>, Subscription)>,
+    blurs: HashMap<String, Subscription>,
+    expanded: Vec<String>,
+    list_filters: HashMap<String, String>,
 }
 
 struct RenameAccount {
@@ -371,7 +394,7 @@ impl SettingsView {
             computers_check: rows::ComputersCheck::Idle,
             computers_check_task: None,
             shortcuts: shortcuts::read(cx),
-            editors: if live { crate::yours::editors::installed() } else { Vec::new() },
+            editors: Vec::new(),
             notification_settings: crate::yours::desk::notification_settings(),
             yours_now: Default::default(),
             this_box: "This Mac".into(),
@@ -381,6 +404,12 @@ impl SettingsView {
             focus: cx.focus_handle(),
             tasks: HashMap::new(),
             list_filters: HashMap::new(),
+            scrolled: HashMap::new(),
+            scroll_back: None,
+            left: HashMap::new(),
+            editors_asked: false,
+            _editors: None,
+            sections_scroll: gpui::ScrollHandle::new(),
             // (Your settings changed, here or by a key: their pages show it.)
             _subscriptions: vec![subscription, cx.observe_global::<crate::yours::Store>(|this: &mut SettingsView, cx| this.rebuild(cx))],
         };
@@ -486,10 +515,30 @@ impl SettingsView {
         // One that's no longer among them (removed), or the window's own picked by its key: the
         // window's, read afresh (nothing of the one that left stays under the window's name).
         let gone = self.forget_missing_computer();
-        let (client, standing) = self.reach();
-        if gone || standing != self.standing || client.is_some() != self.client.is_some() {
+        if gone {
             self.connect(cx);
             if self.side == Side::Computer {
+                self.read_open(cx);
+            }
+        } else {
+            // How the computer shown stands: what's read and typed for it stays as it comes and
+            // goes (a flaky connection doesn't reset the page); another computer's reach changes
+            // nothing here.
+            let (client, standing) = self.reach();
+            let reached = client.is_some() && self.client.is_none();
+            let same = match (&client, &self.client) {
+                (Some(now), Some(was)) => now.same_connection(was),
+                (None, None) => true,
+                _ => false,
+            };
+            self.standing = standing;
+            if !same {
+                self.client = client;
+                self.follow = None;
+                self.tasks.clear();
+                self.reading_sections = false;
+            }
+            if reached && self.side == Side::Computer {
                 self.read_open(cx);
             }
         }
@@ -501,7 +550,10 @@ impl SettingsView {
         if let (Some(key), Reading::Ready(computers)) = (&self.computer, &self.computers)
             && !computers.iter().any(|computer| computer.key == *key && !computer.here)
         {
+            // (Removed: nothing of it is kept.)
+            self.left.remove(key);
             self.computer = None;
+            self.take_left();
             return true;
         }
         false
@@ -571,14 +623,13 @@ impl SettingsView {
         }
     }
 
-    /// Turns to the box of the computer shown: everything read from another is let go.
+    /// Turns to the box of the computer shown: what's read from its box alone is read again
+    /// (its pages and fields are its own, kept in [`Left`] while another's are shown).
     fn connect(&mut self, _cx: &mut Context<Self>) {
         let (client, standing) = self.reach();
         self.client = client;
         self.standing = standing;
-        self.sections = Reading::NotYet;
         self.reading_sections = false;
-        self.pages.clear();
         self.accounts = Reading::NotYet;
         self.stop_account_refresh();
         self.update_progress_unavailable = false;
@@ -588,19 +639,64 @@ impl SettingsView {
         self.agents_usage = None;
         self.busy.clear();
         self.replacing.clear();
-        self.fields.clear();
         self.tasks.clear();
         self.follow = None;
         self.problem = None;
         self.confirm = None;
         self.rename_account = None;
         self.folder_picker = None;
+        // (A sheet open over one computer's page never carries over to another's.)
+        self.sign_in = None;
+        self.added_sign_in = None;
+        self.sign_in_closed = None;
+        self.form = None;
+        self.form_events = None;
+        self.codes.clear();
+    }
+
+    /// Keeps the computer shown's settings as they are, while another's are shown.
+    fn keep_left(&mut self) {
+        let key = self.computer.clone().unwrap_or_default();
+        let left = Left {
+            section: self.section.clone(),
+            sections: std::mem::replace(&mut self.sections, Reading::NotYet),
+            pages: std::mem::take(&mut self.pages),
+            fields: std::mem::take(&mut self.fields),
+            blurs: std::mem::take(&mut self.blurs),
+            expanded: std::mem::take(&mut self.expanded),
+            list_filters: std::mem::take(&mut self.list_filters),
+        };
+        self.left.insert(key, left);
+    }
+
+    /// The computer now shown's settings as they were left (none: as they first open).
+    fn take_left(&mut self) {
+        let key = self.computer.clone().unwrap_or_default();
+        let left = self.left.remove(&key);
+        self.sections = Reading::NotYet;
+        if let Some(left) = left {
+            self.sections = left.sections;
+            self.pages = left.pages;
+            self.fields = left.fields;
+            self.blurs = left.blurs;
+            self.expanded = left.expanded;
+            self.list_filters = left.list_filters;
+        }
+    }
+
+    /// The section last open in `computer`'s settings (none: the window's), or its first.
+    fn last_section(&self, computer: Option<&str>) -> String {
+        if computer == self.computer.as_deref() && self.side == Side::Computer {
+            return self.section.clone();
+        }
+        self.left.get(computer.unwrap_or_default()).map_or_else(|| "computer".to_owned(), |left| left.section.clone())
     }
 
     /// Shows the place `key` names: one of your own sections, or a computer's. A section's name
     /// alone is the computer shown's.
     pub fn set_place(&mut self, key: &str, cx: &mut Context<Self>) {
         let before = self.place();
+        self.scrolled.insert(before.clone(), self.list.logical_scroll_top());
         if let Some(id) = key.strip_prefix("yours/") {
             self.side = Side::Yours;
             self.yours = id.to_owned();
@@ -611,14 +707,18 @@ impl SettingsView {
             };
             // (The window's own, named by its key, is the window's.)
             let computer = computer.filter(|key| !matches!(&self.computers, Reading::Ready(computers) if computers.iter().any(|computer| computer.here && computer.key == *key)));
+            // (No section named: the one last open in that computer's settings.)
+            let id = if id.is_empty() { self.last_section(computer.as_deref()) } else { id };
             self.side = Side::Computer;
-            self.section = id;
             if computer != self.computer {
+                self.keep_left();
                 self.computer = computer;
+                self.take_left();
                 // (A place kept from before its computer was removed is the window's now.)
                 self.forget_missing_computer();
                 self.connect(cx);
             }
+            self.section = id;
         }
         if self.place() != before {
             self.problem = None;
@@ -629,8 +729,9 @@ impl SettingsView {
             self.form_events = None;
             self.folder_picker = None;
             self.replacing.clear();
-            self.list_filters.clear();
+            // (Each page opens where it was scrolled to as it was left, once it's drawn again.)
             self.list.scroll_to(gpui::ListOffset::default());
+            self.scroll_back = self.scrolled.get(&self.place()).copied().filter(|offset| offset.item_ix > 0 || offset.offset_in_item > px(0.));
             if self.follow.as_ref().is_some_and(|(of, _)| self.side != Side::Computer || *of != self.section) {
                 self.follow = None;
                 self.tasks.remove("follow");
@@ -643,13 +744,44 @@ impl SettingsView {
         self.rebuild(cx);
     }
 
+    /// Scrolls the page to its item `ix` (tests and shots, which wheel nothing).
+    pub fn scroll_page_to(&mut self, ix: usize) {
+        self.list.scroll_to(gpui::ListOffset { item_ix: ix, offset_in_item: px(0.) });
+    }
+
+    /// The page's item at its top.
+    pub fn page_scrolled_to(&self) -> usize {
+        self.list.logical_scroll_top().item_ix
+    }
+
+    /// Your settings' "Computer settings" row: it names, and opens, the computer's settings as
+    /// Computers has them now (`box/<key>/<section>`). Your settings stay shown.
+    pub fn follow_computer_place(&mut self, place: &str, cx: &mut Context<Self>) {
+        let Some((computer, id)) = place.strip_prefix("box/").and_then(|rest| rest.rsplit_once('/')) else { return };
+        let computer = Some(computer.to_owned()).filter(|key| !key.is_empty())
+            .filter(|key| !matches!(&self.computers, Reading::Ready(computers) if computers.iter().any(|computer| computer.here && computer.key == *key)));
+        self.computer = computer;
+        if !id.is_empty() {
+            self.section = id.to_owned();
+        }
+        self.rebuild(cx);
+    }
+
     /// The area came on screen: the page open is read again, and the editors on this Mac.
     pub fn shown(&mut self, cx: &mut Context<Self>) {
         self.accounts_visible = true;
         self.shortcuts = shortcuts::read(cx);
-        if self.live {
-            self.editors = crate::yours::editors::installed();
-            self.rebuild(cx);
+        self.rebuild(cx);
+        if self.live && !std::mem::replace(&mut self.editors_asked, true) {
+            // (Launch Services is asked once, off the main thread.)
+            self._editors = Some(cx.spawn(async move |this, cx| {
+                let editors = cx.background_executor().spawn(async move { crate::yours::editors::installed() }).await;
+                this.update(cx, |this, cx| {
+                    this.editors = editors;
+                    this.rebuild(cx);
+                })
+                .ok();
+            }));
         }
         self.read_open(cx);
     }
@@ -969,6 +1101,10 @@ impl SettingsView {
             let tail = self.items[start..].iter().rev().zip(items[start..].iter().rev()).take_while(|(old, new)| old == new).count();
             self.list.splice(start..self.items.len() - tail, items.len() - tail - start);
             self.items = items;
+        }
+        if let Some(back) = self.scroll_back.filter(|back| back.item_ix + 1 < self.items.len()) {
+            self.scroll_back = None;
+            self.list.scroll_to(back);
         }
         self.follow_search(cx);
         cx.notify();
