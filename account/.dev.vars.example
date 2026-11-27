@@ -1,0 +1,3 @@
+# Copy to .dev.vars (ignored by git) for `npm run dev`. Each value at least 32 characters.
+SIGNIN_SECRET=replace-with-32-or-more-random-characters
+ADMIN_KEY=replace-with-32-or-more-random-characters
