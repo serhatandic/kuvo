@@ -1,29 +1,15 @@
 // Random ids, codes and tokens, and the keyed hashes that keep codes, IPs and emails out of the database.
 
-const encoder = new TextEncoder();
-
-function hex(bytes: ArrayBuffer | Uint8Array): string {
-  return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function base64url(bytes: Uint8Array): string {
-  let s = "";
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-function randomBytes(length: number): Uint8Array {
-  return crypto.getRandomValues(new Uint8Array(length));
-}
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 /** A random id with a readable prefix, such as `acc_3f9a…`. */
 export function randomId(prefix: string): string {
-  return `${prefix}_${hex(randomBytes(16))}`;
+  return `${prefix}_${randomBytes(16).toString("hex")}`;
 }
 
-/** A session token: 256 random bits. Only its hash is stored. */
-export function randomToken(): string {
-  return `kas_${base64url(randomBytes(32))}`;
+/** A token handed out once (a session, a waitlist confirmation): 256 random bits. Only its hash is stored. */
+export function randomToken(prefix: string): string {
+  return `${prefix}_${randomBytes(32).toString("base64url")}`;
 }
 
 export const CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -39,16 +25,18 @@ export function normalizeCode(typed: string): string {
   return typed.replace(/[\s-]+/g, "").toUpperCase();
 }
 
-export async function sha256Hex(value: string): Promise<string> {
-  return hex(await crypto.subtle.digest("SHA-256", encoder.encode(value)));
+export function sha256Hex(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
 }
 
 /** Compares two secrets without leaking where they differ (or their lengths). */
-export async function secretsEqual(a: string, b: string): Promise<boolean> {
-  const [da, db] = await Promise.all([sha256Hex(a), sha256Hex(b)]);
-  let diff = 0;
-  for (let i = 0; i < da.length; i++) diff |= da.charCodeAt(i) ^ db.charCodeAt(i);
-  return diff === 0;
+export function secretsEqual(a: string, b: string): boolean {
+  return timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
+}
+
+/** HMAC-SHA-256 of `message` with `key`, as hex. */
+export function hmacHex(key: string, message: string): string {
+  return createHmac("sha256", key).update(message).digest("hex");
 }
 
 /** What a keyed hash is for; part of the hashed text, so one value hashes differently per use. */
@@ -56,15 +44,13 @@ export type HashPurpose = "code" | "rate" | "ip";
 
 /** HMAC-SHA-256 with the server secret. */
 export class Hasher {
-  private readonly key: Promise<CryptoKey>;
+  readonly #secret: string;
 
   constructor(secret: string) {
-    this.key = crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [
-      "sign",
-    ]);
+    this.#secret = secret;
   }
 
-  async hmac(purpose: HashPurpose, value: string): Promise<string> {
-    return hex(await crypto.subtle.sign("HMAC", await this.key, encoder.encode(`${purpose}:${value}`)));
+  hmac(purpose: HashPurpose, value: string): string {
+    return hmacHex(this.#secret, `${purpose}:${value}`);
   }
 }

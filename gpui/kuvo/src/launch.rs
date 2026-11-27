@@ -20,7 +20,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px};
+use gpui::{AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px};
 use kuvo_box::BoxClient;
 use kuvo_box::boxes::Boxes;
 use kuvo_box::install::{End, Installer, MoveFacts, OnlyAttaches, Outcome, Progress, Step, Verb};
@@ -919,13 +919,7 @@ impl Launch {
             .flex()
             .flex_col()
             .bg(c.background)
-            .child(div().id("launch-title-bar").h(px(title_bar::HEIGHT)).flex_none().on_mouse_down(MouseButton::Left, |event, window, _| {
-                if event.click_count == 1 {
-                    window.start_window_move();
-                } else if event.click_count == 2 {
-                    window.titlebar_double_click();
-                }
-            }))
+            .child(crate::chrome::plain_bar("launch-title-bar", title_bar::HEIGHT))
             .child(div().flex_1().flex().items_center().justify_center().p(space::S8).child(card))
     }
 
@@ -950,13 +944,7 @@ impl Launch {
             .flex_col()
             .bg(c.background)
             .text_ui(TypeSize::Small)
-            .child(div().id("launch-title-bar").h(px(title_bar::HEIGHT)).flex_none().on_mouse_down(MouseButton::Left, |event, window, _| {
-                if event.click_count == 1 {
-                    window.start_window_move();
-                } else if event.click_count == 2 {
-                    window.titlebar_double_click();
-                }
-            }))
+            .child(crate::chrome::plain_bar("launch-title-bar", title_bar::HEIGHT))
             .child(div().flex_1().flex().items_center().justify_center().px(space::S6).pb(px(96.)).child(words))
     }
 }

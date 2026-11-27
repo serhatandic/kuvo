@@ -1,0 +1,66 @@
+// Kuvo Account's only entry point: reads the settings (see README.md and .env.example), opens the
+// database, serves HTTP and runs the minute job.
+
+import { createService } from "./app.ts";
+import { noBoatWatch } from "./boat.ts";
+import { MINUTE, systemClock } from "./clock.ts";
+import { ConfigError, parseConfig } from "./config.ts";
+import { CREEM_BASE_URLS, CreemClient } from "./creem.ts";
+import { Hasher } from "./crypto.ts";
+import { Db, databasePath } from "./db.ts";
+import type { Deps } from "./deps.ts";
+import { createHttpServer } from "./http.ts";
+import { noHumanCheck, Turnstile } from "./human-check.ts";
+import { mailerFor } from "./mail.ts";
+
+let config;
+try {
+  config = parseConfig(process.env);
+} catch (error) {
+  if (!(error instanceof ConfigError)) throw error;
+  console.error(`Kuvo Account can't start: ${error.message}`);
+  process.exit(1);
+}
+
+const db = new Db(databasePath(config.dataDir));
+const deps: Deps = {
+  db,
+  clock: systemClock,
+  mailer: mailerFor(config),
+  config,
+  hasher: new Hasher(config.signinSecret),
+  boat: noBoatWatch,
+  creem: new CreemClient(CREEM_BASE_URLS[config.creem.mode], config.creem.apiKey),
+  humanCheck: config.turnstileSecret ? new Turnstile(config.turnstileSecret) : noHumanCheck,
+};
+const service = createService(deps);
+const server = createHttpServer(service, { trustProxy: config.trustProxy });
+server.listen(config.port, config.host, () => {
+  console.log(`Kuvo Account on ${config.host}:${config.port}: Creem ${config.creem.mode}, mail by ${config.mailer}`);
+});
+
+// The minute job; a round that runs long is never overlapped by the next.
+let running = false;
+const minute = setInterval(async () => {
+  if (running) return;
+  running = true;
+  try {
+    await service.everyMinute();
+  } catch (error) {
+    console.error("the minute job failed", error);
+  } finally {
+    running = false;
+  }
+}, MINUTE);
+
+for (const signal of ["SIGTERM", "SIGINT"] as const) {
+  process.on(signal, () => {
+    clearInterval(minute);
+    server.close(() => {
+      db.close();
+      process.exit(0);
+    });
+    server.closeIdleConnections();
+    setTimeout(() => process.exit(0), 10_000).unref();
+  });
+}
