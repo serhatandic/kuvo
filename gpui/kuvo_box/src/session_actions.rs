@@ -67,7 +67,6 @@ impl BoxClient {
     /// `folders` its others, `name` where it isn't the main folder's own (the box drops one that
     /// is). A project is one computer's: every folder is on this box.
     pub fn make_project(&self, directory: &str, name: Option<&str>, folders: &[String]) -> Result<()> {
-        let path = format!("kuvo/projects?directory={}", crate::paths::query_value(directory));
         let mut body = serde_json::Map::new();
         if let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) {
             body.insert("name".into(), json!(name));
@@ -75,7 +74,7 @@ impl BoxClient {
         if !folders.is_empty() {
             body.insert("folders".into(), json!(folders));
         }
-        let _: Value = self.value(&Request::put(path, Value::Object(body)))?;
+        let _: Value = self.value(&Request::put(format!("kuvo/projects?directory={}", crate::paths::query_value(directory)), Value::Object(body)))?;
         Ok(())
     }
 
