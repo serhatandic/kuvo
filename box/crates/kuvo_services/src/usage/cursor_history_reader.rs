@@ -53,7 +53,7 @@ impl Readers {
             let mut unreadable = BTreeSet::new();
             for record in list.into_iter().filter(|r| r.kind == AgentKind::Cursor) {
                 let id = record.provider().to_string();
-                match reader.candidate(record, at) {
+                match reader.candidate(record, false, at) {
                     Ok(Some(candidate)) => found.push(candidate),
                     Ok(None) => {}
                     Err(_) => {
@@ -210,7 +210,7 @@ impl Readers {
         // Only the account that started this read can publish it.
         let readers = self.clone();
         let record = source.record.clone();
-        let live = tokio::task::spawn_blocking(move || readers.candidate(record, now()))
+        let live = tokio::task::spawn_blocking(move || readers.candidate(record, false, now()))
             .await
             .map_err(|e| e.to_string())?
             .map_err(|e| e.to_string())?;
