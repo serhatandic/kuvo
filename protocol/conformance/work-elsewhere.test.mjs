@@ -8,6 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import { boxBinary, readJSON, relayAddress, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { askFirst } from "./claude.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
 
 const leadFile = process.env.KUVO_LEAD_BIN || new URL("../../box/dist/kuvo-link.js", import.meta.url).pathname;
@@ -81,8 +82,8 @@ test("a lead on another computer lists, stops, summarizes and answers its sessio
   const app = lab => path.join(lab.home, "..", "app");
   const { studio, lab, labCall, tool } = await joined(t, ({ lab, studioKey }) => {
     lab.agents.seed("ses_build", { title: "Build", directory: app(lab), updated: 20, metadata: { kuvo: work } });
-    lab.agents.seed("ses_docs", { title: "Docs", directory: app(lab), updated: 10, metadata: { kuvo: work } });
-    lab.agents.seed("ses_mine", { title: "Mine", directory: app(lab) });
+    lab.agents.seed("ses_docs", { title: "Docs", directory: app(lab), updated: 10, metadata: { kuvo: work }, permissions: askFirst });
+    lab.agents.seed("ses_mine", { title: "Mine", directory: app(lab), permissions: askFirst });
     // Lab knows the lead lives on Studio, as a start it took from there would have noted.
     write(path.join(lab.home, "run", "work", "homes.json"), JSON.stringify({ ses_lead: { key: studioKey, at: Date.now() } }));
   });
