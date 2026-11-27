@@ -44,14 +44,6 @@
       "row": "4.1b",
       "why": "The old coding-agent voice capability is not registered by the resident."
     },
-    "box.permissions": {
-      "row": "6.1",
-      "why": "Helper permission read and action route missing; GPUI calls it."
-    },
-    "box.permissions.list": {
-      "row": "6.1",
-      "why": "Helper permission list/words are missing with the permission route."
-    },
     "box.uninstall": {
       "row": "7.2",
       "why": "Desktop uninstall HTTP route is absent; uninstall exists as a keeper CLI command."
