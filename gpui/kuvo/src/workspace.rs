@@ -299,6 +299,9 @@ pub struct Workspace {
     info: Option<BoxInfo>,
     box_state: BoxState,
     listing: Listing,
+    /// The conversation open in Sessions as last told read on its computer, and up to which
+    /// turn end (`tell_read`).
+    read_told: Option<(String, f64)>,
     lists: Lists,
     open: Open,
     landing: Entity<Composer>,
@@ -580,6 +583,7 @@ impl Workspace {
             info: None,
             box_state: BoxState::Connecting,
             listing: Listing::new(),
+            read_told: None,
             lists: Lists::Loading,
             open: Open::Landing,
             landing,
@@ -1126,6 +1130,7 @@ impl Workspace {
                 self.session_menu.mark_changed_actions(&previous_listing, &self.listing);
                 self.prune_session_popover(cx);
                 self.refresh_active_row_actions(cx);
+                self.tell_read(cx);
             }
             ListUpdate::Waiting(why) => {
                 // (Its engine isn't answering yet: Sessions' own view meanwhile, not nothing.)
@@ -1950,7 +1955,44 @@ impl Workspace {
         self.open = Open::Conversation { view, session: session.to_owned() };
         self.show_refuses(cx);
         self.place_panel(cx);
+        self.tell_read(cx);
         cx.notify();
+    }
+
+    /// The conversation open in Sessions read on the computer it's on, as it opens and as each
+    /// turn ends while it shows: what that clears, on every client, is its box's to say. One that
+    /// couldn't be told is told again at the next change.
+    fn tell_read(&mut self, cx: &mut Context<Self>) {
+        let Open::Conversation { session, .. } = &self.open else { return };
+        if self.area != Area::Sessions {
+            return;
+        }
+        let Some(unread) = self.listing.facts(session).and_then(|facts| facts.unread) else { return };
+        let told = (session.clone(), unread);
+        if self.read_told.as_ref() == Some(&told) {
+            return;
+        }
+        let Some(client) = self.client_for(session) else { return };
+        self.read_told = Some(told.clone());
+        let id = told.0.clone();
+        if !self.live {
+            if client.read_session(&id).is_err() {
+                self.read_told = None;
+            }
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let answer = cx.background_executor().spawn(async move { client.read_session(&id) }).await;
+            if answer.is_err() {
+                this.update(cx, |this, _| {
+                    if this.read_told.as_ref() == Some(&told) {
+                        this.read_told = None;
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     /// Keeps where `session`'s conversation is read up to as it's scrolled: once it's moved on a
@@ -3027,6 +3069,7 @@ impl Workspace {
             Area::Sessions => {
                 let nav = self.opened().map_or(Nav::Landing, |session| Nav::Session(session.to_owned()));
                 self.record(nav, cx);
+                self.tell_read(cx);
                 match self.conversation() {
                     Some(view) => window.focus(&view.focus_handle(cx), cx),
                     None => window.focus(&self.landing.focus_handle(cx), cx),

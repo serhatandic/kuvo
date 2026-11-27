@@ -50,13 +50,27 @@ impl Area {
     pub fn icon(self) -> IconName {
         match self {
             Area::Sessions => IconName::Message,
-            Area::Bots => IconName::Bot,
+            Area::Bots => IconName::Bots,
             Area::Queue => IconName::Queue,
             Area::Computers => IconName::Computer,
             Area::Settings => IconName::Settings,
             Area::Insights => IconName::Chart,
             Area::Library => IconName::Library,
             Area::Marketplace => IconName::Grid,
+        }
+    }
+
+    /// Its icon when it's the area open: filled in.
+    pub fn icon_filled(self) -> IconName {
+        match self {
+            Area::Sessions => IconName::MessageFilled,
+            Area::Bots => IconName::BotsFilled,
+            Area::Queue => IconName::QueueFilled,
+            Area::Computers => IconName::ComputerFilled,
+            Area::Settings => IconName::SettingsFilled,
+            Area::Insights => IconName::ChartFilled,
+            Area::Library => IconName::LibraryFilled,
+            Area::Marketplace => IconName::GridFilled,
         }
     }
 

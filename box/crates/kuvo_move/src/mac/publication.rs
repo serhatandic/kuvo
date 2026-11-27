@@ -704,7 +704,8 @@ impl Run<'_> {
 impl Plan {
     fn new(run: &Run<'_>, source: PathBuf, app: App, began: u64) -> Result<Self, Error> {
         let source_box = source.join("box");
-        let mut names: BTreeSet<_> = ["box", "machines.json", "run"]
+        // (`browser`: the earlier app's panel history, taken into the browser's own.)
+        let mut names: BTreeSet<_> = ["box", "browser", "machines.json", "run"]
             .into_iter()
             .map(str::to_owned)
             .collect();
