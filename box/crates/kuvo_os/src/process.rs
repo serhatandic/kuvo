@@ -149,6 +149,17 @@ pub fn process_started(pid: u32) -> Option<u64> {
     sys::read_start(pid).ok().flatten()?.parse().ok()
 }
 
+/// The arguments a process of this account was started with; none for another account's, or
+/// one that has gone (a client checking that a record's process is the box it names).
+#[cfg(windows)]
+pub fn own_arguments(pid: u32) -> Option<Vec<String>> {
+    let own = crate::windows::user_sid().ok()?;
+    if crate::windows::user_sid_of(pid).ok()? != own {
+        return None;
+    }
+    sys::arguments(pid).ok().filter(|arguments| !arguments.is_empty())
+}
+
 /// Read only a matching Windows process's arguments, checking its creation
 /// identity around both the executable and command-line queries.
 #[cfg(windows)]
