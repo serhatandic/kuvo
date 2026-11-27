@@ -54,6 +54,12 @@ pub trait Adoption: Send + Sync {
     fn let_go<'a>(&'a self, _turn: &'a TurnNote) -> AdapterCall<'a, ()> {
         Box::pin(async { Ok(()) })
     }
+
+    /// Turns it carries across a resident replacement itself, outside a holder: as the resident
+    /// making way hands them over, the ones under way; as the next starts, the ones the last left.
+    fn carried_turns(&self) -> AdapterCall<'_, Vec<TurnNote>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
 }
 
 #[derive(Clone)]
@@ -183,6 +189,11 @@ impl Runtime {
                     note,
                 })),
                 Err(error) => failed.push(RecoveryFailure { holder, error }),
+            }
+        }
+        for (provider, adapter) in adapters {
+            if let Ok(turns) = adapter.carried_turns().await {
+                adopted.extend(turns.into_iter().map(|note| AdoptedTurn { provider: provider.clone(), note }));
             }
         }
         Ok((failed, adopted))

@@ -39,7 +39,9 @@ const chunk = (delta, finish = null) => ({
  * Starts the stand-in. `script`: steps, each `{ text }` or `{ tools: [{ name, args }] }` (or a
  * function of the request's messages returning one); `wait: name` holds a step until `open(name)`,
  * and `{ hang: true }` never answers (a request closed while hanging is counted in `stopped`). A
- * request past the script gets "Done.". Each request is kept in `requests`.
+ * request past the script gets "Done.". OpenCode's titling requests get `script.title` where it's
+ * set (a step as the others; `wait` holds the title), else "Scripted title". Each request is kept in
+ * `requests`.
  */
 export async function standInModel(script = []) {
   const requests = [];
@@ -61,7 +63,7 @@ export async function standInModel(script = []) {
     requests.push(asked);
     // OpenCode's own small requests (titles), which offer no tools, aren't the conversation's turns.
     const titling = !asked.tools?.length;
-    let step = titling ? { text: "Scripted title" } : script.shift() ?? { text: "Done." };
+    let step = titling ? script.title ?? { text: "Scripted title" } : script.shift() ?? { text: "Done." };
     if (typeof step === "function") step = step(asked.messages ?? []);
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
     const send = value => res.write(`data: ${JSON.stringify(value)}\n\n`);

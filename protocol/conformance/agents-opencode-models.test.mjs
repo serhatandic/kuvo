@@ -214,6 +214,44 @@ describe("OpenCode's models", { skip }, () => {
     assert.equal(ready.runs, true, JSON.stringify(ready));
   });
 
+  test("Settings offers a provider's ways in, in the box's order, and says how a sign-in stands", { timeout: 90000 }, async () => {
+    const order = { oauth: 0, external: 1, key: 2 };
+    for (const id of ["anthropic", "openai", "github-copilot"]) {
+      const ways = await call("GET", `kuvo/sign-in/methods?integration=${id}`);
+      assert.equal(ways.status, 200, ways.text);
+      const { methods, environment, hint } = ways.json;
+      assert.ok(methods.length && typeof hint === "string" && hint, ways.text);
+      assert.ok(Array.isArray(environment), ways.text);
+      const ranks = methods.map(way => [Number(!!way.legacy), order[way.type]]);
+      assert.deepEqual(ranks, [...ranks].sort((a, b) => a[0] - b[0] || a[1] - b[1]), ways.text);
+      for (const way of methods) assert.ok(way.label && (way.type === "key" || way.id), JSON.stringify(way));
+      // (A ChatGPT plan signs in through Codex: only OpenAI's key is OpenCode's.)
+      if (id === "openai") assert.ok(!methods.some(way => way.type === "oauth" && way.id?.startsWith("chatgpt")), ways.text);
+      if (id === "anthropic") assert.ok(environment.includes("ANTHROPIC_API_KEY"), ways.text);
+    }
+    // Settings › Accounts in one read: OpenCode's providers each in its section, as the box says it.
+    const catalog = await call("GET", "kuvo/accounts/catalog");
+    assert.equal(catalog.status, 200, catalog.text);
+    const copilot = catalog.json.engine.find(row => row.id === "github-copilot");
+    assert.ok(copilot, catalog.text);
+    assert.deepEqual([copilot.section, copilot.state, copilot.service, copilot.plan], ["addProvider", "signedOut", "copilot", true], JSON.stringify(copilot));
+    assert.deepEqual(copilot.actions.map(action => action.id), ["signIn"], JSON.stringify(copilot));
+    for (const row of catalog.json.engine) assert.ok(["providers", "addProvider"].includes(row.section) && row.name && row.line, JSON.stringify(row));
+    // (And for a client from before the catalog, every account with its facts.)
+    const before = await call("GET", "kuvo/sign-in/accounts");
+    assert.equal(before.status, 200, before.text);
+    assert.deepEqual(before.json.accounts.find(row => row.id === "github-copilot")?.state, "signedOut", before.text);
+    const none = await call("GET", "kuvo/sign-in/methods?integration=nonesuch");
+    assert.equal(none.status, 404, none.text);
+    assert.equal(none.json.message, "There's no nonesuch to sign in to here.");
+    const refused = await call("POST", "kuvo/sign-in/start?integration=anthropic", { methodID: "nonesuch" });
+    assert.ok(refused.status >= 400, refused.text);
+    assert.equal(refused.json.message, "The sign-in couldn’t be started. Try again.");
+    const over = await call("GET", "kuvo/sign-in/status?integration=anthropic&attempt=att_nonesuch");
+    assert.ok(over.status >= 400, over.text);
+    assert.match(over.json.message, /^(That sign-in is over\. Start it again\.|The sign-in status couldn’t be read\. Try again\.)$/, over.text);
+  });
+
   test("a model gone from OpenCode's list keeps the name it had", { timeout: 120000 }, async () => {
     const started = await call("POST", "kuvo/sessions", { folder: other, model: { providerID: "freebie", id: "zero" } });
     assert.equal(started.status, 200, started.text);
