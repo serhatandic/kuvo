@@ -18,7 +18,7 @@ pub mod composer;
 pub mod confirm_you;
 pub mod computers;
 pub mod conversation;
-pub mod dot_draft;
+pub mod dots;
 pub mod entries;
 pub mod first_run;
 pub mod fleet;
