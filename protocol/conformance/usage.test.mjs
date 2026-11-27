@@ -1227,6 +1227,8 @@ test('empty usage history retains service order on both boxes', async t=>{
   const rows=response.json.data.rows;
   assert.deepEqual(rows.map(r=>r.provider),['claude-code','codex-cli','grok-cli','antigravity']);
   assert.ok(rows.every(r=>r.boxes[0].here&&r.scanned>0&&r.days.length===0));
+  assert.equal(response.json.data.serviceTitles.codex,'Codex');
+  assert.equal(response.json.data.serviceTitles.opencode,'OpenCode');
 });
 
 test('native usage history is deduplicated, priced and assigned to the client’s calendar day',async t=>{

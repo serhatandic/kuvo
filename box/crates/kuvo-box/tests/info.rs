@@ -126,17 +126,17 @@ fn serve_answers_info_with_the_fields_the_desktop_reads() {
         "engine.restart",
         "engine.start",
         "line.setup-lists",
+        "git.status",
+        "names.titles",
+        "sessions.mentions",
+        "work.subagents",
     ] {
         assert!(
             info.features.iter().any(|available| available == feature),
             "{feature}"
         );
     }
-    assert!(
-        matches!(info.compatibility, desktop::Compatibility::Behind { missing }
-        if missing.iter().any(|name| name == "sessions.mentions")
-            && !missing.iter().any(|name| name == "sessions.list"))
-    );
+    assert_eq!(info.compatibility, desktop::Compatibility::Open);
     assert!(!info.agents);
     assert_eq!(info.started, None);
     assert_eq!(info.chats.as_deref(), home.path().join("chats").to_str());

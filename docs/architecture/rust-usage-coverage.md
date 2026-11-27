@@ -1787,3 +1787,24 @@ does not block completion of the row.
 - L168: a catch-up resolving after a reconnect cannot replace the new connection's snapshot — superseded — the separate bridge-to-resident usage-event catch-up no longer runs; [design §5](rust-box.md#5-what-not-to-port). Current native history catch-up, expiry and replay are covered by the retained notice route.
 - L181: a newer usage-notices event invalidates an in-flight catch-up — superseded — the separate bridge-to-resident usage-event catch-up no longer runs; [design §5](rust-box.md#5-what-not-to-port). Current native history catch-up, expiry and replay are covered by the retained notice route.
 - L196: box phone receipts clamp future dates before keeping them for one day — excluded — retired phone delivery, hold or receipt journal; [design §5](rust-box.md#5-what-not-to-port). The existing native notice history, expiration and stable fact delivery remain covered separately.
+
+### Display names (desktop route audit, 11-27)
+
+The `names.titles` capability covers three descriptions: plan names in computer
+rows, usage spend titles (including services unknown to this computer), and a
+bot's work-account name and label. Computer rows use the accepted local and
+peer plan rows, de-duplicate services in their displayed order, and follow the
+limits service's change notification rather than adding a poll. No client
+infers ChatGPT/SuperGrok from provider IDs. The work route asks only the catalog
+that owns a shown session, once per catalog and within the reference's five
+seconds, without starting an offline engine. Unknown providers keep the name
+supplied by that catalog; Custom Auto or unavailable catalogs add no account.
+
+The old reference's rich work handler supplies these account titles to its
+unmarked callers, although its desktop summary omitted them. Rust gives the
+same title fields to its ordinary work answer because the desktop reads them;
+there is no restored phone handler. `names-titles.test.mjs` checks the reference
+rich answer and the Rust answer against the same catalog facts, and checks a
+retained peer's ChatGPT and unknown-service labels on the computer response and
+its followed lines. `usage.test.mjs` checks the separate spend names; the
+reference account-name tests also exercise shared naming and one catalog read.

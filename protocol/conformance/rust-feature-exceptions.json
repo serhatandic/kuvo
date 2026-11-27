@@ -44,14 +44,6 @@
       "row": "4.1b",
       "why": "The old coding-agent voice capability is not registered by the resident."
     },
-    "box.permissions": {
-      "row": "6.1",
-      "why": "Helper permission read and action route missing; GPUI calls it."
-    },
-    "box.permissions.list": {
-      "row": "6.1",
-      "why": "Helper permission list/words are missing with the permission route."
-    },
     "box.uninstall": {
       "row": "7.2",
       "why": "Desktop uninstall HTTP route is absent; uninstall exists as a keeper CLI command."
@@ -68,17 +60,9 @@
       "row": "6.3",
       "why": "POST kuvo/git/changes/count missing."
     },
-    "git.status": {
-      "row": "6.3",
-      "why": "POST kuvo/git/status missing."
-    },
     "git.words": {
       "row": "6.3",
       "why": "Git settings and pull request prompt are served, but the commit-diff prompt route is missing."
-    },
-    "names.titles": {
-      "row": "5.4",
-      "why": "Usage history has serviceTitles, but computers limitServices is always empty and Work account.title completeness is not proved."
     },
     "plugins.search": {
       "row": "5.5",
@@ -96,10 +80,6 @@
       "row": "4.7e",
       "why": "Provider model mutation route missing; OpenCode provider settings belong to its agent."
     },
-    "sessions.mentions": {
-      "row": "4.6",
-      "why": "GET kuvo/sessions/:id/mentions missing; the desktop calls it."
-    },
     "sessions.move": {
       "row": "2.4",
       "why": "Moves service exists, but old session-specific move route missing."
@@ -107,10 +87,6 @@
     "sessions.read": {
       "row": "4.1b",
       "why": "POST kuvo/sessions/read missing; confirm native conversation/read acknowledgement."
-    },
-    "work.subagents": {
-      "row": "4.6",
-      "why": "GET kuvo/work/subagents/:session and events missing; desktop Subagents panel calls these."
     }
   },
   "conditional": {
