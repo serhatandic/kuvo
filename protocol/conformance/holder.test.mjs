@@ -233,7 +233,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     const large = await original.read();
     assert.equal(large.s, 2);
     assert.equal(large.o.length, 5_000_000);
-    assert.match(large.o, /^x+$/);
+    if(!/^x+$/.test(large.o)){
+      const journal=readFileSync(path.join(folder,id+".journal"));
+      assert.fail(JSON.stringify({line:{length:large.o.length,first:large.o.slice(0,40),last:large.o.slice(-40)},journal:{bytes:journal.length,first:journal.subarray(0,40).toString(),last:journal.subarray(-40).toString()}}));
+    }
     assert.deepEqual(await original.read(), { s: 3, o: "after" });
     assert.equal(readFileSync(path.join(folder, id + ".journal"), "utf8"), "after\n");
 
@@ -302,7 +305,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     replacement.send({ unpin: true });
     replacement.send({ i: "next" });
     assert.deepEqual(await replacement.read(), { s: 65, o: "next turn" });
-    assert.ok(readFileSync(journalPath).byteLength < 5_100_000);
+    const trimmed=readFileSync(journalPath);
+    assert.ok(trimmed.byteLength < 5_100_000, JSON.stringify({bytes:trimmed.byteLength,first:trimmed.subarray(0,40).toString(),last:trimmed.subarray(-40).toString()}));
     await finish(replacement);
 }));
 
