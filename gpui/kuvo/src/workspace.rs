@@ -3364,7 +3364,8 @@ impl Workspace {
     /// Bots' list is read: last time's bot conversation opens again where Bots is in front and
     /// the bot's still there; gone, Bots shows its own page. Until the list can say (its box not
     /// answering yet, as while it starts, or its other computers' bots not said yet), it waits:
-    /// a bot not read yet isn't gone, and its page isn't where the window was.
+    /// a bot not read yet isn't gone, and its page isn't where the window was. One on a computer
+    /// whose first copy is still coming (`pendingComputers`) is waited for the same way.
     fn restore_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(bot) = self.restoring.bot.clone() else { return };
         let Some(view) = self.area_view(Area::Bots).cloned() else { return };
@@ -3373,8 +3374,10 @@ impl Workspace {
             Reading::NotYet | Reading::Failed(_) => return,
             Reading::Ready(_) if self.area != Area::Bots => return,
             Reading::Ready(bots) if session.is_none() => {
+                // (Not listed while another computer's first copy of its bots is still coming:
+                // not gone, not yet said.)
                 let listed_elsewhere = bots.elsewhere.iter().any(|each| each.id == bot && !each.unlisted);
-                if listed_elsewhere || bots.held_unsaid {
+                if listed_elsewhere || bots.held_unsaid || !bots.pending_computers.is_empty() {
                     return;
                 }
             }

@@ -975,6 +975,16 @@ impl StandIn {
     }
 
     /// Whether its bots can be read (`kuvo/bots` answers `503` while not).
+    /// Whether `computer`'s first copy of its bots is still coming to this box (`pendingComputers`):
+    /// its bots aren't listed meanwhile.
+    pub fn bots_pending_from(&self, computer: &str, pending: bool) {
+        let mut state = self.state();
+        state.bots.pending.retain(|each| each != computer);
+        if pending {
+            state.bots.pending.push(computer.to_owned());
+        }
+    }
+
     pub fn bots_readable(&self, readable: bool) {
         let mut state = self.state();
         state.bots.down = !readable;

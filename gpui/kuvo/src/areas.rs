@@ -809,11 +809,16 @@ impl AreaView {
             (Area::Bots, "bot" | "elsewhere" | "group") => match &self.bots {
                 Reading::NotYet => None,
                 Reading::Failed(_) => Some(true),
-                Reading::Ready(bots) => Some(match kind {
-                    "bot" => bots.bots.iter().any(|bot| bot.id == id),
-                    "elsewhere" => bots.elsewhere.iter().any(|bot| bot.id == id),
-                    _ => bots.groups.iter().any(|group| group.id == id),
-                }),
+                Reading::Ready(bots) => {
+                    let listed = match kind {
+                        "bot" => bots.bots.iter().any(|bot| bot.id == id) || bots.elsewhere.iter().any(|bot| bot.id == id),
+                        "elsewhere" => bots.elsewhere.iter().any(|bot| bot.id == id) || bots.bots.iter().any(|bot| bot.id == id),
+                        _ => bots.groups.iter().any(|group| group.id == id),
+                    };
+                    // (A bot not listed while another computer's first copy is still coming
+                    // isn't known to be gone yet.)
+                    if !listed && kind != "group" && !bots.pending_computers.is_empty() { None } else { Some(listed) }
+                }
             },
             (Area::Queue, "item" | "status" | "label") => match &self.queue {
                 Reading::NotYet => None,
