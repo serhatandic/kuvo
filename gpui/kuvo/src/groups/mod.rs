@@ -150,10 +150,6 @@ impl GroupsView {
         &self.name
     }
 
-    pub fn purpose_field(&self) -> &Entity<TextField> {
-        &self.purpose
-    }
-
     pub fn set_now(&mut self, now: f64, cx: &mut Context<Self>) {
         self.now = Some(now);
         for (chat, _) in self.chats.values() {

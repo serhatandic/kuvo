@@ -105,32 +105,32 @@ impl KeptSlots {
         let mut slots = Slots::default();
         let in_range = |at: i64| at * SLOT >= now - KEEP && at * SLOT <= now + 86_400_000;
         for (at, i, tokens, cost) in &self.used {
-            if in_range(*at) {
-                if let Some(model) = self.models.get(*i) {
-                    slots.add(at * SLOT, model.clone(), *tokens, *cost);
-                }
+            if in_range(*at)
+                && let Some(model) = self.models.get(*i)
+            {
+                slots.add(at * SLOT, model.clone(), *tokens, *cost);
             }
         }
         for (at, i) in &self.unknown {
-            if in_range(*at) {
-                if let Some(model) = self.models.get(*i) {
-                    slots
-                        .unknown
-                        .entry(at * SLOT)
-                        .or_default()
-                        .insert(model.clone());
-                }
+            if in_range(*at)
+                && let Some(model) = self.models.get(*i)
+            {
+                slots
+                    .unknown
+                    .entry(at * SLOT)
+                    .or_default()
+                    .insert(model.clone());
             }
         }
         for (at, i) in &self.fallback {
-            if in_range(*at) {
-                if let Some(model) = self.models.get(*i) {
-                    slots
-                        .fallback
-                        .entry(at * SLOT)
-                        .or_default()
-                        .insert(model.clone());
-                }
+            if in_range(*at)
+                && let Some(model) = self.models.get(*i)
+            {
+                slots
+                    .fallback
+                    .entry(at * SLOT)
+                    .or_default()
+                    .insert(model.clone());
             }
         }
         slots

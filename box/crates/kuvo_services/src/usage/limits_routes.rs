@@ -1,0 +1,334 @@
+//! The limits routes: reading, refreshing and following them.
+use super::*;
+
+pub(super) struct Get;
+impl RouteSpec for Get {
+    type Body = ();
+    const ROUTE: &'static Route = &Route {
+        method: "GET",
+        path: "kuvo/agents/api/kuvo/limits",
+        feature: "",
+        answers: &[(200, &Shape::Primitive(Primitive::Any))],
+        body: None,
+    };
+}
+impl JsonStatus<200> for Get {
+    type Body = Value;
+}
+pub(super) struct Refresh;
+impl RouteSpec for Refresh {
+    type Body = Value;
+    const ROUTE: &'static Route = &Route {
+        method: "POST",
+        path: "kuvo/agents/api/kuvo/limits/refresh",
+        feature: "",
+        answers: &[(200, &Shape::Primitive(Primitive::Any))],
+        body: Some(&Shape::Primitive(Primitive::Any)),
+    };
+}
+impl JsonStatus<200> for Refresh {
+    type Body = Value;
+}
+pub(super) struct Events;
+impl RouteSpec for Events {
+    type Body = ();
+    const ROUTE: &'static Route = &Route {
+        method: "GET",
+        path: "kuvo/agents/api/kuvo/limits/events",
+        feature: "",
+        answers: &[(200, &Shape::Primitive(Primitive::Any))],
+        body: None,
+    };
+}
+impl JsonStatus<200> for Events {
+    type Body = Value;
+}
+pub fn register_refresh<F, Fut>(routes: &mut Registry, service: Service, read: F)
+where
+    F: Fn(Option<String>, bool) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = bool> + Send + 'static,
+{
+    let read = Arc::new(read);
+    let inbound = service.clone();
+    let inbound_read = read.clone();
+    let mut requests = service.local_refresh.subscribe();
+    tokio::spawn(async move {
+        while let Ok(ids) = requests.recv().await {
+            let local = {
+                let state = inbound.state.lock().expect("limits lock");
+                state
+                    .entries
+                    .values()
+                    .filter(|entry| ids.contains(&entry.account.row(&inbound.key)))
+                    .map(|entry| entry.account.provider.clone())
+                    .collect::<Vec<_>>()
+            };
+            if !local.is_empty() {
+                start_read(
+                    &inbound,
+                    inbound_read.clone(),
+                    true,
+                    true,
+                    if local.len() == 1 {
+                        local.into_iter().next()
+                    } else {
+                        None
+                    },
+                    false,
+                );
+            }
+        }
+    });
+    let mut clients = routes.client_activity();
+    let connected_service = service.clone();
+    let connected_reader = read.clone();
+    tokio::spawn(async move {
+        use std::time::Duration;
+        loop {
+            if let Some(()) = clients.wait_for(|n| *n > 0).await.ok().map(|_| ()) {
+                // Do not keep a periodic wake when the final client leaves, and don't read
+                // just because a brief startup/request probe was connected for a moment.
+                let mut next = tokio::time::Instant::now() + Duration::from_secs(60);
+                loop {
+                    tokio::select! {
+                        changed=clients.changed()=>{
+                            if changed.is_err(){return;}
+                            if *clients.borrow()==0 {break;}
+                        },
+                        _=timer_fires::sleep_until(Timer::UsageClientDemand, next)=>{
+                            if *clients.borrow()==0 {break;}
+                            start_read(&connected_service,connected_reader.clone(),false,false,None,false);
+                            next=tokio::time::Instant::now()+Duration::from_secs(60);
+                        }
+                    }
+                }
+            } else {
+                return;
+            }
+        }
+    });
+
+    let menu_service = service.clone();
+    let menu_reader = read.clone();
+    let mut requested = service.menu.requests();
+    tokio::spawn(async move {
+        while requested.changed().await.is_ok() {
+            start_read(
+                &menu_service,
+                menu_reader.clone(),
+                false,
+                false,
+                None,
+                false,
+            );
+        }
+    });
+    let deadlines = service.clone();
+    let deadline_reader = read.clone();
+    tokio::spawn(async move {
+        let mut changes = deadlines.changes.subscribe();
+        let mut attempted = BTreeMap::<String, u64>::new();
+        let mut projected_through = now();
+        loop {
+            let next = {
+                let state = deadlines.state.lock().expect("limits lock");
+                let read = state
+                    .entries
+                    .values()
+                    .flat_map(|entry| {
+                        entry.trails.values().filter_map(|trail| {
+                            trail
+                                .check_at()
+                                .map(|at| (entry.account.provider.clone(), at))
+                        })
+                    })
+                    .filter(|(provider, at)| attempted.get(provider).is_none_or(|last| at > last))
+                    .min_by_key(|(_, at)| *at)
+                    .map(|(provider, at)| (Some(provider), at));
+                // A window starts over at its reset, regardless of whether the
+                // maker can be asked again yet. Publish that view without a probe.
+                let book = deadlines.peer_book.lock().expect("peer limits");
+                let reset = state
+                    .entries
+                    .values()
+                    .flat_map(|entry| {
+                        entry
+                            .trails
+                            .values()
+                            .filter_map(|trail| trail.current.resets_at)
+                    })
+                    .chain(
+                        book.peers
+                            .iter()
+                            .filter(|(key, peer)| {
+                                book.roster.contains_key(*key)
+                                    && book.scope.is_some()
+                                    && peer.setup == book.scope
+                            })
+                            .flat_map(|(_, peer)| {
+                                peer.accounts.iter().flat_map(|account| {
+                                    account.windows.iter().filter_map(|window| window.resets_at)
+                                })
+                            }),
+                    )
+                    .filter(|at| *at > projected_through)
+                    .min()
+                    .map(|at| (None, at));
+                read.into_iter()
+                    .chain(reset)
+                    .min_by_key(|(provider, at)| (*at, provider.is_some()))
+            };
+            if let Some((provider, at)) = next {
+                tokio::select! {
+                    result=changes.changed()=>{if result.is_err(){return;}},
+                    _=timer_fires::sleep(Timer::UsageResetDeadline, std::time::Duration::from_millis(at.saturating_sub(now())))=>{
+                        if let Some(provider) = provider {
+                            if start_read(&deadlines,deadline_reader.clone(),true,false,Some(provider.clone()),false) {
+                                attempted.insert(provider,at);
+                            } else if changes.changed().await.is_err(){return;}
+                        } else {
+                            // Timer and wall clocks can disagree by a tick. Never
+                            // consume the deadline until the wall clock reaches it.
+                            if !mark_projection_due(&mut projected_through, at, now()) {
+                                continue;
+                            }
+                            let service = deadlines.clone();
+                            let _ = tokio::task::spawn_blocking(move || service.answer(projected_through)).await;
+                            deadlines.changes.send_modify(|n| *n = n.wrapping_add(1));
+                        }
+                    }
+                }
+            } else if changes.changed().await.is_err() {
+                return;
+            }
+        }
+    });
+    let reader = read.clone();
+    let manual = service.clone();
+    routes.register::<Refresh, _, _>(Access::Any, move |_| {
+        let (service, read) = (manual.clone(), reader.clone());
+        async move {
+            use std::sync::atomic::Ordering::Relaxed;
+            let round = service.explicit_round.load(Relaxed);
+            if !start_read(&service, read.clone(), true, true, None, true) && round % 2 == 0 {
+                // A passive or peer-selected read is not a full manual round.
+                // Honor the press after it, unless another client round did.
+                if let Ok(guard) = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    service.refreshing.lock(),
+                )
+                .await
+                {
+                    let already_read = service.explicit_round.load(Relaxed) != round;
+                    drop(guard);
+                    if !already_read {
+                        start_read(&service, read, true, true, None, true);
+                    }
+                }
+            }
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_secs(2), service.refreshing.lock())
+                    .await;
+            let answer = tokio::task::spawn_blocking(move || service.answer(now()))
+                .await
+                .map_err(|e| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            Ok(RouteReply::json::<200>(answer))
+        }
+    });
+    routes.register::<Events,_,_>(Access::Any, move |call| {
+        let (service,read)=(service.clone(),read.clone());
+        async move {
+            let mut changed=service.changes.subscribe();
+            let mut heartbeat=timer_fires::interval(Timer::UsageLimitHeartbeat, std::time::Duration::from_secs(15));
+            let mut demand=timer_fires::interval(Timer::UsageDemand, std::time::Duration::from_secs(600));
+            heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            demand.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let stream=async_stream::try_stream!{
+                yield kuvo_server::JsonLine::new(json!({"changed":true}))?;
+                loop {
+                    tokio::select!{
+                        _=call.cancel.cancelled()=>break,
+                        update=changed.changed()=>{
+                            if update.is_err(){break;}
+                            yield kuvo_server::JsonLine::new(json!({"changed":true}))?;
+                        }
+                        _=heartbeat.tick()=>yield kuvo_server::JsonLine::new(json!({"heartbeat":true}))?,
+                        _=demand.tick()=>{start_read(&service,read.clone(),false,false,None,false);},
+                    }
+                }
+            };
+            Ok(RouteReply::ndjson::<200>(stream))
+        }
+    });
+}
+pub(super) fn start_read<F, Fut>(
+    service: &Service,
+    read: Arc<F>,
+    manual: bool,
+    explicit: bool,
+    provider: Option<String>,
+    fanout: bool,
+) -> bool
+where
+    F: Fn(Option<String>, bool) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = bool> + Send + 'static,
+{
+    use std::sync::atomic::Ordering::Relaxed;
+    let at = now();
+    if !manual && at.saturating_sub(service.last_refresh.load(Relaxed)) < 600_000 {
+        return false;
+    }
+    if let Ok(guard) = service.refreshing.clone().try_lock_owned() {
+        service.last_refresh.store(at, Relaxed);
+        if explicit && fanout {
+            service.explicit_round.fetch_add(1, Relaxed);
+        }
+        let service = service.clone();
+        tokio::spawn(async move {
+            let before = explicit.then(|| service.checked_times());
+            let transport_failed = read(provider, explicit).await;
+            if let Some(before) = before {
+                let failed = service.round_failed(&before, transport_failed);
+                service.refresh_failed.store(failed, Relaxed);
+                if !failed {
+                    service.refresh_completed.store(now(), Relaxed);
+                }
+                if fanout {
+                    service.explicit_round.fetch_add(1, Relaxed);
+                }
+            }
+            drop(guard);
+            // Only the initiating client round asks peers, after local sign-ins
+            // and their readings are known. A peer asked to read never fans out.
+            if fanout {
+                let _ = service.remote_refresh.send(());
+            }
+            let _ = tokio::task::spawn_blocking({
+                let service = service.clone();
+                move || service.answer(now())
+            })
+            .await;
+            service.changes.send_modify(|n| *n = n.wrapping_add(1));
+        });
+        true
+    } else {
+        false
+    }
+}
+
+pub fn register<F, Fut>(routes: &mut Registry, service: Service, verify: F)
+where
+    F: Fn() -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    routes.register::<Get, _, _>(Access::Any, move |_| {
+        let service = service.clone();
+        let verify = verify();
+        async move {
+            verify.await;
+            tokio::task::spawn_blocking(move || RouteReply::json::<200>(service.answer(now())))
+                .await
+                .map_err(|e| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+        }
+    });
+}

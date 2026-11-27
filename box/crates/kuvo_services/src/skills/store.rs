@@ -129,9 +129,7 @@ fn read_local_dir(root: &Path, prefix: &str, files: &mut Vec<SkillFile>, size: &
 
 fn read_regular_nofollow(path: &Path, count: usize, size: usize) -> Result<Vec<u8>, SkillFailure> {
     let mut opts = fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    { use std::os::unix::fs::OpenOptionsExt; opts.custom_flags(libc::O_NOFOLLOW); }
+    kuvo_os::files::no_follow(opts.read(true));
     let only = || SkillFailure::new(422, "Skill folders can contain regular files and folders only.");
     let mut file = opts.open(path).map_err(|_| only())?;
     let meta = file.metadata().map_err(|_| only())?;

@@ -1,0 +1,220 @@
+//! The owner's turns: one request, relay message, file change or deadline at a time, and its restart after a panic.
+use super::*;
+
+impl Owner {
+    /// A removal approved for this computer prepares its wipe until the resident can stop.
+    pub(super) async fn prepare_wipe(&mut self) {
+        #[cfg(target_os = "macos")]
+        if self.kind == ComputerKind::Mac
+            && let Err(error) =
+                crate::wipe::prepare_app_wipe(self.files.root(), &mut self.link, self.handle.clone()).await
+        {
+            crate::uninstall::log_cleanup(&self.files, &error);
+            eprintln!("preparing app-owned wipe: {error}");
+        }
+        if self.kind == ComputerKind::Machine
+            && let Err(error) =
+                crate::wipe::prepare_headless(self.files.root(), &mut self.link, self.handle.clone()).await
+        {
+            crate::uninstall::log_cleanup(&self.files, &error);
+            eprintln!("preparing wipe: {error}");
+        }
+    }
+
+    pub(super) fn pending_maintenance(&self) -> bool {
+        ["localWipe", "removalSource"]
+            .iter()
+            .any(|field| self.link.extra.get(*field).is_some_and(|value| !value.is_null()))
+            || self.link.extra.contains_key("localUnlink")
+            || self.pending_unlinks()
+            || self.pending_handover.is_some()
+            || self.forwarded_handover.is_some()
+            || !self.pending_devices.is_empty()
+            || !self.pending_queue_labels.is_empty()
+            || !self.pending_stars.is_empty()
+            || self.forwarding.has_pending()
+    }
+
+    /// Serves requests and keeps the setup current until every handle is gone. A step that
+    /// panics leaves what's in memory half changed, so the owner starts again from what it saved.
+    pub(super) async fn run(mut self) {
+        let mut watching = self.watching();
+        loop {
+            match kuvo_server::supervised::guard("This computer's setup", self.step(&mut watching)).await {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(_) => {
+                    self.handle.restarts.note();
+                    if let Err(error) = self.reload().await {
+                        eprintln!("This computer's setup couldn't start again: {error}");
+                        return;
+                    }
+                    watching.maintenance = Some(Instant::now());
+                }
+            }
+        }
+    }
+
+    /// Starts again from what's saved, as a new start of the box reads it.
+    pub(super) async fn reload(&mut self) -> Result<(), Error> {
+        let relay = self.link.relay.clone();
+        let overlay = if self.kind == ComputerKind::Mac {
+            mac_host::read(&self.files, &self.name, relay.clone()).await?
+        } else {
+            None
+        };
+        let (mut link, identity) =
+            open(self.files.root(), &self.files, &self.name, self.kind, relay, overlay)?;
+        for field in ["sharedPending", "sharedInterrupted", "sharedReceipts"] {
+            link.extra.shift_remove(field);
+        }
+        self.link = link;
+        self.identity = identity;
+        self.exports.clear();
+        self.parts = Parts::default();
+        self.manifests.clear();
+        self.pending_tips.clear();
+        self.pending_handover = None;
+        self.unlink_challenge = None;
+        self.pending_devices.clear();
+        self.pending_queue_labels.clear();
+        self.pending_stars.clear();
+        self.forwarded_handover = None;
+        self.next = Some(Instant::now());
+        self.next_edits = Some(Instant::now());
+        self.next_stars_offer = Instant::now();
+        self.write_card()?;
+        self.refresh();
+        Ok(())
+    }
+
+    pub(super) fn watching(&self) -> Watching {
+        let hub = kuvo_os::watch::WatchHub::default();
+        let mut files = kuvo_os::watch::FileSet::new(hub.clone());
+        files.set_targets(
+            [
+                "bots/kit.json",
+                "box/time-zone.json",
+                "wakes/timezone",
+                "wakes/zoneinfo",
+                "run/launch.env",
+                "box/models.json",
+            ]
+            .map(|name| self.files.path(name))
+            .to_vec(),
+            vec![(self.files.path("run/owned-data/edit-outbox"), false)],
+        );
+        let mut lease_files = kuvo_os::watch::FileSet::new(hub.clone());
+        let clock_offset = self.lease.test_clock_offset();
+        if clock_offset.is_some() {
+            lease_files.set_files(vec![self.files.path("run/test-setup-clock.json")]);
+        }
+        let mut number_files = kuvo_os::watch::FileSet::new(hub);
+        number_files.set_files(vec![self.files.path("run/work-queue/numbers.json")]);
+        Watching {
+            files,
+            lease_files,
+            clock_offset,
+            number_files,
+            maintenance: Some(Instant::now()),
+        }
+    }
+
+    /// One turn of the owner: one request, relay message, file change or deadline. False once
+    /// every handle is gone.
+    pub(super) async fn step(&mut self, watching: &mut Watching) -> bool {
+        let Watching {
+            files,
+            lease_files,
+            clock_offset,
+            number_files,
+            maintenance,
+        } = watching;
+        let until = [self.next, self.next_edits, *maintenance]
+            .into_iter()
+            .flatten()
+            .min();
+        let event = self.network.as_mut().map(|relay| &mut relay.events);
+        let adding = !self.forwarding.jobs.is_empty();
+        tokio::select! {
+            command = self.rx.recv() => {
+                let Some(request) = command else { return false; };
+                self.request(request).await;
+            }
+            finished = self.forwarding.jobs.join_next(), if adding => {
+                if let Some(Ok(finished)) = finished { self.finish_add_request(finished).await; }
+            }
+            incoming = async { match event { Some(events) => events.recv().await, None => std::future::pending().await } } => match incoming {
+                Ok(event) => {
+                    if let Err(error) = self.receive(&event).await { eprintln!("setup relay message: {error}"); }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    self.next = Some(Instant::now());
+                    self.next_edits = Some(Instant::now());
+                    *maintenance = Some(Instant::now());
+                }
+                Err(broadcast::error::RecvError::Closed) => self.network = None,
+            },
+            _ = files.changed() => {
+                self.next_edits = Some(Instant::now());
+                self.next_stars_offer = Instant::now();
+                *maintenance = Some(Instant::now());
+                self.refresh();
+            },
+            _ = lease_files.changed() => {
+                let offset = self.lease.test_clock_offset();
+                if offset != *clock_offset {
+                    *clock_offset = offset;
+                    if self.lease_needed() { self.next = Some(Instant::now()); }
+                }
+            },
+            _ = number_files.changed() => {
+                if self.lease_needed() && self.lease.needs_number_reserve(&self.files, &self.link) { self.next = Some(Instant::now()); }
+            },
+            () = async { match until { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {
+                timer_fires::fired(Timer::SetupDeadline);
+                if self.next.is_some_and(|at| at <= Instant::now()) {
+                    self.next = Some(Instant::now() + Duration::from_secs(2));
+                    if let Err(error) = self.tick().await && !matches!(error, Error::Relay(_) | Error::Conflict) { eprintln!("setup heartbeat: {error}"); }
+                }
+                if self.next_edits.is_some_and(|at| at <= Instant::now()) {
+                    if let Err(error) = self.flush_edits().await { eprintln!("setup edit delivery: {error}"); }
+                    self.next_edits = edits::rows(&self.files).ok().filter(|rows| rows.iter().any(|row| row.queued_edit.is_some())).map(|_| Instant::now() + Duration::from_secs(5));
+                }
+                if maintenance.is_some_and(|at| at <= Instant::now()) {
+                    self.prepare_wipe().await;
+                    if let Err(error) = self.resume_local_unlink().await { eprintln!("setup unlink cleanup: {error}"); }
+                    if let Err(error) = self.offer_unlinks().await { eprintln!("setup removal delivery: {error}"); }
+                    self.expire_handover().await;
+                    self.expire_device_changes();
+                    self.expire_model_stars();
+                    if let Err(error) = self.offer_model_stars().await && !matches!(error, Error::Fenced | Error::Conflict) { eprintln!("checking existing model stars: {error}"); }
+                    self.retry_computer_requests().await;
+                    *maintenance = if self.pending_maintenance() { Some(Instant::now() + Duration::from_secs(2)) }
+                        else if self.model_stars_pending() { Some(self.next_stars_offer) } else { None };
+                }
+                self.refresh();
+            }
+        }
+        if self.pending_maintenance() && maintenance.is_none() {
+            *maintenance = Some(Instant::now() + Duration::from_secs(2));
+        }
+        if self.lease_needed() {
+            if self.next.is_none() {
+                self.next = Some(Instant::now());
+            }
+        } else {
+            self.next = None;
+        }
+        true
+    }
+}
+
+/// What the owner watches between its turns.
+pub(super) struct Watching {
+    pub(super) files: kuvo_os::watch::FileSet,
+    pub(super) lease_files: kuvo_os::watch::FileSet,
+    pub(super) clock_offset: Option<i64>,
+    pub(super) number_files: kuvo_os::watch::FileSet,
+    pub(super) maintenance: Option<Instant>,
+}

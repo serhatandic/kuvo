@@ -127,6 +127,7 @@ pub fn schema(db: &Connection) -> rusqlite::Result<()> {
           PRIMARY KEY(source,position,ordinal));
           ")
 }
+#[allow(clippy::too_many_arguments)]
 pub fn put(
     db: &Connection,
     source: &str,

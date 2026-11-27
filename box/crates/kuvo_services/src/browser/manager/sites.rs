@@ -210,7 +210,7 @@ impl Sites {
                 sites.entry(site).or_default().1 = true;
             }
         }
-        json!({"sites":sites.into_iter().map(|(site,(cookies,storage))|{let mut kinds=Vec::new();if cookies{kinds.push("cookies");}if storage{kinds.push("storage");}json!({"site":site,"kinds":kinds})}).collect::<Vec<_>>()})
+        json!({"sites":sites.into_iter().map(|(site,(cookies,storage))|{let kinds=[("cookies",cookies),("storage",storage)].into_iter().filter(|(_,on)|*on).map(|(kind,_)|kind).collect::<Vec<_>>();json!({"site":site,"kinds":kinds})}).collect::<Vec<_>>()})
     }
     pub async fn signed_in(
         &self,

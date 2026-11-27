@@ -14,4 +14,9 @@ pub mod release_version;
 pub mod sqlite;
 pub mod time_labels;
 
-mod platform;
+/// Milliseconds since 1970 on this computer's clock.
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as i64)
+}

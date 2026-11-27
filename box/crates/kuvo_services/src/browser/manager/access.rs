@@ -52,7 +52,7 @@ impl Access {
                 })
         });
         let mut places = vec![std::env::temp_dir()];
-        if cfg!(unix) {
+        if !kuvo_os::platform::ON_WINDOWS {
             places.push(PathBuf::from("/tmp"));
         }
         if let Some(directory) = found.as_ref().and_then(|s| {

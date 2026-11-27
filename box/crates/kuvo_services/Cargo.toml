@@ -36,7 +36,6 @@ kuvo_server = { path = "../kuvo_server" }
 kuvo_setup = { path = "../kuvo_setup" }
 kuvo_store = { path = "../kuvo_store" }
 kuvo_wire = { path = "../kuvo_wire" }
-libc = "0.2"
 percent-encoding = "2"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "stream"] }
 regex = "1"
@@ -55,9 +54,6 @@ url = { version = "2", features = ["serde"] }
 zeroize = { version = "1", features = ["serde"] }
 zip = { version = "4", default-features = false, features = ["deflate-flate2"] }
 xz2 = { version = "0.1", features = ["static"] }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [target.'cfg(unix)'.dependencies]
 ssh-key = { version = "0.6.7", features = ["ed25519", "p256", "p384", "p521"] }

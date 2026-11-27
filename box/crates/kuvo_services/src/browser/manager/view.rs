@@ -173,11 +173,10 @@ impl Living {
                 .map(|(_, size, _)| *size);
             if let Some(size) = size
                 && let Ok(page) = live.attach(&target).await
+                && !token.is_cancelled()
             {
-                if !token.is_cancelled() {
-                    let _ = live.resize(&page, size, "viewer").await;
-                    live.dirty(&target).await;
-                }
+                let _ = live.resize(&page, size, "viewer").await;
+                live.dirty(&target).await;
             }
         });
     }

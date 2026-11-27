@@ -150,17 +150,18 @@ impl Broker {
     }
 
     pub fn question(&self, kind: AskKind, caller: &Identity) -> Question {
-        let mut question = Question::default();
-        question.kind = kind;
-        question.session = (!caller.root.is_empty()).then(|| caller.root.clone());
-        question.caller_session = (!caller.session.is_empty()).then(|| caller.session.clone());
-        question.session_name = caller.name.clone();
-        question.bot = caller.bot.as_ref().map(|bot| bot.id.clone());
-        question.bot_name = caller.bot.as_ref().map(|bot| bot.name.clone());
-        question.machine = self.machine.clone();
-        question.group = caller.group.clone();
-        question.always = caller.always_for(&self.account).is_some();
-        question
+        Question {
+            kind,
+            session: (!caller.root.is_empty()).then(|| caller.root.clone()),
+            caller_session: (!caller.session.is_empty()).then(|| caller.session.clone()),
+            session_name: caller.name.clone(),
+            bot: caller.bot.as_ref().map(|bot| bot.id.clone()),
+            bot_name: caller.bot.as_ref().map(|bot| bot.name.clone()),
+            machine: self.machine.clone(),
+            group: caller.group.clone(),
+            always: caller.always_for(&self.account).is_some(),
+            ..Question::default()
+        }
     }
 
     pub async fn wait(

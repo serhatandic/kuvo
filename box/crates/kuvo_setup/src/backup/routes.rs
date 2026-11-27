@@ -618,9 +618,7 @@ fn destination(given: Option<Value>) -> Result<Destination> {
             if path.is_absolute() && !path.to_string_lossy().contains('\0') =>
         {
             let path = path.canonicalize().unwrap_or(path);
-            #[cfg(windows)]
-            let path = kuvo_os::platform::windows_conventional_path(&path).unwrap_or(path);
-            Ok(Destination::Disk { path })
+            Ok(Destination::Disk { path: kuvo_os::platform::conventional_path(path) })
         }
         Destination::Computer { computer, ssh }
             if super::url_token(&computer, 43)

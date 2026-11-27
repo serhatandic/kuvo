@@ -649,11 +649,7 @@ fn binary(home: &Path, target: Target) -> Option<PathBuf> {
     if target.os != std::env::consts::OS || target.cpu != std::env::consts::ARCH {
         return None;
     }
-    let bin = home.join(if cfg!(windows) {
-        "bin/kuvo-box.exe"
-    } else {
-        "bin/kuvo-box"
-    });
+    let bin = home.join(format!("bin/kuvo-box{}", std::env::consts::EXE_SUFFIX));
     bin.is_file().then_some(bin)
 }
 

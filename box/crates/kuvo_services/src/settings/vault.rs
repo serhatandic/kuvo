@@ -1184,16 +1184,17 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
                     Some(Who::Everyone { everyone: true })
                 } else if let Some(bot) = field.strip_prefix("bot-") {
                     Some(Who::Bot { bot: bot.into() })
-                } else if let Some(project) = field.strip_prefix("project-").filter(|p| {
-                    grants
-                        .iter()
-                        .any(|g| matches!(&g.who,Who::Project{project}if project==p))
-                }) {
-                    Some(Who::Project {
-                        project: project.into(),
-                    })
                 } else {
-                    None
+                    field
+                        .strip_prefix("project-")
+                        .filter(|p| {
+                            grants
+                                .iter()
+                                .any(|g| matches!(&g.who,Who::Project{project}if project==p))
+                        })
+                        .map(|project| Who::Project {
+                            project: project.into(),
+                        })
                 };
                 let Some(who) = who else {
                     return Err(bad("That isn't someone it can be given to."));

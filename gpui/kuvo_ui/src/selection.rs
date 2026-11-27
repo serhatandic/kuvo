@@ -1,4 +1,4 @@
-//! Selecting and copying text across a conversation (`gpui/notes/selection.md`).
+//! Selecting and copying text across a conversation (`gpui/README.md`, "Drawing contracts").
 //!
 //! One [`SelectionState`] holds the selection; nothing else does. Text that can be selected is
 //! drawn by a [`SelectableText`], which tells the state where it was laid out this frame and
@@ -388,11 +388,6 @@ impl SelectionState {
     pub fn is_finished(&self) -> bool {
         let inner = self.0.borrow();
         inner.finished && !inner.pending && inner.selection.is_some()
-    }
-
-    /// Hides what shows for a finished selection, leaving the selection as it is.
-    pub fn dismiss_finished(&self) {
-        self.0.borrow_mut().finished = false;
     }
 
     /// Where the end of the selection (in reading order) was drawn this frame: its line's height,

@@ -104,7 +104,7 @@ fn image_type(bytes: &[u8]) -> Option<&'static str> {
     })
 }
 fn now() -> f64 {
-    jiff::Timestamp::now().as_millisecond() as f64
+    kuvo_store::now_ms() as f64
 }
 fn trim_to(text: &str, max: usize) -> String {
     text.chars().take(max).collect()

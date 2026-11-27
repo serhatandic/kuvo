@@ -65,6 +65,7 @@ impl Service {
         let pricing = self.pricing()?;
         super::super::cursor_history_store::save_day(&mut db, user, day, &pricing, now)
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn keep_cursor_account(
         &self,
         provider: &str,
@@ -218,10 +219,10 @@ impl Service {
             if selected.is_some_and(|key| key != id) {
                 continue;
             }
-            if get(db, &format!("peer/{id}"))?.is_none() {
-                if let Some(name) = scope.peers.get(id) {
-                    pending.push(json!({"id":id,"name":name}));
-                }
+            if get(db, &format!("peer/{id}"))?.is_none()
+                && let Some(name) = scope.peers.get(id)
+            {
+                pending.push(json!({"id":id,"name":name}));
             }
         }
         pending.sort_by(|a, b| {
@@ -328,10 +329,10 @@ impl Service {
                 record.observed_at = Some(row.get(2)?);
                 if record.computer == self.alias() {
                     record.computer = self.own_key().into();
-                    if let Some(a) = record.account.as_mut() {
-                        if let Some(tail) = a.strip_prefix(&format!("{}/", self.alias())) {
-                            *a = format!("{}/{}", self.own_key(), tail);
-                        }
+                    if let Some(a) = record.account.as_mut()
+                        && let Some(tail) = a.strip_prefix(&format!("{}/", self.alias()))
+                    {
+                        *a = format!("{}/{}", self.own_key(), tail);
                     }
                 }
                 if record.validate(now, &seen) {
@@ -445,6 +446,7 @@ impl Service {
             epoch: Some(epoch),
         }))
     }
+    #[allow(clippy::too_many_arguments)]
     fn take_record(
         &self,
         db: &Connection,

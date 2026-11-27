@@ -8,10 +8,11 @@ use kuvo_engine::Engine;
 use kuvo_protocol::routes::{
     get_kuvo_agents_api_shell_id_output as output, post_kuvo_shell_id_stop as stop,
 };
+use super::typed;
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use kuvo_work::work::watch::{EngineCommand, stop_engine_command};
 use percent_encoding::percent_decode_str;
-use serde_json::{Value, json};
+use serde_json::json;
 
 fn command_of<T>(call: &kuvo_server::RouteCall<T>) -> Result<String, Refusal> {
     let given = call.param("id").unwrap_or_default();
@@ -28,11 +29,6 @@ fn query<'a>(path: &'a str, name: &str) -> Option<std::borrow::Cow<'a, str>> {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         (key == name).then(|| percent_decode_str(value).decode_utf8_lossy())
     })
-}
-
-fn typed<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Refusal> {
-    serde_json::from_value(value)
-        .map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
 }
 
 pub(crate) fn register(commands: Background, engine: Engine, routes: &mut Registry) {

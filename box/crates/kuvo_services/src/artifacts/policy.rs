@@ -128,8 +128,7 @@ fn top_locked(tops: &mut HashMap<PathBuf, Option<PathBuf>>, folder: &Path) -> Op
 
 fn git_rel(top: &Path, path: &Path) -> String {
     let text = path.strip_prefix(top).unwrap_or(path).to_string_lossy();
-    #[cfg(windows)]
-    let text = text.replace('\\', "/");
+    let text = if kuvo_os::platform::ON_WINDOWS { text.replace('\\', "/").into() } else { text };
     format!("./{text}")
 }
 
@@ -160,34 +159,5 @@ async fn check_ignore(top: &Path, paths: &[PathBuf]) -> Option<HashSet<PathBuf>>
 }
 
 pub fn free_space(folder: &Path) -> DiskSpace {
-    platform_free_space(folder).unwrap_or(DiskSpace { free: (1u64 << 53) - 1, total: (1u64 << 53) - 1 })
+    kuvo_os::files::disk_space(folder).map_or(DiskSpace { free: (1u64 << 53) - 1, total: (1u64 << 53) - 1 }, |space| DiskSpace { free: space.available, total: space.total })
 }
-
-#[cfg(unix)]
-fn platform_free_space(folder: &Path) -> Option<DiskSpace> {
-    use std::{ffi::CString, os::unix::ffi::OsStrExt};
-    let c_path = CString::new(folder.as_os_str().as_bytes()).ok()?;
-    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: `c_path` is a valid NUL-terminated C string and `stats` is valid writable storage.
-    if unsafe { libc::statvfs(c_path.as_ptr(), stats.as_mut_ptr()) } != 0 { return None; }
-    // SAFETY: `statvfs` returned 0, so `stats` is initialized.
-    let stats = unsafe { stats.assume_init() };
-    #[allow(clippy::unnecessary_cast)]
-    let unit = if stats.f_frsize > 0 { stats.f_frsize as u64 } else { stats.f_bsize as u64 };
-    #[allow(clippy::unnecessary_cast)]
-    Some(DiskSpace { free: (stats.f_bavail as u64).saturating_mul(unit), total: (stats.f_blocks as u64).saturating_mul(unit) })
-}
-
-#[cfg(windows)]
-fn platform_free_space(folder: &Path) -> Option<DiskSpace> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-    let wide: Vec<u16> = folder.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-    let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
-    // SAFETY: `wide` is NUL-terminated UTF-16 and the three output pointers are valid writable u64s.
-    (unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) } != 0)
-        .then_some(DiskSpace { free: avail, total })
-}
-
-#[cfg(not(any(unix, windows)))]
-fn platform_free_space(_folder: &Path) -> Option<DiskSpace> { None }

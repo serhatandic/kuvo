@@ -125,14 +125,6 @@ impl Notice {
         self
     }
 
-    /// Its action, greyed while what it does is under way.
-    pub fn action_disabled(mut self, disabled: bool) -> Self {
-        if let Some(action) = self.action.as_mut() {
-            action.2 = disabled;
-        }
-        self
-    }
-
     /// Its action as the caller draws it (a quiet button of the caller's own, found by the caller's
     /// selector), in the action's place.
     pub fn trailing(mut self, trailing: impl IntoElement) -> Self {

@@ -301,7 +301,6 @@ pub fn render(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
         Lists::Failed(why) if !workspace.listing().is_read() => vec![quiet(Some(why), false, cx)],
         _ => sessions(workspace, window, cx),
     };
-    let c = cx.theme().colors.clone();
     let archived = workspace.archived_filter();
     let action_error = workspace.session_menu().action_error.clone();
     let workspace_handle = cx.entity();

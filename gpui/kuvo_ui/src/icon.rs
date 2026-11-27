@@ -334,7 +334,7 @@ pub fn provider_mark_color(provider: &str) -> Option<Hsla> {
 
 /// The colour a service's mark is drawn in, where its maker's mark has one (Claude's orange);
 /// `None` for a mark that's black or white, drawn in the text's colour. The user asked for marks
-/// in their makers' colours (a brand question: `notes/phase-5-handover.md`).
+/// in their makers' colours (a brand question: `gpui/README.md`, "Drawing contracts").
 pub fn mark_color(service: &str) -> Option<Hsla> {
     match service {
         "claude" => Some(gpui::rgb(0xD97757).into()),

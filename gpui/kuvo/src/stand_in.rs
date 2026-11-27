@@ -499,16 +499,6 @@ impl StandIn {
         self.state().settings.set_browser(key, value);
     }
 
-    /// Removes projects and sessions from a fixture while keeping its identity and peers.
-    pub fn clear_projects_and_sessions(&self) {
-        let mut state = self.state();
-        state.areas.empty = true;
-        state.projects.clear();
-        state.sessions.clear();
-        state.messages.clear();
-        state.running.clear();
-    }
-
     /// An empty box: no projects, no sessions.
     pub fn empty(replies: Replies) -> StandIn {
         let areas = areas::Areas { empty: true, ..areas::Areas::default() };
@@ -846,11 +836,6 @@ impl StandIn {
         state.areas.lists_yours = true;
     }
 
-    /// It lists the computer `key` as a Mac.
-    pub fn lists_as_mac(&self, key: &str) {
-        self.state().areas.as_macs.push(key.to_owned());
-    }
-
     /// Sets the `system` string reported for computer `key` (or clears it when `None`).
     pub fn set_computer_system(&self, key: &str, system: Option<&str>) {
         let mut state = self.state();
@@ -961,11 +946,6 @@ impl StandIn {
         self.state().marketplace.sample(sample);
     }
 
-    /// Every Marketplace sign-in started finishes, as the browser's would.
-    pub fn finish_marketplace_sign_ins(&self) {
-        self.state().marketplace.finish_sign_ins();
-    }
-
     /// From now on, Insights answers with `sample` (a month of work, a first week, nothing, or a failure).
     pub fn set_insights(&self, sample: insights::Sample) {
         self.state().areas.insights = Some(sample);
@@ -973,14 +953,6 @@ impl StandIn {
 
     pub fn set_usage_sample(&self, sample: areas::UsageSample) {
         self.state().areas.usage = sample;
-    }
-
-    pub fn fail_usage_refresh(&self, failed: bool) {
-        self.state().areas.usage_refresh_failed = failed;
-    }
-
-    pub fn delay_usage_refresh(&self) {
-        self.state().areas.usage_refresh_delayed = true;
     }
 
     pub fn complete_usage_refresh(&self, sample: areas::UsageSample) {
@@ -1299,11 +1271,6 @@ impl StandIn {
         self.state().terminals.get(id).map(|pty| pty.sizes.clone()).unwrap_or_default()
     }
 
-    /// Whether terminal `id`'s socket was closed from the app.
-    pub fn pty_closed(&self, id: &str) -> bool {
-        self.state().terminals.get(id).is_some_and(|pty| pty.closed)
-    }
-
     /// Every request it was sent, in order.
     pub fn seen(&self) -> Vec<Seen> {
         self.state().seen.clone()
@@ -1356,19 +1323,6 @@ impl StandIn {
     /// What the next side questions are answered, in order (none left: they stay being answered).
     pub fn answer_side_questions(&self, answers: &[&str]) {
         self.state().panel.answers = answers.iter().map(|answer| (*answer).to_owned()).collect();
-    }
-
-    /// `session`'s side questions, as the box keeps them, oldest first.
-    pub fn side_questions(&self, session: &str) -> Vec<Value> {
-        self.state().panel.questions.get(session).cloned().unwrap_or_default()
-    }
-
-    /// A bot's work changed (`kuvo/work/events`): its clients read it again.
-    pub fn bot_work_changed(&self, bot: &str) {
-        let mut state = self.state();
-        state.at += 1;
-        let at = state.at as f64;
-        state.work_bars.work_changed(bot, at);
     }
 
     /// Whether Full Access was confirmed here, and why Auto asks first for now (none: it runs).
@@ -1594,16 +1548,6 @@ impl StandIn {
             state.engine_archived.remove(session);
         }
         state.list_changed();
-    }
-
-    /// Marks a removed worktree directory as still holding kept changes for Restore Worktree.
-    pub fn set_kept_worktree_changes(&self, directory: &str, kept: bool) {
-        let mut state = self.state();
-        if kept {
-            state.kept_worktree_changes.insert(directory.to_owned());
-        } else {
-            state.kept_worktree_changes.remove(directory);
-        }
     }
 
     /// The changed files of the repository at `root` from now on (each as `kuvo/git/files` lists

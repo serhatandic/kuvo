@@ -1,6 +1,7 @@
 //! Platform facts, process ownership, local IPC, file watching and sandbox launchers.
 
 pub mod disk_usage;
+pub mod files;
 pub mod ipc;
 pub mod keychain;
 pub mod platform;

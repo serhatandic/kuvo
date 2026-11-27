@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
 
 use crate::artifacts::{
-    kinds::{basename, strip_folder_prefix, type_of},
+    kinds::{basename, extension, strip_folder_prefix, type_of},
     policy::is_secret,
     store::{Clock, stamp, system_clock},
 };
@@ -87,30 +87,9 @@ pub struct Filter {
     pub hidden: bool,
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum LibraryStoreError {
-    #[error("{0}")]
-    UnsupportedFormat(String),
-    #[error(transparent)]
-    Io(#[from] io::Error),
-}
+/// The library's files are kept as the artifact store keeps its own.
+pub use crate::artifacts::store::StoreError as LibraryStoreError;
 
-impl From<kuvo_store::format::Error> for LibraryStoreError {
-    fn from(err: kuvo_store::format::Error) -> Self {
-        match err {
-            kuvo_store::format::Error::Unsupported { .. } => Self::UnsupportedFormat(err.to_string()),
-            other => Self::Io(io::Error::other(other)),
-        }
-    }
-}
-
-fn extension(path: &str) -> String {
-    let name = basename(path);
-    match name.rfind('.') {
-        Some(dot) if dot > 0 => name[dot + 1..].to_ascii_lowercase(),
-        _ => String::new(),
-    }
-}
 
 pub fn library_kind(path: &str) -> LibraryKind {
     match extension(path).as_str() {

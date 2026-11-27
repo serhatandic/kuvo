@@ -242,7 +242,7 @@ pub const MONO_FONT: &str = ".AppleSystemUIFontMonospaced";
 pub const MONO_FONT: &str = "monospace";
 
 /// The letter spacing the brief asks for. GPUI has no tracking control yet, so this is
-/// recorded here and not applied; see `notes/theme.md`.
+/// recorded here and not applied; see `gpui/README.md`, "Drawing contracts".
 pub const LETTER_SPACING: Pixels = px(-0.15);
 
 /// Corner radii.

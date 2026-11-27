@@ -2,7 +2,6 @@
 
 use std::{
     ffi::OsString,
-    fs,
     path::{Path, PathBuf},
 };
 
@@ -60,15 +59,15 @@ pub fn find_program(
     {
         return Ok(ProgramFound { name: name.into(), path: None, unknown: true });
     }
-    let found = if name.contains('/') || (cfg!(windows) && name.contains('\\')) {
+    let found = if name.contains('/') || (kuvo_os::platform::ON_WINDOWS && name.contains('\\')) {
         let file = name
             .strip_prefix("~/")
             .map_or_else(|| PathBuf::from(name), |rest| account_home.join(rest));
-        file.is_absolute().then(|| find_runnable(&file)).flatten()
+        file.is_absolute().then(|| kuvo_os::files::find_runnable(&file)).flatten()
     } else {
         std::env::split_paths(path_env)
             .filter(|dir| !dir.as_os_str().is_empty())
-            .find_map(|dir| find_runnable(&dir.join(name)))
+            .find_map(|dir| kuvo_os::files::find_runnable(&dir.join(name)))
     };
     Ok(ProgramFound {
         name: name.into(),
@@ -77,42 +76,10 @@ pub fn find_program(
     })
 }
 
-#[cfg(unix)]
-fn find_runnable(file: &Path) -> Option<PathBuf> {
-    use std::{ffi::CString, os::unix::ffi::OsStrExt};
-    let c_path = CString::new(file.as_os_str().as_bytes()).ok()?;
-    // SAFETY: `c_path` is NUL-terminated.
-    let ok = unsafe { libc::access(c_path.as_ptr(), libc::X_OK) == 0 };
-    (ok && fs::metadata(file).is_ok_and(|m| m.is_file())).then(|| file.to_path_buf())
-}
-
-#[cfg(windows)]
-fn find_runnable(file: &Path) -> Option<PathBuf> {
-    if fs::metadata(file).is_ok_and(|m| m.is_file()) {
-        return Some(file.to_path_buf());
-    }
-    if file.extension().is_none() {
-        let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
-        for ext in exts.split(';').filter(|e| !e.is_empty()) {
-            let mut candidate = file.as_os_str().to_os_string();
-            candidate.push(ext);
-            let path = PathBuf::from(candidate);
-            if fs::metadata(&path).is_ok_and(|m| m.is_file()) {
-                return Some(path);
-            }
-        }
-    }
-    None
-}
-
-#[cfg(not(any(unix, windows)))]
-fn find_runnable(file: &Path) -> Option<PathBuf> {
-    fs::metadata(file).is_ok_and(|m| m.is_file()).then(|| file.to_path_buf())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn finds_runnable_programs_and_marks_relative_or_shell_variables_unknown() {

@@ -63,7 +63,7 @@ const DRIVERS: &str =
 
 /// git's own watcher, kept on where settings ask for it. Only on a Mac: Linux's git has none, and
 /// one before 2.36 reads `true` as a program by that name.
-const WATCHER: &[&str] = if cfg!(target_os = "macos") {
+const WATCHER: &[&str] = if kuvo_os::platform::ON_MAC {
     &["-c", "core.fsmonitor=true"]
 } else {
     &[]
@@ -250,7 +250,7 @@ pub async fn run(
         .kill_on_drop(true);
     let mut environment = crate::vault::command_environment();
     if intent == Intent::Yours
-        && cfg!(target_os = "macos")
+        && kuvo_os::platform::ON_MAC
         && environment.contains_key(std::ffi::OsStr::new("HOME"))
         && std::env::var_os("KUVO_TEST_LOGIN_ENV").as_deref() != Some(std::ffi::OsStr::new("off"))
     {
@@ -468,7 +468,7 @@ fn reaching(rest: &[String]) -> Option<&'static [&'static str]> {
         return Some(&[]);
     }
     let remote = words.iter().find(|each| !each.starts_with('-'))?;
-    platform::absolute(remote).then_some(&LOCAL_ONLY[..])
+    kuvo_os::platform::node_absolute(remote).then_some(&LOCAL_ONLY[..])
 }
 
 fn owned(args: &[String]) -> impl Iterator<Item = String> + '_ {
@@ -764,7 +764,7 @@ fn installed(here: &Here, tool: &str) -> Option<PathBuf> {
     std::env::split_paths(here.path.as_deref()?)
         .filter(|folder| !folder.as_os_str().is_empty())
         .map(|folder| folder.join(tool))
-        .filter(|file| platform::executable(file))
+        .filter(|file| kuvo_os::files::may_run(file))
         .find_map(|file| real(&file))
 }
 
@@ -936,39 +936,6 @@ fn stray_common(
         Named::Nothing => false,
         Named::Unreadable => true,
         Named::Says(named) => !leads_home(&folder, &named),
-    }
-}
-
-#[cfg(unix)]
-mod platform {
-    use std::os::unix::ffi::OsStrExt;
-
-    /// A full path, as Node's `path.isAbsolute` reads it.
-    pub(super) fn absolute(path: &str) -> bool {
-        path.starts_with('/')
-    }
-
-    /// Whether this user may run `file`, as `access(X_OK)` says.
-    pub(super) fn executable(file: &std::path::Path) -> bool {
-        let Ok(name) = std::ffi::CString::new(file.as_os_str().as_bytes()) else {
-            return false;
-        };
-        // SAFETY: `name` is a NUL-terminated string that lives through the call, which only reads it.
-        unsafe { libc::access(name.as_ptr(), libc::X_OK) == 0 }
-    }
-}
-
-#[cfg(not(unix))]
-mod platform {
-    /// A full path as Node's `path.isAbsolute` reads it on Windows: a drive's, a share's, or one
-    /// from the top of the current drive.
-    pub(super) fn absolute(path: &str) -> bool {
-        std::path::Path::new(path).is_absolute() || path.starts_with(['/', '\\'])
-    }
-
-    /// Windows has no execute bit: there is as runnable (as Node's `access(X_OK)` says there).
-    pub(super) fn executable(file: &std::path::Path) -> bool {
-        file.exists()
     }
 }
 

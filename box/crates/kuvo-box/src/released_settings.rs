@@ -6,28 +6,25 @@ use std::{
     time::Duration,
 };
 
+use crate::command::Settings;
 use kuvo_services::config::{ConfigPaths, SettingsChanged, SettingsRead, is_key_name, shown_root};
 use kuvo_store::{files, format::ObjectFormat, home::Home, locks::OwnedLock};
 use serde_json::{Value, json};
 
 const SEED: ObjectFormat = ObjectFormat::additive("Box settings seed");
 
-pub fn run(
-    home: &Home,
-    verb: &str,
-    key: Option<&str>,
-) -> Result<ExitCode, Box<dyn std::error::Error>> {
+pub fn run(home: &Home, verb: Settings<'_>) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mac =
         files::text_of(&home.settings().join("kind")).is_some_and(|kind| kind.trim() == "mac");
     let config = ConfigPaths::for_home(home.root(), mac);
     let mut input = String::new();
-    if verb != "read" {
+    if verb != Settings::Read {
         io::stdin().read_to_string(&mut input)?;
     }
     // The seed a Mac sends with `adopt`, refused before anything is written when its format is
     // one this build doesn't know (said as it is, for the Mac to show).
     let seed = match verb {
-        "adopt" if !input.trim().is_empty() => match serde_json::from_str::<Value>(&input)? {
+        Settings::Adopt if !input.trim().is_empty() => match serde_json::from_str::<Value>(&input)? {
             Value::Null => Value::Null,
             given => match SEED.decode(given) {
                 Ok(seed) => Value::Object(seed.fields),
@@ -40,13 +37,13 @@ pub fn run(
         _ => Value::Null,
     };
     let answer = match verb {
-        "read" => match config.read_settings() {
+        Settings::Read => match config.read_settings() {
             SettingsRead::Ok(settings) => {
                 json!({"status":200,"settings":settings,"own":config.owns_settings()})
             }
             SettingsRead::Problem(message) => json!({"status":409,"message":message}),
         },
-        "adopt" if mac => {
+        Settings::Adopt if mac => {
             kuvo_services::git_preferences::keep_old_branch_prefix(&config);
             let settings = match config.read_settings() {
                 SettingsRead::Ok(settings) => settings,
@@ -54,7 +51,7 @@ pub fn run(
             };
             json!({"status":"own","settings":settings})
         }
-        "adopt" => {
+        Settings::Adopt => {
             let mut reply =
                 kuvo_move::adopt_legacy_settings(home.root(), &shown_root(home.root()), &seed)?;
             kuvo_services::git_preferences::keep_old_branch_prefix(&config);
@@ -63,10 +60,10 @@ pub fn run(
             }
             reply
         }
-        "change" if !config.owns_settings() => {
+        Settings::Change if !config.owns_settings() => {
             json!({"status":409,"message":"This machine's settings aren't its own yet."})
         }
-        "change" => {
+        Settings::Change => {
             let given: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
             match config.change_settings(&given["changes"]) {
                 SettingsChanged::Ok(settings) => json!({"status":200,"settings":settings}),
@@ -83,8 +80,7 @@ pub fn run(
                 }
             }
         }
-        "key" => {
-            let name = key.unwrap_or_default();
+        Settings::Key(name) => {
             if !is_key_name(name) || name.contains("__") {
                 json!({"status":400,"message":"That isn't a key's name."})
             } else {
@@ -98,8 +94,7 @@ pub fn run(
                 json!({"status":200})
             }
         }
-        "personalities" => personalities(home, &input)?,
-        _ => unreachable!(),
+        Settings::Personalities => personalities(home, &input)?,
     };
     println!("{answer}");
     Ok(ExitCode::SUCCESS)

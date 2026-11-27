@@ -117,9 +117,7 @@ impl Activity {
     fn append(&self, entry: &Entry) -> std::io::Result<()> {
         kuvo_store::files::create_private_dirs(self.file.parent().expect("activity has a parent"))?;
         let mut options = OpenOptions::new();
-        options.read(true).append(true).create(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        kuvo_os::files::private_on_create(options.read(true).append(true).create(true));
         let mut file = options.open(&self.file)?;
         let mut bytes = Vec::new();
         if file.metadata()?.len() > 0 {

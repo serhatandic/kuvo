@@ -166,11 +166,7 @@ fn copy_tree_verbatim(from: &Path, to: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(from)?;
     if meta.file_type().is_symlink() {
         let target = fs::read_link(from)?;
-        #[cfg(unix)]
-        { std::os::unix::fs::symlink(target, to)?; }
-        #[cfg(windows)]
-        { if fs::metadata(from).is_ok_and(|m| m.is_dir()) { std::os::windows::fs::symlink_dir(target, to)?; } else { std::os::windows::fs::symlink_file(target, to)?; } }
-        return Ok(());
+        return kuvo_os::files::symlink(&target, to, fs::metadata(from).is_ok_and(|m| m.is_dir()));
     }
     if meta.file_type().is_dir() {
         fs::create_dir_all(to)?;

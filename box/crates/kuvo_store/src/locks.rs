@@ -1,6 +1,7 @@
 //! Guards for the on-disk lock protocols.
 
-use crate::{files, platform};
+use crate::files;
+use kuvo_os::files as platform;
 use kuvo_os::process::{ProcessIdentity, ProcessState};
 use std::{
     fs::{self, File},

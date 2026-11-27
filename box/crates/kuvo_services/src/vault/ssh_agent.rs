@@ -223,9 +223,9 @@ struct Folder {
 impl Folder {
     fn new(home: &Path, account: &Path) -> io::Result<Self> {
         let own = home.join("run/ssh-agents");
-        let limit = if cfg!(target_os = "macos") { 103 } else { 107 };
+        let limit = kuvo_os::platform::SOCKET_PATH_LIMIT;
         let fits = |path: &Path| path.as_os_str().as_bytes().len() + 34 <= limit;
-        let path = if !cfg!(target_os = "macos") || fits(&own) {
+        let path = if !kuvo_os::platform::ON_MAC || fits(&own) {
             own
         } else {
             let id = digest(home.as_os_str().as_bytes());
@@ -250,11 +250,11 @@ impl Folder {
     fn listen(&self, note: &str) -> io::Result<Socket> {
         let prefix = digest(note.as_bytes());
         let random = crypto::random::<9>().map_err(io::Error::other)?;
-        let filename = format!("{}{}.sock", &prefix[..16], URL_SAFE_NO_PAD.encode(&*random));
+        let filename = format!("{}{}.sock", &prefix[..16], URL_SAFE_NO_PAD.encode(*random));
         let path = self.path.join(filename);
         let temporary = self
             .path
-            .join(format!(".{}", URL_SAFE_NO_PAD.encode(&*random)));
+            .join(format!(".{}", URL_SAFE_NO_PAD.encode(*random)));
         let listener = UnixListener::bind(&temporary)?;
         let install = (|| {
             fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))?;
@@ -283,8 +283,7 @@ impl Drop for Folder {
 }
 
 fn uid() -> u32 {
-    // SAFETY: getuid reads the current process's identity and takes no arguments.
-    unsafe { libc::getuid() }
+    kuvo_os::platform::user_id().unwrap_or_default()
 }
 
 fn private(path: &Path) -> io::Result<()> {
@@ -439,10 +438,13 @@ impl Registration {
     }
 }
 
+/// Keys read from the vault, by item: the item's change stamp, and the key (none if it can't be read).
+type ReadKeys = HashMap<String, (u64, Option<Arc<Key>>)>;
+
 struct Source {
     caller: Registration,
     resident: Arc<Resident>,
-    keys: Mutex<HashMap<String, (u64, Option<Arc<Key>>)>>,
+    keys: Mutex<ReadKeys>,
     decisions: Arc<Mutex<Decisions>>,
 }
 
@@ -506,7 +508,7 @@ impl Source {
                     return Ok(Vec::new());
                 }
                 let mut grants = local.vault.grants()?;
-                if !cfg!(target_os = "macos") {
+                if !kuvo_os::platform::ON_MAC {
                     grants.retain(|grant| {
                         matches!(grant.who, super::Who::Everyone { everyone: true })
                     });
@@ -609,7 +611,7 @@ impl Source {
         let Some(mut who) = self.caller.caller(&self.resident).await else {
             return Ok(false);
         };
-        if !cfg!(target_os = "macos") {
+        if !kuvo_os::platform::ON_MAC {
             // Linux's fence cannot isolate sockets by conversation. Offer only
             // keys granted to everyone and ask without inheriting its identity.
             who = Identity {

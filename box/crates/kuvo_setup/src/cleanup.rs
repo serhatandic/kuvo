@@ -58,7 +58,7 @@ pub(crate) fn clear_with_copy_lock(files: &Files, _copy: &OwnedLock) -> io::Resu
     let agents = root.join("agents");
     for each in ["claude", "codex", "grok", "cursor", "antigravity"] {
         let folder = agents.join(each);
-        if cfg!(target_os = "macos") && each == "claude" && metadata(&folder)?.is_some() {
+        if kuvo_os::platform::ON_MAC && each == "claude" && metadata(&folder)?.is_some() {
             return Err(io::Error::other("unlink needs the Mac credential helper"));
         }
         clear_agent(&root, &folder, each == "claude")?;

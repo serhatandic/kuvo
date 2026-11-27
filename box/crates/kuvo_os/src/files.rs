@@ -1,0 +1,138 @@
+//! The file system where systems differ: renames that publish, replace or exchange, links,
+//! modes and owners, opening a file without following a link or waiting on a pipe, file
+//! identities, and paths and errors as Node names them. Callers carry no `cfg` of their own.
+
+#[cfg(unix)]
+#[path = "files/unix.rs"]
+mod imp;
+#[cfg(windows)]
+#[path = "files/windows.rs"]
+mod imp;
+
+pub use imp::*;
+
+use std::{
+    fs::{self, File, Metadata, OpenOptions},
+    io,
+    path::{Path, PathBuf},
+};
+
+/// Native identity and revision of an input to a resumable local index.
+/// Replacing a file changes identity even when its size and mtime are kept.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileStamp {
+    pub device: u64,
+    pub file: u128,
+    pub created_ns: Option<i128>,
+    pub modified_ns: i128,
+    pub changed_ns: i128,
+    pub size: u64,
+}
+
+impl FileStamp {
+    /// When the file last changed in a way a retained-work stamp tracks. Unix keeps
+    /// the inode change time. Windows moves its change time for metadata the box
+    /// itself touches on every start, so there the last write time stands for it.
+    pub fn retained_change_ns(&self) -> i128 {
+        if cfg!(windows) {
+            self.modified_ns
+        } else {
+            self.changed_ns
+        }
+    }
+}
+
+/// The space on the file system a folder is on, in bytes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DiskSpace {
+    /// What this account may still write.
+    pub available: u64,
+    pub total: u64,
+}
+
+/// The folder a path is in; `.` for a bare name.
+pub fn parent(path: &Path) -> io::Result<&Path> {
+    path.parent()
+        .map(|parent| {
+            if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            }
+        })
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))
+}
+
+/// Opens a file to read without following a link at its leaf or waiting on a pipe's writer.
+/// Windows has no pipes in folders to wait on; a link there is refused by looking first.
+pub fn open_plain(file: &Path) -> io::Result<File> {
+    if cfg!(windows) && fs::symlink_metadata(file)?.file_type().is_symlink() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    no_follow_no_wait(OpenOptions::new().read(true)).open(file)
+}
+
+/// Opens a file to read without waiting on a pipe's writer.
+pub fn open_without_waiting(path: &Path) -> io::Result<File> {
+    no_wait(OpenOptions::new().read(true)).open(path)
+}
+
+/// Copies the link at `from` to `to`, as a folder's or a file's as it was (Windows makes them
+/// apart).
+pub fn copy_link(from: &Path, to: &Path, info: &Metadata) -> io::Result<()> {
+    symlink(&fs::read_link(from)?, to, link_to_folder(info))
+}
+
+/// Whether the account may run a program at `file`, as PATH search does: on Windows a file
+/// without an extension is tried with PATHEXT's.
+pub fn find_runnable(file: &Path) -> Option<PathBuf> {
+    let found = |path: &Path| fs::metadata(path).is_ok_and(|info| info.is_file());
+    if found(file) && may_run(file) {
+        return Some(file.to_path_buf());
+    }
+    if cfg!(windows) && file.extension().is_none() {
+        let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+        for extension in extensions
+            .split(';')
+            .filter(|extension| !extension.is_empty())
+        {
+            let mut candidate = file.as_os_str().to_os_string();
+            candidate.push(extension);
+            let path = PathBuf::from(candidate);
+            if found(&path) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+/// A real path as Node's `realpath` names it: Windows gives a verbatim one (`\\?\C:\a`,
+/// `\\?\UNC\host\share`); Node gives `C:\a` and `\\host\share`.
+pub fn node_real_path(path: PathBuf) -> PathBuf {
+    if !cfg!(windows) {
+        return path;
+    }
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) => PathBuf::from(rest),
+        None => path,
+    }
+}
+
+/// The error Node reports for `at`: Windows answers listing a link that leads round to itself
+/// as "not a folder", where libuv reads the link and says it loops, as following it does.
+pub fn node_loop_error(at: &Path) -> Option<io::Error> {
+    // ERROR_CANT_RESOLVE_FILENAME: a link that leads round to itself.
+    const LOOP: i32 = 1921;
+    (cfg!(windows)
+        && fs::symlink_metadata(at).is_ok_and(|info| info.file_type().is_symlink())
+        && fs::metadata(at)
+            .err()
+            .and_then(|error| error.raw_os_error())
+            == Some(LOOP))
+    .then(|| io::Error::from_raw_os_error(LOOP))
+}

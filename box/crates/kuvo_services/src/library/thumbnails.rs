@@ -26,7 +26,7 @@ pub struct Thumbnail { pub bytes: Vec<u8>, pub mime: String }
 pub enum ThumbnailPlatform { MacOs, Other }
 
 impl ThumbnailPlatform {
-    pub fn current() -> Self { if cfg!(target_os = "macos") { Self::MacOs } else { Self::Other } }
+    pub fn current() -> Self { if kuvo_os::platform::ON_MAC { Self::MacOs } else { Self::Other } }
 }
 
 type InFlight = Arc<Mutex<HashMap<String, watch::Receiver<Option<Option<Vec<u8>>>>>>>;
@@ -106,10 +106,7 @@ impl Thumbnails {
 
 fn cache_key(id: &str, meta: &fs::Metadata) -> String {
     let mtime_ms = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis());
-    #[cfg(unix)]
-    let ino = { use std::os::unix::fs::MetadataExt; meta.ino() };
-    #[cfg(not(unix))]
-    let ino = 0u64;
+    let ino = kuvo_os::files::inode(meta);
     let digest = hex::encode(Sha256::digest(format!("{}:{mtime_ms}:{ino}", meta.len()).as_bytes()));
     format!("{id}-{}", &digest[..16])
 }

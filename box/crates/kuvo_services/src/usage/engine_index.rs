@@ -106,10 +106,10 @@ pub fn databases(root: &Path) -> Result<Vec<PathBuf>> {
     let mut paths = BTreeSet::new();
     for entry in entries {
         let entry = entry?;
-        if entry.file_name().to_str().is_some_and(engine_name) {
-            if let Some(path) = owned(root, &entry.path())? {
-                paths.insert(path);
-            }
+        if entry.file_name().to_str().is_some_and(engine_name)
+            && let Some(path) = owned(root, &entry.path())?
+        {
+            paths.insert(path);
         }
     }
     Ok(paths.into_iter().collect())
@@ -495,11 +495,9 @@ pub async fn follow(root: PathBuf, hub: WatchHub, send: tokio::sync::mpsc::Sende
             return;
         }
         let mut live = kuvo_os::watch_live::LiveFiles::new().ok().flatten();
-        if exists {
-            if let Some(live) = live.as_mut() {
-                let _ = live.track(&root);
-                let _ = live.track(&root.join("auth.json"));
-            }
+        if exists && let Some(live) = live.as_mut() {
+            let _ = live.track(&root);
+            let _ = live.track(&root.join("auth.json"));
         }
         loop {
             let notice = tokio::select! {

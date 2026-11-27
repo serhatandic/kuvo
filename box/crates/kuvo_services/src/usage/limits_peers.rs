@@ -369,11 +369,11 @@ impl Reading {
         let mut value = serde_json::to_value(reading).unwrap_or_default();
         if let Some(accounts) = value["accounts"].as_array_mut() {
             for account in accounts {
-                if account["agentsReset"] == true {
-                    if let Some(extras) = account["extras"].as_array_mut() {
-                        for extra in extras.iter_mut().filter(|e| e["kind"] == "resets") {
-                            extra["agents"] = json!(true);
-                        }
+                if account["agentsReset"] == true
+                    && let Some(extras) = account["extras"].as_array_mut()
+                {
+                    for extra in extras.iter_mut().filter(|e| e["kind"] == "resets") {
+                        extra["agents"] = json!(true);
                     }
                 }
             }
@@ -601,12 +601,11 @@ impl Book {
                 }
                 if let Some(current) = current {
                     let id = current.current.id.clone();
-                    if let Some(old_id) = old_id {
-                        if old_id != id {
-                            if let Some(position) = order.iter().position(|old| old == &old_id) {
-                                order[position] = id.clone();
-                            }
-                        }
+                    if let Some(old_id) = old_id
+                        && old_id != id
+                        && let Some(position) = order.iter().position(|old| old == &old_id)
+                    {
+                        order[position] = id.clone();
                     }
                     if !order.contains(&id) {
                         order.push(id.clone());

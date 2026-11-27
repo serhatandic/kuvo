@@ -264,7 +264,7 @@ impl Keychain {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| unavailable())?;
-        let nonce = hex::encode(&*crypto::random::<32>()?);
+        let nonce = hex::encode(*crypto::random::<32>()?);
         host.url.set_path("/hello");
         let hello = version(
             client
@@ -290,7 +290,7 @@ impl Keychain {
                     target.as_bytes(),
                 ],
             );
-            let proof = hex::encode(&*expected);
+            let proof = hex::encode(*expected);
             bool::from(proof.as_bytes().ct_eq(given.as_bytes()))
         };
         // Never present the password or the request body to an unproved port.
@@ -304,7 +304,7 @@ impl Keychain {
             .map_err(|_| Error::refused(503, "Couldn't encode the Mac vault request."))?;
         let digest = hex::encode(Sha256::digest(&body));
         let at = millis().to_string();
-        let proof = hex::encode(&*crypto::hmac(
+        let proof = hex::encode(*crypto::hmac(
             secret.expose().as_bytes(),
             &[
                 b"kuvo-host-vault-call\0",

@@ -2882,10 +2882,6 @@ impl Workspace {
         &self.sidebar_toggle_focus
     }
 
-    pub fn is_narrow(&self) -> bool {
-        self.narrow
-    }
-
     /// Opens `area`, its sidebar shown; Sessions comes back to the conversation (or landing view)
     /// it showed.
     fn queue_computer(&self) -> String {

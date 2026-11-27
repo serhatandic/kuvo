@@ -1,0 +1,484 @@
+//! The overview and pages, read from the index with bounded queries.
+use super::*;
+
+// Overview and pages read the SQLite index with bounded SQL results instead of
+// expanding every call in memory. Only recognised columns are interpolated.
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct Metrics {
+    pub(super) cost: Option<f64>,
+    pub(super) tokens: Option<u64>,
+    pub(super) cached: Option<u64>,
+    pub(super) input: Option<u64>,
+    pub(super) creation: Option<u64>,
+    pub(super) output: Option<u64>,
+    pub(super) messages: u64,
+    pub(super) calls: u64,
+    pub(super) processed: Option<u64>,
+    pub(super) unpriced: u64,
+    pub(super) partial: u64,
+}
+pub(super) const METRICS: &str = "SUM(cost) AS cost,SUM(tokens) AS tokens,SUM(cache_read) AS cached,SUM(input) AS input,SUM(cache_write) AS creation,SUM(output) AS output,COALESCE(SUM(human),0) AS messages,COUNT(*) FILTER(WHERE human=0) AS calls,SUM(processed) AS processed,COUNT(*) FILTER(WHERE human=0 AND cost IS NULL) AS unpriced,COUNT(*) FILTER(WHERE human=0 AND partial=1) AS partial";
+pub(super) fn metrics(row: &rusqlite::Row<'_>, start: usize) -> rusqlite::Result<Metrics> {
+    Ok(Metrics {
+        cost: row.get(start)?,
+        tokens: row.get(start + 1)?,
+        cached: row.get(start + 2)?,
+        input: row.get(start + 3)?,
+        creation: row.get(start + 4)?,
+        output: row.get(start + 5)?,
+        messages: row.get(start + 6)?,
+        calls: row.get(start + 7)?,
+        processed: row.get(start + 8)?,
+        unpriced: row.get(start + 9)?,
+        partial: row.get(start + 10)?,
+    })
+}
+pub(super) fn share(row: &mut Value, totals: &Metrics) {
+    row["costShare"] = json!(
+        totals
+            .cost
+            .filter(|v| *v != 0.0)
+            .zip(row["cost"].as_f64())
+            .map(|(t, n)| n / t)
+    );
+    row["tokenShare"] = json!(
+        totals
+            .tokens
+            .filter(|v| *v != 0)
+            .zip(row["tokens"].as_u64())
+            .map(|(t, n)| n as f64 / t as f64)
+    );
+}
+pub(super) struct Filter {
+    pub(super) clauses: String,
+    pub(super) values: Vec<rusqlite::types::Value>,
+}
+impl Filter {
+    pub(super) fn new(
+        keys: &[String],
+        selected: &[String],
+        given: &BTreeMap<String, String>,
+        from: i64,
+        to: i64,
+    ) -> Self {
+        use rusqlite::types::Value as Sql;
+        let mut clauses=vec!["event.at>=?1 AND event.at<?2".to_owned(),"event.computer IN (SELECT value FROM json_each(?4))".into(),"NOT EXISTS (SELECT 1 FROM event newer WHERE newer.supersedes=event.key AND newer.computer IN (SELECT value FROM json_each(?3)))".into()];
+        let mut values = vec![
+            Sql::Integer(from),
+            Sql::Integer(to),
+            Sql::Text(serde_json::to_string(keys).expect("computer keys")),
+            Sql::Text(serde_json::to_string(selected).expect("selected keys")),
+        ];
+        for key in ["bot", "account", "provider", "session"] {
+            if let Some(value) = given.get(key).filter(|v| !v.is_empty()) {
+                values.push(Sql::Text(value.clone()));
+                clauses.push(format!("event.{key}=?{}", values.len()));
+            }
+        }
+        Self {
+            clauses: clauses.join(" AND "),
+            values,
+        }
+    }
+    pub(super) fn args(&self) -> impl rusqlite::Params + '_ {
+        rusqlite::params_from_iter(self.values.iter())
+    }
+    pub(super) fn range(&self, start: i64, end: i64) -> Self {
+        let mut values = self.values.clone();
+        values[0] = start.into();
+        values[1] = end.into();
+        Self {
+            clauses: self.clauses.clone(),
+            values,
+        }
+    }
+}
+pub(super) enum View {
+    Overview,
+    Sessions,
+    Detail,
+}
+impl Service {
+    pub(super) fn view(&self, params: BTreeMap<String, String>, view: View) -> Result<Value> {
+        let _gate = self.gate.lock().expect("insights gate");
+        let now = super::super::limits::now() as i64;
+        let period = params
+            .get("period")
+            .map(|s| s.parse::<i32>())
+            .transpose()?
+            .unwrap_or(30);
+        let offset = params
+            .get("offset")
+            .map(|s| s.parse::<u64>())
+            .transpose()?
+            .unwrap_or(0);
+        if ![7, 30, 90, 365].contains(&period)
+            || offset > 1_000_000
+            || matches!(view, View::Detail) && !params.contains_key("session")
+        {
+            return Err("Choose a 7, 30, 90 or 365 day period and a valid page.".into());
+        }
+        let zone = params
+            .get("zone")
+            .and_then(|z| TimeZone::get(z).ok())
+            .unwrap_or_else(TimeZone::system);
+        let days = time_bounds(now, &zone, period)?;
+        let mut db = self.open()?;
+        self.ensure(&mut db, now)?;
+        let scope = self.scope();
+        let (keys, selected) = self.keys(&scope, params.get("computer").map(String::as_str));
+        let filter = Filter::new(&keys, &selected, &params, days[0].1, now + 1);
+        let mut local_computers = vec![self.own_key()];
+        if self.alias() != self.own_key() {
+            local_computers.push(self.alias());
+        }
+        let pending =
+            self.pending_computers(&db, &scope, params.get("computer").map(String::as_str))?;
+        let where_sql = &filter.clauses;
+        match view {
+            View::Detail => {
+                let mut query=db.prepare(&format!("SELECT body,cost,tokens FROM event WHERE {where_sql} AND human=0 ORDER BY at,key LIMIT 101 OFFSET {offset}"))?;
+                let rows = query.query_map(filter.args(), |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<f64>>(1)?,
+                        row.get::<_, Option<u64>>(2)?,
+                    ))
+                })?;
+                let mut calls = vec![];
+                for row in rows {
+                    let (body, cost, count) = row?;
+                    let mut body: Value = serde_json::from_str(&body)?;
+                    body["cost"] = json!(cost);
+                    body["tokenCount"] = json!(count);
+                    calls.push(body);
+                }
+                let next = (calls.len() > 100).then_some(offset + 100);
+                calls.truncate(100);
+                let destination = self.conversation_destination(
+                    params
+                        .get("session")
+                        .map(String::as_str)
+                        .unwrap_or_default(),
+                );
+                return Ok(
+                    json!({"data":{"calls":calls,"next":next,"destination":destination,"pendingComputers":pending,"localComputers":local_computers}}),
+                );
+            }
+            View::Sessions => {
+                let totals = db.query_row(
+                    &format!("SELECT {METRICS} FROM event WHERE {where_sql}"),
+                    filter.args(),
+                    |r| metrics(r, 0),
+                )?;
+                let mut query=db.prepare(&format!("SELECT session,MAX(title),MAX(at),MAX(latest_computer),{METRICS} FROM (SELECT event.*,FIRST_VALUE(computer) OVER(PARTITION BY session ORDER BY at DESC,key) AS latest_computer FROM event WHERE {where_sql}) GROUP BY session ORDER BY at DESC,session LIMIT 51 OFFSET {offset}"))?;
+                let rows = query.query_map(filter.args(), |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, String>(3)?,
+                        metrics(row, 4)?,
+                    ))
+                })?;
+                let mut sessions = vec![];
+                let homes = self.bot_homes();
+                for row in rows {
+                    let (id, title, at, computer, m) = row?;
+                    let mut row = json!(m);
+                    row["session"] = json!(id);
+                    row["title"] = json!(title);
+                    row["at"] = json!(at);
+                    row["computer"] = json!(computer);
+                    row["home"] = json!(homes.get(&id).unwrap_or(&computer));
+                    share(&mut row, &totals);
+                    sessions.push(row);
+                }
+                let next = (sessions.len() > 50).then_some(offset + 50);
+                sessions.truncate(50);
+                return Ok(
+                    json!({"data":{"sessions":sessions,"next":next,"pendingComputers":pending,"localComputers":local_computers}}),
+                );
+            }
+            View::Overview => {}
+        }
+        let (totals, sessions) = db.query_row(
+            &format!("SELECT {METRICS},COUNT(DISTINCT session) FROM event WHERE {where_sql}"),
+            filter.args(),
+            |row| Ok((metrics(row, 0)?, row.get::<_, u64>(11)?)),
+        )?;
+        let mut daily = vec![];
+        for (i, (name, start)) in days.iter().enumerate() {
+            let range = filter.range(*start, days.get(i + 1).map_or(now + 1, |v| v.1));
+            let facts = db.query_row(
+                &format!("SELECT {METRICS} FROM event WHERE {where_sql}"),
+                range.args(),
+                |row| metrics(row, 0),
+            )?;
+            let mut value = json!(facts);
+            value["name"] = json!(name);
+            daily.push(value);
+        }
+        let grouped = |name: &str, extra: &str, group: &str| -> Result<Vec<Value>> {
+            let mut query=db.prepare(&format!("SELECT {name} AS name,MIN(provider) AS provider,{METRICS} FROM event {extra} WHERE {where_sql} AND human=0 GROUP BY {group} ORDER BY COALESCE(cost,0) DESC,COALESCE(tokens,0) DESC,name LIMIT 2000"))?;
+            let rows = query.query_map(filter.args(), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    metrics(row, 2)?,
+                ))
+            })?;
+            let mut values = vec![];
+            for row in rows {
+                let (name, provider, m) = row?;
+                let mut v = json!(m);
+                v["name"] = json!(name);
+                v["provider"] = json!(provider);
+                share(&mut v, &totals);
+                values.push(v);
+            }
+            Ok(values)
+        };
+        let providers = grouped("provider", "", "1")?;
+        let models = grouped("COALESCE(model,'Unknown model')", "", "1,provider")?;
+        let agents = grouped(
+            "COALESCE(MAX(bot_name),agent,provider)",
+            "",
+            "COALESCE(bot,agent,provider),CASE WHEN bot IS NULL THEN provider END",
+        )?;
+        let skills = grouped("skill.value", ",json_each(event.skills) AS skill", "1")?;
+        let days_shared = daily
+            .iter()
+            .cloned()
+            .map(|mut row| {
+                share(&mut row, &totals);
+                row
+            })
+            .collect::<Vec<_>>();
+        let mut total = json!(totals);
+        total["sessions"] = json!(sessions);
+        let issues = self.issues.lock().expect("usage issues").clone();
+        let counted = self.counted(&db)?;
+        let mut current = vec![(self.own_key().to_owned(), self.name.clone())];
+        if let Some(directory) = &self.directory {
+            for member in &directory.view().roster.members {
+                let key = kuvo_wire::keys::encode(&member.key);
+                if let Some(name) = scope.peers.get(&key) {
+                    current.push((key, name.clone()));
+                }
+            }
+        } else {
+            current.extend(
+                scope
+                    .peers
+                    .iter()
+                    .map(|(id, name)| (id.clone(), name.clone())),
+            );
+        }
+        let chosen = params.get("computer").map(String::as_str);
+        let requested_provider = params.get("provider").map(String::as_str);
+        let mut coverage = vec![];
+        for (id, name) in &current {
+            if chosen.is_some_and(|key| key != id) {
+                continue;
+            }
+            let (scanned, issues, stale) = if id == self.own_key() {
+                (counted, issues.iter().cloned().collect::<Vec<_>>(), false)
+            } else {
+                let kept = get(&db, &format!("peer/{id}"))?.unwrap_or_default();
+                let scanned = kept["scanned"].as_i64();
+                let issues = kept["issues"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>();
+                // A change-driven index remains current while its peer is connected,
+                // even with no new log lines to advance its counted timestamp.
+                let away = self
+                    .directory
+                    .as_ref()
+                    .and_then(|d| kuvo_wire::keys::decode_exact(id).map(|key| d.view().away(&key)))
+                    .unwrap_or(true);
+                (
+                    scanned,
+                    issues,
+                    away && scanned.is_some_and(|at| now - at > 10 * 60_000),
+                )
+            };
+            let issues = issues
+                .into_iter()
+                .filter(|issue| requested_provider.is_none_or(|provider| provider == issue))
+                .collect::<Vec<_>>();
+            let mut row = json!({"key":id,"name":name,"stale":stale,"issues":issues});
+            if let Some(scanned) = scanned {
+                row["scanned"] = json!(scanned);
+            }
+            coverage.push(row);
+        }
+        let computers = current
+            .into_iter()
+            .chain(
+                scope
+                    .historical
+                    .iter()
+                    .map(|(id, name)| (id.clone(), name.clone())),
+            )
+            .map(|(key, name)| json!({"key":key,"name":name}))
+            .collect::<Vec<_>>();
+        let bot_choices = {
+            let mut query=db.prepare("SELECT bot,COALESCE(MAX(bot_name),bot) FROM event WHERE bot IS NOT NULL AND computer IN (SELECT value FROM json_each(?)) GROUP BY bot ORDER BY 2 COLLATE NOCASE,bot")?;
+            let rows = query.query_map([serde_json::to_string(&keys)?], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            let mut choices = vec![];
+            for row in rows {
+                let (key, name) = row?;
+                choices.push(json!({"key":key,"name":name}));
+            }
+            choices
+        };
+        let state = if !self.ready() || !pending.is_empty() {
+            "loading"
+        } else if coverage.iter().any(|r| r["stale"] == true) {
+            "stale"
+        } else if totals.partial > 0
+            || coverage.iter().any(|r| {
+                !r["scanned"].is_number() || r["issues"].as_array().is_some_and(|a| !a.is_empty())
+            })
+        {
+            "partial"
+        } else if sessions == 0 {
+            "empty"
+        } else {
+            "ready"
+        };
+        let unavailable = if providers
+            .iter()
+            .any(|r| r["name"] == "cursor" && r["partial"].as_u64().unwrap_or(0) > 0)
+        {
+            vec!["Cursor API call counts where the run only reports context size"]
+        } else {
+            vec![]
+        };
+        let updated_day = counted
+            .and_then(|at| Timestamp::from_millisecond(at).ok())
+            .map(|at| at.to_zoned(zone.clone()).date().to_string());
+        Ok(
+            json!({"data":{"totals":total,"daily":daily,"providers":providers,"breakdowns":{"model":models,"agent":agents,"skill":skills,"day":days_shared},"computers":computers,"bots":bot_choices,"coverage":coverage,"state":state,"zone":zone.iana_name().unwrap_or("UTC"),"period":period,"pendingComputers":pending,"updatedDay":updated_day,"scanning":!self.ready(),"localComputers":local_computers,"unavailable":unavailable}}),
+        )
+    }
+}
+
+macro_rules! route {
+    ($name:ident,$path:literal) => {
+        struct $name;
+        impl RouteSpec for $name {
+            type Body = ();
+            const ROUTE: &'static Route = &Route {
+                method: "GET",
+                path: $path,
+                feature: "",
+                answers: &[(200, &Shape::Primitive(Primitive::Any))],
+                body: None,
+            };
+        }
+        impl JsonStatus<200> for $name {
+            type Body = Value;
+        }
+    };
+}
+route!(Overview, "kuvo/agents/api/kuvo/insights");
+route!(Sessions, "kuvo/agents/api/kuvo/insights/sessions");
+route!(Detail, "kuvo/agents/api/kuvo/insights/sessions/:id");
+pub fn register_views(routes: &mut Registry, service: Service) {
+    let overview = service.clone();
+    routes.register::<Overview, _, _>(Access::Any, move |call| {
+        let service = overview.clone();
+        let params = crate::artifacts::routes::parse_query(&call.request.path);
+        async move {
+            read_view(
+                service,
+                if params.contains_key("session") {
+                    View::Detail
+                } else {
+                    View::Overview
+                },
+                params,
+            )
+            .await
+            .map(RouteReply::json::<200>)
+        }
+    });
+    let sessions = service.clone();
+    routes.register::<Sessions, _, _>(Access::Any, move |call| {
+        let service = sessions.clone();
+        let params = crate::artifacts::routes::parse_query(&call.request.path);
+        async move {
+            read_view(service, View::Sessions, params)
+                .await
+                .map(RouteReply::json::<200>)
+        }
+    });
+    routes.register::<Detail, _, _>(Access::Any, move |call| {
+        let service = service.clone();
+        let mut params = crate::artifacts::routes::parse_query(&call.request.path);
+        if let Some(id) = call.param("id") {
+            params.insert("session".into(), crate::artifacts::routes::decode_param(id));
+        }
+        async move {
+            read_view(service, View::Detail, params)
+                .await
+                .map(RouteReply::json::<200>)
+        }
+    });
+}
+pub(super) fn validate_period(
+    params: &mut BTreeMap<String, String>,
+    allowed: &[i32],
+    message: &str,
+) -> std::result::Result<(), Refusal> {
+    let given = params.get("period").map(String::as_str).unwrap_or("30");
+    let period = given
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|n| allowed.iter().any(|p| f64::from(*p) == *n))
+        .map(|n| n as i32)
+        .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, message))?;
+    if params.contains_key("period") {
+        params.insert("period".into(), period.to_string());
+    }
+    Ok(())
+}
+pub(super) async fn read_view(
+    service: Service,
+    view: View,
+    mut params: BTreeMap<String, String>,
+) -> std::result::Result<Value, Refusal> {
+    let message = "Choose a 7, 30, 90 or 365 day period and a valid page.";
+    validate_period(&mut params, &[7, 30, 90, 365], message)?;
+    if let Some(given) = params.get("offset") {
+        let offset = if given.trim().is_empty() {
+            Some(0.)
+        } else {
+            given.trim().parse::<f64>().ok()
+        };
+        let offset = offset
+            .filter(|n| n.is_finite() && *n >= 0. && *n <= 1_000_000. && n.fract() == 0.)
+            .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, message))?
+            as u64;
+        params.insert("offset".into(), offset.to_string());
+    }
+    if matches!(view, View::Detail) && params.get("session").is_none_or(String::is_empty) {
+        return Err(Refusal::new(StatusCode::BAD_REQUEST, message));
+    }
+    tokio::task::spawn_blocking(move || {
+        service
+            .view(params, view)
+            .map_err(|e| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, format!("Insights: {e}")))
+    })
+    .await
+    .map_err(|e| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+}

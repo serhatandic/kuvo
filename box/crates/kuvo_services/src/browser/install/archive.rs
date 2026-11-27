@@ -51,22 +51,11 @@ fn folder(root: &Path, name: &Path) -> io::Result<PathBuf> {
     }
     Ok(target)
 }
-#[cfg(unix)]
-fn mode(file: &File, value: u32) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    file.set_permissions(fs::Permissions::from_mode(value))
-}
-#[cfg(not(unix))]
-fn mode(_file: &File, _value: u32) -> io::Result<()> {
-    Ok(())
-}
-#[cfg(unix)]
 pub(super) fn link(target: &Path, path: &Path) -> io::Result<()> {
-    std::os::unix::fs::symlink(target, path)
-}
-#[cfg(not(unix))]
-pub(super) fn link(_target: &Path, _path: &Path) -> io::Result<()> {
-    Err(io::Error::other("The browser runs on Linux and macOS."))
+    if kuvo_os::platform::ON_WINDOWS {
+        return Err(io::Error::other("The browser runs on Linux and macOS."));
+    }
+    kuvo_os::files::symlink(target, path, false)
 }
 fn target(root: &Path, name: &Path) -> io::Result<PathBuf> {
     Ok(folder(root, name.parent().ok_or_else(|| bad("a name"))?)?
@@ -74,7 +63,7 @@ fn target(root: &Path, name: &Path) -> io::Result<PathBuf> {
 }
 fn create(name: &Path, mode_bits: u32) -> io::Result<File> {
     let file = OpenOptions::new().create_new(true).write(true).open(name)?;
-    mode(&file, mode_bits)?;
+    kuvo_os::files::set_mode(&file, mode_bits)?;
     Ok(file)
 }
 fn check_link(name: &Path, destination: &Path) -> io::Result<()> {
@@ -324,17 +313,16 @@ pub(super) fn package(file: &Path, bundle: &Path) -> io::Result<()> {
             let path = bundle.join("lib").join(name);
             if regular {
                 keep_file(&path, entry.data, 0o755)?;
-            } else if let Ok(destination) = std::str::from_utf8(entry.data) {
-                if safe_name(destination)
-                    && destination
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
-                {
-                    match link(Path::new(destination), &path) {
-                        Ok(()) => {}
-                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                        Err(e) => return Err(e),
-                    }
+            } else if let Ok(destination) = std::str::from_utf8(entry.data)
+                && safe_name(destination)
+                && destination
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+            {
+                match link(Path::new(destination), &path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(e),
                 }
             }
         } else if regular

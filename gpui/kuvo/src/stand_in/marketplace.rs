@@ -132,17 +132,6 @@ impl Market {
         self.other = Some(("mini-key".into(), "Studio Mini".into()));
     }
 
-    /// Every sign-in started finishes, as a browser's would.
-    pub fn finish_sign_ins(&mut self) {
-        let attempts: Vec<(String, String)> = self.attempts.drain().collect();
-        for (attempt, app) in attempts {
-            self.finished.insert(attempt);
-            if let Some(added) = self.apps.iter_mut().find(|(each, _)| each["id"] == json!(app)) {
-                added.1 = true;
-            }
-        }
-    }
-
     fn list(&self, kind: &str) -> Vec<Value> {
         self.catalog[kind].as_array().cloned().unwrap_or_default()
     }

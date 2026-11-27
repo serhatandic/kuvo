@@ -117,10 +117,6 @@ impl BoxClient {
     }
 
     /// Takes `item` out of the queue (wherever it waits), with what it was.
-    pub fn remove_queued(&self, session: &str, item: &str) -> Result<Option<Removed>> {
-        self.remove_queued_with_receipt(session, item, None, false)
-    }
-
     /// An operation ID lets a subsequent retry recover its own removal across reconnects.
     /// `arriving`: this client still shows it on its way (sent, not listed yet). The box takes it
     /// out as it arrives (`409` meanwhile, asked again), or says it went to the agent already.
