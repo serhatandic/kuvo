@@ -193,11 +193,7 @@ pub async fn read(ctx: &Context) -> Value {
     card["title"] = json!("Timeouts");
     card["note"] = json!("For every server, unless one sets its own.");
     groups.push(card);
-    let mut page = page("mcp", "MCP Servers", groups);
-    if known.servers.is_none() {
-        page["notes"] = json!([{"words":format!("The engine isn’t running on {where_}, so how each server is doing isn’t known. They’re listed as the settings have them."),"tone":"warning"}]);
-    }
-    page
+    page("mcp", "MCP Servers", groups)
 }
 struct Checked {
     answer: Value,
@@ -507,9 +503,10 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
     }
     if action == "try-again" {
         let name = name.ok_or_else(no_action)?;
-        let engine = crate::integrations::routes::EngineClient::for_home(&ctx.settings.home);
-        let Some(target) = engine.target() else {
-            return Err(refused(StatusCode::SERVICE_UNAVAILABLE, format!("The engine isn’t running on {}. Try again once it’s started.", known.where_)));
+        // (Asked of OpenCode's one server, started for it where it isn't running.)
+        let engine = crate::integrations::routes::EngineClient::new(Some(ctx.settings.engine.clone()));
+        let Some(target) = engine.started() else {
+            return Err(refused(StatusCode::SERVICE_UNAVAILABLE, format!("OpenCode isn’t set up on {} yet.", known.where_)));
         };
         engine.reconnect_everywhere(&target, name).await;
         return Ok(());

@@ -6,13 +6,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use http::Method;
 use serde::Deserialize;
-use serde_json::{Value, json};
-use tokio::sync::mpsc;
-use tokio_util::sync::CancellationToken;
+use serde_json::Value;
 
-use crate::{Engine, api, disk, lifetime::Demand, sessions};
+use crate::{Engine, disk, sessions};
 
 /// Git operations the session starter shares with the worktree routes.
 pub trait WorktreeGit: Send + Sync {
@@ -145,19 +142,6 @@ pub(crate) async fn read(home: &Path) -> io::Result<Records> {
     })
 }
 
-pub(crate) fn watch(engine: Engine, stop: CancellationToken) -> mpsc::UnboundedSender<String> {
-    let (sent, mut pending) = mpsc::unbounded_channel::<String>();
-    tokio::spawn(async move {
-        let drain = async {
-            while let Some(session) = pending.recv().await {
-                let _ = engine.tell_worktree(&session).await;
-            }
-        };
-        stop.run_until_cancelled(drain).await;
-    });
-    sent
-}
-
 impl Engine {
     /// Read every local OpenCode conversation and its current run state.
     /// The worktree owner combines this with the coding-agent inventory before removing files.
@@ -172,12 +156,7 @@ impl Engine {
 
     /// All conversations, including dependent runs; a running child also keeps a checkout busy.
     pub async fn worktree_sessions(&self) -> io::Result<Vec<WorktreeConversation>> {
-        let lease = self.acquire(Demand::Passive).await.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotConnected, "The engine isn't running.")
-        })?;
-        let mut inventory = crate::session_list::read_inventory(self, &lease)
-            .await
-            .map_err(io::Error::other)?;
+        let mut inventory = Vec::new();
         if let Some(source) = self.agent_sessions.get() {
             for row in source.worktree_inventory().await? {
                 let session =
@@ -218,8 +197,8 @@ impl Engine {
             by_place
                 .entry(key)
                 .and_modify(|old| {
-                    // A saved OpenCode history can also describe a live engine session.
-                    // Never let a historical idle or archived row hide a live one.
+                    // (One conversation listed twice: never let an idle or archived row hide a
+                    // live one.)
                     old.running |= row.running;
                     old.archived &= archived;
                     old.independent |= independent;
@@ -248,30 +227,14 @@ impl Engine {
         let Ok(_admitted) = crate::session_move::admit(self, session, None).await else {
             return Ok(false);
         };
-        // Prefer the live engine's header to a copy of its history in the native
-        // catalog. A native conversation may exist even with the engine parked.
-        let live = if let Some(lease) = self.acquire(Demand::Passive).await {
-            self.call::<sessions::Session>(&lease, Method::GET, &sessions::path(session), None)
-                .await
-                .ok()
-                .map(|found| (found, Some(lease)))
-        } else {
-            None
+        let Some(source) = self.agent_sessions.get() else {
+            return Ok(false);
         };
-        let (found, lease) = if let Some(live) = live {
-            live
-        } else {
-            let Some(source) = self.agent_sessions.get() else {
-                return Ok(false);
-            };
-            let Some(native) = source.session(session).await? else {
-                return Ok(false);
-            };
-            (
-                serde_json::from_value(Value::Object(native)).map_err(io::Error::other)?,
-                None,
-            )
+        let Some(native) = source.session(session).await? else {
+            return Ok(false);
         };
+        let found: sessions::Session =
+            serde_json::from_value(Value::Object(native)).map_err(io::Error::other)?;
         let Some((tree, branch)) = saved.active.iter().find_map(|tree| {
             (tree.folder() == found.directory()).then_some((tree, tree.branch.as_deref()?))
         }) else {
@@ -281,20 +244,8 @@ impl Engine {
             "You work in a git worktree of this project, on the branch {branch}, so your changes stay apart from the user's own checkout at {} until they merge them. Make your changes here, not there.",
             tree.project
         );
-        let Some(lease) = lease else {
-            return self
-                .agent_sessions
-                .get()
-                .expect("native session source")
-                .set_instruction(session, "kuvo.worktree", Some(note))
-                .await;
-        };
-        let address = api::segment(session);
-        let route =
-            format!("api/experimental/session/{address}/instructions/entries/kuvo.worktree");
-        self.call::<Value>(&lease, Method::PUT, &route, Some(&json!({"value": note})))
+        source
+            .set_instruction(session, "kuvo.worktree", Some(note))
             .await
-            .map_err(io::Error::other)?;
-        Ok(true)
     }
 }

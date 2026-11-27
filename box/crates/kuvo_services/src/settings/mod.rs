@@ -220,27 +220,6 @@ async fn watched<T: Clone>(source: &mut Option<watch::Receiver<T>>) {
     }
     std::future::pending().await
 }
-async fn model_events(
-    source: &mut Option<tokio::sync::broadcast::Receiver<Arc<kuvo_engine::EngineEvent>>>,
-) {
-    if let Some(r) = source {
-        loop {
-            match r.recv().await {
-                Ok(event)
-                    if event.kind.starts_with("model.")
-                        || event.kind.starts_with("integration.") =>
-                {
-                    return;
-                }
-                Ok(_) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => return,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            }
-        }
-        *source = None;
-    }
-    std::future::pending().await
-}
 async fn agent_events(
     source: &mut Option<tokio::sync::broadcast::Receiver<kuvo_agents::feed::FeedEvent>>,
 ) {
@@ -661,7 +640,6 @@ pub fn register(
             let mut setup = matches!(section, Section::Clock | Section::Archived | Section::Computer | Section::Mcp).then(|| ctx.settings.setup.clone());
             let mut sessions = matches!(section, Section::Archived | Section::Worktrees).then(|| ctx.settings.sessions.clone());
             let mut engine = matches!(section, Section::Agents | Section::Computer | Section::Worktrees | Section::Mcp | Section::CustomAuto).then(|| ctx.settings.engine.states());
-            let mut models = matches!(section, Section::CustomAuto | Section::Agents | Section::Mcp).then(|| ctx.settings.engine.events());
             let mut agent = matches!(section, Section::CustomAuto | Section::Agents).then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();
             let mut vault = matches!(section, Section::Vault | Section::Mcp).then(|| ctx.settings.vault.changes());
             let mut asks = (section == Section::Vault).then(|| ctx.settings.vault.session_waiting());
@@ -684,7 +662,6 @@ pub fn register(
                         _ = watched(&mut vault) => {},
                         _ = watched(&mut asks) => {},
                         _ = watched(&mut sizes) => {},
-                        _ = model_events(&mut models) => {},
                         _ = agent_events(&mut agent) => {},
                         result = async { match &mut setup { Some(s) => s.changed().await, None => std::future::pending().await } } => if !result { setup = None; },
                         result = async { match &mut peer { Some(p) => p.changed().await.is_ok(), None => std::future::pending().await } } => if !result { peer = None; },

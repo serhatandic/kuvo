@@ -10,7 +10,7 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use http::{Method, StatusCode};
+use http::StatusCode;
 use kuvo_protocol::routes::{
     delete_kuvo_sessions_id_queue_item as remove, get_kuvo_sessions_id_queue as read,
     get_kuvo_sessions_id_queue_events as events, get_kuvo_sessions_queues_events as overview,
@@ -29,7 +29,6 @@ use tokio::sync::{Semaphore, watch};
 
 use crate::{
     Engine, MoveEngineError, api, disk,
-    lifetime::{Demand, Lease},
     parts, send, sessions,
 };
 
@@ -41,8 +40,6 @@ mod target;
 mod views;
 
 pub(crate) use target::{Place, Target};
-#[cfg(windows)]
-mod windows_socket;
 
 #[derive(Clone)]
 pub(crate) struct QueueStore {
@@ -341,15 +338,10 @@ impl QueueStore {
         words: Option<&str>,
         from: Option<String>,
         before: Option<(&str, &[Inbox])>,
-        engine_target: bool,
     ) -> io::Result<bool> {
         let current = self.get(session).await?;
         let arriving = current.arriving(&prompt.id);
-        let release = engine_target
-            && (crate::release::holding(&self.run)
-                || (crate::release::releasing(&self.run) && !current.waiting.is_empty()));
-        if !release
-            && !current.paused
+        if !current.paused
             && !current
                 .limit_stop
                 .as_ref()
@@ -358,8 +350,7 @@ impl QueueStore {
         {
             return Ok(false);
         }
-        if !release
-            && prompt.delivery == Delivery::Steer
+        if prompt.delivery == Delivery::Steer
             && !arriving
             && current.inbox_moved.is_empty()
             && !current
@@ -403,42 +394,6 @@ impl QueueStore {
         })
         .await?;
         Ok(true)
-    }
-
-    pub(crate) async fn release_pending(
-        &self,
-        engine: &Engine,
-        lease: Option<&Lease>,
-    ) -> io::Result<bool> {
-        for (session, state) in self.index().await? {
-            if state.paused
-                || state.limit_stop.is_some()
-                || state.waiting.is_empty()
-                || engine
-                    .agent_session(&session)
-                    .await
-                    .map_err(|_| {
-                        io::Error::other("Could not check the owner of a waiting message.")
-                    })?
-                    .is_some()
-            {
-                continue;
-            }
-            if let Some(lease) = lease {
-                match engine
-                    .call::<Value>(lease, Method::GET, &sessions::path(&session), None)
-                    .await
-                {
-                    // Preserve this queue, but a confirmed absent session has
-                    // no turn to release and must not hold every other update.
-                    Err(error) if error.missing() => continue,
-                    Err(error) => return Err(io::Error::other(error)),
-                    Ok(_) => {}
-                }
-            }
-            return Ok(true);
-        }
-        Ok(false)
     }
 
     async fn clear(&self, session: &str, id: &str) -> io::Result<Queue> {
@@ -559,9 +514,7 @@ impl Queue {
                 value["line"] = json!(limit::line(home, stop));
             }
         } else if !self.waiting.is_empty() {
-            if crate::release::holding(&home.join("run")) {
-                value["line"] = json!(crate::release::HOLD_LINE);
-            } else if !self.inbox_moved.is_empty() {
+            if !self.inbox_moved.is_empty() {
                 value["line"] = json!("Messages wait while Kuvo checks the engine’s inbox.");
             }
         }
@@ -843,77 +796,9 @@ async fn transcript_has(
 }
 
 pub(crate) async fn command_target(engine: &Engine, session: &str) -> Result<Place, Refusal> {
-    if let Some(place) = Place::agents(engine, session).await? {
-        return Ok(place);
-    }
-    let lease = api::start(engine).await?;
-    // (As the queue routes say it, for any of their conversations.)
-    let path = sessions::path(session);
-    match engine.call::<Value>(&lease, Method::GET, &path, None).await {
-        Ok(_) => Ok(Place::Engine(lease)),
-        Err(error) if error.missing() => Err(Refusal::new(
-            StatusCode::NOT_FOUND,
-            "There's no such conversation here.",
-        )),
-        Err(_) => Err(Refusal::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "The engine isn't answering. Try again in a moment.",
-        )),
-    }
-}
-
-pub(crate) async fn check_add_target(
-    engine: &Engine,
-    target: Target<'_>,
-    session: &str,
-) -> Result<(), Refusal> {
-    // The coding agents' conversation was found where its place was.
-    let Target::Engine(lease) = target else {
-        return Ok(());
-    };
-    match engine
-        .call_raw(
-            lease,
-            Method::GET,
-            &sessions::path(session),
-            None,
-            Duration::from_secs(1),
-        )
-        .await
-    {
-        Ok(answer) if answer["data"]["id"] == session => Ok(()),
-        Err(error) if error.missing() => Err(Refusal::new(
-            StatusCode::NOT_FOUND,
-            "There's no such conversation here.",
-        )),
-        Err(error) if inactive_socket(&error, lease.record.port).await => Err(Refusal::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "The engine isn't running.",
-        )),
-        _ => Err(Refusal::json(
-            StatusCode::GATEWAY_TIMEOUT,
-            json!({
-                "message": "This computer is busy: its engine didn't answer in time. Try again in a moment.",
-                "busy": true,
-            }),
-        )),
-    }
-}
-
-async fn inactive_socket(error: &api::Error, port: u16) -> bool {
-    if error.connection_refused() {
-        return true;
-    }
-    #[cfg(windows)]
-    if matches!(error, api::Error::Transport(error) if error.is_timeout()) {
-        // Consult the listener table when WinSock did not report refusal
-        // before the request deadline. An existing listener can still be busy.
-        return tokio::task::spawn_blocking(move || windows_socket::closed(port))
-            .await
-            .unwrap_or(false);
-    }
-    let _ = port;
-    false
+    Place::agents(engine, session).await?.ok_or_else(|| {
+        Refusal::new(StatusCode::NOT_FOUND, "There's no such conversation here.")
+    })
 }
 
 pub(crate) async fn snapshot(
@@ -939,10 +824,7 @@ pub(crate) async fn snapshot(
 impl Engine {
     /// Read the queue as the owning computer would show it locally.
     pub async fn owner_queue(&self, session: &str) -> Result<Value, Refusal> {
-        let lease = self.acquire(Demand::Passive).await.ok_or_else(|| {
-            Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running.")
-        })?;
-        sessions::read(self, &lease, &sessions::path(session)).await?;
+        command_target(self, session).await?;
         snapshot(self, session, false).await
     }
 }
@@ -1150,13 +1032,6 @@ pub(crate) async fn advance(
     id: &str,
     how: Advance,
 ) -> Result<bool, Refusal> {
-    if release_holds(engine, target) {
-        return if how == Advance::AfterTurn {
-            Ok(true)
-        } else {
-            advance_held(engine, session, id).await
-        };
-    }
     let running = is_running(engine, target, session)
         .await
         .map_err(queue_failed)?;
@@ -1164,18 +1039,14 @@ pub(crate) async fn advance(
         return Ok(true);
     }
     // (A coding agent's line starts none the box holds: let go first, so it may start this one.)
-    let current = if matches!(target, Target::Agents(_)) {
-        engine
-            .queues
-            .put(session, |queue| {
-                queue.held.retain(|held| held != id);
-                queue.came_held.retain(|held| held != id);
-            })
-            .await
-            .map_err(save_failed)?
-    } else {
-        engine.queues.get(session).await.map_err(save_failed)?
-    };
+    let current = engine
+        .queues
+        .put(session, |queue| {
+            queue.held.retain(|held| held != id);
+            queue.came_held.retain(|held| held != id);
+        })
+        .await
+        .map_err(save_failed)?;
     if current.contains(id) {
         if !handoff::send(engine, target, session, id, true).await? {
             return Ok(false);
@@ -1187,19 +1058,11 @@ pub(crate) async fn advance(
                 .await
                 .map_err(save_failed)?;
         }
-        if running {
-            match target {
-                Target::Agents(source) if how == Advance::Now => {
-                    match source.advance_line(session, id, true).await {
-                        Ok(()) => {}
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                        Err(error) => return Err(save_failed(error)),
-                    }
-                }
-                Target::Agents(_) => {}
-                Target::Engine(_) => interrupt(engine, target, session, true)
-                    .await
-                    .map_err(queue_failed)?,
+        if running && how == Advance::Now {
+            match target.0.advance_line(session, id, true).await {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(save_failed(error)),
             }
         }
         return Ok(true);
@@ -1212,26 +1075,15 @@ pub(crate) async fn advance(
         return Ok(false);
     }
     let inbox = inbox(engine, target, session).await.map_err(queue_failed)?;
-    let Some(item) = inbox.iter().find(|item| item.id == id && item.is_message()) else {
+    if !inbox.iter().any(|item| item.id == id && item.is_message()) {
         return Ok(false);
-    };
+    }
     let now = how == Advance::Now || !running;
-    match target {
-        // (With nothing running, what's steered starts now, as the engine's does.)
-        Target::Agents(source) => match source.advance_line(session, id, now).await {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(save_failed(error)),
-        },
-        Target::Engine(_) if item.delivery == Delivery::Queue => {
-            if let Err(error) = set_delivery(engine, target, session, id, Delivery::Steer).await {
-                if error.missing() {
-                    return Ok(false);
-                }
-                return Err(queue_failed(error));
-            }
-        }
-        Target::Engine(_) => {}
+    // (With nothing running, what's steered starts now.)
+    match target.0.advance_line(session, id, now).await {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(save_failed(error)),
     }
     engine
         .queues
@@ -1245,59 +1097,7 @@ pub(crate) async fn advance(
         })
         .await
         .map_err(save_failed)?;
-    if matches!(target, Target::Engine(_)) && now && (running || item.delivery == Delivery::Steer) {
-        interrupt(engine, target, session, true)
-            .await
-            .map_err(queue_failed)?;
-    }
     Ok(true)
-}
-
-fn release_holds(engine: &Engine, target: Target<'_>) -> bool {
-    matches!(target, Target::Engine(_)) && crate::release::holding(&engine.home.join("run"))
-}
-
-// Send Now and Steer edit the saved queue during a release hold; they never
-// interrupt the old engine or start a turn on it.
-async fn advance_held(engine: &Engine, session: &str, id: &str) -> Result<bool, Refusal> {
-    if saved_removal(engine, session, id)
-        .await
-        .map_err(save_failed)?
-        .is_some_and(|row| !row.complete)
-    {
-        return Ok(false);
-    }
-    let current = engine.queues.get(session).await.map_err(save_failed)?;
-    if !current.contains(id) {
-        return Ok(false);
-    }
-    if engine
-        .queues
-        .waiting_prompt(id)
-        .await
-        .map_err(save_failed)?
-        .is_none()
-    {
-        return Err(save_failed(io::Error::other(
-            "A waiting message could not be read.",
-        )));
-    }
-    let saved = engine
-        .queues
-        .put(session, |queue| {
-            if let Some(at) = queue.waiting.iter().position(|row| row.id == id) {
-                let row = queue.waiting.remove(at);
-                queue.waiting.insert(0, row);
-                queue.release();
-                queue.held.retain(|held| held != id);
-                queue.came_held.retain(|held| held != id);
-                queue.order.retain(|ordered| ordered != id);
-                queue.order.insert(0, id.to_owned());
-            }
-        })
-        .await
-        .map_err(save_failed)?;
-    Ok(saved.waiting.first().is_some_and(|row| row.id == id))
 }
 
 async fn is_running(
@@ -1322,7 +1122,7 @@ pub(crate) async fn resume_move(
     movement: &str,
 ) -> Result<(), Refusal> {
     let _turn = engine.turn(session).await;
-    let _admitted = crate::session_move::admit_turn(engine, session, Some(movement)).await?;
+    let _admitted = crate::session_move::admit(engine, session, Some(movement)).await?;
     resume_on(engine, target, session).await.map(|_| ())
 }
 
@@ -1338,9 +1138,6 @@ async fn resume_on(engine: &Engine, target: Target<'_>, session: &str) -> Result
         .put(session, Queue::release)
         .await
         .map_err(save_failed)?;
-    if release_holds(engine, target) {
-        return Ok(saved.shown(&engine.home));
-    }
     if !is_running(engine, target, session)
         .await
         .map_err(queue_failed)?
@@ -2402,275 +2199,6 @@ pub trait WorkStops: Send + Sync {
     fn stop<'a>(&'a self, session: &'a str, items: Vec<String>) -> WorkStopped<'a>;
 }
 
-impl Engine {
-    /// Keep the old engine's inboxes before a coordinated release switch.
-    /// A failed inventory or transfer leaves the engine in place and can be retried.
-    pub async fn keep_inboxes(&self) -> io::Result<usize> {
-        self.keep_inboxes_with(Demand::Existing).await
-    }
-
-    pub(crate) async fn keep_inboxes_with(&self, demand: Demand) -> io::Result<usize> {
-        let Some(lease) = self.acquire(demand).await else {
-            return Ok(0);
-        };
-        let ids = inbox_inventory(self, &lease).await?;
-        let mut moved = 0;
-        for session in ids {
-            let _turn = self.turn(&session).await;
-            let _admitted = crate::session_move::admit(self, &session, None)
-                .await
-                .map_err(|_| {
-                    io::Error::other("An engine inbox cannot move while its conversation is held")
-                })?;
-            moved += transfer(self, &lease, &session).await?;
-        }
-        Ok(moved)
-    }
-
-    /// Release compatible, unpaused waiting messages after a switch. An
-    /// interrupted transfer must finish before even its saved prefix can go.
-    pub async fn release_waiting(&self) -> io::Result<usize> {
-        let Some(lease) = self.acquire(Demand::Existing).await else {
-            return Ok(0);
-        };
-        let mut sent = 0;
-        for (session, state) in self.queues.index().await? {
-            if state.paused || state.limit_stop.is_some() || state.waiting.is_empty() {
-                continue;
-            }
-            let _turn = self.turn(&session).await;
-            let Ok(_admitted) = crate::session_move::admit(self, &session, None).await else {
-                continue;
-            };
-            if self
-                .call::<Value>(&lease, Method::GET, &sessions::path(&session), None)
-                .await
-                .is_err()
-            {
-                continue;
-            }
-            if !state.inbox_moved.is_empty() && transfer(self, &lease, &session).await.is_err() {
-                continue;
-            }
-            match drain_waiting(self, &lease, &session).await {
-                Ok(count) => sent += count,
-                Err(error) => eprintln!("Releasing the engine's queue: {error}"),
-            }
-        }
-        Ok(sent)
-    }
-}
-
-async fn inbox_inventory(engine: &Engine, lease: &Lease) -> io::Result<Vec<String>> {
-    let mut sessions = Vec::new();
-    let mut ids = HashSet::new();
-    for archived in [false, true] {
-        let mut seen = HashSet::new();
-        let mut path = "api/session?limit=100&order=desc".to_owned();
-        if archived {
-            path.push_str("&archived=true");
-        }
-        let base = path.clone();
-        loop {
-            let page = engine
-                .upstream
-                .request(&lease.record, Method::GET, &path)
-                .timeout(api::WAIT)
-                .send()
-                .await
-                .map_err(io::Error::other)?
-                .error_for_status()
-                .map_err(io::Error::other)?
-                .json::<Value>()
-                .await
-                .map_err(io::Error::other)?;
-            let incomplete =
-                || io::Error::other("The engine did not list its whole session inventory.");
-            let rows = page["data"].as_array().ok_or_else(incomplete)?;
-            for session in rows {
-                let id = session["id"]
-                    .as_str()
-                    .filter(|id| sessions::valid_id(id))
-                    .ok_or_else(incomplete)?;
-                if ids.insert(id.to_owned()) {
-                    sessions.push(id.to_owned());
-                }
-            }
-            match &page["cursor"] {
-                Value::Null if page.get("cursor").is_some() || rows.len() < 100 => break,
-                Value::Object(cursor) if cursor.get("next").is_none_or(Value::is_null) => break,
-                Value::Object(cursor) => {
-                    let next = cursor["next"]
-                        .as_str()
-                        .filter(|next| !next.is_empty() && !rows.is_empty())
-                        .ok_or_else(incomplete)?;
-                    if seen.len() >= 1000 || !seen.insert(next.to_owned()) {
-                        return Err(incomplete());
-                    }
-                    path = format!("{base}&cursor={}", api::segment(next));
-                }
-                _ => return Err(incomplete()),
-            }
-        }
-    }
-    Ok(sessions)
-}
-
-async fn transfer(engine: &Engine, lease: &Lease, session: &str) -> io::Result<usize> {
-    let rows = inbox(engine, Target::Engine(lease), session)
-        .await
-        .map_err(io::Error::other)?;
-    let state = engine.queues.get(session).await?;
-    let mut moved = 0;
-    for id in state
-        .order(&rows)
-        .into_iter()
-        .filter(|id| rows.iter().any(|row| row.id == *id && row.is_message()))
-    {
-        let item = rows.iter().find(|row| row.id == id).expect("item in inbox");
-        let text = item
-            .text()
-            .ok_or_else(|| io::Error::other("The engine did not list the pending message text."))?;
-        let id_on_disk = if send::valid_id(id) {
-            id.to_owned()
-        } else {
-            use sha2::{Digest, Sha256};
-            format!("msg_{}", hex::encode(&Sha256::digest(id)[..16]))
-        };
-        let (words, from) = item.shown();
-        let prompt = Prompt {
-            id: id_on_disk.clone(),
-            text: text.to_owned(),
-            delivery: item.delivery,
-            files: sendable(item.files()),
-            metadata: item.metadata().cloned(),
-        };
-        let already_kept = engine.queues.waiting_prompt(&id_on_disk).await?.is_some();
-        engine.queues.save_waiting(&prompt).await?;
-        engine
-            .queues
-            .put(session, |state| {
-                let waiting = Waiting {
-                    id: id_on_disk.clone(),
-                    text: words,
-                    from,
-                    files: file_names(&prompt.files),
-                    at: disk::now(),
-                };
-                let mut prefix = state.inbox_moved.clone();
-                if !prefix.contains(&id_on_disk) {
-                    prefix.push(id_on_disk.clone());
-                }
-                let mut pending = state
-                    .waiting
-                    .iter()
-                    .filter(|row| row.id != id_on_disk)
-                    .cloned()
-                    .collect::<Vec<_>>();
-                pending.push(waiting);
-                state.waiting = prefix
-                    .iter()
-                    .filter_map(|id| pending.iter().find(|row| &row.id == id).cloned())
-                    .chain(
-                        pending
-                            .iter()
-                            .filter(|row| !prefix.contains(&row.id))
-                            .cloned(),
-                    )
-                    .collect();
-                for known in state.held.iter_mut().chain(state.order.iter_mut()) {
-                    if known == id {
-                        known.clone_from(&id_on_disk);
-                    }
-                }
-                state.inbox_moved = prefix;
-            })
-            .await?;
-        let path = format!("{}/inbox/{}", sessions::path(session), api::segment(id));
-        match engine
-            .call::<Value>(lease, Method::DELETE, &path, None)
-            .await
-        {
-            Ok(_) => moved += 1,
-            Err(error) if error.missing() && !already_kept => {
-                engine.queues.clear(session, &id_on_disk).await?;
-                engine
-                    .queues
-                    .put(session, |state| {
-                        state.inbox_moved.retain(|id| id != &id_on_disk)
-                    })
-                    .await?;
-            }
-            Err(error) => return Err(io::Error::other(error)),
-        }
-    }
-    if inbox(engine, Target::Engine(lease), session)
-        .await
-        .map_err(io::Error::other)?
-        .iter()
-        .any(Inbox::is_message)
-    {
-        return Err(io::Error::other("The engine still holds pending messages."));
-    }
-    if !engine.queues.get(session).await?.inbox_moved.is_empty() {
-        engine
-            .queues
-            .put(session, |state| state.inbox_moved.clear())
-            .await?;
-    }
-    Ok(moved)
-}
-
-fn sendable(files: &[Value]) -> Vec<Value> {
-    files
-        .iter()
-        .filter_map(|file| {
-            let uri = file
-                .pointer("/source/uri")
-                .or_else(|| file.get("uri"))?
-                .as_str()?;
-            let mut kept = json!({ "uri": uri });
-            if let Some(name) = file["name"].as_str() {
-                kept["name"] = json!(name);
-            }
-            Some(kept)
-        })
-        .collect()
-}
-
-async fn drain_waiting(engine: &Engine, lease: &Lease, session: &str) -> io::Result<usize> {
-    let mut steer = !is_running(engine, Target::Engine(lease), session)
-        .await
-        .map_err(io::Error::other)?;
-    let mut sent = 0;
-    loop {
-        let saved = engine.queues.get(session).await?;
-        let order = saved.order(&[]);
-        let Some(id) = order
-            .first()
-            .filter(|_| !saved.paused && saved.inbox_moved.is_empty())
-        else {
-            break;
-        };
-        match handoff::send(engine, Target::Engine(lease), session, id, steer).await {
-            Ok(true) => {}
-            Ok(false) => {
-                return Err(io::Error::other(
-                    "The waiting message's contents are missing.",
-                ));
-            }
-            Err(_) => {
-                return Err(io::Error::other(
-                    "The engine didn't confirm the waiting message.",
-                ));
-            }
-        }
-        steer = false;
-        sent += 1;
-    }
-    Ok(sent)
-}
-
 /// The event reader owns delayed Stops and drains. A new turn can cancel
 /// them before they alter the saved queue.
 type Delayed = BTreeMap<String, (tokio::time::Instant, tokio_util::sync::CancellationToken)>;
@@ -2868,123 +2396,6 @@ async fn scan_agents(engine: &Engine) {
     }
 }
 
-#[derive(Default, Deserialize, Serialize)]
-struct Scans {
-    #[serde(default, rename = "formatVersion")]
-    version: u32,
-    #[serde(flatten)]
-    engines: std::collections::BTreeMap<String, u32>,
-}
-
-pub(crate) async fn scan(engine: &Engine, lease: &Lease) -> io::Result<()> {
-    let path = engine.home.join("run/queues-scanned.json");
-    let mut scans = disk::read::<Scans>(&path).await?.unwrap_or_default();
-    if scans.version > 1 {
-        return Err(io::Error::other(
-            "The queue scan receipt uses a newer format.",
-        ));
-    }
-    let known = scans
-        .engines
-        .insert(lease.record.port.to_string(), lease.record.pid)
-        == Some(lease.record.pid);
-    if !known {
-        scans.version = 1;
-        disk::durable(path, scans).await?;
-    }
-    let page = engine
-        .call::<Vec<Value>>(
-            lease,
-            Method::GET,
-            "api/session?parentID=null&limit=100&order=desc",
-            None,
-        )
-        .await
-        .map_err(io::Error::other)?;
-    let week_ago = disk::now().saturating_sub(7 * 86_400_000);
-    for row in page {
-        if row["time"]["updated"].as_u64().unwrap_or_default() < week_ago {
-            continue;
-        }
-        let Some(session) = row["id"].as_str().filter(|id| sessions::valid_id(id)) else {
-            continue;
-        };
-        let Ok(entries) = inbox(engine, Target::Engine(lease), session).await else {
-            continue;
-        };
-        if entries.is_empty() && row["outcome"] != "failed" {
-            continue;
-        }
-        let Ok(active) = engine
-            .call::<Value>(lease, Method::GET, "api/session/active", None)
-            .await
-        else {
-            continue;
-        };
-        if active.get(session).is_some_and(|state| !state.is_null())
-            || active
-                .as_array()
-                .is_some_and(|rows| rows.iter().any(|row| row == session))
-        {
-            continue;
-        }
-        let recent = format!("{}/message?limit=1&order=desc", sessions::path(session));
-        let (change, at) = match engine
-            .call::<Vec<Value>>(lease, Method::GET, &recent, None)
-            .await
-        {
-            Ok(page) => {
-                let ended = page.first().unwrap_or(&Value::Null);
-                let at = ended["time"]["created"].as_u64().unwrap_or_else(disk::now);
-                let stopped = match ended["type"].as_str() {
-                    Some("idle") => {
-                        ended["outcome"] != "succeeded"
-                            && !(ended["outcome"] == "interrupted"
-                                && matches!(
-                                    ended["reason"].as_str(),
-                                    Some("restart" | "agent-exit")
-                                ))
-                    }
-                    Some("assistant") => ended["error"].is_object(),
-                    Some("user") => false,
-                    _ => !known,
-                };
-                let change = if stopped {
-                    let limit = engine.queues.limits.classify(&ended["error"], at);
-                    if limit
-                        .as_ref()
-                        .and_then(|stop| stop.resets_at)
-                        .is_some_and(|reset| reset <= disk::now())
-                    {
-                        QueueEvent::Drain
-                    } else {
-                        QueueEvent::Hold(limit)
-                    }
-                } else {
-                    QueueEvent::Drain
-                };
-                (change, at)
-            }
-            Err(_) => (QueueEvent::Hold(None), disk::now()),
-        };
-        let _ = react(engine, session, change, at).await;
-    }
-    for (session, state) in engine.queues.index().await? {
-        if !state.paused
-            && state.limit_stop.is_none()
-            && !state.waiting.is_empty()
-            && state.inbox_moved.is_empty()
-            && engine
-                .call::<Value>(lease, Method::GET, &sessions::path(&session), None)
-                .await
-                .is_ok()
-        {
-            let _ = react(engine, &session, QueueEvent::Drain, disk::now()).await;
-        }
-    }
-    Ok(())
-}
-
 enum QueueEvent {
     Drain,
     Hold(Option<LimitStop>),
@@ -3033,7 +2444,6 @@ async fn react(engine: &Engine, session: &str, operation: QueueEvent, at: u64) -
         return Ok(());
     };
     let lease = place.target();
-    let engine_held = release_holds(engine, lease);
     let saved = engine.queues.get(session).await?;
     // (Resumed since the Stop, which a coding agent's turn can outlast a moment: what's next
     // goes, as its line doesn't carry on after a turn that was stopped.)
@@ -3046,8 +2456,7 @@ async fn react(engine: &Engine, session: &str, operation: QueueEvent, at: u64) -
         return Ok(());
     }
     if matches!(operation, QueueEvent::Drain)
-        && (engine_held
-            || saved.paused
+        && (saved.paused
             || saved.limit_stop.is_some()
             || !saved.inbox_moved.is_empty())
     {
@@ -3059,7 +2468,7 @@ async fn react(engine: &Engine, session: &str, operation: QueueEvent, at: u64) -
         {
             return Ok(());
         }
-        if matches!(operation, QueueEvent::Failed(_)) && !engine_held {
+        if matches!(operation, QueueEvent::Failed(_)) {
             let page = lease.recent(engine, session, 6).await.unwrap_or_default();
             if page
                 .iter()
@@ -3158,4 +2567,21 @@ async fn drain(
     advance(engine, target, session, id, Advance::AfterTurn)
         .await
         .map_err(|_| io::Error::other("The next waiting message could not be sent."))
+}
+
+fn sendable(files: &[Value]) -> Vec<Value> {
+    files
+        .iter()
+        .filter_map(|file| {
+            let uri = file
+                .pointer("/source/uri")
+                .or_else(|| file.get("uri"))?
+                .as_str()?;
+            let mut kept = json!({ "uri": uri });
+            if let Some(name) = file["name"].as_str() {
+                kept["name"] = json!(name);
+            }
+            Some(kept)
+        })
+        .collect()
 }

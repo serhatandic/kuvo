@@ -48,9 +48,10 @@ pub(crate) fn active_ids(data: &Value) -> Option<Vec<&str>> {
     }
 }
 
+/// OpenCode's one server, started where it isn't running.
 pub(crate) async fn start(engine: &Engine) -> Result<Lease, Refusal> {
     engine
-        .acquire(Demand::Start)
+        .opencode(Demand::Start)
         .await
         .ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running."))
 }
@@ -113,6 +114,47 @@ impl Engine {
         self.call_raw(&lease, method, path, body, wait)
             .await
             .map_err(|error| error.to_string())
+    }
+
+    /// OpenCode's answer while it runs, never started for it, for the folder `directory` names
+    /// (its own where none): what another part of the box asks of its server, its MCP servers,
+    /// sign-ins and skills. `start` starts it first, for a change you asked for.
+    pub async fn call_opencode(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        directory: Option<&str>,
+        start: bool,
+    ) -> Result<Value, String> {
+        let demand = if start { Demand::Start } else { Demand::Existing };
+        let lease = self
+            .opencode(demand)
+            .await
+            .ok_or_else(|| "OpenCode isn't running.".to_owned())?;
+        let headers = directory.map(folder_header).unwrap_or_default();
+        self.call_with_headers(&lease, method, path, body, WAIT, headers)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Whether OpenCode's server is running now (it's never started to say).
+    pub async fn opencode_running(&self) -> bool {
+        self.opencode(Demand::Existing).await.is_some()
+    }
+
+    /// OpenCode's accounts as its server says while it runs, otherwise as kept from its last run:
+    /// never started for them.
+    pub async fn opencode_accounts_known(&self) -> Vec<Value> {
+        if let Some(accounts) = self.live_opencode_accounts().await {
+            return accounts;
+        }
+        let home = self.home.clone();
+        tokio::task::spawn_blocking(move || crate::models::kept::read(&home).map(|(_, raw)| raw.accounts))
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default()
     }
 
     /// Accounts as listed now, without starting a stopped engine or using a saved copy.
@@ -225,9 +267,7 @@ impl Engine {
         wait: Duration,
         headers: HeaderMap,
     ) -> Result<Value, Error> {
-        let mut request = self
-            .upstream
-            .request(&lease.record, method, path)
+        let mut request = lease.request(method, path)
             .headers(headers)
             .timeout(wait);
         if let Some(body) = body {
@@ -257,67 +297,3 @@ impl Engine {
     }
 }
 
-#[derive(serde::Deserialize)]
-struct Page {
-    data: Vec<Value>,
-    cursor: Option<PageCursor>,
-}
-
-#[derive(serde::Deserialize)]
-struct PageCursor {
-    next: Option<String>,
-    previous: Option<String>,
-}
-
-pub(crate) enum Scan {
-    Sessions,
-    Messages,
-}
-
-impl Scan {
-    pub async fn read(
-        self,
-        engine: &Engine,
-        lease: &Lease,
-        route: &str,
-    ) -> Result<Vec<Value>, Box<dyn std::error::Error + Send + Sync>> {
-        let limit = match self {
-            Self::Sessions => 100,
-            Self::Messages => 200,
-        };
-        let mut path = format!("{route}?limit={limit}&order=desc");
-        let mut seen = std::collections::BTreeSet::new();
-        let mut rows = Vec::new();
-        for _ in 0..1000 {
-            let page = engine
-                .upstream
-                .request(&lease.record, Method::GET, &path)
-                .timeout(WAIT)
-                .send()
-                .await?
-                .error_for_status()?
-                .json::<Page>()
-                .await?;
-            let count = page.data.len();
-            rows.extend(page.data);
-            if count == 0
-                || matches!(self, Self::Messages) && (count < limit || rows.len() >= 20_000)
-            {
-                break;
-            }
-            let next = page.cursor.and_then(|cursor| match self {
-                Self::Sessions => cursor.next,
-                Self::Messages => cursor.next.or(cursor.previous),
-            });
-            let Some(next) = next else { break };
-            if !seen.insert(next.clone()) {
-                return Err(std::io::Error::other("The engine's page cursor repeated.").into());
-            }
-            path = format!("{route}?limit={limit}&cursor={}", segment(&next));
-        }
-        if seen.len() == 1000 {
-            return Err(std::io::Error::other("The engine's inventory did not finish.").into());
-        }
-        Ok(rows)
-    }
-}

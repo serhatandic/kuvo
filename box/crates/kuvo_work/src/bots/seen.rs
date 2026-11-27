@@ -3,7 +3,7 @@
 //! before is no longer Done, nor a hard stop Blocked, on any client. Kept in
 //! `run/bots-seen/seen.json` (`{"bots": {"<id>": <ms>}}`, written whole); a bot that no longer
 //! lives here is let go as it's next written. Its own conversation is read up to where its last
-//! turn ended, as a client reads the conversation it shows, on the engine or the coding agents.
+//! turn ended, as a client reads the conversation it shows, on the coding agents.
 
 use std::time::Duration;
 
@@ -56,16 +56,12 @@ impl Bots {
         }
         self.changed();
         let Some(list) = self.inner.sessions.latest_record() else {
-            return Err((503, "The engine isn’t running.".into()));
+            return Err((503, "This computer's conversations aren't listed yet. Try again in a moment.".into()));
         };
         let own = &list["sessions"][&bot.session];
         let unread = &own["facts"]["unread"];
         // (Nothing new in it, or not this box's own copy: nothing to read.)
         if own.is_null() || unread.is_null() || own["facts"]["away"] == true {
-            return Ok(());
-        }
-        // (The engine's only while it runs; the coding agents' always.)
-        if own["place"] != "bridge" && self.inner.engine.running_bot_engine().await.is_none() {
             return Ok(());
         }
         self.inner

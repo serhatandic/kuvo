@@ -12,14 +12,14 @@ pub(super) struct Access {
 }
 impl Access {
     pub async fn for_session(engine: &Engine, session: Option<&str>) -> Self {
-        let finder = engine.work_engine().await;
+        let finder = engine.work_engine();
         let mut id = session.map(str::to_owned);
         let mut found = None;
         for _ in 0..6 {
             let Some(session) = id.take() else {
                 break;
             };
-            let Ok((data, _)) = finder.session_found(&session).await else {
+            let Ok(data) = finder.session_data(&session).await else {
                 break;
             };
             if data["id"] != session {

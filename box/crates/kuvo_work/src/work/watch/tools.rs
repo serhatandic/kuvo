@@ -3,15 +3,13 @@
 //! summarized to free up its context (compact_session). Every box answers them alike: here for one
 //! of its own conversations, and for a lead on another computer through its calls (`elsewhere`).
 
-use std::{collections::HashSet, time::Duration};
+use std::collections::HashSet;
 
-use http::Method;
 use kuvo_engine::{BotEngine, NoteEdits};
 use serde_json::{Map, Value, json};
 
 use super::{
-    catchup::{asks_in, ids_of, question_text, work_sessions},
-    encoded,
+    catchup::{asks_in, question_text, work_sessions},
     lines::{describe_permission, folder_of},
     started_by,
     turns::{last_turn_end, past_summaries, reply_in, turn_in, work_outcome},
@@ -19,7 +17,6 @@ use super::{
 };
 use crate::{bots::here::BotHere, work::Work};
 
-const WAIT: Duration = Duration::from_secs(10);
 
 /// What a tool says back, and whether that's a refusal.
 #[derive(Clone, Debug, PartialEq)]
@@ -100,16 +97,9 @@ pub async fn all_work_archived(engine: &BotEngine) -> Option<Vec<Value>> {
     super::catchup::work_sessions_as(engine, true).await
 }
 
-/// The sessions at work in the engine now.
+/// The sessions at work now.
 pub async fn working_now(engine: &BotEngine) -> HashSet<String> {
-    let active = engine
-        .call(Method::GET, "api/session/active", None, WAIT)
-        .await;
-    active
-        .map(|active| ids_of(&active))
-        .unwrap_or_default()
-        .into_iter()
-        .collect()
+    engine.running_ids().await
 }
 
 /// What a session (or one of its subagents) asks now, in words, with the ask's id.
@@ -125,14 +115,7 @@ async fn asking_now(engine: &BotEngine, session: &str) -> Option<(String, String
 }
 
 async fn last_messages(engine: &BotEngine, session: &str, limit: u32) -> Vec<Value> {
-    let path = format!(
-        "api/session/{}/message?limit={limit}&order=desc",
-        encoded(session)
-    );
-    let page = engine.call(Method::GET, &path, None, WAIT).await;
-    page.ok()
-        .and_then(|page| page.as_array().cloned())
-        .unwrap_or_default()
+    engine.agent_recent(session, limit).await.unwrap_or_default()
 }
 
 /// How full a session's context is now, as the app's gauge reads it: what its last step sent and
@@ -428,17 +411,11 @@ impl Work {
         };
         let (id, title) = (data["id"].as_str().unwrap_or_default(), title_of(&data));
         let working = working_now(engine).await.contains(id);
-        let path = format!("api/session/{}/compact", encoded(id));
-        let answer = match engine
-            .call(Method::POST, &path, Some(&json!({})), WAIT)
-            .await
-        {
-            Ok(answer) => answer,
+        let state = match engine.compact(id).await {
+            Ok(state) => Some(state),
             Err(error) => return refused(format!("Couldn't summarize \"{title}\": {}", error.0)),
         };
         self.work_changed(&data, None);
-        // (The coding agents' bridge says; the engine takes it at its next step.)
-        let state = answer["state"].as_str();
         if state == Some("waiting") {
             return said(format!(
                 "\"{title}\" will be summarized when its turn ends."
@@ -679,13 +656,8 @@ impl Work {
                 };
                 let asker = question["asker"].as_str().unwrap_or(id);
                 let form = question["id"].as_str().unwrap_or_default();
-                let path = format!(
-                    "api/session/{}/form/{}/reply",
-                    encoded(asker),
-                    encoded(form)
-                );
                 let body = json!({ "answer": { key: answer } });
-                if let Err(error) = engine.call(Method::POST, &path, Some(&body), WAIT).await {
+                if let Err(error) = engine.answer(asker, form, body).await {
                     return refused(format!("Couldn't answer it: {}", error.0));
                 }
                 let kept = json!({ "ask": form, "what": format!("Asks: {asked}"), "decision": "answer", "reason": format!("{answer} ({reason})"), "by": by, "at": at });
@@ -714,18 +686,13 @@ impl Work {
                 };
                 let asker = permission["asker"].as_str().unwrap_or(id);
                 let ask = permission["id"].as_str().unwrap_or_default();
-                let path = format!(
-                    "api/session/{}/permission/{}/reply",
-                    encoded(asker),
-                    encoded(ask)
-                );
                 let name = by["name"].as_str().unwrap_or_default();
                 let body = if decision == "allow" {
                     json!({ "decision": "once" })
                 } else {
                     json!({ "decision": "reject", "message": format!("{name}: {reason}") })
                 };
-                if let Err(error) = engine.call(Method::POST, &path, Some(&body), WAIT).await {
+                if let Err(error) = engine.answer(asker, ask, body).await {
                     return refused(format!("Couldn't answer it: {}", error.0));
                 }
                 let mut kept = json!({ "ask": ask, "what": describe_permission(&permission), "decision": decision, "reason": reason, "by": by, "at": at });

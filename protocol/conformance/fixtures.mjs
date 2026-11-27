@@ -4,7 +4,8 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { launch, typescriptRuntime, until, write } from "./adapter.mjs";
+import { launch, request, typescriptRuntime, until, write } from "./adapter.mjs";
+import { askFirst, headers } from "./claude.mjs";
 import { git, sessionOf } from "./engine.mjs";
 
 const files = new URL("../../box/test/fixtures/routes/box/", import.meta.url);
@@ -27,7 +28,8 @@ export function seed(home, root, mac, engine) {
   fs.mkdirSync(path.join(root, "work"));
 }
 
-export function routeFixtures({ binary, home, root, env, engine, children }) {
+export function routeFixtures({ binary, home, root, env, engine, children, agents, live, scenario }) {
+  const rust = !binary.typescript;
   const botsRoot = path.join(home, "bots");
   const wakesRoot = path.join(home, "wakes");
   const vars = { chats: path.join(home, "chats"), skills: path.join(home, "config", "opencode", "skills"),
@@ -37,13 +39,60 @@ export function routeFixtures({ binary, home, root, env, engine, children }) {
   const look = { color: "mint", shape: "round", face: "calm" };
   const botFolder = id => path.join(botsRoot, id);
 
+  // A conversation, as this box keeps it: the stand-in engine's for the reference, the coding
+  // agents' store for the Rust box (it has no engine). There, one that takes a turn in the
+  // scenario takes it on the scripted Grok, in a folder, asking before it does anything.
+  const takesTurns = new Set(scenario.steps.flatMap(step => [step.given?.session?.running && step.given.session.id, step.given?.engineEvent?.data?.sessionID]).filter(Boolean));
+  const conversation = data => {
+    engine.sessions.push(data);
+    if (!rust) return;
+    const turns = takesTurns.has(data.id) && {
+      location: { directory: data.location?.directory || vars.work }, permissions: askFirst,
+      model: data.model ?? { providerID: "grok-cli", id: "acp-test" },
+    };
+    write(path.join(home, "agents", "sessions", data.id, "session.json"), JSON.stringify({ ...data, ...turns }));
+  };
+
+  // On the Rust box: what each conversation's next turn is to say (its `messages` given while the
+  // box runs), and a turn on the scripted Grok, begun as a message to it.
+  const said = new Map();
+  let turnNumber = 0;
+  const prompt = async (id, text, steps) => {
+    const listener = await live();
+    agents.script(text, steps);
+    const sent = await request(listener, "POST", `kuvo/agents/api/session/${id}/prompt`, { id: `msg_fixture-event-${String(++turnNumber).padStart(6, "0")}`, text }, headers, 45000);
+    if (sent.status !== 200) throw new Error(`${id} wasn't sent its turn: ${sent.text}`);
+    return listener;
+  };
+  const turn = async (id, text, steps) => {
+    const listener = await prompt(id, text, steps);
+    await until(async () => {
+      const rows = await agents.rows(listener, id);
+      const start = rows.findLastIndex(row => row.type === "user" && row.text?.includes(text));
+      return start >= 0 && rows.slice(start + 1).some(row => row.type === "idle");
+    }, `${id}'s turn never ended.`, 30000);
+    agents.forget(text);
+  };
+  // What runs for a session besides its turn, as a place that runs work keeps it there.
+  const background = change => {
+    const file = path.join(home, "run", "work", "background.json");
+    const places = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+    const place = places.fixture ?? { sessions: {}, folders: [] };
+    change(place.sessions);
+    write(file, JSON.stringify({ ...places, fixture: place }));
+  };
+
   // `given`: box state, as this box keeps it.
   const fixtures = {
     boxServices() {
       // The resident starts services itself.
     },
-    session(given) {
-      engine.sessions.push({ ...sessionOf(given), ...(given.model ? { model: given.model } : {}), ...(given.metadata ? { metadata: given.metadata } : {}) });
+    async session(given) {
+      conversation({ ...sessionOf(given), ...(given.model ? { model: given.model } : {}), ...(given.metadata ? { metadata: given.metadata } : {}) });
+      if (given.running && rust) {
+        await live();
+        await agents.holdTurn(given.id);
+      }
       if (given.running) engine.running.add(given.id);
       engine.emit({ type: "session.created", data: { sessionID: given.id } });
       if (given.running) engine.emit({ type: "session.execution.started", data: { sessionID: given.id } });
@@ -62,7 +111,7 @@ export function routeFixtures({ binary, home, root, env, engine, children }) {
       const directory = given.project ?? path.join(folder, "workspace");
       fs.mkdirSync(path.join(folder, "workspace"), { recursive: true });
       write(path.join(folder, "directory"), directory);
-      engine.sessions.push(sessionOf({ id: given.session, title: given.name, directory }));
+      conversation(sessionOf({ id: given.session, title: given.name, directory }));
     },
     wake(given) {
       const due = Math.floor(Date.now() / 1000) + given.in;
@@ -127,24 +176,37 @@ export function routeFixtures({ binary, home, root, env, engine, children }) {
     messages(given) {
       engine.orderedMessages = true;
       engine.messages.set(given.session, given.rows);
+      if (!rust) return;
+      // (Before the box runs, what was said is in its store; once it runs, its next turn says it.)
+      said.set(given.session, given.rows);
+      if (!live.running()) write(path.join(home, "agents", "sessions", given.session, "messages.json"), JSON.stringify(given.rows));
     },
     // A command a session left running in its folder, as the engine lists it.
     shell(given) {
+      if (rust) background(sessions => {
+        sessions[given.session] = { commands: [{ id: given.id, command: given.command ?? "npm test", started: Date.now(), folder: given.folder }], subagents: [], tasks: [] };
+      });
       engine.shells = [...(engine.shells ?? []), { id: given.id, status: "running", command: given.command ?? "npm test", folder: given.folder, metadata: { sessionID: given.session }, time: { started: Date.now() } }];
       engine.emit({ type: "shell.created", location: { directory: given.folder }, data: { id: given.id } });
     },
     // That command ended.
     shellEnded(given) {
+      if (rust) background(sessions => {
+        for (const [id, work] of Object.entries(sessions)) if (work.commands.some(each => each.id === given.id)) delete sessions[id];
+      });
       const job = (engine.shells ?? []).find(each => each.id === given.id);
       engine.shells = (engine.shells ?? []).filter(each => each.id !== given.id);
       engine.emit({ type: "shell.exited", location: { directory: job?.folder }, data: { id: given.id } });
     },
     // One of the engine's events, as its feed tells it.
-    async engineEvent(given) {
+    // (On the Rust box, what it tells happens on the scripted Grok: a turn that ends so, or asks.)
+    async engineEvent(given, vars) {
+      if (rust) return agentEvent(given, vars);
       // All these scenarios give a live event after starting the resident.
       // A route answering doesn't mean the engine's event stream is connected yet.
       await until(() => engine.hasEventStream(), "The resident did not subscribe to the engine's events.");
       engine.emit(given);
+      if (given.type === "permission.asked") vars[given.data.id] = given.data.id;
     },
     // What a conversation asks before it's done (`run/work/asks.json`), asked just now: making a
     // project unless it says otherwise.
@@ -214,6 +276,35 @@ export function routeFixtures({ binary, home, root, env, engine, children }) {
       write(path.join(home, "run", "peer-agents.json"), JSON.stringify(known));
     },
   };
+
+  async function agentEvent(given, vars) {
+    const id = given.data.sessionID;
+    const rows = said.get(id) ?? [];
+    const asked = rows.findLast(row => row.type === "user")?.text ?? `Go on, ${id}.`;
+    const reply = rows.filter(row => row.type === "assistant")
+      .flatMap(row => row.content.filter(part => part.type === "text").map(part => part.text)).join("\n");
+    const chunk = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
+    if (given.type === "session.execution.succeeded") return turn(id, asked, reply ? [chunk(reply)] : []);
+    if (given.type === "session.execution.failed") return turn(id, asked, [{ error: { code: -32603, message: given.data.error.message } }]);
+    if (given.type !== "permission.asked") throw new Error(`No turn on the scripted Grok stands for ${given.type}`);
+    const { id: ask, action, resources } = given.data;
+    const toolCallId = "call_" + ask;
+    const call = ["bash", "shell"].includes(action)
+      ? { kind: "execute", title: `Run \`${resources[0]}\``, rawInput: { command: resources[0] } }
+      : { kind: "edit", title: `Edit ${resources.join(", ")}`, locations: resources.map(each => ({ path: each })), rawInput: {} };
+    const options = [{ optionId: "yes", kind: "allow_once", name: "Allow" }, { optionId: "always", kind: "allow_always", name: "Always" }, { optionId: "no", kind: "reject_once", name: "No" }];
+    const listener = await prompt(id, `Ask ${ask}.`, [
+      { update: { sessionUpdate: "tool_call", toolCallId, status: "pending", ...call } },
+      { ask: ["session/request_permission", { toolCall: { toolCallId }, options }] },
+    ]);
+    let card;
+    await until(async () => {
+      const listed = await request(listener, "GET", `kuvo/sessions/${id}/asks`, undefined, headers);
+      card = listed.json?.asks?.find(each => each.kind === "permission");
+      return card;
+    }, `${id} never asked (${ask}).`, 30000);
+    vars[ask] = card.id;
+  }
 
   // Where a session's wake-ups are kept: its bot's folder, or its own (made as kuvo-wake makes one).
   function ownerFolder(session) {

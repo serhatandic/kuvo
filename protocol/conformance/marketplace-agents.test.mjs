@@ -11,15 +11,12 @@ import { bench } from "./bench.mjs";
 const words = new URL("../../box/src/shared/bot-words.json", import.meta.url);
 
 test("Add Agent offers the models that run here and makes its bot once, with its job, scope and a paused routine", { timeout: 90000 }, async t => {
-  const { computer } = await bench(t);
+  // (Its bot's conversation is a coding agent's: the scripted Grok's.)
+  const { computer } = await bench(t, { agents: true });
   const lab = await computer("Lab");
-  const { home, engine } = lab;
+  const { home } = lab;
   write(path.join(home, "bin", "bot-words.json"), fs.readFileSync(words));
   write(path.join(home, "box", "opencode.json"), "{}\n");
-  const model = { providerID: "test-account", id: "test-model" };
-  engine.providers.push({ id: model.providerID });
-  engine.models.push({ ...model, name: "Test Model" });
-  engine.defaultModel = model;
   const ready = await lab.start().ready();
   const ask = (method, route, body) => request(ready, method, route, body, { "x-kuvo-from": "app" });
   const agent = "kuvo/marketplace/agents/coding-reviewer";
@@ -29,7 +26,10 @@ test("Add Agent offers the models that run here and makes its bot once, with its
   const here = details.json.computers[0].key;
   const options = await ask("GET", `${agent}/options?computer=${encodeURIComponent(here)}`);
   assert.equal(options.status, 200, options.text);
-  assert.ok(options.json.models.some(each => each.providerID === model.providerID && each.id === model.id), JSON.stringify(options.json.models));
+  // (Grok's, as this box offers it: its own list, or its default until it has listed them.)
+  const offered = options.json.models.find(each => each.providerID === "grok-cli");
+  assert.ok(offered, JSON.stringify(options.json.models));
+  const model = { providerID: offered.providerID, id: offered.id };
   assert.ok(options.json.models.every(each => each.providerID !== "auto" && !each.retiring && !each.hidden));
   assert.deepEqual(options.json.missing, []);
   assert.deepEqual(options.json.routines.map(each => [each.id, each.enabled]), [["weekly", false]]);
@@ -39,7 +39,7 @@ test("Add Agent offers the models that run here and makes its bot once, with its
   const refusals = [
     [{ ...body, request: "another-marketplace-request", routines: ["nightly"] }, 400],
     [{ ...body, request: "another-marketplace-request", version: "0.9.0" }, 409],
-    [{ ...body, request: "another-marketplace-request", model: { providerID: "test-account", id: "not-here" } }, 422],
+    [{ ...body, request: "another-marketplace-request", model: { providerID: "grok-cli", id: "not-here" } }, 422],
   ];
   for (const [given, status] of refusals) {
     const refused = await ask("POST", `${agent}/add`, given);
@@ -62,7 +62,10 @@ test("Add Agent offers the models that run here and makes its bot once, with its
   assert.equal(fs.readFileSync(path.join(folder, "summaries", wakes[0].split("-")[1]), "utf8"), "Check for changes awaiting review");
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(folder, "workspace", ".kuvo-marketplace.json"), "utf8")),
     { agent: "coding-reviewer", version: "1.0.0", request: body.request, apps: [], skills: ["review-changes"] });
-  const told = engine.asked.findLast(each => each.method === "PUT" && each.path.endsWith("/kuvo.bot"))?.json?.value ?? "";
+  // Told who it is and what it does, in Kuvo Code's instructions for its conversation.
+  const session = fs.readFileSync(path.join(folder, "session"), "utf8").trim();
+  const kept = path.join(home, "agents", "sessions", session, "agent.json");
+  const told = fs.existsSync(kept) ? JSON.parse(fs.readFileSync(kept, "utf8")).kuvoInstructions?.["kuvo.bot"] ?? "" : "";
   assert.match(told, /Review a selected diff/);
 
   // The same request again: the same bot, made once.

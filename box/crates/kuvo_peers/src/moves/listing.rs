@@ -431,10 +431,7 @@ pub(crate) fn register_start(
                 stays.starts_over=kuvo_agents::accounts::Provider::of_model(provider).and_then(|provider|(!matches!(provider.kind,kuvo_agents::accounts::AgentKind::Claude|kuvo_agents::accounts::AgentKind::Codex)).then_some(provider.kind.display_name()));
                 if stays.starts_over.is_none(){stays.agent=Some(true);}
             }
-            let busy=if group{false}else if lane {engine.agent_move().expect("agent conversation").running(&root)}else{match engine.session_move().await {
-                Ok(engine) => engine.running(&root).await.unwrap_or(false),
-                Err(_) => false,
-            }};
+            let busy=!group && lane && engine.agent_move().expect("agent conversation").running(&root);
             let waits = if busy { " A turn is running. The move waits up to a minute for it to finish." } else { "" };
             let trash = if is_mac(&look.run) { "the Trash" } else { "Kuvo Code’s trash folder" };
             let accepted = checkpointed(&look.run);

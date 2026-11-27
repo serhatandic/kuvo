@@ -13,7 +13,7 @@ use std::{
 };
 
 use kuvo_engine::{
-    Engine, LetterDelivery, LetterPrompt, LetterText, LetterTiming, MoveEngineError, SessionMove,
+    AgentMove, Engine, LetterDelivery, LetterPrompt, LetterText, LetterTiming, MoveEngineError,
     TranscriptError, TranscriptScope,
 };
 use kuvo_store::{
@@ -359,7 +359,7 @@ impl Letters {
         // it already. Check once before treating a missing name as unknown.
         if introduction.wait_for_list.is_none() {
             let fresh = time::timeout(Duration::from_secs(10), async {
-                self.engine.session_move().await?.lookup(sender).await
+                self.engine.letter_lookup(sender).await
             })
             .await;
             if let Ok(Ok(Some(info))) = &fresh
@@ -824,7 +824,7 @@ impl Letters {
                         | LetterDelivery::Started
                         | LetterDelivery::Steered,
                     ) = (&sender, &delivered_letter)
-                        && let Ok(engine) = self.engine.session_move().await
+                        && let Some(engine) = self.engine.agent_move()
                     {
                         self.answers.spawn(wait_for_answer(
                             engine,
@@ -944,9 +944,9 @@ impl Letters {
             message: format!("It couldn't be read: {error}"),
             retry: true,
         };
-        let engine = self.engine.session_move().await.map_err(unavailable)?;
-        let info = engine
-            .lookup(session)
+        let info = self
+            .engine
+            .letter_lookup(session)
             .await
             .map_err(unavailable)?
             .ok_or_else(|| ReadFailure {
@@ -968,7 +968,7 @@ impl Letters {
             return Err(refuse("It's a seat in a group chat."));
         }
         if archived(&info)
-            && (engine.lookup(from).await.map_err(unavailable)?.is_some()
+            && (self.engine.letter_lookup(from).await.map_err(unavailable)?.is_some()
                 || !started_under(&self.engine, &info, from)
                     .await
                     .map_err(unavailable)?)
@@ -1046,8 +1046,7 @@ impl Letters {
             && view.roster.here == Some(key)
             && letter.read.is_none()
             && let Some(from) = letter.from.as_deref()
-            && let Ok(engine) = self.engine.session_move().await
-            && let Ok(Some(info)) = engine.lookup(from).await
+            && let Ok(Some(info)) = self.engine.letter_lookup(from).await
         {
             Some((
                 from,
@@ -1152,7 +1151,7 @@ fn letter_prompt(name: &str, address: &str, text: &str, waiting: bool) -> String
 }
 
 async fn wait_for_answer(
-    engine: SessionMove,
+    engine: AgentMove,
     session: String,
     prompt: String,
     addressed: String,
@@ -1164,7 +1163,7 @@ async fn wait_for_answer(
         let mut running = false;
         loop {
             time::sleep(Duration::from_secs(2)).await;
-            if engine.running(&session).await.unwrap_or(false) {
+            if engine.running(&session) {
                 running = true;
                 continue;
             }

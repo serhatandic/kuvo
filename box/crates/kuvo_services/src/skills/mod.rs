@@ -17,8 +17,12 @@ pub struct ResidentSkills {
 }
 
 impl ResidentSkills {
-    pub fn start(routes: &mut Registry, home: &Path, account_home: &Path) -> Self {
-        let store = Arc::new(store::SkillStore::for_home(home, account_home));
+    pub fn start(routes: &mut Registry, home: &Path, account_home: &Path, engine: Option<kuvo_engine::Engine>) -> Self {
+        let mut store = store::SkillStore::for_home(home, account_home);
+        if let Some(engine) = engine {
+            store = store.with_engine(engine);
+        }
+        let store = Arc::new(store);
         let library = Arc::new(library::SkillLibrary::for_store(&store));
         let sweeper = store.start_trash_sweeper();
         store::register(routes, store.clone());

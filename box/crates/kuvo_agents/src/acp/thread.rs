@@ -605,7 +605,6 @@ impl Actor {
             return Ok((Vec::new(), String::new()));
         };
         let http = process.capabilities().http_servers;
-        let own = self.shared.flavour.reads_own_servers();
         let headers = |list: Vec<(String, String)>| -> Vec<Value> {
             list.into_iter()
                 .map(|(name, value)| json!({"name": name, "value": value}))
@@ -613,10 +612,7 @@ impl Actor {
         };
         let mut servers = Vec::new();
         let mut key = String::new();
-        let tools = match own {
-            true => relay.http_tools(&self.session, self.holder).await?,
-            false => relay.agent_tools(&self.session, self.holder, false).await?,
-        };
+        let tools = relay.agent_tools(&self.session, self.holder, false).await?;
         if let Some(tools) = tools {
             match tools {
                 AgentTools::Stdio {
@@ -649,7 +645,7 @@ impl Actor {
                 AgentTools::Http { .. } => {}
             }
         }
-        if http && !own {
+        if http {
             let found = relay.computer_servers(&self.directory).await;
             key.push('|');
             key.push_str(&relay.servers_key(&self.session, &found).await);
@@ -846,7 +842,7 @@ impl Actor {
         mode.custom = tokio::task::spawn_blocking(move || flavour.custom_subagents(&custom))
             .await?
             .unwrap_or_default();
-        let model = (self.shared.flavour).model_value(&input.model.provider, &input.model.id);
+        let model = input.model.id.clone();
         let previous = self.native.clone();
         if let Err(error) = self.ensure_open(&model, &mode, &input.start_cancel).await {
             if input.start_cancel.is_cancelled() {
@@ -1880,15 +1876,8 @@ impl Actor {
         let name = self.shared.name();
         let outcome = match answer {
             Ok(result) => {
-                let usage = self
-                    .shared
-                    .flavour
-                    .answers_usage()
-                    .then(|| wire::prompt_usage(&result))
-                    .flatten();
                 if let Some(active) = &mut self.active {
                     active.answered = true;
-                    active.projection.turn = usage;
                 }
                 match result["stopReason"].as_str() {
                     Some("rate_limit") => self.limited(Some(format!(
