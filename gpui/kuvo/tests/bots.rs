@@ -1044,7 +1044,7 @@ fn wake_chip_opens_schedule_and_cancel_requires_confirmation(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn moved_bot_wakes_are_followed_before_opening_bots(cx: &mut TestAppContext) {
+fn moved_bot_wakes_come_from_this_computers_box(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
@@ -1061,17 +1061,17 @@ fn moved_bot_wakes_are_followed_before_opening_bots(cx: &mut TestAppContext) {
     cx.run_until_parked();
     stand_in.move_bot("bot_mira", "devbox");
     peer.add_bot("bot_mira", "Mira", json!({"color":"mint","shape":"round","face":"calm"}));
-    peer.set_bot_wakes("bot_mira", vec![json!({
-        "id": "at-build", "due": NOW / 1000. + 180., "summary": "Read the latest build report", "cancelKey": "build",
-    })], vec![]);
-    // The follow's bridge runs on a native thread. Wait on its handoff while the app is parked.
-    for _ in 0..400 {
-        cx.run_until_parked();
-        if !peer.seen_at("GET", "kuvo/bots/events").is_empty() { break; }
-        std::thread::sleep(std::time::Duration::from_millis(5));
+    // Its schedule there, as devbox tells this computer's box of it.
+    for at in [&peer, &stand_in] {
+        at.set_bot_wakes("bot_mira", vec![json!({
+            "id": "at-build", "due": NOW / 1000. + 180., "summary": "Read the latest build report", "cancelKey": "build",
+        })], vec![]);
     }
+    cx.run_until_parked();
+    // This computer's box follows the bot where it went and lists it with that computer's
+    // schedule: the app asks only its own box, never the other computer.
     assert!(workspace.read_with(cx, |workspace, _| workspace.area() == Area::Sessions));
-    assert_eq!(peer.seen_at("GET", "kuvo/bots/events").len(), 1);
+    assert!(peer.seen_at("GET", "kuvo/bots/events").is_empty() && peer.seen_at("GET", "kuvo/bots").is_empty());
     assert!(peer.seen_at("GET", "kuvo/wakes/ses_mira/events").is_empty());
     click(cx, "rail-bots");
     for _ in 0..400 {
@@ -1083,9 +1083,11 @@ fn moved_bot_wakes_are_followed_before_opening_bots(cx: &mut TestAppContext) {
     assert!(!shown(cx, "open-wake-schedule"), "the Bots sidebar row must not show a wake-up pill");
 
     // Even when a remote bot's wake-up is already due, no "Wake-up due" pill is shown in the sidebar.
-    peer.set_bot_wakes("bot_mira", vec![json!({
-        "id": "at-due", "due": NOW / 1000. - 60., "summary": "Overdue check", "cancelKey": "due",
-    })], vec![]);
+    for at in [&peer, &stand_in] {
+        at.set_bot_wakes("bot_mira", vec![json!({
+            "id": "at-due", "due": NOW / 1000. - 60., "summary": "Overdue check", "cancelKey": "due",
+        })], vec![]);
+    }
     for _ in 0..400 {
         cx.run_until_parked();
         if !shown(cx, "bot-avatar-wake") { break; }
