@@ -21,7 +21,7 @@ pub(crate) fn thinking(
     let (own, mut engine_side) = tokio::sync::watch::channel(Arc::new(BTreeSet::new()));
     let mut events = engine
         .agent_sessions
-        .as_ref()
+        .get()
         .and_then(|source| source.events());
     tokio::spawn(async move {
         let mut agents = reasoning::Reasoning::default();
