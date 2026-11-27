@@ -115,6 +115,16 @@ impl Engine {
             .map_err(|error| error.to_string())
     }
 
+    /// Accounts as listed now, without starting a stopped engine or using a saved copy.
+    pub async fn live_opencode_accounts(&self) -> Option<Vec<Value>> {
+        let lease = self.opencode(Demand::Passive).await?;
+        let mut answer = self.call_raw(&lease, Method::GET, "api/integration", None, WAIT).await.ok()?;
+        match answer["data"].take() {
+            Value::Array(accounts) => Some(accounts),
+            _ => None,
+        }
+    }
+
     /// OpenCode's accounts, each with its ways in and its sign-ins: read live while its server runs,
     /// else as last kept; started for them only where it never ran here and none are kept (as the
     /// picker's list is).

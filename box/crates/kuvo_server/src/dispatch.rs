@@ -421,6 +421,7 @@ type SocketHandler = Box<
 
 struct Entry {
     route: &'static Route,
+    method_only: bool,
     access: Access,
     handler: Handler,
 }
@@ -484,6 +485,17 @@ impl Registry {
         );
     }
 
+    /// A legacy route whose path is recognized only for its declared method.
+    pub fn register_method_only<R, H, F>(&mut self, access: Access, handler: H)
+    where
+        R: RouteSpec,
+        H: Fn(RouteCall<R::Body>) -> F + Send + Sync + 'static,
+        F: Future<Output = Result<RouteReply<R>, Refusal>> + Send + 'static,
+    {
+        self.register::<R, _, _>(access, handler);
+        self.entries.last_mut().expect("route just registered").method_only = true;
+    }
+
     /// Use a route's compatibility decoder when it accepts a legacy body
     /// alongside its generated current form.
     pub fn register_decoded<R, D, H, F>(&mut self, access: Access, decode: D, handler: H)
@@ -504,6 +516,7 @@ impl Registry {
         );
         self.entries.push(Entry {
             route: R::ROUTE,
+            method_only: false,
             access,
             handler: Box::new(move |request, cancel, params, dispatcher, extensions| {
                 let bytes = if R::ROUTE.body.is_none() {
@@ -753,16 +766,25 @@ impl Dispatcher {
         }
         let path = request.path.split('?').next().unwrap_or_default();
         let mut best = None;
-        let mut known = false;
+        let mut specificity = None;
         for entry in &self.0.entries {
+            if entry.method_only && request.method != entry.route.method {
+                continue;
+            }
             let Some(params) = parameters(entry.route.path, path) else {
                 continue;
             };
-            known = true;
-            if request.method == entry.route.method
-                && best
-                    .as_ref()
-                    .is_none_or(|(_, current): &(&Entry, Vec<_>)| params.len() < current.len())
+            let count = params.len();
+            if specificity.is_some_and(|current| count > current) {
+                continue;
+            }
+            if specificity != Some(count) {
+                specificity = Some(count);
+                best = None;
+            }
+            if best.is_none()
+                && (request.method == entry.route.method
+                    || request.method == Method::HEAD && entry.route.method == "GET")
             {
                 best = Some((entry, params));
             }
@@ -777,7 +799,7 @@ impl Dispatcher {
             )
             .reply();
         }
-        if known {
+        if specificity.is_some() {
             return Reply::empty_json(StatusCode::METHOD_NOT_ALLOWED);
         }
         if canonical == request.path && path.starts_with("kuvo/") {

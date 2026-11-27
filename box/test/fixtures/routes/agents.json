@@ -1,25 +1,12 @@
 {
-  "about": "Who `&` can name (kuvo/named), what agents ask for while they browse (kuvo/asks), group chats (kuvo/groups) and the coding agents (kuvo/agents/…, kuvo/sessions/<id>/agents), as each box answers for its own.",
+  "about": "What agents ask for while they browse (kuvo/asks), group chats (kuvo/groups) and the coding agents (kuvo/agents/…, kuvo/sessions/<id>/agents), as each box answers for its own.",
+  "retired": {
+    "kuvo/named": "No desktop caller; the merged lists supply mentions.",
+    "group chats while the coding agents' bridge isn't running": "Groups belong to the resident, not a separate bridge (rust-box.md, section 5).",
+    "the coding agents' routes while their bridge isn't running": "There is no separately restartable bridge. Older clients' legacy errors remain supported by the TypeScript reference.",
+    "carrying a conversation on with the coding agents: what can't be is said": "The old kuvo/sessions/:id/agents conversion route has no desktop caller; native agent carrying is covered by the row 4.6 scenarios."
+  },
   "scenarios": [
-    {
-      "name": "kuvo/named: every bot, then the latest sessions with a title",
-      "steps": [
-        { "given": { "bot": { "id": "bot_ada", "name": "Ada", "session": "ses_ada", "job": "Watches the build" } } },
-        { "given": { "session": { "id": "ses_plan", "title": "Plan the launch", "directory": "{{chats}}", "updated": 30 } } },
-        { "given": { "session": { "id": "ses_cart", "title": "Fix the cart", "directory": "{{work}}/shop", "updated": 20 } } },
-        { "given": { "session": { "id": "ses_blank", "title": "", "directory": "{{work}}/shop", "updated": 40 } } },
-        { "given": { "session": { "id": "ses_sub", "title": "A subagent", "directory": "{{work}}/shop", "parent": "ses_cart", "updated": 50 } } },
-        { "given": { "session": { "id": "ses_old", "title": "Put away", "directory": "{{work}}/shop", "archived": true, "updated": 60 } } },
-        {
-          "send": "GET kuvo/named",
-          "expect": { "status": 200, "json": { "agents": [
-            { "session": "ses_ada", "name": "Ada", "kind": "bot", "machine": null, "about": "Watches the build" },
-            { "session": "ses_plan", "name": "Plan the launch", "kind": "session", "machine": null, "project": "Chats" },
-            { "session": "ses_cart", "name": "Fix the cart", "kind": "session", "machine": null, "project": "shop" }
-          ] } }
-        }
-      ]
-    },
     {
       "name": "kuvo/asks: nothing asked, and an answer to an ask that isn't there",
       "steps": [
@@ -63,10 +50,10 @@
         { "given": { "bot": { "id": "bot_ada", "name": "Ada", "session": "ses_ada" } } },
         { "given": { "bot": { "id": "bot_bo", "name": "Bo", "session": "ses_bo" } } },
         { "given": { "agentsBridge": { "groups": true } } },
-        { "send": "POST kuvo/groups", "body": { "members": [ "bot_ada", "bot_bo" ] }, "expect": { "status": 400, "json": { "message": "A group chat needs a name." } } },
-        { "send": "POST kuvo/groups", "body": { "name": "Standup", "members": [ "bot_ada", "bot_ada" ] }, "expect": { "status": 400, "json": { "message": "A group chat needs at least two bots." } } },
-        { "send": "POST kuvo/groups", "body": { "name": "Standup", "members": [ "bot_ada", "bot_nobody" ] }, "expect": { "status": 404, "json": { "message": "There’s no bot “bot_nobody”." } } },
-        { "send": "POST kuvo/groups", "body": "not json", "expect": { "status": 400, "json": { "message": "<string>" } } }
+        { "send": "POST kuvo/groups", "headers": { "x-kuvo-from": "app" }, "body": { "members": [ "bot_ada", "bot_bo" ] }, "expect": { "status": 400, "json": { "message": "A group chat needs a name." } } },
+        { "send": "POST kuvo/groups", "headers": { "x-kuvo-from": "app" }, "body": { "name": "Standup", "members": [ "bot_ada", "bot_ada" ] }, "expect": { "status": 400, "json": { "message": "A group chat needs at least two bots." } } },
+        { "send": "POST kuvo/groups", "headers": { "x-kuvo-from": "app" }, "body": { "name": "Standup", "members": [ "bot_ada", "bot_nobody" ] }, "expect": { "status": 404, "json": { "message": "There’s no bot “bot_nobody”." } } },
+        { "send": "POST kuvo/groups", "headers": { "x-kuvo-from": "app" }, "body": "not json", "expect": { "status": 400, "json": { "message": "<string>" } } }
       ]
     },
     {
@@ -76,19 +63,19 @@
         { "given": { "bot": { "id": "bot_bo", "name": "Bo", "session": "ses_bo" } } },
         { "given": { "agentsBridge": { "groups": true } } },
         {
-          "send": "POST kuvo/groups", "body": { "name": "Standup", "members": [ "bot_ada", "bot_bo" ], "purpose": "  Ship it  " },
+          "send": "POST kuvo/groups", "headers": { "x-kuvo-from": "app" }, "body": { "name": "Standup", "members": [ "bot_ada", "bot_bo" ], "purpose": "  Ship it  " },
           "expect": { "status": 201, "json": { "group": { "id": "<string>", "name": "Standup", "purpose": "Ship it", "discussing": false, "paused": false,
             "members": [ { "id": "bot_ada", "name": "Ada", "session": "ses_ada", "agents": false }, { "id": "bot_bo", "name": "Bo" } ] } } },
           "save": { "group": "group.id" }
         },
         { "send": "GET kuvo/groups", "expect": { "status": 200, "json": { "groups": [ { "id": "{{group}}", "name": "Standup" } ] } } },
-        { "send": "PATCH kuvo/groups/{{group}}", "body": { "name": "Daily", "purpose": "" }, "expect": { "status": 200, "json": { "group": { "id": "{{group}}", "name": "Daily", "purpose": "<absent>" } } } },
+        { "send": "PATCH kuvo/groups/{{group}}", "headers": { "x-kuvo-from": "app" }, "body": { "name": "Daily", "purpose": "" }, "expect": { "status": 200, "json": { "group": { "id": "{{group}}", "name": "Daily", "purpose": "<absent>" } } } },
         { "send": "GET kuvo/groups", "why": "A chat without a purpose leaves it out, as one made without one does.", "expect": { "status": 200, "json": { "groups": [ { "id": "{{group}}", "purpose": "<absent>" } ] } } },
-        { "send": "PATCH kuvo/groups/{{group}}", "body": { "members": [ "bot_ada" ] }, "expect": { "status": 400, "json": { "message": "A group chat needs at least two bots." } } },
-        { "send": "PATCH kuvo/groups/grp_nothing", "body": { "name": "Ghost" }, "expect": { "status": 404, "json": { "message": "<string>" } } },
-        { "send": "DELETE kuvo/groups/{{group}}", "expect": { "status": 200, "json": {} } },
+        { "send": "PATCH kuvo/groups/{{group}}", "headers": { "x-kuvo-from": "app" }, "body": { "members": [ "bot_ada" ] }, "expect": { "status": 400, "json": { "message": "A group chat needs at least two bots." } } },
+        { "send": "PATCH kuvo/groups/grp_nothing", "headers": { "x-kuvo-from": "app" }, "body": { "name": "Ghost" }, "expect": { "status": 404, "json": { "message": "<string>" } } },
+        { "send": "DELETE kuvo/groups/{{group}}", "headers": { "x-kuvo-from": "app" }, "expect": { "status": 200, "json": {} } },
         { "send": "GET kuvo/groups", "expect": { "status": 200, "json": { "groups": [] } } },
-        { "send": "DELETE kuvo/groups/{{group}}", "why": "Gone already is as good as deleted: a phone reads a 404 as a computer from before this route.", "expect": { "status": 200, "json": {} } }
+        { "send": "DELETE kuvo/groups/{{group}}", "headers": { "x-kuvo-from": "app" }, "why": "Gone already is as good as deleted: a phone reads a 404 as a computer from before this route.", "expect": { "status": 200, "json": {} } }
       ]
     },
     {
@@ -115,43 +102,6 @@
           "expect": { "status": 201, "json": { "group": { "name": "Across", "members": [
             { "id": "bot_ada", "computer": "<absent>" },
             { "id": "bot_far", "name": "Far", "session": "", "directory": "", "look": { "color": "sky", "shape": "gem", "face": "happy" }, "computer": "spare" } ] } } } }
-      ]
-    },
-    {
-      "name": "group chats while the coding agents' bridge isn't running",
-      "steps": [
-        {
-          "send": "GET kuvo/groups",
-          "why": "Each box's group chats run in its coding agents' bridge, so it answers 503 while that isn't up (PROTOCOL.md, kuvo/groups): ask again, never taken as none.",
-          "expect": { "status": 503, "json": { "message": "<string>" } }
-        },
-        {
-          "send": "DELETE kuvo/groups/grp_nothing",
-          "why": "As for the list: it can't ask its coding agents' bridge.",
-          "expect": { "status": 503, "json": { "message": "<string>" } }
-        }
-      ]
-    },
-    {
-      "name": "the coding agents' routes while their bridge isn't running",
-      "steps": [
-        {
-          "send": "GET kuvo/agents/api/session",
-          "why": "Why, in one sentence, and the word a client maps: agentsRestarting while they come back by themselves (a request waits for them first, half a minute at most), else agentsDown (PROTOCOL.md, \"The coding agents' state\").",
-          "expect": { "status": 503, "json": { "message": "<string>", "reason": "<string>" } }
-        },
-        { "send": "GET kuvo/info", "expect": { "status": 200, "json": { "agents": false } } },
-        { "send": "GET kuvo/agents/start", "why": "Try Again posts it.", "expect": { "status": 405 } }
-      ]
-    },
-    {
-      "name": "carrying a conversation on with the coding agents: what can't be is said",
-      "steps": [
-        { "given": { "session": { "id": "ses_plan", "title": "Plan the launch", "directory": "{{work}}" } } },
-        { "send": "POST kuvo/sessions/ses_plan/agents", "body": { "model": { "providerID": "opencode", "id": "big-pickle" } }, "expect": { "status": 400, "json": { "message": "That isn’t a coding agent’s model." } } },
-        { "send": "POST kuvo/sessions/ses_plan/agents", "body": {}, "expect": { "status": 400, "json": { "message": "That isn’t a coding agent’s model." } } },
-        { "send": "POST kuvo/sessions/ses_plan/agents", "body": { "model": { "providerID": "claude-code", "id": "sonnet" } }, "expect": { "status": 503, "json": { "message": "<string>" } } },
-        { "send": "GET kuvo/sessions/ses_plan/agents", "expect": { "status": 405 } }
       ]
     }
   ]

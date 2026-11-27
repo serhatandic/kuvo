@@ -37,6 +37,9 @@ const WSL_FACTS = object({ version: literal(2), "distro?": string, "host?": stri
 export const INFO = oneOf(
   object({
     kind: literal("mac"),
+    // The keeper matches the resident to the generation and build it started.
+    "serverGeneration?": string,
+    "serverBuild?": string,
     name: string,
     app: string,
     engine: string,
@@ -53,6 +56,8 @@ export const INFO = oneOf(
   }),
   object({
     kind: literal("machine"),
+    "serverGeneration?": string,
+    "serverBuild?": string,
     name: string,
     "wsl?": WSL_FACTS,
     bridge: string,
