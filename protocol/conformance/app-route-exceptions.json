@@ -1,6 +1,4 @@
 {
-  "GET kuvo/work/subagents/:param": "Pending route audit: the conversation's subagents (4.6).",
-  "GET kuvo/work/subagents/:param/events": "Pending route audit: live subagent panel (4.6).",
   "POST kuvo/accounts/:param/forget": "4.7: replace the old provider-account removal with the OpenCode agent's account action.",
   "POST kuvo/agents/api/integration/:param/connect/external": "Compatibility only: sign_in_action takes its legacy callback only when the computer lacks sign-in.action. Rust advertises the common action route; external credentials are an engine provider method.",
   "POST kuvo/agents/start": "Compatibility only: the pre-Rust resident can offer Try Again to start a separate agents bridge. Rust owns the agents itself and never offers this route.",

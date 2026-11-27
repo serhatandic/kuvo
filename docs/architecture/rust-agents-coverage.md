@@ -2900,3 +2900,14 @@ preceding Rust resident answered 404. The existing group-creation/mentions
 scenario also passed after the shared naming code was extracted. This uses
 existing inventory and folder services rather than changing the old engine or
 OpenCode agent implementation.
+
+### The desktop subagent panel
+
+`subagents-panel.test.mjs` runs the real resident against the same session feed on
+both boxes. It covers an active child from the background watcher, nested
+completed children, failed and stopped outcomes, requested and actual model
+names, hidden review parts, and the live panel's transition to completed work.
+Rust reads the existing session inventory and background file, follows changes
+rather than polling, and shares the display model-name formatter. The legacy
+review/seat/engine children have no work record in the Rust inventory and are
+not counted as finished subagents. No engine changes are needed for this read.

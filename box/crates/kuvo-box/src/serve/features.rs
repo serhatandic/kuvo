@@ -205,6 +205,7 @@ pub(super) fn advertised(
         "work",
         "work.background.items",
         "work.background.output",
+        "work.subagents",
         "work.elsewhere",
         "work.elsewhere.start",
         "work.projects",

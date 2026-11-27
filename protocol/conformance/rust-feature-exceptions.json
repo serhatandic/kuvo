@@ -95,10 +95,6 @@
     "sessions.read": {
       "row": "4.1b",
       "why": "POST kuvo/sessions/read missing; confirm native conversation/read acknowledgement."
-    },
-    "work.subagents": {
-      "row": "4.6",
-      "why": "GET kuvo/work/subagents/:session and events missing; desktop Subagents panel calls these."
     }
   },
   "conditional": {
