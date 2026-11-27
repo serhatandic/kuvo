@@ -1,54 +1,171 @@
-// The Worker's settings, read once from its bindings and checked; a missing or weak value stops the request.
+// The service's settings, read once from the environment at start and checked: a missing or weak
+// value stops the service from starting, with every problem listed.
 
-export interface Env {
-  DB: D1Database;
-  SIGNIN_SECRET?: string;
-  ADMIN_KEY?: string;
-  PUBLIC_BASE_URL?: string;
-  MAILER?: string;
-  MAIL_FROM?: string;
+import { PRODUCTS, productKey, type Product } from "./plans.ts";
+
+export type Env = Record<string, string | undefined>;
+
+export type MailerKind = "console" | "resend";
+export type CreemMode = "test" | "live";
+
+/** The spike and dispute rules (the lead's 11-28 decisions), each overridable from the environment. */
+export interface Thresholds {
+  /** Above this many new accounts starting a checkout in an hour: the admin is alerted. */
+  newAccountsPerHour: number;
+  /** Above this many Creem checkouts created in an hour: the admin is alerted. */
+  checkoutsPerHour: number;
+  /** This many accounts starting checkouts from one IP in a day flags that IP and those accounts. */
+  accountsPerIpPerDay: number;
+  /** This many disputes in 24 hours pauses new sales. */
+  disputesPerDay: number;
 }
 
-export type MailerKind = "console" | "cloudflare";
-
 export interface Config {
+  port: number;
+  host: string;
+  /** Holds the database file. */
+  dataDir: string;
+  /** Behind nginx on this host: the client's address is in X-Real-IP. */
+  trustProxy: boolean;
   /** Keys the HMACs of codes, IPs and rate-limit subjects. */
   signinSecret: string;
   adminKey: string;
-  /** Where the service is reached; later slices give it to checkouts and sandboxes. */
+  /** Where alerts go; without one they are only logged and shown on the admin overview. */
+  adminEmail: string | null;
+  /** Where the service is reached: links in mail use it. */
   publicBaseUrl: URL;
   mailer: MailerKind;
   mailFrom: string;
+  resendApiKey: string | null;
+  creem: {
+    mode: CreemMode;
+    apiKey: string;
+    webhookSecret: string;
+    /** Creem's product id for each thing we sell. */
+    products: Map<string, string>;
+    /** Where Creem sends the buyer after paying. */
+    successUrl: string;
+  };
+  /** Cloudflare Turnstile's secret, checking website waitlist joins; none: no check. */
+  turnstileSecret: string | null;
+  thresholds: Thresholds;
 }
 
 export class ConfigError extends Error {}
 
 const MIN_SECRET_LENGTH = 32;
 
+export const DEFAULT_THRESHOLDS: Thresholds = {
+  newAccountsPerHour: 20,
+  checkoutsPerHour: 10,
+  accountsPerIpPerDay: 3,
+  disputesPerDay: 3,
+};
+
+/** Reads `name=prod_…` pairs, separated by commas, for every product we sell. */
+function parseProducts(value: string, problems: string[]): Map<string, string> {
+  const products = new Map<string, string>();
+  for (const pair of value.split(",").map((p) => p.trim()).filter(Boolean)) {
+    const [name, id] = pair.split("=").map((s) => s.trim());
+    if (!name || !id) problems.push(`CREEM_PRODUCTS has a malformed entry: ${pair}`);
+    else products.set(name, id);
+  }
+  const wanted = PRODUCTS.map(productKey);
+  for (const name of wanted) if (!products.has(name)) problems.push(`CREEM_PRODUCTS is missing ${name}`);
+  for (const name of products.keys()) if (!wanted.includes(name)) problems.push(`CREEM_PRODUCTS names an unknown product ${name}`);
+  if (new Set(products.values()).size !== products.size) problems.push("CREEM_PRODUCTS uses one Creem product twice");
+  return products;
+}
+
 export function parseConfig(env: Env): Config {
   const problems: string[] = [];
-  const secret = (name: "SIGNIN_SECRET" | "ADMIN_KEY"): string => {
+  const secret = (name: string): string => {
     const value = env[name] ?? "";
     if (value.length < MIN_SECRET_LENGTH) problems.push(`${name} must be at least ${MIN_SECRET_LENGTH} characters`);
     return value;
   };
+  const required = (name: string): string => {
+    const value = env[name] ?? "";
+    if (!value) problems.push(`${name} is missing`);
+    return value;
+  };
+  const whole = (name: string, fallback: number, min = 0): number => {
+    const raw = env[name];
+    if (raw === undefined || raw === "") return fallback;
+    const value = Number(raw);
+    if (!Number.isSafeInteger(value) || value < min) problems.push(`${name} must be a whole number of at least ${min}`);
+    return value;
+  };
+  const url = (name: string): URL | null => {
+    try {
+      const value = new URL(env[name] ?? "");
+      const local = value.hostname === "localhost" || value.hostname === "127.0.0.1";
+      if (value.protocol !== "https:" && !local) problems.push(`${name} must be https`);
+      return value;
+    } catch {
+      problems.push(`${name} must be a URL`);
+      return null;
+    }
+  };
+
   const signinSecret = secret("SIGNIN_SECRET");
   const adminKey = secret("ADMIN_KEY");
-
-  let publicBaseUrl: URL | null = null;
-  try {
-    publicBaseUrl = new URL(env.PUBLIC_BASE_URL ?? "");
-    const local = publicBaseUrl.hostname === "localhost" || publicBaseUrl.hostname === "127.0.0.1";
-    if (publicBaseUrl.protocol !== "https:" && !local) problems.push("PUBLIC_BASE_URL must be https");
-  } catch {
-    problems.push("PUBLIC_BASE_URL must be a URL");
-  }
+  const publicBaseUrl = url("PUBLIC_BASE_URL");
 
   const mailer = env.MAILER;
-  if (mailer !== "console" && mailer !== "cloudflare") problems.push('MAILER must be "console" or "cloudflare"');
-  const mailFrom = env.MAIL_FROM ?? "";
-  if (!mailFrom) problems.push("MAIL_FROM is missing");
+  if (mailer !== "console" && mailer !== "resend") problems.push('MAILER must be "console" or "resend"');
+  const mailFrom = required("MAIL_FROM");
+  const resendApiKey = mailer === "resend" ? required("RESEND_API_KEY") : null;
 
-  if (problems.length > 0 || !publicBaseUrl) throw new ConfigError(problems.join("; "));
-  return { signinSecret, adminKey, publicBaseUrl, mailer: mailer as MailerKind, mailFrom };
+  const creemMode = env.CREEM_MODE ?? "test";
+  if (creemMode !== "test" && creemMode !== "live") problems.push('CREEM_MODE must be "test" or "live"');
+  const creemApiKey = required("CREEM_API_KEY");
+  const creemWebhookSecret = secret("CREEM_WEBHOOK_SECRET");
+  const products = parseProducts(env.CREEM_PRODUCTS ?? "", problems);
+  const successUrl = url("CHECKOUT_SUCCESS_URL");
+
+  const thresholds: Thresholds = {
+    newAccountsPerHour: whole("SPIKE_NEW_ACCOUNTS_PER_HOUR", DEFAULT_THRESHOLDS.newAccountsPerHour),
+    checkoutsPerHour: whole("SPIKE_CHECKOUTS_PER_HOUR", DEFAULT_THRESHOLDS.checkoutsPerHour),
+    accountsPerIpPerDay: whole("SPIKE_ACCOUNTS_PER_IP_PER_DAY", DEFAULT_THRESHOLDS.accountsPerIpPerDay, 1),
+    disputesPerDay: whole("DISPUTES_PAUSE_PER_DAY", DEFAULT_THRESHOLDS.disputesPerDay, 1),
+  };
+
+  const port = whole("PORT", 8791);
+  if (problems.length > 0 || !publicBaseUrl || !successUrl) throw new ConfigError(problems.join("; "));
+  return {
+    port,
+    host: env.HOST || "0.0.0.0",
+    dataDir: env.DATA_DIR || "./data",
+    trustProxy: env.TRUST_PROXY === "1",
+    signinSecret,
+    adminKey,
+    adminEmail: env.ADMIN_EMAIL || null,
+    publicBaseUrl,
+    mailer: mailer as MailerKind,
+    mailFrom,
+    resendApiKey,
+    creem: {
+      mode: creemMode as CreemMode,
+      apiKey: creemApiKey,
+      webhookSecret: creemWebhookSecret,
+      products,
+      successUrl: successUrl.toString(),
+    },
+    turnstileSecret: env.TURNSTILE_SECRET || null,
+    thresholds,
+  };
+}
+
+/** Creem's product id for `product`. */
+export function productId(config: Config, product: Product): string {
+  const id = config.creem.products.get(productKey(product));
+  if (!id) throw new Error(`no Creem product for ${productKey(product)}`);
+  return id;
+}
+
+/** What a Creem product id sells, or null for a product that isn't ours. */
+export function productFor(config: Config, creemProductId: string): Product | null {
+  for (const product of PRODUCTS) if (config.creem.products.get(productKey(product)) === creemProductId) return product;
+  return null;
 }

@@ -1,0 +1,72 @@
+// Carries requests between node:http and the service's web Request/Response handler.
+
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { Service } from "./app.ts";
+
+/** Nothing the service takes is anywhere near this; bigger bodies are refused before they're read. */
+const MAX_BODY_BYTES = 64 * 1024;
+
+export interface HttpOptions {
+  /** Behind nginx on this host: the client's address is in X-Real-IP (nginx sets it from CF-Connecting-IP). */
+  trustProxy: boolean;
+}
+
+function clientIp(req: IncomingMessage, options: HttpOptions): string | null {
+  if (!options.trustProxy) return req.socket.remoteAddress ?? null;
+  const header = req.headers["x-real-ip"];
+  const value = Array.isArray(header) ? header[0] : header;
+  return value?.trim() || null;
+}
+
+async function readBody(req: IncomingMessage): Promise<Buffer | "too_large"> {
+  const declared = Number(req.headers["content-length"] ?? 0);
+  if (declared > MAX_BODY_BYTES) return "too_large";
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) return "too_large";
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+async function send(res: ServerResponse, response: Response): Promise<void> {
+  const headers: Record<string, string> = {};
+  response.headers.forEach((value, name) => {
+    headers[name] = value;
+  });
+  headers["cache-control"] ??= "no-store";
+  res.writeHead(response.status, headers);
+  res.end(Buffer.from(await response.arrayBuffer()));
+}
+
+export function createHttpServer(service: Service, options: HttpOptions): Server {
+  return createServer(async (req, res) => {
+    try {
+      const method = req.method ?? "GET";
+      const body = method === "GET" || method === "HEAD" ? null : await readBody(req);
+      if (body === "too_large") {
+        await send(res, Response.json({ error: "too_large" }, { status: 413 }));
+        req.destroy();
+        return;
+      }
+      const headers = new Headers();
+      for (const [name, value] of Object.entries(req.headers)) {
+        if (value === undefined) continue;
+        for (const each of Array.isArray(value) ? value : [value]) headers.append(name, each);
+      }
+      // The host is fixed: the URL only carries the path and query to the router.
+      const request = new Request(new URL(req.url ?? "/", "http://account.local"), {
+        method,
+        headers,
+        body: body && body.length > 0 ? body : null,
+      });
+      await send(res, await service.handle(request, clientIp(req, options)));
+    } catch (error) {
+      console.error("request failed before the service saw it", error);
+      if (!res.headersSent) res.writeHead(500, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "internal" }));
+    }
+  });
+}
