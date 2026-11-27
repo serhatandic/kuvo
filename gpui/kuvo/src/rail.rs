@@ -57,6 +57,11 @@ pub fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement 
     // (The Library only where this computer's Kuvo has one: nothing to explain where it hasn't.)
     let library = workspace.client().drawn_gate().has("library");
     let marketplace = workspace.client().drawn_gate().has("marketplace");
+    let gap = if crate::dot_draft::current(cx).is_some_and(crate::dot_draft::is_round2) {
+        space::S2
+    } else {
+        space::S1_5
+    };
     let top = [Area::Bots, Area::Sessions, Area::Queue, Area::Library, Area::Marketplace, Area::Computers, Area::Insights]
         .into_iter()
         .filter(|area| (*area != Area::Library || library) && (*area != Area::Marketplace || marketplace))
@@ -81,7 +86,7 @@ pub fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement 
         .items_center()
         .pt(space::S1)
         .pb(space::S3)
-        .gap(space::S1_5)
+        .gap(gap)
         .children(top)
         .child(div().flex_1())
         .child(workspace.rings().clone())
@@ -126,7 +131,16 @@ fn draft_area_dot(workspace: &Workspace, area: Area, cx: &App) -> Option<crate::
 
 fn area_button(area: Area, selected: bool, waiting: usize, draft_dot: Option<crate::dot_draft::DotKind>, cx: &mut Context<Workspace>) -> AnyElement {
     let (name, keys) = (area.name(), area.keys());
-    let icon = if selected && crate::dot_draft::current(cx).is_some() {
+    let filled = selected && crate::dot_draft::current(cx).is_some();
+    let icon = if area == Area::Bots {
+        if let Some(alt) = crate::dot_draft::bots_icon(cx) {
+            if filled { alt.filled() } else { alt.outline() }
+        } else if filled {
+            area.icon_filled()
+        } else {
+            area.icon()
+        }
+    } else if filled {
         area.icon_filled()
     } else {
         area.icon()
@@ -144,11 +158,19 @@ fn button(id: impl Into<SharedString>, icon: IconName, selected: bool, waiting: 
     let id: SharedString = id.into();
     let selector = id.to_string();
     let draft = crate::dot_draft::current(cx);
+    let round2 = draft.is_some_and(crate::dot_draft::is_round2);
     let icon_color = if selected {
-        if draft.is_some() { c.text } else { c.icon_on }
+        if round2 {
+            if cx.theme().appearance.is_dark() { c.primary_hover } else { c.primary_pressed }
+        } else if draft.is_some() {
+            c.text
+        } else {
+            c.icon_on
+        }
     } else {
         c.icon
     };
+    let tile_radius = if round2 { px(10.) } else { radius::NAV };
     div()
         .id(SharedString::from(format!("{id}-{}", if selected { "open" } else { "shut" })))
         .debug_selector(move || selector)
@@ -158,7 +180,7 @@ fn button(id: impl Into<SharedString>, icon: IconName, selected: bool, waiting: 
         .items_center()
         .justify_center()
         .size(BUTTON)
-        .rounded(radius::NAV)
+        .rounded(tile_radius)
         .cursor_pointer()
         .when(selected, |t| t.bg(selected_bg))
         .hover(move |s| s.bg(if selected { selected_bg } else { hover }))
