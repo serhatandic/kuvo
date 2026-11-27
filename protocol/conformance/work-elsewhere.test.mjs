@@ -172,10 +172,13 @@ test("a lead on another computer starts a session here as if it lived here, then
     fs.mkdirSync(api, { recursive: true });
     write(path.join(lab.home, "box", "projects.json"), JSON.stringify({ projects: [{ directory: api, name: "api" }] }));
     // The reference still lists the engine catalog alongside agents. Make that inventory known,
-    // so an unknown provider is refused as such rather than as a temporary listing failure.
-    lab.engine.models = [{ id: "m1", providerID: "p", name: "Model One", cost: [{ input: 1, output: 1 }] }];
-    lab.engine.providers = [{ id: "p", name: "P" }];
-    lab.engine.defaultModel = { providerID: "p", id: "m1" };
+    // so an unknown provider is refused as such rather than as a temporary listing failure. (Only
+    // there: on the Rust box it would be OpenCode's kept catalog, and its default the start's.)
+    if (boxBinary().typescript) {
+      lab.engine.models = [{ id: "m1", providerID: "p", name: "Model One", cost: [{ input: 1, output: 1 }] }];
+      lab.engine.providers = [{ id: "p", name: "P" }];
+      lab.engine.defaultModel = { providerID: "p", id: "m1" };
+    }
     lab.agents.script("Fix the sign-in.", ["hang"]);
     lab.agents.script("Go.", ["hang"]);
   });
