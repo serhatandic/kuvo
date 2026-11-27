@@ -206,88 +206,6 @@ impl<'a> Resolver<'a> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    #[test]
-    fn own_chats_starters_nested_children_and_old_starts_share_the_correct_bot() {
-        let mut nodes = BTreeMap::from([
-            (
-                "lead".into(),
-                Node {
-                    bot: Some("bot_lead".into()),
-                    name: Some("Lead".into()),
-                    own: true,
-                    ..Default::default()
-                },
-            ),
-            (
-                "lead-child".into(),
-                Node {
-                    parent: Some("lead".into()),
-                    ..Default::default()
-                },
-            ),
-            (
-                "work".into(),
-                Node::from_metadata(
-                    None,
-                    &json!({"kuvo":{"startedBy":"lead","by":{"bot":"bot_lead","name":"Lead"}}}),
-                ),
-            ),
-            (
-                "work-child".into(),
-                Node {
-                    parent: Some("work".into()),
-                    ..Default::default()
-                },
-            ),
-            (
-                "work-grandchild".into(),
-                Node {
-                    parent: Some("work-child".into()),
-                    bot: Some("bot_other".into()),
-                    ..Default::default()
-                },
-            ),
-            (
-                "old-start".into(),
-                Node::from_metadata(None, &json!({"kuvo":{"startedBy":"work"}})),
-            ),
-            (
-                "seat".into(),
-                Node::from_metadata(None, &json!({"kuvo":{"seat":{"bot":"bot_lead"}}})),
-            ),
-            ("alone".into(), Node::default()),
-        ]);
-        nodes.insert(
-            "removed-child".into(),
-            Node {
-                parent: Some("removed-parent".into()),
-                ..Default::default()
-            },
-        );
-        let mut resolve = Resolver::new(&nodes);
-        for (session, root, own) in [
-            ("lead", "lead", true),
-            ("lead-child", "lead", true),
-            ("work", "work", false),
-            ("work-child", "work", false),
-            ("work-grandchild", "work", false),
-            ("old-start", "old-start", false),
-            ("seat", "seat", true),
-        ] {
-            let line = resolve.line(session);
-            assert_eq!(line.root, root);
-            assert_eq!(line.bot.as_deref(), Some("bot_lead"));
-            assert_eq!(line.own, own);
-        }
-        assert!(resolve.line("alone").bot.is_none());
-        assert_eq!(resolve.line("removed-child").root, "removed-parent");
-    }
-}
-
 use rusqlite::{Connection, OptionalExtension, params};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub fn schema(db: &Connection) -> rusqlite::Result<()> {
@@ -414,4 +332,86 @@ pub fn keep_channel(db: &Connection, channel: &str, nodes: &BTreeMap<String, Nod
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn own_chats_starters_nested_children_and_old_starts_share_the_correct_bot() {
+        let mut nodes = BTreeMap::from([
+            (
+                "lead".into(),
+                Node {
+                    bot: Some("bot_lead".into()),
+                    name: Some("Lead".into()),
+                    own: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "lead-child".into(),
+                Node {
+                    parent: Some("lead".into()),
+                    ..Default::default()
+                },
+            ),
+            (
+                "work".into(),
+                Node::from_metadata(
+                    None,
+                    &json!({"kuvo":{"startedBy":"lead","by":{"bot":"bot_lead","name":"Lead"}}}),
+                ),
+            ),
+            (
+                "work-child".into(),
+                Node {
+                    parent: Some("work".into()),
+                    ..Default::default()
+                },
+            ),
+            (
+                "work-grandchild".into(),
+                Node {
+                    parent: Some("work-child".into()),
+                    bot: Some("bot_other".into()),
+                    ..Default::default()
+                },
+            ),
+            (
+                "old-start".into(),
+                Node::from_metadata(None, &json!({"kuvo":{"startedBy":"work"}})),
+            ),
+            (
+                "seat".into(),
+                Node::from_metadata(None, &json!({"kuvo":{"seat":{"bot":"bot_lead"}}})),
+            ),
+            ("alone".into(), Node::default()),
+        ]);
+        nodes.insert(
+            "removed-child".into(),
+            Node {
+                parent: Some("removed-parent".into()),
+                ..Default::default()
+            },
+        );
+        let mut resolve = Resolver::new(&nodes);
+        for (session, root, own) in [
+            ("lead", "lead", true),
+            ("lead-child", "lead", true),
+            ("work", "work", false),
+            ("work-child", "work", false),
+            ("work-grandchild", "work", false),
+            ("old-start", "old-start", false),
+            ("seat", "seat", true),
+        ] {
+            let line = resolve.line(session);
+            assert_eq!(line.root, root);
+            assert_eq!(line.bot.as_deref(), Some("bot_lead"));
+            assert_eq!(line.own, own);
+        }
+        assert!(resolve.line("alone").bot.is_none());
+        assert_eq!(resolve.line("removed-child").root, "removed-parent");
+    }
 }

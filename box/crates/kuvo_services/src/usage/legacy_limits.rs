@@ -46,7 +46,7 @@ impl Cache {
         let mut trails = BTreeMap::new();
         let mut order = vec![];
         for window in old.windows {
-            if window.read > now + 60_000 || window.read < now.saturating_sub(366 * 86400_000) {
+            if window.read > now + 60_000 || window.read < now.saturating_sub(366 * 86_400_000) {
                 continue;
             }
             let key = window.limit_key();

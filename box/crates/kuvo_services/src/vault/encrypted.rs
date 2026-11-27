@@ -64,13 +64,13 @@ impl Encrypted {
         let wrapped = Wrapped {
             v: 1,
             wrapped: crypto::seal(&unlock, Zeroizing::new(store.to_vec()), WRAP_AAD)?,
-            check: STANDARD.encode(&*crypto::hmac(&*unlock, &[CHECK])),
+            check: STANDARD.encode(*crypto::hmac(&*unlock, &[CHECK])),
         };
         let mut text = serde_json::to_vec(&wrapped).expect("wrapped keys serialize");
         text.push(b'\n');
         files::write_secret(&self.folder.join("key.json"), &text)
             .map_err(|error| Error::disk("Couldn't write the vault's wrapped key.", error))?;
-        let result = Secret::new(URL_SAFE_NO_PAD.encode(&*unlock));
+        let result = Secret::new(URL_SAFE_NO_PAD.encode(*unlock));
         self.keys = Some(Keys { store, unlock });
         Ok(result)
     }
@@ -93,7 +93,7 @@ impl Encrypted {
         };
         if !bool::from(
             STANDARD
-                .encode(&*crypto::hmac(&*unlock, &[CHECK]))
+                .encode(*crypto::hmac(&*unlock, &[CHECK]))
                 .as_bytes()
                 .ct_eq(wrapped.check.as_bytes()),
         ) {
@@ -114,12 +114,12 @@ impl Encrypted {
     pub fn unlock_key(&self) -> Option<Secret> {
         self.keys
             .as_ref()
-            .map(|keys| Secret::new(URL_SAFE_NO_PAD.encode(&*keys.unlock)))
+            .map(|keys| Secret::new(URL_SAFE_NO_PAD.encode(*keys.unlock)))
     }
 
     pub fn unlock_proof(&self, tag: &str, nonce: &str) -> Option<String> {
         let keys = self.keys.as_ref()?;
-        Some(URL_SAFE_NO_PAD.encode(&*crypto::hmac(
+        Some(URL_SAFE_NO_PAD.encode(*crypto::hmac(
             &*keys.unlock,
             &[b"kuvo-vault-", tag.as_bytes(), b"\0", nonce.as_bytes()],
         )))

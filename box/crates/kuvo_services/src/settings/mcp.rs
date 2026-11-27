@@ -115,7 +115,7 @@ pub async fn read(ctx: &Context) -> Value {
             v.is_object() && n.as_str() != "kuvo-browser" && !known.integrations.contains_key(*n)
         })
         .collect::<Vec<_>>();
-    entries.sort_by(|(a, _), (b, _)| a.to_lowercase().cmp(&b.to_lowercase()));
+    entries.sort_by_key(|(a, _)| a.to_lowercase());
     let items=entries.into_iter().map(|(name,entry)|{
         let on=entry["disabled"]!=true;
         let server=known.servers.as_ref().and_then(|s|s.iter().find(|s|s["name"]==name.as_str()));

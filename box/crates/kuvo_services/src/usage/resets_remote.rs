@@ -42,18 +42,18 @@ impl Resets {
             } else if ticket.is_none() {
                 return Err(missing("That confirmation has expired: ask again."));
             }
-            if existing.is_none() && (!unasked || !journal.allowed.get(row).is_some_and(|d| !d.on))
+            if existing.is_none()
+                && (!unasked || !journal.allowed.get(row).is_some_and(|d| !d.on))
+                && let Some(i) = overlap(journal, row, Some(via), entered)
             {
-                if let Some(i) = overlap(journal, row, Some(via), entered) {
-                    let mut changed = journal.clone();
-                    let kept = &mut changed.spends[i];
-                    attach_alias(kept, confirm);
-                    let outcome = kept.outcome.unwrap_or(Outcome::Unknown);
-                    let until = kept.until;
-                    self.save(&changed)?;
-                    *journal = changed;
-                    return Ok(self.done_with(row, outcome, false, until));
-                }
+                let mut changed = journal.clone();
+                let kept = &mut changed.spends[i];
+                attach_alias(kept, confirm);
+                let outcome = kept.outcome.unwrap_or(Outcome::Unknown);
+                let until = kept.until;
+                self.save(&changed)?;
+                *journal = changed;
+                return Ok(self.done_with(row, outcome, false, until));
             }
             let open = existing.or_else(|| {
                 journal.spends.iter().rposition(|s| {
@@ -212,15 +212,14 @@ impl Resets {
         (sent, result)
     }
     pub fn take_answer(&self, from: &str, answer: RemoteAnswer) {
-        if valid_id(&answer.id) {
-            if let Some(send) = self
+        if valid_id(&answer.id)
+            && let Some(send) = self
                 .pending
                 .lock()
                 .expect("reset answers")
                 .remove(&(from.to_owned(), answer.id.clone()))
-            {
-                let _ = send.send(answer);
-            }
+        {
+            let _ = send.send(answer);
         }
     }
     pub async fn take_decision(&self, from: &str, decision: RemoteDecision) -> Answer<()> {
@@ -299,20 +298,21 @@ impl Resets {
                     s.row == ask.row && (s.id == key || s.also.iter().any(|id| id == &key))
                 })
             });
-            if known && !ask.unasked {
-                if let Ok(journal) = inner.journal.as_mut() {
-                    let mut changed = journal.clone();
-                    if let Some(spend) = changed.spends.iter_mut().find(|s| {
-                        s.row == ask.row
-                            && (s.id == key || s.also.iter().any(|id| id == &key))
-                            && s.unasked
-                    }) {
-                        spend.unasked = false;
-                        if self.save(&changed).is_err() {
-                            return failed("Couldn't keep the confirmed reset request.");
-                        }
-                        *journal = changed;
+            if known
+                && !ask.unasked
+                && let Ok(journal) = inner.journal.as_mut()
+            {
+                let mut changed = journal.clone();
+                if let Some(spend) = changed.spends.iter_mut().find(|s| {
+                    s.row == ask.row
+                        && (s.id == key || s.also.iter().any(|id| id == &key))
+                        && s.unasked
+                }) {
+                    spend.unasked = false;
+                    if self.save(&changed).is_err() {
+                        return failed("Couldn't keep the confirmed reset request.");
                     }
+                    *journal = changed;
                 }
             }
             let already = inner.journal.as_ref().is_ok_and(|j| {

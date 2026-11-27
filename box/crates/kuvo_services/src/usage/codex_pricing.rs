@@ -91,9 +91,7 @@ fn cost(rates: Rates, model: &str, counts: &Counts, fast: bool, ultrafast: bool)
     } else if fast || ultrafast {
         if matches!(base, "gpt-5.5" | "gpt-5.5-pro") {
             2.5
-        } else if long(base).is_some() {
-            2.
-        } else if rates.fast == 1. {
+        } else if long(base).is_some() || rates.fast == 1. {
             2.
         } else {
             rates.fast

@@ -203,7 +203,7 @@ impl Trail {
             return None;
         }
         let rate = (latest.used - first.used) / (latest.at - first.at) as f64;
-        if !(rate > 0.) {
+        if rate.is_nan() || rate <= 0. {
             return Some(CardPrediction::Lasts);
         }
         let out = latest.at as f64 + (1. - latest.used) / rate;
@@ -604,14 +604,13 @@ impl Trail {
                     self.fired.remove(&m);
                 }
             }
-            if theirs >= ours {
-                if let Some(at) = other.rearmed.get(&m) {
-                    if self.rearmed.get(&m).is_none_or(|ours| at > ours) {
-                        self.rearmed.insert(m, *at);
-                        if !other.fired.contains(&m) {
-                            self.fired.remove(&m);
-                        }
-                    }
+            if theirs >= ours
+                && let Some(at) = other.rearmed.get(&m)
+                && self.rearmed.get(&m).is_none_or(|ours| at > ours)
+            {
+                self.rearmed.insert(m, *at);
+                if !other.fired.contains(&m) {
+                    self.fired.remove(&m);
                 }
             }
             if theirs == ours && other.fired.contains(&m) && !self.rearmed.contains_key(&m) {
@@ -630,20 +629,18 @@ impl Trail {
         if window.used < 0.9
             && self.projected()
             && !self.fired.contains(&Milestone::UnderTenPercent)
-        {
-            if let Some(first) = self
+            && let Some(first) = self
                 .samples
                 .iter()
                 .find(|s| s.at >= window.read.saturating_sub(stretch) && s.at < window.read)
-            {
-                let slope = (window.used - first.used) / (window.read - first.at) as f64;
-                if slope > 0.0 {
-                    let crossing = window
-                        .read
-                        .saturating_add(((0.9 - window.used) / slope).ceil() as u64);
-                    if crossing > window.read && crossing < reset {
-                        due = due.min(crossing);
-                    }
+        {
+            let slope = (window.used - first.used) / (window.read - first.at) as f64;
+            if slope > 0.0 {
+                let crossing = window
+                    .read
+                    .saturating_add(((0.9 - window.used) / slope).ceil() as u64);
+                if crossing > window.read && crossing < reset {
+                    due = due.min(crossing);
                 }
             }
         }

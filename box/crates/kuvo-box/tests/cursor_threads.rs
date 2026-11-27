@@ -370,11 +370,12 @@ fn run_cursor_holder_scenario() {
             assert_eq!(records.len(), 1);
             let note = records[0].turns().unwrap().into_values().next().unwrap();
 
+            let state = sink_a.state.lock().unwrap().clone();
             let thread_b = agent_b
                 .open_thread(SessionContext {
                     session_id: SESSION.into(),
                     directory: workdir.clone(),
-                    state: sink_a.state.lock().unwrap().clone(),
+                    state,
                     background: Default::default(),
                     own_turns: Default::default(),
                 })
@@ -515,11 +516,12 @@ fn run_cursor_holder_scenario() {
 
             // Next message starts a fresh worker and succeeds (no "recovered turn" error).
             fs::write(gate.join("go-1"), "").unwrap(); // fresh worker starts at run 1
+            let state = sink_a.state.lock().unwrap().clone();
             let thread_c = agent_c
                 .open_thread(SessionContext {
                     session_id: SESSION.into(),
                     directory: workdir.clone(),
-                    state: sink_a.state.lock().unwrap().clone(),
+                    state,
                     background: Default::default(),
                     own_turns: Default::default(),
                 })

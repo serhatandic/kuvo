@@ -116,7 +116,9 @@ impl Service {
                 let mut db = self.open()?;
                 let key = key_of(&path);
                 let checkpoint = get(&db, &key)?
-                    .and_then(|v| serde_json::from_value::<super::super::engine_index::Checkpoint>(v).ok())
+                    .and_then(|v| {
+                        serde_json::from_value::<super::super::engine_index::Checkpoint>(v).ok()
+                    })
                     .unwrap_or_default();
                 let tx = db.transaction()?;
                 let mut seq = get(&tx, "sequence")?.and_then(|v| v.as_u64()).unwrap_or(0);
@@ -159,7 +161,13 @@ impl Service {
                         .collect::<BTreeMap<_, _>>();
                     lineage::keep_channel(&tx, &key, &nodes)?;
                     lineage::take(&tx, 0, &nodes, &bots, &mut seq, force_headers)?;
-                    super::super::engine_codex_history::source(&tx, &key, next.sign_in, now, &place)?;
+                    super::super::engine_codex_history::source(
+                        &tx,
+                        &key,
+                        next.sign_in,
+                        now,
+                        &place,
+                    )?;
                     super::super::engine_hosted_history::source(
                         &tx,
                         &key,
@@ -197,6 +205,7 @@ impl Service {
         self.changed_index();
         Ok(())
     }
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn accept_engine(
         &self,
         db: &Connection,
@@ -236,10 +245,10 @@ impl Service {
             .unwrap_or_else(|| format!("{computer}/{provider}"));
         let key = hash(&json!(["engine", record.session, record.call]));
         let mut body = json!({"key":key,"at":at,"session":record.session,"call":record.call,"computer":computer,"provider":provider,"account":account});
-        if let Some(s) = saved {
-            if let Some(title) = &s.title {
-                body["title"] = json!(title);
-            }
+        if let Some(s) = saved
+            && let Some(title) = &s.title
+        {
+            body["title"] = json!(title);
         }
         if line.root != record.session {
             body["root"] = json!(line.root);

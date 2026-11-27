@@ -211,11 +211,11 @@ impl Service {
             .into_iter()
             .map(|(key, bot)| (bot.session, key))
             .collect::<BTreeMap<_, _>>();
-        if let Some(directory) = &self.directory {
-            if let Some(bots) = directory.view().local.bots.as_ref() {
-                for bot in bots.values() {
-                    homes.insert(bot.session.clone(), self.own_key().to_owned());
-                }
+        if let Some(directory) = &self.directory
+            && let Some(bots) = directory.view().local.bots.as_ref()
+        {
+            for bot in bots.values() {
+                homes.insert(bot.session.clone(), self.own_key().to_owned());
             }
         }
         homes
@@ -269,7 +269,10 @@ impl Service {
                 delay.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 loop {
                     tokio::select! {
-                        change=clients.changed()=>{if change.is_err(){return;}if *clients.borrow()==0{break;}},
+                        change=clients.changed()=>{
+                            if change.is_err(){return;}
+                            if *clients.borrow()==0{break;}
+                        },
                         _=delay.tick()=>{if *clients.borrow()==0{break;}service.refresh_cursor().await;}
                     }
                 }

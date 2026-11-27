@@ -324,10 +324,10 @@ fn reconcile_notice_pins(
         let (_, pin) = facts
             .entry(fact.id.clone())
             .or_insert_with(|| (fact.row.clone(), None));
-        if let Some(given) = &fact.forwarder {
-            if pin.as_ref().is_none_or(|old| given < old) {
-                *pin = Some(given.clone());
-            }
+        if let Some(given) = &fact.forwarder
+            && pin.as_ref().is_none_or(|old| given < old)
+        {
+            *pin = Some(given.clone());
         }
     }
     for (row, pin) in facts.values_mut() {

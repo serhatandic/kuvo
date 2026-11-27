@@ -101,10 +101,10 @@ impl ToolServer {
         let mut note = self.definitions.instructions.clone();
         if vault.is_empty() {
             tools.retain(|t| t["name"] != "browser_fill");
-            if let Some(sign_in) = tools.iter_mut().find(|t| t["name"] == "browser_sign_in") {
-                if let Some(fields) = sign_in["inputSchema"]["properties"].as_object_mut() {
-                    fields.remove("item");
-                }
+            if let Some(sign_in) = tools.iter_mut().find(|t| t["name"] == "browser_sign_in")
+                && let Some(fields) = sign_in["inputSchema"]["properties"].as_object_mut()
+            {
+                fields.remove("item");
             }
         } else {
             note.push_str(&self.definitions.vault_instructions);

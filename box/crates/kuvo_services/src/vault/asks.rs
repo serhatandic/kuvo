@@ -130,10 +130,11 @@ impl Book {
         }
         question.id = new_id("q_")?;
         question.at = millis();
-        for value in [&mut question.why, &mut question.need] {
-            if let Some(value) = value {
-                *value = one_line(value, 300);
-            }
+        for value in [&mut question.why, &mut question.need]
+            .into_iter()
+            .flatten()
+        {
+            *value = one_line(value, 300);
         }
         let waiting = Waiting {
             book: self.clone(),

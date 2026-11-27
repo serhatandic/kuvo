@@ -527,10 +527,10 @@ impl Installer {
     }
     async fn ask(&self, ask: Ask) -> Status {
         let (reply, answer) = oneshot::channel();
-        if self.requests.send(Request { ask, reply }).await.is_ok() {
-            if let Ok(status) = answer.await {
-                return status;
-            }
+        if self.requests.send(Request { ask, reply }).await.is_ok()
+            && let Ok(status) = answer.await
+        {
+            return status;
         }
         self.status.borrow().clone()
     }

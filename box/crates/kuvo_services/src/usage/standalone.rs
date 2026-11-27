@@ -444,10 +444,10 @@ impl Readers {
                 let Ok(id) = entry.file_name().into_string() else {
                     continue;
                 };
-                if !ids.contains(&id) {
-                    if let Err(error) = Refusals::default().clear(&root, &id) {
-                        eprintln!("Couldn't prune Antigravity's refusal record: {error}");
-                    }
+                if !ids.contains(&id)
+                    && let Err(error) = Refusals::default().clear(&root, &id)
+                {
+                    eprintln!("Couldn't prune Antigravity's refusal record: {error}");
                 }
             }
         })
@@ -728,6 +728,7 @@ fn percent(
         at,
     )
 }
+#[allow(clippy::too_many_arguments)]
 fn meter(
     id: &str,
     label: &str,

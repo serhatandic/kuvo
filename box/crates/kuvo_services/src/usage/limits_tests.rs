@@ -209,8 +209,10 @@ mod notice_and_peer_tests {
         );
         let scratch = tempfile::tempdir().unwrap();
         let file = scratch.path().join("peers.json");
-        let mut book = Book::default();
-        book.scope = Some("set_fixture".into());
+        let mut book = Book {
+            scope: Some("set_fixture".into()),
+            ..Book::default()
+        };
         book.groups.insert("account".into(), agreed);
         book.store(&file).unwrap();
         let kept = Book::read(&file).unwrap();

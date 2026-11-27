@@ -268,19 +268,19 @@ fn preserving(name: &str, mut value: Value, previous: &Value, knows: &Value) -> 
                 ),
             );
         }
-        if name == "layout" {
-            if let (Some(order), Some(was)) = (
+        if name == "layout"
+            && let (Some(order), Some(was)) = (
                 fields.get_mut("metricOrder").and_then(Value::as_object_mut),
                 previous["metricOrder"].as_object(),
-            ) {
-                for (card, items) in was {
-                    let next = if !cards.contains(&json!(card)) && !order.contains_key(card) {
-                        items.clone()
-                    } else {
-                        put_back(order.get(card).unwrap_or(&Value::Null), items, meters)
-                    };
-                    order.insert(card.clone(), next);
-                }
+            )
+        {
+            for (card, items) in was {
+                let next = if !cards.contains(&json!(card)) && !order.contains_key(card) {
+                    items.clone()
+                } else {
+                    put_back(order.get(card).unwrap_or(&Value::Null), items, meters)
+                };
+                order.insert(card.clone(), next);
             }
         }
     }

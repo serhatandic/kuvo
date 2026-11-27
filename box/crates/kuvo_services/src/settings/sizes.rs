@@ -232,7 +232,7 @@ async fn measure_sizes(home: &Path) -> io::Result<Sizes> {
             })
         })
         .collect::<Vec<_>>();
-    folders.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    folders.sort_by_key(|folder| std::cmp::Reverse(folder.bytes));
     let remainder = other.saturating_sub(folders.iter().map(|f| f.bytes).sum::<u64>());
     if remainder > 0 {
         folders.push(Folder {
