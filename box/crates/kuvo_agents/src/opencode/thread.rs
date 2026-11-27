@@ -659,6 +659,11 @@ impl Listener {
             .or_else(|| data["form"]["sessionID"].as_str())
             .unwrap_or("");
         let ours = session == self.native;
+        // (Its title is the conversation's, not the turn's: `titles` takes it whenever it comes.
+        // A subagent's comes only in its turn, as the rest of it.)
+        if ours && event.kind == Kind::Renamed {
+            return Ok(None);
+        }
         let child = self.children.contains_key(session) || self.pending_children.contains(session);
         match event.kind {
             Kind::SessionCreated if data["parentID"].as_str() == Some(&self.native) => {

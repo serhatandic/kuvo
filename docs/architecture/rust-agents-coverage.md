@@ -1259,9 +1259,13 @@ stand-in model (`opencode-model.mjs`).
 - **Usage counted once.** OpenCode keeps its turns in its database, which usage reads, so its
   agent's transcripts aren't counted again (`insights.rs`). The case failed on the old code (two
   calls, 220 tokens, against the reference's one call and 110).
-- **Title and tokens.** OpenCode titles its own sessions. As a turn ends, a conversation still
-  without a title takes it from `session/list` (placeholders aside). A turn's tokens are the
-  prompt answer's `usage` (`Flavour::answers_usage`), not how full the context is.
+- **Title and tokens.** OpenCode titles its own sessions. A title belongs to the conversation,
+  not the turn: the one server's `session.renamed` gives it to a conversation still without one
+  whenever it comes, turn or no turn (`opencode/titles.rs`). As a turn ends, the title is also
+  read from OpenCode's session, in case the event went unheard (placeholders aside). On native
+  Windows the title came after the turn's end; the turn's listener had stopped, so it was dropped.
+  The late-title case failed on the old code. A turn's tokens are the prompt answer's `usage`
+  (`Flavour::answers_usage`), not how full the context is.
 - **Light.** The app opened with no OpenCode conversation starts no OpenCode. Measured on debug
   builds, on a home holding a copy of this Mac's OpenCode database, after the app's opening
   requests (picker, conversation lists, accounts, feeds):
@@ -1290,6 +1294,7 @@ stand-in model (`opencode-model.mjs`).
 | Its wake-ups are its own: set by its tools or from the app, and Wake Up Now reaches it | yes | |
 | Its usage is counted once | yes | |
 | It's titled as OpenCode titles it, and its turn's tokens are what the model said | yes | |
+| A title OpenCode gives after its turn ended is the conversation's | yes | the stand-in holds the title until the turn is over |
 | Where OpenCode never ran, the picker offers it as an agent not yet listed | Rust only | the reference starts OpenCode to list |
 | Once a conversation ran, the picker and its accounts list what OpenCode offered it | Rust only | as above |
 
