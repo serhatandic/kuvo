@@ -1546,12 +1546,21 @@ mod live {
             }
 
             fn open(&self, request: &Request, hold: &dyn Fn(Closer) -> bool) -> kuvo_box::Result<Stream> {
-                let (read, write) = UnixStream::pair().unwrap();
-                let shutdown = read.try_clone().unwrap();
-                let closer = Closer::new(move || { let _ = shutdown.shutdown(std::net::Shutdown::Both); });
-                let ready = hold(closer.clone()).then(|| (self.writers.clone(), request.path.clone(), write));
-                let reader = Box::new(BufReader::new(Listening { read, ready }));
-                Ok(Stream { status: 200, content_type: Some("text/event-stream".into()), reader, closer })
+                let writers = self.writers.clone();
+                let stream = move |request: &Request, hold: &dyn Fn(Closer) -> bool| -> kuvo_box::Result<Stream> {
+                    let (read, write) = UnixStream::pair().unwrap();
+                    let shutdown = read.try_clone().unwrap();
+                    let closer = Closer::new(move || { let _ = shutdown.shutdown(std::net::Shutdown::Both); });
+                    let ready = hold(closer.clone()).then(|| (writers.clone(), request.path.clone(), write));
+                    let reader = Box::new(BufReader::new(Listening { read, ready }));
+                    Ok(Stream { status: 200, content_type: Some("text/event-stream".into()), reader, closer })
+                };
+                // The one line (`kuvo/line`) carries each event stream, as a box's does.
+                let stream = std::sync::Arc::new(stream);
+                if let Some(line) = kuvo_box::line::by_routes::open(request, hold, stream.clone()) {
+                    return line;
+                }
+                stream(request, hold)
             }
 
             fn streams(&self) -> bool { true }

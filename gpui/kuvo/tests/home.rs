@@ -80,7 +80,10 @@ fn one_window_shows_every_computers_sessions_and_a_message_to_another_goes_to_it
     let sent = devbox.seen_at("POST", "kuvo/sessions/ses_releases/send");
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].body.clone().unwrap()["words"], json!("Ship the rounding fix first."));
-    assert!(stand_in.seen().iter().all(|seen| !seen.path.contains("ses_releases/")), "nothing of it was asked of this computer's box");
+    // This computer's box only said where it runs and passed devbox's answers on (`location`,
+    // `peer-session`): nothing written there went to it.
+    let asked_here: Vec<_> = stand_in.seen().into_iter().filter(|seen| seen.path.contains("ses_releases")).collect();
+    assert!(asked_here.iter().all(|seen| seen.method == "GET" && (seen.path == "kuvo/sessions/ses_releases/location" || seen.path.starts_with("kuvo/peer-session/key_devbox/ses_releases/"))), "nothing of it was sent to this computer's box: {:?}", asked_here.iter().map(|seen| format!("{} {}", seen.method, seen.path)).collect::<Vec<_>>());
 }
 
 #[gpui::test]
