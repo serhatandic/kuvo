@@ -314,6 +314,12 @@ export function agentsOn(home, env) {
       const prompt = turn && agents.sent("session/prompt").find((message) => message.params.prompt.some((part) => part.text?.includes(turn.token)));
       return Boolean(prompt) && agents.sent("session/cancel").some((message) => message.params.sessionId === prompt.params.sessionId);
     },
+    /** How many times `id`'s held turn was told to stop. */
+    cancels(id) {
+      const turn = turns.get(id);
+      const prompt = turn && agents.sent("session/prompt").find((message) => message.params.prompt.some((part) => part.text?.includes(turn.token)));
+      return prompt ? agents.sent("session/cancel").filter((message) => message.params.sessionId === prompt.params.sessionId).length : 0;
+    },
     started: () => agents.heard().filter((line) => line.argv && line.argv[0] !== "models"),
     /** The conversation's rows as `listener` shows them, oldest first. */
     rows: (listener, id) => transcript(listener, `kuvo/agents/api/session/${id}`),
