@@ -668,7 +668,7 @@ export function contract({ box: as, root: folder, files }) {
             assert.equal(Object.keys(step.given).length, 1, `${where}: one fixture a step, so both runners give them in the same order`);
             assert.ok(fixtures[Object.keys(step.given)[0]], `${where}: no fixture “${Object.keys(step.given)[0]}”`);
           }
-          if (step.engineGot) only(Object.keys(step), ["engineGot", "only", "why"], where);
+          if (step.engineGot) only(Object.keys(step), ["engineGot", "only", "why", "rust"], where);
           if (step.send) {
             only(Object.keys(step), ["send", "body", "expect", "save", "only", "why"], where);
             assert.match(step.send, /^[A-Za-z]+ \S+$/, `${where}: send is "METHOD path"`);
