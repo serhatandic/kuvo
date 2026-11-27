@@ -1158,7 +1158,9 @@ test("a project file change refiles the saved inventory", { timeout: 45000 }, as
   const before = await until(async () => {
     const reply = await request(record, "GET", "kuvo/sessions/list", undefined, desktop);
     const found = reply.json?.sessions?.[session];
-    return found?.project === tree && reply.json;
+    // (A folder no project holds is a chat's until one does; the frozen reference made it a project of its own.)
+    const unheld = boxBinary().typescript ? found?.project === tree : found?.kind === "chat" && found.project === undefined;
+    return unheld && reply.json;
   }, "the initial project filing", 20000, 100);
   write(projects + ".next", list([tree]));
   fs.renameSync(projects + ".next", projects);
