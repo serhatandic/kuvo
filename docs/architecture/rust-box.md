@@ -349,7 +349,8 @@ resident's own version.
     while these betas can still return. Keep its pack at its signed URL so the main computer can
     fetch it for the returning computers.
   - Before the first start, the Rust box copies the whole `~/.kuvo-code` into
-    `~/.kuvo-code/backups/before-rust`, kept until the user says to delete it.
+    `~/.kuvo-code/backups/before-rust`, kept until the user says to delete it. Outside a Mac
+    most of it is copied while the beta still runs, then only what changed once it stops.
   - It reads the TypeScript beta's home in place, rewriting only what differs from its own layout.
   - All four are prepared, then switched together by the normal fleet update. A computer that's
     off updates when it comes back, before it rejoins.
