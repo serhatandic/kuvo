@@ -708,6 +708,8 @@ export async function update({ now = false, from, phase, expected, keys = UPDATE
     if (rust) {
       fs.renameSync(path.join(stage, "files", "box.json"), path.join(verified, "box.json"));
       writeDurablePrivate(path.join(verified, "boxes.json"), released, verified);
+      // (Its pack too, where the Rust box keeps its own: what it hands your other computers.)
+      writeDurablePrivate(path.join(verified, "pack"), pack, verified);
     }
     await stageVersion(K, verified, target, receipt, rust);
 

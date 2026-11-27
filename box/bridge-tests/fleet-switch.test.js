@@ -642,6 +642,20 @@ async function onCompatibility(nodes, hosted, tell) {
   }
   return { compatibility, rust };
 }
+// As the resident takes a pack: checked off its request loop, the round followed again once it's checked.
+const residentPack = node => call(node, `
+  box.setKeepsList(true);
+  let start;
+  const prepared = new Promise(resolve => { start = resolve; });
+  const options = { ...opts, start(options) { start(options); return true; }, send() { throw new Error("asked a peer"); } };
+  const held = box.watchHeld(() => box.followPeers(options));
+  box.followPeers(options);
+  const staging = await Promise.race([prepared, new Promise((_, reject) =>
+    setTimeout(() => reject(new Error("No pack acquired")), 10000).unref())]);
+  held.close();
+  box.setKeepsList(false);
+  return await box.update({ ...staging, ...opts });
+`);
 const onRust = (node, rust) => fs.readlinkSync(path.join(node.root, "bin")) === `versions/${RUST}-${rust.ref.sha256.slice(0, 12)}/bin`;
 const startsNothing = node => call(node, `
   let started = null, asked = null;
@@ -658,16 +672,20 @@ test("the deployed beta's compatibility pack goes on to Rust in the same offer, 
   tell(member, main, { kuvo: RUST, installedSha256: compatibility.ref.sha256 });
   assert.deepEqual(await startsNothing(member), { started: null, asked: null, staged: null });
 
-  // The main takes its pack from the signed address, prepares it and switches, nothing pressed.
-  const prepared = await getPack(main);
+  // The main takes its pack from the signed address, once, prepares it and switches, nothing pressed.
+  const prepared = await residentPack(main);
   assert.equal(prepared.result, "waiting", prepared.message);
+  assert.deepEqual(hosted.hits.filter(hit => hit === "/" + rust.name), ["/" + rust.name]);
   assert.deepEqual((await facts(main)).staged, rust.ref);
   tell(main, member, await facts(member));
   const switched = await activate(main, rust);
   assert.equal(switched.result, "updated", switched.message);
   commit(main);
   assert.ok(onRust(main, rust));
-  assert.equal(read(path.join(main.root, fs.readlinkSync(path.join(main.root, "bin")), "..", "box.json")).launch, "rust");
+  const folder = path.join(main.root, fs.readlinkSync(path.join(main.root, "bin")), "..");
+  assert.equal(read(path.join(folder, "box.json")).launch, "rust");
+  // (Kept where the Rust box hands its pack to your other computers, and mirrors theirs beside it.)
+  assert.ok(fs.readFileSync(path.join(folder, "pack")).equals(rust.pack));
 
   // Its member then takes its own from the main (the address unreachable there) and switches.
   hosted.unplug(rust);

@@ -249,6 +249,7 @@ export { noteTrialEnded } from "./updates/update";
 export { consumeFleetRetry, fleetSummary, peerFleetUpdate, localFleetUpdate, requestFleetRetry } from "./updates/progress";
 export { requestedRetry } from "./updates/attempt";
 export { askMainToCheck, consumeFleetCheck, fleetFacts, fleetWith, followPeers, forgetFleet, heldRelease, keepRelease, newestHeld, pullUnderWay, takeReleaseMail, watchHeld } from "./updates/fleet";
+export { setKeepsList } from "./server/resident-state";
 export { UPDATE_KEYS, agentsWorking, boxVersion, dropOldBackups, checkDrift, confirmUpdate, isUpdating, newerVersion, noteLauncher, receiveRelease, releaseRound, requestUpdateNow, startUpdate, update, updateStatus, updatesBlocked, verifyBoxes, versionOrder } from "./updates/update";
 export { activationAllowed, fleetTarget, STAGE_WAIT } from "./updates/fleet";
 export { keepLegacyRelease } from "./updates/keep";
