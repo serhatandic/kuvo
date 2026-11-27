@@ -1,0 +1,174 @@
+//! Keeping the store within its budget: clearing, settling, compacting and loading its journal.
+use super::*;
+
+impl StoreInner {
+    pub(super) fn set_budget(&mut self, bytes: u64, confirmed: bool) -> Result<Option<String>, StoreError> {
+        let older = self.storage().older;
+        if bytes < older && !confirmed { return Ok(Some(budget_confirmation(older).body)); }
+        let mut settings = read_settings(&self.root)?;
+        settings.insert("budget".to_owned(), Value::from(bytes));
+        let encoded = serde_json::to_string(&ARTIFACT_SETTINGS_FORMAT.encode(settings)).map_err(io::Error::other)?;
+        let (target, tmp) = (self.root.join("settings.json"), self.root.join("settings.json.new"));
+        fs::write(&tmp, encoded)?;
+        fs::rename(&tmp, &target)?;
+        self.chosen_budget = Some(bytes);
+        self.settle();
+        Ok(None)
+    }
+
+    pub(super) fn clear_older(&mut self, before: Option<&str>) -> usize {
+        self.prunable().into_iter()
+            .filter(|(_, _, at, _)| before.is_none_or(|b| at.as_str() < b))
+            .filter(|(id, n, _, _)| self.clear_version(id, *n, NoCopy::Cleared))
+            .count()
+    }
+
+    pub(super) fn clear_version(&mut self, id: &str, n: u64, reason: NoCopy) -> bool {
+        let Some(mut artifact) = self.artifacts.get(id) else { return false };
+        let Some(version) = artifact.versions.iter_mut().find(|v| v.n == n) else { return false };
+        version.kept = false;
+        version.reason = Some(reason);
+        let (hash, size, snap) = (version.hash.clone(), version.size, version.clone());
+        if let Some(hash) = hash { self.use_copy(&hash, size, -1); }
+        let _ = self.write_entry(&artifact, Some(&snap));
+        self.told(artifact);
+        true
+    }
+
+    pub(super) fn settle(&mut self) {
+        let budget = self.budget();
+        if self.copy_bytes <= budget { return; }
+        let prunable = self.prunable();
+        let mut older: u64 = prunable.iter().map(|(_, _, _, s)| *s).sum();
+        for (id, n, _, size) in prunable {
+            if older <= budget { break; }
+            self.clear_version(&id, n, NoCopy::Cleared);
+            older = older.saturating_sub(size);
+        }
+    }
+
+    pub(super) fn compact(&mut self, months: &[String]) {
+        let (file, tmp) = (self.root.join("log/0000-00.jsonl"), self.root.join("log/0000-00.jsonl.new"));
+        let res = (|| -> io::Result<()> {
+            let mut out = File::create(&tmp)?;
+            let mut lines = 0usize;
+            for artifact in self.artifacts.values(&Scope::default(), false) {
+                if artifact.versions.is_empty() {
+                    writeln!(out, "{}", encode_journal_line(&artifact.header, None)?)?;
+                    lines += 1;
+                } else {
+                    for version in &artifact.versions {
+                        writeln!(out, "{}", encode_journal_line(&artifact.header, Some(version))?)?;
+                        lines += 1;
+                    }
+                }
+            }
+            out.flush()?;
+            drop(out);
+            fs::rename(&tmp, &file)?;
+            for month in months.iter().filter(|m| m.as_str() != "0000-00.jsonl") {
+                let _ = fs::remove_file(self.root.join("log").join(month));
+            }
+            self.artifacts.compacted(lines)
+        })();
+        if res.is_err() { let _ = fs::remove_file(&tmp); }
+    }
+
+    pub(super) fn load(&mut self, shown: &[ShownCitation]) -> Result<(), StoreError> {
+        let months = self.artifacts.months();
+        let root = self.root.clone();
+        let lines = self.artifacts.load(|index| -> Result<usize, StoreError> {
+            let mut total_lines = 0usize;
+            for month in &months {
+                for each in BufReader::new(File::open(root.join("log").join(month))?).lines() {
+                    let each = each?;
+                    if each.is_empty() { continue; }
+                    total_lines += 1;
+                    let Ok(saved) = serde_json::from_str::<Value>(&each) else { continue };
+                    if !saved.is_object() { continue; }
+                    let decoded = ARTIFACT_INDEX_FORMAT.decode(saved)?;
+                    let Ok(line) = serde_json::from_value::<JournalLine>(Value::Object(decoded.fields)) else { continue };
+                    if line.a.id.is_empty() { continue; }
+                    let mut artifact = match index.get(&line.a.id) {
+                        Some(mut existing) => { existing.header = line.a; existing }
+                        None => Artifact::from_header(line.a, Vec::new()),
+                    };
+                    if let Some(version) = line.v {
+                        match artifact.versions.iter().position(|v| v.n >= version.n) {
+                            Some(pos) if artifact.versions[pos].n == version.n => artifact.versions[pos] = version,
+                            Some(pos) => artifact.versions.insert(pos, version),
+                            None => artifact.versions.push(version),
+                        }
+                    }
+                    index.put(&artifact)?;
+                }
+            }
+            Ok(total_lines)
+        })?;
+
+        let mut marked = HashSet::new();
+        for citation in shown {
+            let Some(mut artifact) = self.artifacts.get(&ArtifactStore::id_of(&citation.path)) else { continue };
+            let when = Timestamp::from_millisecond(citation.at_ms).map(stamp).unwrap_or_else(|_| stamp(self.now()));
+            if artifact.shown.as_deref().is_some_and(|e| e >= when.as_str()) { continue; }
+            artifact.shown = Some(when);
+            marked.insert(artifact.id.clone());
+            self.artifacts.put(&artifact)?;
+        }
+
+        let (mut dropped, mut any, mut after, mut versions_count, mut copy_uses) =
+            (HashSet::new(), false, String::new(), 0usize, Vec::new());
+        loop {
+            let batch = self.artifacts.page(&after);
+            let Some((last_id, _)) = batch.last() else { break };
+            after = last_id.clone();
+            let root_ref = &self.root;
+            self.artifacts.update::<(), io::Error>(|index| {
+                for (id, body) in &batch {
+                    let Ok(mut artifact) = serde_json::from_str::<Artifact>(body) else { continue };
+                    if let Some(project) = artifact.where_.project.as_deref()
+                        && artifact.where_.bots.is_empty() && artifact.pinned.is_none() && artifact.shown.is_none()
+                        && in_scratch(&artifact.path, project)
+                        && artifact.versions.iter().all(|v| !v.via.is_empty() && v.via.iter().all(|via| via == "shell"))
+                    {
+                        index.drop_id(id)?;
+                        any = true;
+                        for v in &artifact.versions {
+                            if let Some(h) = v.hash.as_ref().filter(|h| h.starts_with("sha256:")) { dropped.insert(h.clone()); }
+                        }
+                        continue;
+                    }
+                    versions_count += artifact.versions.len() + 1;
+                    let mime = type_of(&artifact.path, artifact.kind == Kind::File || artifact.mime == "application/octet-stream");
+                    let mut modified = artifact.mime != mime;
+                    artifact.mime = mime.to_owned();
+                    for version in &mut artifact.versions {
+                        if !version.kept { continue; }
+                        let Some(hash) = &version.hash else { continue };
+                        let hex = hash.strip_prefix("sha256:").unwrap_or(hash);
+                        if root_ref.join("copies").join(&hex[..hex.len().min(2)]).join(hex).exists() {
+                            copy_uses.push((hash.clone(), version.size));
+                        } else {
+                            version.kept = false;
+                            modified = true;
+                        }
+                    }
+                    if modified { index.put(&artifact)?; }
+                }
+                Ok(())
+            })?;
+        }
+        for (hash, size) in copy_uses { self.use_copy(&hash, size, 1); }
+        if any || (lines > 1000 && lines > versions_count * 2) {
+            self.compact(&months);
+        } else {
+            for id in marked {
+                if let Some(artifact) = self.artifacts.get(&id) { let _ = self.write_entry(&artifact, None); }
+            }
+        }
+        for hash in dropped {
+            if !self.copies.contains_key(&hash) { let _ = fs::remove_file(self.copy_path(&hash)); }
+        }
+        Ok(())
+    }
+}
