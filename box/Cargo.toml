@@ -29,9 +29,12 @@ unsafe_op_in_unsafe_fn = "deny"
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
 
+# Sized for the binary budget: about half the size of opt-level 3 with thin LTO, with the same
+# start-up, idle memory and conformance times (row 9.0). Unwinding stays: supervision needs it.
 [profile.release]
-opt-level = 3
-lto = "thin"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
 strip = "symbols"
 
 # Release packs are hashed and unpacked in debug test runs too; at debug speed a
