@@ -265,11 +265,21 @@ pub trait AgentSessionSource: Send + Sync {
     }
 }
 
+/// The coding agents' conversations, attached once and seen by every handle to the engine.
+#[derive(Clone, Default)]
+pub(crate) struct Attached(Arc<std::sync::OnceLock<Arc<dyn AgentSessionSource>>>);
+
+impl Attached {
+    pub(crate) fn get(&self) -> Option<&Arc<dyn AgentSessionSource>> {
+        self.0.get()
+    }
+}
+
 impl crate::Engine {
-    pub fn with_agent_sessions(mut self, source: Arc<dyn AgentSessionSource>) -> Self {
+    pub fn with_agent_sessions(self, source: Arc<dyn AgentSessionSource>) -> Self {
         let events = source.events();
         let _ = self.queues.agents.set(source.clone());
-        self.agent_sessions = Some(source);
+        let _ = self.agent_sessions.0.set(source);
         if let Some(events) = events {
             crate::queue::follow_agents(self.clone(), events);
         }
@@ -278,12 +288,12 @@ impl crate::Engine {
 
     /// The resident's coding-agent session port, shared by its group seats.
     pub fn agent_source(&self) -> Option<Arc<dyn AgentSessionSource>> {
-        self.agent_sessions.clone()
+        self.agent_sessions.get().cloned()
     }
 
     /// The coding agents' conversations' events, in the engine's words, where they keep any.
     pub fn agent_events(&self) -> Option<broadcast::Receiver<AgentEvent>> {
-        self.agent_sessions.as_ref()?.events()
+        self.agent_sessions.get()?.events()
     }
 
     /// Whether the coding agents' conversation is out of its turn, waiting `wait` at most for it
@@ -291,7 +301,7 @@ impl crate::Engine {
     pub async fn agent_turn_ended(&self, id: &str, wait: std::time::Duration) -> bool {
         let Some(mut running) = self
             .agent_sessions
-            .as_ref()
+            .get()
             .and_then(|source| source.running_changes())
         else {
             return true;
@@ -308,7 +318,7 @@ impl crate::Engine {
         id: &str,
     ) -> Result<Option<(Arc<dyn AgentSessionSource>, Map<String, Value>)>, kuvo_server::Refusal>
     {
-        let Some(source) = self.agent_sessions.clone() else {
+        let Some(source) = self.agent_sessions.get().cloned() else {
             return Ok(None);
         };
         match source.session(id).await {
@@ -322,5 +332,28 @@ impl crate::Engine {
                 ))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoConversations;
+
+    impl AgentSessionSource for NoConversations {
+        fn inventory(&self) -> AgentSessionRead<'_> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_handle_taken_before_the_agents_attach_has_them() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = crate::Engine::new(home.path().to_owned(), Default::default(), Default::default()).unwrap();
+        // (As the box starts: the peers take theirs before the coding agents are attached.)
+        let earlier = engine.clone();
+        let _attached = engine.with_agent_sessions(Arc::new(NoConversations));
+        assert!(earlier.agent_source().is_some());
     }
 }

@@ -178,7 +178,7 @@ impl Engine {
         let mut inventory = crate::session_list::read_inventory(self, &lease)
             .await
             .map_err(io::Error::other)?;
-        if let Some(source) = &self.agent_sessions {
+        if let Some(source) = self.agent_sessions.get() {
             for row in source.worktree_inventory().await? {
                 let session =
                     serde_json::from_value(Value::Object(row.header)).map_err(io::Error::other)?;
@@ -261,7 +261,7 @@ impl Engine {
         let (found, lease) = if let Some(live) = live {
             live
         } else {
-            let Some(source) = &self.agent_sessions else {
+            let Some(source) = self.agent_sessions.get() else {
                 return Ok(false);
             };
             let Some(native) = source.session(session).await? else {
@@ -284,7 +284,7 @@ impl Engine {
         let Some(lease) = lease else {
             return self
                 .agent_sessions
-                .as_ref()
+                .get()
                 .expect("native session source")
                 .set_instruction(session, "kuvo.worktree", Some(note))
                 .await;
