@@ -461,7 +461,7 @@ U44 checks a running holder's shared OS file lease, the exclusive lease required
 | 6.1 | Darwin machine Files permission, actual sandbox fencing and permissions. U86 preserves generated files; U90 adopts actual holders with scripted agents, not real accounts. |
 | 6.4 | Browser opener consumes the app registration record from U84. |
 | 7.3 | Retired predecessor updater/repair and older Mac coexistence; former-release and interrupted in-place rollback rehearsals. The released-machine media path and deployed bridge are covered in U18–U19, U24–U25 and U73. |
-| 9.1 | Actual beta switch, first-start takeover and interrupted backup/writer handoff; release publication/signing work for the switch. |
+| 9.1 | Done: the beta switch, first-start takeover, cut-short points, writer handoff and the Windows starter in the pack ([switch coverage](rust-switch-coverage.md)). Publication and signing happen at release, on the user's word. |
 | 9.3 | Rehearsal on real installed computers, production-signed/notarized media and Helper, real launchd and authenticated Keychain, released predecessor update and rollback, actual sandboxed/provider turns and real SSH delivery. |
 
 The Intel Mac pack is machine-only and verified without running, as recorded above; this is a known hardware limit, not a missing release target.

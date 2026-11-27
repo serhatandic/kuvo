@@ -126,7 +126,7 @@ function collectTargetPacks(version, legacyPack, legacyAddress, options) {
     const executable = target.includes("windows") ? "bin/kuvo-box.exe" : "bin/kuvo-box";
     if (next.kuvo !== "box/1" || next.launch !== "rust" || next.version !== version ||
         next.engine !== legacy.engine || !next.windows?.x86_64 || !next.files?.[executable] ||
-        (target.includes("windows") && !next.files?.["bin/libunwind.dll"]) ||
+        (target.includes("windows") && !(next.files?.["bin/libunwind.dll"] && next.files?.["bin/kuvo-starter.exe"])) ||
         !isDeepStrictEqual(next.linux, legacy.linux) || !isDeepStrictEqual(next.darwin, legacy.darwin) ||
         (box && !isDeepStrictEqual(next.windows, box.windows))) {
       throw new Error(`${name} doesn't contain the expected Rust release and engine builds.`);
