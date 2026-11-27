@@ -6,7 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
-- A conversation's Activity is one card that floats over the chat from its toolbar button, so the chat keeps its full width. Pin, Summary and Full are gone. **Customize** in the card picks its sections (Context, Wake-ups, Outputs, Sessions, Subagents, Side chats, Processes). The computer keeps that choice, and it also appears in Settings › Conversations.
+- A conversation's Activity is one card that floats over the chat from its toolbar button, so the chat keeps its full width. Pin, Summary and Full are gone. **Customize** in the card picks its sections (Context, Wake-ups, Outputs, Sessions, Subagents, Side chats, Processes). Your choice follows you to all your computers, and it also appears in Settings › Conversations.
 - A section you fold in the Activity card, or a sessions list you open with Show all, stays that way as sessions start and end.
 - A file reached two ways (through a link to its project, for example) shows once in Outputs.
 - Moving your sessions from Kuvo Code 0.7 brings the built-in browser's history along, as the move says it does.

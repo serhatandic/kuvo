@@ -473,6 +473,7 @@ pub async fn run(
         home.to_owned(),
         account.clone(),
         setup.handle(),
+        usage_settings.clone(),
         kind == ComputerKind::Mac,
         vault.clone(),
         peers.reader(),
