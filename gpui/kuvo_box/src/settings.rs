@@ -1,7 +1,6 @@
 //! A box's settings, as each computer keeps its own (PROTOCOL.md): its engine's settings document
-//! (`kuvo/config`, changed a path at a time), what approval it starts conversations with
-//! (`kuvo/approval`), its sandbox (`kuvo/sandbox`), its browser's settings (`kuvo/browser/settings`),
-//! and the usage panel's settings shared by your computers, the usage notices among them
+//! (`kuvo/config`, changed a path at a time), its browser's settings (`kuvo/browser/settings`), and
+//! the usage panel's settings shared by your computers, the usage notices among them
 //! (`kuvo/agents/api/kuvo/usage/settings`). This reads and changes them; the box decides what each
 //! means.
 
@@ -31,109 +30,6 @@ impl Config {
     /// A model it names at `path` (`provider/model`), if set.
     pub fn model_at(&self, path: &[&str]) -> Option<String> {
         self.at(path).and_then(Value::as_str).map(str::to_owned)
-    }
-}
-
-// MARK: Approval
-
-/// Why Auto can't run on one side now.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Held {
-    #[serde(default)]
-    pub reason: String,
-    #[serde(default)]
-    pub why: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-pub struct AutoSide {
-    #[serde(default)]
-    pub held: Option<Held>,
-}
-
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-pub struct AutoSides {
-    #[serde(default)]
-    pub engine: AutoSide,
-    #[serde(default)]
-    pub agents: AutoSide,
-}
-
-/// This computer's approval: whether Full Access was confirmed here, the mode a new conversation
-/// starts with (the last picked here), whether Auto runs on each side, and whether your other
-/// computers may start work here (a box that doesn't say: `None`).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Approval {
-    #[serde(default, rename = "fullAccess")]
-    pub full_access: bool,
-    /// `askFirst`, `acceptEdits`, `auto` or `fullAccess`.
-    #[serde(default)]
-    pub default: String,
-    #[serde(default)]
-    pub auto: AutoSides,
-    #[serde(default, rename = "otherComputers")]
-    pub other_computers: Option<bool>,
-}
-
-// MARK: The sandbox
-
-/// The sandbox on this computer, as the box checks it. There's no switch: it's on wherever it can
-/// be, and says why not.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-pub struct Sandbox {
-    #[serde(default)]
-    pub on: bool,
-    /// Why it's off, in the box's words: there for every `reason`.
-    #[serde(default)]
-    pub why: Option<String>,
-    /// `kernel`, `namespaces`, `macos`, `engineMissing`, `checking`, `checkFailed`, `plugin`,
-    /// `engineDown`, `waiting`.
-    #[serde(default)]
-    pub reason: Option<String>,
-    /// What you can do about it: `help`, `softwareUpdate`, `retry`, `fix`, `restartEngine`.
-    #[serde(default)]
-    pub action: Option<String>,
-    /// The box's route that does it (`POST kuvo/sandbox/check`), where there is one.
-    #[serde(default)]
-    pub route: Option<String>,
-    /// With no route, the address its button opens, as the box says it (`sandbox.opens`).
-    #[serde(default)]
-    pub opens: Option<String>,
-    /// That address is the box's computer's own (its Software Update): opened only on that computer.
-    #[serde(default, rename = "opensHere")]
-    pub opens_here: bool,
-    /// The words of the button that does `action`, as the box says them.
-    #[serde(default, rename = "actionLabel")]
-    pub action_label: Option<String>,
-    /// Its row warns, why and its button with it, as the box says (`needsYou`, `sandbox.needsYou`):
-    /// off, or on while commands can still reach your login's services. No rule of this app's own.
-    #[serde(default, rename = "needsYou")]
-    pub needs_you: bool,
-}
-
-/// What the sandbox's button does.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SandboxDoes {
-    /// Sends the box's own route.
-    Route { method: String, path: String },
-    /// Opens the address the box names; `here`, only where this client runs on the box's computer.
-    Open { address: String, here: bool },
-}
-
-impl Sandbox {
-    /// Its button while it needs you: the box's words for it, and what it does. None where the box
-    /// names no action (Kuvo Code's own switch off), or neither a route nor an address.
-    pub fn button(&self) -> Option<(String, SandboxDoes)> {
-        if !self.needs_you {
-            return None;
-        }
-        let label = self.action_label.clone().filter(|label| !label.trim().is_empty())?;
-        let does = match (self.route.as_deref().and_then(|route| route.split_once(' ')), self.opens.as_deref()) {
-            (Some((method, path)), _) => SandboxDoes::Route { method: method.to_owned(), path: path.to_owned() },
-            (None, Some(address)) => SandboxDoes::Open { address: address.to_owned(), here: self.opens_here },
-            _ => return None,
-        };
-        Some((label, does))
     }
 }
 
@@ -205,14 +101,6 @@ impl BoxClient {
     pub fn set_config(&self, path: &[&str], value: Option<&str>, was: Option<&str>) -> Result<Config> {
         let change = json!({ "path": path, "value": value, "was": was });
         self.value::<Value>(&with_method("PATCH", "kuvo/config", json!({ "changes": [change] }))).map(Config)
-    }
-
-    pub fn approval(&self) -> Result<Approval> {
-        self.get("kuvo/approval")
-    }
-
-    pub fn sandbox(&self) -> Result<Sandbox> {
-        self.get("kuvo/sandbox")
     }
 
     /// Changes some of the browser's settings (`{"searchEngine": "kagi"}`), answered whole.
