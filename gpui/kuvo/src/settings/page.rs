@@ -129,7 +129,7 @@ impl SettingsView {
                     )
                 }),
             )
-            .child(div().id("settings-sections").flex_1().min_h_0().overflow_y_scroll().px(space::S2).pb(space::S4).children(rows))
+            .child(div().id("settings-sections").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.sections_scroll).px(space::S2).pb(space::S4).children(rows))
             .child(div().flex_none().border_t_1().border_color(c.border).px(space::S2).py(space::S2).child(div().debug_selector(|| "settings-foot".into()).child(foot)))
             // A sign-in or a confirm open: the sidebar waits under the same dimming as the page.
             .when(self.sign_in.is_some() || self.confirm.is_some() || self.folder_picker.is_some() || self.rename_account.is_some(), |d| d.child(div().id("settings-sidebar-dim").debug_selector(|| "settings-sidebar-dim".into()).absolute().inset_0().bg(dim(cx)).occlude()))

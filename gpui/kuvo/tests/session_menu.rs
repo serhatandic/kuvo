@@ -749,21 +749,74 @@ fn the_sidebar_search_has_no_archived_filter_button(cx: &mut TestAppContext) {
     assert!(bounds(cx, "toggle-archived").is_none(), "no filter button beside the search (Settings › Archived Sessions lists them)");
 }
 
+/// Create Project (#823): the + at Projects opens its sheet, with the project's name and its
+/// folders. This computer's come from the system's picker, several at once; the first names the
+/// project and is its folder, the others its folders, all on one computer.
 #[gpui::test]
-fn add_project_at_the_projects_heading_lists_the_folder_picked(cx: &mut TestAppContext) {
+fn create_project_takes_a_name_and_several_folders_on_this_computer(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    let (_workspace, cx) = open(cx, stand_in.clone());
+    let (workspace, cx) = open(cx, stand_in.clone());
     assert!(bounds(cx, "project-Garden").is_none());
 
     click(cx, "add-project");
-    assert!(cx.did_prompt_for_paths(), "the system's folder picker opens");
+    assert!(bounds(cx, "create-project").is_some(), "its sheet opens");
+    let sheet = workspace.read_with(cx, |workspace, _| workspace.create_project().cloned()).expect("the sheet");
+    assert!(!sheet.read_with(cx, |sheet, cx| sheet.ready(cx)), "nothing to create yet");
+
+    click(cx, "create-project-add");
+    assert!(cx.did_prompt_for_paths(), "this computer's folders: the system's picker");
     cx.simulate_path_prompt_response(|options| {
-        assert!(options.directories && !options.files && !options.multiple, "it picks one folder");
-        Some(vec![std::path::PathBuf::from("/Users/you/Code/Garden")])
+        assert!(options.directories && !options.files && options.multiple, "several folders at once");
+        Some(vec![std::path::PathBuf::from("/Users/you/Code/Garden"), std::path::PathBuf::from("/Users/you/Code/garden-api")])
     });
     cx.run_until_parked();
+    assert!(bounds(cx, "create-project-folder-0").is_some() && bounds(cx, "create-project-folder-1").is_some(), "each a row");
+    assert!(bounds(cx, "create-project-computer-locked").is_some(), "the computer stays put once a folder is in");
+    assert!(sheet.read_with(cx, |sheet, cx| sheet.ready(cx)), "named for its first folder, and ready");
 
-    let sent: Vec<String> = stand_in.seen_at("PUT", "kuvo/projects").into_iter().map(|seen| seen.path).collect();
-    assert_eq!(sent, ["kuvo/projects?directory=%2FUsers%2Fyou%2FCode%2FGarden"]);
-    assert!(bounds(cx, "project-Garden").is_some(), "the folder is listed under Projects");
+    click(cx, "create-project-create");
+    let sent = stand_in.seen_at("PUT", "kuvo/projects");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].path, "kuvo/projects?directory=%2FUsers%2Fyou%2FCode%2FGarden");
+    assert_eq!(sent[0].body.as_ref().unwrap()["folders"], serde_json::json!(["/Users/you/Code/garden-api"]));
+    assert!(bounds(cx, "create-project").is_none(), "the sheet closes");
+    assert!(bounds(cx, "project-Garden").is_some(), "listed under Projects");
+}
+
+/// Another computer's folders come through its box's folder listing, and the project is made on
+/// that computer's box. Removing every folder lets the computer be picked again.
+#[gpui::test]
+fn create_project_on_another_computer_lists_its_folders_and_makes_it_there(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "add-project");
+    click(cx, "create-project-computer");
+    click(cx, "menu-item-devbox");
+    let sheet = workspace.read_with(cx, |workspace, _| workspace.create_project().cloned()).expect("the sheet");
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.on().map(str::to_owned)).as_deref(), Some("key_devbox"));
+
+    click(cx, "create-project-add");
+    assert!(!cx.did_prompt_for_paths(), "not this computer's picker");
+    assert!(bounds(cx, "create-project-browser").is_some(), "devbox's folders, as its box lists them");
+    click(cx, "create-project-browse-Projects");
+    click(cx, "create-project-browse-api");
+    click(cx, "create-project-browse-add");
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.folders().to_vec()), ["/Users/sam/Projects/api"]);
+    assert!(bounds(cx, "create-project-computer").is_none(), "devbox stays picked");
+
+    // Every folder removed: the computer can be picked again.
+    click(cx, "create-project-remove-0");
+    assert!(bounds(cx, "create-project-computer").is_some());
+    click(cx, "create-project-add");
+    click(cx, "create-project-browse-Projects");
+    click(cx, "create-project-browse-website");
+    click(cx, "create-project-browse-add");
+    click(cx, "create-project-create");
+    let made = devbox.seen_at("PUT", "kuvo/projects");
+    assert_eq!(made.len(), 1, "made on devbox's box");
+    assert_eq!(made[0].path, "kuvo/projects?directory=%2FUsers%2Fsam%2FProjects%2Fwebsite");
+    assert!(stand_in.seen_at("PUT", "kuvo/projects").is_empty(), "nothing made on this computer");
+    assert!(bounds(cx, "create-project").is_none());
 }

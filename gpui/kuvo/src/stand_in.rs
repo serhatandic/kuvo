@@ -975,6 +975,16 @@ impl StandIn {
     }
 
     /// Whether its bots can be read (`kuvo/bots` answers `503` while not).
+    /// Whether `computer`'s first copy of its bots is still coming to this box (`pendingComputers`):
+    /// its bots aren't listed meanwhile.
+    pub fn bots_pending_from(&self, computer: &str, pending: bool) {
+        let mut state = self.state();
+        state.bots.pending.retain(|each| each != computer);
+        if pending {
+            state.bots.pending.push(computer.to_owned());
+        }
+    }
+
     pub fn bots_readable(&self, readable: bool) {
         let mut state = self.state();
         state.bots.down = !readable;
@@ -2413,6 +2423,7 @@ impl StandIn {
             return if body.get("confirm").is_none() {
                 answer(200, json!({ "data": { "confirm": "rsc_stand_in", "row": row, "service": "codex", "count": 2, "on": { "key": "here-key", "name": "This Mac", "here": true }, "always": false, "expires": made + 60_000.0 } }))
             } else {
+                state.areas.resets_used += 1;
                 answer(200, json!({ "data": { "outcome": "reset" } }))
             };
         }
@@ -2473,10 +2484,23 @@ impl StandIn {
             let Some(directory) = query(path, "directory").map(decoded).filter(|directory| directory.starts_with('/')) else {
                 return answer(400, json!({ "message": "Say which folder (directory)." }));
             };
-            let name = directory.rsplit('/').find(|part| !part.is_empty()).unwrap_or(&directory).to_owned();
-            state.projects.entry(directory.clone()).or_insert_with(|| json!({ "name": name }));
+            let own = directory.rsplit('/').find(|part| !part.is_empty()).unwrap_or(&directory).to_owned();
+            let named = body.get("name").and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty() && *name != own).map(str::to_owned);
+            let folders: Vec<String> = body.get("folders").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).filter(|folder| folder.starts_with('/') && *folder != directory).map(str::to_owned).collect();
+            let kept = state.projects.entry(directory.clone()).or_insert_with(|| json!({ "name": own }));
+            if let Some(named) = &named {
+                kept["name"] = json!(named);
+            }
+            if body.get("folders").is_some() {
+                kept["folders"] = json!(folders);
+            }
+            let folders = kept["folders"].clone();
             state.list_changed();
-            return answer(200, json!({ "project": { "directory": directory, "folders": [] } }));
+            let mut project = json!({ "directory": directory, "folders": if folders.is_null() { json!([]) } else { folders } });
+            if let Some(named) = named {
+                project["name"] = json!(named);
+            }
+            return answer(200, json!({ "project": project }));
         }
         let projects: Vec<(String, String)> = state.projects.iter().map(|(directory, project)| (directory.clone(), project["name"].as_str().unwrap_or_default().to_owned())).collect();
         let now = state.made.unwrap_or_else(now_ms);

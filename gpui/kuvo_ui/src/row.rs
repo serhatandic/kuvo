@@ -601,7 +601,8 @@ impl TextRow {
         let c = &cx.theme().colors;
         let color = self.text_color.unwrap_or(c.text);
         let row_selector = self.selector.clone();
-        let text_selector = self.selector.map(|s| format!("{s}-text"));
+        let text_selector = self.selector.as_ref().map(|s| format!("{s}-text"));
+        let secondary_selector = self.selector.map(|s| format!("{s}-secondary"));
         let leading = self.leading.into_iter().map(|el| div().flex().flex_none().items_center().child(el));
         let trailing: Vec<AnyElement> = self
             .trailing
@@ -651,6 +652,7 @@ impl TextRow {
                         )
                         .children(self.secondary.map(|(sec, sec_mono, sec_color)| {
                             div()
+                                .when_some(secondary_selector, |d, selector| d.debug_selector(move || selector))
                                 .min_w_0()
                                 .truncate()
                                 .font_weight(crate::theme::REGULAR)

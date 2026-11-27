@@ -998,13 +998,16 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             let target = if file.is_some() { None } else { pres.target.clone() };
             // A Work Queue step's item, as its chip in its row ("Updated [○ #954 Remove slash…]").
             let item = (failure.is_none()).then(|| crate::tool_step::queue_item(name, state)).flatten()
-                .and_then(|number| looks.items.as_ref().and_then(|items| Some((items.row_chip(number, &key, cx)?, items.title(number).map(str::to_owned), number))));
+                .and_then(|number| looks.items.as_ref().and_then(|items| Some((items.row_chip(number, &key, cx)?, number))));
             let mut row = match item {
-                Some((chip, title, number)) => {
+                Some((chip, number)) => {
                     let named = format!("#{number}");
                     let (before, after) = pres.label.split_once(named.as_str()).map(|(before, after)| (before.trim().to_owned(), after.trim().to_owned())).unwrap_or_else(|| (pres.label.to_string(), String::new()));
-                    // (Its title is the chip's: said again only when the step gave it another.)
-                    let target = target.filter(|target| title.as_deref().is_none_or(|title| target.trim_start_matches("· ").trim() != title.trim()));
+                    // The chip is the item's one rendering, its title included: the step's own
+                    // copy of the title isn't said again beside it. The chip takes its own width
+                    // (shrinking only when the row can't hold it) and what follows starts where
+                    // it ends.
+                    let after_selector = format!("tool-after-{key}");
                     let body = div()
                         .flex()
                         .items_center()
@@ -1012,8 +1015,7 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
                         .min_w_0()
                         .when(!before.is_empty(), |d| d.child(div().flex_none().child(before)))
                         .child(chip)
-                        .when(!after.is_empty(), |d| d.child(div().flex_none().child(after)))
-                        .children(target.map(|target| div().min_w_0().truncate().text_color(c.text_faint).child(target)));
+                        .when(!after.is_empty(), |d| d.child(div().flex_none().debug_selector(move || after_selector).child(after)));
                     step_row(SharedString::from(format!("tool-{key}")), pres.icon, pres.label.clone(), None, false, busy, failed, cx).body(body)
                 }
                 None => step_row(SharedString::from(format!("tool-{key}")), pres.icon, pres.label, target, pres.target_mono, busy, failed, cx),
