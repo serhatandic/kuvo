@@ -65,7 +65,7 @@ if (kind === "conformance") {
     if (dependencies.status !== 0) preparationFailed = true;
   }
   if (areas.some(area => area.startsWith("engine-") || area.startsWith("agents-opencode")
-      || ["compat-shim", "worktree-live", "bots-opencode", "agents-idle"].includes(area))) {
+      || ["compat-shim", "worktree-live", "bots-opencode", "agents-idle", "first-run", "settings"].includes(area))) {
     try { engine = await pinnedEngine(); }
     catch (error) { console.error("OpenCode fixture:", error.message); preparationFailed = true; }
   }
@@ -80,6 +80,8 @@ if (kind === "conformance") {
         KUVO_CONFORMANCE_BUN: "bun", KUVO_CONFORMANCE_AGENT_FIXTURE: "1",
         KUVO_CONFORMANCE_TAGGED_ROOT: path.join(repo, ".windows-checks", "tagged"),
         ...(engine ? { KUVO_CONFORMANCE_OPENCODE: engine, KUVO_CONFORMANCE_ENGINE: engine } : {}),
+        // (On WSL the lead on another computer is the box under test too.)
+        ...(!native && !process.env.KUVO_LEAD_BIN ? { KUVO_LEAD_BIN: binary } : {}),
       },
     });
     const lines = createInterface({ input: child.stdout });

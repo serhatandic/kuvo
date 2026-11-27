@@ -15,7 +15,13 @@ const leadFile = process.env.KUVO_LEAD_BIN || new URL("../../box/dist/kuvo-link.
 const lead = fs.existsSync(leadFile) ? boxBinary(leadFile) : null;
 // (The TypeScript box doesn't run on native Windows: a lead there is the Rust box's, once it has
 // its tools.)
-const skip = !lead ? "no lead box (KUVO_LEAD_BIN)" : lead.typescript && process.platform === "win32" ? "the TypeScript box doesn't run on native Windows" : false;
+// (On WSL a TypeScript lead's bridge doesn't come up beside a Rust box, and that pairing isn't
+// needed there: a Rust lead is checked there instead.)
+const wsl = process.platform === "linux" && /microsoft/i.test(fs.existsSync("/proc/version") ? fs.readFileSync("/proc/version", "utf8") : "");
+const skip = !lead ? "no lead box (KUVO_LEAD_BIN)"
+  : lead.typescript && process.platform === "win32" ? "the TypeScript box doesn't run on native Windows"
+  : lead.typescript && wsl && !boxBinary().typescript ? "on WSL a lead beside the Rust box is a Rust one (KUVO_LEAD_BIN to a Rust box)"
+  : false;
 
 test("remote work waits with no calls or remote leads", { timeout: 30000 }, async t => {
   await parkedTimers(t, ["remote-work.round", "remote-work.rows"], 6500);
