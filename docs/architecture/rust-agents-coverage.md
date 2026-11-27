@@ -2234,6 +2234,48 @@ moves 4, Claude 22 and 61 turns, Antigravity 16, Grok 10, Cursor 11, and steerin
 full final Codex area. These holder and storage changes still need the
 optimized Windows and WSL reruns.
 
+
+### Parent and child permissions, native own turns
+
+Native child operations share the resident’s ask registry with the parent:
+requests still belong to the logical child turn but appear on the parent’s
+permission surface. The child role’s policy is evaluated beneath the parent
+session’s rules, including on native threads restored after an update. The
+same remembered-approval watch is used by parent and children; the keeper
+saves and restores it (and pending child request keys) even when the parent
+is idle. A background child that asks after the parent’s answer, and the
+Codex keeper case with one remembered approval and a different pending
+request, both pass on Mac. The latter failed on the previous Rust binary
+when the child asked again for a command already allowed before replacement.
+
+Native Claude SendMessage and Codex sendInput resume the original child’s
+writer rather than create another conversation. Nested Claude Agents write
+under their immediate parent. When an idle parent’s last turn is still
+committing its final files, Stop also reaches a still-working descendant.
+Native turns begun independently of the resident now use the normal typed
+start-cancellation and repository snapshot path. A turn arriving during Undo
+or while Undo is staged is refused without making Undo final; Stop during
+its initial repository capture cancels it before native adoption. All three
+own-turn cases pass on both Mac binaries, as do the child resume, nested,
+parent-Stop and custom-tool-policy cases.
+
+Two additional model-configuration cases pass on both Mac binaries: Codex
+keeps the configured role while omitting a foreign default model; Cursor
+uses only its own models and reloads role configuration on a subsequent
+turn. The native rename/archive routes are fenced through the move hold and
+accepted on the destination. The extended native retention test verifies that
+unshared bot transcript, side directory, memory and trash expire after the
+new owner runs, without removing another conversation’s native and shared
+memory files. Both tests pass on the frozen reference and Rust.
+
+
+The exact child checkpoint also passes the full Mac areas: children 17,
+custom definitions 7, Undo 11, session reads 13, side questions 2, Codex
+102, Claude routes 22 and turns 61, steering 12, native moves 15 and group
+moves 4, engine-sessions 54, agents 12 and agent-tools 4 (no failures).
+The workspace check and Bun check are clean. The cross-platform
+holder/child cases and remaining Custom Auto runtime are still open.
+
 ## Native Windows machine proof (8.2)
 
 The Rust-only native runner uses disposable homes, the real native process
@@ -2334,3 +2376,7 @@ and the stand-in's private PATH includes the Windows Git directory.
   saw the guard fail; it is not an idle-rule regression. The WSL Codex
   repeated-question case filed one extra answer once and passed the
   isolated ask-suite rerun (29/29).
+- The next child-ask/own-turn checkpoint was merged after the platform proofs.
+  The shared-code merge passes the Mac guard: idle 9/9, holder 12/12,
+  Claude 22/22, Codex 102/102, Antigravity 16/16, native children 17/17,
+  custom children 7/7 and engine-sessions 54/54. Workspace check is clean.

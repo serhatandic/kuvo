@@ -75,6 +75,7 @@ type Reply<T> = oneshot::Sender<io::Result<T>>;
 enum Command {
     Start(Box<TurnInput>, Arc<dyn TurnSink>, Reply<()>),
     Interrupt(String, Reply<()>),
+    DiscardOwn(Reply<bool>),
     RestoreIdle(Arc<Process>, Value, Reply<()>),
     PrepareRecords(Reply<()>),
     UnprepareRecords(Reply<()>),
@@ -203,6 +204,10 @@ impl Thread for Conversation {
                 conversation: self.clone(),
             }) as Arc<dyn ActiveTurn>)
         })
+    }
+
+    fn discard_own(&self) -> AdapterCall<'_, bool> {
+        Box::pin(self.send(Command::DiscardOwn))
     }
 
     /// ACP has no way into a prompt under way: the resident cancels and resumes.
@@ -500,6 +505,13 @@ impl Actor {
             Command::Start(input, sink, reply) => {
                 let result = self.start(*input, sink).await;
                 let _ = reply.send(result);
+            }
+            Command::DiscardOwn(reply) => {
+                let had = self.own.is_some();
+                if had {
+                    self.turn_away().await;
+                }
+                let _ = reply.send(Ok(had));
             }
             Command::Interrupt(turn, reply) => {
                 let result = self.interrupt(&turn).await;
@@ -1121,6 +1133,13 @@ impl Actor {
 
     /// A turn the agent began on its own, taken here with what it said so far.
     async fn take_own(&mut self, input: TurnInput, sink: Arc<dyn TurnSink>) -> io::Result<()> {
+        if input.start_cancel.is_cancelled() {
+            self.turn_away().await;
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "The turn was stopped before it was taken.",
+            ));
+        }
         let own = self.own.take();
         let process = self.live_process();
         let (Some(own), Some(process)) = (own.filter(|own| !own.turned_away), process) else {
