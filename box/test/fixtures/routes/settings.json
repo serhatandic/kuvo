@@ -1,5 +1,6 @@
 {
   "about": "kuvo/config, kuvo/mcp/catalog and kuvo/keys (PROTOCOL.md, \"Settings per box\"): each box's own engine settings, changed as Settings changes them, its popular MCP servers, and its integrations' keys.",
+  "retired": { "Also Apply": "No desktop caller of the old kuvo/config/apply or change-set routes; the settings receipt recording stays." },
   "scenarios": [
     {
       "name": "the settings read and changed as Settings changes them",
@@ -75,76 +76,6 @@
       ]
     },
     {
-      "name": "Also Apply: changes made on another computer, made here as this box has room for them",
-      "steps": [
-        { "given": { "settings": { "value": { "permissions": [ { "action": "shell", "resource": "docker *", "effect": "deny" } ], "shell": "/bin/bash", "agents": { "build": { "model": "a/b" } } } } } },
-        {
-          "send": "POST kuvo/config/apply",
-          "why": "A look first, which changes nothing: what would be made, the keys it names (for a client to bring along first), what this box hasn't got, what it keeps its own.",
-          "body": { "dry": true, "changes": [
-            { "path": [ "permissions" ], "before": [], "after": [ { "action": "shell", "resource": "git push *", "effect": "deny" } ] },
-            { "path": [ "mcp", "servers", "todoist" ], "after": { "type": "local", "environment": { "TODOIST_API_KEY": "{file:/Users/someone/elsewhere/KUVO_KEY_TODOIST_TODOIST_API_KEY}" } } },
-            { "path": [ "shell" ], "before": "/bin/zsh", "after": "/bin/fish" },
-            { "path": [ "agents", "review", "model" ], "before": "a/b", "after": "c/d" },
-            { "path": [ "agents", "build", "model" ], "before": "a/b", "after": "c/d" },
-            { "path": [ "commands", "ship" ], "after": { "template": "Ship it" } }
-          ] },
-          "expect": { "status": 200, "json": {
-            "made": [
-              { "path": [ "permissions" ], "value": [ { "action": "shell", "resource": "docker *", "effect": "deny" }, { "action": "shell", "resource": "git push *", "effect": "deny" } ] },
-              { "path": [ "mcp", "servers", "todoist" ], "value": { "environment": { "TODOIST_API_KEY": "{file:{{keys}}/KUVO_KEY_TODOIST_TODOIST_API_KEY}" } } },
-              { "path": [ "agents", "build", "model" ], "value": "c/d" },
-              { "path": [ "commands", "ship" ], "value": { "template": "Ship it" } }
-            ],
-            "keys": [ "KUVO_KEY_TODOIST_TODOIST_API_KEY" ], "leftOut": [ [ "agents", "review" ] ], "kept": [ [ "shell" ] ], "macOnly": [], "applied": true,
-            "settings": { "permissions": [ { "action": "shell", "resource": "docker *", "effect": "deny" } ], "mcp": "<absent>" }
-          } }
-        },
-        { "send": "GET kuvo/config", "expect": { "status": 200, "json": { "mcp": "<absent>", "commands": "<absent>", "agents": { "build": { "model": "a/b" } } } } },
-        {
-          "send": "POST kuvo/config/apply",
-          "body": { "changes": [
-            { "path": [ "permissions" ], "before": [], "after": [ { "action": "shell", "resource": "git push *", "effect": "deny" } ] },
-            { "path": [ "mcp", "servers", "todoist" ], "after": { "type": "local", "environment": { "TODOIST_API_KEY": "{file:/Users/someone/elsewhere/KUVO_KEY_TODOIST_TODOIST_API_KEY}" } } },
-            { "path": [ "shell" ], "before": "/bin/zsh", "after": "/bin/fish" }
-          ] },
-          "expect": { "status": 200, "json": { "applied": true, "settings": {
-            "permissions": [ { "action": "shell", "resource": "docker *", "effect": "deny" }, { "action": "shell", "resource": "git push *", "effect": "deny" } ],
-            "mcp": { "servers": { "todoist": { "environment": { "TODOIST_API_KEY": "{file:{{keys}}/KUVO_KEY_TODOIST_TODOIST_API_KEY}" } } } },
-            "shell": "/bin/bash"
-          } } }
-        },
-        {
-          "send": "POST kuvo/config/apply",
-          "why": "A rule taken out there goes here too; the rest of this box's own stay.",
-          "body": { "changes": [ { "path": [ "permissions" ], "before": [ { "action": "shell", "resource": "git push *", "effect": "deny" } ], "after": null } ] },
-          "expect": { "status": 200, "json": { "settings": { "permissions": [ { "action": "shell", "resource": "docker *", "effect": "deny" } ] } } }
-        },
-        {
-          "send": "POST kuvo/config/apply",
-          "why": "Chrome DevTools uses a Mac's own Chrome: another Mac runs it, a machine leaves it out and says so.",
-          "body": { "changes": [ { "path": [ "mcp", "servers", "chrome-devtools" ], "after": { "type": "local", "command": [ "kuvo-npx", "chrome-devtools-mcp" ] } } ] },
-          "expect": {
-            "mac": { "status": 200, "json": { "macOnly": [], "applied": true, "settings": { "mcp": { "servers": { "chrome-devtools": "<object>" } } } } },
-            "machine": { "status": 200, "json": { "macOnly": [ "chrome-devtools" ], "made": [], "applied": false, "settings": { "mcp": { "servers": { "chrome-devtools": "<absent>" } } } } }
-          }
-        },
-        { "send": "POST kuvo/config/apply", "body": { "changes": [ { "path": [ "shell" ], "after": "/bin/zsh" } ] }, "expect": { "status": 200, "json": { "made": [], "kept": [ [ "shell" ] ], "applied": false } } },
-        { "send": "POST kuvo/config/apply", "body": { "changes": [] }, "expect": { "status": 400, "json": { "message": "<string>" } } },
-        { "send": "POST kuvo/config/apply", "body": "not json", "expect": { "status": 400, "json": { "message": "<string>" } } },
-        { "send": "GET kuvo/config/apply", "expect": { "status": 405 } }
-      ]
-    },
-    {
-      "name": "Also Apply to a settings file that isn't plain JSON: nothing's made, and it says why",
-      "steps": [
-        { "given": { "settings": { "text": "{\n  // my own\n  \"model\": \"anthropic/sonnet\"\n}\n" } } },
-        { "send": "POST kuvo/config/apply", "body": { "changes": [ { "path": [ "model" ], "after": "openai/luna" } ] },
-          "expect": { "status": 409, "json": { "message": "<string>", "problem": "It isn't plain JSON, so Kuvo Code leaves it alone. (Comments aren't supported here.)" } } },
-        { "send": "GET kuvo/config", "expect": { "status": 409, "json": { "problem": "It isn't plain JSON, so Kuvo Code leaves it alone. (Comments aren't supported here.)" } } }
-      ]
-    },
-    {
       "name": "the popular MCP servers, and adding one as its Add button does",
       "steps": [
         {
@@ -167,7 +98,9 @@
         { "send": "GET kuvo/mcp/catalog", "expect": { "status": 200, "json": { "servers": { "<includes>": [ { "id": "context7", "added": true, "integration": false } ] } } } },
         { "send": "POST kuvo/mcp/catalog/context7", "expect": { "status": 200, "json": { "mcp": { "servers": { "context7": "<object>" } } } } },
         { "send": "POST kuvo/mcp/catalog/nothing", "expect": { "status": 404 } },
-        { "send": "GET kuvo/mcp/catalog/context7", "expect": { "status": 404 } }
+        { "send": "GET kuvo/mcp/catalog/context7", "expect": { "status": 404 } },
+        { "send": "PUT kuvo/mcp/catalog/context7", "expect": { "status": 404 } },
+        { "send": "DELETE kuvo/mcp/catalog/context7", "expect": { "status": 404 } }
       ]
     },
     {

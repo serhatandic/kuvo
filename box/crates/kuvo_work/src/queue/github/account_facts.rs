@@ -43,6 +43,26 @@ pub fn describe(listed: &[Value], agents: bool, computer: &str) -> Vec<(Value, V
         .collect()
 }
 
+/// Plans whose current sign-in needs attention during first run. Reuse the same account
+/// state and visibility rules as Accounts rather than inferring them from model availability.
+pub(super) fn needing(
+    accounts: &[Value],
+    agents: bool,
+    ended: &Map<String, Value>,
+    computer: &str,
+) -> Vec<String> {
+    accounts.iter().filter_map(|account| {
+        let id = account["id"].as_str().filter(|id| !id.is_empty())?;
+        let offered = offered(account);
+        if !kind(account, agents).1 || !is_plan(&offered) {
+            return None;
+        }
+        let said = state(account, &offered, agents, ended.get(id).and_then(Value::as_str), computer);
+        (said["added"] != true && matches!(said["state"].as_str(), Some("ended" | "problem")))
+            .then(|| id.to_owned())
+    }).collect()
+}
+
 /// What `account` is, and whether Accounts lists it: every provider, never a search service or
 /// an MCP server's sign-in, and OpenCode's own way to a coding agent's plan only while it's signed
 /// in (one added before stays, to sign out of). The coding agents' accounts are all listed.

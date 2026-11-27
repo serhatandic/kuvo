@@ -133,8 +133,9 @@ fn serve_answers_info_with_the_fields_the_desktop_reads() {
         );
     }
     assert!(
-        matches!(info.compatibility, desktop::Compatibility::Held { missing }
-        if missing.iter().any(|name| name == "sessions.list"))
+        matches!(info.compatibility, desktop::Compatibility::Behind { missing }
+        if missing.iter().any(|name| name == "sessions.mentions")
+            && !missing.iter().any(|name| name == "sessions.list"))
     );
     assert!(!info.agents);
     assert_eq!(info.started, None);

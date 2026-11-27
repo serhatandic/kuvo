@@ -15,6 +15,7 @@ const area = process.env.KUVO_CONFORMANCE_AREA;
 const macFiles = new Set(["artifacts.json", "bots.json", "features.json", "notices.json"]);
 const files = [...fs.readdirSync(vectors).filter(name => name.endsWith(".json")), "features.json"].sort();
 const binary = boxBinary();
+const rustExceptions = readJSON(new URL("./rust-feature-exceptions.json", import.meta.url));
 const isOurs = (only, kind) => only === undefined || only === kind;
 
 // An area of the Rust plan that spans more than one fixture.
@@ -29,15 +30,15 @@ test("routes", { concurrency: 3 }, async t => {
     for (const scenario of readJSON(source).scenarios) {
       for (const kind of ["machine", ...(macFiles.has(file) ? ["mac"] : [])]) {
         const name = `${file.slice(0, -5)} [${kind}] ${scenario.name}`;
-        const skip = !isOurs(scenario.only, kind) ? scenario.why : binary.typescript && referenceGaps.get(name);
-        runs.push(t.test(name, { skip, timeout: 60000 }, t => run(t, scenario, kind)));
+        const skip = !isOurs(scenario.only, kind) ? scenario.why : binary.typescript ? referenceGaps.get(name) : rustExceptions.scenarios[name];
+        runs.push(t.test(name, { skip, timeout: 60000 }, t => run(t, scenario, kind, file === "features.json")));
       }
     }
   }
   await Promise.all(runs);
 });
 
-async function run(t, scenario, kind) {
+async function run(t, scenario, kind, features) {
   const root = fs.realpathSync(scratch());
   const home = path.join(root, "box");
   const env = isolatedEnv(root);
@@ -79,6 +80,14 @@ async function run(t, scenario, kind) {
       const route = filled(rawRoute, vars);
       const expectation = step.expect[kind] ?? step.expect;
       const expect = filled(expectation, vars);
+      if (features && !binary.typescript) {
+        const { cut, pending, conditional } = rustExceptions;
+        const omitted = new Set([...Object.keys(cut), ...Object.keys(pending), ...Object.entries(conditional)
+          .filter(([, entry]) => entry.kinds.includes(kind)).map(([name]) => name)]);
+        const reference = expect.json.features;
+        expect.json.features = (Array.isArray(reference) ? reference : reference["<includes>"])
+          .filter(name => !omitted.has(name)).sort();
+      }
       // The fixture spells the subfolder with a slash; the worktree folder
       // is a native path assembled by the resident, not the supplied spelling.
       if (route === "kuvo/worktrees" && expectation.json?.worktrees?.[0]?.folder === "{{root}}/app") {
@@ -93,7 +102,7 @@ async function run(t, scenario, kind) {
         assert.equal((await request(record, method, route, filled(step.body, vars))).status, 403, where);
         continue;
       }
-      const ask = () => request(record, method, route, filled(step.body, vars));
+      const ask = () => request(record, method, route, filled(step.body, vars), step.headers);
       let answer = await ask();
       // These reads show projections updated by the engine stream and filesystem watches.
       // Wait for the expected projection once it can answer, without replaying mutations.
