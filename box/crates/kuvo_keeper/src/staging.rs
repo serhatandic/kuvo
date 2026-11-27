@@ -29,6 +29,29 @@ pub const MAX_PACK: u64 = 100_000_000;
 const MAX_EXPANDED: u64 = 500_000_000;
 const DAMAGED: &str = "The release's files aren't what it says.";
 
+/// COMPAT(0.7 files): a Kuvo Code 0.7 Mac whose phone link is on copies its own bridge over
+/// `bin/kuvo-link.js` (`cat >"$f.new" && mv -f "$f.new" "$f"`) and runs its `setup`, which points
+/// the computer's link at that Mac's relay and name and starts a bridge as this computer. With a
+/// folder in the copy's place, the copy fails before anything is written and the Mac goes no
+/// further; the rest of its visit is as before. Goes on the user's word, once no Mac from before
+/// 1.0 connects.
+#[cfg(unix)]
+pub(crate) fn keep_bridge_place(bin: &Path) -> io::Result<()> {
+    let place = bin.join("kuvo-link.js.new");
+    match fs::symlink_metadata(&place) {
+        Ok(meta) if meta.is_dir() => return Ok(()),
+        Ok(_) => files::remove_file_synced(&place)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    files::create_private_dirs(&place)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn keep_bridge_place(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Contents {
@@ -186,6 +209,7 @@ fn prepare_pack(
     if !bin.join(".kuvo-boot").exists() {
         files::write_secret(&bin.join(".kuvo-boot"), format!("{release}\n").as_bytes())?;
     }
+    keep_bridge_place(&bin)?;
     let receipt = json!({
         "formatVersion": 1,
         "version": reference.version,

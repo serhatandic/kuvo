@@ -10,6 +10,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A section you fold in the Activity card, or a sessions list you open with Show all, stays that way as sessions start and end.
 - A file reached two ways (through a link to its project, for example) shows once in Outputs.
 - Moving your sessions from Kuvo Code 0.7 brings the built-in browser's history along, as the move says it does.
+- Moving your sessions from Kuvo Code 0.7 no longer fails on every try when a session's saved details are damaged: Kuvo leaves out only what it can't read, brings the rest, and names the sessions it changed or left behind.
 - Moving your sessions from Kuvo Code 0.7 again, after reinstalling Kuvo, no longer stops at "Handing over your keys": keys an earlier installation left in your Keychain are reused, or kept under an "earlier" name.
 - Quiet conversations release their coding agents after 15 minutes, freeing memory without interrupting background work or losing the conversation.
 

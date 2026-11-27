@@ -338,6 +338,54 @@ test("both boxes give the same repair outcome for the same overwritten tools", {
   assert.deepEqual(results[0], results[1]);
 });
 
+test("a 0.7 Mac's phone link can't put its bridge over the installed release or rewrite the computer's link", {
+  timeout: 60000,
+  skip: (process.platform === "win32" && "0.7 Macs reach Linux machines over SSH only") ||
+    (boxBinary().typescript && "The TypeScript box is frozen: only Rust keeps the place of an earlier Mac's bridge"),
+}, async t => {
+  const { home, bin, folder, repair, launchEnv } = fixture(t);
+  const delegate = fs.readFileSync(new URL("../../box/src/keeper/legacy-link.js", import.meta.url));
+  write(path.join(bin, "kuvo-link.js"), delegate);
+  // The computer's link as Rust keeps it, for a machine a 0.7 Mac set up with a phone.
+  const linkFile = path.join(home, "run/link.json");
+  write(linkFile, JSON.stringify({ secret: Buffer.alloc(32, 5).toString("base64url"), key: Buffer.alloc(32, 6).toString("base64url"),
+    relay: "wss://relay.example", name: "Office machine", phones: [{ key: "phone", name: "Phone", added: 1, from: "mac" }] }));
+  const link = fs.readFileSync(linkFile);
+  t.after(() => {
+    // (A bridge the released setup started, before the fix: this test's own process.)
+    const file = path.join(home, "run/link.pid");
+    const pid = fs.existsSync(file) ? Number(fs.readFileSync(file, "utf8")) : 0;
+    if (pid > 0) try { process.kill(pid, "SIGTERM"); } catch {}
+  });
+  // (The keeper's first round: the release keeps the place of a visiting Mac's bridge.)
+  assert.equal(repair().result, "sound");
+  // The two commands the released PhoneLink.sync runs over SSH, as its tag has them, its bridge
+  // the tag's own; `$E`, its engine's Bun, is the reference runtime here.
+  let commands, bridge;
+  await withTag(tags[0], ({ tree, script }) => {
+    const swift = fs.readFileSync(path.join(tree, "KuvoCode/Stores/PhoneLink.swift"), "utf8");
+    const sync = swift.slice(swift.indexOf("func sync(_ engine: MachineEngine)"));
+    bridge = fs.readFileSync(script);
+    const hash = createHash("sha256").update(bridge).digest("hex");
+    commands = [...sync.matchAll(/RemoteEngineInstaller\.script\("""\n([\s\S]*?)"""\)/g)].slice(0, 2).map(([, body]) =>
+      body.split("\n").map(line => line.trim()).join("\n").replaceAll("\\(Bridge.fileName)", "kuvo-link.js").replaceAll("\\(hash)", hash));
+  });
+  assert.equal(commands.length, 2);
+  const visit = (command, input) => spawnSync("sh", ["-c", `K=${JSON.stringify(home)}; E=${JSON.stringify(typescriptRuntime())}\nmkdir -p "$K/bin" "$K/run"\n${command}`],
+    { cwd: home, env: launchEnv, input, encoding: "utf8", timeout: 30000 });
+  const copied = visit(commands[0], bridge);
+  assert.notEqual(copied.status, 0, "the Mac's copy of its bridge fails, so its sync stops here");
+  assert.deepEqual(fs.readFileSync(path.join(bin, "kuvo-link.js")), delegate);
+  // Even run, its setup only meets the delegate's refusal.
+  const setup = visit(commands[1], JSON.stringify({ relay: "ws://127.0.0.1:8790", name: "Name the Mac knows", phones: [{ key: "phone2", name: "Phone" }] }));
+  assert.equal(setup.status, 2, setup.stderr);
+  assert.match(setup.stderr, /Update Kuvo Code on this Mac to use this computer/);
+  assert.deepEqual(fs.readFileSync(linkFile), link);
+  assert.equal(fs.existsSync(path.join(home, "run/link.pid")), false);
+  assert.equal(fs.statSync(path.join(folder, "bin/kuvo-link.js.new")).isDirectory(), true);
+  assert.equal(repair().result, "sound");
+});
+
 test("the released 0.7 Mac leaves a machine running after authenticated activity", { timeout: 30000 }, async t => {
   const root = scratch(), env = isolatedEnv(root), home = path.join(env.HOME, ".kuvo-code");
   privateHome(home);
