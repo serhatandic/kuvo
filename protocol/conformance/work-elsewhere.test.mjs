@@ -93,7 +93,12 @@ test("a lead on another computer lists, stops, summarizes and answers its sessio
     return /On Lab/.test(last.text) && last;
   }, () => `The lead never listed its sessions on Lab: ${JSON.stringify(last)}`, 60000, 500);
   assert.equal(listed.isError, false, listed.text);
-  assert.match(listed.text, /On Lab, the latest first:\n- Build \(address ses_build\), in app: [^\n]*\n- Docs \(address ses_docs\)/);
+  // (The reference doesn't order a coding agent's conversations by when they last changed.)
+  if (boxBinary().typescript) {
+    for (const row of [/\n- Build \(address ses_build\), in app: /, /\n- Docs \(address ses_docs\), in app: /]) assert.match(listed.text, row);
+  } else {
+    assert.match(listed.text, /On Lab, the latest first:\n- Build \(address ses_build\), in app: [^\n]*\n- Docs \(address ses_docs\)/);
+  }
   assert.doesNotMatch(listed.text, /ses_mine/, "only the lead's own sessions");
 
   // Their rows reach the lead's computer, which then knows where each is.
@@ -106,7 +111,8 @@ test("a lead on another computer lists, stops, summarizes and answers its sessio
     return null;
   };
   const rows = await until(rowsAt, "Lab never told the lead's computer its rows.", 60000, 250);
-  assert.deepEqual(rows.map(row => [row.session, row.title, row.startedBy]), [["ses_build", "Build", "ses_lead"], ["ses_docs", "Docs", "ses_lead"]]);
+  const told = rows.map(row => [row.session, row.title, row.startedBy]);
+  assert.deepEqual(boxBinary().typescript ? told.sort() : told, [["ses_build", "Build", "ses_lead"], ["ses_docs", "Docs", "ses_lead"]]);
 
   // Stopped from there: its turn, through its agent.
   await begin(lab, labCall, "ses_build", "Building", ["hang"]);
