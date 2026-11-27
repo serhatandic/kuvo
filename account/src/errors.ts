@@ -18,14 +18,25 @@ const STATUS = {
   signed_out: 401,
   not_admin: 401,
   not_found: 404,
+  too_large: 413,
   hold_ended: 409,
   pause_ended: 409,
+  flag_ended: 409,
   sales_paused: 409,
   sold_out: 409,
   hold_open: 409,
   too_many_holds: 429,
   sandbox_limit: 409,
-  misconfigured: 500,
+  account_blocked: 403,
+  flagged: 403,
+  human_check_failed: 403,
+  unknown_confirmation: 404,
+  payments_unavailable: 503,
+  bad_signature: 401,
+  licence_active: 409,
+  subscription_ended: 409,
+  same_plan: 409,
+  no_billing_account: 409,
 } as const;
 
 export type ErrorCode = keyof typeof STATUS;
@@ -37,13 +48,14 @@ export interface ErrorDetails {
 }
 
 export class ApiError extends Error {
+  readonly code: ErrorCode;
+  readonly details: ErrorDetails;
   readonly status: (typeof STATUS)[ErrorCode];
 
-  constructor(
-    readonly code: ErrorCode,
-    readonly details: ErrorDetails = {},
-  ) {
+  constructor(code: ErrorCode, details: ErrorDetails = {}) {
     super(code);
+    this.code = code;
+    this.details = details;
     this.status = STATUS[code];
   }
 
