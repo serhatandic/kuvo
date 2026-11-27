@@ -24,6 +24,7 @@ use gpui::{AnyElement, App, EntityId, Global, Hsla, InteractiveElement, IntoElem
 use kuvo_box::areas::{Bot, BotNow, BotState, Look};
 use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, StyledType, TextRole, menu::Tooltip, theme::{Colors, radius}};
 use kuvo_ui::bot::{Motion, Shape, State, paint_bot, seed_of};
+use crate::dots::Dot;
 
 /// The shortest time between two frames a view asks for: 60 a second, with a little slack so a
 /// 60 Hz display never skips one.
@@ -99,7 +100,6 @@ fn halo_dot(color: Hsla, inner: Pixels, outer: Pixels) -> AnyElement {
 }
 
 impl SidebarMark {
-    #[cfg(test)]
     pub(crate) fn of(bot: &Bot, reached: bool, now: f64) -> Option<Self> {
         if !reached {
             return Some(Self::Offline);
@@ -107,19 +107,7 @@ impl SidebarMark {
         Self::of_activity(&bot.now, bot.paused, bot.wakes, now)
     }
 
-    pub(crate) fn of_with_unread(bot: &Bot, reached: bool, now: f64, show_unread: bool) -> Option<Self> {
-        if !reached {
-            return Some(Self::Offline);
-        }
-        Self::of_activity_with_unread(&bot.now, bot.paused, bot.wakes, now, show_unread)
-    }
-
-    #[cfg(test)]
     pub(crate) fn of_activity(activity: &BotNow, paused: bool, wakes: Option<f64>, now: f64) -> Option<Self> {
-        Self::of_activity_with_unread(activity, paused, wakes, now, false)
-    }
-
-    pub(crate) fn of_activity_with_unread(activity: &BotNow, paused: bool, wakes: Option<f64>, now: f64, show_unread: bool) -> Option<Self> {
         if activity.asking > 0 || activity.state == BotState::NeedsYou {
             return Some(Self::NeedsYou);
         }
@@ -129,7 +117,8 @@ impl SidebarMark {
         if activity.working > 0 || matches!(activity.state, BotState::Working | BotState::Thinking) {
             return Some(Self::AtWork);
         }
-        if show_unread && activity.state == BotState::Done {
+        // It finished something you haven't opened yet, as its box says.
+        if activity.state == BotState::Done {
             return Some(Self::Unread);
         }
         if activity.waking || paused {
@@ -164,7 +153,6 @@ impl SidebarMark {
 
     /// Small status mark aligned in the trailing column on the right of a full sidebar row.
     pub(crate) fn trailing(&self, colors: &Colors, cx: &App) -> AnyElement {
-        let draft = crate::dot_draft::current(cx);
         match self {
             Self::NeedsYou => div()
                 .debug_selector(|| "bot-avatar-needs-you".into())
@@ -173,10 +161,7 @@ impl SidebarMark {
                 .items_center()
                 .justify_center()
                 .w(px(16.))
-                .child(match draft {
-                    Some(draft) => crate::dot_draft::row_dot(draft, crate::dot_draft::DotKind::NeedsYou, cx),
-                    None => div().size(px(8.)).rounded(radius::PILL).bg(colors.accent).into_any_element(),
-                })
+                .child(Dot::NeedsYou.row(cx))
                 .into_any_element(),
             Self::Unread => div()
                 .debug_selector(|| "bot-avatar-unread".into())
@@ -185,10 +170,7 @@ impl SidebarMark {
                 .items_center()
                 .justify_center()
                 .w(px(16.))
-                .child(match draft {
-                    Some(draft) => crate::dot_draft::row_dot(draft, crate::dot_draft::DotKind::New, cx),
-                    None => div().size(px(8.)).rounded(radius::PILL).bg(colors.accent).into_any_element(),
-                })
+                .child(Dot::New.row(cx))
                 .into_any_element(),
             Self::AtWork => div()
                 .debug_selector(|| "bot-avatar-at-work".into())
@@ -251,23 +233,16 @@ impl SidebarMark {
 
     /// Small status mark in the dedicated gutter strictly below the face in the compact strip.
     pub(crate) fn gutter(&self, colors: &Colors, cx: &App) -> AnyElement {
-        let draft = crate::dot_draft::current(cx);
         match self {
             Self::NeedsYou => div()
                 .debug_selector(|| "bot-avatar-needs-you".into())
                 .flex_none()
-                .child(match draft {
-                    Some(draft) => crate::dot_draft::gutter_dot(draft, crate::dot_draft::DotKind::NeedsYou, cx),
-                    None => div().size(px(6.)).rounded(radius::PILL).bg(colors.accent).into_any_element(),
-                })
+                .child(Dot::NeedsYou.row(cx))
                 .into_any_element(),
             Self::Unread => div()
                 .debug_selector(|| "bot-avatar-unread".into())
                 .flex_none()
-                .child(match draft {
-                    Some(draft) => crate::dot_draft::gutter_dot(draft, crate::dot_draft::DotKind::New, cx),
-                    None => div().size(px(6.)).rounded(radius::PILL).bg(colors.accent).into_any_element(),
-                })
+                .child(Dot::New.row(cx))
                 .into_any_element(),
             Self::AtWork => div()
                 .debug_selector(|| "bot-avatar-at-work".into())
