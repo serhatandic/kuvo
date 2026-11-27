@@ -8,6 +8,7 @@ mod carried;
 mod events;
 pub mod server;
 mod thread;
+mod titles;
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -88,22 +89,32 @@ pub struct OpenCodeFactory {
     feed: Option<crate::feed::Feed>,
     /// Its turns under way, for the next box if this one makes way while they run.
     carried: Arc<carried::Carried>,
+    /// OpenCode's titles, taken whenever it gives them.
+    titles: Option<Arc<titles::Titles>>,
 }
 
 impl OpenCodeFactory {
     /// `server`: the computer's one, where OpenCode is set up ([`Server::for_home`]).
     pub fn new(home: Home, server: Option<Server>) -> Self {
         let carried = Arc::new(carried::Carried::load(&home.run().join("agents/opencode")));
+        let titles = server.clone().map(|server| {
+            let store = crate::session_store::SessionStore::new(home.root().join("agents/sessions"));
+            titles::Titles::follow(server, store)
+        });
         Self {
             home,
             server,
             feed: None,
             carried,
+            titles,
         }
     }
 
     /// Where its accounts say their models changed.
     pub fn with_feed(mut self, feed: crate::feed::Feed) -> Self {
+        if let Some(titles) = &self.titles {
+            titles.tell(feed.clone());
+        }
         self.feed = Some(feed);
         self
     }
