@@ -22,6 +22,7 @@ pub(crate) struct Settings {
     pub location: ConfigLocation,
 }
 
+#[derive(Clone)]
 pub(crate) struct TurnRules {
     pub settings: Settings,
     pub current: Policy,
@@ -34,21 +35,7 @@ pub(crate) struct TurnRules {
 
 impl TurnRules {
     pub(crate) async fn verify_reply(&self, ask: &PermissionAsk) -> io::Result<()> {
-        let header = self
-            .store
-            .read(&self.session)
-            .await?
-            .ok_or(io::ErrorKind::NotFound)?
-            .into_fields();
         let policy = self.load(true).await?;
-        let mut policy = policy;
-        policy.session_rules = header
-            .get("permissions")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|rule| serde_json::from_value::<Rule>(rule.clone()).ok())
-            .collect();
         let verdict = self.evaluate(policy, ask.clone(), false, true).await?;
         if verdict == Some(Verdict::Deny) {
             Err(io::ErrorKind::PermissionDenied.into())
@@ -59,6 +46,19 @@ impl TurnRules {
 
     async fn load(&self, strict: bool) -> io::Result<Policy> {
         let mut policy = self.current.clone();
+        let header = self
+            .store
+            .read(&self.session)
+            .await?
+            .ok_or(io::ErrorKind::NotFound)?
+            .into_fields();
+        policy.session_rules = header
+            .get("permissions")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|rule| serde_json::from_value::<Rule>(rule.clone()).ok())
+            .collect();
         policy
             .allowed
             .extend(self.remembered.borrow().iter().cloned());
@@ -141,6 +141,26 @@ impl TurnRules {
 }
 
 impl TurnPolicy for TurnRules {
+    fn for_role(&self, rules: Vec<Rule>) -> Option<Arc<dyn TurnPolicy>> {
+        let mut policy = self.clone();
+        policy.current.agent_rules = rules;
+        Some(Arc::new(policy))
+    }
+    fn verify_reply<'a>(&'a self, ask: &'a PermissionAsk) -> AdapterCall<'a, ()> {
+        Box::pin(TurnRules::verify_reply(self, ask))
+    }
+    fn remember(&self, ask: &PermissionAsk) {
+        let saved = super::remember(ask);
+        self.remembered.send_if_modified(|allowed| {
+            if allowed.contains(&saved) {
+                false
+            } else {
+                allowed.push(saved.clone());
+                true
+            }
+        });
+    }
+
     fn card(&self, ask: PermissionAsk) -> AdapterCall<'_, PermissionAsk> {
         Box::pin(async move {
             let mut policy = self.load(false).await?;

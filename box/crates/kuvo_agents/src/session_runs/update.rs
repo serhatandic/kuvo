@@ -30,6 +30,20 @@ const FORMAT: &str = "kuvo-agents-handover/1";
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Handover {
     pub sessions: BTreeMap<String, HandedTurn>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub children: BTreeMap<String, HandedChildren>,
+}
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct HandedChildren {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asks: Vec<ChildAsk>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub always: Vec<Allowance>,
+}
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct ChildAsk {
+    turn: String,
+    id: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -94,12 +108,15 @@ pub(super) type Restorings = watch::Sender<BTreeMap<String, Restoring>>;
 
 /// What the handover says each adopted turn was asking: a client's read
 /// waits for those from the start, before the turns are taken up.
-pub(super) fn expected_asks(update: &Update) -> BTreeMap<String, Restoring> {
+pub(super) fn expected_asks(
+    update: &Update,
+    store: &crate::session_store::SessionStore,
+) -> BTreeMap<String, Restoring> {
     let Some(handover) = &update.handover else {
         return BTreeMap::new();
     };
     let until = Instant::now() + ASK_REPLAY;
-    update
+    let mut restoring: BTreeMap<_, _> = update
         .adopted
         .iter()
         .filter_map(|adopted| {
@@ -120,7 +137,50 @@ pub(super) fn expected_asks(update: &Update) -> BTreeMap<String, Restoring> {
                 .collect();
             Some((session.clone(), Restoring { asks, until }))
         })
-        .collect()
+        .collect();
+    for (parent, children) in &handover.children {
+        if children.asks.is_empty() || store.background().children_of(parent).is_empty() {
+            continue;
+        }
+        let entry = restoring
+            .entry(parent.clone())
+            .or_insert_with(|| Restoring {
+                asks: BTreeSet::new(),
+                until,
+            });
+        entry.asks.extend(children.asks.iter().map(|ask| AskKey {
+            session: parent.clone(),
+            turn: ask.turn.clone(),
+            id: ask.id.clone(),
+        }));
+    }
+    restoring
+}
+
+pub(super) fn restore_allowances(
+    update: &Update,
+    store: &crate::session_store::SessionStore,
+    asks: &crate::live_asks::LiveAsks,
+) {
+    let Some(handover) = &update.handover else {
+        return;
+    };
+    for adopted in &update.adopted {
+        if let Some(saved) = handover
+            .sessions
+            .get(&adopted.note.session)
+            .filter(|saved| Some(saved.turn.as_str()) == adopted.note.turn.as_deref())
+        {
+            asks.remembered(&adopted.note.session)
+                .send_replace(saved.always.clone());
+        }
+    }
+    for (parent, children) in &handover.children {
+        if !children.always.is_empty() && !store.background().children_of(parent).is_empty() {
+            asks.remembered(parent)
+                .send_replace(children.always.clone());
+        }
+    }
 }
 
 impl Service {
@@ -129,7 +189,6 @@ impl Service {
     /// sending nothing new. One whose conversation is gone or has moved on
     /// is let go of. The conversations taken up.
     pub(super) async fn take_up(&self, state: &mut State, update: Update) -> BTreeSet<String> {
-        let handover = update.handover.unwrap_or_default();
         let roster = self.agents.roster();
         let mut resumed = BTreeSet::new();
         for adopted in update.adopted {
@@ -165,20 +224,7 @@ impl Service {
                 continue;
             };
             input.model.provider = adopted.provider.to_string();
-            if let Some(handed) = handover
-                .sessions
-                .get(&session)
-                .filter(|handed| handed.turn == turn)
-            {
-                state
-                    .approvals
-                    .insert(session.clone(), watch::channel(handed.always.clone()).0);
-            }
             let conversation = state.conversation(&session);
-            conversation.doing = Doing::Starting {
-                stop: false,
-                id: turn.clone(),
-            };
             conversation.recovered = Some(adopted);
             self.spawn_start(state, session.clone(), input, policy, None, None, None);
             resumed.insert(session);
@@ -291,11 +337,7 @@ impl Service {
                     .filter(|key| key.session == session && key.turn == turn)
                     .map(|key| key.id.clone())
                     .collect();
-                let always = state
-                    .approvals
-                    .get(&session)
-                    .map(|approvals| approvals.borrow().clone())
-                    .unwrap_or_default();
+                let always = self.asks.saved_allowances(&session);
                 handover
                     .sessions
                     .insert(session, HandedTurn { turn, asks, always });
@@ -319,6 +361,30 @@ impl Service {
                 .await;
             if let Err(error) = kept {
                 eprintln!("Kuvo could not keep what waits in {session}: {error}");
+            }
+        }
+        for parent in self.store.background().child_parents() {
+            let turn = handover
+                .sessions
+                .get(&parent)
+                .map(|handed| handed.turn.as_str());
+            let asks = pending
+                .keys()
+                .filter(|key| key.session == parent && Some(key.turn.as_str()) != turn)
+                .map(|key| ChildAsk {
+                    turn: key.turn.clone(),
+                    id: key.id.clone(),
+                })
+                .collect::<Vec<_>>();
+            let always = if turn.is_none() {
+                self.asks.saved_allowances(&parent)
+            } else {
+                vec![]
+            };
+            if !asks.is_empty() || !always.is_empty() {
+                handover
+                    .children
+                    .insert(parent, HandedChildren { asks, always });
             }
         }
         handover

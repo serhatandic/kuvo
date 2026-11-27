@@ -75,6 +75,8 @@ impl SessionHeader {
 #[derive(Clone)]
 pub struct SessionStore {
     root: PathBuf,
+    ask_book: std::sync::Arc<std::sync::OnceLock<crate::live_asks::LiveAsks>>,
+    child_settings: tokio::sync::watch::Sender<Option<crate::permissions::turn::Settings>>,
     snapshots: crate::snapshots::Snapshots,
     /// What the agents keep going besides each conversation's turn, given to each thread.
     background: crate::background::Background,
@@ -98,6 +100,8 @@ impl SessionStore {
         };
         Self {
             root,
+            ask_book: Default::default(),
+            child_settings: tokio::sync::watch::channel(None).0,
             snapshots: crate::snapshots::Snapshots::new(snapshot_root),
             background: crate::background::Background::default(),
             own_turns: Default::default(),
@@ -109,6 +113,24 @@ impl SessionStore {
     pub fn with_own_turns(mut self, own_turns: crate::session::OwnTurns) -> Self {
         self.own_turns = own_turns;
         self
+    }
+
+    pub(crate) fn ask_book(&self) -> crate::live_asks::LiveAsks {
+        self.ask_book
+            .get_or_init(crate::live_asks::LiveAsks::start)
+            .clone()
+    }
+    pub(crate) fn set_child_settings(&self, settings: crate::permissions::turn::Settings) {
+        self.child_settings.send_replace(Some(settings));
+    }
+    pub(crate) async fn child_settings(&self) -> io::Result<crate::permissions::turn::Settings> {
+        let mut settings = self.child_settings.subscribe();
+        settings
+            .wait_for(Option::is_some)
+            .await
+            .map_err(io::Error::other)?
+            .clone()
+            .ok_or(ErrorKind::NotConnected.into())
     }
 
     /// The conversations `ids`, each repaired (`repair`) and its Codex citations read when its

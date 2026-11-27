@@ -4684,7 +4684,7 @@ test("a native bot with a transcript over 100 MB goes whole after its relay disc
   assert.equal(fs.existsSync(folder),false);
 });
 
-test("native move backups expire after the new owner reports a run, keeping shared memory and native files", {
+test("native move backups expire their unshared side directory and memory, keeping another conversation’s files", {
   timeout:90000,skip:!fs.existsSync(wireFixture)||(boxBinary().typescript&&process.platform==="win32"),
 },async t=>{
   const {computer,relay}=await conformanceBench(t,{agents:true});
@@ -4704,8 +4704,12 @@ test("native move backups expire after the new owner reports a run, keeping shar
   write(path.join(source.home,"agents/sessions",local,"agent.json"),JSON.stringify({threads:{"claude-code":{state:{claudeSession:sharedNative,claudeStarted:true}}}}));
   const trash=path.join(source.home,"trash",id,old),left=path.join(source.home,"run/moves/left.json");
   write(path.join(trash,"conversation.json"),"[]");
+  const bot="bot_retainedNative",botSession="ses_retainedNative",botMove="mov_retainedBot",botDirectory=path.join(source.home,"bots",bot,"workspace");
+  const botProject=path.join(source.env.HOME,".claude","projects",botDirectory.replace(/[^a-zA-Z0-9]/g,"-"));
+  const botNative="0198a3c2-1111-4abc-8def-000000000013",botFile=path.join(botProject,botNative+".jsonl"),botSide=path.join(botProject,botNative),botMemory=path.join(botProject,"memory"),botTrash=path.join(source.home,"trash",botMove,botSession);
+  write(botFile,"Departed bot.\n");write(path.join(botSide,"subagents","task.jsonl"),"{}\n");write(path.join(botMemory,"MEMORY.md"),"Unshared memory.\n");write(path.join(botTrash,"conversation.json"),"[]");
   const at=Date.now()-8*86400000;
-  save("run/moves/left.json",[{id,thing:old,kind:"chat",to:member.key,at,sessions:[old],trash,lane:true,left:[{provider:"claude-code",directory,paths:[departed,shared],memory}]}]);
+  save("run/moves/left.json",[{id,thing:old,kind:"chat",to:member.key,at,sessions:[old],trash,lane:true,left:[{provider:"claude-code",directory,paths:[departed,shared],memory}]},{id:botMove,thing:bot,kind:"bot",to:member.key,at,sessions:[botSession],trash:botTrash,lane:true,left:[{provider:"claude-code",directory:botDirectory,paths:[botFile,botSide],memory:botMemory}]}]);
   const proc=source.start();await proc.ready();
   await other({id,op:"ran",at},false);
   // A round-trip on the same peer orders its preceding message without a sleep.
@@ -4713,8 +4717,10 @@ test("native move backups expire after the new owner reports a run, keeping shar
   assert.equal(unrelated.op,"failed");
   assert.equal(readJSON(left)[0].ranAt,undefined);
   assert.ok(fs.existsSync(departed));assert.ok(fs.existsSync(trash));
+  assert.ok(fs.existsSync(botFile)&&fs.existsSync(botSide)&&fs.existsSync(botMemory));
   await owner({id,op:"ran",at},false);
-  await until(()=>!fs.existsSync(trash)&&!fs.existsSync(departed),()=>proc.log(),35000);
+  await owner({id:botMove,op:"ran",at},false);
+  await until(()=>!fs.existsSync(trash)&&!fs.existsSync(departed)&&!fs.existsSync(botTrash)&&!fs.existsSync(botFile)&&!fs.existsSync(botSide)&&!fs.existsSync(botMemory),()=>proc.log(),35000);
   assert.equal(fs.readFileSync(shared,"utf8"),"Local native.\n");
   assert.equal(fs.readFileSync(path.join(memory,"MEMORY.md"),"utf8"),"Still shared.\n");
 });
@@ -4751,4 +4757,55 @@ test("the move question names each coding agent's native conversation as retaine
     if(wanted.agent)assert.match(note,/copy of the coding agent.*conversation stays/);
     else assert.ok(note.includes(wanted.startsOver+" starts a new conversation there with what was said so far."),note);
   }
+});
+for (const change of [{title:"Renamed on the way"},{metadata:{"kuvo.archived":true}}]) test(`a native conversation refuses ${change.title?"rename":"archive"} while its move holds it, then accepts it on the destination`, {
+  timeout: 180000, skip: !fs.existsSync(wireFixture) || (boxBinary().typescript && process.platform === "win32"),
+}, async t => {
+  const { computer, relay } = await conformanceBench(t, { agents: true });
+  const configure = folder => {
+    const root = path.join(folder,"account");standInCodex(root);
+    return { CODEX_HOME:path.join(root,".codex"), KUVO_CODEX_ROOT:root };
+  };
+  const source = await computer("changed-native-source",boxBinary(),configure), target=await computer("changed-native-target",boxBinary(),configure);
+  const {main,member}=seedPeerSetup(source.home,relay.url);seedPeerSetup(target.home,relay.url,2);
+  const session="ses_nativeChange",native="0198a3c2-1111-4abc-8def-000000000008";
+  const chats=path.join(source.home,"chats");fs.mkdirSync(chats,{recursive:true});
+  seedCodexSession(source.home,session,{directory:chats,state:{codexThread:native}});
+  write(path.join(source.home,"agents/sessions",session,"agent.json"),JSON.stringify({threads:{"codex-cli":{state:{codexThread:native}}}}));
+  const relative=path.join("sessions","2025","11","07",`rollout-2025-11-07T00-00-00-${native}.jsonl`);
+  const sourceFile=path.join(source.env.CODEX_HOME,relative);
+  const original=JSON.stringify({type:"session_meta",payload:{id:native,cwd:chats}})+"\n";
+  write(sourceFile,original);
+  const {openOneWay,Frame}=await testMail(t,boxBinary(wireFixture));
+  const [from,to]=[main,member].map(peer=>Buffer.from(peer.address,"base64url"));
+  const offers=new Set();let held, hold=true;
+  t.after(relay.intercept(from,to,packet=>{
+    if(packet.payload[0]!==Frame.mail)return false;
+    const {payload}=openOneWay(packet.payload.subarray(5),Buffer.alloc(32,2),Buffer.from(main.key,"base64url"));
+    const move=JSON.parse(payload).move;
+    if(move?.op==="offer"&&!offers.has(move.generation)){
+      offers.add(move.generation);
+      if(offers.size===1)held=packet;
+    }
+    return hold&&move?.op==="offer"&&move.generation===1;
+  }));
+  const srcProcess=source.start(),targetProcess=target.start();
+  const [src,dest]=await Promise.all([srcProcess.ready(),targetProcess.ready()]);
+  await readyToMove(src,session,member);
+  const begun=await request(src,"POST","kuvo/moves",{kind:"chat",id:session,to:member.key,receipt:true});
+  assert.equal(begun.status,202,begun.text);
+  await until(()=>held,()=>srcProcess.log(),15000);
+  const action="kuvo/sessions/"+session+(change.title?"/rename":"/archive"), payload=change.title?change:{archived:true};
+  const patched=await request(src,"POST",action,payload,agentHeaders,30000);
+  assert.equal(patched.status,409,patched.text);hold=false;relay.replay(held);
+  await moveRetired(source,begun.json.move.id,()=>srcProcess.log()+"\n"+targetProcess.log(),90000);
+  const receipt=await request(src,"GET","kuvo/moves/receipt?id="+begun.json.move.id);
+  assert.equal(receipt.json.state,"done",receipt.text);
+  assert.deepEqual([...offers],[1]);
+  await readyToMove(dest,session,main);
+  const accepted=await request(dest,"POST",action,payload,agentHeaders,30000);assert.equal(accepted.status,200,accepted.text);
+  const placed=await request(dest,"GET","kuvo/agents/api/session/"+session,undefined,agentHeaders);assert.equal(placed.status,200,placed.text);
+  if(change.title)assert.equal(placed.json.data.title,change.title);else assert.equal(placed.json.data.metadata["kuvo.archived"],true);
+  assert.equal(fs.readFileSync(path.join(target.env.CODEX_HOME,relative),"utf8"),original);
+  assert.equal(fs.readFileSync(sourceFile,"utf8"),original);
 });
