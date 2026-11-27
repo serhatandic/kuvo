@@ -122,6 +122,13 @@ test("the release builder packs Rust target executables with the common release 
         expect(rejected.status).not.toBe(0)
         expect(rejected.stderr).toContain("libunwind.dll")
         writeFileSync(join(root, "libunwind.dll"), "runtime library")
+        const noStarter = spawnSync("sh", ["scripts/box-release.sh", "--rust-pack", target, executable, "0.8.0", join(root, "missing-starter")], {
+          cwd: checkout, env: { ...process.env, BOX_SOURCES: root, BUN: process.execPath }, encoding: "utf8",
+        })
+        expect(noStarter.status).not.toBe(0)
+        expect(noStarter.stderr).toContain("kuvo-starter.exe")
+        expect(existsSync(join(root, "missing-starter"))).toBe(false)
+        writeFileSync(join(root, "kuvo-starter.exe"), "sign-in starter")
       }
       const output = join(root, target)
       const packed = spawnSync("sh", ["scripts/box-release.sh", "--rust-pack", target, executable, "0.8.0", output], {
@@ -151,6 +158,8 @@ test("the release builder packs Rust target executables with the common release 
       if (windows) {
         expect(readFileSync(join(extracted, "bin/libunwind.dll"), "utf8")).toBe("runtime library")
         expect(manifest.files["bin/libunwind.dll"]).toBe(createHash("sha256").update("runtime library").digest("hex"))
+        expect(readFileSync(join(extracted, "bin/kuvo-starter.exe"), "utf8")).toBe("sign-in starter")
+        expect(manifest.files["bin/kuvo-starter.exe"]).toBe(createHash("sha256").update("sign-in starter").digest("hex"))
       } else {
         expect(readFileSync(join(output, "kuvo-install-bin"))).toEqual(programBytes)
         expect(existsSync(join(output, "kuvo-install"))).toBe(true)
@@ -191,6 +200,7 @@ test("the release signer checks a complete set of target archives and preserves 
       "aarch64-unknown-linux-musl", "x86_64-pc-windows-gnullvm",
     ]
     writeFileSync(join(root, "libunwind.dll"), "runtime library")
+    writeFileSync(join(root, "kuvo-starter.exe"), "sign-in starter")
     const expected = Object.fromEntries(triples.map(target => {
       const program = join(root, target)
       writeFileSync(program, `fixture executable for ${target}`)

@@ -51,9 +51,13 @@ if [ "${1:-}" = "--rust-pack" ]; then
     esac
     RUST_EXECUTABLE=$(cd "$(dirname "$3")" && pwd -P)/$(basename "$3")
     [ -f "$RUST_EXECUTABLE" ] || { echo "No Rust executable at $RUST_EXECUTABLE." >&2; exit 2; }
-    if [ "$RUST_KIND" = windows ] && [ ! -s "$(dirname "$RUST_EXECUTABLE")/libunwind.dll" ]; then
-        echo "The Windows pack needs libunwind.dll beside the executable." >&2
-        exit 2
+    if [ "$RUST_KIND" = windows ]; then
+        for name in libunwind.dll kuvo-starter.exe; do
+            if [ ! -s "$(dirname "$RUST_EXECUTABLE")/$name" ]; then
+                echo "The Windows pack needs $name beside the executable." >&2
+                exit 2
+            fi
+        done
     fi
     shift 4
 elif [ "${1:-}" = "--files" ]; then

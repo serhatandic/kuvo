@@ -134,6 +134,10 @@ export function boxFiles(root: string, version: string, rust?: RustProgram): Box
     if (rust.windows) {
       const unwind = path.join(path.dirname(rust.executable), "libunwind.dll");
       if (fs.existsSync(unwind)) programs.push({ path: "bin/libunwind.dll", mode: 0o644, data: built(root, unwind) });
+      // Task Scheduler starts native Windows' keeper through it; adding a Windows computer needs it.
+      const starter = path.join(path.dirname(rust.executable), "kuvo-starter.exe");
+      if (!fs.existsSync(starter)) throw new Error("The Windows pack needs kuvo-starter.exe beside the executable.");
+      programs.push({ path: "bin/kuvo-starter.exe", mode: 0o700, data: built(root, starter) });
     }
   } else {
     programs.push(
