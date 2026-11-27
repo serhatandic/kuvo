@@ -110,23 +110,24 @@ test("archiving the last session saves its edits and restoring puts them back", 
   assert.equal(fs.readFileSync(path.join(project, "file.txt"), "utf8"), "Committed\n");
 });
 
-test("the first worktree leaves staged files alone, followers see it and its last deleted session takes it away", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+test("the first worktree leaves staged files alone, followers see it and its last deleted session takes it away", { timeout: 60000, skip: noOpenCode }, async t => {
+  const { computer } = await bench(t, { agents: rust });
   const here = await computer("first-worktree");
+  installOpenCode(here.home);
   const env = isolatedEnv(path.dirname(here.home));
   const project = path.join(here.home, "project");
   write(path.join(project, "staged.txt"), "Staged before first commit\n");
   git(env, project, "init", "-q", "-b", "main");
   git(env, project, "add", "staged.txt");
   const record = await here.start().ready();
-  await until(() => here.engine.subscribers() > 0, "the resident to follow conversations");
+  await following(here);
   const line = await openLine(record, "", "kuvo/worktrees/events", {}, 30000);
   try {
     assert.equal(line.status, 200);
     const frames = line.frames();
     const first = (await frames.next()).value;
     assert.deepEqual(first.worktrees, []);
-    const made = await request(record, "POST", "kuvo/worktrees", { project });
+    const made = await request(record, "POST", "kuvo/worktrees", { project }, {}, 45000);
     assert.equal(made.status, 200, made.text);
     const tree = made.json;
     assert.equal(tree.folder,tree.root);
@@ -135,13 +136,19 @@ test("the first worktree leaves staged files alone, followers see it and its las
     assert.equal(fs.existsSync(path.join(tree.root, "staged.txt")), false);
     let visible;
     do { visible = (await frames.next()).value; } while (!visible?.worktrees.some(row => row.root === tree.root));
-    const session = await request(record, "POST", "api/session", { location: { directory: tree.folder } });
-    assert.equal(session.status, 200, session.text);
-    const id = session.json.data.id;
+    // (A conversation there: the engine's for the reference, a coding agent's for the Rust box.)
+    let id = "ses_firstTree";
+    if (rust) here.agents.seed(id, { directory: tree.folder });
+    else {
+      const session = await request(record, "POST", "api/session", { location: { directory: tree.folder } });
+      assert.equal(session.status, 200, session.text);
+      id = session.json.data.id;
+    }
     const records = () => JSON.parse(fs.readFileSync(path.join(here.home, "box", "worktrees.json"), "utf8"));
     await until(() => records().worktrees.some(row => row.root === tree.root && row.used), "the worktree to be used");
     write(path.join(tree.root, "draft.txt"), "No session will use this\n");
-    const removed = await request(record, "DELETE", "api/session/" + id);
+    const removed = rust ? await request(record, "DELETE", "kuvo/sessions/" + id, undefined, { "x-kuvo-from": "app" }, 30000)
+      : await request(record, "DELETE", "api/session/" + id);
     assert.equal(removed.status, 200, removed.text);
     await until(() => !fs.existsSync(tree.root) && records().worktrees.length === 0 && records().restorable.length === 0, "the deleted session's worktree to be removed");
     assert.equal(git(env, project, "branch", "--list", "kuvo/*"), "");
@@ -171,7 +178,7 @@ test("worktree records written by a newer version are refused without changes", 
 });
 
 test("a title heard after restart names an unpushed branch once, avoiding names in use", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await bench(t, { agents: rust });
   const here = await computer("worktree-branch-names");
   const env = isolatedEnv(path.dirname(here.home));
   const project = path.join(here.home, "project");
@@ -190,7 +197,8 @@ test("a title heard after restart names an unpushed branch once, avoiding names 
   const { sessionOf } = await import("./engine.mjs");
   const first = sessionOf({ id:"ses_treeTitle", directory:tree, title:"Исправить вход" });
   const second = sessionOf({ id:"ses_pushedTitle", directory:pushed, title:"Another title" });
-  here.engine.sessions.push(first, second);
+  if (rust) for (const row of [first, second]) here.agents.seed(row.id, { title: row.title, directory: row.location.directory });
+  else here.engine.sessions.push(first, second);
   const record = await here.start().ready();
   await until(() => {
     const saved = JSON.parse(fs.readFileSync(recordFile,"utf8")).worktrees;
@@ -207,9 +215,10 @@ test("a title heard after restart names an unpushed branch once, avoiding names 
   assert.equal(git(env, tree, "symbolic-ref", "--short", "HEAD"), "kuvo/ispravit-vhod-2");
 });
 
-test("removing and restoring a checkout preserves a commit on detached HEAD", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+test("removing and restoring a checkout preserves a commit on detached HEAD", { timeout: 60000, skip: noOpenCode }, async t => {
+  const { computer } = await bench(t, { agents: rust });
   const here = await computer("worktree-detached");
+  installOpenCode(here.home);
   const env = isolatedEnv(path.dirname(here.home));
   const project = path.join(here.home, "project");
   write(path.join(project,"file"),"First\n");
@@ -217,11 +226,14 @@ test("removing and restoring a checkout preserves a commit on detached HEAD", { 
   git(env,project,"add","-A");
   git(env,project,"commit","-qm","First");
   const record = await here.start().ready();
-  const made = await request(record,"POST","kuvo/worktrees",{project});
+  const made = await request(record,"POST","kuvo/worktrees",{project},{},45000);
   assert.equal(made.status,200,made.text);
   const {root,folder} = made.json;
-  const session = await request(record,"POST","api/session",{location:{directory:folder}});
-  assert.equal(session.status,200,session.text);
+  if (rust) here.agents.seed("ses_detached",{directory:folder});
+  else {
+    const session = await request(record,"POST","api/session",{location:{directory:folder}});
+    assert.equal(session.status,200,session.text);
+  }
   await until(() => JSON.parse(fs.readFileSync(path.join(here.home,"box","worktrees.json"),"utf8")).worktrees.some(tree => tree.root===root && tree.used), "session to use checkout");
   git(env,root,"checkout","--detach","-q");
   write(path.join(root,"file"),"Detached edit\n");
