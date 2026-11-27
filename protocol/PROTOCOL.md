@@ -263,6 +263,9 @@ place of the areas). A box with no `compatibility` is used as it answers. A targ
 refuses work by itself. Older builds may still answer `503` or `426`
 (`computer-update-required`, `client-update-required`), or refuse in the SSH hello. Peers judge
 each other only by the `features` they advertise.
+The sandbox's names (`sandbox.needsYou`, `sandbox.opens`, `sandbox.report`, `sandbox.words`) aren't
+required: the sandbox and Auto come after 0.8, so a computer without them isn't behind. A client
+still draws the sandbox only where a box advertises it.
 
 ## Mail between computers
 
