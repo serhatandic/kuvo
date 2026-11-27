@@ -8,6 +8,25 @@ import { boxBinary, isolatedEnv, openLine, request, until, write } from "./adapt
 import { bench } from "./bench.mjs";
 import { git } from "./engine.mjs";
 
+// (The Rust box has no engine: its checkouts are made by OpenCode, the pinned one here, and its
+// conversations are a coding agent's, the scripted Grok's.)
+const rust = !boxBinary().typescript;
+const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
+const noOpenCode = rust && !pinned && "The Rust box's checkouts are made by OpenCode: set KUVO_CONFORMANCE_OPENCODE to the pinned one.";
+function installOpenCode(home) {
+  if (!rust) return;
+  const pin = JSON.parse(fs.readFileSync(new URL("../../box/src/shared/engine-pin.json", import.meta.url), "utf8"));
+  const program = path.join(home, "engine", pin.version, process.platform === "win32" ? "opencode.exe" : "opencode");
+  fs.mkdirSync(path.dirname(program), { recursive: true });
+  // (Windows links only with a privilege: a copy there.)
+  if (process.platform === "win32") fs.copyFileSync(fs.realpathSync(pinned), program);
+  else fs.symlinkSync(fs.realpathSync(pinned), program);
+}
+// The resident following its conversations: the stand-in engine's feed for the reference.
+const following = async here => {
+  if (!rust) await until(() => here.engine.subscribers() > 0, "the resident to follow conversations");
+};
+
 test("worktree locations use the main checkout, distinguish projects and never create folders", { timeout: 45000 }, async t => {
   const { computer } = await bench(t);
   const here = await computer("worktree-locations");
@@ -54,9 +73,10 @@ test("worktree locations use the main checkout, distinguish projects and never c
   for (const traversal of ["../trees","..\\trees"]) assert.equal((await request(record,"GET","kuvo/worktrees/where?directory="+encodeURIComponent(traversal))).status,403);
 });
 
-test("archiving the last session saves its edits and restoring puts them back", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+test("archiving the last session saves its edits and restoring puts them back", { timeout: 60000, skip: noOpenCode }, async t => {
+  const { computer } = await bench(t, { agents: rust });
   const here = await computer("worktree-archive");
+  installOpenCode(here.home);
   const env = isolatedEnv(path.dirname(here.home));
   const project = path.join(here.home, "project");
   write(path.join(project, "file.txt"), "Committed\n");
@@ -65,8 +85,8 @@ test("archiving the last session saves its edits and restoring puts them back", 
   git(env, project, "commit", "-qm", "First");
   write(path.join(here.home, "box", "projects.json"), JSON.stringify({ projects: [{ directory: project, name: "Fixture" }] }));
   const record = await here.start().ready();
-  await until(() => here.engine.subscribers() > 0, "the resident to follow conversations");
-  const started = await request(record, "POST", "kuvo/sessions", { project: "Fixture", worktree: true, title: "Worktree edits" });
+  await following(here);
+  const started = await request(record, "POST", "kuvo/sessions", { project: "Fixture", worktree: true, title: "Worktree edits" }, {}, 45000);
   assert.equal(started.status, 200, started.text);
   const { session, worktree } = started.json;
   assert.equal(worktree.folder, worktree.root);
