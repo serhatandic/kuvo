@@ -21,6 +21,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Pictures shown in a conversation are drawn at their own shape and as large as the conversation allows, with no box or thin line around them; several in a row share its width, and stack when they'd get too small.
 - The last message in a conversation or group chat no longer hides under the message field until something else redraws the window.
 - Double-clicking a step's row near the end of a conversation no longer selects text in what it opens.
+- Antigravity's plan limits are no longer read or shown: its usage circle and card are gone, and Kuvo no longer asks Google for them, since Google doesn't allow other programs to use an Antigravity sign-in that way. Antigravity conversations and its history in Insights stay.
 
 - Quieter marks: a small grey dot shows something new you haven't opened, a blue dot shows something waiting on you, with no counts. The open area's icon is filled in, Bots has a new icon, and the usage circles no longer carry dots.
 - Marks clear the moment you open what they're about, on any of your computers: a waiting mark shows only while a question or permission truly waits, an ask answered while Kuvo was away no longer lingers, a bot's own question counts under Bots only, and a bot's own scheduled check-ins with nothing for you no longer show as new.
