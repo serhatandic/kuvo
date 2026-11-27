@@ -966,3 +966,64 @@ async fn group_chat_handoff_and_living_document_from_wakeups() {
         at: None,
     };
 }
+
+/// A file recorded under two paths (reached through a link to its project, or recorded before
+/// the record named each file one way) is one row in a conversation's Outputs: its pinned
+/// record, else its latest, and the peers' copy still names every conversation it was made in.
+#[cfg(unix)]
+#[tokio::test]
+async fn outputs_list_a_file_reached_two_ways_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    let linked = tmp.path().join("linked-project");
+    std::os::unix::fs::symlink(&project, &linked).unwrap();
+    let store = ArtifactStore::open(
+        tmp.path().join("artifacts"),
+        StoreOptions { disk: Some(plenty_disk()), ..Default::default() },
+    )
+    .unwrap();
+    let made = |session: &str, at: &str| Made {
+        by: kuvo_services::artifacts::store::Who {
+            kind: kuvo_services::artifacts::store::WhoKind::Agent,
+            session: Some(session.into()),
+            ..Default::default()
+        },
+        turn: Some(kuvo_services::artifacts::store::Turn { session: session.into(), message: Some(at.into()) }),
+        via: "write".into(),
+        where_: kuvo_services::artifacts::store::MadeWhere {
+            session: Some(session.into()),
+            project: Some(project.to_string_lossy().into_owned()),
+            ..Default::default()
+        },
+        at: Some(at.parse::<Timestamp>().unwrap()),
+        ..Default::default()
+    };
+    for name in ["a.png", "b.png"] {
+        make_file(&project.join(name), name.as_bytes());
+    }
+    // b.png first through the link, then by its own path, later; a.png only by its own.
+    let by_link = linked.join("b.png").to_string_lossy().into_owned();
+    let own = project.join("b.png").to_string_lossy().into_owned();
+    store.change(&by_link, made("ses_code", "2026-11-20T09:00:00Z")).await;
+    store.change(&own, made("ses_code", "2026-11-20T10:00:00Z")).await;
+    store.change(&project.join("a.png").to_string_lossy(), made("ses_code", "2026-11-20T10:01:00Z")).await;
+    assert_ne!(store.at(&by_link).unwrap().id, store.at(&own).unwrap().id, "two records of one file");
+
+    let mut reg = Registry::new();
+    kuvo_services::artifacts::register(&mut reg, ArtifactHandle::Ready(store.clone()), None);
+    let dispatcher = reg.build(LineTiming::default());
+    let (status, value, _) = call_route(&dispatcher, Method::GET, "kuvo/setup/outputs?session=ses_code", None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let paths: Vec<&str> = value["artifacts"].as_array().unwrap().iter().map(|row| row["path"].as_str().unwrap()).collect();
+    assert_eq!(paths, vec![project.join("a.png").to_string_lossy(), project.join("b.png").to_string_lossy()]);
+
+    // The copy for the other computers: one row for b.png, naming both conversations it was in.
+    store.change(&by_link, made("ses_other", "2026-11-20T11:00:00Z")).await;
+    let copy = kuvo_services::artifacts::local_output_copy(&store, None);
+    let rows: Vec<_> = copy.iter().filter(|row| row.name == "b.png").collect();
+    assert_eq!(rows.len(), 1, "one row for b.png");
+    let mut sessions = rows[0].sessions.clone();
+    sessions.sort();
+    assert_eq!(sessions, vec!["ses_code".to_owned(), "ses_other".to_owned()]);
+}
