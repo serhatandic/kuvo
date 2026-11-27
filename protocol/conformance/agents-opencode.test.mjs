@@ -9,7 +9,7 @@ import path from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { stopFixtureHolders } from "./claude.mjs";
 import { boxBinary, isolatedEnv, launch, localRelay, privateHome, request, scratch, startBox, until, write } from "./adapter.mjs";
-import { STAND_IN, standInModel, standInSettings } from "./opencode-model.mjs";
+import { STAND_IN, standInModel, standInSettings, opencodePid, opencodeExitDump, keptOpenCode, assertOpenCodeStopped } from "./opencode-model.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
 const version = "2.2.6";
@@ -59,17 +59,30 @@ describe("OpenCode conversations", { skip }, () => {
       await until(async () => (await request(engine, "GET", "api/session?limit=1").catch(() => null))?.status === 200, "The reference's engine", 30000);
       write(path.join(home, "run", "engine.json"), JSON.stringify({ port, password, pid: worker.child.pid, version }));
     }
-    box = startBox({ binary, home, env, relay });
+    box = process.platform === "win32" && !binary.typescript
+      ? await keptOpenCode({ binary, home, env, relay })
+      : startBox({ binary, home, env, relay });
     listener = await box.ready();
   });
 
   after(async () => {
+    const pid = home && !binary.typescript ? opencodePid(home) : undefined;
     await box?.stop();
+    const exits = root ? opencodeExitDump(root, pid) : "";
     if (home) await stopFixtureHolders(home);
     await worker?.stop?.();
     await relay?.close();
     await model?.close();
-    if (root) fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    if (process.platform === "win32" && exits) {
+      console.log(exits);
+      if (!binary.typescript) assertOpenCodeStopped(exits);
+    }
+    if (root) {
+      try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
+      catch (error) {
+        throw new Error(`${error.message}\n${exits}\n${box?.log() ?? ""}`, { cause: error });
+      }
+    }
   });
 
   // Each case plays its own steps only.
@@ -384,6 +397,7 @@ describe("OpenCode conversations", { skip }, () => {
   });
 
   test("it's titled as OpenCode titles it, and its turn's tokens are what the model said", { timeout: 90000 }, async () => {
+    const before = model.requests.length;
     script.push({ text: "Titled." });
     const id = await begin();
     await send(id, "Name this.");
@@ -392,11 +406,13 @@ describe("OpenCode conversations", { skip }, () => {
     const tokens = reply.info?.tokens ?? reply.tokens;
     assert.deepEqual({ input: tokens?.input, output: tokens?.output }, { input: 100, output: 10 }, JSON.stringify(reply).slice(0, 800));
     const at = await prefix(id);
+    let latest;
     const titled = await until(async () => {
       const read = await call("GET", `${at}api/session/${id}`);
       const session = read.json?.data ?? read.json;
+      latest = { status: read.status, title: session?.title ?? null, id: session?.id };
       return session?.title === "Scripted title" && session;
-    }, async () => `Never titled: ${(await call("GET", `${at}api/session/${id}`)).text.slice(0, 600)}`, 30000, 500);
+    }, () => `Never titled: ${JSON.stringify(latest)}\nModel requests for this case: ${JSON.stringify(model.requests.slice(before).map(asked=>({model:asked.model,tools:asked.tools?.length??0,roles:asked.messages?.map(message=>message.role)})))}\n${box.log()}`, 30000, 500);
     assert.equal(titled.title, "Scripted title");
   });
 });

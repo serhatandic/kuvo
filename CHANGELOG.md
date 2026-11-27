@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Quiet conversations release their coding agents after 15 minutes, freeing memory without interrupting background work or losing the conversation.
+
 - Moving a group chat between computers keeps its bots’ discussion conversations and their history intact, without leaving a second recap in their memory.
 - The built-in browser now works on native Windows, with its own on-demand Chrome installation and profiles.
 - Conversations on another computer open with less data transferred, and an interrupted read no longer appears as a broken answer.

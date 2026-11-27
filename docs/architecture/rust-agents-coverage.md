@@ -2335,3 +2335,48 @@ delivery (5/5, four applicable on native), Cursor (11/11) and steering
 (12/12). The native ask cards (6/6) and worktree cases (9/9) also pass:
 ask-card subjects use native path components and stable wire separators,
 and the stand-in's private PATH includes the Windows Git directory.
+
+## One idle rule (4.8)
+
+- The conversation's deadline is shared by every agent. Background commands, unfinished
+  children and native work defer it, as in the reference's `closeWhenIdle`. Open threads
+  and work restored from a holder participate; a recovered active turn has no idle deadline.
+- `agents-idle` uses a short conversation deadline with real resident routes and stand-in
+  CLIs: Claude process exit and native resume, shell and unfinished child protection,
+  Codex and Grok shared-process reuse and last-user release, and OpenCode's shared server
+  with its pinned program and stand-in model. The held-Claude update case crosses a quiet
+  sibling's idle deadline before switching releases.
+- Deliberate difference from TypeScript: shared processes no longer have their own long idle
+  timers. A five-second release grace follows the last user; opening a new thread in the
+  grace reuses the server. The reference's direct Codex and Grok background-work tests set
+  `timing.idleClose` on the bridge object; its frozen binary has no equivalent testing knob.
+- The nine idle cases fail on the old Rust lifetime rule and pass on Mac, WSL,
+  native Windows and one-core lokum. The native run also proves a hard resident
+  kill leaves OpenCode for its successor, which takes up the same PID and releases
+  it without a new turn. Normal keeper shutdown leaves neither OpenCode nor its
+  console child running (the former native fixture's hard kill left both).
+- Five reference idle tests pass directly on the TypeScript agents. Real Haiku
+  releases and resumes its own history; live Codex kept-turn and OpenCode Go
+  cases pass. Antigravity's live sign-in is expired; no refresh was attempted.
+- The two differing-engine update cases (expected 503, received 200) also fail
+  before this change. Native OpenCode's title case failed twice and passed
+  once before the combined checkpoint; it failed again on the final run.
+  Both title and turn model requests were heard, the turn and tokens were
+  correct, but GET session still had no title after 30 seconds. The resident
+  shutdown and deletion are clean.
+- After the child-holder checkpoint, both idle-parent child tests cross a short
+  conversation deadline on the successor before the child finishes. A direct
+  child input also crosses its parent's deadline before native acknowledgement;
+  it failed without the pending-input protection and passes with it. The Mac
+  Codex keeper permission-replay case failed once (reply already answered),
+  and passed its single isolated rerun.
+- The project-page guard's initial sessions/list request times out on WSL
+  at 10.318 s with this change and 10.339 s on the unchanged d4989db82
+  build, with the same route and error. Native and one-core lokum also
+  saw the guard fail; it is not an idle-rule regression. The WSL Codex
+  repeated-question case filed one extra answer once and passed the
+  isolated ask-suite rerun (29/29).
+- The next child-ask/own-turn checkpoint was merged after the platform proofs.
+  The shared-code merge passes the Mac guard: idle 9/9, holder 12/12,
+  Claude 22/22, Codex 102/102, Antigravity 16/16, native children 17/17,
+  custom children 7/7 and engine-sessions 54/54. Workspace check is clean.

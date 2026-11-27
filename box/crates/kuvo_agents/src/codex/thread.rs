@@ -205,7 +205,9 @@ impl Conversation {
     }
 
     pub async fn close(&self, signed_out: bool) -> io::Result<()> {
-        self.send(|reply| Command::Close(signed_out, reply)).await
+        let result = self.send(|reply| Command::Close(signed_out, reply)).await;
+        self.commands.closed().await;
+        result
     }
 }
 
@@ -729,6 +731,7 @@ impl Actor {
         sink: &Arc<dyn TurnSink>,
         cancel: &tokio_util::sync::CancellationToken,
     ) -> io::Result<Arc<Server>> {
+        let _used = self.shared.using();
         let server = self.shared.server_cancellable(cancel).await?;
         if self.server.as_ref().is_none_or(|old| old.id != server.id) {
             self.server = Some(server.clone());
@@ -1861,6 +1864,7 @@ impl Actor {
         let Some(parent) = self.native.clone() else {
             return Ok(false);
         };
+        let _used = self.shared.using();
         let server = match self.server.clone().filter(|server| !server.closed()) {
             Some(server) => server,
             None => self.shared.server().await?,
@@ -2502,6 +2506,7 @@ impl Actor {
 
     /// Whether Codex took a steered message: its thread keeps the message's client ID.
     async fn resolve(&mut self, receipt: SteerReceipt) -> io::Result<Option<bool>> {
+        let _used = self.shared.using();
         let server = self.shared.server().await?;
         let answer = server
             .rpc

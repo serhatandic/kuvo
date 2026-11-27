@@ -431,6 +431,15 @@ impl Background {
         })
     }
 
+    /// Work that must survive a conversation letting go of its agent.
+    pub(crate) fn keeps_working(&self, session: &str) -> bool {
+        self.read(|state| {
+            state.commands.values().any(|kept| kept.job.session == session && kept.job.running)
+                || state.children.values().any(|child| child.parent == session)
+                || state.tasks.get(session).is_some_and(|tasks| !tasks.is_empty())
+        })
+    }
+
     /// The tasks an agent keeps going for `session` now (neither commands nor subagents).
     pub fn set_tasks(&self, session: &str, tasks: Vec<Helper>) {
         if self.read(|state| {
