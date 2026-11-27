@@ -3885,7 +3885,113 @@ fn main() -> anyhow::Result<()> {
     }
     first_run_shots(&mut cx, &only, &out)?;
     launch_shots(&mut cx, &only, &out)?;
-    home_shots(&mut cx, &only, &out)
+    home_shots(&mut cx, &only, &out)?;
+    dot_draft_shots(&mut cx, &only, &out)
+}
+
+/// Quiet unread / needs-you dot drafts (Options A, B and C), each drawn on the real Bots and
+/// Sessions screens with the rail, bot list, sessions sidebar and limit rings in light and dark.
+fn dot_draft_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
+    use kuvo::dot_draft::DotDraft;
+    use serde_json::json;
+
+    let options = [
+        ("a", DotDraft::OptionA),
+        ("b", DotDraft::OptionB),
+        ("c", DotDraft::OptionC),
+    ];
+    let views = ["bots", "sessions", "clean"];
+
+    for (opt, draft) in options {
+        for view in views {
+            let slug = format!("dot-draft-{opt}-{view}");
+            if !only.is_empty() && !only.iter().any(|wanted| wanted == &slug || wanted == "dot-draft") {
+                continue;
+            }
+            for appearance in [Appearance::Light, Appearance::Dark] {
+                cx.update(|cx| {
+                    Theme::set_appearance(appearance, cx);
+                    cx.set_global(draft);
+                    use kuvo::yours::{Change, change};
+                    change(Change::TextSize(kuvo::yours::TextSize::Default), cx);
+                    change(Change::SidebarWidth(kuvo::sidebar::WIDTH), cx);
+                });
+                let stand_in = StandIn::at(Replies::Never, NOW);
+                stand_in.set_usage_sample(UsageSample::Cards);
+                // Keep Queue unmarked so the rail shows marked (Bots, Chats) beside unmarked icons.
+                stand_in.set_facts("ses_dark", |facts| {
+                    facts["unread"] = json!(NOW - 8. * 60_000.);
+                });
+                if view == "bots" || view == "clean" {
+                    // Bots: NeedsYou on Inbox Helper, New/unread (Done) on Release Captain,
+                    // At work on Mira, idle on Docs Keeper; Chats: New/unread (no ask).
+                    // In `clean`, Work Queue is selected (filled icon, no dot) while Bots and
+                    // Chats above it stay outlined with their dots.
+                    stand_in.set_bot_now("bot_mira", json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 90_000. }));
+                    stand_in.set_bot_now("bot_inbox", json!({ "working": 0, "asking": 1, "state": "needsYou", "since": NOW - 600_000. }));
+                    stand_in.set_bot_now("bot_release", json!({ "working": 0, "asking": 0, "state": "done", "since": NOW - 300_000. }));
+                    stand_in.set_bot_now("bot_docs", json!({ "working": 0, "asking": 0, "state": "idle", "since": NOW - 3_600_000. }));
+                    for id in ["ses_limits", "ses_move"] {
+                        stand_in.set_facts(id, |facts| {
+                            if let Some(map) = facts.as_object_mut() {
+                                map.remove("asked");
+                            }
+                            facts["unread"] = json!(NOW - 15. * 60_000.);
+                        });
+                    }
+                } else {
+                    // Sessions: NeedsYou on ses_limits, New/unread on ses_dark, running on
+                    // ses_signup, idle on ses_recipes; Bots: New/unread (Done, no ask).
+                    stand_in.set_bot_now("bot_mira", json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 90_000. }));
+                    stand_in.set_bot_now("bot_inbox", json!({ "working": 0, "asking": 0, "state": "done", "since": NOW - 300_000. }));
+                    stand_in.set_bot_now("bot_release", json!({ "working": 0, "asking": 0, "state": "idle", "since": NOW - 3_600_000. }));
+                    stand_in.set_bot_now("bot_docs", json!({ "working": 0, "asking": 0, "state": "idle", "since": NOW - 3_600_000. }));
+                    let mut second = kuvo::stand_in::redis_permission();
+                    second["id"] = json!("per_push");
+                    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission(), second]);
+                }
+                let client = BoxClient::new(stand_in.clone());
+                let window = cx.open_window(size(px(960.), px(820.)), |window, cx| {
+                    cx.new(|cx| Workspace::new(client, false, window, cx))
+                })?;
+                let any = window.into();
+                cx.update_window(any, |root, window, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.set_now(NOW, cx);
+                        workspace.set_sky_hour(12., cx);
+                        workspace.read_at_once(cx);
+                        // Mark Queue already seen so Queue stays unmarked on the rail.
+                        kuvo::yours::change(kuvo::yours::Change::QueueOpened("here".into(), NOW, 99), cx);
+                        if view == "bots" {
+                            workspace.show_area(Area::Bots, window, cx);
+                        } else if view == "clean" {
+                            workspace.show_area(Area::Bots, window, cx);
+                            workspace.show_area(Area::Queue, window, cx);
+                        } else {
+                            workspace.show_area(Area::Bots, window, cx);
+                            workspace.show_area(Area::Sessions, window, cx);
+                            workspace.open_read_at_once("ses_signup", window, cx);
+                        }
+                    });
+                })?;
+                cx.run_until_parked();
+                cx.advance_clock(kuvo_ui::motion::MotionDuration::Fast.duration());
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+                let image = cx.capture_screenshot(any)?;
+                let name = format!("{slug}-{}.png", if appearance.is_dark() { "dark" } else { "light" });
+                image.save(out.join(&name))?;
+                println!("{name}: {}x{}", image.width(), image.height());
+                cx.update_window(any, |_, window, _| window.remove_window())?;
+                cx.run_until_parked();
+                cx.update(|cx| {
+                    cx.remove_global::<DotDraft>();
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The app opening on a computer (`launch-*`: this Mac's row in the Welcome card as it's set up,
