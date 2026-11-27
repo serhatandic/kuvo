@@ -182,7 +182,9 @@ impl Conversation {
     }
 
     pub async fn close(&self, signed_out: bool) -> io::Result<()> {
-        self.send(|reply| Command::Close(signed_out, reply)).await
+        let result = self.send(|reply| Command::Close(signed_out, reply)).await;
+        self.commands.closed().await;
+        result
     }
 }
 
@@ -673,8 +675,11 @@ impl Actor {
         let current = self
             .live_process()
             .filter(|process| process.key == key && !process.outdated() && !self.stale);
-        let process = match current {
-            Some(process) => process,
+        let (process, _used) = match current {
+            Some(process) => {
+                let used = process.using();
+                (process, used)
+            }
             None => {
                 self.stale = false;
                 let (flavour, mode, directory, model) = (
@@ -2072,7 +2077,7 @@ impl Actor {
                 self.stale = true;
                 active.process.retire();
                 self.end(Outcome::Interrupted).await?;
-                self.shared.stop_quiet(false).await;
+                self.shared.stop_quiet().await;
             } else {
                 // An own turn gone quiet: over.
                 self.end(Outcome::Succeeded).await?;

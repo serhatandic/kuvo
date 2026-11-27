@@ -235,6 +235,7 @@ test("a completed Codex child can take a new message on its own native thread", 
   const parent="ses_codex_direct_parent",native="native-direct-child";
   const call={type:"collabAgentToolCall",id:"spawn-direct",tool:"spawnAgent",prompt:"Count the files",receiverThreadIds:[native],status:"inProgress"};
   try{
+    codex.env.KUVO_TEST_AGENT_IDLE_MS = "5000";
     codex.seed(parent);
     codex.script("Delegate direct",[
       ["item/started",{item:call}],{spawn:native,direct:true},
@@ -259,9 +260,14 @@ test("a completed Codex child can take a new message on its own native thread", 
     const repeated=await request(codex.listener,"POST",codex.route(child)+"/prompt",{id:"msg_direct_child",text:"Look again"},headers);
     assert.equal(repeated.status,200,repeated.text);
     assert.equal(codex.sent("turn/start").filter(each=>each.params?.threadId===native).length,1);
-    codex.script("Wait for Stop",[{until:"child-stop-never"}]);
+    codex.script("Wait for Stop",[{ackAfterFile:"child-start-ack"},{until:"child-stop-never"}]);
     await codex.prompt(child,"Wait for Stop");
     await until(()=>codex.sent("turn/start").some(each=>each.params?.threadId===native&&JSON.stringify(each.params).includes("Wait for Stop")),"The child did not start again.");
+    // The parent is idle, but the native response is still pending. Crossing the
+    // parent's deadline must not queue a close behind the child's start.
+    await new Promise(resolve=>setTimeout(resolve,5500));
+    codex.go("child-start-ack");
+    await until(async()=>{const rows=await codex.rows(child);return rows.filter(row=>row.type==="user").length===3;},"The delayed child input was not filed.");
     await codex.interrupt(child);
     const stopped=await codex.idles(child,3);
     assert.equal(stopped.at(-1).outcome,"interrupted");

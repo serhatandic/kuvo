@@ -17,6 +17,7 @@ use crate::{
     turn_runtime::RunningTurn,
     turn_sink::ResidentSink,
 };
+use kuvo_os::timer_fires::{self, Timer};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -28,6 +29,7 @@ use std::{
 use tokio::{
     sync::{broadcast, mpsc, oneshot, watch},
     task::JoinSet,
+    time::Instant,
 };
 
 mod line;
@@ -86,6 +88,7 @@ enum Command {
     },
     /// A message handed to a turn: what its agent said.
     Steered(Box<line::Steered>),
+    ChildInputFinished { parent: String, id: String },
     StepBoundary {
         session: String,
         turn: String,
@@ -155,6 +158,7 @@ impl Doing {
 #[derive(Default)]
 struct Conversation {
     doing: Doing,
+    idle_at: Option<Instant>,
     /// A Send Now or Resume waiting for the conversation to be free.
     go: bool,
     /// Its agent's process ended under the last turn: what waits goes on, in
@@ -163,6 +167,8 @@ struct Conversation {
     /// Messages being handed to the running turn, and whether each was
     /// taken back meanwhile.
     handing: BTreeMap<String, Arc<AtomicBool>>,
+    /// Native child input sent, before the agent acknowledges it and opens its child writer.
+    child_inputs: BTreeSet<String>,
     relays: BTreeMap<String, line::Relay>,
     retired: bool,
     waiting_files: Vec<Command>,
@@ -178,8 +184,20 @@ struct Conversation {
     own: Option<line::OwnStart>,
 }
 
-/// How long a turn asked to stop is waited for before its conversation goes
-/// without it.
+/// How long a quiet conversation keeps its agent threads.
+const IDLE_CLOSE: Duration = Duration::from_secs(15 * 60);
+
+fn idle_close() -> Duration {
+    if std::env::var_os("KUVO_TEST_PATH_ONLY").as_deref() == Some(std::ffi::OsStr::new("1"))
+        && let Ok(ms) = std::env::var("KUVO_TEST_AGENT_IDLE_MS")
+        && let Ok(ms) = ms.parse::<u64>()
+    {
+        return Duration::from_millis(ms.max(1));
+    }
+    IDLE_CLOSE
+}
+
+/// How long a turn asked to stop is waited for before its conversation goes without it.
 const STOP_GRACE: Duration = Duration::from_secs(8);
 
 #[derive(Clone)]
@@ -285,6 +303,7 @@ impl SessionRuns {
         let restoring = Arc::new(watch::channel(update::expected_asks(&update)).0);
         let service = Service {
             limits,
+            idle_close: idle_close(),
             restoring: restoring.clone(),
             agents: agents.clone(),
             store: store.clone(),
@@ -753,6 +772,7 @@ impl SessionRuns {
 
 #[derive(Clone)]
 struct Service {
+    idle_close: Duration,
     limits: Arc<dyn crate::PlanLimits>,
     agents: ResidentAgents,
     store: SessionStore,
@@ -771,6 +791,8 @@ type KeptFiles = (String, bool, io::Result<Value>, Reply<Value>);
 /// waits on.
 struct State {
     conversations: BTreeMap<String, Conversation>,
+    /// Only conversations with open threads have deadlines; the first is the next wake.
+    idle: BTreeSet<(Instant, String)>,
     approvals: BTreeMap<String, watch::Sender<Vec<Allowance>>>,
     preparations: JoinSet<Prepared>,
     files: JoinSet<KeptFiles>,
@@ -781,6 +803,12 @@ struct State {
 }
 
 impl State {
+    fn disarm_idle(&mut self, session: &str) {
+        if let Some(at) = self.conversation(session).idle_at.take() {
+            self.idle.remove(&(at, session.to_owned()));
+        }
+    }
+
     fn conversation(&mut self, session: &str) -> &mut Conversation {
         self.conversations.entry(session.to_owned()).or_default()
     }
@@ -790,6 +818,7 @@ impl Service {
     async fn run(self, mut commands: mpsc::Receiver<Command>, update: Update) {
         let mut state = State {
             conversations: BTreeMap::new(),
+            idle: BTreeSet::new(),
             approvals: BTreeMap::new(),
             preparations: JoinSet::new(),
             files: JoinSet::new(),
@@ -797,10 +826,24 @@ impl Service {
             turns: JoinSet::new(),
             closing: false,
         };
+        for entry in self.agents.roster().all() {
+            if let Ok(sessions) = entry.agent.open_sessions().await {
+                for session in sessions {
+                    self.arm_idle(&mut state, &session);
+                }
+            }
+        }
         let resumed = self.take_up(&mut state, update).await;
         self.wake_saved(&mut state, &resumed).await;
         loop {
+            let deadline = state.idle.first().map(|(at, _)| *at).filter(|_| !state.closing);
             tokio::select! {
+                _ = async {
+                    match deadline {
+                        Some(at) => timer_fires::sleep_until(Timer::AgentConversationExpiry, at).await,
+                        None => std::future::pending().await,
+                    }
+                } => self.close_idle(&mut state).await,
                 next = commands.recv() => {
                     let Some(command) = next else { break };
                     self.handle(&mut state, command).await;
@@ -880,6 +923,7 @@ impl Service {
                         .push(Command::Retire { session, reply });
                     return;
                 }
+                state.disarm_idle(&session);
                 state.approvals.remove(&session);
                 let conversation = state.conversation(&session);
                 conversation.retired = true;
@@ -937,6 +981,11 @@ impl Service {
             }
             Command::Line(request) => self.line_request(state, request).await,
             Command::Steered(steered) => self.steered(state, *steered).await,
+            Command::ChildInputFinished { parent, id } => {
+                if state.conversations.get_mut(&parent).is_some_and(|conversation| conversation.child_inputs.remove(&id)) {
+                    self.arm_idle(state, &parent);
+                }
+            }
             Command::StepBoundary { session, turn } => {
                 self.step_boundary(state, &session, &turn).await
             }
@@ -968,6 +1017,7 @@ impl Service {
         shown: Option<Prompt>,
         reply: Option<Reply<RunningTurn>>,
     ) {
+        state.disarm_idle(&session);
         let remembered = state
             .approvals
             .entry(session.clone())
@@ -1106,6 +1156,7 @@ impl Service {
             }
         }
         self.advance(state, &session, None).await;
+        self.arm_idle(state, &session);
     }
 
     async fn turn_ended(
@@ -1156,7 +1207,56 @@ impl Service {
         self.emit_idle(state, session);
     }
 
+    fn arm_idle(&self, state: &mut State, session: &str) {
+        let conversation = state.conversation(session);
+        if !conversation.retired && matches!(conversation.doing, Doing::Idle) {
+            state.disarm_idle(session);
+            let at = Instant::now() + self.idle_close;
+            state.conversation(session).idle_at = Some(at);
+            state.idle.insert((at, session.to_owned()));
+        }
+    }
+
+    async fn close_idle(&self, state: &mut State) {
+        // Return to the command loop between deadlines, even if many expire together.
+        let Some((_, session)) = state.idle.pop_first() else {
+            return;
+        };
+        let conversation = state.conversation(&session);
+        conversation.idle_at = None;
+        if conversation.retired || !matches!(conversation.doing, Doing::Idle) {
+            return;
+        }
+        if conversation.checking
+            || !conversation.handing.is_empty()
+            || !conversation.child_inputs.is_empty()
+            || self.store.background().keeps_working(&session)
+        {
+            self.arm_idle(state, &session);
+            return;
+        }
+        let roster = self.agents.roster();
+        for entry in roster.all() {
+            if entry.agent.keeps_working(&session).await.unwrap_or(true) {
+                self.arm_idle(state, &session);
+                return;
+            }
+        }
+        if self.store.background().keeps_working(&session) {
+            self.arm_idle(state, &session);
+            return;
+        }
+        let outcomes = futures_util::future::join_all(
+            roster.all().iter().map(|entry| entry.agent.close_thread(&session)),
+        )
+        .await;
+        for error in outcomes.into_iter().filter_map(Result::err) {
+            eprintln!("Kuvo could not close idle conversation {session}: {error}");
+        }
+    }
+
     fn emit_idle(&self, state: &mut State, session: &str) {
+        self.arm_idle(state, session);
         if matches!(state.conversation(session).doing, Doing::Idle) {
             let _ = self.events.send(InboxEvent::Idle {
                 session: session.to_owned(),

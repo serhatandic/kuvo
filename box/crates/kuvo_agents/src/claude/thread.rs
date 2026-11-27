@@ -323,6 +323,7 @@ pub(super) struct Conversation {
     session: String,
     directory: PathBuf,
     config: Option<PathBuf>,
+    tasks: Tasks,
     /// Where a turn handed to the next resident reports, kept open while this one is here: it
     /// isn't this resident's to end.
     _handed: Handed,
@@ -383,20 +384,21 @@ impl Conversation {
     ) -> Self {
         let (commands, receiver) = mpsc::channel(16);
         let handed = Handed::default();
+        let tasks = Tasks::new(
+            &context.session_id,
+            &context.directory.to_string_lossy(),
+            context.background.clone(),
+            Arc::new(Calls(commands.downgrade())),
+        );
         let conversation = Self {
             commands,
             start_stop: watch::channel(()).0,
             session: context.session_id.clone(),
             directory: context.directory.clone(),
             config: program.config_home(&context.directory),
+            tasks: tasks.clone(),
             _handed: handed.clone(),
         };
-        let tasks = Tasks::new(
-            &context.session_id,
-            &context.directory.to_string_lossy(),
-            context.background.clone(),
-            Arc::new(Calls(conversation.commands.downgrade())),
-        );
         let (pipe, recovery, instructions, children, child_tasks) =
             recovered.map_or((None, None, None, HashMap::new(), HashMap::new()), |old| {
                 tasks.restore(old.tasks);
@@ -449,6 +451,10 @@ impl Conversation {
             .await
             .map_err(|_| stopped())?;
         answer.await.map_err(|_| stopped())?
+    }
+
+    pub fn keeps_working(&self) -> bool {
+        self.tasks.keeps_working()
     }
 
     pub async fn prepare(&self) -> io::Result<()> {

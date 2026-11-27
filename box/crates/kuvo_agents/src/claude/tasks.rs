@@ -48,6 +48,7 @@ struct Known {
 }
 
 /// One Claude Code's tasks, for its conversation.
+#[derive(Clone)]
 pub(super) struct Tasks {
     session: String,
     cwd: String,

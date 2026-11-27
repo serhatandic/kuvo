@@ -473,6 +473,11 @@ box.
 The resident should do nothing until there is useful work. The following intentionally change when
 work happens, not which computer owns it or the route shapes:
 
+- **Idle conversations:** one deadline, 15 minutes after the last work. If commands, subagents
+  or other native work are still running, check again in 15 minutes. Otherwise release every
+  agent thread; the next message takes up the saved native conversation. Shared agent processes
+  stop five seconds after their last thread, sign-in or other operation releases them. Active
+  held turns are not idle; outdated processes still retire as soon as their work ends.
 - **Agent accounts and model lists:** Codex reads its native sign-in metadata and its last catalog
   without starting an app-server; it refreshes the catalog when the app-server starts for work or
   a sign-in completes. On first use it can read Codex's own model cache, an incomplete catalog

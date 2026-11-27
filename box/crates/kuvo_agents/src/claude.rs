@@ -549,6 +549,30 @@ impl Agent for Claude {
         })
     }
 
+    fn open_sessions(&self) -> AdapterCall<'_, Vec<String>> {
+        Box::pin(async move {
+            let threads = self.threads.lock().await;
+            Ok(threads
+                .open
+                .keys()
+                .chain(threads.held.keys())
+                .cloned()
+                .collect())
+        })
+    }
+
+    fn keeps_working(&self, session: &str) -> AdapterCall<'_, bool> {
+        let session = session.to_owned();
+        Box::pin(async move {
+            let threads = self.threads.lock().await;
+            Ok(threads
+                .open
+                .get(&session)
+                .is_some_and(|thread| thread.keeps_working())
+                || threads.held.get(&session).is_some_and(|held| !held.is_idle()))
+        })
+    }
+
     fn close_thread(&self, session: &str) -> AdapterCall<'_, ()> {
         let session = session.to_owned();
         Box::pin(async move {

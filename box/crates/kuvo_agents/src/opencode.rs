@@ -215,10 +215,20 @@ impl Agent for OpenCode {
         })
     }
 
+    fn open_sessions(&self) -> AdapterCall<'_, Vec<String>> {
+        Box::pin(async move {
+            let threads = self.threads.lock().await;
+            Ok(threads.keys().cloned().collect())
+        })
+    }
+
     fn close_thread(&self, session: &str) -> AdapterCall<'_, ()> {
         let session = session.to_owned();
         Box::pin(async move {
-            self.threads.lock().await.remove(&session);
+            let thread = self.threads.lock().await.remove(&session);
+            if let Some(thread) = thread {
+                thread.release().await;
+            }
             Ok(())
         })
     }

@@ -419,6 +419,10 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Claud
       const env = { ...claudeEnvironment(binary, home, isolatedEnv(root), { turns: true }), KUVO_SANDBOX: "off" };
       write(path.join(home, "folder-version.json"), '{"version":23}\n');
       seedSession(home, session);
+      if (!idle) {
+        env.KUVO_TEST_AGENT_IDLE_MS = "3000";
+        seedSession(home, "ses_claude_quiet_sibling");
+      }
       if (idle) {
         write(path.join(env.HOME, "claude-task-output.json"), JSON.stringify({ t_watch: "Listening\n" }));
         write(path.join(env.HOME, "claude-script.json"), JSON.stringify({ "wait for update": [
@@ -464,6 +468,14 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Claud
         ), "The fixture never began its turn.");
         const initial = await until(() => heldClaude(home, session), "Claude's holder was never recorded.");
         assert.equal(initial.meta.turns.main.turn, "msg_fixture_kept");
+        const quiet = "ses_claude_quiet_sibling";
+        const sent = await request(first, "POST", `kuvo/agents/api/session/${quiet}/prompt`, {
+          id: "msg_quiet_sibling", text: "Finish this quiet conversation.",
+        }, headers);
+        assert.equal(sent.status, 200, sent.text);
+        await until(() => heldClaude(home, quiet), "The quiet sibling's holder was never recorded.");
+        await until(() => !heldClaude(home, quiet), "The quiet sibling's deadline never released it.", 12000);
+        assert.equal(heldClaude(home, session)?.child, initial.child);
         await control(["select", next]);
         const second = await keptListener(home, keeper, first.pid);
         residents.push(second.pid);
@@ -619,7 +631,7 @@ for (const idle of [false,true]) test(idle?"a Claude child outliving its parent 
   const parent="ses_claudeChildKept"+(idle?"Idle":"Active"),call="toolu_keep_child",native="agKeep",route="kuvo/agents/api/session/"+parent;
   let keeper;const residents=[];
   try{
-    privateHome(home);const env={...claudeEnvironment(binary,home,isolatedEnv(root),{turns:true}),KUVO_SANDBOX:"off"};
+    privateHome(home);const env={...claudeEnvironment(binary,home,isolatedEnv(root),{turns:true}),KUVO_SANDBOX:"off",KUVO_TEST_AGENT_IDLE_MS:"5000"};
     write(path.join(home,"folder-version.json"),'{"version":23}\n');seedSession(home,parent);
     const childText=text=>streams("$UUID",[{type:"text",text}]).map(frame=>({...frame,parent_tool_use_id:call}));
     write(path.join(env.HOME,"claude-script.json"),JSON.stringify({"Delegate over update":[
@@ -643,6 +655,11 @@ for (const idle of [false,true]) test(idle?"a Claude child outliving its parent 
       let active,observed;
       await until(async()=>{active=await request(second,"GET","kuvo/agents/api/session/active",undefined,headers);observed=await transcript(second,childRoute);return Boolean(active.json?.data?.[parent])===!idle&&active.json?.data?.[child];},()=>["The resident did not adopt the child.",JSON.stringify(active?.json),JSON.stringify(observed),keeper.log()].join("\n"),30000);
       assert.equal((await transcript(second,childRoute)).filter(row=>row.type==="idle").length,0);
+      if(idle){
+        // The successor's conversation deadline must not release a restored working child.
+        await new Promise(resolve=>setTimeout(resolve,5500));
+        assert.equal(heldClaude(home,parent)?.pid,initial.pid,"The idle parent closed its working child.");
+      }
       write(path.join(env.HOME,"claude-child-after-update"),"");
       const final=await until(async()=>{const rows=await transcript(second,childRoute);return rows.at(-1)?.outcome==="succeeded"&&rows;},()=>keeper.log(),30000);
       assert.match(texts(final).join(""),/Before update\..*After update\./s);

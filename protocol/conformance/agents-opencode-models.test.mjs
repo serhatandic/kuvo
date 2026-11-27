@@ -9,7 +9,7 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { stopFixtureHolders } from "./claude.mjs";
 import { boxBinary, isolatedEnv, launch, localRelay, privateHome, request, scratch, startBox, until, write } from "./adapter.mjs";
-import { STAND_IN, standInModel, standInSettings } from "./opencode-model.mjs";
+import { STAND_IN, standInModel, standInSettings, opencodePid, opencodeExitDump, keptOpenCode, assertOpenCodeStopped } from "./opencode-model.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
 const version = "2.2.6";
@@ -34,7 +34,7 @@ describe("OpenCode's models", { skip }, () => {
   let root, home, work, other, model, relay, box, listener, worker, env;
 
   /** The box (and, for the reference, its engine) on `home`. */
-  async function serve() {
+  async function serve(final = false) {
     const program = path.join(home, "engine", version, process.platform === "win32" ? "opencode.exe" : "opencode");
     if (binary.typescript) {
       const reserve = net.createServer();
@@ -49,7 +49,9 @@ describe("OpenCode's models", { skip }, () => {
       await until(async () => (await request({ port, password }, "GET", "api/session?limit=1").catch(() => null))?.status === 200, "The reference's engine", 30000);
       write(path.join(home, "run", "engine.json"), JSON.stringify({ port, password, pid: worker.child.pid, version }));
     }
-    box = startBox({ binary, home, env, relay });
+    box = final && process.platform === "win32" && !binary.typescript
+      ? await keptOpenCode({ binary, home, env, relay })
+      : startBox({ binary, home, env, relay });
     listener = await box.ready();
   }
 
@@ -93,10 +95,21 @@ describe("OpenCode's models", { skip }, () => {
   });
 
   after(async () => {
+    const pid = home && !binary.typescript ? opencodePid(home) : undefined;
     if (home) await stop();
+    const exits = root ? opencodeExitDump(root, pid) : "";
     await relay?.close();
     await model?.close();
-    if (root) fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    if (process.platform === "win32" && exits) {
+      console.log(exits);
+      if (!binary.typescript) assertOpenCodeStopped(exits);
+    }
+    if (root) {
+      try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
+      catch (error) {
+        throw new Error(`${error.message}\n${exits}\n${box?.log() ?? ""}`, { cause: error });
+      }
+    }
   });
 
   const call = (method, route, body, timeout = 30000) => request(listener, method, route, body, headers, timeout);
@@ -210,7 +223,7 @@ describe("OpenCode's models", { skip }, () => {
     const settings = settingsFor(model.url);
     settings.provider.freebie.models = { later: { name: "Later" } };
     write(path.join(home, "config", "opencode", "opencode.json"), JSON.stringify(settings));
-    await serve();
+    await serve(true);
     // (Its list is read again once OpenCode next runs, as for a turn here: nothing starts it for a
     // list it keeps.)
     const next = await call("POST", "kuvo/sessions", { folder: other, model: STAND_IN });

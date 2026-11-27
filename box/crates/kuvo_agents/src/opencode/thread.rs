@@ -28,7 +28,7 @@ use crate::{
 
 use super::{
     events::{Ended, Projection, model_ref},
-    server::{self, Event, Kind, Server, Use},
+    server::{self, Event, Kind, Server, ThreadUse, Use},
 };
 
 /// Its session's ID, as kept in the conversation's state (`acpSession`: as an earlier box kept it).
@@ -50,6 +50,7 @@ struct Inner {
     directory: PathBuf,
     provider: String,
     state: Mutex<VendorState>,
+    held: Mutex<Option<ThreadUse>>,
     after: AfterTurn,
 }
 
@@ -58,6 +59,10 @@ pub(super) type AfterTurn =
     Box<dyn Fn(&Use) -> futures_util::future::BoxFuture<'static, ()> + Send + Sync>;
 
 impl Conversation {
+    pub async fn release(&self) {
+        drop(self.0.held.lock().await.take());
+    }
+
     pub fn new(
         server: Server,
         provider: String,
@@ -70,6 +75,7 @@ impl Conversation {
             directory: context.directory,
             provider,
             state: Mutex::new(context.state),
+            held: Mutex::new(None),
             after,
         }))
     }
@@ -107,6 +113,12 @@ impl Inner {
         let custom = sink.custom_subagents().await?;
         let agents = custom.opencode().get("agents").cloned();
         let used = self.server.use_with(agents).await?;
+        {
+            let mut held = self.held.lock().await;
+            if held.is_none() {
+                *held = Some(used.keep_thread().await);
+            }
+        }
         // (Heard from before it's asked, so nothing it says is missed.)
         let events = self.server.events();
         let (native, fresh) = self.native(&used, &input.model, &sink).await?;

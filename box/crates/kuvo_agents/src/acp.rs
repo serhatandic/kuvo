@@ -270,6 +270,20 @@ impl Agent for Acp {
     fn open_thread(&self, context: SessionContext) -> AdapterCall<'_, Arc<dyn Thread>> {
         Box::pin(async move { Ok(Arc::new(self.thread(context).await) as Arc<dyn Thread>) })
     }
+    fn open_sessions(&self) -> AdapterCall<'_, Vec<String>> {
+        Box::pin(async move {
+            let threads = self.threads.lock().await;
+            Ok(threads.keys().cloned().collect())
+        })
+    }
+
+    fn keeps_working(&self, session: &str) -> AdapterCall<'_, bool> {
+        let busy = self.shared.routes().get(session).is_some_and(|route| {
+            route.busy.load(std::sync::atomic::Ordering::Relaxed)
+        });
+        Box::pin(async move { Ok(busy) })
+    }
+
     fn close_thread(&self, session: &str) -> AdapterCall<'_, ()> {
         let session = session.to_owned();
         Box::pin(async move {
