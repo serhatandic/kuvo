@@ -464,6 +464,16 @@ impl StandIn {
         self.state().settings.pages_down = !readable;
     }
 
+    /// The activity card's sections chosen, by id (the rest as a box shows them at first).
+    pub fn set_activity_card(&self, chosen: &[(&str, bool)]) {
+        self.state().settings.activity_card = chosen.iter().map(|(id, on)| ((*id).to_owned(), *on)).collect();
+    }
+
+    /// The activity card's sections as its box keeps them now, by id (those chosen).
+    pub fn activity_card(&self) -> std::collections::BTreeMap<String, bool> {
+        self.state().settings.activity_card.clone()
+    }
+
     /// A section added to its settings (`kuvo/settings`), with its page.
     pub fn add_settings_section(&self, section: Value, page: Value) {
         self.state().settings.add_section(section, page);
@@ -1318,6 +1328,12 @@ impl StandIn {
     /// them under `done`).
     pub fn set_subagents_done(&self, session: &str, done: Vec<Value>) {
         self.state().panel.done.insert(session.to_owned(), done);
+    }
+
+    /// `session`'s side questions from now on, oldest first (`{id, thread?, question, asked,
+    /// answered?, state}`), as its side chats list them.
+    pub fn set_side_questions(&self, session: &str, questions: Vec<Value>) {
+        self.state().panel.questions.insert(session.to_owned(), questions);
     }
 
     /// What the next side questions are answered, in order (none left: they stay being answered).
@@ -2355,7 +2371,7 @@ impl StandIn {
                 return answer(status, value);
             }
         }
-        if (method, route) == ("GET", "kuvo/artifacts") {
+        if (method, route) == ("GET", "kuvo/setup/outputs") {
             let session = query(path, "session").map(decoded).unwrap_or_default();
             return answer(200, json!({ "artifacts": state.outputs.get(&session).cloned().unwrap_or_default(), "next": null }));
         }
@@ -3470,7 +3486,7 @@ impl Transport for StandIn {
         let followed = match parts.as_slice() {
             ["kuvo", "sessions", session, "asks", "events"] => Some((*session, Followed::Asks)),
             ["kuvo", "sessions", session, "queue", "events"] => Some((*session, Followed::Queue)),
-            ["kuvo", "artifacts", "events"] => output_session.as_deref().map(|session| (session, Followed::Outputs)),
+            ["kuvo", "setup", "outputs", "events"] => output_session.as_deref().map(|session| (session, Followed::Outputs)),
             ["kuvo", "wakes", session, "events"] => {
                 if self.state().down {
                     return Err(kuvo_box::Error::Unreachable("The computer is away.".into()));
