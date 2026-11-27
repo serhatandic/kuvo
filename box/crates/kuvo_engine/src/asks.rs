@@ -1262,6 +1262,75 @@ pub(crate) async fn checkpoint(engine: &Engine, source: (u32, u16), asks: &Book)
     }
 }
 
+/// The book squared with what the engine asks now, as its feed (re)opens: an ask answered while
+/// nobody heard (a restart, a dropped feed) goes, and one asked meanwhile comes, so a mark never
+/// stays for what no longer waits. Read are the sessions the book has asks of and those at work;
+/// one that couldn't be read is left as it was. Whether it changed.
+pub(crate) async fn reconcile(engine: &Engine, lease: &Lease, book: &mut Book) -> bool {
+    let target = Target::Engine(lease);
+    let mut sessions: BTreeSet<String> = book
+        .values()
+        .filter(|ask| ask.place == "engine")
+        .map(|ask| ask.session.clone())
+        .collect();
+    let active = target
+        .raw(engine, Method::GET, "api/session/active", None, Default::default(), api::WAIT)
+        .await;
+    if let Some(ids) = active.as_ref().ok().and_then(|active| api::active_ids(&active["data"])) {
+        let valid = ids.into_iter().filter(|id| crate::sessions::valid_id(id));
+        sessions.extend(valid.map(str::to_owned));
+    }
+    let mut changed = false;
+    for session in sessions {
+        let Some(live) = live_asks(engine, &target, &session).await else {
+            continue;
+        };
+        let ids: BTreeSet<&str> = live.iter().filter_map(|(_, item)| item["id"].as_str()).collect();
+        let before = book.len();
+        book.retain(|id, ask| {
+            ask.place != "engine" || ask.session != session || ids.contains(id.as_str())
+        });
+        changed |= before != book.len();
+        for (kind, item) in &live {
+            changed |= note(book, kind, item);
+        }
+    }
+    changed
+}
+
+/// What `session` itself asks now, each as the event that asked it says it; `None` where it
+/// couldn't be read (a session that's gone asks nothing).
+async fn live_asks(
+    engine: &Engine,
+    target: &Target<'_>,
+    session: &str,
+) -> Option<Vec<(&'static str, Value)>> {
+    let at = format!("api/session/{}", api::segment(session));
+    let (permission, form) = (format!("{at}/permission"), format!("{at}/form"));
+    let (permissions, forms) = tokio::join!(
+        target.call::<Vec<Value>>(engine, &permission),
+        target.call::<Vec<Value>>(engine, &form),
+    );
+    let read = |listed: Result<Vec<Value>, api::Error>| match listed {
+        Ok(rows) => Some(rows),
+        Err(error) if error.missing() => Some(Vec::new()),
+        Err(_) => None,
+    };
+    let (permissions, forms) = (read(permissions)?, read(forms)?);
+    let asked = permissions.into_iter().map(|item| ("permission.asked", item));
+    let asked = asked.chain(forms.into_iter().map(|item| ("form.created", item)));
+    Some(
+        asked
+            .map(|(kind, mut item)| {
+                if let Some(fields) = item.as_object_mut() {
+                    fields.entry("sessionID").or_insert_with(|| json!(session));
+                }
+                (kind, item)
+            })
+            .collect(),
+    )
+}
+
 pub(crate) fn note(book: &mut Book, kind: &str, data: &Value) -> bool {
     match kind {
         "permission.asked" | "form.created" => {
