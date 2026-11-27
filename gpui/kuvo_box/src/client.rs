@@ -634,15 +634,6 @@ impl BoxClient {
         Ok(receipt)
     }
 
-    /// Discover earlier submissions after reopening a conversation.
-    pub fn draft_submissions(&self, session: &str, after: Option<&str>) -> Result<DraftSubmissions> {
-        let mut route = format!("kuvo/sessions/{}/submissions", crate::paths::segment(session));
-        if let Some(after) = after {
-            route.push_str(&format!("?after={}", crate::paths::segment(after)));
-        }
-        self.get(&route)
-    }
-
     /// Look up the original authority's outcome without resubmitting the draft.
     pub fn draft_submission(&self, session: &str, id: &str) -> Result<DraftSubmissions> {
         self.draft_submission_with_digest(session, id, None)

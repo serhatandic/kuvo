@@ -30,7 +30,6 @@
   "client.rs:messages GET &messages::newest_route(place, session, limit)": "api/session/:id/message kuvo/agents/api/session/:id/message",
   "client.rs:send_message POST parts::send_route(session)": "kuvo/sessions/:session/send",
   "client.rs:submit_draft POST route": "kuvo/sessions/:session/submit kuvo/sessions/:session/draft",
-  "client.rs:draft_submissions GET &route": "kuvo/sessions/:session/submissions",
   "client.rs:draft_submission_with_digest GET &route": "kuvo/sessions/:session/submissions/:id",
   "client.rs:read_parts POST parts::READ_ROUTE": "kuvo/messages/parts",
   "client.rs:earlier_messages GET &messages::earlier_route(place, session, cursor, limit)": "api/session/:id/message kuvo/agents/api/session/:id/message",
