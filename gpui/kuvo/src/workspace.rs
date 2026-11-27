@@ -415,6 +415,9 @@ pub struct Workspace {
     restoring_now: bool,
     /// The area kept as the one in front (Settings isn't one to open on: the one before stays).
     kept_area: Option<String>,
+    /// The settings place last shown, which the Settings button and ⌘, open: your own
+    /// (`yours/…`, in Settings) or a computer's (`box/<key>/<section>`, under Computers).
+    last_settings_place: Option<String>,
     /// The first run, while the box says it hasn't been had; and the keyboard to go to the
     /// landing view once it's done.
     welcome: Welcome,
@@ -656,6 +659,7 @@ impl Workspace {
             restoring: Restoring::default(),
             restoring_now: false,
             kept_area: None,
+            last_settings_place: None,
             // (Tests and shots hand it what to show: asked in `read_at_once`.)
             onboarding_suppressed: false,
             welcome: if live { Welcome::Unknown } else { Welcome::Had },
@@ -3057,6 +3061,9 @@ impl Workspace {
         }
         self.prune_session_popover(cx);
         self.show_composer_on_screen(cx);
+        if matches!(area, Area::Settings | Area::Computers) {
+            self.note_settings_place(cx);
+        }
         cx.notify();
     }
 
@@ -3085,6 +3092,10 @@ impl Workspace {
     /// another opens.
     pub fn rail_pressed(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
         if self.area == Area::Insights && area == Area::Insights { return; }
+        if area == Area::Settings && self.area != Area::Settings {
+            self.open_settings(window, cx);
+            return;
+        }
         if area != self.area {
             self.show_area(area, window, cx);
             return;
@@ -3136,6 +3147,43 @@ impl Workspace {
             view.update(cx, |view, cx| view.select(Some(place), cx));
         }
         self.show_area(area, window, cx);
+        self.note_settings_place(cx);
+    }
+
+    /// The Settings button and ⌘,: the settings place last shown (a computer's, under Computers,
+    /// at its section), or your own. Already on that computer's settings, your own.
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.last_settings_place.clone().filter(|place| place.starts_with("box/")) {
+            Some(place) if self.settings_place_shown(cx).as_deref() != Some(place.as_str()) => self.show_setting(&place, window, cx),
+            _ => self.show_area(Area::Settings, window, cx),
+        }
+    }
+
+    /// The settings place on screen now, where one is: your own in Settings, or a computer's
+    /// under Computers.
+    fn settings_place_shown(&self, cx: &App) -> Option<String> {
+        let selected = |area: Area| self.area_view(area).and_then(|view| view.read(cx).selected().map(str::to_owned));
+        match self.area {
+            Area::Settings => selected(Area::Settings),
+            Area::Computers => selected(Area::Computers).filter(|key| key.starts_with("box/")),
+            _ => None,
+        }
+    }
+
+    /// Notes the settings place on screen as the last shown, and has Settings' "Computer
+    /// settings" row name and open the computer's settings as Computers has them now.
+    fn note_settings_place(&mut self, cx: &mut Context<Self>) {
+        let Some(place) = self.settings_place_shown(cx) else { return };
+        if self.last_settings_place.as_deref() == Some(place.as_str()) {
+            return;
+        }
+        if place.starts_with("box/")
+            && let Some(settings) = self.area_view(Area::Settings).and_then(|view| view.read(cx).settings()).cloned()
+        {
+            settings.update(cx, |settings, cx| settings.follow_computer_place(&place, cx));
+        }
+        self.last_settings_place = Some(place);
+        self.keep_place(cx);
     }
 
     fn area_picked(&mut self, view: &Entity<AreaView>, window: &mut Window, cx: &mut Context<Self>) {
@@ -3169,6 +3217,7 @@ impl Workspace {
             self.show_composer_on_screen(cx);
         }
         self.record(Nav::Area(area, picked), cx);
+        self.note_settings_place(cx);
         cx.notify();
     }
 
@@ -3285,10 +3334,16 @@ impl Workspace {
         self.folded = spot.sidebar_folded;
         self.kept_area = spot.area.clone();
         self.restoring_now = true;
-        for area in [Area::Bots, Area::Queue, Area::Computers] {
+        for area in [Area::Bots, Area::Queue, Area::Computers, Area::Settings] {
             let (Some(picked), Some(view)) = (spot.picked.get(area.slug()), self.area_view(area).cloned()) else { continue };
             view.update(cx, |view, cx| view.select(Some(picked.clone()), cx));
             self.restoring.picks.push((area, picked.clone()));
+        }
+        self.last_settings_place = spot.settings.clone();
+        if let Some(place) = spot.settings.as_deref().filter(|place| place.starts_with("box/"))
+            && let Some(settings) = self.area_view(Area::Settings).and_then(|view| view.read(cx).settings()).cloned()
+        {
+            settings.update(cx, |settings, cx| settings.follow_computer_place(place, cx));
         }
         self.restoring.session = spot.session;
         self.restoring.bot = spot.bot;
@@ -3302,7 +3357,7 @@ impl Workspace {
         if let Some(width) = spot.panel_width {
             self.panel_width = px(width).max(panel::NARROWEST);
         }
-        let area = spot.area.as_deref().and_then(|slug| Area::ALL.into_iter().find(|area| area.slug() == slug && !matches!(area, Area::Settings | Area::Sessions)));
+        let area = spot.area.as_deref().and_then(|slug| Area::ALL.into_iter().find(|area| area.slug() == slug && *area != Area::Sessions));
         if let Some(area) = area {
             self.show_area_as_kept(area, window, cx);
         }
@@ -3453,13 +3508,11 @@ impl Workspace {
     /// to be restored is kept as it was.
     fn keep_place(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.place_key.clone() else { return };
-        if self.area != Area::Settings {
-            self.kept_area = Some(self.area.slug().to_owned());
-        }
+        self.kept_area = Some(self.area.slug().to_owned());
         // (What only lasts while it's open isn't a place to open on: New Bot, Add a Machine.)
         let keeps = |key: &str| !matches!(key, "new" | "add" | "new-group") && !key.starts_with("edit-group:");
         let mut picked = std::collections::BTreeMap::new();
-        for area in [Area::Bots, Area::Queue, Area::Computers] {
+        for area in [Area::Bots, Area::Queue, Area::Computers, Area::Settings] {
             if let Some(selected) = self.area_view(area).and_then(|view| view.read(cx).selected()).filter(|key| keeps(key)) {
                 picked.insert(area.slug().to_owned(), selected.to_owned());
             }
@@ -3481,7 +3534,7 @@ impl Workspace {
         }
         self.reading_kept = reading.clone();
         let panel_width = (self.panel_width != panel::WIDTH).then(|| f32::from(self.panel_width));
-        let spot = crate::yours::Spot { sidebar_folded: self.folded, area: self.kept_area.clone(), session, bot, picked, reading, panel_open: self.panel_open, panel_width };
+        let spot = crate::yours::Spot { sidebar_folded: self.folded, area: self.kept_area.clone(), session, bot, picked, reading, panel_open: self.panel_open, panel_width, settings: self.last_settings_place.clone() };
         crate::yours::keep(crate::yours::Moved::Spot(key, spot), cx);
     }
 
@@ -4635,7 +4688,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowBots, window, cx| this.show_area(Area::Bots, window, cx)))
             .on_action(cx.listener(|this, _: &ShowQueue, window, cx| this.show_area(Area::Queue, window, cx)))
             .on_action(cx.listener(|this, _: &ShowComputers, window, cx| this.show_area(Area::Computers, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.show_area(Area::Settings, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.open_settings(window, cx)))
             .on_action(cx.listener(|this, _: &ShowUsage, window, cx| this.show_area(Area::Insights, window, cx)))
             .when(library_here, |d| d.on_action(cx.listener(|this, _: &ShowLibrary, window, cx| this.show_area(Area::Library, window, cx))))
             .when(market_here, |d| d.on_action(cx.listener(|this, _: &ShowMarketplace, window, cx| this.show_area(Area::Marketplace, window, cx))))
