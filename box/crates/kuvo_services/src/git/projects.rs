@@ -180,6 +180,83 @@ fn removed(project: &Map<String, Value>) -> bool {
     }
 }
 
+/// What the one-time tidy of the project list did: the folders of the projects it took off, and
+/// of the other projects starting sessions had added, kept.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Tidied {
+    pub removed: Vec<String>,
+    pub kept: Vec<String>,
+}
+
+/// Marks the project list tidied, so it's done once.
+const TIDIED: &str = "box/projects-tidied";
+
+/// Once on a computer: takes off the projects a session's start added on its own (before projects
+/// were made only on purpose) whose folder is gone. Never one the user made, named or gave other
+/// folders, nor one whose folder is there (or may be, on a drive not plugged in): those are kept.
+/// Their sessions stay as they are, listed as chats. None where it ran before.
+pub fn tidy_once(box_home: &Path) -> Result<Option<Tidied>, ChangeFailed> {
+    let mark = box_home.join(TIDIED);
+    if mark.exists() {
+        return Ok(None);
+    }
+    let temp = box_home.join("tmp");
+    let left = |project: &Map<String, Value>| added_by_a_session(project, &temp);
+    // (The list written only where there's one to take off.)
+    let tidied = if read_projects(box_home)?.iter().any(left) {
+        change_projects(box_home, |projects| {
+            let mut tidied = Tidied::default();
+            projects.retain(|project| {
+                if !left(project) {
+                    return true;
+                }
+                let folder = directory(project).to_owned();
+                let gone = is_gone(Path::new(&folder));
+                let into = if gone {
+                    &mut tidied.removed
+                } else {
+                    &mut tidied.kept
+                };
+                into.push(folder);
+                !gone
+            });
+            tidied
+        })?
+    } else {
+        Tidied::default()
+    };
+    kuvo_store::files::write_atomic(&mark, b"")?;
+    Ok(Some(tidied))
+}
+
+/// One a session's start added (marked so, or in Kuvo's own temp area) and nobody changed since:
+/// no name, maker, run command or other folders, and not removed.
+fn added_by_a_session(project: &Map<String, Value>, temp: &Path) -> bool {
+    let untouched = ["name", "madeBy", "run"]
+        .iter()
+        .all(|key| project.get(*key).is_none_or(Value::is_null))
+        && project
+            .get("folders")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty);
+    let marked = project.get("addedByBox") == Some(&Value::Bool(true));
+    untouched && !removed(project) && (marked || Path::new(directory(project)).starts_with(temp))
+}
+
+/// Whether a folder is gone for good: not there, on a drive that is (a folder on one not plugged
+/// in, or on a drive letter that isn't there, may be back).
+fn is_gone(folder: &Path) -> bool {
+    let missing = std::fs::symlink_metadata(folder)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    let mounts = [("/Volumes", 1), ("/mnt", 1), ("/media", 2), ("/run/media", 2)];
+    let drive = mounts.into_iter().find_map(|(mounts, depth)| {
+        let parts = folder.strip_prefix(mounts).ok()?.components().take(depth);
+        Some(parts.fold(Path::new(mounts).to_owned(), |at, part| at.join(part)))
+    });
+    let root = folder.ancestors().last().is_some_and(Path::exists);
+    missing && root && drive.is_none_or(|drive| drive.is_dir())
+}
+
 /// The projects' folders whose worktrees are looked for: those not removed.
 pub(crate) fn kept_directories(box_home: &Path) -> Vec<String> {
     read_projects(box_home)
@@ -344,6 +421,73 @@ mod tests {
                 ("/t/b".to_owned(), "/b".to_owned()),
             ])
         );
+    }
+
+    #[test]
+    fn projects_starts_added_for_folders_now_gone_are_taken_off_once() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (home, beside) = (scratch.path().join("home"), scratch.path());
+        let at = |name: &str| beside.join(name).to_string_lossy().into_owned();
+        let temp = |name: &str| home.join("tmp/sol").join(name).to_string_lossy().into_owned();
+        std::fs::create_dir_all(temp("webcopy")).unwrap();
+        std::fs::create_dir_all(at("here")).unwrap();
+        let list = |projects: Value| {
+            std::fs::create_dir_all(home.join("box")).unwrap();
+            let file = json!({ "version": 1, "projects": projects });
+            std::fs::write(home.join("box/projects.json"), file.to_string()).unwrap();
+        };
+        let kept = || -> Vec<String> {
+            let projects = read_projects(&home).unwrap();
+            projects.iter().map(|each| directory(each).to_owned()).collect()
+        };
+        list(json!([
+            { "directory": at("gone"), "folders": [], "addedByBox": true },
+            { "directory": temp("rs41"), "folders": [] },
+            { "directory": temp("webcopy"), "folders": [], "addedByBox": true },
+            { "directory": at("here"), "folders": [], "addedByBox": true },
+            { "directory": at("named"), "name": "Mine", "folders": [], "addedByBox": true },
+            { "directory": at("made"), "folders": [], "addedByBox": true, "madeBy": { "bot": "b" } },
+            { "directory": at("more"), "folders": [at("web")], "addedByBox": true },
+            { "directory": at("yours"), "folders": [] },
+            { "directory": at("removed"), "folders": [], "addedByBox": true, "removed": true },
+        ]));
+        let tidied = tidy_once(&home).unwrap().unwrap();
+        assert_eq!(tidied.removed, [at("gone"), temp("rs41")]);
+        assert_eq!(tidied.kept, [temp("webcopy"), at("here")]);
+        let left = [
+            temp("webcopy"),
+            at("here"),
+            at("named"),
+            at("made"),
+            at("more"),
+            at("yours"),
+            at("removed"),
+        ];
+        assert_eq!(kept(), left);
+        // Once: one added later stays.
+        list(json!([{ "directory": at("later"), "folders": [], "addedByBox": true }]));
+        assert_eq!(tidy_once(&home).unwrap(), None);
+        assert_eq!(kept(), [at("later")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_on_a_drive_not_plugged_in_isnt_gone() {
+        assert!(!is_gone(Path::new("/Volumes/Unplugged/work")));
+        assert!(!is_gone(Path::new("/media/ada/Unplugged/work")));
+        assert!(!is_gone(Path::new("/run/media/ada/Unplugged/work")));
+        assert!(!is_gone(Path::new("/mnt/unplugged/work")));
+        let scratch = tempfile::tempdir().unwrap();
+        assert!(is_gone(&scratch.path().join("gone/deeper")));
+        assert!(!is_gone(scratch.path()));
+    }
+
+    #[test]
+    fn nothing_to_take_off_leaves_the_list_unwritten() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(tidy_once(home.path()).unwrap(), Some(Tidied::default()));
+        assert!(!home.path().join("box/projects.json").exists());
+        assert!(home.path().join(TIDIED).exists());
     }
 
     #[test]
