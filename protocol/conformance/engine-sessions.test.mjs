@@ -710,17 +710,26 @@ test("Stop on an empty queue keeps two later messages waiting and releases them 
 
 test("Steer releases only one held message and starts a saved draft when selected", { timeout: 45000, skip: heldUnmarked }, async t => {
   const session = "ses_steerHeld";
-  const { here, record } = await busyOnAgents(t, "steer-held-queue", session);
+  const { here } = await onAgents(t, "steer-held-queue", [session], { start: false });
+  here.agents.script("Keep busy", [said("Working"), { until: "busy-done" }]);
+  const record = await here.start().ready();
   const base = `kuvo/sessions/${session}`;
   const queue = base + "/queue";
+  assert.equal((await request(record, "POST", base + "/send", { id: "msg_keepBusy", words: "Keep busy", delivery: "steer" }, desktop)).status, 200);
+  await until(() => here.agents.prompts().includes("Keep busy"), "Its turn never started.", 20000);
   for (const id of ["msg_one", "msg_two"]) {
     assert.equal((await request(record, "POST", base + "/send", { id, words: id, delivery: "steer" }, desktop)).status, 200);
   }
-  assert.deepEqual((await request(record, "POST", base + "/stop", undefined, desktop)).json, { paused: true, held: ["msg_one", "msg_two"] });
+  // Hold the queue without stopping the running turn. Steer while it runs leaves
+  // the queue paused; Steer after Stop has settled is Send Now instead.
+  assert.deepEqual((await request(record, "POST", queue + "/hold", undefined, desktop)).json, { paused: true, held: ["msg_one", "msg_two"] });
   const steer = id => request(record, "POST", `${queue}/${id}/steer`, undefined, desktop);
   const steered = await steer("msg_two");
   assert.equal(steered.status, 200, steered.text);
-  assert.deepEqual(steered.json, { paused: true, held: ["msg_one"] });
+  assert.deepEqual(steered.json, { paused: true, held: ["msg_one"] },
+    steered.json.paused === true && steered.json.held?.join() === "msg_one" ? undefined :
+      JSON.stringify({ prompts: here.agents.prompts(), queue: (await request(record, "GET", queue, undefined, desktop)).json }));
+  here.agents.go("busy-done");
   await until(() => here.agents.prompts().includes("msg_two"), "The released steer never reached the agent.", 20000);
   assert.equal((await steer("msg_missing")).status, 404);
   const saved = await request(record, "POST", queue + "/add", { id: "msg_saved", text: "Take this next." }, desktop);
