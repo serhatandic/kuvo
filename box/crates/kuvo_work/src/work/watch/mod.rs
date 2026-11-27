@@ -74,7 +74,7 @@ pub fn works_for(session: &Value) -> Option<&str> {
     by["name"].is_string().then(|| by["bot"].as_str()).flatten()
 }
 
-fn wakes_of(session: &Value) -> Vec<&str> {
+pub(crate) fn wakes_of(session: &Value) -> Vec<&str> {
     let wake = session["metadata"]["kuvo"]["wake"]
         .as_array()
         .into_iter()

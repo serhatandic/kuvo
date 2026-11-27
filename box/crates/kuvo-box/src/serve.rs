@@ -1,6 +1,7 @@
 pub(crate) mod agents;
 mod found;
 mod features;
+mod help;
 mod library_artifacts;
 mod marketplace;
 mod usage;
@@ -870,6 +871,7 @@ pub async fn run(
         }, limits.subscribe())),
     );
     peers.register_moves(&mut routes, engine.clone());
+    help::register(home, peers.reader(), &mut routes)?;
     routes.register::<info::Spec, _, _>(Access::Any, move |_| {
         let engine = engine.clone();
         let info = info.clone();
@@ -1138,6 +1140,15 @@ async fn publish_peer_waiting(
     }
 }
 
+/// This computer's bots' activity, as the setup's lists carry it.
+fn bot_activity(
+    bots: &kuvo_work::bots::Bots,
+) -> Option<std::collections::BTreeMap<String, kuvo_peers::lists::BotActivity>> {
+    serde_json::to_value(bots.peer_activity())
+        .and_then(serde_json::from_value)
+        .ok()
+}
+
 async fn publish_local_sessions(
     run: std::path::PathBuf,
     peers: Arc<ResidentPeers>,
@@ -1149,18 +1160,24 @@ async fn publish_local_sessions(
         if let Some(record) = sessions.latest_record()
             && let Ok(list) = serde_json::from_value(record)
         {
-            let (run, bots) = (run.clone(), bots.clone());
+            let (run, listed) = (run.clone(), bots.clone());
             if let Ok(mut local) = tokio::task::spawn_blocking(move || {
                 let mut local = Local::load(&run);
-                local.bots = serde_json::to_value(bots.peer_activity())
-                    .and_then(serde_json::from_value)
-                    .ok();
+                local.bots = bot_activity(&listed);
                 local
             })
             .await
             {
                 local.list = Some(list);
-                peers.local(local).await;
+                peers.local(local.clone()).await;
+                // (What a bot's sessions ask and do is read from that list as the setup has it:
+                // read again now it has this one, so the bots never lag a change behind.)
+                let bots = bots.clone();
+                let now = tokio::task::spawn_blocking(move || bot_activity(&bots)).await.ok().flatten();
+                if serde_json::to_value(&now).ok() != serde_json::to_value(&local.bots).ok() {
+                    local.bots = now;
+                    peers.local(local).await;
+                }
             }
         }
         tokio::select! {

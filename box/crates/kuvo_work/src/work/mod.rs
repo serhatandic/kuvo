@@ -10,6 +10,7 @@ pub mod bot;
 pub mod elsewhere;
 pub mod policy;
 pub mod projects;
+mod read_rule;
 pub mod records;
 pub mod sent;
 pub mod settings;
@@ -175,6 +176,10 @@ impl Work {
             };
             if let Some(notice) = news.notice_for(&kind, &data, &location).await {
                 work.notices.tell(notice);
+            } else if kind == "session.execution.succeeded"
+                && let Some(id) = data["sessionID"].as_str()
+            {
+                work.read_if_nothing_for_you(&engine, id).await;
             }
         });
     }

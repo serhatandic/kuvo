@@ -210,7 +210,7 @@ pub fn is_bot(session: &Value) -> bool {
             .is_some_and(|rest| rest.contains('/'))
 }
 
-fn hidden_run(session: &Value) -> bool {
+pub(crate) fn hidden_run(session: &Value) -> bool {
     let kuvo = &session["metadata"]["kuvo"];
     ["engineFor", "seat", "reviewPart"]
         .iter()

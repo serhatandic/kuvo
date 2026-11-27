@@ -2,7 +2,8 @@
 //! as it shows you a bot (`POST kuvo/bots/<id>/seen`), and from then on what its sessions did
 //! before is no longer Done, nor a hard stop Blocked, on any client. Kept in
 //! `run/bots-seen/seen.json` (`{"bots": {"<id>": <ms>}}`, written whole); a bot that no longer
-//! lives here is let go as it's next written.
+//! lives here is let go as it's next written. Its own conversation is read up to where its last
+//! turn ended, as a client reads the conversation it shows, on the coding agents.
 
 use std::time::Duration;
 
@@ -36,9 +37,9 @@ impl Bots {
 
     /// `POST kuvo/bots/<id>/seen`.
     pub(super) async fn seen_now(&self, id: &str) -> Result<(), (u16, String)> {
-        if BotHere::read(&self.inner.bots, id).is_none() {
+        let Some(bot) = BotHere::read(&self.inner.bots, id) else {
             return Err((404, GONE.into()));
-        }
+        };
         let bots = self.clone();
         let noted = {
             let id = id.to_owned();
@@ -54,6 +55,26 @@ impl Bots {
             ));
         }
         self.changed();
+        let Some(list) = self.inner.sessions.latest_record() else {
+            return Err((503, "This computer's conversations aren't listed yet. Try again in a moment.".into()));
+        };
+        let own = &list["sessions"][&bot.session];
+        let unread = &own["facts"]["unread"];
+        // (Nothing new in it, or not this box's own copy: nothing to read.)
+        if own.is_null() || unread.is_null() || own["facts"]["away"] == true {
+            return Ok(());
+        }
+        self.inner
+            .engine
+            .mark_read(&bot.session, unread.as_u64())
+            .await
+            .map_err(|_| {
+                (
+                    502,
+                    "Its conversation couldn’t be marked as read just now. Try again in a moment."
+                        .into(),
+                )
+            })?;
         Ok(())
     }
 }

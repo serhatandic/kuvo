@@ -19,10 +19,11 @@ use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextRole, TypeSize,
     menu::ContextMenuArea,
     row::{NAV_ROW_HEIGHT, NavRow, SectionHeader},
-    small::{Chip, count_badge, spinner, status_dot},
+    small::{Chip, spinner, status_dot},
     theme::{radius, space},
 };
 
+use crate::dots::Dot;
 use crate::session_menu::{PopoverAnchor, row_anchored_popover};
 use crate::time;
 use crate::workspace::{Lists, Workspace};
@@ -440,15 +441,14 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
                 .into_any_element()
         }
         Line::Header("Projects") => {
-            // Add Project: this Mac's folders, through its own picker; another computer's can't be
-            // picked here yet.
-            let here = workspace.can_add_project();
-            let add = Button::icon_only("add-project", IconName::Plus, "Add Project")
+            // Create Project: its sheet, with folders on any one of your computers.
+            let can = workspace.can_add_project();
+            let add = Button::icon_only("add-project", IconName::Plus, "Create Project")
                 .ghost()
                 .size(ButtonSize::Small)
                 .icon_size(IconSize::Medium)
-                .tooltip(if here { "Add Project" } else { "Projects are added on the computer they’re on" })
-                .disabled(!here)
+                .tooltip("Create Project")
+                .disabled(!can)
                 .on_click(cx.listener(|this, _, window, cx| this.add_project(window, cx)));
             div()
                 .debug_selector(|| "header-Projects".into())
@@ -513,7 +513,8 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
             };
             let elsewhere = group.elsewhere;
             let trailing: Option<AnyElement> = if asking > 0 {
-                Some(div().debug_selector(move || format!("project-asking-{name}")).child(count_badge(asking, cx)).into_any_element())
+                let mark = div().flex().items_center().justify_center().w(px(16.)).child(Dot::NeedsYou.row(cx));
+                Some(div().debug_selector(move || format!("project-asking-{name}")).child(mark).into_any_element())
             } else if collapsed && working > 0 {
                 Some(
                     div()
@@ -744,6 +745,7 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
         .unwrap_or_else(|| "New Session".into());
     let running = facts.as_ref().is_some_and(Facts::is_running);
     let asked = facts.as_ref().is_some_and(|facts| facts.asked.is_some());
+    let unread = facts.as_ref().is_some_and(|facts| facts.unread.is_some());
     let pinned = facts.as_ref().is_some_and(Facts::is_pinned);
     let archived = facts.as_ref().is_some_and(Facts::is_archived);
     let unsent = workspace.is_unsent(id);
@@ -772,18 +774,25 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
     } else if running {
         spinner(SharedString::from(format!("spin-{section}-{id}")), IconSize::Nav, c.text_muted).into_any_element()
     } else if asked {
-        status_dot(c.accent).into_any_element()
+        Dot::NeedsYou.row(cx)
+    } else if unread && !selected {
+        Dot::New.row(cx)
     } else if pinned {
         Icon::new(IconName::Pin).size(IconSize::Nav).color(if selected { c.icon_on } else { c.text_faint }).into_any_element()
     } else {
         div().into_any_element()
     };
+    // How long it's been still; at work it says no time (its spinner says it works).
+    let still = facts.as_ref().and_then(Facts::still_since).map(|since| time::ago(since, workspace.now()));
     let when = match &on {
         Some(on) if on.updating => "Updating…".to_owned(),
         Some(on) if on.away => on.last_seen.map(|seen| format!("seen {}", time::ago(seen, workspace.now()))).unwrap_or_default(),
         // (In Chats, where nothing else says which computer it's on.)
-        Some(on) if section == "chat" => format!("{} · {}", on.name, facts.as_ref().map(|facts| time::ago(facts.updated, workspace.now())).unwrap_or_default()),
-        _ => facts.as_ref().map(|facts| time::ago(facts.updated, workspace.now())).unwrap_or_default(),
+        Some(on) if section == "chat" => match still {
+            Some(still) => format!("{} · {still}", on.name),
+            None => on.name.clone(),
+        },
+        _ => still.unwrap_or_default(),
     };
     let opens = on.as_ref().is_none_or(|on| on.opens());
     let target = kuvo_box::moves::Target::new(kuvo_box::moves::Kind::Chat, id);
@@ -1013,7 +1022,7 @@ fn needs_row(workspace: &mut Workspace, id: &str, asks: &str, cursor: bool, cx: 
             }
         }))
         .on_click(cx.listener(move |this, _, window, cx| this.open_session(&open, window, cx)))
-        .child(div().flex().flex_none().justify_center().w(IconSize::Nav.pixels()).pt(px(5.)).child(status_dot(c.accent)))
+        .child(div().flex().flex_none().justify_center().items_center().w(IconSize::Nav.pixels()).pt(px(5.)).child(Dot::NeedsYou.row(cx)))
         .child(crate::areas::two_lines(title, div().truncate().text_role(TextRole::RowDetail).text_color(c.text_muted).child(detail), &c))
         .child(end);
 

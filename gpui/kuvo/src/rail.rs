@@ -8,20 +8,21 @@ use kuvo_ui::anchor::{Placement, Popover};
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, Hsla, InteractiveElement, IntoElement, LineCap, ParentElement, PathBuilder, PathStyle, Pixels, Render, SharedString,
+    AnyElement, App, Context, Hsla, InteractiveElement, IntoElement, LineCap, MouseButton, ParentElement, PathBuilder, PathStyle, Pixels, Render, SharedString,
     StatefulInteractiveElement, StrokeOptions, Styled, Task, Window, canvas, div, point, prelude::FluentBuilder as _, px,
 };
-use kuvo_box::areas::{Account, Card, CardLine, CardResets, CardTone, CardWord, Level, RailItem, UsageSnapshot};
+use kuvo_box::areas::{Account, BotState, Waiting, Card, CardLine, CardResets, CardTone, CardWord, Level, RailItem, UsageSnapshot};
 use kuvo_box::error::Offered;
 use kuvo_box::{BoxClient, Refusal, follow::Followed};
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize,
     menu::{Tooltip, card_frame},
-    small::{count_badge, spinner},
+    small::spinner,
     theme::{radius, space},
 };
 
-use crate::area::{Area, OpenHelp, ShowAccounts, ShowUsage, UsageFilter};
+use crate::dots::Dot;
+use crate::area::{Area, ShowAccounts, ShowUsage, UsageFilter};
 use crate::time;
 use crate::workspace::Workspace;
 
@@ -61,14 +62,8 @@ pub fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement 
         .into_iter()
         .filter(|area| (*area != Area::Library || library) && (*area != Area::Marketplace || marketplace))
         .map(|area| {
-        // How many things wait on you there, as the box counts them (`kuvo/waiting`).
-        let count = match area {
-            Area::Sessions => waiting.sessions,
-            Area::Bots => waiting.bots,
-            Area::Queue => workspace.queue_badge(cx),
-            _ => 0,
-        };
-        area_button(area, area == open, count, cx)
+        let dot = area_dot(workspace, &waiting, area, cx);
+        area_button(area, area == open, dot, cx)
     });
     div()
         .id("rail")
@@ -84,32 +79,87 @@ pub fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement 
         .children(top)
         .child(div().flex_1())
         .child(workspace.rings().clone())
-        .child(
-            button("rail-help", IconName::Question, false, 0, cx)
-                .tooltip(|_, cx| Tooltip::new("Help").build(cx))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenHelp), cx)),
-        )
-        .child(area_button(Area::Settings, open == Area::Settings, 0, cx))
+        .child(foot(workspace, open, cx))
         .into_any_element()
 }
 
-fn area_button(area: Area, selected: bool, waiting: usize, cx: &mut Context<Workspace>) -> AnyElement {
+/// Help and Settings, with Help's menu opening beside them, its foot level with theirs.
+fn foot(workspace: &Workspace, open: Area, cx: &mut Context<Workspace>) -> impl IntoElement {
+    let menu = workspace.help_menu().clone();
+    let help = button("rail-help", IconName::Question, menu.is_open(), None, cx)
+        .when(!menu.is_open(), |d| d.tooltip(|_, cx| Tooltip::new("Help").build(cx)))
+        // (On the press, as a dropdown's trigger: a press while it's open closes it, rather than
+        // closing on the press and opening again on the release.)
+        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+            window.prevent_default();
+            this.toggle_help_menu(window, cx);
+            cx.stop_propagation();
+        }));
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(space::S1_5)
+        .child(help)
+        .child(area_button(Area::Settings, open == Area::Settings, None, cx))
+        .children(crate::help::menu_popover(&menu))
+}
+
+/// An area's dot: blue where something waits on you there, as the box counts it (`kuvo/waiting`);
+/// grey where something new you haven't opened is, as its rows say.
+fn area_dot(workspace: &Workspace, waiting: &Waiting, area: Area, cx: &App) -> Option<Dot> {
+    let (needs_you, new) = match area {
+        Area::Bots => (
+            waiting.bots > 0,
+            workspace.area_view(Area::Bots).is_some_and(|view| {
+                let crate::areas::Reading::Ready(bots) = view.read(cx).bots() else { return false };
+                bots.bots.iter().any(|bot| bot.now.state == BotState::Done)
+                    || bots.elsewhere.iter().any(|bot| bot.now.as_ref().is_some_and(|now| now.state == BotState::Done))
+                    || bots.groups.iter().any(|group| group.unread)
+            }),
+        ),
+        Area::Sessions => (
+            waiting.sessions > 0,
+            workspace
+                .listing()
+                .sessions()
+                .values()
+                .any(|facts| (facts.kind.is_project() || facts.kind.is_chat()) && !facts.is_archived() && facts.unread.is_some()),
+        ),
+        Area::Queue => (workspace.queue_badge(cx) > 0, false),
+        _ => (false, false),
+    };
+    if needs_you {
+        Some(Dot::NeedsYou)
+    } else {
+        new.then_some(Dot::New)
+    }
+}
+
+fn area_button(area: Area, selected: bool, dot: Option<Dot>, cx: &mut Context<Workspace>) -> AnyElement {
     let (name, keys) = (area.name(), area.keys());
-    button(SharedString::from(format!("rail-{}", area.slug())), area.icon(), selected, waiting, cx)
+    let icon = if selected { area.icon_filled() } else { area.icon() };
+    button(SharedString::from(format!("rail-{}", area.slug())), icon, selected, dot, cx)
         // (Its id says whether it's open, so a tooltip from before doesn't linger: Zed's.)
         .tooltip(move |_, cx| Tooltip::new(name).shortcut(keys).build(cx))
         .on_click(cx.listener(move |this, _, window, cx| this.rail_pressed(area, window, cx)))
         .into_any_element()
 }
 
-fn button(id: impl Into<SharedString>, icon: IconName, selected: bool, waiting: usize, cx: &App) -> gpui::Stateful<gpui::Div> {
+fn button(id: impl Into<SharedString>, icon: IconName, selected: bool, dot: Option<Dot>, cx: &App) -> gpui::Stateful<gpui::Div> {
     let c = &cx.theme().colors;
     let (hover, selected_bg) = (c.hover, c.selected);
     let id: SharedString = id.into();
     let selector = id.to_string();
+    // What shows behind the icon, at rest and under the pointer: the dot's cut is drawn in it.
+    let tile = if selected { c.background.blend(selected_bg) } else { c.background };
+    let tile_hovered = if selected { tile } else { c.background.blend(hover) };
+    let group = SharedString::from(format!("{id}-tile"));
     div()
         .id(SharedString::from(format!("{id}-{}", if selected { "open" } else { "shut" })))
         .debug_selector(move || selector)
+        .group(group.clone())
         .relative()
         .flex()
         .flex_none()
@@ -120,10 +170,14 @@ fn button(id: impl Into<SharedString>, icon: IconName, selected: bool, waiting: 
         .cursor_pointer()
         .when(selected, |t| t.bg(selected_bg))
         .hover(move |s| s.bg(if selected { selected_bg } else { hover }))
-        // The area open is told by its tile, not a heavier icon: its icon only steps up
-        // (`icon_on`), with the same line as the rest (`kuvo_ui::icon::STROKE_PX`).
-        .child(Icon::new(icon).size(IconSize::Rail).color(if selected { c.icon_on } else { c.icon }))
-        .when(waiting > 0, |t| t.child(div().absolute().top(px(-3.)).right(px(-4.)).child(count_badge(waiting, cx))))
+        // The area open: its tile, and its icon filled in.
+        .child(
+            div()
+                .relative()
+                .size(IconSize::Rail.pixels())
+                .child(Icon::new(icon).size(IconSize::Rail).color(if selected { c.text } else { c.icon }))
+                .children(dot.map(|dot| dot.on_icon(&id, tile, tile_hovered, group, cx))),
+        )
 }
 
 // MARK: The rings
@@ -579,7 +633,7 @@ impl Render for Rings {
             .flex()
             .flex_col()
             .items_center()
-            .gap(space::S2)
+            .gap(space::S1_5)
             .pb(space::S2)
             .children(rings)
             .into_any_element()
@@ -727,11 +781,6 @@ fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<
                 .when(updating.is_some(), |d| d.opacity(UPDATING_OPACITY))
                 .children(arcs_drawn)
                 .child(mark)
-                // On pace to run out before a window starts over (or used up), as the box says.
-                .children(shown.dot().and_then(|tone| tone_color(tone, cx)).map(|color| {
-                    let selector = format!("ring-{ix}-dot");
-                    div().debug_selector(move || selector).absolute().top(px(-1.)).right(px(-1.)).size(px(8.)).rounded(radius::PILL).bg(c.background).flex().items_center().justify_center().child(div().size(px(5.)).rounded(radius::PILL).bg(color))
-                }))
                 // An agent's many accounts: how many, beside its one ring.
                 .children(shown.item.as_ref().and_then(|item| item.count).filter(|count| *count > 1).map(|count| {
                     let selector = format!("ring-{ix}-count");
@@ -862,7 +911,7 @@ fn account_card(account: &Account, now: f64, updating: Option<String>, cx: &App)
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(space::S2)
+                    .gap(space::S1_5)
                     .text_ui(TypeSize::Small)
                     .child(div().min_w_0().truncate().text_color(c.text).child(window.title.clone()))
                     .child(div().flex_none().text_color(if calm { c.text_muted } else { color }).when(!calm, |d| d.medium()).child(said)),
@@ -898,16 +947,6 @@ struct Shown {
     item: Option<RailItem>,
     ring: Account,
     members: Vec<Account>,
-}
-
-impl Shown {
-    /// The dot on its ring, as the box says it.
-    fn dot(&self) -> Option<CardTone> {
-        match &self.item {
-            Some(item) => item.dot,
-            None => self.ring.card.as_ref().and_then(|card| card.dot),
-        }
-    }
 }
 
 /// What a card's drawing depends on besides the box's words: the account picked in a strip, the
@@ -1004,72 +1043,63 @@ fn account_body(account: &Account, card: &Card, now: f64, state: &CardState, cx:
 }
 
 /// Its resets, below its windows: how many and when the next expires, with "Use a reset" at the
-/// right, which asks first in a small popover over the card (the card and the row stay put).
+/// right. Asked to use one, the row itself turns into the question, in place inside the card, with
+/// Cancel and the box's button (nothing opens over the card, so the pointer never leaves it).
 fn resets_footer(row: String, resets: &CardResets, now: f64, state: &CardState, cx: &mut Context<Rings>) -> AnyElement {
     let c = cx.theme().colors.clone();
     let confirming = state.confirming.as_deref() == Some(row.as_str());
+    let footer = div()
+        .debug_selector(|| "ring-card-resets".into())
+        .pt(px(10.))
+        .border_t_1()
+        .border_color(c.border);
+    if confirming {
+        let use_row = row.clone();
+        return footer
+            .child(
+                div()
+                    .debug_selector(|| "ring-card-confirm".into())
+                    .flex()
+                    .flex_col()
+                    .gap(space::S1_5)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(words_row(&resets.confirm.title, now, cx).text_ui(TypeSize::Small).medium().whitespace_normal())
+                            .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(resets.confirm.message.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(space::S1_5)
+                            .child(div().debug_selector(|| "ring-card-confirm-cancel".into()).child(Button::new("ring-card-confirm-cancel", resets.confirm.cancel.clone()).size(ButtonSize::Small).ghost().disabled(state.resetting).on_click(cx.listener(|this, _, _, cx| this.cancel_reset(cx)))))
+                            .child(
+                                div().debug_selector(|| "ring-card-confirm-use".into()).child(
+                                    Button::new("ring-card-confirm-use", resets.confirm.button.clone())
+                                        .size(ButtonSize::Small)
+                                        .primary()
+                                        .loading(state.resetting)
+                                        .on_click(cx.listener(move |this, _, _, cx| this.use_reset(use_row.clone(), cx))),
+                                ),
+                            ),
+                    ),
+            )
+            .into_any_element();
+    }
     let said = state.said.as_ref().filter(|(said, _)| *said == row).map(|(_, words)| words.clone());
     let ask = row.clone();
     let left: AnyElement = match said {
         Some(words) => div().debug_selector(|| "ring-card-reset-said".into()).min_w_0().truncate().text_ui(TypeSize::Caption).text_color(c.danger).child(words).into_any_element(),
-        None => words_row(&resets.words, now, cx).text_ui(TypeSize::Caption).into_any_element(),
+        None => {
+            // (Its first words, for tests: "1 reset left".)
+            let count = format!("ring-card-resets-{}", resets.words.first().map(|word| word.text.as_str()).unwrap_or_default());
+            words_row(&resets.words, now, cx).debug_selector(move || count).text_ui(TypeSize::Caption).into_any_element()
+        }
     };
-    let confirm = confirming.then(|| {
-        let theme = cx.theme().clone();
-        let use_row = row.clone();
-        div()
-            .id("ring-card-confirm")
-            .debug_selector(|| "ring-card-confirm".into())
-            .occlude()
-            .absolute()
-            .right(px(-6.))
-            .bottom(px(34.))
-            .w(px(244.))
-            .p(space::S3)
-            .rounded(radius::CARD)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border_strong)
-            .shadow(theme.elevated_shadow())
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if *hovered {
-                    this.card_hovered(true, cx);
-                }
-            }))
-            .flex()
-            .flex_col()
-            .gap(space::S2)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(words_row(&resets.confirm.title, now, cx).text_ui(TypeSize::Small).medium().whitespace_normal())
-                    .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(resets.confirm.message.clone())),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(space::S1_5)
-                    .child(div().debug_selector(|| "ring-card-confirm-cancel".into()).child(Button::new("ring-card-confirm-cancel", resets.confirm.cancel.clone()).size(ButtonSize::Small).ghost().disabled(state.resetting).on_click(cx.listener(|this, _, _, cx| this.cancel_reset(cx)))))
-                    .child(
-                        div().debug_selector(|| "ring-card-confirm-use".into()).child(
-                            Button::new("ring-card-confirm-use", resets.confirm.button.clone())
-                                .size(ButtonSize::Small)
-                                .primary()
-                                .loading(state.resetting)
-                                .on_click(cx.listener(move |this, _, _, cx| this.use_reset(use_row.clone(), cx))),
-                        ),
-                    ),
-            )
-    });
-    div()
-        .debug_selector(|| "ring-card-resets".into())
-        .relative()
-        .pt(px(10.))
-        .border_t_1()
-        .border_color(c.border)
+    footer
         .child(
             div()
                 .flex()
@@ -1079,11 +1109,10 @@ fn resets_footer(row: String, resets: &CardResets, now: f64, state: &CardState, 
                 .child(left)
                 .child(
                     div().debug_selector(|| "ring-card-use-reset".into()).flex_none().child(
-                        Button::new("ring-card-use-reset", resets.action.clone()).size(ButtonSize::Small).selected(confirming).on_click(cx.listener(move |this, _, _, cx| this.ask_reset(ask.clone(), cx))),
+                        Button::new("ring-card-use-reset", resets.action.clone()).size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.ask_reset(ask.clone(), cx))),
                     ),
                 ),
         )
-        .children(confirm)
         .into_any_element()
 }
 

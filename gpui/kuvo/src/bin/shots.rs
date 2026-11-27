@@ -50,6 +50,57 @@ struct Screen {
 
 type Panel = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 
+/// Create Project's sheet with two folders added on this computer.
+fn ui1127_create_project(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.add_project(window, cx);
+    if let Some(sheet) = workspace.create_project().cloned() {
+        sheet.update(cx, |sheet, cx| {
+            sheet.add_folder("/Users/sam/Projects/website".into(), cx);
+            sheet.add_folder("/Users/sam/Projects/api".into(), cx);
+        });
+    }
+}
+
+/// The Work Queue steps, opened: each row with its item's chip.
+fn ui1127_chip_row(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(view) = workspace.conversation() {
+        view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Group("msg_q_a".to_owned()), cx));
+    }
+}
+
+/// Create Project's sheet as it opens.
+fn ui1127_create_project_empty(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.add_project(window, cx);
+}
+
+/// A computer's settings left at Browser, then Sessions, then the Settings button: back at Browser.
+fn ui1127_settings_back(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.show_setting("box//browser", window, cx);
+    workspace.show_area(kuvo::area::Area::Sessions, window, cx);
+    workspace.open_settings(window, cx);
+}
+
+/// Mira, a bot on devbox, with its conversation open (as reopening comes back to it).
+fn ui1127_bot_elsewhere(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.show_area(kuvo::area::Area::Bots, window, cx);
+    let session = workspace.area_view(kuvo::area::Area::Bots).and_then(|view| match view.read(cx).bots() {
+        kuvo::areas::Reading::Ready(bots) => bots.elsewhere.iter().find(|bot| bot.id == "bot_mira").map(|bot| bot.session.clone()),
+        _ => None,
+    });
+    if let Some(session) = session {
+        workspace.open_bot_chat("bot_mira", &session, None, window, cx);
+    }
+}
+
+/// Codex's card with "Use a reset" asked, in place in its footer.
+fn ui1127_use_reset(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.rings().clone().update(cx, |rings, cx| {
+        rings.read_at_once(cx);
+        rings.show_card(2, cx);
+        rings.ask_reset("codex#pro".into(), cx);
+    });
+}
+
 /// Two quotes over the composer: the first answered, the second's answer open, with the keyboard.
 fn quotes_answered(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let view = workspace.conversation().expect("the conversation").clone();
@@ -186,6 +237,9 @@ fn bot_wake_list(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
 }
 
 const SCREENS: &[Screen] = &[
+    Screen { slug: "help-menu", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(help_menu) },
+    Screen { slug: "whats-new", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(whats_new) },
+    Screen { slug: "help-shortcuts", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_shortcuts) },
     Screen { slug: "bot-wake-row-waking", width: 1200., height: 800., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
     Screen { slug: "bot-wake-row-scheduled", width: 1200., height: 800., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
     Screen { slug: "bot-wake-badge-hover", width: 1200., height: 800., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
@@ -636,6 +690,16 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "activity-pinned", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Let's also check how the warning reads in dark mode near 400k."), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_pinned) },
     // Small fixes B: Add Project at Projects (the heading hovered), the search without its filter
     // button, and the pinned Activity card's Summary, Full and after Unpin.
+    // The six fixes of 11-27: Create Project's sheet, a Work Queue step's chip, sessions at work
+    // without a time, Settings as it was left, another computer's bot opened again, and Use a
+    // reset asked in place in its card.
+    Screen { slug: "ui1127-create-project", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ui1127_create_project) },
+    Screen { slug: "ui1127-create-project-empty", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ui1127_create_project_empty) },
+    Screen { slug: "ui1127-chip-row", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ui1127_chip_row) },
+    Screen { slug: "ui1127-sidebar-times", width: 1080., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "ui1127-settings-back", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ui1127_settings_back) },
+    Screen { slug: "ui1127-bot-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ui1127_bot_elsewhere) },
+    Screen { slug: "ui1127-use-reset", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ui1127_use_reset) },
     Screen { slug: "small-1123-b-1-add-project", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "small-1123-b-2-search", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "small-1123-b-4-pinned-summary", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_pinned) },
@@ -2816,6 +2880,25 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "sidebar-narrow-bots" {
                 stand_in.set_bot_now("bot_mira", serde_json::json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 60_000. }));
             }
+            if screen.slug == "ui1127-sidebar-times" {
+                for (session, ago) in [("ses_signup", 3.0), ("ses_cms", 4.0)] {
+                    stand_in.set_facts(session, |facts| {
+                        facts["running"] = serde_json::json!(true);
+                        facts["updated"] = serde_json::json!(NOW - ago * 60_000.);
+                        facts.as_object_mut().map(|facts| facts.remove("asked"));
+                    });
+                }
+            }
+            if screen.slug == "ui1127-bot-elsewhere" {
+                stand_in.move_bot("bot_mira", "devbox");
+                stand_in.peer_box("key_devbox").expect("devbox").add_bot("bot_mira", "Mira", serde_json::json!({ "color": "lime", "shape": "pebble", "face": "calm" }));
+            }
+            if screen.slug == "ui1127-create-project-empty" {
+                stand_in.share_setup_lists();
+            }
+            if screen.slug == "ui1127-use-reset" {
+                stand_in.set_usage_sample(kuvo::stand_in::areas::UsageSample::Cards);
+            }
             if screen.slug == "warn-failed-send" {
                 stand_in.fail_sends();
             }
@@ -3522,6 +3605,19 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "work-item-hover" {
                 stage_work_item_hover(&stand_in);
             }
+            if screen.slug == "ui1127-chip-row" {
+                use serde_json::json;
+                // (The reply-items fixture's #954, added and moved by steps that say its title again.)
+                stage_reply_items(&stand_in);
+                let title = "Remove slash commands from the desktop app and the box";
+                stand_in.add_message("ses_dark", json!({ "type": "user", "id": "msg_q_u", "time": { "created": NOW - 50_000. }, "text": "Queue it again and start." }));
+                stand_in.add_message("ses_dark", json!({ "type": "assistant", "id": "msg_q_a", "time": { "created": NOW - 49_000., "completed": NOW - 45_000. }, "agent": "build", "finish": "stop", "content": [
+                    { "type": "tool", "id": "q_add", "name": "kuvo-browser_queue_add", "state": { "status": "completed", "input": { "title": title }, "metadata": { "number": 954 } } },
+                    { "type": "tool", "id": "q_upd", "name": "kuvo-browser_queue_update", "state": { "status": "completed", "input": { "item": "#954", "status": "in-progress", "title": title } } },
+                    { "type": "text", "text": "Queued and started." }
+                ] }));
+                stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "msg_q_end", "time": { "created": NOW - 44_000. }, "outcome": "succeeded" }));
+            }
             if screen.slug == "reply-items" || screen.slug == "reply-items-hover" {
                 stage_reply_items(&stand_in);
             }
@@ -3885,7 +3981,92 @@ fn main() -> anyhow::Result<()> {
     }
     first_run_shots(&mut cx, &only, &out)?;
     launch_shots(&mut cx, &only, &out)?;
-    home_shots(&mut cx, &only, &out)
+    home_shots(&mut cx, &only, &out)?;
+    dots_shots(&mut cx, &only, &out)
+}
+
+/// The quiet dots (`dots1127-*`): the rail with a grey dot, a blue dot and none; the Bots list;
+/// the sessions list; and the usage circles, in light and dark.
+fn dots_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
+    use serde_json::json;
+
+    // (slug, what's marked, the area open)
+    let cases = [
+        ("dots1127-rail-new", "new", Area::Queue),
+        ("dots1127-rail-needs-you", "needs-you", Area::Queue),
+        ("dots1127-rail-none", "none", Area::Bots),
+        ("dots1127-bots", "mixed", Area::Bots),
+        ("dots1127-sessions", "mixed", Area::Sessions),
+        ("dots1127-rings", "none", Area::Queue),
+    ];
+    for (slug, marked, open) in cases {
+        if !only.is_empty() && !only.iter().any(|wanted| wanted == slug || wanted == "dots1127") {
+            continue;
+        }
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            cx.update(|cx| {
+                Theme::set_appearance(appearance, cx);
+                use kuvo::yours::{Change, change};
+                change(Change::TextSize(kuvo::yours::TextSize::Default), cx);
+                change(Change::SidebarWidth(kuvo::sidebar::WIDTH), cx);
+            });
+            let stand_in = StandIn::at(Replies::Never, NOW);
+            stand_in.set_usage_sample(UsageSample::Cards);
+            let bot = |state: &str, working: u32, asking: u32, ago: f64| json!({ "working": working, "asking": asking, "state": state, "since": NOW - ago });
+            let (inbox, release) = match marked {
+                "needs-you" => (bot("needsYou", 0, 1, 600_000.), bot("idle", 0, 0, 3_600_000.)),
+                "new" => (bot("idle", 0, 0, 3_600_000.), bot("done", 0, 0, 300_000.)),
+                "mixed" => (bot("needsYou", 0, 1, 600_000.), bot("done", 0, 0, 300_000.)),
+                _ => (bot("idle", 0, 0, 3_600_000.), bot("idle", 0, 0, 3_600_000.)),
+            };
+            stand_in.set_bot_now("bot_mira", if marked == "none" { bot("idle", 0, 0, 3_600_000.) } else { bot("working", 1, 0, 90_000.) });
+            stand_in.set_bot_now("bot_inbox", inbox);
+            stand_in.set_bot_now("bot_release", release);
+            stand_in.set_bot_now("bot_docs", bot("idle", 0, 0, 3_600_000.));
+            if marked != "mixed" && marked != "needs-you" {
+                for id in ["ses_cms", "ses_limits", "ses_move"] {
+                    stand_in.set_facts(id, |facts| {
+                        facts.as_object_mut().map(|facts| facts.remove("asked"));
+                    });
+                }
+            }
+            if marked == "new" || marked == "mixed" {
+                stand_in.set_facts("ses_dark", |facts| facts["unread"] = json!(NOW - 8. * 60_000.));
+            }
+            let client = BoxClient::new(stand_in.clone());
+            let window = cx.open_window(size(px(960.), px(820.)), |window, cx| {
+                cx.new(|cx| Workspace::new(client, false, window, cx))
+            })?;
+            let any = window.into();
+            cx.update_window(any, |root, window, cx| {
+                let workspace = root.downcast::<Workspace>().expect("the workspace");
+                workspace.update(cx, |workspace, cx| {
+                    workspace.set_now(NOW, cx);
+                    workspace.set_sky_hour(12., cx);
+                    workspace.read_at_once(cx);
+                    // The queue seen, so its icon shows only what these shots mark.
+                    kuvo::yours::change(kuvo::yours::Change::QueueOpened("here".into(), NOW, 99), cx);
+                    // (The Bots list read once, so the rail knows what's new there.)
+                    workspace.show_area(Area::Bots, window, cx);
+                    workspace.show_area(open, window, cx);
+                    if open == Area::Sessions {
+                        workspace.open_read_at_once("ses_signup", window, cx);
+                    }
+                });
+            })?;
+            cx.run_until_parked();
+            cx.advance_clock(kuvo_ui::motion::MotionDuration::Fast.duration());
+            cx.update_window(any, |_, window, _| window.refresh())?;
+            cx.run_until_parked();
+            let image = cx.capture_screenshot(any)?;
+            let name = format!("{slug}-{}.png", if appearance.is_dark() { "dark" } else { "light" });
+            image.save(out.join(&name))?;
+            println!("{name}: {}x{}", image.width(), image.height());
+            cx.update_window(any, |_, window, _| window.remove_window())?;
+            cx.run_until_parked();
+        }
+    }
+    Ok(())
 }
 
 /// The app opening on a computer (`launch-*`: this Mac's row in the Welcome card as it's set up,
@@ -4236,3 +4417,6 @@ fn yours_panel(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
 }
 
 fn yours_shortcuts(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "yours/shortcuts", window, cx); }
+
+fn help_menu(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { w.toggle_help_menu(window, cx); }
+fn whats_new(w: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { w.show_whats_new(cx); }

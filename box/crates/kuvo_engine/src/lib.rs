@@ -27,6 +27,7 @@ pub use parts::parts_metadata;
 mod proxy;
 mod queue;
 mod raw_prompts;
+mod read;
 mod receipt_index;
 mod search;
 mod send;
@@ -79,6 +80,7 @@ pub use external_asks::{
 pub use launch::{agent_program, pinned_version};
 pub use lifetime::{Engine, EngineEvent, State};
 pub use queue::{WorkStopped, WorkStops};
+pub use read::Read;
 pub use queue::limit::{limit_reached, reset_time, resets_in};
 pub use model_preferences::{ModelStar, ModelStarSource, StarSave};
 pub use models::{ModelSpeed, OfferedModels, SettingsModel};
@@ -126,6 +128,7 @@ impl Engine {
         queue::register(self, routes);
         send::register(self, list.clone(), routes);
         sessions::register(self, routes);
+        read::register(self, routes);
         start_session::register(self, list.clone(), routes);
         typed::register(self, list.clone(), routes);
         let delivery = delivery::register(self, list.clone(), routes);

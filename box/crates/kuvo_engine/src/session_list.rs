@@ -547,8 +547,9 @@ impl Facts {
         true
     }
 
+    /// A chat or project waiting on you (a bot's own conversation's ask is counted under Bots).
     fn waiting(&self) -> bool {
-        matches!(self.kind, Kind::Project | Kind::Chat | Kind::Bot)
+        matches!(self.kind, Kind::Project | Kind::Chat)
             && self.extra.contains_key("asked")
             && !self.flag("archived")
             && !self.flag("away")

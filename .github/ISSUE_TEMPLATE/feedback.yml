@@ -1,0 +1,23 @@
+name: Feedback
+description: Something that doesn't work as it should, or an idea for Kuvo
+title: "[Feedback]: "
+labels: [feedback]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Leave out anything private: names, paths, account
+        names, prompts or code you don't want to share.
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: What happened and what you expected, or what you'd like Kuvo to do.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Kuvo's version and your kinds of computer. Help › Send Feedback fills this in.
+      placeholder: Kuvo 0.8.0 · Mac, Linux
