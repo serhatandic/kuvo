@@ -63,11 +63,12 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
 }
 
 #[gpui::test]
-fn each_rings_card_shows_only_its_own_account_and_a_dot_marks_one_running_out(cx: &mut TestAppContext) {
+fn each_rings_card_shows_only_its_own_account_and_no_ring_carries_a_dot(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
-    // Claude · Max is on pace to run out, Claude · $20 is used up, Codex lasts.
-    assert!(shown(cx, "ring-0-dot") && shown(cx, "ring-1-dot"));
-    assert!(!shown(cx, "ring-2-dot"), "Codex lasts until its resets: no dot");
+    // Claude · Max is on pace to run out, Claude · $20 is used up, Codex lasts: their arcs say so,
+    // with no dot on any ring.
+    assert!(shown(cx, "ring-0") && shown(cx, "ring-1") && shown(cx, "ring-2"));
+    assert!(!shown(cx, "ring-0-dot") && !shown(cx, "ring-1-dot") && !shown(cx, "ring-2-dot"));
 
     rest_on(cx, "ring-0");
     assert!(shown(cx, "card-claude-Max-line-five_hour") && shown(cx, "card-claude-Max-line-seven_day"));

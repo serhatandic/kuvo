@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Quieter marks: a small grey dot shows something new you haven't opened, a blue dot shows something waiting on you, with no counts. The open area's icon is filled in, Bots has a new icon, and the usage circles no longer carry dots.
+- Marks clear the moment you open what they're about, on any of your computers: a waiting mark shows only while a question or permission truly waits, an ask answered while Kuvo was away no longer lingers, a bot's own question counts under Bots only, and a bot's own scheduled check-ins with nothing for you no longer show as new.
 - Moving your sessions from Kuvo Code 0.7 brings the built-in browser's history along, as the move says it does.
 - Moving your sessions from Kuvo Code 0.7 no longer fails on every try when a session's saved details are damaged: Kuvo leaves out only what it can't read, brings the rest, and names the sessions it changed or left behind.
 - Moving your sessions from Kuvo Code 0.7 again, after reinstalling Kuvo, no longer stops at "Handing over your keys": keys an earlier installation left in your Keychain are reused, or kept under an "earlier" name.
