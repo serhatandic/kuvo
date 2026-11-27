@@ -540,7 +540,7 @@ impl Engine {
                 })?;
             places.push((Place::Engine(lease), rows));
         }
-        if let Some(source) = &self.agent_sessions
+        if let Some(source) = self.agent_sessions.get()
             && let Ok(rows) = source.inventory().await
         {
             let rows = rows.into_iter().map(|row| Value::Object(row.header)).collect();

@@ -1049,7 +1049,7 @@ impl Engine {
     pub fn agent_move(&self) -> Option<AgentMove> {
         Some(AgentMove {
             engine: self.clone(),
-            source: self.agent_sessions.clone()?,
+            source: self.agent_sessions.get().cloned()?,
         })
     }
 
