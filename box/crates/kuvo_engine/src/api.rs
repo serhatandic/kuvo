@@ -143,6 +143,20 @@ impl Engine {
         self.opencode(Demand::Existing).await.is_some()
     }
 
+    /// OpenCode's accounts as its server says while it runs, otherwise as kept from its last run:
+    /// never started for them.
+    pub async fn opencode_accounts_known(&self) -> Vec<Value> {
+        if let Some(accounts) = self.live_opencode_accounts().await {
+            return accounts;
+        }
+        let home = self.home.clone();
+        tokio::task::spawn_blocking(move || crate::models::kept::read(&home).map(|(_, raw)| raw.accounts))
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
     /// Accounts as listed now, without starting a stopped engine or using a saved copy.
     pub async fn live_opencode_accounts(&self) -> Option<Vec<Value>> {
         let lease = self.opencode(Demand::Passive).await?;
