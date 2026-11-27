@@ -1,5 +1,11 @@
 {
-  "about": "What every route has alike on both boxes: a query string never changes which route answers, a method is read in any case, kuvo/info and kuvo/file, the engine's routes passed on (a phone's message says it's from the phone), and a route a box doesn't have.",
+  "about": "What every route has alike on both boxes: a query string never changes which route answers, a method is read in any case, kuvo/info and kuvo/file, the engine's routes passed on, and a route a box doesn't have.",
+  "retired": {
+    "kuvo/named": "No desktop caller; the merged session and bot lists supply mentions.",
+    "this box's sign-ins, listed": "No desktop caller of kuvo/accounts/credentials; Accounts uses its catalog instead.",
+    "a session at a glance: those named that the box has, and none named refused": "No desktop caller of kuvo/sessions/glance.",
+    "phone pairing and message decoration": "The phone app is retired (rust-box.md, section 5)."
+  },
   "scenarios": [
     {
       "name": "removed machine home and identity actions are absent",
@@ -15,8 +21,8 @@
           "send": "GET kuvo/info",
           "why": "Each box says what kind it is: a Mac, or a machine (whose bridge also says its version and whether its engine runs).",
           "expect": {
-            "mac": { "status": 200, "json": { "kind": "mac", "name": "<string>", "chats": "{{chats}}", "agents": false, "engine": "<string>", "app": "<string>" } },
-            "machine": { "status": 200, "json": { "kind": "machine", "name": "lab.invalid", "chats": "{{chats}}", "agents": false, "bridge": "<string>", "running": "<bool>", "stopped": false } }
+            "mac": { "status": 200, "json": { "kind": "mac", "name": "<string>", "chats": "{{chats}}", "agents": false, "engine": "<string>", "app": "<string>", "serverGeneration": "<string>", "serverBuild": "<string>" } },
+            "machine": { "status": 200, "json": { "kind": "machine", "name": "lab.invalid", "chats": "{{chats}}", "agents": false, "bridge": "<string>", "running": "<bool>", "stopped": false, "serverGeneration": "<string>", "serverBuild": "<string>" } }
           }
         }
       ]
@@ -30,7 +36,6 @@
         { "send": "GET kuvo/bots/templates?from=phone", "expect": { "status": 200, "json": { "templates": "<array>" } } },
         { "send": "GET kuvo/wakes?from=phone", "expect": { "status": 200, "json": { "sessions": [] } } },
         { "send": "GET kuvo/wakes/ses_ada?from=phone", "expect": { "status": 200, "json": { "wakes": [] } } },
-        { "send": "GET kuvo/named?from=phone", "expect": { "status": 200, "json": { "agents": [ { "session": "ses_ada" } ] } } },
         { "send": "GET kuvo/asks?from=phone", "expect": { "status": 200, "json": { "asks": [] } } },
         { "send": "GET kuvo/personalities?from=phone", "expect": { "status": 200, "json": { "personalities": [] } } },
         { "send": "GET kuvo/config?from=phone", "expect": { "status": 200, "json": "<object>" } },
@@ -40,7 +45,6 @@
         { "send": "GET kuvo/skill-library?from=phone", "expect": { "status": 200, "json": { "repositories": "<array>" } } },
         { "send": "GET kuvo/integrations?from=phone", "expect": { "status": 200, "json": { "integrations": "<array>" } } },
         { "send": "GET kuvo/worktrees?from=phone", "expect": { "status": 200, "json": { "worktrees": [] } } },
-        { "send": "GET kuvo/accounts/credentials?from=phone", "expect": { "status": 200, "json": { "credentials": [] } } },
         { "send": "PATCH kuvo/bots/bot_ada?from=phone", "body": { "name": "Ada Lovelace" }, "expect": { "status": 200, "json": { "bot": { "name": "Ada Lovelace" } } } },
         { "send": "POST kuvo/wakes/ses_ada/pause?from=phone", "body": { "paused": true }, "expect": { "status": 200, "json": { "paused": true } } }
       ]
@@ -73,10 +77,8 @@
         { "send": "POST kuvo/bots/templates", "body": {}, "expect": { "status": 405, "whole": true, "json": {} } },
         { "send": "DELETE kuvo/bots/templates", "expect": { "status": 405, "whole": true, "json": {} } },
         { "send": "DELETE kuvo/wakes", "expect": { "status": 405 } },
-        { "send": "POST kuvo/named", "body": {}, "expect": { "status": 405 } },
         { "send": "POST kuvo/asks", "body": {}, "expect": { "status": 405 } },
         { "send": "POST kuvo/mcp/catalog", "expect": { "status": 405 } },
-        { "send": "POST kuvo/accounts/credentials", "expect": { "status": 405 } },
         { "send": "POST kuvo/personalities/custom.nothing", "body": {}, "expect": { "status": 405 } },
         { "send": "HEAD kuvo/bots", "expect": { "status": 200 } }
       ]
@@ -130,33 +132,14 @@
       ]
     },
     {
-      "name": "this box's sign-ins, listed",
-      "steps": [
-        { "given": { "credential": { "id": "cred_1", "integrationID": "github-copilot", "label": "Work", "active": true } } },
-        { "send": "GET kuvo/accounts/credentials", "expect": { "status": 200, "json": { "credentials": [ { "id": "cred_1", "integrationID": "github-copilot", "label": "Work", "active": true } ] } } }
-      ]
-    },
-    {
-      "name": "a message a phone sends tells the agent it's from the phone",
+      "name": "a message reaches its conversation",
+      "why": "The phone app is retired; the message itself still reaches the conversation, without assuming phone-specific decoration.",
       "steps": [
         { "given": { "session": { "id": "ses_plan", "title": "Plan the launch", "directory": "{{work}}" } } },
         { "send": "POST api/session/ses_plan/prompt", "body": { "text": "How's the build?" }, "expect": { "status": 200 } },
-        { "engineGot": { "method": "POST", "path": "/api/session/ses_plan/prompt", "json": { "text": { "<contains>": "How's the build?\n\n<from-phone>\n" } } } },
+        { "engineGot": { "method": "POST", "path": "/api/session/ses_plan/prompt", "json": { "text": { "<contains>": "How's the build?" } } } },
         { "send": "GET api/session/ses_plan", "expect": { "status": 200, "json": { "data": { "id": "ses_plan", "title": "Plan the launch" } } } },
         { "send": "GET api/session/..%2Fsecret", "expect": { "status": 403 } }
-      ]
-    },
-    {
-      "name": "a session at a glance: those named that the box has, and none named refused",
-      "steps": [
-        { "given": { "session": { "id": "ses_plan", "title": "Plan the launch", "directory": "{{work}}" } } },
-        {
-          "send": "GET kuvo/sessions/glance?sessions=ses_plan,ses_nowhere",
-          "why": "A row's and its card's facts, by session: one in the project's own folder with no pull request has no branch or pull request of its own, and one the box doesn't have is left out.",
-          "expect": { "status": 200, "json": { "sessions": { "ses_plan": { "branch": "<absent>", "pull": "<absent>" }, "ses_nowhere": "<absent>" } } }
-        },
-        { "send": "GET kuvo/sessions/glance", "expect": { "status": 400, "json": { "message": "<string>" } } },
-        { "send": "POST kuvo/sessions/glance?sessions=ses_plan", "expect": { "status": 405 } }
       ]
     },
     {
@@ -205,19 +188,17 @@
         { "send": "GET kuvo/setup/judge", "expect": { "status": 405 } },
         { "send": "GET kuvo/setup/attached", "why": "Kuvo Code on this computer saying it attached to this box is a POST.", "expect": { "status": 405 } },
         { "send": "GET kuvo/setup/welcomed", "why": "A client saying the first run is done is a POST.", "expect": { "status": 405 } },
+        { "send": "GET kuvo/setup/ready", "expect": { "status": 200, "json": { "ready": false, "runs": false, "needsYou": [], "pending": { "<includes>": ["engine"] } } } },
         { "send": "POST kuvo/setup/ready", "body": {}, "why": "Whether a first run has anything to ask is read.", "expect": { "status": 405 } },
         { "send": "POST kuvo/setup/welcomed", "body": {}, "why": "It says whether the first run is done, as welcomed.", "expect": { "status": 400 } }
       ]
     },
     {
-      "name": "the phones paired here, removing some, and pairing another, with the phone link off",
+      "name": "the paired devices here, and refusing removal without a pairing",
       "steps": [
         { "send": "GET kuvo/phones", "expect": { "status": 200, "json": { "phones": [] } } },
         { "send": "POST kuvo/phones/remove", "body": { "phones": [] }, "expect": { "status": 400, "json": { "message": "Only a device paired with your setup can remove devices." } } },
-        { "send": "GET kuvo/phones/remove", "expect": { "status": 405 } },
-        { "send": "POST kuvo/phones/pair", "expect": { "status": 409, "json": { "message": "<string>" } } },
-        { "send": "DELETE kuvo/phones/pair", "expect": { "status": 200, "json": {} } },
-        { "send": "GET kuvo/phones/pair", "expect": { "status": 405 } }
+        { "send": "GET kuvo/phones/remove", "expect": { "status": 405 } }
       ]
     },
     {

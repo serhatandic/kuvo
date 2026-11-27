@@ -26,6 +26,7 @@ pub(in crate::queue) struct SignIn {
     name: Arc<dyn Fn() -> String + Send + Sync>,
     returns: Arc<super::returns::Returns>,
     temporary: PathBuf,
+    run: PathBuf,
     directory: PathBuf,
     attempt: Arc<Mutex<Option<Attempt>>>,
     account: Arc<Mutex<Option<(Instant, bool)>>>,
@@ -126,6 +127,12 @@ impl SignIn {
         registry.register::<get_kuvo_accounts_catalog::Spec, _, _>(Access::Any, move |call| {
             let service = service.clone();
             async move { typed(service.catalog(&call.request, call.dispatcher()).await) }
+        });
+
+        let service = self.clone();
+        registry.register::<get_kuvo_setup_ready::Spec, _, _>(Access::Any, move |call| {
+            let service = service.clone();
+            async move { typed(service.first_run(&call.request, call.dispatcher()).await?) }
         });
 
         // (For clients from before the catalog: one side's accounts, each with its facts.)
@@ -288,6 +295,7 @@ impl SignIn {
             name: Arc::new(String::new),
             returns: Arc::new(super::returns::Returns::new(run)),
             temporary,
+            run: run.to_owned(),
             directory,
             attempt: Arc::default(),
             account: Arc::default(),
@@ -353,6 +361,61 @@ impl SignIn {
             answer["agentsDown"] = why;
         }
         answer
+    }
+
+    /// Whether first run can go straight to choosing a project. Unknown lists never count as ready.
+    async fn first_run(
+        &self,
+        asked: &kuvo_server::DispatchRequest,
+        dispatcher: kuvo_server::Dispatcher,
+    ) -> Result<Value, Refusal> {
+        let models = async {
+            Some(self.engine.as_ref()?.settings_offered_models().await)
+        };
+        let engine_accounts = async {
+            self.engine.as_ref()?.live_opencode_accounts().await
+        };
+        let (models, engine, agents) = tokio::join!(
+            models, engine_accounts, agents_accounts(asked, dispatcher)
+        );
+        let engine_models_known = models.as_ref().is_some_and(|models| models.engine == Some(true));
+        let engine_known = engine_models_known && engine.is_some();
+        let agents_known = models.as_ref().is_some_and(|models| models.agents == Some(true))
+            && agents.is_ok();
+        let runs = models.as_ref().is_some_and(|models| {
+            models.models.iter().any(|model| {
+                model["retiring"] != true && model["hidden"] != true && model["providerID"] != "auto"
+                    && (model["side"] == "agents" || (engine_models_known && model["free"] != true))
+            })
+        });
+        let path = self.run.join("ended-sign-ins.json");
+        let ended = tokio::task::spawn_blocking(move || {
+            let mut fields: serde_json::Map<String, Value> = std::fs::read(&path).ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default();
+            let version = fields.remove("/formatVersion");
+            kuvo_store::format::check_version("Ended sign-ins", version.as_ref(), 0, 1)?;
+            Ok::<_, kuvo_store::format::Error>(fields)
+        }).await.map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+            .map_err(|error| Refusal::new(StatusCode::CONFLICT, error.to_string()))?;
+        let name = self.computer(&asked.caller);
+        let mut needs_you = super::account_facts::needing(
+            agents.as_deref().unwrap_or_default(), true, &Default::default(), &name,
+        );
+        needs_you.extend(super::account_facts::needing(
+            engine.as_deref().unwrap_or_default(), false, &ended, &name,
+        ));
+        let mut pending = Vec::new();
+        if !engine_known {
+            pending.push("engine");
+        }
+        if !agents_known || models.as_ref().is_some_and(|models| models.agents_listing) {
+            pending.push("agents");
+        }
+        Ok(json!({
+            "ready": engine_known && agents_known && runs && needs_you.is_empty(),
+            "runs": runs, "needsYou": needs_you, "pending": pending,
+        }))
     }
 
     /// Both sides' accounts as listed, each read once, and this computer as named to `asked`.

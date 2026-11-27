@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { bench } from "./bench.mjs";
-import { boxBinary } from "./adapter.mjs";
+import { boxBinary, until } from "./adapter.mjs";
 import { sessionOf } from "./engine.mjs";
 
 test("a start cut short and sent again makes one session, given its task once; sent again after, it says the same", { timeout: 60000 }, async t => {
@@ -114,4 +114,28 @@ test("a letter to a busy engine conversation is sent now, and an idle one starts
   assert.equal(step.json.delivery, "queued", step.text);
   assert.equal(lab.engine.inboxes.get("ses_busy").at(-1).delivery, "steer");
   assert.equal(lab.engine.interrupted.length, 1, "An explicit next-step message does not Send Now");
+});
+
+// An imported conversation may still be listed by the old engine during the switch to the
+// resident's agent store. Its address belongs to only one conversation, and its lead sees it once.
+test("list_sessions counts an imported conversation once", { timeout: 60000 }, async t => {
+  const native = !boxBinary().typescript;
+  const { computer } = await bench(t, { agents: native });
+  const lab = await computer("Imported");
+  const directory = path.join(lab.home, "..", "api");
+  fs.mkdirSync(directory, { recursive: true });
+  const metadata = { kuvo: { startedBy: "ses_lead" } };
+  lab.engine.sessions.push(sessionOf({ id: "ses_lead", title: "Lead", directory }),
+    { ...sessionOf({ id: "ses_build", title: "Build", directory }), metadata });
+  if (native) {
+    lab.agents.seed("ses_lead", { title: "Lead", directory });
+    lab.agents.seed("ses_build", { title: "Build", directory, metadata });
+  }
+  const ask = lab.connect(await lab.start().ready());
+  const response = await until(async () => {
+    const read = await ask("POST", "kuvo/agent-tools", { name: "list_sessions", arguments: {}, session: "ses_lead" });
+    assert.equal(read.status, 200, read.text);
+    return read.json.text.includes(native ? "grok-cli/acp-test" : "ses_build") && read;
+  }, "The imported conversation did not appear in its lead's list.", 25000);
+  assert.deepEqual(response.json, { isError: false, text: "Your sessions, the latest first:\n- Build (address ses_build), in api: idle" + (native ? " · grok-cli/acp-test" : "") });
 });
