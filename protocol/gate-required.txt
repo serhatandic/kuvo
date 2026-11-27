@@ -64,10 +64,6 @@ names.titles
 pty.socket
 queue.items
 queue.stop.arriving
-sandbox.needsYou
-sandbox.opens
-sandbox.report
-sandbox.words
 search.setup
 sessions.actions
 sessions.archived-groups
