@@ -199,7 +199,7 @@ unmarked historical homes and exercise that boundary.
 | Project list in the complete current golden-home scenario | 6.3 |
 | Tagged layout upgrade and released peer mail | 2.6 migration. 7.3 released readers. |
 | Real signed Mac Helper and installed Keychain rehearsal | 6.2 Keychain. 9.3 rehearsal. |
-| Mixed-process link writer handoff and process selectors | 9.1 switch. 7.1 keeper. |
+| Mixed-process link writer handoff and process selectors | Covered at the switch: the keeper ends the beta's earlier requests before the Rust box starts ([switch coverage](rust-switch-coverage.md)). 7.1 keeper. |
 
 ## Conformance results
 

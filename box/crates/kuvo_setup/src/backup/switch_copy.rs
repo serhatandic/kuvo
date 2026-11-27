@@ -8,19 +8,39 @@ use std::{
     time::Duration,
 };
 
-use kuvo_store::{files, locks::OwnedLock};
+use kuvo_store::{
+    files,
+    home::Home,
+    layout::{self, Layout},
+    locks::OwnedLock,
+};
 
 use super::{Backups, Error, Result, inventory::stat};
+use crate::{actor::validate_disk, storage::Files};
 
 const COPY: &str = "before-rust";
 const STAGE: &str = ".before-rust-stage-";
 const LOCK: &str = ".before-rust.lock";
+
+/// Whether the Rust resident can open this beta home as it lies: its layout
+/// is committed at the frozen version and its setup, if any, is checkpointed.
+/// The switch asks before stopping anything, and again once writers stopped.
+pub fn ready_for_rust(home: &Home) -> Result<()> {
+    if layout::inspect(home)? != Layout::Current {
+        return Err(Error::Message(NOT_READY));
+    }
+    validate_disk(&Files::new(home.root().to_owned())).map_err(|_| Error::Message(NOT_READY))
+}
+
+const NOT_READY: &str =
+    "Kuvo is finishing an earlier change on this computer. The update tries again on its own.";
 
 impl Backups {
     /// Copy the quiesced home for manual rollback, including beta archives and
     /// configuration. A published copy is kept intact on every retry.
     pub fn preserve_before_rust(&self) -> Result<PathBuf> {
         let home = self.root().canonicalize()?;
+        ready_for_rust(&Home::new(home.clone())?)?;
         let backups = home.join("backups");
         if stat(&backups)?.is_some_and(|meta| !meta.is_dir()) {
             return Err(Error::Message(
