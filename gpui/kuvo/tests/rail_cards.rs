@@ -1,7 +1,6 @@
 //! The rail's rings and their cards as the box words them (#952, PROTOCOL.md "Cards and the
 //! rail"): each card shows only its own account, a dot marks one on pace to run out or used up,
-//! "Use a reset" shows only where the box offers one and asks first in a popover that moves
-//! nothing, and an agent's many accounts are one ring whose card has a strip of them. The box is the
+//! "Use a reset" shows only where the box offers one and asks first in place, in the card's footer, and an agent's many accounts are one ring whose card has a strip of them. The box is the
 //! stand-in, answering as the box does; the pointer and clicks go through the window.
 
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
@@ -78,18 +77,31 @@ fn each_rings_card_shows_only_its_own_account_and_no_ring_carries_a_dot(cx: &mut
     assert!(!shown(cx, "ring-card-resets"), "Claude · Max has no reset to use");
 }
 
+/// The user's card (#977): "Use a reset" asked in a popover half over the card, and pressing its
+/// "Use Reset" closed the card without using the reset (the popover was off the card, so the
+/// pointer on it had left the card). The question now takes the footer's place, inside the card;
+/// the pointer resting on its button keeps the card open, the reset is used, and the card says so.
 #[gpui::test]
-fn use_a_reset_asks_first_in_a_popover_that_moves_nothing_then_uses_it(cx: &mut TestAppContext) {
+fn use_a_reset_asks_in_place_in_the_card_then_uses_it_and_the_card_says_so(cx: &mut TestAppContext) {
     let (stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
     rest_on(cx, "ring-2");
-    let (card, footer) = (bounds(cx, "ring-card").unwrap(), bounds(cx, "ring-card-resets").expect("Codex's resets, below its windows"));
+    let footer = bounds(cx, "ring-card-resets").expect("Codex's resets, below its windows");
     assert!(footer.top() >= bounds(cx, "card-codex-line-secondary").unwrap().bottom(), "below the windows");
+    assert!(shown(cx, "ring-card-resets-2 resets left"));
 
     click(cx, "ring-card-use-reset");
-    assert!(shown(cx, "ring-card-confirm"), "it asks first");
-    assert_eq!(bounds(cx, "ring-card"), Some(card), "the card stays put");
-    assert_eq!(bounds(cx, "ring-card-resets"), Some(footer), "the footer's row stays put");
+    let card = bounds(cx, "ring-card").unwrap();
+    let confirm = bounds(cx, "ring-card-confirm").expect("it asks first");
+    assert!(card.contains(&confirm.origin) && card.contains(&confirm.bottom_right()), "in place, inside the card: {card:?} / {confirm:?}");
+    assert!(!shown(cx, "ring-card-use-reset"), "the question takes the footer's row");
     assert!(stand_in.seen_at("POST", "kuvo/agents/api/kuvo/limits/reset").is_empty(), "nothing used before it's confirmed");
+
+    // The pointer goes to the button and rests there: the card stays.
+    let button = bounds(cx, "ring-card-confirm-use").expect("its button").center();
+    cx.simulate_mouse_move(button, None, Modifiers::default());
+    cx.executor().advance_clock(kuvo::rail::CARD_GRACE * 3);
+    cx.run_until_parked();
+    assert!(shown(cx, "ring-card-confirm"), "the card stays open while the pointer is on its question");
 
     click(cx, "ring-card-confirm-use");
     let asked = stand_in.seen_at("POST", "kuvo/agents/api/kuvo/limits/reset");
@@ -97,6 +109,8 @@ fn use_a_reset_asks_first_in_a_popover_that_moves_nothing_then_uses_it(cx: &mut 
     assert_eq!(asked[1].body.as_ref().unwrap()["row"], "codex#pro");
     assert_eq!(asked[1].body.as_ref().unwrap()["confirm"], "rsc_stand_in");
     assert!(!shown(cx, "ring-card-confirm"));
+    assert!(shown(cx, "ring-card"), "the card stays open");
+    assert!(shown(cx, "ring-card-resets-1 reset left"), "and says what's left");
 }
 
 #[gpui::test]

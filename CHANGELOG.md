@@ -7,6 +7,13 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Help in the rail opens a short menu: What's New, the changelog, the documentation, Keyboard Shortcuts and Send Feedback, with Kuvo's version at its foot. After an update, What's New shows the release's highlights once.
+- The + at Projects opens Create project: name the project and add several source folders, all on one computer you pick (this one or another of yours).
+- A Work Queue item's chip in a conversation step no longer overlaps the step's own text.
+- Sessions at work no longer show a time beside their spinner; the time comes back when they stop, counted from then.
+- Settings comes back as you left it: the Settings button and ⌘, reopen the settings you last had open (yours or a computer's), each page keeps its scroll, each computer keeps its own page, and the place survives a restart. Sidebars keep their scroll when you switch areas.
+- Reopening the app with another computer's bot open waits for that computer's bots instead of showing a different bot.
+- Use a reset on a usage card asks in place in the card, and Use Reset now uses it and shows what's left.
+
 - Quieter marks: a small grey dot shows something new you haven't opened, a blue dot shows something waiting on you, with no counts. The open area's icon is filled in, Bots has a new icon, and the usage circles no longer carry dots.
 - Marks clear the moment you open what they're about, on any of your computers: a waiting mark shows only while a question or permission truly waits, an ask answered while Kuvo was away no longer lingers, a bot's own question counts under Bots only, and a bot's own scheduled check-ins with nothing for you no longer show as new.
 - Moving your sessions from Kuvo Code 0.7 brings the built-in browser's history along, as the move says it does.
