@@ -11,7 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { agentsOn } from "./acp.mjs";
-import { boxBinary, isolatedEnv, launch, localRelay, readJSON, request, scratch, startBox, until, write } from "./adapter.mjs";
+import { boxBinary, isolatedEnv, launch, localRelay, readJSON, request, scratch, startBox, typescriptRuntime, until, write } from "./adapter.mjs";
 import { settingsEngine, startClaudeBridge, stopFixtureHolders } from "./claude.mjs";
 import { generateCurrent } from "./compat/generate.mjs";
 import { standInEngine } from "./engine.mjs";
@@ -63,6 +63,13 @@ test("a beta home switches to Rust with everything kept and its running turn end
   const golden = path.join(root, "golden");
   const { home, directory } = generateCurrent(golden, reference);
   const env = { ...isolatedEnv(golden), KUVO_SANDBOX: "off" };
+  // The stand-in agent's PATH holds only its own programs: name the reference's runtime by its path.
+  const runtime = typescriptRuntime();
+  if (!path.isAbsolute(runtime)) {
+    const found = spawnSync("sh", ["-c", 'command -v "$1"', "sh", runtime], { env, encoding: "utf8" }).stdout.trim();
+    assert.ok(path.isAbsolute(found), `The reference's runtime ${runtime} isn't on PATH.`);
+    process.env.KUVO_CONFORMANCE_BUN = found;
+  }
   const agents = agentsOn(home, env);
   Object.assign(env, agents.env);
   agents.seed(turnID, { directory, title: "Working at the switch" });
