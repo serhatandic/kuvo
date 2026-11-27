@@ -56,6 +56,18 @@
      },
      {
       "directory": "/home/me/.kuvo-code/chats"
+     },
+     {
+      "directory": "/home/me/notes"
+     },
+     {
+      "directory": "/home/me/api/sub"
+     },
+     {
+      "directory": "/home/me/web2"
+     },
+     {
+      "directory": "/home/me/web10"
      }
     ],
     "running": [
@@ -702,7 +714,11 @@
     "bots": "/home/me/.kuvo-code/bots",
     "botSessions": [],
     "filed": {},
-    "projects": [],
+    "projects": [
+     {
+      "directory": "/home/me/web"
+     }
+    ],
     "running": [],
     "asked": {},
     "away": [
