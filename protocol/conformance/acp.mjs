@@ -158,6 +158,14 @@ process.stdin.on("data", (chunk) => {
     else if (method === "session/cancel") { const state = running.get(params.sessionId); if (state) { state.cancelled = true; state.stop?.(); } }
     else if (method === "session/prompt") {
       const text = params.prompt.filter((part) => part.type === "text").map((part) => part.text).join("\n");
+      const queue = read("acp-observe-queue.json", null);
+      if (queue) {
+        const items = fs.readdirSync(queue).filter(file => file.endsWith(".json")).flatMap(file => {
+          try { return JSON.parse(fs.readFileSync(path.join(queue, file), "utf8")).items ?? []; }
+          catch (error) { if (error.code === "ENOENT") return []; throw error; }
+        }).map(({ id, sessions }) => ({ id, sessions }));
+        heard({ queueAtPrompt: { text, items } });
+      }
       const scripts = read("acp-script.json", {});
       const steps = Object.entries(scripts).find(([key]) => text.includes(key))?.[1] ?? [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } } }];
       play(params.sessionId, id, steps);
@@ -202,13 +210,13 @@ export function seedAgyAuth(home, { listed = true } = {}) {
  * A conversation on `provider`'s agent, as the box keeps it: its header and, with `messages`, its
  * rows (`{ type: "user", text }`, `{ type: "assistant", content }`; IDs are given where missing).
  */
-export function seedAcpSession(home, id, provider, { directory = home, model = "acp-test", variant, permissions, state, title = "ACP fixture", parent, metadata, updated = 1, messages, agent = "build" } = {}) {
+export function seedAcpSession(home, id, provider, { directory = home, model = "acp-test", variant, permissions, state, title = "ACP fixture", parent, metadata, created = 1, updated = 1, messages, agent = "build" } = {}) {
   const folder = path.join(home, "agents/sessions", id);
   write(path.join(folder, "session.json"), JSON.stringify({
     id, title, projectID: "fixture", agent, ...(permissions && { permissions }),
     ...(parent && { parentID: parent }), ...(metadata && { metadata }),
     location: { directory }, model: { providerID: provider, id: model, ...(variant && { variant }) },
-    time: { created: 1, updated }, cost: 0,
+    time: { created, updated }, cost: 0,
     tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
   }));
   if (messages) {
@@ -234,6 +242,8 @@ export function agentsOn(home, env) {
   const system = process.platform === "win32" ? path.join(env.SystemRoot, "System32") : "/usr/bin:/bin";
   const heardFile = path.join(root, "acp-heard.jsonl");
   const scripts = {};
+  let turnNumber = 0;
+  const turns = new Map();
   const agents = {
     root,
     env: { GROK_HOME: grokHome, KUVO_ACP_ROOT: root, KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_PRICE_FEEDS: "off", PATH: [bin, system].join(path.delimiter) },
@@ -251,6 +261,48 @@ export function agentsOn(home, env) {
     sent: (method) => agents.heard().filter((line) => line.message?.method === method).map((line) => line.message),
     /** The words of each prompt the agent was handed, in order. */
     prompts: () => agents.sent("session/prompt").map((message) => message.params.prompt.filter((part) => part.type === "text").map((part) => part.text).join("\n")),
+    /** Record the queue links exactly when a prompt reaches the agent, before it does any work. */
+    observeQueuePrompts: folder => write(path.join(root, "acp-observe-queue.json"), JSON.stringify(folder)),
+    // A real turn on the stand-in agent, held at a tool call until the test releases it.
+    // Use the resident's public transcript to wait for the tool before invoking its route.
+    async holdTurn(id, tool) {
+      await agents.finishTurn(id);
+      const token = "fixture-turn-" + String(++turnNumber).padStart(6, "0");
+      const gate = token + "-done";
+      const listener = readJSON(path.join(home, "run", "serve.json"));
+      const route = `kuvo/agents/api/session/${id}`;
+      const callId = tool?.callId ?? token;
+      const steps = tool ? [{
+        update: { sessionUpdate: "tool_call", toolCallId: callId, kind: "other",
+          title: "mcp__kuvo-browser__" + tool.name, status: tool.status === "pending" ? "pending" : "in_progress", rawInput: tool.args },
+      }] : [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working." } } }];
+      steps.push({ until: gate });
+      if (tool) steps.push({ update: { sessionUpdate: "tool_call_update", toolCallId: callId, status: "completed" } });
+      agents.script(token, steps);
+      const response = await request(listener, "POST", route + "/prompt", { id: "msg_" + token, text: token }, headers, 45000);
+      assert.equal(response.status, 200, response.text);
+      turns.set(id, { gate, token });
+      await until(async () => {
+        const rows = await agents.rows(listener, id);
+        const start = rows.findIndex(row => row.type === "user" && row.text?.includes(token));
+        return start >= 0 && rows.slice(start + 1).some(row => row.type === "assistant" &&
+          row.content?.some(block => tool
+            ? block.type === "tool" && block.name === "kuvo-browser_" + tool.name && ["running", "pending"].includes(block.state?.status)
+            : block.type === "text" && block.text === "Working."));
+      }, `The agent's held turn ${token} did not appear.`, 20000);
+    },
+    async finishTurn(id) {
+      const turn = turns.get(id);
+      if (!turn) return;
+      agents.go(turn.gate);
+      const listener = readJSON(path.join(home, "run", "serve.json"));
+      await until(async () => {
+        const rows = await agents.rows(listener, id);
+        const start = rows.findIndex(row => row.type === "user" && row.text?.includes(turn.token));
+        return start >= 0 && rows.slice(start + 1).some(row => row.type === "idle");
+      }, `The agent's held turn ${turn.token} did not finish.`, 20000);
+      turns.delete(id);
+    },
     started: () => agents.heard().filter((line) => line.argv && line.argv[0] !== "models"),
     /** The conversation's rows as `listener` shows them, oldest first. */
     rows: (listener, id) => transcript(listener, `kuvo/agents/api/session/${id}`),

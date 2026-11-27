@@ -30,11 +30,17 @@ export async function bench(t, { handover = false, orderedMessages = false, pres
     relay, leases,
     async computer(name, implementation = binary, configure = () => ({}), { canonical = false } = {}) {
       const folder = path.join(root, name);
-      const env = { ...isolatedEnv(folder), KUVO_SANDBOX: "off", ...configure(folder) };
+      const configured = configure(folder);
+      const env = { ...isolatedEnv(folder), KUVO_SANDBOX: "off", ...configured };
       const home = canonical ? path.join(env.HOME, ".kuvo-code") : path.join(folder, "box");
       const agents = withAgents ? agentsOn(home, env) : undefined;
       if (agents) {
         Object.assign(env, agents.env);
+        // Keep a scenario's own CLI fixture (for example gh) alongside the scripted agent.
+        if (configured.PATH) {
+          const fixture = configured.PATH.split(path.delimiter)[0];
+          if (fixture.startsWith(folder + path.sep)) env.PATH += path.delimiter + fixture;
+        }
         homes.push(home);
       }
       const engine = await standInEngine(folder, env);
@@ -59,8 +65,8 @@ export async function bench(t, { handover = false, orderedMessages = false, pres
         children.push(child);
         return child;
       };
-      const start = (runWith = implementation, overrides = {}) => {
-        if (!agents || !runWith.typescript) return launchBox(runWith, overrides);
+      const start = (runWith = implementation, overrides = {}, { bridge: withBridge = true } = {}) => {
+        if (!agents || !runWith.typescript || !withBridge) return launchBox(runWith, overrides);
         // (A handle that waits for the bridge before the resident starts.)
         let child;
         const started = keepBridge(runWith).then(() => (child = launchBox(runWith, overrides)));
