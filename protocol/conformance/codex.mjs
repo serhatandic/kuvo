@@ -96,6 +96,17 @@ async function play(threadId, turnId, steps) {
       send({ method: "thread/started", params: { thread: { id: step.spawn, source: { subAgent: { thread_spawn: { parent_thread_id: threadId, depth: 1 } } }, canAcceptDirectInput: step.direct === true } } });
       continue;
     }
+    if (step.backgroundAsk) {
+      void wait(step.afterFile).then(async () => {
+        const [method, params] = step.backgroundAsk;
+        const id = "ask-" + ++asked;
+        send({ id, method, params: fill(params) });
+        heard({ asked: { id, method, params: fill(params) } });
+        await new Promise(resolve => waiting.set(id, resolve));
+        for (const [method, params] of step.then ?? []) send({ method, params: fill(params) });
+      });
+      continue;
+    }
     if (step.background) {
       // The spawned thread can keep reporting after the parent's turn completes.
       void wait(step.afterFile).then(() => {

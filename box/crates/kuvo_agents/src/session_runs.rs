@@ -65,12 +65,6 @@ pub enum Cancelled {
 
 enum Command {
     Start(Box<Start>),
-    Find {
-        session: String,
-        reply: Reply<Option<Live>>,
-    },
-    /// Refuse new turns while the conversation is deleted, and hand back the
-    /// turn to stop first.
     Retire {
         session: String,
         reply: Reply<Option<Live>>,
@@ -117,7 +111,6 @@ struct Start {
 struct Live {
     turn: RunningTurn,
     id: String,
-    rules: Arc<TurnRules>,
     thread: Arc<dyn Thread>,
     provider: String,
     directory: PathBuf,
@@ -134,7 +127,7 @@ enum Doing {
     /// Its agent is getting ready for message `id`. `stop` once asked to
     /// stop meanwhile.
     Starting {
-        stop: bool,
+        stop: tokio_util::sync::CancellationToken,
         id: String,
     },
     Running(Live),
@@ -281,8 +274,13 @@ impl SessionRuns {
             }
         });
         let (events, _) = broadcast::channel(256);
-        let asks = LiveAsks::start();
-        let restoring = Arc::new(watch::channel(update::expected_asks(&update)).0);
+        let asks = store.ask_book();
+        update::restore_allowances(&update, &store, &asks);
+        store.set_child_settings(Settings {
+            home: home.clone(),
+            location,
+        });
+        let restoring = Arc::new(watch::channel(update::expected_asks(&update, &store)).0);
         let service = Service {
             limits,
             restoring: restoring.clone(),
@@ -358,12 +356,8 @@ impl SessionRuns {
                 _ => return Err(ErrorKind::NotFound.into()),
             }
         };
-        let live = self
-            .find(key.session.clone())
-            .await?
-            .filter(|live| live.id == key.turn)
-            .ok_or(ErrorKind::NotFound)?;
-        live.rules.verify_reply(&ask).await?;
+        let policy = self.asks.policy(key.clone()).await?;
+        policy.verify_reply(&ask).await?;
         if cancelled() {
             return Err(ErrorKind::Interrupted.into());
         }
@@ -374,24 +368,14 @@ impl SessionRuns {
             return Ok(());
         }
         let saved = remember(&ask);
-        live.rules.remembered.send_if_modified(|allowed| {
-            if allowed.contains(&saved) {
-                return false;
-            }
-            allowed.push(saved.clone());
-            true
-        });
+        policy.remember(&ask);
         let others = {
             let watched = self.asks.pending();
             let pending = watched.borrow();
             pending
                 .iter()
                 .filter_map(|(other, ask)| match ask {
-                    Ask::Permission(ask)
-                        if other.session == key.session
-                            && other.turn == key.turn
-                            && covers(&saved, ask) =>
-                    {
+                    Ask::Permission(ask) if other.session == key.session && covers(&saved, ask) => {
                         Some((other.clone(), ask.clone()))
                     }
                     _ => None,
@@ -399,7 +383,10 @@ impl SessionRuns {
                 .collect::<Vec<_>>()
         };
         for (other, ask) in others {
-            if live.rules.verify_reply(&ask).await.is_ok() {
+            if let Ok(other_policy) = self.asks.policy(other.clone()).await
+                && other_policy.verify_reply(&ask).await.is_ok()
+            {
+                other_policy.remember(&ask);
                 let _ = self
                     .asks
                     .reply(other, AskReply::Permission(Decision::Once))
@@ -733,10 +720,6 @@ impl SessionRuns {
         deleted
     }
 
-    async fn find(&self, session: String) -> io::Result<Option<Live>> {
-        self.call(|reply| Command::Find { session, reply }).await
-    }
-
     async fn line<T>(&self, request: impl FnOnce(Reply<T>) -> line::Request) -> io::Result<T> {
         self.call(|reply| Command::Line(request(reply))).await
     }
@@ -771,7 +754,6 @@ type KeptFiles = (String, bool, io::Result<Value>, Reply<Value>);
 /// waits on.
 struct State {
     conversations: BTreeMap<String, Conversation>,
-    approvals: BTreeMap<String, watch::Sender<Vec<Allowance>>>,
     preparations: JoinSet<Prepared>,
     files: JoinSet<KeptFiles>,
     handover_waiting: Vec<(BTreeSet<String>, Reply<Handover>)>,
@@ -790,7 +772,6 @@ impl Service {
     async fn run(self, mut commands: mpsc::Receiver<Command>, update: Update) {
         let mut state = State {
             conversations: BTreeMap::new(),
-            approvals: BTreeMap::new(),
             preparations: JoinSet::new(),
             files: JoinSet::new(),
             handover_waiting: Vec::new(),
@@ -858,19 +839,7 @@ impl Service {
                     }
                     return;
                 }
-                conversation.doing = Doing::Starting {
-                    stop: false,
-                    id: input.id.clone(),
-                };
                 self.spawn_start(state, session, input, policy, note, shown, reply);
-            }
-            Command::Find { session, reply } => {
-                let live = state
-                    .conversations
-                    .get(&session)
-                    .and_then(|conversation| conversation.doing.live())
-                    .cloned();
-                let _ = reply.send(Ok(live));
             }
             Command::Retire { session, reply } => {
                 if matches!(state.conversation(&session).doing, Doing::Files) {
@@ -880,7 +849,7 @@ impl Service {
                         .push(Command::Retire { session, reply });
                     return;
                 }
-                state.approvals.remove(&session);
+                self.asks.forget_allowances(&session);
                 let conversation = state.conversation(&session);
                 conversation.retired = true;
                 let _ = reply.send(Ok(conversation.doing.live().cloned()));
@@ -968,11 +937,11 @@ impl Service {
         shown: Option<Prompt>,
         reply: Option<Reply<RunningTurn>>,
     ) {
-        let remembered = state
-            .approvals
-            .entry(session.clone())
-            .or_insert_with(|| watch::channel(Vec::new()).0)
-            .clone();
+        state.conversation(&session).doing = Doing::Starting {
+            stop: input.start_cancel.clone(),
+            id: input.id.clone(),
+        };
+        let remembered = self.asks.remembered(&session);
         let service = self.clone();
         state.preparations.spawn(async move {
             let outcome = service
@@ -1008,7 +977,8 @@ impl Service {
                 .await;
         }
         let conversation = state.conversation(&session);
-        let stop = matches!(conversation.doing, Doing::Starting { stop: true, .. });
+        let stop =
+            matches!(&conversation.doing, Doing::Starting { stop, .. } if stop.is_cancelled());
         if conversation.retired
             && let Ok(live) = &outcome
         {
@@ -1244,8 +1214,10 @@ impl Service {
         }
         // Its account signed out of: said at once, rather than fail only after its agent started
         // and tried. (A turn taken up goes on where it is.)
-        if !matches!(input.kind, TurnKind::Recover { .. })
-            && let Some(name) = self.signed_out(&input.model.provider).await
+        if !matches!(
+            input.kind,
+            TurnKind::Recover { .. } | TurnKind::AgentStarted
+        ) && let Some(name) = self.signed_out(&input.model.provider).await
         {
             // (Each computer signs in on its own: the one it runs on is named.)
             let computer = std::env::var("KUVO_MACHINE_NAME")
@@ -1337,18 +1309,22 @@ impl Service {
                 .await?;
         }
         let marks = match &input.kind {
-            TurnKind::Prompt(prompt) if !prompt.synthetic => match self
-                .store
-                .snapshot_start(session, &input.id, &directory)
-                .await
+            kind if matches!(kind, TurnKind::AgentStarted)
+                || matches!(kind, TurnKind::Prompt(prompt) if !prompt.synthetic) =>
             {
-                Ok(true) => vec![input.id.clone()],
-                Ok(false) => vec![],
-                Err(error) => {
-                    eprintln!("Kuvo could not note the repository snapshot: {error}");
-                    vec![]
+                match self
+                    .store
+                    .snapshot_start(session, &input.id, &directory)
+                    .await
+                {
+                    Ok(true) => vec![input.id.clone()],
+                    Ok(false) => vec![],
+                    Err(error) => {
+                        eprintln!("Kuvo could not note the repository snapshot: {error}");
+                        vec![]
+                    }
                 }
-            },
+            }
             TurnKind::Recover { .. } => {
                 self.store.open_snapshots(session).await.unwrap_or_default()
             }
@@ -1421,7 +1397,6 @@ impl Service {
         Ok(Live {
             turn,
             id,
-            rules: policy,
             thread,
             provider,
             directory,
