@@ -1787,6 +1787,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kuvo_telemetry"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "kuvo_wire"
 version = "0.1.0"
 dependencies = [
