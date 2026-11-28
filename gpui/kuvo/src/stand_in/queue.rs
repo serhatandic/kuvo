@@ -390,7 +390,7 @@ impl Queue {
             ("POST", ["labels"]) => self.change_labels(body),
             ("POST", ["items"]) => self.add(body, now),
             ("GET", ["items", id]) => match self.find(id) {
-                Some(item) => (200, json!({ "item": whole(item, &self.today()) })),
+                Some(item) => (200, json!({ "item": self.whole_of(item) })),
                 None => (404, json!({ "message": "There’s no such item." })),
             },
             ("PATCH", ["items", id]) => self.change(id, body, now),
@@ -503,7 +503,7 @@ impl Queue {
             "new": { "status": self.starts().0, "priority": self.starts().1 },
             // The day it is on this box: what a client counts every day from.
             "today": today,
-            "items": items.into_iter().map(|item| summary(item, &today)).collect::<Vec<_>>(),
+            "items": items.into_iter().map(|item| self.listed(item, &today)).collect::<Vec<_>>(),
             // (Each owner in the view: those with an item in it.)
             "owners": owners().as_array().map(|owners| owners.iter().filter(|owner| self.items.iter().chain(&self.removed).any(|item| item["owner"] == owner["owner"])).cloned().collect::<Vec<_>>()).unwrap_or_default(),
             "removed": removed.into_iter().map(|item| summary(item, &today)).collect::<Vec<_>>(),
@@ -651,6 +651,90 @@ impl Queue {
         (200, json!({ "item": said }))
     }
 
+    /// An item whole, with its links to the others as each side keeps them (as a box says them),
+    /// where it keeps any; else as its fixture says.
+    fn whole_of(&self, item: &Value) -> Value {
+        let mut said = whole(item, &self.today());
+        let here = item.get("computer").is_none() && item.get("handing").is_none() && item.get("removed").is_none();
+        if here && item.get("canLinkItems").is_none() {
+            said["canLinkItems"] = json!(true);
+        }
+        let id = &item["id"];
+        let mut links = Vec::new();
+        for other in &self.items {
+            for link in other["relations"].as_array().into_iter().flatten() {
+                let kind = link["kind"].as_str().unwrap_or_default();
+                let (with, kind) = if &other["id"] == id { (link["item"].clone(), kind.to_owned()) } else if &link["item"] == id { (other["id"].clone(), inverse(kind).to_owned()) } else { continue };
+                if let Some(with) = self.items.iter().find(|each| each["id"] == with) {
+                    links.push(json!({ "id": with["id"], "title": with["title"], "number": with["number"], "kind": kind }));
+                }
+            }
+        }
+        if !links.is_empty() || self.items.iter().any(|each| each.get("relations").is_some()) && item.get("itemRelations").is_none() {
+            said["itemRelations"] = json!(links);
+        }
+        said
+    }
+
+    /// A list's row: with its parent, and how many of its sub-items are done, as a box says them.
+    fn listed(&self, item: &Value, today: &str) -> Value {
+        let mut said = summary(item, today);
+        if let Some(parent) = self.parent_of(&item["id"]) {
+            said["parent"] = parent;
+        }
+        let children: Vec<&Value> = self.items.iter().filter(|each| self.parent_of(&each["id"]).as_ref() == Some(&item["id"])).collect();
+        if !children.is_empty() {
+            said["subItems"] = json!({ "done": children.iter().filter(|each| each["status"] == "done").count(), "all": children.len() });
+        }
+        said
+    }
+
+    /// The item `id` is a sub-item of, as either side keeps the link.
+    fn parent_of(&self, id: &Value) -> Option<Value> {
+        self.items.iter().find_map(|other| other["relations"].as_array().into_iter().flatten().find_map(|link| {
+            if &other["id"] == id && link["kind"] == "sub-of" { return Some(link["item"].clone()); }
+            (&link["item"] == id && link["kind"] == "parent-of").then(|| other["id"].clone())
+        }))
+    }
+
+    /// Links an item to another, or takes the link off, as a box does: one link for a pair, kept
+    /// on the item it was made from; a sub-item has one parent and is never under itself.
+    fn relate(&mut self, at: usize, said: &Value, now: f64) -> (u16, Value) {
+        let id = self.items[at]["id"].clone();
+        let Some(other) = said["item"].as_str().filter(|other| *other != id).map(|other| json!(other)).filter(|other| self.items.iter().any(|each| &each["id"] == other)) else {
+            return refuse("Choose a different item.");
+        };
+        let kind = said["kind"].as_str();
+        if let Some(kind) = kind.filter(|kind| matches!(*kind, "sub-of" | "parent-of")) {
+            let (child, parent) = if kind == "sub-of" { (id.clone(), other.clone()) } else { (other.clone(), id.clone()) };
+            if self.parent_of(&child).is_some_and(|current| current != parent) {
+                return refuse("It’s a sub-item of another item already: take it off there first.");
+            }
+            let mut above = Some(parent);
+            while let Some(ancestor) = above {
+                if ancestor == child { return refuse("That would make an item a sub-item of itself."); }
+                above = self.parent_of(&ancestor);
+            }
+        }
+        for each in &mut self.items {
+            let with = if each["id"] == id { &other } else if each["id"] == other { &id } else { continue };
+            let kept: Vec<Value> = each["relations"].as_array().into_iter().flatten().filter(|link| &link["item"] != with).cloned().collect();
+            each["relations"] = json!(kept);
+        }
+        let item = &mut self.items[at];
+        let event = match kind {
+            Some(kind) => {
+                item["relations"].as_array_mut().expect("relations").push(json!({ "item": other, "kind": kind }));
+                json!({ "at": now, "by": { "user": true }, "kind": "related", "item": other, "relation": kind })
+            }
+            None => json!({ "at": now, "by": { "user": true }, "kind": "unrelated", "item": other }),
+        };
+        item["events"].as_array_mut().expect("events").push(event);
+        let mut answer = json!({ "item": self.answered(&self.items[at]) });
+        answer["itemRelationApplied"] = json!(true);
+        (200, answer)
+    }
+
     /// A change to an item: only what's sent changes, all of it or none.
     fn change(&mut self, id: &str, body: &Value, now: f64) -> (u16, Value) {
         let order = self.last_order() + 1.;
@@ -664,6 +748,14 @@ impl Queue {
         if item.get("handing").is_some() {
             return refuse("It’s on its way to another computer: it can be changed once it’s there.");
         }
+        // (Saved only over the item as it was when the writing began.)
+        if body["ifUpdated"].as_f64().is_some_and(|seen| Some(seen) != item["updated"]["at"].as_f64()) {
+            return (409, json!({ "message": "It was changed meanwhile.", "reason": "changed-meanwhile" }));
+        }
+        if let Some(said) = body.get("itemRelation") {
+            return self.relate(at, said, now);
+        }
+        let before = item.clone();
         let issue = item.get("source").is_some();
         if issue && (body.get("title").is_some() || body.get("body").is_some()) {
             return refuse("Its title and description are GitHub’s: change them there.");
@@ -744,6 +836,31 @@ impl Queue {
             }
             item["body"] = json!(text);
         }
+        if let Some(comment) = body.get("comment") {
+            let text = comment["text"].as_str().unwrap_or_default().trim().to_owned();
+            if text.is_empty() {
+                return refuse("A comment can’t be empty.");
+            }
+            let mut note = json!({ "at": now, "by": { "user": true }, "text": text });
+            if let Some(reply) = comment["replyTo"].as_f64() {
+                if !item["notes"].as_array().into_iter().flatten().any(|note| note["at"].as_f64() == Some(reply) && note.get("replyTo").is_none()) {
+                    return refuse("That comment isn’t there any more.");
+                }
+                note["replyTo"] = json!(reply);
+            }
+            item["notes"].as_array_mut().expect("notes").push(note);
+        }
+        // What happened, as a box keeps it: a move, and what was edited, with what it became.
+        let mut happened = Vec::new();
+        if before["status"] != item["status"] {
+            happened.push(if item["status"] == "done" { json!({ "at": now, "by": { "user": true }, "kind": "done" }) } else { json!({ "at": now, "by": { "user": true }, "kind": "moved", "from": before["status"], "to": item["status"] }) });
+        }
+        let fields: Vec<&str> = ["title", "body", "priority", "labels", "assignee", "due"].into_iter().filter(|field| before.get(*field) != item.get(*field)).collect();
+        if !fields.is_empty() {
+            let values: serde_json::Map<String, Value> = fields.iter().filter(|field| matches!(**field, "priority" | "labels" | "assignee" | "due")).map(|field| ((*field).to_owned(), item.get(*field).cloned().unwrap_or(Value::Null))).collect();
+            happened.push(json!({ "at": now, "by": { "user": true }, "kind": "edited", "fields": fields, "values": values }));
+        }
+        item["events"].as_array_mut().expect("events").extend(happened);
         item["updated"] = json!({ "at": now, "by": { "user": true } });
         let said = self.answered(&item);
         self.items[at] = item;
@@ -821,6 +938,19 @@ impl Queue {
             answer["label"] = label;
         }
         (200, answer)
+    }
+}
+
+/// A link's kind, from the other item's side.
+fn inverse(kind: &str) -> &str {
+    match kind {
+        "blocks" => "blocked-by",
+        "blocked-by" => "blocks",
+        "duplicate-of" => "duplicated-by",
+        "duplicated-by" => "duplicate-of",
+        "sub-of" => "parent-of",
+        "parent-of" => "sub-of",
+        other => other,
     }
 }
 

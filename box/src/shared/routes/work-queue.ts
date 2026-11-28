@@ -19,12 +19,14 @@ const MESSAGE = object({ message: string });
 // (You, an agent, or another shape kept as it came: an outside tracker's change, later.)
 const WHO = oneOf(object({ user: bool }), object({ session: string, name: string }), map(any));
 const STAMP = object({ at: number, by: WHO });
-const NOTE = object({ at: number, by: WHO, text: string, "id?": string });
+/** A note or a comment; a reply names the comment it answers by when that was written. */
+const NOTE = object({ at: number, by: WHO, text: string, "id?": string, "replyTo?": number });
 const MENTION = object({ start: number, end: number, number, item: string });
 const MENTION_RANGE = object({ start: number, end: number, number });
 const ITEM_RELATION = object({ id: string, kind: string, title: string, "number?": number });
-/** Activity history. An edit can name its fields and a stop can name the affected session. */
-const EVENT = object({ at: number, by: WHO, kind: string, "from?": string, "to?": string, "top?": bool, "fields?": list(string), "session?": string, "fromLabel?": string, "toLabel?": string });
+/** Activity history. An edit can name its fields (and what its properties became, `values`), a stop
+ * the affected session, and a link added or taken off the other item and how they're linked. */
+const EVENT = object({ at: number, by: WHO, kind: string, "from?": string, "to?": string, "top?": bool, "fields?": list(string), "values?": map(any), "item?": string, "relation?": string, "session?": string, "fromLabel?": string, "toLabel?": string });
 const PROGRESS = object({ "value?": number, "note?": string });
 
 /** An outside source's item (an issue or a pull request), named by its ref, never numbered; `name`
@@ -56,6 +58,9 @@ const NUMBER_ALIASES = list(object({ setup: string, name: string, number }));
 
 export const QUEUE_ITEM = object({
   id: string,
+  /** A sub-item's parent (by id), and a parent's sub-items, how many are done of all (a list's rows). */
+  "parent?": string,
+  "subItems?": object({ done: number, all: number }),
   "number?": number,
   "numberPending?": bool,
   "numberAliases?": NUMBER_ALIASES,
@@ -96,10 +101,12 @@ export const QUEUE_ITEM = object({
 });
 
 /** An item whole. One on another of your computers says `told`: false, read whole there (its box
- * answered the box asked); true, as that computer last told it, without what only it keeps. */
+ * answered the box asked); true, as that computer last told it, without what only it keeps.
+ * `partial`: that computer answers, but this read didn't bring the rest; read again. */
 export const QUEUE_ITEM_WHOLE = object({
   ...QUEUE_ITEM.object,
   "told?": bool,
+  "partial?": bool,
   body: string,
   notes: list(object({ ...NOTE.object, "mentions?": list(MENTION) })),
   "bodyMentions?": list(MENTION),

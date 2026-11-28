@@ -590,13 +590,18 @@ fn details(row: &Value, now: f64) -> Vec<String> {
         if entries.is_empty() {
             continue;
         }
-        let text = entries[entries.len().saturating_sub(20)..]
+        let first = entries.len().saturating_sub(20);
+        let text = entries[first..]
             .iter()
-            .map(|entry| {
+            .enumerate()
+            .map(|(at, entry)| {
                 let who = actor_name(&entry["by"], true);
                 let ago = ago(number(entry, "at"), now);
                 let words = if field == "notes" {
-                    given(entry, "text").into()
+                    // (Numbered for reply_to; a reply says which note it answers.)
+                    let answers = entry.get("replyTo").and_then(|reply| entries.iter().position(|note| note["at"] == *reply));
+                    let reply = answers.map_or_else(String::new, |answered| format!(" (reply to {})", answered + 1));
+                    return format!("- {}. {ago}, {who}{reply}: {}", first + at + 1, given(entry, "text"));
                 } else {
                     let kind = given(entry, "kind");
                     if let (Some(from), Some(to)) = (entry["from"].as_str(), entry["to"].as_str()) {

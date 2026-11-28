@@ -260,6 +260,9 @@ impl PeerReads {
                     .await
                     .filter(|answer| answer.status == 200 && answer.value["item"].is_object())
                 {
+                    // Read live, it's what every list shows of it too: no lane lags its page.
+                    let (here, key, raw, before) = (self.clone(), target.key, answer.value["item"].clone(), target.item.clone());
+                    let _ = blocking(move || Ok(told::apply_reply(&here.store, &key, &raw, false, &before)?)).await;
                     return Ok(self.item_there(
                         answer.value["item"].clone(),
                         target.computer,
@@ -290,6 +293,10 @@ impl PeerReads {
             }
             fields.insert("body".into(), "".into());
             fields.insert("told".into(), true.into());
+            // (Its computer answers: what only it keeps is read there, just not this time.)
+            if client && !away {
+                fields.insert("partial".into(), true.into());
+            }
             fields.insert("can".into(), can);
             return Ok(json!({"item":target.item}));
         }

@@ -56,7 +56,9 @@ impl QueueView {
             })).into_any_element()
     }
 
-    pub(super) fn decorate_editor(&mut self, new: bool, suggestions: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// The description field's pictures and links, drawn in it; `page` for one written in place on
+    /// an item's page (as tall as it needs), else New Item's.
+    pub(super) fn decorate_editor(&mut self, new: bool, suggestions: bool, page: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let text = self.body.read(cx).text().to_owned();
         let mut files = if new { Vec::new() } else { self.whole().map(attachments::kept).unwrap_or_default() };
         files.extend(attachments::drafts(self.body_composer.read(cx)));
@@ -95,9 +97,10 @@ impl QueueView {
         let reserve = if self.enlarged { 294. } else { 247. };
         let reserve = reserve + if suggestions { 170. } else { 0. } + if !extras.is_empty() { 70. } else { 0. }
             + if self.sheet_error.is_some() { 48. } else { 0. };
-        let limit = if self.enlarged { (height - reserve).max(72.) } else { (height - reserve - 32.).clamp(76., 455.) };
+        let limit = if page { 4000. } else if self.enlarged { (height - reserve).max(72.) } else { (height - reserve - 32.).clamp(76., 455.) };
+        let enlarged = self.enlarged && !page;
         self.body.update(cx, |field, _| {
-            field.set_editor_height(px(if !self.enlarged && text.is_empty() { limit.min(76.) } else { limit }), self.enlarged);
+            field.set_editor_height(px(if !enlarged && text.is_empty() { limit.min(76.) } else { limit }), enlarged);
             field.set_decorations(text, blocks, links);
         });
         extras.into_iter().map(|file| renderer.draw(file, 220., 100., None, cx)).collect()
