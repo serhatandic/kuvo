@@ -1,6 +1,12 @@
 //! Kuvo's analytics: the published list of events, and what sends them.
 
 pub mod catalog;
+pub mod classify;
+pub mod routines;
+pub mod send;
+pub mod steps;
+pub mod store;
 pub mod values;
 
 pub use catalog::{Event, Spec, check};
+pub use send::{Analytics, Config, SetupSwitch, Status, Why, record};
