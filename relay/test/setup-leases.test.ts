@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -107,6 +107,39 @@ test('setup lease survives relay restart and leaves two minutes for the holder t
   assert.equal((await f.request(f.b, 'claim', { alwaysOn: true })).lease.holder, f.a.computer);
   f.advance(59_999);
   assert.equal((await f.request(f.b, 'claim', { alwaysOn: true })).lease.term, 2);
+});
+
+test('one address starts only so many setups an hour, computers on the relay\'s host aside, and the relay keeps only so many', async t => {
+  const folder = mkdtempSync(join(tmpdir(), 'kuvo-lease-test-'));
+  const relays: ReturnType<typeof createRelay>[] = [];
+  t.after(async () => {
+    for (const relay of relays) await relay.close();
+    rmSync(folder, { recursive: true, force: true });
+  });
+  async function start(relayHost: boolean) {
+    const relay = createRelay({ registrations: new Registrations(), leases: new SetupLeases(folder, Date.now, { max: 3 }),
+      setupsPerHour: 2, leaseRelayHostIPs: relayHost ? ['127.0.0.1'] : [] });
+    relays.push(relay);
+    await new Promise<void>(resolve => relay.server.listen(0, '127.0.0.1', resolve));
+    return 'http://127.0.0.1:' + (relay.server.address() as { port: number }).port + '/setup-lease';
+  }
+  const who = identity();
+  async function bootstrap(url: string) {
+    const bytes = Buffer.from(JSON.stringify({ action: 'claim', setup: 'set_' + randomBytes(16).toString('base64url'), at: Date.now(),
+      computer: who.computer, sign: who.sign, term: 0, high: 0, bootstrap: true, roster: { [who.computer]: who.sign } }));
+    const response = await fetch(url, { method: 'POST', body: JSON.stringify({ data: bytes.toString('base64url'),
+      signature: sign(null, Buffer.concat([Buffer.from('kuvo-link setup lease v1\0'), bytes]), who.privateKey).toString('base64url') }) });
+    return { status: response.status, holder: ((await response.json().catch(() => ({}))) as { lease?: { holder: string } }).lease?.holder };
+  }
+  const elsewhere = await start(false);
+  assert.deepEqual(await bootstrap(elsewhere), { status: 200, holder: who.computer });
+  assert.deepEqual(await bootstrap(elsewhere), { status: 200, holder: who.computer });
+  assert.equal((await bootstrap(elsewhere)).status, 429);
+  const onHost = await start(true);
+  assert.deepEqual(await bootstrap(onHost), { status: 200, holder: who.computer });
+  // Three kept: a fourth is refused, though its address may start more.
+  assert.equal((await bootstrap(onHost)).status, 503);
+  assert.equal(readdirSync(join(folder, 'setup-leases')).filter(name => name.endsWith('.json')).length, 3);
 });
 
 test('setup lease handover fences the old term and delays writes until its grant expires', async t => {
