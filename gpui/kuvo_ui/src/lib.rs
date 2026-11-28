@@ -10,6 +10,7 @@ pub mod button;
 pub mod chat_list;
 pub mod code_block;
 pub mod icon;
+pub mod links;
 pub mod markdown;
 pub mod menu;
 pub mod motion;

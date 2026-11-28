@@ -39,7 +39,7 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &Zoom, cx| on_active_window(cx, |window| window.zoom_window()));
     cx.on_action(|_: &BringAllToFront, cx| bring_all_to_front(cx));
     // Help, from a window without the workspace too (the one setting up Kuvo).
-    cx.on_action(|_: &OpenHelp, cx| cx.open_url(crate::area::HELP));
+    cx.on_action(|_: &OpenHelp, cx| kuvo_ui::links::open(crate::area::HELP, kuvo_ui::links::Place::HelpMenu, cx));
     cx.on_action(|_: &CheckForUpdates, cx| {
         if let Some(updates) = crate::updates::Updates::get(cx) {
             updates.update(cx, |updates, cx| updates.check(cx));

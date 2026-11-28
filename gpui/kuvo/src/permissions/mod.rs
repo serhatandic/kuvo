@@ -204,7 +204,7 @@ impl HeadsUp {
         if !permission.settings.starts_with("x-apple.systempreferences:") {
             return;
         }
-        cx.open_url(&permission.settings);
+        kuvo_ui::links::open(&permission.settings, kuvo_ui::links::Place::Permissions, cx);
         self.ask_for(permission, cx);
     }
 
