@@ -1636,7 +1636,7 @@ impl SettingsView {
                                 && let Some(address) = flow.opens.clone()
                                 && (address.starts_with("https://") || address.starts_with("http://"))
                             {
-                                this.act(Act::Open(address), cx);
+                                this.act(Act::OpenSignIn(address), cx);
                             }
                             this.take_changed(&at.section, &at.row, done, cx);
                         },
@@ -1814,8 +1814,12 @@ impl SettingsView {
                 );
             }
             Act::Open(url) => {
-                cx.open_url(&url);
+                kuvo_ui::links::open(&url, kuvo_ui::links::Place::Settings, cx);
                 // (Said to the window, which helps a permission along where that's what it is.)
+                cx.emit(Opened { address: url });
+            }
+            Act::OpenSignIn(url) => {
+                kuvo_ui::links::open(&url, kuvo_ui::links::Place::SignIn, cx);
                 cx.emit(Opened { address: url });
             }
             Act::SetNotice(notice, on) => {

@@ -237,6 +237,8 @@ fn bot_wake_list(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
 }
 
 const SCREENS: &[Screen] = &[
+    Screen { slug: "chat-folder-changes", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(changes) },
+    Screen { slug: "chat-plain-panel", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(changes) },
     Screen { slug: "help-menu", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(help_menu) },
     Screen { slug: "whats-new", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(whats_new) },
     Screen { slug: "help-shortcuts", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_shortcuts) },
@@ -2881,6 +2883,10 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug == "sidebar-narrow-bots" {
                 stand_in.set_bot_now("bot_mira", serde_json::json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 60_000. }));
+            }
+            if screen.slug == "chat-folder-changes" {
+                // (A chat started in a folder no project holds: its folder, the stand-in's repository.)
+                stand_in.set_facts("ses_recipes", |facts| facts["directory"] = serde_json::json!(kuvo::stand_in::git::website()));
             }
             if screen.slug == "ui1127-sidebar-times" {
                 for (session, ago) in [("ses_signup", 3.0), ("ses_cms", 4.0)] {

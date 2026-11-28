@@ -162,7 +162,7 @@ pub(crate) struct PromptWrite(PathBuf);
 
 impl Drop for PromptWrite {
     fn drop(&mut self) {
-        let _ = files::remove_file_synced(&self.0);
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -222,7 +222,8 @@ async fn admit_write(
             std::process::id(),
             hex::encode(nonce),
         ));
-        files::write_new(&marker, &[])?;
+        // (Only while this process lives: one a gone process left is cleared.)
+        files::write_atomic_unflushed(&marker, &[])?;
         let write = PromptWrite(marker);
         if frozen(&run, &session, activating.as_deref(), queue_hold)? {
             Ok::<_, io::Error>(None)
