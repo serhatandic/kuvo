@@ -1106,6 +1106,22 @@ test("a model whose account you signed out of says so, and keeps nothing waiting
   }, (codex) => codex.seed(id, { directory: codex.root }));
 });
 
+test("a session whose folder was deleted says so plainly, and Codex isn't asked", { timeout: 60000, skip: skip || (boxBinary().typescript && "The reference fails on its own files' path (Work Queue #5054).") }, async () => {
+  const id = "ses_codex_folder_gone";
+  let folder;
+  await withCodex({}, async (codex) => {
+    fs.rmSync(folder, { recursive: true, force: true });
+    await codex.prompt(id, `go ${id}`);
+    const rows = await codex.idles(id);
+    assertMatch(idles(rows)[0], { outcome: "failed", error: { type: "folder", message: `This session's folder ${folder} no longer exists. Put the folder back, or start a new session in another folder.` } });
+    assert.equal(codex.sent("turn/start").length, 0);
+  }, (codex) => {
+    folder = path.join(codex.root, "project-gone");
+    fs.mkdirSync(folder, { recursive: true });
+    codex.seed(id, { directory: folder });
+  });
+});
+
 test("signed out while it works: Codex is told to sign out, and the turn on it ends as Codex stopped", { timeout: 60000, skip }, async () => {
   const id = "ses_codex_signout";
   await withCodex({}, async (codex) => {

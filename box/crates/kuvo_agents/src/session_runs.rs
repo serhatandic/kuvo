@@ -1446,26 +1446,48 @@ impl Service {
                 );
             }
         }
-        // Its account signed out of: said at once, rather than fail only after its agent started
-        // and tried. (A turn taken up goes on where it is.)
-        if input.model.provider != "auto"
-            && !matches!(
-                input.kind,
-                TurnKind::Recover { .. } | TurnKind::AgentStarted
-            )
-            && let Some(name) = self.signed_out(&input.model.provider).await
-        {
+        // Its folder gone, or its account signed out of: said at once, rather than fail only after
+        // its agent started and tried. (A turn taken up goes on where it is.)
+        let fresh = !matches!(
+            input.kind,
+            TurnKind::Recover { .. } | TurnKind::AgentStarted
+        );
+        let folder_here = tokio::fs::metadata(&directory)
+            .await
+            .is_ok_and(|found| found.is_dir());
+        let turned_away = if !fresh {
+            None
+        } else if !folder_here {
+            Some((
+                "folder",
+                ErrorKind::NotFound,
+                format!(
+                    "This session's folder {} no longer exists. Put the folder back, or start a new session in another folder.",
+                    directory.display()
+                ),
+            ))
+        } else if input.model.provider == "auto" {
+            None
+        } else if let Some(name) = self.signed_out(&input.model.provider).await {
             // (Each computer signs in on its own: the one it runs on is named.)
             let computer = std::env::var("KUVO_MACHINE_NAME")
                 .ok()
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| "this machine".into());
-            let message = format!(
-                "{name} isn't signed in on {computer}, where this conversation runs: each machine signs in on its own."
-            );
+            Some((
+                "signin",
+                ErrorKind::PermissionDenied,
+                format!(
+                    "{name} isn't signed in on {computer}, where this conversation runs: each machine signs in on its own."
+                ),
+            ))
+        } else {
+            None
+        };
+        if let Some((kind, why, message)) = turned_away {
             if shown.is_some() {
                 let error = crate::session::TurnError {
-                    kind: "signin".into(),
+                    kind: kind.into(),
                     message: message.clone(),
                     status: None,
                     limit: None,
@@ -1481,7 +1503,7 @@ impl Service {
                 )
                 .await;
             }
-            return Err(io::Error::new(ErrorKind::PermissionDenied, message));
+            return Err(io::Error::new(why, message));
         }
         let cwd = directory.to_string_lossy().into_owned();
         policy.directory = directory.clone();
