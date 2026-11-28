@@ -1,62 +1,44 @@
 //! A Linux computer added over SSH is installed as every Linux computer is: from the running
-//! signed release's installer media for its system, by that release's own installer. It holds
+//! signed release's pack for its system (with its manifest and installer), by that release's own installer. It holds
 //! before its keeper starts (`install-linux hold`), so the computer joins first; then the same
 //! installation finishes (`install-linux new`), with its keeper and its start after a restart
 //! (the Windows sign-in task in WSL, the crontab line elsewhere).
 
-use std::path::Path;
+use kuvo_keeper::fleet::VerifiedPack;
 
-use kuvo_keeper::{
-    fleet::{self, Candidate, Fetcher, InstallerMedia},
-    manifest::UPDATE_KEY,
-};
-use kuvo_store::home::Home;
-
-use super::{Destination, Reservation, Target};
+use super::{Destination, Reservation};
 
 /// Where the media waits on the computer until its installation finishes, and what runs it.
 const MEDIA: &str = r#"M="$K/updates/install/media""#;
 /// The installer couldn't start the keeper of a computer that has joined.
 pub(super) const NOT_STARTED: i32 = 3;
 
-/// The running release's installer media for `target`'s system: the signed manifest, the
-/// installer and the pack, held here or fetched from the release's own address.
-pub(super) async fn media(
-    home: &Path,
-    target: Target,
-    name: &str,
-) -> Result<InstallerMedia, String> {
-    let none = || {
-        format!(
-            "Kuvo Code has no files of its own to give {name} yet. Update Kuvo Code here, then try again."
-        )
-    };
-    let pack = match target.cpu {
-        "x86_64" => "x86_64-unknown-linux-musl",
-        "aarch64" => "aarch64-unknown-linux-musl",
-        _ => return Err(none()),
-    };
-    let home = Home::new(home.to_owned()).map_err(|_| none())?;
-    // A test's own home may trust its own release key; every other home trusts Kuvo's.
-    let key = std::env::var("KUVO_TEST_RELEASE_KEY")
-        .ok()
-        .filter(|_| kuvo_keeper::prepare_command::is_scratch(&home).unwrap_or(false))
-        .unwrap_or_else(|| UPDATE_KEY.into());
-    let running = fleet::installed(&home)
-        .ok()
-        .and_then(|(_, running)| running)
-        .and_then(|release| fleet::installed_envelope(&home, &release))
-        .and_then(|envelope| Candidate::verify(envelope, &key).ok())
-        .ok_or_else(none)?;
-    running
-        .installer_media(&home, pack, &Fetcher::default())
-        .await
-        .map_err(|error| {
-            eprintln!("Giving {name} Kuvo Code's release: {error}");
-            format!(
-                "Kuvo Code couldn’t get its files for {name}. Check that this computer is online, then try again."
-            )
-        })
+/// The installer's media, as an app carries it: the signed manifest, the installer, the pack.
+fn media(pack: &VerifiedPack) -> Result<Vec<u8>, String> {
+    let unreadable = || "Couldn’t read the Kuvo Code release.".to_owned();
+    if matches!(
+        pack.name.as_str(),
+        "boxes.json" | "kuvo-install" | "kuvo-install-bin"
+    ) {
+        return Err(unreadable());
+    }
+    let mut archive = tar::Builder::new(Vec::new());
+    for (path, bytes) in [
+        ("boxes.json", pack.envelope.as_bytes()),
+        (
+            "kuvo-install",
+            include_bytes!("../../../../../src/install/kuvo-install").as_slice(),
+        ),
+        (pack.name.as_str(), pack.bytes.as_slice()),
+    ] {
+        let mut header = tar::Header::new_gnu();
+        header.set_mode(0o600);
+        header.set_size(bytes.len() as u64);
+        archive
+            .append_data(&mut header, path, bytes)
+            .map_err(|_| unreadable())?;
+    }
+    archive.into_inner().map_err(|_| unreadable())
 }
 
 impl Destination {
@@ -64,8 +46,12 @@ impl Destination {
     pub(super) async fn install_release(
         &self,
         account: &mut Reservation<'_>,
-        media: InstallerMedia,
+        pack: VerifiedPack,
     ) -> Result<(), String> {
+        let archive = tokio::task::spawn_blocking(move || media(&pack).map(|bytes| (bytes, pack)))
+            .await
+            .map_err(|_| "Couldn’t read the Kuvo Code release.")??;
+        let (archive, pack) = archive;
         let script = format!(
             r#"set -eu
 umask 077
@@ -90,10 +76,10 @@ trap - EXIT
 "$M/kuvo-install-bin" install-linux hold "$M" '{root}' </dev/null
 "#,
             root = self.root,
-            pack = media.pack_name,
-            digest = media.pack_sha256,
+            pack = pack.name,
+            digest = pack.release.sha256,
         );
-        let ran = account.run(&script, media.archive, 600).await?;
+        let ran = account.run(&script, archive, 600).await?;
         let answer = String::from_utf8_lossy(&ran.stdout);
         let answer: serde_json::Value = answer
             .lines()

@@ -1,4 +1,4 @@
-// Limits per client address: what one address may start (setups, push registrations) in an hour.
+// Limits per client address: what one address may start (setups) in an hour.
 
 // The address limits count by: an IPv4 address as it is, an IPv6 address by its /64, which one
 // household or server gets whole (counting each of its addresses would give one sender billions).

@@ -606,7 +606,7 @@ impl LinkClient {
                     self.end(&mut state, &address, Error::Unreachable(words::CLOSED.into()), false);
                 }
             }
-            FromRelay::Welcome(_) | FromRelay::Pushed { .. } => {}
+            FromRelay::Welcome(_) => {}
         }
     }
 

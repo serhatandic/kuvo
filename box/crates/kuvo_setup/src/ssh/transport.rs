@@ -285,8 +285,12 @@ impl Connection {
         let name = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
         let mut spawn = self.command(program, self.trusted_options());
         spawn.cwd = source.parent().map(Path::to_owned);
+        spawn.args.push("-s".into());
+        // The same OpenSSH program the add connects with.
+        if let Executable::Native(ssh) = &self.program {
+            spawn.args.extend(["-S".into(), ssh.into()]);
+        }
         spawn.args.extend([
-            "-s".into(),
             "--".into(),
             Path::new(".").join(name).into_os_string(),
             format!("{}:{remote}", self.address.as_str()).into(),

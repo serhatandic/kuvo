@@ -14,10 +14,6 @@ pub enum FromRelay {
         payload: Vec<u8>,
     },
     Unreachable(Address),
-    Pushed {
-        to: Address,
-        status: u8,
-    },
     /// The device there has a new connection (`replaced`) or none: sessions with it are over.
     Gone {
         address: Address,
@@ -33,10 +29,6 @@ pub fn relay_send(to: &Address, payload: &[u8]) -> Vec<u8> {
     [&[2u8][..], to, payload].concat()
 }
 
-pub fn relay_push(to: &Address, payload: &[u8]) -> Vec<u8> {
-    [&[5u8][..], to, payload].concat()
-}
-
 pub const MAX_RELAY_PAYLOAD: usize = 65_600;
 
 /// What the relay sent; none for a kind this client doesn't know (skipped, as the protocol says).
@@ -50,10 +42,6 @@ pub fn read_relay(bytes: &[u8]) -> Option<FromRelay> {
             payload: bytes[17..].to_vec(),
         }),
         (3, 17) => Some(FromRelay::Unreachable(address)),
-        (6, 18) => Some(FromRelay::Pushed {
-            to: address,
-            status: bytes[17],
-        }),
         // A reason it doesn't know yet counts as left: the sessions are over either way.
         (7, 18) => Some(FromRelay::Gone {
             address,

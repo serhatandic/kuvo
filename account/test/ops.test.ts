@@ -8,14 +8,35 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { createService } from "../src/app.ts";
+import { noBoatWatch } from "../src/boat.ts";
 import { parseConfig } from "../src/config.ts";
-import { Db } from "../src/db.ts";
+import { CreemClient } from "../src/creem.ts";
+import { Hasher } from "../src/crypto.ts";
+import { Db, databasePath } from "../src/db.ts";
+import type { Deps } from "../src/deps.ts";
+import { noHumanCheck } from "../src/human-check.ts";
 import { ResendMailer } from "../src/mail.ts";
-import { dataFolder, signIn, testEnv, useService } from "./http.ts";
+import { clock, dataFolder, mail, signIn, testEnv, useService } from "./http.ts";
 
 useService();
 
 const ACCOUNT_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
+const MIGRATIONS = readdirSync(join(ACCOUNT_DIR, "migrations")).filter((f) => f.endsWith(".sql")).length;
+
+/** What a service opened on a restored copy runs on, with the same settings as the one backed up. */
+function restoredDeps(): Omit<Deps, "db"> {
+  const config = parseConfig(testEnv());
+  return {
+    clock,
+    mailer: mail,
+    config,
+    hasher: new Hasher(config.signinSecret),
+    boat: noBoatWatch,
+    creem: new CreemClient("http://127.0.0.1:9", config.creem.apiKey),
+    humanCheck: noHumanCheck,
+  };
+}
 /** age and age-keygen: AGE_BIN names age (age-keygen beside it), or both are on PATH. */
 const AGE = process.env.AGE_BIN || "age";
 const AGE_KEYGEN = process.env.AGE_BIN ? join(dirname(process.env.AGE_BIN), "age-keygen") : "age-keygen";
@@ -23,7 +44,7 @@ const ageMissing = spawnSync(AGE, ["--version"]).error ? "age isn't installed (s
 
 describe("backups", () => {
   it("the backup command produces a file that restores", { skip: ageMissing }, async () => {
-    await signIn("kept@example.com");
+    const token = await signIn("kept@example.com");
     const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-backup-"));
     try {
       const keyFile = join(scratch, "key.txt");
@@ -48,14 +69,23 @@ describe("backups", () => {
       assert.notEqual(readFileSync(file).subarray(0, 15).toString(), "SQLite format 3");
       assert.deepEqual(readdirSync(dataFolder()).filter((f) => f.startsWith(".backup")), []);
 
-      const restored = join(scratch, "account.sqlite");
+      // The restore drill, as README.md's steps: decrypt into a fresh data folder, open it as the
+      // service does, and the person signed in before the backup still is.
+      const restoredDir = join(scratch, "restored");
+      mkdirSync(restoredDir);
+      const restored = databasePath(restoredDir);
       const decrypt = spawnSync(AGE, ["-d", "-i", keyFile, "-o", restored, file], { encoding: "utf8" });
       assert.equal(decrypt.status, 0, decrypt.stderr);
-      const db = new DatabaseSync(restored, { readOnly: true });
+      const db = new Db(restored);
       try {
-        assert.deepEqual({ ...db.prepare("PRAGMA integrity_check").get() }, { integrity_check: "ok" });
-        assert.deepEqual({ ...db.prepare("SELECT email FROM accounts").get() }, { email: "kept@example.com" });
-        assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 2);
+        assert.equal(db.get<{ integrity_check: string }>("PRAGMA integrity_check")?.integrity_check, "ok");
+        assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
+        const service = createService({ ...restoredDeps(), db });
+        const me = await service.handle(new Request("http://account.local/v1/me", { headers: { authorization: `Bearer ${token}` } }), "127.0.0.1");
+        assert.equal(me.status, 200);
+        assert.equal(((await me.json()) as any).account.email, "kept@example.com");
+        // And it takes writes.
+        assert.equal(db.run("UPDATE sales_settings SET capacity_units = 1 WHERE id = 1"), 1);
       } finally {
         db.close();
       }
@@ -136,7 +166,7 @@ describe("migrations", () => {
 
       const db = new Db(path);
       try {
-        assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, 2);
+        assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
         assert.equal(db.get<{ email: string }>("SELECT email FROM accounts")?.email, "old@example.com");
         assert.deepEqual(db.all<{ id: string }>("SELECT id FROM pauses").map((r) => r.id), ["pau_a"]);
         assert.equal(db.get<{ confirmed_at: number }>("SELECT confirmed_at FROM waitlist")?.confirmed_at, 5);

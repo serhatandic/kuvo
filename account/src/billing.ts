@@ -215,8 +215,8 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
         "SELECT id, plan, billing, state, ended_reason, pending_from FROM sandboxes WHERE hold_id = ?1",
         checkout.hold_id,
       );
-      if (!sandbox && (sub.status === "active" || sub.status === "trialing")) {
-        // The payment is confirmed: the hold becomes a sandbox, over capacity or not.
+      if (!sandbox && sub.status === "active") {
+        // The payment is confirmed (a trial has paid nothing yet): the hold becomes a sandbox, over capacity or not.
         const sale = recordSale(deps, checkout.hold_id);
         deps.db.run("UPDATE sandboxes SET subscription_id = ?2 WHERE id = ?1", sale.sandboxId, sub.id);
         sandbox = deps.db.get<SandboxRow>("SELECT id, plan, billing, state, ended_reason, pending_from FROM sandboxes WHERE id = ?1", sale.sandboxId);
@@ -298,9 +298,8 @@ async function runEffects(deps: Deps, effects: Effect[]): Promise<void> {
           break;
         case "dispute":
           // Stop the billing too: a blocked account isn't charged again.
-          await deps.creem.cancel(effect.subscriptionId, "immediate").then(
-            (sub) => runEffects(deps, applySubscription(deps, sub, null)),
-            (error) => console.error(`cancelling disputed subscription ${effect.subscriptionId} failed`, error),
+          await readBack(deps, effect.subscriptionId, () => deps.creem.cancel(effect.subscriptionId, "immediate")).catch((error) =>
+            console.error(`cancelling disputed subscription ${effect.subscriptionId} failed`, error),
           );
           await afterDispute(deps);
           break;
@@ -386,15 +385,20 @@ export async function handleCreemWebhook(deps: Deps, rawBody: string, signature:
   if (deps.db.get("SELECT 1 FROM webhook_events WHERE id = ?1", eventId)) return "repeat";
 
   const about = aboutOf(eventType, object as Json);
+  const record = (): boolean =>
+    deps.db.run("INSERT OR IGNORE INTO webhook_events (id, event_type, received_at) VALUES (?1, ?2, ?3)", eventId, eventType, deps.clock.now()) > 0;
+  if (!about?.subscriptionId) return record() ? "ignored" : "repeat";
+  const { subscriptionId, checkoutId, disputeId } = about;
+
   // Read back first (Creem is the truth, and the signature has no timestamp); a failure here
   // answers 503 and Creem tries again later.
-  let sub: CreemSubscription | null = null;
-  let requestId: string | null = null;
-  if (about?.subscriptionId) {
+  const effects = await oneAtATime(deps, subscriptionId, async (): Promise<Effect[] | null> => {
+    let sub: CreemSubscription;
+    let requestId: string | null = null;
     try {
-      sub = await deps.creem.subscription(about.subscriptionId);
-      if (about.checkoutId) {
-        const checkout = await deps.creem.checkout(about.checkoutId);
+      sub = await deps.creem.subscription(subscriptionId);
+      if (checkoutId) {
+        const checkout = await deps.creem.checkout(checkoutId);
         const ours = deps.db.get<{ request_id: string }>("SELECT request_id FROM checkouts WHERE creem_checkout_id = ?1", checkout.id);
         if (checkout.status === "completed" && ours && checkout.requestId === ours.request_id && checkout.subscriptionId === sub.id) {
           requestId = ours.request_id;
@@ -404,24 +408,46 @@ export async function handleCreemWebhook(deps: Deps, rawBody: string, signature:
       console.error(`reading back Creem's state for ${eventType} ${eventId} failed`, error);
       throw new ApiError("payments_unavailable");
     }
-  }
-
-  const effects = deps.db.transaction((): Effect[] | null => {
-    const fresh = deps.db.run(
-      "INSERT OR IGNORE INTO webhook_events (id, event_type, received_at) VALUES (?1, ?2, ?3)",
-      eventId,
-      eventType,
-      deps.clock.now(),
-    );
-    if (fresh === 0) return null;
-    if (!sub) return [];
-    const applied = applySubscription(deps, sub, requestId);
-    if (eventType === "dispute.created" && about?.disputeId) applied.push(...applyDispute(deps, about.disputeId, sub.id));
-    return applied;
+    return deps.db.transaction(() => {
+      if (!record()) return null;
+      const applied = applySubscription(deps, sub, requestId);
+      if (eventType === "dispute.created" && disputeId) applied.push(...applyDispute(deps, disputeId, sub.id));
+      return applied;
+    });
   });
   if (effects === null) return "repeat";
   await runEffects(deps, effects);
-  return sub ? "applied" : "ignored";
+  return "applied";
+}
+
+/** Read-backs of each subscription, per service. */
+const readBacks = new WeakMap<Deps, Map<string, Promise<void>>>();
+
+/**
+ * Runs `work` (asking Creem about a subscription and applying the answer) after every earlier one
+ * for the same subscription has finished. Each ask starts after the last answer was applied, so the
+ * last applied is the newest Creem gave, whatever order events and answers arrive in: a slow
+ * answer from before a cancel can't land after it and bring the sandbox back.
+ */
+async function oneAtATime<T>(deps: Deps, subscriptionId: string, work: () => Promise<T>): Promise<T> {
+  let lines = readBacks.get(deps);
+  if (!lines) readBacks.set(deps, (lines = new Map()));
+  const mine = (lines.get(subscriptionId) ?? Promise.resolve()).then(work);
+  const done = mine.then(
+    () => {},
+    () => {},
+  );
+  lines.set(subscriptionId, done);
+  try {
+    return await mine;
+  } finally {
+    if (lines.get(subscriptionId) === done) lines.delete(subscriptionId);
+  }
+}
+
+/** Asks Creem (`ask` answers the subscription as it stands after) and applies the answer, in turn. */
+async function readBack(deps: Deps, subscriptionId: string, ask: () => Promise<CreemSubscription>): Promise<void> {
+  await runEffects(deps, await oneAtATime(deps, subscriptionId, async () => applySubscription(deps, await ask(), null)));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -503,8 +529,7 @@ async function callCreem<T>(work: () => Promise<T>): Promise<T> {
 export async function cancelSubscription(deps: Deps, who: Signedin, id: string): Promise<SubscriptionView> {
   const row = ownSubscription(deps, who, id);
   if (row.status === "canceled") throw new ApiError("subscription_ended");
-  const sub = await callCreem(() => deps.creem.cancel(id, "scheduled"));
-  await runEffects(deps, applySubscription(deps, sub, null));
+  await readBack(deps, id, () => callCreem(() => deps.creem.cancel(id, "scheduled")));
   return subscriptionView(deps, ownSubscription(deps, who, id));
 }
 
@@ -522,7 +547,7 @@ export async function changeSubscription(deps: Deps, who: Signedin, id: string, 
 
   const sandbox = deps.db.get<{ plan: PlanId; billing: Billing }>("SELECT plan, billing FROM sandboxes WHERE subscription_id = ?1", id);
   const upgrade = target.kind === "sandbox" && sandbox !== undefined && target.billing === sandbox.billing && PLANS[target.plan].units > PLANS[sandbox.plan].units;
-  const sub = await callCreem(async () => {
+  await readBack(deps, id, () => callCreem(async () => {
     if (upgrade && sandbox) {
       // A downgrade waiting for renewal is undone first, so the prorated charge starts from the plan in use.
       const running = productId(deps.config, { kind: "sandbox", plan: sandbox.plan, billing: sandbox.billing });
@@ -530,8 +555,7 @@ export async function changeSubscription(deps: Deps, who: Signedin, id: string, 
       return deps.creem.changeProduct(id, targetId, "proration-charge-immediately");
     }
     return deps.creem.changeProduct(id, targetId, "proration-none");
-  });
-  await runEffects(deps, applySubscription(deps, sub, null));
+  }));
   return subscriptionView(deps, ownSubscription(deps, who, id));
 }
 
@@ -592,7 +616,7 @@ export async function reconcileSubscriptions(deps: Deps, limit = 20): Promise<vo
   );
   for (const { id } of due) {
     try {
-      await runEffects(deps, applySubscription(deps, await deps.creem.subscription(id), null));
+      await readBack(deps, id, () => deps.creem.subscription(id));
     } catch (error) {
       deps.db.run("UPDATE subscriptions SET checked_at = ?2 WHERE id = ?1", id, now);
       console.error(`reading back subscription ${id} failed`, error);

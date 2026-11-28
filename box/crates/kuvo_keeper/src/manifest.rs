@@ -241,17 +241,25 @@ impl EngineCatalogue {
 
 // These names identify release packs, so WSL selects the Linux pack.
 pub fn local_target() -> io::Result<&'static str> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => Ok("aarch64-apple-darwin"),
-        ("macos", "x86_64") => Ok("x86_64-apple-darwin"),
-        ("linux", "aarch64") => Ok("aarch64-unknown-linux-musl"),
-        ("linux", "x86_64") => Ok("x86_64-unknown-linux-musl"),
-        ("windows", "x86_64") => Ok("x86_64-pc-windows-gnullvm"),
-        _ => Err(io::Error::new(
+    pack_target(std::env::consts::OS, std::env::consts::ARCH).ok_or_else(|| {
+        io::Error::new(
             io::ErrorKind::Unsupported,
             "The release has no pack for this machine.",
-        )),
-    }
+        )
+    })
+}
+
+/// The pack name for a system, given as Rust names its OS and CPU.
+pub fn pack_target(os: &str, cpu: &str) -> Option<&'static str> {
+    Some(match (os, cpu) {
+        ("macos", "aarch64") => "aarch64-apple-darwin",
+        ("macos", "x86_64") => "x86_64-apple-darwin",
+        ("linux", "aarch64") => "aarch64-unknown-linux-musl",
+        ("linux", "x86_64") => "x86_64-unknown-linux-musl",
+        ("windows", "x86_64") => "x86_64-pc-windows-gnullvm",
+        ("windows", "aarch64") => "aarch64-pc-windows-gnullvm",
+        _ => return None,
+    })
 }
 
 pub(crate) fn sha256(bytes: &[u8]) -> String {
