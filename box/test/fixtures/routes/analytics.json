@@ -1,0 +1,127 @@
+{
+  "about": "Analytics (kuvo/analytics): nothing starts before the first-launch note was shown; the switch, on unless turned off and off when unreadable; whether this computer sends (never from a development build); what it sent; and the app's own events, only those on the published list.",
+  "scenarios": [
+    {
+      "name": "the note, the switch, the sent log and the app's events",
+      "steps": [
+        {
+          "send": "GET kuvo/analytics",
+          "why": "On by default; a development build never sends.",
+          "expect": {
+            "status": 200,
+            "json": {
+              "enabled": true,
+              "noted": false,
+              "sending": false,
+              "why": "<string>",
+              "setupWide": false,
+              "log": "<string>"
+            }
+          }
+        },
+        {
+          "send": "PUT kuvo/analytics",
+          "body": {},
+          "expect": {
+            "status": 400
+          }
+        },
+        {
+          "send": "PUT kuvo/analytics",
+          "body": {
+            "noted": true
+          },
+          "why": "The app showed the first-launch note.",
+          "expect": {
+            "status": 200,
+            "json": {
+              "enabled": true,
+              "noted": true
+            }
+          }
+        },
+        {
+          "send": "POST kuvo/analytics/events",
+          "body": {
+            "events": [
+              {
+                "name": "update_now_shown",
+                "properties": {}
+              }
+            ]
+          },
+          "expect": {
+            "status": 202,
+            "json": {
+              "taken": 1
+            }
+          }
+        },
+        {
+          "send": "POST kuvo/analytics/events",
+          "body": {
+            "events": [
+              {
+                "name": "turn_finished",
+                "properties": {}
+              }
+            ]
+          },
+          "expect": {
+            "status": 400,
+            "json": {
+              "message": "<string>"
+            }
+          }
+        },
+        {
+          "send": "POST kuvo/analytics/events",
+          "body": {
+            "events": [
+              {
+                "name": "notification_acted",
+                "properties": {
+                  "kind": "a prompt someone typed"
+                }
+              }
+            ]
+          },
+          "expect": {
+            "status": 400
+          }
+        },
+        {
+          "send": "GET kuvo/analytics/sent",
+          "expect": {
+            "status": 200,
+            "json": {
+              "events": []
+            }
+          }
+        },
+        {
+          "send": "PUT kuvo/analytics",
+          "body": {
+            "enabled": false
+          },
+          "expect": {
+            "status": 200,
+            "json": {
+              "enabled": false,
+              "sending": false
+            }
+          }
+        },
+        {
+          "send": "GET kuvo/analytics",
+          "expect": {
+            "status": 200,
+            "json": {
+              "enabled": false
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

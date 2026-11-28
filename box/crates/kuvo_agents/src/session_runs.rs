@@ -484,6 +484,15 @@ impl SessionRuns {
         input: Input,
         handoff: Option<String>,
     ) -> io::Result<()> {
+        kuvo_telemetry::origins::arrived(&input.id);
+        if input.synthetic.is_none() && self.running().contains(&session) {
+            use kuvo_telemetry::catalog::{Feature, FeatureUsed};
+            let feature = match input.delivery {
+                crate::inbox::Delivery::Steer => Feature::MessageSteered,
+                _ => Feature::MessageQueued,
+            };
+            kuvo_telemetry::record(FeatureUsed { feature: Some(feature) });
+        }
         self.line(|reply| line::Request::Prompt {
             session,
             input: Box::new(input),
@@ -694,12 +703,18 @@ impl SessionRuns {
     }
 
     pub async fn stage_revert(&self, session: String, message: String) -> io::Result<Value> {
-        self.call(|reply| Command::Revert {
-            session,
-            message: Some(message),
-            reply,
-        })
-        .await
+        let agent = crate::turn_facts::agent_in(&session);
+        let staged = self
+            .call(|reply| Command::Revert {
+                session,
+                message: Some(message),
+                reply,
+            })
+            .await;
+        if staged.is_ok() {
+            kuvo_telemetry::record(kuvo_telemetry::catalog::TurnReverted { agent });
+        }
+        staged
     }
 
     pub async fn clear_revert(&self, session: String) -> io::Result<()> {
@@ -1385,6 +1400,7 @@ impl Service {
         input: &TurnInput,
         directory: &std::path::Path,
     ) -> crate::session_store::TurnSnapshots {
+        let _step = kuvo_telemetry::steps::step("kuvo_agents::session_runs::capture_snapshot");
         let marks = match &input.kind {
             kind if matches!(kind, TurnKind::AgentStarted)
                 || matches!(kind, TurnKind::Prompt(prompt) if !prompt.synthetic) =>
@@ -1420,6 +1436,7 @@ impl Service {
         shown: Option<Prompt>,
         auto_resume: Option<AutoCheckpoint>,
     ) -> io::Result<Live> {
+        let _step = kuvo_telemetry::steps::step("kuvo_agents::session_runs::begin");
         let agent = if input.plan { "plan" } else { "build" };
         let header = self.store.read(session).await?.ok_or(ErrorKind::NotFound)?;
         let directory = header
@@ -1490,6 +1507,9 @@ impl Service {
             self.settings.home.join("tmp"),
         ]);
         let recovering_auto = auto_resume.is_some();
+        if recovering_auto {
+            kuvo_telemetry::origins::mark(session, kuvo_telemetry::catalog::StartedBy::Continuation);
+        }
         let (attempt, auto, notices) = if let Some(saved) = auto_resume {
             input.auto = true;
             let auto = AutoRun::resume(
