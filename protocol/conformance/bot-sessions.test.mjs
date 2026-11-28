@@ -141,6 +141,22 @@ describe("a bot and the sessions it starts", { skip }, () => {
     assert.equal(wakes(session).filter(text => text.includes("Done before the restart.")).length, 1, "told more than once");
   });
 
+  test("three sessions finishing together while the bot is mid-turn: each reaches the bot once", async () => {
+    claude.script("Stay busy for a while", [say("Busy."), { until: "bot-free" }, say("Free."), result(["$UUID"])]);
+    await claude.prompt(bot.session, "Stay busy for a while");
+    await until(() => said().some(text => text.startsWith("Stay busy for a while")), "The bot's turn never started.", 20000, 100);
+    const sessions = [];
+    for (const task of ["First of three", "Second of three", "Third of three"]) sessions.push(await start(task, [say(`${task}: done.`), result(["$UUID"])]));
+    for (const session of sessions) await claude.idles(session, 1);
+    claude.go("bot-free");
+    for (const session of sessions) {
+      await until(() => wakes(session).some(text => text.startsWith("[Session finished]")), () => `${session}'s finish never reached the bot.\n${said().slice(-4).join("\n---\n")}`, 30000, 100);
+    }
+    // (Given time to come twice.)
+    await new Promise(resolve => setTimeout(resolve, 6000));
+    for (const session of sessions) assert.equal(wakes(session).filter(text => text.startsWith("[Session finished]")).length, 1, `${session} was told more than once`);
+  });
+
   test("its message to the bot isn't delivered: it's told its turn's end reaches it; to another agent it goes, and it's told so in its own instructions", async () => {
     const session = await start("Report by message", [say("Ready."), result(["$UUID"])]);
     await claude.idles(session, 1);
