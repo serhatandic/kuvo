@@ -35,6 +35,7 @@ Every session reads this file first (`AGENTS.md` and `GEMINI.md` link here). Rul
 - `docs/architecture/agent-accounts.md`: coding-agent sign-ins and accounts.
 - `docs/architecture/windows.md`: the Windows plan (WSL2 and native).
 - `docs/architecture/rust-box.md`: the box rewritten in Rust: shape, contract, switch-over and phase plan.
+- `docs/architecture/security.md`: what's public, who could attack it, what protects it, and the open gaps.
 - `docs/working-here.md`: how sessions work (reporting, the user away, subagents, handovers), designing UI, GitHub.
 - `docs/testing.md`: read before writing a test; how to run them, Linux (lokum) and Windows checks.
 - `docs/your-settings-pages.md`: adding a page to the desktop app's Your settings.

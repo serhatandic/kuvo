@@ -7,6 +7,7 @@ import { createServer, type Server } from 'node:http';
 import type { IncomingMessage } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { SetupLeases } from './leases.ts';
+import { addressGroup, PerHour } from './limits.ts';
 import type { Registrations } from './registrations.ts';
 
 export const SECRET_LENGTH = 32;
@@ -25,6 +26,16 @@ export const Close = { Malformed: 4000, BadSecret: 4001, Replaced: 4002, TooFast
 // and, when it didn't take it, why (Apple's reason, like "BadDeviceToken").
 export type PushSender = (registration: { token: string; environment: string; topic: string }, payload: object) => Promise<{ ok: boolean; gone?: boolean; wrongEnvironment?: boolean; reason?: string }>;
 
+// Who the relay turned away or cut off since they were last counted: past a limit, too many
+// connections, setups or registrations from one address, and devices taking in nothing or too
+// little of what waits for them.
+export interface Refusals {
+  connections: number;
+  setups: number;
+  registrations: number;
+  slow: number;
+}
+
 // How pushes went since they were last counted: by the relay's answer, and Apple's reasons for
 // those it refused. No tokens or addresses.
 export interface PushCounts {
@@ -42,12 +53,24 @@ export interface RelayOptions {
   push?: PushSender;
   // Messages a connection may send per second, on average; past that it's held back.
   messagesPerSecond?: number;
-  // Connections from one IP address at once.
+  // Connections from one IP address (an IPv6 network, by its /64) at once, and from everyone.
   connectionsPerAddress?: number;
+  maxConnections?: number;
   // What may wait to go out to a device before the senders to it are held back, and before
   // it's cut off as too slow to keep up.
   holdBytes?: number;
   dropBytes?: number;
+  // What may wait to go out to all devices together; past it, those with the most waiting are
+  // cut off.
+  waitingBytes?: number;
+  // New setups (their first lease) and new phones' push registrations one address may start in
+  // an hour. Computers on the relay's own host start setups freely.
+  setupsPerHour?: number;
+  registrationsPerHour?: number;
+  // How long an HTTP request (a lease, the health check, a WebSocket's upgrade) may take, and
+  // its headers.
+  requestTimeoutMs?: number;
+  headersTimeoutMs?: number;
   // Take the client's address from X-Forwarded-For (set when a proxy on this host ends TLS).
   trustProxy?: boolean;
   // How long a new connection has to say hello.
@@ -91,7 +114,7 @@ function clientAddress(request: IncomingMessage, trustProxy: boolean): string {
   return last || request.socket.remoteAddress || '?';
 }
 
-export function createRelay(options: RelayOptions): { server: Server; connections: () => number; pushCounts: () => PushCounts; close: () => Promise<void> } {
+export function createRelay(options: RelayOptions): { server: Server; connections: () => number; pushCounts: () => PushCounts; refusals: () => Refusals; close: () => Promise<void> } {
   const { registrations, push } = options;
   const log = options.log ?? (() => {});
   const fresh = (): PushCounts => ({ sent: 0, noPhone: 0, notAllowed: 0, refused: 0, reasons: {} });
@@ -101,8 +124,14 @@ export function createRelay(options: RelayOptions): { server: Server; connection
   // A phone sending a 10 MB file is ~220 messages at once, so the bucket holds a few such bursts.
   const rate = options.messagesPerSecond ?? 500;
   const perAddress = options.connectionsPerAddress ?? 64;
+  const connectionsAtMost = options.maxConnections ?? 10_000;
   const holdBytes = options.holdBytes ?? 2 * 1024 * 1024;
   const dropBytes = options.dropBytes ?? 8 * 1024 * 1024;
+  const waitingAtMost = options.waitingBytes ?? 96 * 1024 * 1024;
+  const setupsFrom = new PerHour(options.setupsPerHour ?? 20);
+  const registrationsFrom = new PerHour(options.registrationsPerHour ?? 20);
+  const noRefusals = (): Refusals => ({ connections: 0, setups: 0, registrations: 0, slow: 0 });
+  let refused = noRefusals();
   const devices = new Map<string, Device>();
   const fromAddress = new Map<string, number>();
   const listenersAtMost = options.listenersPerConnection ?? 1024;
@@ -124,20 +153,32 @@ export function createRelay(options: RelayOptions): { server: Server; connection
     const notice = Buffer.concat([Buffer.from([Kind.Left]), device.addressBytes, Buffer.from([why])]);
     for (const listener of device.heardFrom) {
       listener.sentTo.delete(device);
-      if (listener.socket.readyState === listener.socket.OPEN && devices.get(listener.address) === listener) listener.socket.send(notice);
+      if (listener.socket.readyState === listener.socket.OPEN && devices.get(listener.address) === listener) deliver(listener.socket, notice);
     }
     for (const target of device.sentTo) target.heardFrom.delete(device);
     device.heardFrom.clear();
     device.sentTo.clear();
   }
 
-  const server = createServer((request, response) => {
+  // HTTP requests are short: a slow one (a body or headers trickling in) is closed rather than
+  // kept for Node's five minutes. A WebSocket, once upgraded, isn't counted.
+  const requestTimeout = options.requestTimeoutMs ?? 15_000;
+  const server = createServer({
+    requestTimeout,
+    headersTimeout: Math.min(requestTimeout, options.headersTimeoutMs ?? 10_000),
+    connectionsCheckingInterval: Math.min(1000, requestTimeout / 3),
+  }, (request, response) => {
     if (request.url === '/health') {
       response.writeHead(200, { 'content-type': 'text/plain' }).end('ok');
     } else if (request.url === '/setup-lease' && options.leases) {
       const address = clientAddress(request, options.trustProxy === true).replace(/^::ffff:/, '');
       const relayHost = options.leaseRelayHostIPs?.includes(address) ?? false;
-      void options.leases.handle(request, response, relayHost).catch(() => {
+      const mayStart = () => {
+        if (relayHost || setupsFrom.take(address)) return true;
+        refused.setups += 1;
+        return false;
+      };
+      void options.leases.handle(request, response, relayHost, mayStart).catch(() => {
         log('Could not read or save a setup lease.');
         if (!response.headersSent) response.writeHead(503).end();
       });
@@ -152,14 +193,35 @@ export function createRelay(options: RelayOptions): { server: Server; connection
   // connection has its pong behind it, later than the next ping (#144).
   const pingInterval = options.pingIntervalMs ?? 30_000;
   const pingClock = options.pingClock ?? (() => performance.now());
-  const lastActivity = new WeakMap<WebSocket, number>();
-  const noteActivity = (socket: WebSocket) => lastActivity.set(socket, pingClock());
+  // Each connection's line: when it was last heard from, and what went out to it (`sent`, of
+  // which `out` had left the relay at the last check, and for how many checks that didn't move).
+  interface Line { heard: number; sent: number; out: number; stuck: number }
+  const lines = new WeakMap<WebSocket, Line>();
+  const noteActivity = (socket: WebSocket) => { const line = lines.get(socket); if (line) line.heard = pingClock(); };
+  const deliver = (socket: WebSocket, bytes: Buffer) => {
+    const line = lines.get(socket);
+    if (line) line.sent += bytes.length;
+    socket.send(bytes);
+  };
   const pinger = setInterval(() => {
     const now = pingClock();
     for (const socket of sockets.clients) {
+      const line = lines.get(socket);
+      if (!line) continue;
       // A single late pong or binary heartbeat is not a lost connection. Reading we have
       // paused ourselves is not missing activity, either.
-      if (!socket.isPaused && now - (lastActivity.get(socket) ?? now) >= 3 * pingInterval) {
+      if (!socket.isPaused && now - line.heard >= 3 * pingInterval) {
+        socket.terminate();
+        continue;
+      }
+      // What waits for it not moving at all, for three checks: it takes nothing in (gone without
+      // a word, or not reading), whether or not we hold back its reading.
+      const waiting = socket.bufferedAmount;
+      const out = line.sent - waiting;
+      line.stuck = waiting > 0 && out <= line.out ? line.stuck + 1 : 0;
+      line.out = out;
+      if (line.stuck >= 3) {
+        refused.slow += 1;
         socket.terminate();
         continue;
       }
@@ -184,6 +246,28 @@ export function createRelay(options: RelayOptions): { server: Server; connection
     return device.tokens < 1 || waiting;
   }
 
+  // Devices with a good deal waiting for them, so the total stays within the budget without
+  // adding up every connection on every send: past it, those with the most waiting go.
+  const backedUp = new Set<Device>();
+  function keepWithinBudget(target: Device) {
+    if (target.socket.readyState === target.socket.OPEN) backedUp.add(target);
+    let total = 0;
+    for (const device of backedUp) {
+      const waiting = device.socket.bufferedAmount;
+      if (waiting <= holdBytes / 4 || device.socket.readyState !== device.socket.OPEN) backedUp.delete(device);
+      else total += waiting;
+    }
+    while (total > waitingAtMost) {
+      let most: Device | undefined;
+      for (const device of backedUp) if (!most || device.socket.bufferedAmount > most.socket.bufferedAmount) most = device;
+      if (!most) return;
+      total -= most.socket.bufferedAmount;
+      backedUp.delete(most);
+      refused.slow += 1;
+      most.socket.terminate();
+    }
+  }
+
   function holdBack(device: Device) {
     if (device.held) return;
     device.socket.pause();
@@ -199,7 +283,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
   }
 
   sockets.on('connection', (socket, request) => {
-    const client = clientAddress(request, options.trustProxy ?? false);
+    const client = addressGroup(clientAddress(request, options.trustProxy ?? false));
     const count = (fromAddress.get(client) ?? 0) + 1;
     fromAddress.set(client, count);
     let counted = true;
@@ -209,11 +293,12 @@ export function createRelay(options: RelayOptions): { server: Server; connection
       const left = (fromAddress.get(client) ?? 1) - 1;
       if (left > 0) fromAddress.set(client, left); else fromAddress.delete(client);
     };
-    if (count > perAddress) {
+    if (count > perAddress || sockets.clients.size > connectionsAtMost) {
       uncount();
+      refused.connections += 1;
       return socket.close(Close.TooMany, 'too many connections');
     }
-    noteActivity(socket);
+    lines.set(socket, { heard: pingClock(), sent: 0, out: -Infinity, stuck: 0 });
     socket.on('pong', () => noteActivity(socket));
     let device: Device | undefined;
     const helloTimer = setTimeout(() => socket.close(Close.Malformed, 'hello first'), options.helloTimeoutMs ?? 10_000);
@@ -240,7 +325,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
         }
         device = { socket, address, addressBytes, tokens: rate * 2, refilled: Date.now(), heardFrom: new Set(), sentTo: new Set() };
         devices.set(address, device);
-        socket.send(Buffer.concat([Buffer.from([Kind.Hello]), addressBytes]));
+        deliver(socket, Buffer.concat([Buffer.from([Kind.Hello]), addressBytes]));
         return;
       }
 
@@ -267,25 +352,34 @@ export function createRelay(options: RelayOptions): { server: Server; connection
           const to = message.subarray(1, 1 + ADDRESS_LENGTH);
           const target = devices.get(base64url(to));
           if (target) {
-            target.socket.send(Buffer.concat([Buffer.from([Kind.Send]), from.addressBytes, message.subarray(1 + ADDRESS_LENGTH)]));
+            deliver(target.socket, Buffer.concat([Buffer.from([Kind.Send]), from.addressBytes, message.subarray(1 + ADDRESS_LENGTH)]));
             // Not to itself: a bridge sends itself one now and then to see it's still connected.
             if (target !== from) heard(from, target);
             const waiting = target.socket.bufferedAmount;
             if (waiting > dropBytes) {
               // What's waiting for it goes too: closing politely would keep it until sent.
               target.socket.terminate();
-            } else if (waiting > holdBytes) {
-              from.waitingOn = target;
-              holdBack(from);
+            } else {
+              if (waiting > holdBytes / 4) keepWithinBudget(target);
+              if (waiting > holdBytes) {
+                from.waitingOn = target;
+                holdBack(from);
+              }
             }
           } else {
-            socket.send(Buffer.concat([Buffer.from([Kind.Unreachable]), to]));
+            deliver(socket, Buffer.concat([Buffer.from([Kind.Unreachable]), to]));
           }
           return;
         }
         case Kind.Register: {
           let body: unknown;
           try { body = JSON.parse(message.subarray(1).toString('utf8')); } catch { return socket.close(Close.Malformed, 'bad registration'); }
+          // A phone not registered yet counts against its address's hour; past it, it isn't
+          // kept, and isn't told (an installed phone would only send it again).
+          if (!registrations.get(from.address) && !registrationsFrom.take(client)) {
+            refused.registrations += 1;
+            return;
+          }
           if (!registrations.set(from.address, body)) return socket.close(Close.Malformed, 'bad registration');
           return;
         }
@@ -304,6 +398,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
     socket.on('close', () => {
       clearTimeout(helloTimer);
       clearTimeout(device?.held);
+      if (device) backedUp.delete(device);
       uncount();
       // Still its address's connection (one replaced was dealt with as it was): gone.
       if (device && devices.get(device.address) === device) {
@@ -317,7 +412,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
   async function sendPush(from: Device, to: Buffer, payload: Buffer) {
     const answer = (status: number) => {
       counts[(['sent', 'noPhone', 'notAllowed', 'refused'] as const)[status]!] += 1;
-      if (from.socket.readyState === from.socket.OPEN) from.socket.send(Buffer.concat([Buffer.from([Kind.Pushed]), to, Buffer.from([status])]));
+      if (from.socket.readyState === from.socket.OPEN) deliver(from.socket, Buffer.concat([Buffer.from([Kind.Pushed]), to, Buffer.from([status])]));
     };
     const refused = (reason: string, environment: string) => {
       counts.reasons[reason] = (counts.reasons[reason] ?? 0) + 1;
@@ -368,6 +463,12 @@ export function createRelay(options: RelayOptions): { server: Server; connection
     pushCounts: () => {
       const taken = counts;
       counts = fresh();
+      return taken;
+    },
+    // Who was turned away or cut off since the last time this was asked.
+    refusals: () => {
+      const taken = refused;
+      refused = noRefusals();
       return taken;
     },
     close: async () => {

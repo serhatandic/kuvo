@@ -197,8 +197,11 @@ To restore: stop the service, decrypt the newest backup, put it in place of the 
 ```sh
 age -d -i key.txt kuvo-account-<time>.sqlite.age > account.sqlite
 docker compose stop account
-docker compose cp account.sqlite account:/data/account.sqlite   # and delete account.sqlite-wal and -shm there
+# Copied in as the container's own user (uid 1000), so the service can write it; the old WAL goes.
+docker compose run --rm --no-deps -v "$PWD/account.sqlite:/restore/account.sqlite:ro" --entrypoint sh account \
+  -c 'cp /restore/account.sqlite /data/account.sqlite && rm -f /data/account.sqlite-wal /data/account.sqlite-shm'
 docker compose start account
+rm account.sqlite
 ```
 
 ## The hardening, in four parts

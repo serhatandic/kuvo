@@ -48,7 +48,9 @@ the container's user (uid 1000), and its ID and team in `.env` (see `.env.exampl
 The deployment configuration points to `wss://kuvolink.porigam.com.tr/`, behind
 `/root/projects/edge-proxy` with no published port: `.env` adds
 `COMPOSE_FILE=docker-compose.yml:docker-compose.vps.yml`, and nginx reaches it on the
-`edge-kuvolink` network as `kuvolink-http:8790`.
+`edge-kuvolink` network as `kuvolink-http:8790`. `nginx/kuvo-link.conf` is that proxy's part:
+`link.kuvo.run` behind Cloudflare, accepting only Cloudflare, and the old name direct for older
+apps, both with per-route rate limits. The container is capped at one CPU and 512 MB.
 
 The deployment checkout at `/root/projects/kuvo-link` is a sparse checkout of
 `serhatandic/kuvo` on `main`, with only `relay/` checked out. Keep the server's existing
@@ -70,7 +72,16 @@ relay itself has paused is not expired; its activity window begins again when re
 A device sending faster than 500 messages a second on average, or faster than the device it
 sends to takes them in, is held back (the relay stops reading from it for a moment) rather
 than cut off; one that keeps on regardless is closed (4003). A device that takes nothing in
-while 8 MB waits for it is dropped. One address gets 64 connections at once (4005). A push
-registration lasts 90 days after the phone last sent it. A device is told once when a device it sent to leaves
+while 8 MB waits for it is dropped, and so is one where what waits for it hasn't moved at all
+for three checks (whether or not the relay holds back its reading). Everything waiting to go out,
+for all devices together, stays under 96 MB: past it, those with the most waiting are dropped first.
+
+One address gets 64 connections at once, and the relay 10,000 from everyone (4005). An IPv6
+address counts by its /64. One address may start 20 new setups (their first lease) and register
+20 new phones for pushes an hour; computers on the relay's own host start setups freely. The relay
+keeps at most 100,000 setups' leases (past that, a new setup gets 503) and 10,000 phones'
+registrations. An HTTP request must finish within 15 seconds, its headers within 10. A push
+registration lasts 90 days after the phone last sent it, and one that can't be saved stays in
+memory and is saved again a minute later. A device is told once when a device it sent to leaves
 (another connection took its address, or it closed); each connection keeps track of at most
 1,024 that sent to it and 256 it sent to, and past that those devices just aren't told.
