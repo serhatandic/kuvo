@@ -63,6 +63,22 @@ pub fn write_secret(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_atomic_through(path, bytes, &through)
 }
 
+/// `write_atomic` without flushing to the disk, for what matters only while the computer stays
+/// up: a restart of the box keeps it, a power cut may not.
+pub fn write_atomic_unflushed(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let replaced = (|| {
+        let folder = parent(path)?;
+        platform::private_dirs(folder)?;
+        let mut temp = tempfile::Builder::new()
+            .prefix(DRAFT_PREFIX)
+            .tempfile_in(folder)?;
+        platform::private_file(temp.as_file())?;
+        temp.write_all(bytes)?;
+        platform::replace(&temp.into_temp_path(), path)
+    })();
+    replaced.map_err(|error| at("replacing", path, error))
+}
+
 /// Atomically install a record only if no entry is already there.
 pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     publish(path, bytes, None, platform::publish_new).map_err(|error| at("publishing", path, error))
