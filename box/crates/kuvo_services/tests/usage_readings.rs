@@ -367,3 +367,71 @@ fn weekly_forecasts_keep_dense_samples_through_restart_and_reset_jitter() {
         Some(CardPrediction::Lasts)
     );
 }
+#[test]
+fn once_the_old_window_has_reset_its_next_is_taken_even_without_a_drop() {
+    // Hardly used before its reset: the next window reads about the same.
+    let mut trail = Trail::new(reading(START + 120 * MIN, 0.01, RESET)).unwrap();
+    assert_eq!(
+        trail.observe(reading(RESET + MIN, 0.0, RESET + 300 * MIN), &toggles()),
+        Some(vec![])
+    );
+    assert_eq!(trail.current.resets_at, Some(RESET + 300 * MIN));
+    assert_eq!(trail.current.used, 0.0);
+    // Last read early, and the next window used more by its first read.
+    let mut trail = Trail::new(reading(START + 10 * MIN, 0.4, RESET)).unwrap();
+    assert_eq!(
+        trail.observe(reading(RESET + 200 * MIN, 0.45, RESET + 300 * MIN), &toggles()),
+        Some(vec![])
+    );
+    assert_eq!(trail.current.resets_at, Some(RESET + 300 * MIN));
+    assert_eq!(trail.current.used, 0.45);
+    // Before the old reset, a later reset without a drop is still no new window.
+    let mut trail = Trail::new(reading(START + 120 * MIN, 0.5, RESET)).unwrap();
+    assert_eq!(
+        trail.observe(reading(START + 130 * MIN, 0.5, RESET + 130 * MIN), &toggles()),
+        None
+    );
+    assert_eq!(trail.current.resets_at, Some(RESET));
+}
+#[test]
+fn a_run_out_notice_and_the_card_tell_the_same_forecast() {
+    use kuvo_services::usage::readings::CardPrediction;
+    // At this pace it runs out half a minute before the reset.
+    let mut trail = Trail::new(reading(RESET - 60 * MIN, 0.405, RESET)).unwrap();
+    assert_eq!(
+        trail.observe(reading(RESET - 45 * MIN, 0.555, RESET), &toggles()),
+        Some(vec![])
+    );
+    assert_eq!(
+        trail.observe(reading(RESET - 30 * MIN, 0.705, RESET), &toggles()),
+        Some(vec![Milestone::CloseToRunningOut])
+    );
+    assert!(
+        matches!(
+            trail.card_prediction(RESET - 30 * MIN),
+            Some(CardPrediction::RunsOut { at }) if at < RESET && at >= RESET - 5 * MIN
+        ),
+        "{:?}",
+        trail.card_prediction(RESET - 30 * MIN)
+    );
+}
+#[test]
+fn a_pause_in_steady_use_does_not_warn_of_running_out_again() {
+    // Steep use, a pause, then steep again within the hour the pace is judged over: one warning.
+    let mut used = 0.10;
+    let mut trail = Trail::new(reading(RESET - 200 * MIN, used, RESET)).unwrap();
+    let mut warned = 0;
+    for step in 1..=20 {
+        let at = RESET - 200 * MIN + step * 5 * MIN;
+        if at <= RESET - 170 * MIN || at > RESET - 130 * MIN {
+            used += 0.05;
+        }
+        let fired = trail.observe(reading(at, used, RESET), &toggles()).unwrap();
+        warned += fired
+            .iter()
+            .filter(|m| **m == Milestone::CloseToRunningOut)
+            .count();
+    }
+    assert!(used > 0.7 && used < 0.9, "{used}");
+    assert_eq!(warned, 1);
+}
