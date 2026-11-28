@@ -4108,6 +4108,8 @@ fn dots_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
         ("dots1127-bots", "mixed", Area::Bots),
         ("dots1127-sessions", "mixed", Area::Sessions),
         ("dots1127-rings", "none", Area::Queue),
+        // New blue, waiting on you amber (#5104): the rail and the Bots list.
+        ("small1128-dots-bots", "mixed", Area::Bots),
     ];
     for (slug, marked, open) in cases {
         if !only.is_empty() && !only.iter().any(|wanted| wanted == slug || wanted == "dots1127") {

@@ -336,9 +336,12 @@ pub struct Colors {
     pub accent: Hsla,
     pub accent_hover: Hsla,
     pub accent_pressed: Hsla,
-    /// What waits on you, in words ("1 waiting on you"): the accent's hue, calmer, so it marks
-    /// what needs attention without outshouting the name above it.
+    /// What waits on you, in words ("1 waiting on you", "Waiting for you"): a warm amber, dark
+    /// enough to read as words, so it stands apart from the blue of what's merely new.
     pub attention: Hsla,
+    /// The dot for what waits on you (a question, a permission): the same amber, brighter, as a
+    /// mark. What's new and unopened is the accent's blue.
+    pub needs_you: Hsla,
     /// The accent, faint, behind selected text.
     pub selection: Hsla,
     /// The focus ring around a focused field.
@@ -430,7 +433,8 @@ impl Colors {
             accent: hex(0x0A7AFF),
             accent_hover: hex(0x086DE6),
             accent_pressed: hex(0x0761CC),
-            attention: hex(0x3466B2),
+            attention: hex(0x966000),
+            needs_you: hex(0xE09A06),
             selection: hexa(0x0A7AFF2E),
             focus_ring: hexa(0x0A7AFF66),
             inline_code: hex(0xF0F0F0),
@@ -500,7 +504,8 @@ impl Colors {
             accent: hex(0x2E8BFF),
             accent_hover: hex(0x4799FF),
             accent_pressed: hex(0x2479E0),
-            attention: hex(0x85AEE0),
+            attention: hex(0xE5AC45),
+            needs_you: hex(0xE5AC45),
             selection: hexa(0x2E8BFF47),
             focus_ring: hexa(0x2E8BFF73),
             inline_code: hex(0x2A2A2A),
@@ -731,12 +736,15 @@ mod tests {
             for fill in [colors.danger_fill, colors.danger_hover, colors.danger_pressed] {
                 assert!(contrast(colors.text_on_accent, fill) >= 4.5, "{fill:?}");
             }
-            // What waits on you reads as words (4.5:1) on every surface it's written on, and is
-            // calmer than the accent (less saturated).
+            // What waits on you reads as words (4.5:1) on every surface it's written on, its dot
+            // shows as a mark (2:1), and both are warm, told apart from the accent's blue.
             for surface in [colors.surface, colors.sidebar, colors.card, colors.background] {
                 assert!(contrast(colors.attention, surface) >= 4.5, "{surface:?}");
+                assert!(contrast(colors.needs_you, surface) >= 2.0, "{surface:?}");
             }
-            assert!(colors.attention.s < colors.accent.s);
+            for warm in [colors.attention, colors.needs_you] {
+                assert!(warm.h > 0.08 && warm.h < 0.14 && (warm.h - colors.accent.h).abs() > 0.3, "{warm:?}");
+            }
             // A selected row's wash is lighter than pressing one, yet still told apart from the
             // surface it's on and from a hovered row beside it, on the rail and in a sidebar.
             assert!(colors.hover.a < colors.selected.a && colors.selected.a < colors.pressed.a);
