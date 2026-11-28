@@ -130,6 +130,36 @@ pub(super) fn register(routes: &mut Registry, checks: Option<mpsc::Sender<Check>
     );
 }
 
+/// Try Again on a machine still joining (`kuvo/computers/joining/retry`): its next try at once.
+pub(super) fn register_joining(routes: &mut Registry, checks: Option<mpsc::Sender<Check>>) {
+    use kuvo_protocol::routes::post_kuvo_computers_joining_retry as joining;
+    routes.register_decoded::<joining::Spec, _, _, _>(
+        Access::DesktopOrPaired,
+        |body| {
+            serde_json::from_slice::<joining::Request>(body)
+                .ok()
+                .filter(|given| !given.id.is_empty() && given.id.len() <= 300)
+                .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Send the machine’s id."))
+        },
+        move |call| {
+            let checks = checks.clone();
+            async move {
+                let busy = || Refusal::new(StatusCode::CONFLICT, "Its try is already starting.");
+                let checks = checks.ok_or_else(busy)?;
+                let (answer, reply) = oneshot::channel();
+                checks
+                    .try_send(Check::JoiningRetry(call.body.id, answer))
+                    .map_err(|_| busy())?;
+                if reply.await.map_err(|_| busy())? {
+                    Ok(RouteReply::json::<202>(joining::Status202 {}))
+                } else {
+                    Err(Refusal::new(StatusCode::NOT_FOUND, "No machine is waiting to finish updating by that name."))
+                }
+            }
+        },
+    );
+}
+
 fn changed() -> Refusal {
     Refusal::new(StatusCode::CONFLICT, "The setup’s target version changed.")
 }

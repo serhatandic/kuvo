@@ -2,7 +2,7 @@
 // Each scenario uses freshly generated test signing keys and isolated local packs.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createHash, createHmac, generateKeyPairSync, sign } from "node:crypto";
+import { createHash, createHmac, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import fs from "node:fs";
@@ -15,7 +15,7 @@ import { gzipSync } from "node:zlib";
 
 import { boxBinary, boxCommand, isolatedEnv, launch, localRelay, openLine, readJSON, relayAddress, request, scratch, startBox, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { askFirst } from "./claude.mjs";
+import { askFirst, canUse, claudeEnvironment, headers, heldClaude, result, seedSession, stopFixtureHolders, stopPids, transcript } from "./claude.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import "./update-helper.mjs";
@@ -410,6 +410,153 @@ async function macHelperRelease(t, swift, renew = false) {
     await judge?.stop();
     if (keychainCreated) assert.equal(security("delete-keychain", keychain).status, 0);
   }
+}
+
+// A Claude turn waiting on its question carries on across a signed Rust-to-Rust switch, whichever
+// keeper runs the box: Kuvo Helper on a Mac (its stand-in, as above), the shell keeper on Linux, or
+// `kuvo-box keep` on native Windows (here on this system's own release folders).
+for (const keeper of ["helper", "shell", "rust"]) {
+  test(`a Claude turn waiting on its question carries on across a signed switch under ${{ helper: "Kuvo Helper", shell: "the shell keeper", rust: "kuvo-box keep" }[keeper]}`,
+    { timeout: releaseReturnMs + firstPreparationMs }, t => heldAcrossSwitch(t, keeper));
+}
+
+async function heldAcrossSwitch(t, keeper) {
+  const binary = boxBinary();
+  if (binary.typescript || process.platform !== "darwin") return t.skip("A signed switch of the native box, with the Mac's engine build.");
+  const { computer, relay } = await bench(t);
+  const here = await computer(`Held across a ${keeper} switch`);
+  const home = path.join(here.env.HOME, ".kuvo-code");
+  fs.renameSync(here.home, home);
+  const run = path.join(home, "run");
+  if (keeper === "helper") write(path.join(home, "box/kind"), "mac\n");
+  const current = "0.8.0", next = "0.8.1", engineVersion = "2.2.6";
+  const selected = `versions/${current}-222222222222/bin`;
+  const native = fs.readFileSync(binary.file);
+  const starter = fs.readFileSync(new URL("../../box/src/keeper/kuvo-start", import.meta.url), "utf8").replaceAll("@ENGINE@", engineVersion);
+  const setsid = fs.readFileSync(new URL("../../box/src/keeper/kuvo-setsid", import.meta.url));
+  const writeTree = (folder, version) => {
+    const files = { "bin/kuvo-box": native, "bin/box-version": Buffer.from(version + "\n"), "bin/kuvo-start": starter, "bin/kuvo-setsid": setsid };
+    for (const [name, bytes] of Object.entries(files)) write(path.join(folder, name), bytes, { mode: 0o700 });
+    fs.mkdirSync(path.join(folder, "bin/opencode-plugins"), { recursive: true });
+    write(path.join(folder, "box.json"), encode({ kuvo: "box/1", version, launch: "rust", engine: engineVersion,
+      files: Object.fromEntries(Object.entries(files).map(([file, bytes]) => [file, digest(bytes)])) }));
+  };
+  writeTree(path.join(home, path.dirname(selected)), current);
+  if (keeper === "rust") write(path.join(home, "active-release"), selected + "\n");
+  else fs.symlinkSync(selected, path.join(home, "bin"), "dir");
+  write(path.join(run, "engine.json"), encode({ ...here.engine.record, version: engineVersion }));
+  const release = path.join(here.env.HOME, "release"), tree = path.join(release, "tree");
+  writeTree(tree, next);
+  const tar = path.join(release, "signed.tar");
+  assert.equal(spawnSync("tar", ["cf", tar, "-C", tree, "box.json", "bin"], { timeout: 90000 }).status, 0);
+  const packBytes = gzipSync(fs.readFileSync(tar), { level: 1 });
+  const engine = await engineFeed(t, path.join(release, "engine"), undefined, { damageFirst: false });
+  const key = keypair();
+  let offered = false, checks = 0;
+  const feed = createServer((req, res) => {
+    if (req.url === "/boxes.json") { checks++; return offered ? res.end(signed) : res.writeHead(404).end(); }
+    if (req.url === "/next.tar.gz" && offered) return res.end(packBytes);
+    res.writeHead(404).end();
+  });
+  feed.listen(0, "127.0.0.1");
+  await once(feed, "listening");
+  t.after(() => { feed.close(); feed.closeAllConnections(); });
+  const url = `http://127.0.0.1:${feed.address().port}`;
+  const pack = { url: `${url}/next.tar.gz`, sha256: digest(packBytes) };
+  const signed = encode(envelope({ kuvo: "box/1", version: next, engine: engineVersion, spreads: true, launch: "rust", pack,
+    packs: { [target]: pack }, darwin: { [process.arch === "arm64" ? "aarch64" : "x86_64"]: engine.build } }, key));
+  const tools = path.join(here.env.HOME, "tools");
+  write(path.join(tools, "launchctl"), '#!/bin/sh\ntouch "$HOME/launchd-contacted"\nexit 1\n', { mode: 0o700 });
+  write(path.join(tools, "caffeinate"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  const claude = claudeEnvironment(binary, home, here.env, { turns: true });
+  const test = { KUVO_SANDBOX: "off", KUVO_TEST_PATH_ONLY: "1", PATH: `${tools}:${claude.PATH}`, KUVO_TEST_KEEP_ROUND: "1",
+    KUVO_TEST_RELAY: relay.url, KUVO_RELAY_URL: relay.url, KUVO_TEST_RELEASE_FEED: `${url}/boxes.json`,
+    KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_UNINSTALL_TOOLS: tools };
+  const env = { ...claude, ...test, HOME: here.env.HOME, KUVO_HOME: home };
+  // (What the shell keeper gives everything it starts, as a computer's installation has it.)
+  write(path.join(run, "launch.env"), Object.entries(test).map(([name, value]) => `${name}=${value}`).join("\n") + "\n");
+  const session = "ses_claude_held_switch", route = `kuvo/agents/api/session/${session}`;
+  seedSession(home, session);
+  const questions = [{ question: "Tea or coffee?", header: "Drink", options: [{ label: "Tea" }, { label: "Coffee" }], multiSelect: false }];
+  write(path.join(here.env.HOME, "claude-script.json"), JSON.stringify({ "ask me before the update": [
+    canUse("q1", "AskUserQuestion", { questions }, "toolu_q1"),
+    { reply: "q1", allow: [
+      { type: "assistant", message: { id: "m_after", role: "assistant", model: "opus", content: [{ type: "text", text: "After the answer." }] }, parent_tool_use_id: null, session_id: "$SESSION" },
+      result(["$UUID"]),
+    ] },
+  ] }));
+  const shell = path.join(home, "bin/kuvo-start");
+  const serve = path.join(run, "serve.json");
+  let started, judge, resident;
+  const residents = [];
+  const startHelper = () => {
+    const child = launch("/bin/sh", [shell, "serve"], env, home);
+    child.child.stdin.write(JSON.stringify({ password: "fixture-helper", renews: true }) + "\n");
+    return child;
+  };
+  const log = () => [started?.log(), judge?.log(), fs.existsSync(path.join(run, "serve.log")) ? fs.readFileSync(path.join(run, "serve.log"), "utf8").slice(-3000) : ""].join("\n");
+  const ready = earlier => until(async () => {
+    try {
+      const record = readJSON(serve);
+      if (record.pid === earlier) return false;
+      return (await request(record, "GET", "kuvo/info")).status === 200 && record;
+    } catch { return false; }
+  }, () => `no resident answered\n${log()}`, 30000);
+  try {
+    if (keeper === "helper") {
+      started = startHelper();
+      judge = launch("/bin/sh", [shell, "keep"], env, home);
+    } else if (keeper === "shell") {
+      judge = launch("/bin/sh", [shell, "keep"], env, home);
+    } else {
+      judge = boxCommand(binary, home, env, relay, ["keep"]);
+    }
+    const first = await ready();
+    residents.push(first.pid);
+    const asked = await request(first, "POST", route + "/prompt", { id: "msg_held_switch", text: "ask me before the update" }, headers);
+    assert.equal(asked.status, 200, asked.text);
+    const forms = async listener => (await request(listener, "GET", route + "/form", undefined, headers)).json?.data ?? [];
+    const [question] = await until(async () => { const open = await forms(first); return open.length && open; }, "the turn should be waiting on its question");
+    const held = await until(() => heldClaude(home, session), "Claude's holder should be recorded");
+    const state = path.join(run, "update.json");
+    await until(() => checks > 0 && fs.existsSync(state) && readJSON(state).round, "its first automatic check should finish");
+    offered = true;
+    const manual = await request(first, "POST", "kuvo/update", { now: true });
+    assert.equal(manual.status, 202, manual.text);
+    if (keeper === "rust") {
+      const nextTarget = `versions/${next}-${pack.sha256.slice(0, 12)}/bin`;
+      await until(() => fs.readFileSync(path.join(home, "active-release"), "utf8").trim() === nextTarget, () => `the switch should select ${next}\n${log()}`, releaseReturnMs);
+    } else {
+      await until(() => fs.readlinkSync(path.join(home, "bin")) === `versions/${next}-${pack.sha256.slice(0, 12)}/bin`, () => `the switch should select ${next}\n${log()}`, releaseReturnMs);
+    }
+    if (keeper === "helper") {
+      // What Kuvo Helper does when its server ends: it starts the selected one.
+      assert.equal((await started.exited).code, 0, log());
+      started = startHelper();
+    }
+    const second = await ready(first.pid);
+    residents.push(second.pid);
+    const kept = await until(() => { const record = heldClaude(home, session); return record?.generation > held.generation && record; },
+      () => `the new resident should take up Claude's holder\n${JSON.stringify(heldClaude(home, session))}\n${log()}`, 20000);
+    assert.deepEqual([kept.pid, kept.child], [held.pid, held.child]);
+    let seen;
+    const still = await until(async () => { seen = { forms: await forms(second), rows: await transcript(second, route) }; return seen.forms.find(form => form.id === question.id); },
+      () => `its question should still be waiting\n${JSON.stringify(seen).slice(0, 3000)}\n${log()}`, 60000);
+    const replied = await request(second, "POST", `${route}/form/${encodeURIComponent(still.id)}/reply`, { answer: { q0: "Tea" } }, headers);
+    assert.equal(replied.status, 200, replied.text);
+    const rows = await until(async () => { const all = await transcript(second, route); return all.at(-1)?.outcome === "succeeded" && all; },
+      () => `the turn should finish after its answer\n${log()}`, 20000);
+    assert.deepEqual(rows.filter(row => row.type === "idle").map(row => row.outcome), ["succeeded"]);
+    assert.ok(rows.some(row => row.type === "assistant" && row.content?.some(part => part.text === "After the answer.")));
+    resident = second;
+  } finally {
+    write(path.join(run, "off"), "");
+    await started?.stop();
+    await judge?.stop();
+    await stopPids(residents);
+    await stopFixtureHolders(home);
+  }
+  assert.ok(resident);
 }
 
 test("a headless computer has its installed version but no local Mac app registration", async t => {
@@ -4317,7 +4464,11 @@ if [ "\${1:-}" = box ] && [ ! -f "$HOME/.kuvo-code/run/keeper-start-refused" ]; 
 fi
 `);
   const returned = seedReleasedMachine(root, "v0.7.2", path.join(cache, "v0.7.2"));
-  const home = path.join(environment.HOME, ".kuvo-code");
+  // (Its update brings it into the main's setup too, which the main writes under its relay lease.)
+  const fleet = await bench(t);
+  const env = { KUVO_TEST_RELEASE_KEY: key.key };
+  const mac = await fleet.computer("main", binary, () => env);
+  const home = mac.home;
   const selected = `versions/${version}-${pack.sha256.slice(0, 12)}`;
   fs.cpSync(tree, path.join(home, selected), { recursive: true });
   fs.copyFileSync(path.join(media, "boxes.json"), path.join(home, selected, "boxes.json"));
@@ -4341,10 +4492,9 @@ exec /bin/sh -c "$command"
   });
   releaseFeed.listen(0, "127.0.0.1");
   await once(releaseFeed, "listening");
-  const env = { ...environment, KUVO_TEST_SSH: fake, KC_ONLINE: online,
-    KC_REACHED: reached, KC_REMOTE_HOME: returned.account, KUVO_TEST_RELEASE_KEY: key.key,
-    KUVO_TEST_RELEASE_FEED: `http://127.0.0.1:${releaseFeed.address().port}/boxes.json` };
-  const main = startBox({ binary, home, env, relay: { url: "ws://127.0.0.1:1" } });
+  const main = mac.start(binary, { KUVO_TEST_SSH: fake, KC_ONLINE: online,
+    KC_REACHED: reached, KC_REMOTE_HOME: returned.account,
+    KUVO_TEST_RELEASE_FEED: `http://127.0.0.1:${releaseFeed.address().port}/boxes.json` });
   let workers;
   try {
     assert.equal((await request(await main.ready(), "GET", "kuvo/info")).status, 200);
@@ -4398,6 +4548,308 @@ exec /bin/sh -c "$command"
       assert.equal(stopped.status, 0, stopped.stderr);
     }
   }
+});
+
+// A released Mac's own machines come along with its move: the signed released-machine update
+// that reaches each over SSH also makes it a member of the moved Mac's setup, by the trust it
+// already had in that Mac, keeping its own work. The main here is a moved Mac's: the main of its
+// own setup, with its installed release, machines.json and phone-link.json as the move leaves them.
+// A link's public key, from the private key it keeps (X25519, as the link's keys are).
+const linkPublic = raw => createPublicKey(createPrivateKey({
+  key: Buffer.concat([Buffer.from("302e020100300506032b656e04220420", "hex"), Buffer.from(raw, "base64url")]),
+  format: "der", type: "pkcs8",
+})).export({ format: "der", type: "spki" }).subarray(12).toString("base64url");
+
+async function broughtAlong(t, { tag = "v0.7.2", phone = false, online = true, trusted = false, live, stray = false } = {}) {
+  const binary = boxBinary();
+  const cache = process.env.KUVO_CONFORMANCE_RELEASED_MACHINES;
+  const programs = live === "v0.8.0-beta.1" ? process.env.KUVO_CONFORMANCE_RELEASED_BETA1
+    : live === "v0.7.2" ? process.env.KUVO_CONFORMANCE_RELEASED_ENGINE : "";
+  if (binary.typescript || process.platform !== "linux" || !cache || programs === undefined) {
+    t.skip("Supply the released machine fixture (and, live, its programs) for the Linux SSH installer.");
+    return undefined;
+  }
+  const root = fs.realpathSync(scratch());
+  // (Its machine stopped before its folder goes.)
+  const stops = [];
+  t.after(() => {
+    for (const stop of stops) stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const environment = isolatedEnv(root);
+  const key = keypair();
+  const { media, tree, version, pack, bytes } = await linuxInstallMedia(t, binary, root, key);
+  const returned = seedReleasedMachine(root, tag, path.join(cache, tag));
+  // (A 0.7.2 Mac with no phones never linked its machines: no link there.)
+  if (tag === "v0.7.2" && !phone) fs.rmSync(returned.link);
+  // (`trusted`: the beta.1 machine's Mac is this one: its link names this Mac's key, which the
+  // moved Mac's setup is led by.)
+  const macKey = Buffer.alloc(32, 9).toString("base64url");
+  if (trusted) {
+    const before = readJSON(returned.link);
+    write(returned.link, JSON.stringify(before).replaceAll(before.mac, linkPublic(macKey)));
+  }
+  const reached = path.join(root, "reached");
+  const reachable = path.join(root, "online");
+  // (What each SSH command was sent, in bytes, one line each.)
+  const sent = path.join(root, "sent");
+  if (online) write(reachable, "");
+  const fake = path.join(root, "ssh-fixture");
+  write(fake, `#!/bin/sh
+printf 'ssh\\n' >> "$KC_REACHED"
+[ -f "$KC_ONLINE" ] || exit 255
+for command do :; done
+export HOME="$KC_REMOTE_HOME"
+given=$(mktemp)
+cat >"$given"
+wc -c <"$given" | tr -d ' ' >> "$KC_SENT"
+/bin/sh -c "$command" <"$given"
+status=$?
+rm -f "$given"
+exit $status
+`, { mode: 0o700 });
+  const releaseFeed = createServer((request, response) => {
+    if (request.url !== "/boxes.json") return response.writeHead(404).end();
+    response.end(fs.readFileSync(path.join(media, "boxes.json")));
+  });
+  releaseFeed.listen(0, "127.0.0.1");
+  await once(releaseFeed, "listening");
+  stops.push(() => { releaseFeed.close(); releaseFeed.closeAllConnections(); });
+  const fleet = await bench(t);
+  const mac = await fleet.computer("mac", binary, () => ({
+    KUVO_TEST_SSH: fake, KC_ONLINE: reachable, KC_REACHED: reached, KC_SENT: sent, KC_REMOTE_HOME: returned.account,
+    KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_RELEASE_FEED: `http://127.0.0.1:${releaseFeed.address().port}/boxes.json`,
+  }));
+  if (trusted) {
+    write(path.join(mac.home, "run/link.json"), JSON.stringify({ phones: [], name: "mac", key: macKey,
+      secret: Buffer.alloc(32, 10).toString("base64url") }));
+  }
+  const selected = `versions/${version}-${pack.sha256.slice(0, 12)}`;
+  fs.cpSync(tree, path.join(mac.home, selected), { recursive: true });
+  fs.copyFileSync(path.join(media, "boxes.json"), path.join(mac.home, selected, "boxes.json"));
+  write(path.join(mac.home, selected, "pack"), bytes);
+  fs.symlinkSync(selected + "/bin", path.join(mac.home, "bin"));
+  write(path.join(mac.home, "machines.json"), encode([{ destination: "released-lab", identity: returned.identity }]));
+  if (phone) {
+    write(path.join(mac.home, "phone-link.json"), encode({
+      machines: { "released-lab": { name: "released-lab", key: linkPublic(returned.before.key), anotherMac: false } }, phones: [],
+    }));
+  }
+  stops.push(() => {
+    if (fs.lstatSync(path.join(returned.home, "bin"), { throwIfNoEntry: false })?.isSymbolicLink()) {
+      spawnSync("/bin/sh", [returned.legacyBin, "off"], {
+        cwd: returned.home, env: { ...environment, HOME: returned.account, TMPDIR: path.join(returned.account, "tmp") },
+        encoding: "utf8", timeout: 15000,
+      });
+    }
+  });
+  // The machine as its Mac left it when its app updated: running on its own.
+  let workers;
+  if (live === "v0.8.0-beta.1") workers = await startBeta1Workers(returned, programs, environment);
+  if (live === "v0.7.2") workers = await startReleasedWorkers(returned, programs, environment);
+  if (workers) stops.unshift(() => { workers.stop(); });
+  let unrelated;
+  if (stray) {
+    // A process the machine's record names that isn't the machine's: never touched.
+    unrelated = launch("/bin/sleep", ["300"], environment, returned.home);
+    write(path.join(returned.home, "run/box.pid"), String(unrelated.child.pid));
+    stops.unshift(() => { unrelated.child.kill("SIGTERM"); });
+  }
+  const main = mac.start();
+  const server = await main.ready();
+  const computers = async record => {
+    const listed = await request(record, "GET", "kuvo/computers");
+    assert.equal(listed.status, 200, listed.text);
+    return listed.json.computers;
+  };
+  const setupOf = async record => (await request(record, "GET", "kuvo/setup")).json;
+  const machine = () => {
+    try { return readJSON(path.join(returned.home, "run/serve.json")); } catch { return undefined; }
+  };
+  const sends = () => (fs.existsSync(sent) ? fs.readFileSync(sent, "utf8").trim().split("\n").map(Number) : [])
+    .filter(bytes => bytes > 100000).length;
+  const waitingOn = () => {
+    try { return readJSON(path.join(mac.home, "run/released-machines.json"))["released-lab"]; } catch { return undefined; }
+  };
+  return { main, server, returned, reachable, reached, computers, setupOf, machine, selected, workers, unrelated, sends, waitingOn };
+}
+
+const alive = pid => {
+  try { return !/^\S+ \(.*\) Z/.test(fs.readFileSync(`/proc/${pid}/stat`, "utf8")); } catch { return false; }
+};
+
+// A beta.1 machine's own processes, as its keeper starts them: its keeper loop, engine, agents
+// supervisor and bridge, from that release's programs.
+async function startBeta1Workers({ account, home }, programs, environment) {
+  fs.cpSync(path.join(programs, "bin"), path.join(home, "bin"), { recursive: true, force: true });
+  fs.cpSync(path.join(programs, "engine"), path.join(home, "engine"), { recursive: true });
+  for (const file of ["launch.env", "launch.notes"]) fs.copyFileSync(path.join(programs, "run", file), path.join(home, "run", file));
+  const env = { ...environment, HOME: account, TMPDIR: path.join(account, "tmp") };
+  const started = spawnSync("/bin/sh", [path.join(home, "bin/kuvo-start")], { cwd: account, env, encoding: "utf8", timeout: 30000 });
+  assert.equal(started.status, 0, started.stdout + started.stderr);
+  const pids = await until(() => {
+    try {
+      const keeper = Number(fs.readFileSync(path.join(home, "run/box.pid"), "utf8"));
+      const supervisor = Number(fs.readFileSync(path.join(home, "run/agents.pid"), "utf8"));
+      const engine = readJSON(path.join(home, "run/engine.json")).pid;
+      const bridge = readJSON(path.join(home, "run/bridge.json")).pid;
+      const all = { keeper, supervisor, engine, bridge };
+      return Object.values(all).every(alive) ? all : undefined;
+    } catch { return undefined; }
+  }, "the beta.1 machine's keeper should start its engine and agents bridge", 60000);
+  return {
+    pids,
+    // (Only these, the ones this started, and only while they run.)
+    stop() {
+      for (const pid of [pids.keeper, pids.supervisor, pids.bridge, pids.engine]) {
+        if (alive(pid)) try { process.kill(pid, "SIGTERM"); } catch {}
+      }
+    },
+  };
+}
+
+async function bothListed(scene) {
+  const { main, server, returned, computers, machine } = scene;
+  const record = await until(machine, () => `the machine should answer from its new keeper\n${main.log()}`, 90000);
+  let seen = [];
+  await until(async () => {
+    seen = [await computers(server), await computers(record).catch(error => error.message)];
+    return seen[0].length === 2 && seen[1].length === 2;
+  }, () => `both computers should list both\n${JSON.stringify(seen)}\n${main.log()}`, 60000);
+  const link = readJSON(returned.link);
+  assert.equal(link.setup.role, "member");
+  assert.equal(link.setup.id, (await scene.setupOf(server)).setup);
+  assert.equal(fs.readFileSync(path.join(returned.home, "workspace/notes"), "utf8"), "work kept on the released machine");
+  return { record, link };
+}
+
+test("a moved 0.7.2 Mac brings its SSH machine with no phone along: both linked and listed, its work kept", { timeout: 240000 }, async t => {
+  const scene = await broughtAlong(t);
+  if (!scene) return;
+  const { record } = await bothListed(scene);
+  const names = (await scene.computers(scene.server)).map(row => row.name ?? row.title);
+  assert.ok(names.some(name => /released-lab/.test(name ?? "")), JSON.stringify(names));
+  assert.equal(fs.readlinkSync(path.join(scene.returned.home, "bin")), scene.selected + "/bin");
+  assert.equal((await request(record, "GET", "kuvo/info")).status, 200);
+});
+
+test("a moved 0.7.2 Mac brings its phone-linked machine along once, by the key it knew", { timeout: 240000 }, async t => {
+  const scene = await broughtAlong(t, { phone: true });
+  if (!scene) return;
+  const { link } = await bothListed(scene);
+  assert.equal(link.key, scene.returned.before.key);
+  assert.equal(link.secret, scene.returned.before.secret);
+  const keys = (await scene.computers(scene.server)).map(row => row.key);
+  assert.equal(new Set(keys).size, 2, JSON.stringify(keys));
+  assert.ok(keys.includes(linkPublic(scene.returned.before.key)), JSON.stringify(keys));
+});
+
+test("a moved Mac's machine that was off is brought along when it's back, quietly until then", { timeout: 240000 }, async t => {
+  const scene = await broughtAlong(t, { online: false });
+  if (!scene) return;
+  await until(() => fs.existsSync(scene.reached), () => `the main should try the saved SSH address\n${scene.main.log()}`, 30000);
+  const listed = await request(scene.server, "GET", "kuvo/computers");
+  const unwelcome = /can.t (be )?reach|couldn.t be (read|checked)|released machine|fail/i;
+  for (const words of [listed.json.fleetUpdate?.title, listed.json.fleetUpdate?.detail,
+    ...listed.json.computers.flatMap(row => [row.title, row.fleetUpdate?.line?.words])]) {
+    assert.doesNotMatch(words ?? "", unwelcome, listed.text);
+  }
+  assert.equal(listed.json.computers.length, 1, listed.text);
+  write(scene.reachable, "");
+  await bothListed(scene);
+});
+
+test("a moved beta.1 Mac brings along its machine, which trusts that Mac", { timeout: 240000 }, async t => {
+  const scene = await broughtAlong(t, { tag: "v0.8.0-beta.1", trusted: true });
+  if (!scene) return;
+  const before = readJSON(scene.returned.link);
+  const { link } = await bothListed(scene);
+  assert.equal(link.key, before.key);
+});
+
+test("a running beta.1 machine has its own processes stopped and is updated and brought along in one go", { timeout: 300000 }, async t => {
+  const scene = await broughtAlong(t, { tag: "v0.8.0-beta.1", trusted: true, live: "v0.8.0-beta.1" });
+  if (!scene) return;
+  await bothListed(scene);
+  for (const [name, pid] of Object.entries(scene.workers.pids)) assert.equal(alive(pid), false, `the beta.1 ${name} should have stopped`);
+  assert.equal(scene.sends(), 1, "the media went once");
+  assert.equal(scene.waitingOn(), undefined);
+});
+
+test("a running 0.7.2 machine has its own processes stopped and is updated and brought along in one go", { timeout: 300000 }, async t => {
+  const scene = await broughtAlong(t, { phone: true, live: "v0.7.2" });
+  if (!scene) return;
+  await bothListed(scene);
+  const { engine, oldLink, supervisor, bridgePid } = scene.workers;
+  for (const pid of [engine.child.pid, oldLink.child.pid, supervisor.child.pid, bridgePid]) assert.equal(alive(pid), false);
+  assert.equal(scene.sends(), 1, "the media went once");
+  assert.equal(scene.waitingOn(), undefined);
+});
+
+test("a released machine's install that can't finish backs off, keeps its media, says why, and never touches a process outside that home", { timeout: 300000 }, async t => {
+  const scene = await broughtAlong(t, { stray: true });
+  if (!scene) return;
+  const tries = [];
+  await until(() => {
+    const waits = scene.waitingOn();
+    if (waits && tries.at(-1)?.tries !== waits.tries) tries.push(waits);
+    return tries.length >= 3;
+  }, () => `the main should keep trying, waiting longer each time\n${JSON.stringify(tries)}\n${scene.main.log()}`, 120000);
+  assert.equal(tries.at(-1).state, "waiting");
+  assert.match(tries.at(-1).reason, /still running/i);
+  assert.ok(tries[2].next - tries[1].next > tries[1].next - tries[0].next, JSON.stringify(tries));
+  assert.ok(alive(scene.unrelated.child.pid), "a process outside that home is never stopped");
+  assert.equal(scene.sends(), 1, "the media went once, however many tries");
+  assert.equal((await scene.computers(scene.server)).length, 1);
+  // The computers list carries it as still joining, with one typed state, beside its computers.
+  const listed = await request(scene.server, "GET", "kuvo/computers");
+  assert.equal(listed.json.joining?.length, 1, listed.text);
+  const [joining] = listed.json.joining;
+  assert.equal(joining.id, "released-lab");
+  assert.equal(joining.kind, "machine");
+  assert.deepEqual({ ...joining.joining, since: typeof joining.joining.since },
+    { state: "waiting", reason: "busy", since: "number" });
+  assert.ok(Math.abs(joining.joining.since - tries[0].since) < 1000, listed.text);
+  assert.deepEqual(joining.actions, []);
+  assert.ok(!listed.json.computers.some(row => row.id === "released-lab"));
+  // Try Again: its next try at once, long before its wait was up.
+  const retry = (id, headers = { "x-kuvo-from": "mac" }) =>
+    request(scene.server, "POST", "kuvo/computers/joining/retry", { id }, headers);
+  assert.equal((await retry("released-lab", {})).status, 403, "only this computer's app tries again");
+  const unknown = await retry("elsewhere");
+  assert.equal(unknown.status, 404, unknown.text);
+  const waited = scene.waitingOn();
+  const again = await retry("released-lab");
+  assert.equal(again.status, 202, again.text);
+  await until(() => scene.waitingOn()?.tries > waited.tries,
+    () => `Try Again should try at once\n${JSON.stringify(scene.waitingOn())}`, 15000);
+  assert.ok(Date.now() < waited.next, `tried again before its wait was up: ${JSON.stringify(waited)}`);
+  assert.equal(scene.sends(), 1, "Try Again sends no media again");
+  // Once nothing of another's runs there, the next try finishes, from the media it kept.
+  scene.unrelated.child.kill("SIGTERM");
+  await scene.unrelated.exited;
+  fs.rmSync(path.join(scene.returned.home, "run/box.pid"));
+  await bothListed(scene);
+  assert.equal(scene.sends(), 1);
+  // (The round that finished it says so as it ends.)
+  await until(() => scene.waitingOn() === undefined, () => JSON.stringify(scene.waitingOn()), 30000);
+  assert.equal((await request(scene.server, "GET", "kuvo/computers")).json.joining, undefined);
+  assert.equal(fs.existsSync(path.join(scene.returned.home, "updates/install/media")), false);
+});
+
+test("a machine that trusts another Mac is updated but not brought into this Mac's setup", { timeout: 240000 }, async t => {
+  const scene = await broughtAlong(t, { tag: "v0.8.0-beta.1" });
+  if (!scene) return;
+  const before = readJSON(scene.returned.link);
+  assert.ok(before.mac || before.macs?.length, "the beta.1 machine trusts its own Mac");
+  const record = await until(scene.machine, () => `the machine should answer from its new keeper\n${scene.main.log()}`, 90000);
+  assert.equal((await request(record, "GET", "kuvo/info")).status, 200);
+  // Rounds after its update find nothing more to do there.
+  await new Promise(resolve => setTimeout(resolve, 5000));
+  assert.equal((await scene.computers(scene.server)).length, 1);
+  const link = readJSON(scene.returned.link);
+  assert.notEqual(link.setup?.id, (await scene.setupOf(scene.server)).setup);
+  assert.equal(link.key, before.key);
 });
 
 function macInstallerBundle(profile, identifier) {
@@ -4467,6 +4919,27 @@ test("the Mac installer preserves a machine and the earlier app's home", t => {
   assert.equal(fs.readFileSync(path.join(home, "workspace/notes"), "utf8"), "machine's own work");
   assert.equal(fs.readFileSync(path.join(legacy, "Chats/c1/notes.md"), "utf8"), "the earlier app's work");
   assert.deepEqual(fs.readdirSync(home).sort(), ["bin", "box", "engine", "workspace"]);
+});
+
+test("a release that starts Rust is never installed from its compatibility pack, even without its installer program", t => {
+  if (process.platform === "win32") return t.skip("kuvo-install is the Mac and Linux installer.");
+  const { env, key, release, body } = box(t);
+  const bundle = process.platform === "darwin" ? macInstallerBundle(env.HOME, "run.kuvo.code.media-fixture") : undefined;
+  const home = path.join(env.HOME, ".kuvo-code");
+  write(path.join(release, `box-${body.version}.tar.gz`), "pack");
+  write(path.join(release, "boxes.json"), encode(envelope({ ...body, launch: "rust", packs: { [target]: body.pack } }, key)));
+  const entry = path.join(release, "kuvo-install");
+  fs.copyFileSync(new URL("../../box/src/install/kuvo-install", import.meta.url), entry);
+  for (const verb of ["status", "new", "move"]) {
+    const run = spawnSync("/bin/sh", [entry, verb, ...(bundle ? ["--app", bundle] : [])], {
+      cwd: env.HOME, env: { ...env, KUVO_TEST_RELEASE_KEY: key.key }, encoding: "utf8", timeout: 15000,
+    });
+    assert.ifError(run.error);
+    assert.equal(run.status, 1, verb);
+    assert.deepEqual(JSON.parse(run.stdout.trim().split("\n").at(-1)),
+      { result: "failed", message: "This copy of Kuvo is damaged. Download it again, then try again." }, verb);
+    assert.equal(fs.existsSync(home), false, verb);
+  }
 });
 
 function macInstallerRequest({ binary, env, release }, bundle, verb) {
@@ -5051,6 +5524,8 @@ esac
       const release = path.join(home, selected, "..");
       assert.equal(readJSON(path.join(release, "box.json")).launch, "rust");
       assert.deepEqual(readJSON(path.join(release, "boxes.json")), readJSON(path.join(media, "boxes.json")));
+      // As complete as an update's: its machines take this pack from it.
+      assert.deepEqual(fs.readFileSync(path.join(release, "pack")), bytes);
     };
     if (tag === "v0.7.2") {
       const fresh = path.join(root, "fresh");

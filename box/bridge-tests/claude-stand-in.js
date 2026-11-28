@@ -77,8 +77,12 @@ if (args[0] === "auth") {
 if (!args.includes("stream-json")) process.exit(1);
 const models = ${JSON.stringify(models)};
 let backgroundTasks = [];
+// What it asked the box and hasn't heard back about: an initialize (a box taking it up again) is
+// told them, as Claude Code tells it its pending permission requests.
+const open = new Map();
 const send = message => {
   if (message.type === "system" && message.subtype === "background_tasks_changed") backgroundTasks = message.tasks ?? [];
+  if (message.type === "control_request" && message.request?.subtype === "can_use_tool") open.set(message.request_id, message);
   process.stdout.write(JSON.stringify(message) + "\\n");
 };
 const answer = (request_id, said) => send({ type: "control_response", response: { request_id, ...said } });
@@ -198,6 +202,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   let message;
   try { message = JSON.parse(line); } catch { return; }
   hear(message);
+  if (message.type === "control_response") open.delete(message.response?.request_id);
   const waiter = waiting.findIndex(each => each.test(message));
   if (waiter >= 0 && message.type !== "control_request") return waiting.splice(waiter, 1)[0].resolve(message);
   if (waiter >= 0) waiting.splice(waiter, 1)[0].resolve(message);
@@ -239,7 +244,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
       const wait = () => fs.existsSync(go) ? reply() : setTimeout(wait, 20);
       return wait();
     }
-    answer(message.request_id, { subtype: "success", pending_permission_requests: [], response: { models, commands: [], agents: [], output_style: "default", available_output_styles: ["default"], account: {} } });
+    answer(message.request_id, { subtype: "success", pending_permission_requests: [...open.values()], response: { models, commands: [], agents: [], output_style: "default", available_output_styles: ["default"], account: {} } });
     if (scriptedTurns && held) {
       say("After the switch.");
       finish(held);

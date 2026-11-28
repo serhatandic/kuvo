@@ -172,6 +172,40 @@ impl SetupHandle {
         decision.await.is_ok_and(|result| result.is_ok())
     }
 
+    /// Whether this computer can bring its released machines into its setup now: the main,
+    /// writing its setup under its relay lease.
+    pub async fn may_bring_machines(&self) -> bool {
+        self.request_command(Command::SshAdmission(edits::Submitter::Computer))
+            .await
+            .is_ok_and(|answer| answer.status == 200)
+    }
+
+    /// Bring a released Mac's own machine into this setup (`installer::brought`), as its signed
+    /// released-machine update reaches it: the signed roster and relay it adopts, or why not.
+    pub async fn bring_machine(
+        &self,
+        destination: &str,
+        identity: &str,
+        computer: crate::BroughtComputer,
+    ) -> Result<crate::installer::brought::Brought, String> {
+        let answer = self
+            .request_command(Command::BringMachine {
+                destination: destination.into(),
+                identity: identity.into(),
+                computer,
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+        match answer.status {
+            200 => serde_json::from_value(answer.value).map_err(|error| error.to_string()),
+            403 => Ok(crate::installer::brought::Brought::Stays),
+            _ => Err(answer.value["message"]
+                .as_str()
+                .unwrap_or("The machine couldn't be brought along now.")
+                .to_owned()),
+        }
+    }
+
     /// Settings and setup-wide installations changed. Followers compare the part they use.
     pub async fn changed(&mut self) -> bool {
         self.views.changed().await.is_ok()
@@ -259,7 +293,11 @@ impl SetupHandle {
                 kuvo_peers::manage::SshFacts { saved, uninstalling }
             });
         }
-        kuvo_peers::manage::Listing { wipe_pending, manage }
+        kuvo_peers::manage::Listing {
+            wipe_pending,
+            manage,
+            joining: joining(&self.files),
+        }
     }
 
     pub async fn phone_activity(&self) {
@@ -459,6 +497,11 @@ pub(crate) enum Command {
         identity: String,
         distro: Option<String>,
         by: edits::Submitter,
+    },
+    BringMachine {
+        destination: String,
+        identity: String,
+        computer: crate::BroughtComputer,
     },
     BackupMatch {
         source: crate::backup::Source,
@@ -842,6 +885,11 @@ impl Owner {
                 self.keep_ssh_address(key, invite, destination, identity, distro, by)
                     .await
             }
+            Command::BringMachine {
+                destination,
+                identity,
+                computer,
+            } => self.bring_machine(&destination, &identity, computer).await,
             Command::ReadEdit(target) => {
                 let setup = self.link.setup()?;
                 let stale = setup.role == Role::Member && !self.lease.holds(&self.link);
@@ -1068,3 +1116,27 @@ fn with_receipt(mut value: Value, receipt: crate::Receipt) -> Value {
 #[cfg(test)]
 #[path = "actor/supervision_tests.rs"]
 mod supervision_tests;
+
+/// The released machines this box is waiting on to finish updating (`run/released-machines.json`,
+/// the update worker's record), as the computers list carries them.
+fn joining(
+    files: &Files,
+) -> Vec<(String, kuvo_protocol::routes::types::GetKuvoComputersStatus200ComputersItemJoining)> {
+    use kuvo_protocol::routes::types::{
+        GetKuvoComputersStatus200ComputersItemJoining as Joining,
+        GetKuvoComputersStatus200ComputersItemJoiningReason2 as Reason,
+        GetKuvoComputersStatus200ComputersItemJoiningState as State,
+    };
+    let Ok(Some(record)) = files.read::<serde_json::Map<String, Value>>("run/released-machines.json") else {
+        return Vec::new();
+    };
+    record
+        .into_iter()
+        .filter(|(_, waits)| waits["state"] == "waiting")
+        .map(|(id, waits)| {
+            let reason = if waits["code"] == "busy" { Reason::Busy } else { Reason::Failed };
+            let since = waits["since"].as_i64().unwrap_or_default();
+            (id, Joining { reason, since: since.into(), state: State::Waiting })
+        })
+        .collect()
+}

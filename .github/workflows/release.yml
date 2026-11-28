@@ -492,6 +492,8 @@ jobs:
             esac
             env -u BOX_SOURCES -u ENGINE_CHECK ./scripts/box-release.sh "${args[@]}"
             cp "$folder/box-$VERSION-$target.tar.gz" "$RUNNER_TEMP/rust-release/"
+            # (The Mac's installer program, which kuvo-install hands making and moving to.)
+            if [[ "$target" == aarch64-apple-darwin ]]; then cp "$folder/kuvo-install-bin" "$RUNNER_TEMP/rust-release/"; fi
           done
 
       - name: Sign the Rust box release manifest

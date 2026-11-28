@@ -227,6 +227,15 @@ message waiting behind a turn whose agent won't go on with it is kept for
 the next resident and marked steered. So is one sent while the resident
 makes way. The next resident sends them once, in order, as it starts.
 
+A resident knows it makes way, rather than stopping for good, from one signal
+whichever keeper runs it (Kuvo Helper on a Mac, the shell keeper on Linux,
+`kuvo-box keep` on native Windows): `run/next-resident.json` names it,
+written by the step that starts the switch (the shell keeper's switch, or the
+Rust keeper's stop for a switch or a rollback) before it begins to stop.
+Turned off, paused or stopped here, or a Rust keeper stopping it for good,
+always wins. A case holds a Claude turn on its question across a signed
+switch under each of the three keepers.
+
 The next resident takes up its agents' turns before anything else starts.
 Each turn runs as a turn of the message that began it, if that turn is still
 the conversation's last, still open, and on the same agent. Otherwise the

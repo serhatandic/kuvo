@@ -93,7 +93,9 @@ function peerProgress(target: FleetTarget, facts: ToldComputer | undefined, away
   const ref = sha256 ? { version, sha256 } : undefined;
   const told = facts?.fleetUpdate;
   const saidSwitching = told?.state === "updating" && told.stage === "switching" && told.target === version;
-  const wasReady = sameRelease(facts?.staged, ref) || saidSwitching;
+  // (Going on to Rust: one ready with this release's compatibility pack is as far on.)
+  const staged = sameRelease(facts?.staged, ref) || !!target.compatibility && sameRelease(facts?.staged, { version, sha256: target.compatibility });
+  const wasReady = staged || saidSwitching;
   const switching: FleetUpdate = { ...progress, state: "updating", stage: "switching" };
   if (away && (!facts || !(awayFor < QUIET_GRACE))) return !upToDate && wasReady && awayFor < SWITCH_GRACE ? switching : { ...progress, state: "off" };
   if (upToDate) return { ...progress, state: "up-to-date" };
@@ -101,7 +103,7 @@ function peerProgress(target: FleetTarget, facts: ToldComputer | undefined, away
   const cannot = facts?.cannot;
   if (cannot && sameRelease(cannot, ref))
     return { ...progress, state: "cannot", reason: cannot.reason, fixable: cannot.fixable, canRetry: cannot.fixable };
-  if (sameRelease(facts?.staged, ref)) return { ...progress, state: "ready" };
+  if (staged) return { ...progress, state: "ready" };
   // (How far it said it is in getting this release ready.)
   const fill = told?.state === "getting-ready" && told.target === version && typeof told.fill === "number" && Number.isFinite(told.fill) ? clamped(told.fill) : undefined;
   return { ...progress, state: "getting-ready", ...(fill !== undefined ? { fill } : {}) };

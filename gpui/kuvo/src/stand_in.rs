@@ -1192,6 +1192,11 @@ impl StandIn {
         self.state().groups.down = !readable;
     }
 
+    /// `group`'s bots are `members`, in that order (those it has as bots; others left out).
+    pub fn set_group_members(&self, group: &str, members: &[&str]) {
+        self.state().groups.set_members(group, members);
+    }
+
     /// `bot` says `text` in `group`, ending its turn (a reply come in), as followers hear it.
     pub fn group_says(&self, group: &str, bot: &str, text: &str) {
         let mut state = self.state();

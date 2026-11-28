@@ -467,9 +467,14 @@ export const LISTED_COMPUTER = object({
   // (This Mac's own row: Kuvo here runs this version, newer than the desktop app that opened with
   // it, which checks for its own update then.)
   "appCheck?": string,
+  // A machine still joining (in `joining`): a released one waiting to finish its update, why
+  // (`busy`, another installation change or its own processes in the way; `failed`), and since when.
+  "joining?": object({ state: words("waiting"), reason: words("busy", "failed"), since: number }),
 });
 const WIPE_NEXT_ACTION = words("choose-export", "revise-export", "cancel-wipe");
 export const COMPUTERS = object({ "fleetUpdate?": FLEET_SUMMARY,
+  // Machines this box is bringing in that aren't among `computers` yet, each with its `joining`.
+  "joining?": list(LISTED_COMPUTER),
   "wipePending?": list(object({ key: string, name: string, operation: string, "error?": string, "nextAction?": WIPE_NEXT_ACTION, "unresolved?": list(string) })),
   computers: list(LISTED_COMPUTER) });
 export type ListedComputer = Infer<typeof LISTED_COMPUTER>;
@@ -599,6 +604,8 @@ export const BOX_ROUTES: RouteShape[] = [
   { route: "POST kuvo/computers/:key/uninstall", feature: "computers.add", answers: { 202: object({ try: ADD_TRY }), ...ADD_ANSWERS } },
   // Try Again on a row of the setup's update; with another computer's `key`, passed on to it by mail.
   { route: "POST kuvo/update/retry", feature: "update.fleet", body: object({ target: string, "targetSha256?": string, "key?": string }), answers: { 202: FLEET_UPDATE, 400: object({ message: string }), 404: object({ message: string }), 409: object({ message: string }), 503: object({ message: string }) } },
+  // Try Again on a machine still joining (`joining`, by its `id`): its next try at once.
+  { route: "POST kuvo/computers/joining/retry", feature: "update.fleet", body: object({ id: string }), answers: { 202: NOTHING, 400: object({ message: string }), 404: object({ message: string }), 409: object({ message: string }) } },
   // Update Now on a machine this box set up over SSH: its Kuvo brought up to this box's at once.
   { route: "POST kuvo/computers/:key/update", feature: "computers.update", answers: { 202: object({ try: ADD_TRY }), ...ADD_ANSWERS } },
   // Your computers as one list, from any box: this one first, then its peers, with reach and actions.
