@@ -6,6 +6,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A plan's usage comes back after it resets even when it was hardly used before, instead of staying at its old reading; a "will run out" notice and the usage card always tell the same forecast; and a short pause in heavy use no longer brings the same warning again.
+- Starting a coding agent's sign-in that can't begin says why, such as Antigravity's agy not being installed yet, instead of "The sign-in couldn't be started".
+- A session whose folder was deleted says so ("This session's folder … no longer exists") instead of failing with an error about Kuvo's own files.
 - Signing a coding agent in or out in a terminal (`codex login`, say) shows in Kuvo within a second or so, with its models and usage, without restarting anything. A turn under way finishes first; the next one uses the new sign-in.
 - Undo snapshots are about twice as fast on a Mac.
 - Adding a computer over SSH works when it runs another system than this one, a Windows PC or an Intel Linux machine from a Mac, say. Kuvo gets that system's files from the same release, checks them, and keeps them for the next computer like it, so a second one adds even offline.

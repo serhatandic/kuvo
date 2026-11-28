@@ -140,8 +140,11 @@ pub(super) async fn start(side: &Side<'_>, integration: &str, body: &Value, aske
         }
     }
     let base = format!("api/integration/{}/connect/oauth", segment(integration));
+    // (A coding agent's refusal is ours, in plain words, and says what to do, such as installing
+    // its program first: it's kept. OpenCode's own words aren't for you.)
     let started = side.call(Method::POST, &base, Some(&asked), START).await.map_err(|refusal| match refusal.status() {
         StatusCode::GATEWAY_TIMEOUT => refusal,
+        status if side.agents() && status.is_client_error() => refusal,
         status => refused(status, "The sign-in couldn’t be started. Try again."),
     })?;
     let Some(mut started) = started.get("data").and_then(Value::as_object).cloned() else {
