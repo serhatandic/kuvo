@@ -137,6 +137,7 @@ fi
 if [ "$SYSTEM" = linux ] && [ -x "$D/kuvo-install-bin" ]; then
     case "$VERB" in
         status | new | move) exec "$D/kuvo-install-bin" install-linux "$VERB" "$D" "$ROOT" ;;
+        join) printf '%s\n' "$JOIN_CODE" | "$D/kuvo-install-bin" install-linux join "$D" "$ROOT"; exit $? ;;
     esac
 fi
 

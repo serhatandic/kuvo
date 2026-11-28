@@ -1,17 +1,17 @@
 //! Task Scheduler owns the native keeper's lifetime, independently of sshd.
 
-use crate::{Release, SELECTOR, readiness};
+use crate::readiness;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use kuvo_os::{
     platform::{Environment, windows_conventional_path},
     process::{ProcessIdentity, ProcessState},
     windows::{private_home, system_directory, user_sid},
 };
-use kuvo_store::{files, home::Home, locks};
+use kuvo_store::{files, home::Home};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{self, Read as _},
+    io,
     os::windows::{ffi::OsStrExt as _, process::CommandExt as _},
     path::{Path, PathBuf},
     process::Command,
@@ -207,8 +207,19 @@ pub fn stage_local_release(home: &Path, executable: &Path) -> io::Result<()> {
     let target = bin.join("kuvo-box.exe");
     if !target.try_exists()? {
         stage_file(executable, &target)?;
+        // The release record that names it, beside bin as in its pack.
+        if let Some(record) = release_record(executable)
+            && record.try_exists()?
+        {
+            files::write_secret(&home.join("box.json"), &fs::read(record)?)?;
+        }
     }
     Ok(())
+}
+
+/// The record of the release a program came from: `<release>/box.json` for `<release>/bin/<it>`.
+pub fn release_record(program: &Path) -> Option<PathBuf> {
+    Some(program.parent()?.parent()?.join("box.json"))
 }
 
 fn stage_file(from: &Path, to: &Path) -> io::Result<()> {
@@ -221,47 +232,8 @@ fn stage_file(from: &Path, to: &Path) -> io::Result<()> {
     files::write_generated_new(to, |writer| io::copy(&mut reader, writer).map(drop))
 }
 
-/// Put the SSH-installed bytes into the keeper's normal selector layout.
-/// Published release packs and subsequent switches use the same layout.
-pub fn prepare_first_release(home: &Path, version: &str) -> io::Result<()> {
-    let run = home.join("run");
-    files::create_private_dirs(&run)?;
-    let _lock = locks::try_file_lock(&run.join(".keeper-selection.lock"))?;
-    let selector = home.join(SELECTOR);
-    if Release::read(&selector)?.is_some() {
-        return Ok(());
-    }
-    let stable = home.join("bin");
-    let program = stable.join("kuvo-box.exe");
-    let mut reader = io::BufReader::new(fs::File::open(&program)?);
-    let mut digest = Sha256::new();
-    let mut buffer = [0; 64 * 1024];
-    loop {
-        let read = reader.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        digest.update(&buffer[..read]);
-    }
-    let release: Release = format!(
-        "versions/{version}-{}/bin",
-        hex::encode(&digest.finalize()[..6])
-    )
-    .parse()?;
-    let folder = release.folder(home);
-    let bin = folder.join("bin");
-    files::create_private_dirs(&bin)?;
-    for name in ["kuvo-box.exe", "libunwind.dll"] {
-        let source = stable.join(name);
-        if name == "kuvo-box.exe" || source.try_exists()? {
-            let target = bin.join(name);
-            files::write_generated(&target, |writer| {
-                io::copy(&mut fs::File::open(source)?, writer).map(drop)
-            })?;
-        }
-    }
-    let manifest = serde_json::json!({"kuvo": "box/1", "version": version, "launch": "rust"});
-    files::write_secret(&folder.join("box.json"), &serde_json::to_vec(&manifest)?)?;
-    release.validate(home)?;
-    release.write(&selector)
+/// Put the SSH-installed bytes into the keeper's normal selector layout, named by their
+/// release's record. Published release packs and subsequent switches use the same layout.
+pub fn prepare_first_release(home: &Path) -> io::Result<()> {
+    crate::staging::select_first_release(home, &["libunwind.dll"])
 }

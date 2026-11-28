@@ -133,6 +133,14 @@ impl Candidate {
         Ok(Some(bridge))
     }
 
+    /// The TypeScript bridge an update on `target` keeps: only where it runs, as the bridge's
+    /// manifest says (native Windows never ran TypeScript), so elsewhere it's never fetched.
+    pub fn bridge_for(&self, key: &str, target: &str) -> io::Result<Option<Self>> {
+        Ok(self
+            .bridge(key)?
+            .filter(|bridge| bridge.signed.runs_on(target)))
+    }
+
     /// Keep the last TypeScript release available for computers that missed it.
     pub fn held_bridge(&self, home: &Home) -> io::Result<bool> {
         let folder = bridge_folder(home)?;
@@ -966,4 +974,66 @@ async fn shell_switch(_home: &Home, _target: Release) -> io::Result<()> {
 
 pub fn checked_home(home: &Home, profile: &Path) -> bool {
     home.root() == profile.join(".kuvo-code")
+}
+
+#[cfg(test)]
+mod tests {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use ed25519_dalek::{Signer as _, SigningKey};
+    use serde_json::{Value, json};
+
+    use super::Candidate;
+
+    fn signed(signer: &SigningKey, body: &Value) -> String {
+        let manifest = serde_json::to_vec(body).unwrap();
+        let mut message = b"kuvo-box v1\n".to_vec();
+        message.extend_from_slice(&manifest);
+        json!({
+            "key": STANDARD.encode(signer.verifying_key().as_bytes()),
+            "manifest": STANDARD.encode(&manifest),
+            "signature": STANDARD.encode(signer.sign(&message).to_bytes()),
+        })
+        .to_string()
+    }
+
+    fn pack(name: &str) -> Value {
+        json!({"url": format!("http://127.0.0.1:9/{name}.tar.gz"), "sha256": "ab".repeat(32)})
+    }
+
+    #[test]
+    fn an_update_keeps_the_typescript_bridge_only_where_it_runs() {
+        let signer = SigningKey::from_bytes(&[7; 32]);
+        let key = STANDARD.encode(signer.verifying_key().as_bytes());
+        let engines = |system: &str| json!({system: {"x86_64": {"url": "https://example.invalid/e.tgz", "integrity": "sha512-x"}}});
+        // The TypeScript bridge as releases carry it: one pack, engines for macOS and Linux only.
+        let mut bridge = json!({"kuvo": "box/1", "version": "0.8.0-beta.49", "engine": "2.2.6",
+            "spreads": true, "pack": pack("bridge")});
+        for system in ["linux", "darwin"] {
+            bridge[system] = engines(system)[system].clone();
+        }
+        let targets = [
+            "x86_64-unknown-linux-musl",
+            "x86_64-apple-darwin",
+            "x86_64-pc-windows-gnullvm",
+        ];
+        let release = json!({"kuvo": "box/1", "version": "0.8.0", "engine": "2.2.6", "spreads": true,
+            "launch": "rust", "pack": pack("box"), "bridge": signed(&signer, &bridge),
+            "packs": targets.map(|target| (target.to_owned(), pack(target))).into_iter().collect::<serde_json::Map<_, _>>(),
+            "linux": bridge["linux"], "darwin": bridge["darwin"], "windows": engines("windows")["windows"]});
+        let candidate = Candidate::verify(signed(&signer, &release), &key).unwrap();
+        // Its address is never reached: a Windows update has nothing of it to fetch.
+        assert!(
+            candidate
+                .bridge_for(&key, "x86_64-pc-windows-gnullvm")
+                .unwrap()
+                .is_none()
+        );
+        for target in ["x86_64-unknown-linux-musl", "x86_64-apple-darwin"] {
+            let kept = candidate
+                .bridge_for(&key, target)
+                .unwrap()
+                .expect("the bridge runs there");
+            assert_eq!(kept.version(), "0.8.0-beta.49");
+        }
+    }
 }

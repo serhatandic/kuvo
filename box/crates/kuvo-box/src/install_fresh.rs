@@ -70,6 +70,7 @@ impl Attempt {
                                 && name != "install"
                                 && name != "rehome"
                                 && name != ".install-media.lock"
+                                || folder == "run" && !add_record(Path::new(folder).join(name))
                         }
                         _ => false,
                     }
@@ -221,7 +222,24 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
             return Ok(code);
         }
     }
+    // A code is read, as an enrollment's is, before anything is made.
+    let code = (verb == InstallVerb::Join)
+        .then(|| super::read_installer_input(4098))
+        .transpose()?;
     let mut attempt = prepare(&home, &staged, &marker, &signed, source, &envelope, saved)?;
+    if verb == InstallVerb::Hold {
+        println!("{}", json!({"result":"held","verdict":"fresh"}));
+        return Ok(0);
+    }
+    // (A try that joined before its keeper couldn't start goes on to the start.)
+    if let Some(code) = code
+        && !home.run().join("setup-card.json").exists()
+    {
+        let name = hostname::get()?.to_string_lossy().into_owned();
+        let runtime = super::runtime()?;
+        runtime.block_on(kuvo_setup::installer::join(&home, name, &code))?;
+        runtime.shutdown_background();
+    }
     let start = starts(&home, scratch)?;
     let mut value = json!({"result":"done","verdict":"machine","started":start});
     if !attempt.entries.is_empty() {
@@ -367,6 +385,11 @@ fn start_keeper(home: &Home, profile: &Path, scratch: bool) -> io::Result<()> {
                     "Windows sign-in startup couldn't be set up ({error}). Sign in to Windows, check that WSL interop is enabled, then try again"
                 )));
             }
+            // The task's keeper waits while an add over SSH holds this account, and starts when
+            // the add ends.
+            if fs::symlink_metadata(profile.join(kuvo_setup::SSH_ADD_RESERVATION)).is_ok() {
+                return Ok(());
+            }
             wait_for_resident(home).await
         });
     }
@@ -408,6 +431,7 @@ fn prepare(
             if name != "desktop"
                 && name != "trash"
                 && name != "updates"
+                && name != "run"
                 && name != ".folder-upgrade.lock"
             {
                 entries.push(PathBuf::from(name));
@@ -417,6 +441,16 @@ fn prepare(
             let name = entry?.file_name();
             if name != "install" && name != "rehome" && name != ".install-media.lock" {
                 entries.push(Path::new("updates").join(name));
+            }
+        }
+        // An add over SSH that this installation is part of keeps its record where it is.
+        regular(&home.run(), true)?;
+        if has_entry(&home.run())? {
+            for entry in fs::read_dir(home.run())? {
+                let entry = Path::new("run").join(entry?.file_name());
+                if !add_record(entry.clone()) {
+                    entries.push(entry);
+                }
             }
         }
         entries.sort();
@@ -474,6 +508,10 @@ fn prepare(
     layout::publish(home)?;
     prepare_launch(home)?;
     Ok(attempt)
+}
+
+fn add_record(entry: PathBuf) -> bool {
+    entry == Path::new(kuvo_setup::SSH_ADD_RECORD)
 }
 
 fn has_entry(path: &Path) -> io::Result<bool> {
