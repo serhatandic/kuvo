@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::turns::cut;
+use super::{question::Question, turns::cut};
 use crate::work::Work;
 
 /// What a stopped session's line starts with.
@@ -114,7 +114,7 @@ impl Work {
         format!("{STOPPED_OPENING} {named} was stopped by the user. {rest}")
     }
 
-    /// A finished session's line: what it said, and what it still serves.
+    /// A finished session's line: what it said, whole, and what it still serves.
     pub(super) fn finished_line(
         &self,
         session: &Value,
@@ -122,21 +122,47 @@ impl Work {
         serving: &[String],
     ) -> String {
         let named = self.named_of(session);
-        let created = session["time"]["created"].as_f64().map(|at| at as u64);
-        let since =
-            created.map(|at| format!(", after {}", took(super::told::now().saturating_sub(at))));
-        let reply = reply.map_or("(It ended without a reply.)".into(), |reply| {
-            cut(&reply, 1200)
-        });
+        let reply = reply.unwrap_or_else(|| "(It ended without a reply.)".into());
         // (A service it left up, a dev server, which its finish didn't wait on.)
         let services = match serving {
             [] => String::new(),
             serving => format!("\n(Still serving: {}.)", serving.join(", ")),
         };
+        format!("[Session finished] {named}{}:\n{reply}{services}", self.since_line(session))
+    }
+
+    /// A session's line as its turn ends while what it left running goes on: what it said, whole,
+    /// and that it isn't finished until that's done.
+    pub(super) fn still_working_line(
+        &self,
+        session: &Value,
+        reply: Option<String>,
+        left: &[String],
+    ) -> String {
+        let named = self.named_of(session);
+        let reply = reply.unwrap_or_else(|| "(Its turn ended without a reply.)".into());
         format!(
-            "[Session finished] {named}{}:\n{reply}{services}",
-            since.unwrap_or_default()
+            "[Session still working] {named}{}: its turn ended, and what it left running goes on ({}). You hear again when that's done. Its last message:\n{reply}",
+            self.since_line(session),
+            left.join(", ")
         )
+    }
+
+    /// What its starter is told once what a session left running after its turn is done.
+    pub(super) fn left_done_line(&self, session: &Value) -> String {
+        let named = self.named_of(session);
+        format!(
+            "[Session finished] {named}{}:\nWhat it left running is done. Its last message came with its turn's end; read_conversation has it again.",
+            self.since_line(session)
+        )
+    }
+
+    /// How long ago a session started, as a line says it: ", after 14 min".
+    fn since_line(&self, session: &Value) -> String {
+        let created = session["time"]["created"].as_f64().map(|at| at as u64);
+        created
+            .map(|at| format!(", after {}", took(super::told::now().saturating_sub(at))))
+            .unwrap_or_default()
     }
 
     /// A failed session's line: why, and what to do; one at its account or its limit fails the same
@@ -178,15 +204,18 @@ impl Work {
         )
     }
 
-    /// A question a session asks, as its lead is told it.
+    /// A question a session asks, as its lead is told it: every part, with its choices, and how
+    /// to answer them.
     pub(super) fn form_line(&self, session: &Value, form: &Value) -> String {
         let (named, id) = (
             self.named_of(session),
             form["id"].as_str().unwrap_or_default(),
         );
-        let asks = describe_form(form);
+        let question = Question::of(form);
+        let how = question.how_to_answer();
         format!(
-            "[Session asks] {named} asks: {asks} (ask {id}). Answer with answer_ask (answer), or tell the user in a line and carry on."
+            "[Session asks] {named} asks (ask {id}): {}\n{how}, or tell the user in a line and carry on.",
+            question.whole()
         )
     }
 }
@@ -223,38 +252,7 @@ pub fn describe_permission(asked: &Value) -> String {
 
 /// A question, as a notice says it.
 pub fn describe_form(form: &Value) -> String {
-    let field = &form["fields"][0];
-    let text = |value: &Value| {
-        value
-            .as_str()
-            .filter(|text| !text.is_empty())
-            .map(str::to_owned)
-    };
-    match form["metadata"]["kind"].as_str() {
-        Some("mcp-elicitation") => text(&form["metadata"]["message"])
-            .or_else(|| text(&field["description"]))
-            .or_else(|| text(&field["title"]))
-            .unwrap_or_else(|| "Needs your answer.".into()),
-        Some("question") => {
-            let shown = |field: &&Value| {
-                field["hidden"] != true && field["when"].as_array().is_none_or(Vec::is_empty)
-            };
-            let fields: Vec<&Value> = form["fields"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(shown)
-                .collect();
-            match fields.as_slice() {
-                [field] if field["type"] == "string" => text(&field["description"])
-                    .or_else(|| text(&field["title"]))
-                    .or_else(|| text(&form["title"]))
-                    .unwrap_or_else(|| "Has a question for you.".into()),
-                _ => "Has a question for you.".into(),
-            }
-        }
-        _ => "Needs your answer.".into(),
-    }
+    Question::of(form).summary()
 }
 
 /// What goes to a conversation, from the lines gathered for it.

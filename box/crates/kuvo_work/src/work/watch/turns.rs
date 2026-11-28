@@ -9,9 +9,11 @@ use sha2::{Digest, Sha256};
 
 use super::told::SessionTold;
 
-/// What a turn nobody asked for must say, once a session's finish was told, to be told too (its
-/// length in characters): a timer's "nothing new yet" isn't news.
+/// What a turn its own wake-up began must say, once a session's finish was told, to be told too
+/// (its length in characters): a timer's "nothing new yet" isn't news.
 pub const SUBSTANCE: usize = 200;
+/// The most of a final message a finish carries (a report, whole; past this, read the rest).
+pub const FINAL_MOST: usize = 32_000;
 
 /// What's written between turns: notes, a model or mode picked, a command you ran.
 fn between(row: &Value) -> bool {
@@ -107,6 +109,12 @@ pub fn turn_in(messages: &[Value]) -> (usize, Option<usize>) {
         .skip(from)
         .position(|message| message["type"] == "idle");
     (from, before.map(|at| at + from))
+}
+
+/// A session's latest turn in `messages` (newest first), as `turn_in` finds it.
+pub fn latest_turn(messages: &[Value]) -> &[Value] {
+    let (from, before) = turn_in(messages);
+    &messages[from..before.unwrap_or(messages.len())]
 }
 
 /// Where a session's last turn of work ended.
@@ -361,6 +369,24 @@ pub fn reply_in(messages: &[Value]) -> Option<String> {
     Some(format!("{}…", start[..open].trim_end()))
 }
 
+/// The final message of the latest of `messages` (newest first) to say something, whole, as its
+/// agent wrote it.
+pub fn final_message(messages: &[Value]) -> Option<String> {
+    let written = messages
+        .iter()
+        .filter(|message| message["type"] == "assistant")
+        .map(|message| said_in(message, "\n"));
+    let written = written.into_iter().find(|text| !text.trim().is_empty())?;
+    let text = written.trim();
+    if text.chars().count() <= FINAL_MOST {
+        return Some(text.to_owned());
+    }
+    let kept: String = text.chars().take(FINAL_MOST).collect();
+    Some(format!(
+        "{kept}…\n(Its report goes on: read the rest with read_conversation.)"
+    ))
+}
+
 /// What said it, as a hash: whether a reply says the same again.
 pub fn hashed(text: &str) -> String {
     hex::encode(Sha256::digest(text.as_bytes()))[..16].to_owned()
@@ -385,9 +411,14 @@ pub fn is_news(was: &SessionTold, last: &LastReply) -> bool {
     match last.began.kind {
         BeganBy::You => false,
         _ if was.at.is_none() && was.reply.is_none() => true,
-        kind if was.early && kind != BeganBy::Timer => true,
+        // (Its own wake-up's turn, with nothing much to say: no result.)
+        BeganBy::Timer if !was.early => {
+            last.text.chars().count() >= SUBSTANCE && Some(hashed(&last.text)) != was.said
+        }
+        // Every other turn's end is its result: someone's, or its own carrying on (what it left
+        // running ended), unless it only says the same again.
         BeganBy::Asked | BeganBy::Word => true,
-        _ => last.text.chars().count() >= SUBSTANCE && Some(hashed(&last.text)) != was.said,
+        _ => last.text.is_empty() || Some(hashed(&last.text)) != was.said,
     }
 }
 

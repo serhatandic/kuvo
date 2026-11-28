@@ -276,6 +276,17 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Ok(false) })
     }
 
+    /// What the conversation left running besides its turn, as `run/work/background.json` keeps
+    /// it (`commands`, `subagents`, `tasks`); none for nothing.
+    fn left_running<'a>(&'a self, _id: &'a str) -> AgentCall<'a, Option<Value>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Told as what any conversation left running changes.
+    fn left_running_changes(&self) -> Option<watch::Receiver<u64>> {
+        None
+    }
+
     /// A group seat has nobody to answer its asks. Decline them without ending
     /// the discussion turn; the agent can still give its answer.
     fn decline_seat_asks<'a>(&'a self, _id: &'a str) -> AgentCall<'a, ()> {
