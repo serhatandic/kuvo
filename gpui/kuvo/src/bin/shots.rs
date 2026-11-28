@@ -3090,6 +3090,12 @@ fn main() -> anyhow::Result<()> {
                 stand_in.work_item_fixture("wqi_243", serde_json::json!({ "status": "done" }), None);
                 // (A sub-item in its parent's lane: nested under it on the list.)
                 stand_in.work_item_fixture("wqi_234", serde_json::json!({ "relations": [{ "item": "wqi_245", "kind": "parent-of" }] }), None);
+                if screen.slug == "wq1128-rows" {
+                    // (Two sub-items under one, and one under an issue from outside.)
+                    stand_in.work_item_fixture("wqi_234", serde_json::json!({ "relations": [{ "item": "wqi_245", "kind": "parent-of" }, { "item": "wqi_236", "kind": "parent-of" }] }), None);
+                    stand_in.work_item_fixture("wqi_233", serde_json::json!({ "relations": [{ "item": "wqi_237", "kind": "parent-of" }] }), None);
+                    stand_in.work_item_fixture("wqi_237", serde_json::json!({ "status": "todo" }), None);
+                }
                 stand_in.work_item_fixture("wqi_231", serde_json::json!({
                     "relations": [
                         { "item": "wqi_243", "kind": "parent-of" },

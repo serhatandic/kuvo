@@ -18,7 +18,7 @@ use kuvo_ui::{
 };
 
 use super::{attachments, editor};
-use super::marks::{label_chip, label_dot, priority_mark, status_mark, who_mark};
+use super::marks::{label_chip, label_dot, no_priority_mark, priority_mark, status_mark, who_mark};
 use super::{Act, DELETED, Field, NORMAL, QueueView, Row, Scope, Sheet, Shown, Target, source_name};
 use crate::areas::look_tint;
 use crate::bots::dim;
@@ -27,6 +27,19 @@ use crate::time;
 /// A lane band's height, and a row's: one each, folded or open.
 const BAND: f32 = 40.;
 const ROW: f32 = 40.;
+
+/// A priority mark's place: the first column; what it draws (dashes or bars) is 12 wide, inset 2.
+const MARK: f32 = 16.;
+const MARK_INSET: f32 = 2.;
+
+/// Where a sub-item sits in its parent's run: how deep, whether it's the first under the parent
+/// and whether another follows it.
+#[derive(Clone, Copy)]
+struct Tree {
+    depth: u8,
+    first: bool,
+    more: bool,
+}
 
 /// What names an item (`#243`, `website#318`): one width on every row, so statuses and titles
 /// start at the same place (less in a narrow window).
@@ -109,7 +122,14 @@ impl QueueView {
         let gap = ix > 0 && matches!(row, Row::Group { .. });
         let body: AnyElement = match row {
             Row::Group { key, name, count, folded, add } => self.lane_band(key, name, count, folded, add, cx),
-            Row::Item { item, depth, deleted, busy } => self.item_row(*item, depth, deleted, busy, cx),
+            Row::Item { item, depth, deleted, busy } => {
+                // (A sub-item's line: from its parent's mark if it's the first under it, and on
+                // down past it while another follows.)
+                let depth_at = |at: usize| match self.rows.get(at) { Some(Row::Item { depth, .. }) => Some(*depth), _ => None };
+                let first = ix.checked_sub(1).and_then(depth_at).is_some_and(|above| above < depth);
+                let more = depth_at(ix + 1).is_some_and(|below| below >= depth && depth > 0);
+                self.item_row(*item, Tree { depth, first, more }, deleted, busy, cx)
+            }
             Row::Empty(words) => div().debug_selector(|| "queue-empty".into()).h(px(160.)).flex().items_center().justify_center().text_center().text_ui(TypeSize::Body).text_color(c.text_muted).child(div().max_w(px(420.)).child(words)).into_any_element(),
             Row::Note { key, words, busy: true } => kuvo_ui::small::LoadingLabel::new(SharedString::from(key), words).into_any_element(),
             Row::Note { key, words, busy: false } => div()
@@ -172,7 +192,8 @@ impl QueueView {
     /// its status and title (a spinner while it's at work); then, in columns that line up row to
     /// row, how many of its sub-items are done, its labels, who it's for, when it's due, and when it
     /// last changed. A sub-item sits under its parent on a thin line. It opens its page.
-    fn item_row(&mut self, item: Item, depth: u8, deleted: bool, busy: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn item_row(&mut self, item: Item, tree: Tree, deleted: bool, busy: bool, cx: &mut Context<Self>) -> AnyElement {
+        let depth = tree.depth;
         let c = cx.theme().colors.clone();
         let id = item.id.clone();
         let narrow = self.viewport.width < px(NARROW);
@@ -189,10 +210,11 @@ impl QueueView {
             div().debug_selector(move || selector).flex_none().child(status_mark(&item.status, cx)).into_any_element()
         };
         // Its priority, where one was set (Normal is no mark), in a place of its own.
-        let priority = div().flex_none().w(px(16.)).children((!item.priority.is_empty() && item.priority != NORMAL).then(|| {
-            let selector = format!("item-{id}-priority-{}", item.priority);
-            div().debug_selector(move || selector).child(priority_mark(&item.priority, cx))
-        }));
+        // (None set: three faint dashes, so the first column is never empty.)
+        let set = !item.priority.is_empty() && item.priority != NORMAL;
+        let priority_selector = format!("item-{id}-priority-{}", if set { item.priority.as_str() } else { "none" });
+        let priority = div().debug_selector(move || priority_selector).flex_none().w(px(MARK)).h(px(MARK)).flex().items_center().justify_center()
+            .child(if set { priority_mark(&item.priority, cx) } else { no_priority_mark(cx) });
         // Its labels, as the box's view names them: the first ones, then how many more.
         let labels: Vec<_> = item.labels.iter().filter_map(|label| self.label(label).cloned()).collect();
         let fits = if narrow { 1 } else { 2 };
@@ -251,14 +273,23 @@ impl QueueView {
                     .tooltip(move |_, cx| Tooltip::new(why.clone()).build(cx)).child(Icon::new(IconName::Info).color(c.text_faint)).into_any_element())
             })
         };
-        // (A sub-item's thin line: down from under its parent's first column, which ends 12 above (a hair short of it)
-        // this row, and in to just before its own.)
+        // (A sub-item's thin line: down from under the centre of its parent's mark, or from the
+        // row above where another sub-item came first, and in to 4 before what its own mark draws; on
+        // down to the next where another follows.)
         let lead = LEAD + STEP * f32::from(depth);
-        let tree = (depth > 0).then(|| {
-            let (from, rise) = (lead - STEP + px(8.), px(10.));
+        let mid = px(ROW / 2.);
+        let x = lead - STEP + px(MARK / 2.);
+        let tree_line = (depth > 0).then(|| {
+            // (A mark's bars reach 5.5 below its row's middle: the line meets them there, a hair
+            // under the dashes.)
+            let top = if tree.first { -(mid - px(5.)) } else { px(0.) };
             let selector = format!("item-{id}-tree");
-            div().debug_selector(move || selector).absolute().left(from).top(-rise).w(lead - from - space::S1).h(rise + px(ROW / 2.))
-                .border_l_1().border_b_1().border_color(c.border).rounded_bl(px(4.))
+            div().debug_selector(move || selector).absolute().left(x).top(top).w(lead + px(MARK_INSET) - space::S1 - x).h(mid - top)
+                .border_l_1().border_b_1().border_color(c.border).when(!tree.more, |d| d.rounded_bl(px(4.)))
+        });
+        let tree_on = (depth > 0 && tree.more).then(|| {
+            let selector = format!("item-{id}-tree-on");
+            div().debug_selector(move || selector).absolute().left(x).top(mid).w(px(1.)).h(mid).border_l_1().border_color(c.border)
         });
         div()
             .id(SharedString::from(selector.clone()))
@@ -275,7 +306,8 @@ impl QueueView {
             .cursor_pointer()
             .hover(|s| s.bg(c.hover))
             .on_click(cx.listener(move |this, _, _, cx| this.act(open.clone(), cx)))
-            .children(tree)
+            .children(tree_line)
+            .children(tree_on)
             .child(priority)
             .child(label(&item, if narrow { NUMBER_NARROW } else { NUMBER }, cx))
             .child(mark)
