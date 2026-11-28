@@ -139,7 +139,7 @@ async fn check_ignore(top: &Path, paths: &[PathBuf]) -> Option<HashSet<PathBuf>>
         input.extend_from_slice(git_rel(top, path).as_bytes());
         input.push(0);
     }
-    let mut cmd = tokio::process::Command::new("git");
+    let mut cmd = tokio::process::Command::new(kuvo_os::git::program());
     cmd.args(["-C"]).arg(top).args(["check-ignore", "-z", "--stdin"])
         .env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);

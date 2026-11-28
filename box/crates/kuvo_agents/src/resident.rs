@@ -216,10 +216,15 @@ impl ResidentAgents {
     }
 
     fn account_changed(&self, provider: &Provider) {
-        self.feed.emit(
-            "kuvo.agent.account.changed",
-            serde_json::json!({"integrationID":provider.to_string()}),
-        );
+        self.feed.account_changed(provider);
+    }
+
+    /// Sign-ins made or ended outside Kuvo are noticed from now on, until the agents stop.
+    pub fn follow_sign_ins(&self) {
+        tokio::spawn(crate::sign_in::outside::follow(
+            self.roster.clone(),
+            self.feed.clone(),
+        ));
     }
 
     pub async fn add(&self, kind: AgentKind, label: Option<String>) -> io::Result<Account> {

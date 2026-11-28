@@ -560,7 +560,7 @@ async fn git(
     snapshot: Option<(&Repository, bool)>,
     input: Option<Vec<u8>>,
 ) -> io::Result<Output> {
-    let mut command = tokio::process::Command::new("git");
+    let mut command = tokio::process::Command::new(kuvo_os::git::program());
     // Inherited Git paths (a hook or another git command's environment) don't
     // identify the snapshot repository.
     for (key, _) in std::env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("GIT_"))
