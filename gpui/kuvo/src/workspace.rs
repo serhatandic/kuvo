@@ -95,6 +95,20 @@ pub enum Nav {
     BotChat { bot: String },
 }
 
+/// A place in the window's history, as it was when it was left: Back and Forward bring back both.
+#[derive(Clone, Debug)]
+struct Step {
+    nav: Nav,
+    /// How far down its conversation was read (none: at its latest, or no conversation).
+    read: Option<crate::yours::ReadAt>,
+}
+
+impl Step {
+    fn new(nav: Nav) -> Self {
+        Self { nav, read: None }
+    }
+}
+
 /// What's still to open of where the window was last time ([`crate::yours::Spot`]), once the
 /// box says it's there: until then nothing's drawn in its place (no landing view first), and
 /// what's gone since, or a box that can't be reached, leaves the area's own list, quietly.
@@ -415,7 +429,7 @@ pub struct Workspace {
     shown_narrow: bool,
     narrow: bool,
     /// Where the window has been, and where in that it is now.
-    history: Vec<Nav>,
+    history: Vec<Step>,
     at: usize,
     /// The window it's drawn in (a restore finishes in it once the lists arrive).
     window_handle: AnyWindowHandle,
@@ -671,7 +685,7 @@ impl Workspace {
             folded: false,
             shown_narrow: false,
             narrow: false,
-            history: vec![Nav::Landing],
+            history: vec![Step::new(Nav::Landing)],
             at: 0,
             window_handle: window.window_handle(),
             place_key: None,
@@ -2169,6 +2183,18 @@ impl Workspace {
             .unwrap_or_else(|| self.client.clone())
     }
 
+    /// Whether the box's list says `bot` is gone: not here, not on another of your computers, and
+    /// not one whose computer's first copy of its bots is still coming (not yet said). Before
+    /// the list is read, nothing is gone.
+    fn bot_gone(&self, bot: &str, cx: &App) -> bool {
+        let Some(view) = self.area_view(Area::Bots) else { return false };
+        let Reading::Ready(bots) = view.read(cx).bots() else { return false };
+        !bots.bots.iter().any(|each| each.id == bot)
+            && !bots.elsewhere.iter().any(|each| each.id == bot && !each.unlisted)
+            && !bots.held_unsaid
+            && bots.pending_computers.is_empty()
+    }
+
     /// The session the box lists as `bot`'s own conversation now.
     fn bot_session(&self, bot: &str, cx: &App) -> Option<String> {
         match self.area_view(Area::Bots)?.read(cx).bots() {
@@ -3488,14 +3514,7 @@ impl Workspace {
         match view.read(cx).bots() {
             Reading::NotYet | Reading::Failed(_) => return,
             Reading::Ready(_) if self.area != Area::Bots => return,
-            Reading::Ready(bots) if session.is_none() => {
-                // (Not listed while another computer's first copy of its bots is still coming:
-                // not gone, not yet said.)
-                let listed_elsewhere = bots.elsewhere.iter().any(|each| each.id == bot && !each.unlisted);
-                if listed_elsewhere || bots.held_unsaid || !bots.pending_computers.is_empty() {
-                    return;
-                }
-            }
+            Reading::Ready(_) if session.is_none() && !self.bot_gone(&bot, cx) => return,
             Reading::Ready(_) => {}
         }
         self.restoring.bot = None;
@@ -3617,19 +3636,36 @@ impl Workspace {
         cx.defer(move |cx| drop(this.update(cx, |this, cx| this.keep_place(cx))));
         // (Opening where the window was isn't steps of yours to go back through.)
         if self.restoring_now {
-            self.history = vec![nav];
+            self.history = vec![Step::new(nav)];
             self.at = 0;
             return;
         }
-        if self.history.get(self.at) == Some(&nav) {
+        if self.history.get(self.at).is_some_and(|step| step.nav == nav) {
             return;
         }
+        self.note_reading(cx);
         self.history.truncate(self.at + 1);
-        self.history.push(nav);
+        self.history.push(Step::new(nav));
         if self.history.len() > HISTORY {
             self.history.remove(0);
         }
         self.at = self.history.len() - 1;
+    }
+
+    /// The conversation drawn for `nav` now, where it's one and still open.
+    fn conversation_of(&self, nav: &Nav) -> Option<&Entity<ConversationView>> {
+        match nav {
+            Nav::Session(session) => self.conversation().filter(|_| self.opened() == Some(session.as_str())),
+            Nav::BotChat { bot } => self.bot_chat.as_ref().filter(|chat| chat.bot == *bot).map(|chat| &chat.view),
+            Nav::Landing | Nav::Area(..) => None,
+        }
+    }
+
+    /// Notes, on the place the window is leaving, how far down its conversation is read.
+    fn note_reading(&mut self, cx: &App) {
+        let Some(step) = self.history.get(self.at) else { return };
+        let read = self.conversation_of(&step.nav).and_then(|view| view.read(cx).read_at());
+        self.history[self.at].read = read;
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -3658,28 +3694,24 @@ impl Workspace {
         // Sessions gone from the list since are dropped from the history (and the places that
         // then repeat), so the press goes on to the next place there still is.
         let forward = at > self.at;
-        let here = self.history[self.at].clone();
+        self.note_reading(cx);
+        let here = self.history[self.at].nav.clone();
         // (Gone: deleted, or no longer shown, as an archived one.)
-        // (A bot's conversation goes with its bot: one the box's list no longer has.)
-        let bots: Option<Vec<String>> = self.area_view(Area::Bots).and_then(|view| match view.read(cx).bots() {
-            Reading::Ready(bots) => Some(bots.bots.iter().map(|bot| bot.id.clone()).collect()),
-            _ => None,
-        });
+        // (A bot's conversation goes with its bot, and its page too.)
         let gone = |nav: &Nav, this: &Self| match nav {
             Nav::Session(session) => this.listing.is_read() && kuvo_box::sessions::place(this.listing.facts(session)).is_none() && !this.started.contains_key(session),
-            Nav::BotChat { bot } => bots.as_ref().is_some_and(|bots| !bots.contains(bot)),
-            // (Its page goes with it too.)
-            Nav::Area(Area::Bots, Some(key)) => key.strip_prefix("bot:").is_some_and(|bot| bots.as_ref().is_some_and(|bots| !bots.iter().any(|each| each == bot))),
+            Nav::BotChat { bot } => this.bot_gone(bot, cx),
+            Nav::Area(Area::Bots, Some(key)) => key.strip_prefix("bot:").or_else(|| key.strip_prefix("elsewhere:")).is_some_and(|bot| this.bot_gone(bot, cx)),
             _ => false,
         };
-        let mut kept: Vec<Nav> = Vec::with_capacity(self.history.len());
+        let mut kept: Vec<Step> = Vec::with_capacity(self.history.len());
         let mut target = None;
         let mut current = 0;
-        for (ix, nav) in self.history.iter().enumerate() {
-            if ix != self.at && gone(nav, self) {
+        for (ix, step) in self.history.iter().enumerate() {
+            if ix != self.at && gone(&step.nav, self) {
                 continue;
             }
-            if kept.last() == Some(nav) {
+            if kept.last().is_some_and(|last| last.nav == step.nav) {
                 if ix == self.at {
                     current = kept.len() - 1;
                 }
@@ -3691,7 +3723,7 @@ impl Workspace {
             if ix == at {
                 target = Some(kept.len());
             }
-            kept.push(nav.clone());
+            kept.push(step.clone());
         }
         self.history = kept;
         self.at = current;
@@ -3705,8 +3737,8 @@ impl Workspace {
                 return;
             }
         };
-        debug_assert!(self.history[current] == here);
-        let nav = self.history[at].clone();
+        debug_assert!(self.history[current].nav == here);
+        let Step { nav, read } = self.history[at].clone();
         let history = std::mem::take(&mut self.history);
         match &nav {
             Nav::Landing => self.new_session(None, window, cx),
@@ -3734,6 +3766,10 @@ impl Workspace {
         }
         self.history = history;
         self.at = at;
+        // Read as far down as it was when it was left (a conversation opened anew starts at its latest).
+        if let (Some(read), Some(view)) = (read, self.conversation_of(&nav).cloned()) {
+            view.update(cx, |view, cx| view.read_from(&read, cx));
+        }
         cx.notify();
     }
 
@@ -4763,7 +4799,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &Forward, window, cx| this.go_forward(window, cx)))
             .on_action(cx.listener(|this, _: &OpenHelp, _, cx| {
                 let docs = this.help.as_ref().map_or(crate::area::HELP, |help| help.links.docs.as_str());
-                cx.open_url(docs);
+                kuvo_ui::links::open(docs, kuvo_ui::links::Place::HelpMenu, cx);
             }))
             // A drag of the panel's edge, wherever the pointer goes meanwhile.
             .when(self.resizing.is_some(), |d| {
