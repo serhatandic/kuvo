@@ -185,10 +185,6 @@ pub struct AreaView {
     /// Where its list is scrolled (full, and the compact strip of faces): kept while the area is hidden.
     list_scroll: gpui::ScrollHandle,
     strip_scroll: gpui::ScrollHandle,
-    #[cfg(feature = "stand-in")]
-    group_avatar_draft: Option<crate::groups::avatars::GroupAvatarStyle>,
-    #[cfg(feature = "stand-in")]
-    joining_sidebar_draft: std::collections::HashMap<String, crate::computers::joining::FinishingUpdate>,
 }
 
 struct FollowedDuringRead {
@@ -357,7 +353,7 @@ impl AreaView {
             });
             (follow, task)
         });
-        AreaView { moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, queue: Reading::NotYet, computers: Reading::NotYet, this_box: "This Mac".into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_adds: adds, _settings_opens: opens, _settings_changes: changes, computer_settings, _computer_settings: computer_settings_subscriptions, list_scroll: gpui::ScrollHandle::new(), strip_scroll: gpui::ScrollHandle::new(), #[cfg(feature = "stand-in")] group_avatar_draft: None, #[cfg(feature = "stand-in")] joining_sidebar_draft: std::collections::HashMap::new() }
+        AreaView { moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, queue: Reading::NotYet, computers: Reading::NotYet, this_box: "This Mac".into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_adds: adds, _settings_opens: opens, _settings_changes: changes, computer_settings, _computer_settings: computer_settings_subscriptions, list_scroll: gpui::ScrollHandle::new(), strip_scroll: gpui::ScrollHandle::new() }
     }
 
     /// Settings' view, in the Settings area; a computer's settings, in Computers while they're
@@ -1024,26 +1020,6 @@ impl AreaView {
         }
     }
 
-    #[cfg(feature = "stand-in")]
-    pub fn set_group_avatar_draft(&mut self, style: Option<crate::groups::avatars::GroupAvatarStyle>, cx: &mut Context<Self>) {
-        self.group_avatar_draft = style;
-        cx.notify();
-    }
-
-    #[cfg(feature = "stand-in")]
-    pub fn set_joining_draft(
-        &mut self,
-        style: crate::computers::joining::JoiningStyle,
-        entries: std::collections::HashMap<String, crate::computers::joining::FinishingUpdate>,
-        cx: &mut Context<Self>,
-    ) {
-        self.joining_sidebar_draft = entries.clone();
-        if let Some(page) = &self.computers_page {
-            page.update(cx, |page, cx| page.set_joining_draft(Some((style, entries)), cx));
-        }
-        cx.notify();
-    }
-
     fn row_click(&self, key: String, cx: &mut Context<Self>) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
         cx.listener(move |this, _, _, cx| this.pick(key.clone(), cx))
     }
@@ -1327,62 +1303,16 @@ impl AreaView {
             let selector = format!("group-{}", group.id);
             let when_selector = format!("group-{}-when-{when}", group.id);
             let selected = self.is_selected(&key) || self.is_selected(&format!("edit-group:{}", group.id));
+            let faces = crate::groups::avatars::faces(group, bots, if selected { c.sidebar.blend(c.selected) } else { c.sidebar }, cx);
             let target = MoveTarget::new(MoveKind::Group, &group.id);
             let detail = self.moves.as_ref().and_then(|moves| moves.read(cx).row_status(&target, cx));
-            #[cfg(feature = "stand-in")]
-            if let Some(style) = self.group_avatar_draft {
-                let row_bg = if selected { c.sidebar.blend(c.selected) } else { c.sidebar };
-                let (hover, selected_bg) = (c.hover, c.selected);
-                let leading = crate::groups::avatars::group_avatars(&group.members, style, row_bg, cx);
-                let height = match style {
-                    crate::groups::avatars::GroupAvatarStyle::Stack => px(34.),
-                    crate::groups::avatars::GroupAvatarStyle::Grid | crate::groups::avatars::GroupAvatarStyle::Corner => px(42.),
-                };
-                let trailing: AnyElement = detail.unwrap_or_else(|| {
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(space::S1_5)
-                        .when(!when.is_empty(), |d| {
-                            d.child(div().debug_selector(move || when_selector).text_role(TextRole::Meta).text_color(c.text_faint).child(when))
-                        })
-                        .when(group.unread, |d| {
-                            let id = group.id.clone();
-                            d.child(div().debug_selector(move || format!("group-{id}-unread")).child(crate::dots::Dot::New.row(cx)))
-                        })
-                        .into_any_element()
-                });
-                let row = div()
-                    .id(SharedString::from(selector.clone()))
-                    .w_full()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .h(height)
-                    .px(space::S2)
-                    .rounded(radius::NAV)
-                    .cursor_pointer()
-                    .when(selected, |r| r.bg(selected_bg))
-                    .hover(move |s| s.bg(if selected { selected_bg } else { hover }))
-                    .on_click(self.row_click(key.clone(), cx))
-                    .child(leading)
-                    .child(div().flex_1().min_w_0().truncate().text_role(TextRole::RowLabel).text_color(c.text).child(group.name.clone()))
-                    .child(trailing);
-                rows.push(div().debug_selector(move || selector).pb(space::S0_5).child(self.move_menu(&key, row, target, None)).into_any_element());
-                continue;
-            }
-            let leading = if group.unread {
-                let dot = crate::dots::Dot::New.row(cx);
-                div().debug_selector({ let id = group.id.clone(); move || format!("group-{id}-unread") }).flex().items_center().justify_center().size(px(16.)).child(dot).into_any_element()
-            } else {
-                Icon::new(kuvo_ui::IconName::Message).color(c.icon).into_any_element()
-            };
+            let trailing = detail.unwrap_or_else(|| {
+                let unread = group.unread.then(|| div().debug_selector({ let id = group.id.clone(); move || format!("group-{id}-unread") }).child(crate::dots::Dot::New.row(cx)));
+                div().flex().items_center().gap(space::S1_5).child(div().debug_selector(move || when_selector).text_role(TextRole::Meta).text_color(c.text_faint).child(when)).children(unread).into_any_element()
+            });
             let row = NavRow::new(SharedString::from(selector.clone()), group.name.clone())
-                .leading(leading)
-                .trailing(detail.unwrap_or_else(|| div().debug_selector(move || when_selector).text_role(TextRole::Meta).text_color(c.text_faint).child(when).into_any_element()))
+                .leading(faces)
+                .trailing(trailing)
                 .selected(selected)
                 .on_click(self.row_click(key.clone(), cx));
             rows.push(div().debug_selector(move || selector).pb(space::S0_5).child(self.move_menu(&key, row, target, None)).into_any_element());
@@ -1549,15 +1479,6 @@ impl AreaView {
                 .child(spinner(SharedString::from(format!("computer-spin-{id}")), IconSize::Nav, c.text_muted))
                 .child(div().text_role(TextRole::Meta).text_color(c.text_faint).child(working.to_string()))
         });
-        #[cfg(feature = "stand-in")]
-        let joining_info = self.joining_sidebar_draft.get(&computer.key);
-        #[cfg(not(feature = "stand-in"))]
-        let joining_info: Option<&crate::computers::joining::FinishingUpdate> = None;
-        let tile = if joining_info.is_some() {
-            crate::computers::quiet_tile(computer, px(28.), cx)
-        } else {
-            crate::computers::tile(computer, px(28.), cx)
-        };
         div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
@@ -1572,19 +1493,15 @@ impl AreaView {
             .when(selected, |r| r.bg(selected_bg))
             .hover(move |s| s.bg(if selected { selected_bg } else { hover }))
             .on_click(self.row_click(key, cx))
-            .child(tile)
+            .child(crate::computers::tile(computer, px(28.), cx))
             .child(two_lines(name, {
-                let (line, color) = if let Some(info) = joining_info {
-                    (info.sidebar_words().to_owned(), c.text_muted)
-                } else {
-                    // Its update to the setup's release, only where it can't update for a reason you
-                    // can fix ("Can’t update", amber); else how it stands.
-                    let update = (computer.here || computer.reach == "connected").then(|| crate::fleet::standing(computer)).flatten()
-                        .and_then(|standing| crate::fleet::short_words(&standing.line).map(|words| (words.to_owned(), crate::fleet::color(&standing.line, cx))));
-                    match update {
-                        Some((words, color)) => (words.to_owned(), color),
-                        None => (computer_line(computer), if computer.is_older() { c.warning } else { c.text_muted }),
-                    }
+                // Its update to the setup's release, only where it can't update for a reason you
+                // can fix ("Can’t update", amber); else how it stands.
+                let update = (computer.here || computer.reach == "connected").then(|| crate::fleet::standing(computer)).flatten()
+                    .and_then(|standing| crate::fleet::short_words(&standing.line).map(|words| (words.to_owned(), crate::fleet::color(&standing.line, cx))));
+                let (line, color) = match update {
+                    Some((words, color)) => (words.to_owned(), color),
+                    None => (computer_line(computer), if computer.is_older() { c.warning } else { c.text_muted }),
                 };
                 div().truncate().text_role(TextRole::RowDetail).text_color(color).child(line)
             }, &c))

@@ -333,7 +333,7 @@ impl Groups {
         self.chats.iter().find(|chat| chat.id == id).map(|chat| said(chat).to_string())
     }
 
-    /// Replaces the member list of `group` (for draft/shot fixtures).
+    /// `group`'s bots are `members`, in that order.
     pub fn set_members(&mut self, group: &str, members: &[&str]) {
         if let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == group) {
             chat.members = members.iter().map(|id| (*id).to_owned()).collect();
