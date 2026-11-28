@@ -171,7 +171,11 @@ impl Writer {
                     .filter(|field| before.get(*field) != after.get(*field) && (*field != "sessions" || before.get("events") == after.get("events")))
                     .collect::<Vec<_>>();
                 if !changes.is_empty() {
-                    append_event(row, json!({"at":now,"by":actor,"kind":"edited","fields":changes}));
+                    let mut event = json!({"at":now,"by":actor,"kind":"edited","fields":changes});
+                    if let Some(said) = super::super::edited_event(&before, &after, &["priority", "labels", "assignee", "due"], now, &actor) {
+                        event["values"] = said["values"].clone();
+                    }
+                    append_event(row, event);
                 }
                 writer.observe_known(row, &item.id);
                 let display = writer.current_name(row)?;
@@ -577,10 +581,16 @@ pub(super) fn fields(
     if let Some(note) = args.get("note") {
         let note = text(note, 20_000, "The note")?;
         if !note.trim().is_empty() {
-            let mut notes = store::array(row.get("notes")).to_vec();
-            notes.push(json!({"at":now,"by":actor,"text":note.trim()}));
-            notes.drain(..notes.len().saturating_sub(200));
-            row["notes"] = notes.into();
+            let mut note = json!({"at":now,"by":actor,"text":note.trim()});
+            if let Some(reply) = args.get("reply_to").filter(|said| !said.is_null()) {
+                // (By the note's number, as queue_read lists them; a reply answers a note, never a reply.)
+                let notes = store::array(row.get("notes"));
+                let answered = reply.as_u64().and_then(|number| notes.get((number as usize).checked_sub(1)?))
+                    .filter(|answered| answered.get("replyTo").is_none())
+                    .ok_or_else(|| bad("reply_to names a note by its number in queue_read, and a reply can't be answered."))?;
+                note["replyTo"] = answered["at"].clone();
+            }
+            super::super::append_note(row, note);
         }
     }
     let mut links = store::array(row.get("links")).to_vec();
