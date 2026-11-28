@@ -8,6 +8,13 @@ const digest = text => createHash("sha256").update(text).digest("hex");
 
 export const onWsl = process.platform === "linux" && !!process.env.WSL_DISTRO_NAME;
 
+// What a WSL session has, as a scenario's isolated environment doesn't: its distribution and
+// interop, and the switch that lets a scratch home register its own (disposable) Windows task.
+export const wslSession = () => onWsl ? {
+  ...Object.fromEntries(["WSL_DISTRO_NAME", "WSL_INTEROP"].filter(name => process.env[name]).map(name => [name, process.env[name]])),
+  KUVO_TEST_WSL_TASK: "1",
+} : {};
+
 // The Windows side of WSL 2, through PowerShell as the box reaches it.
 export function windowsSide(distro, home) {
   const ps = execFileSync("/usr/bin/wslpath", ["-u", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"], { encoding: "utf8" }).trim();

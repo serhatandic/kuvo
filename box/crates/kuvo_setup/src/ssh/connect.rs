@@ -545,18 +545,21 @@ KUVO_HOME="$K" KUVO_SSH_ACCOUNT_TOKEN='{token}' exec "$K/bin/kuvo-box" ssh-rollb
         }
         let quoted_name = name.replace('\'', "'\"'\"'");
         let account = account.ok_or("The SSH account is no longer reserved.")?;
-        let enroll = format!(
-            r#"KUVO_HOME="$K" KUVO_SSH_ACCOUNT_TOKEN='{}' "$K/bin/kuvo-box" ssh-enroll '{quoted_name}'"#,
-            account.token()
-        );
+        let enroll = |exec: &str| {
+            format!(
+                r#"KUVO_HOME="$K" KUVO_SSH_ACCOUNT_TOKEN='{}' {exec}"$K/bin/kuvo-box" ssh-enroll '{quoted_name}'"#,
+                account.token()
+            )
+        };
         // Linux: the installation this add held finishes once the computer has joined.
         let enroll = if self.target.os == "linux" {
             format!(
-                "enrolled=$({enroll}) || exit $?\n{}\nprintf '%s\\n' \"$enrolled\"",
+                "enrolled=$({}) || exit $?\n{}\nprintf '%s\\n' \"$enrolled\"",
+                enroll(""),
                 self.finish_release()
             )
         } else {
-            format!("exec {enroll}")
+            enroll("exec ")
         };
         let script = format!(
             r#"K="$HOME/{}"
