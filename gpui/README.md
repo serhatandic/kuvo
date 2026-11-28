@@ -34,7 +34,7 @@ so the Rust slot frees once the build finishes.
 ## Windows and Linux builds
 
 Build from a Mac checkout through the PC's dedicated `kuvo` account. On the PC, install the
-Visual Studio C++ Build Tools (x64 and ARM64) and Windows 11 SDK into the account's
+Visual Studio C++ Build Tools (x64 and ARM64, including its Clang Compiler component) and Windows 11 SDK into the account's
 `.kuvo-code/desktop-build/vs`, with Rust's Cargo and rustup homes beside it (`cargo`, `rustup`).
 The independent WSL distribution `Ubuntu-kuvo-build` uses Ubuntu 22.04 (glibc 2.35), a user `kuvo`,
 and Rust under `~/.kuvo-code/desktop-build`. Linux needs the C/C++ toolchain, pkg-config, fontconfig,
@@ -50,6 +50,8 @@ KUVO_WIN_HOST=kuvo@build-pc KUVO_WIN_KEY=path/to/key \
 ```
 
 The same script accepts `windows-x64` and `windows-arm64`. Linux ARM64 is not yet set up.
+Where a signed pack is not available yet, `--binary-only --version 0.8.0` returns just the app
+program instead of a package (it cannot set up a fresh computer on its own).
 The source and generated routes come from the named commit, not the working tree. The PC keeps
 Cargo caches per target; `--clean` clears that target's compiled cache, not the toolchain. Logs
 and packages include the full commit and target in their names, under `.claude/desktop-builds`

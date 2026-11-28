@@ -4,19 +4,26 @@ set -euo pipefail
 export COPYFILE_DISABLE=1
 here=$(cd "$(dirname "$0")" && pwd -P)
 root=$(git -C "$here" rev-parse --show-toplevel)
-usage() { echo 'Usage: KUVO_WIN_HOST=kuvo@host KUVO_WIN_KEY=key build-desktop-pc.sh [--clean] [--commit ref] [--out directory] --box-release directory target' >&2; exit 2; }
-clean=0 ref=HEAD out="$root/.claude/desktop-builds" release= target=
+usage() { echo 'Usage: KUVO_WIN_HOST=kuvo@host KUVO_WIN_KEY=key build-desktop-pc.sh [--clean] [--commit ref] [--out directory] (--box-release directory | --binary-only --version version) target' >&2; exit 2; }
+clean=0 ref=HEAD out="$root/.claude/desktop-builds" release= target= version= binary_only=0
 while (($#)); do
     case "$1" in
         --clean) clean=1; shift ;;
         --commit) (($# >= 2)) || usage; ref=$2; shift 2 ;;
         --out) (($# >= 2)) || usage; out=$2; shift 2 ;;
         --box-release) (($# >= 2)) || usage; release=$2; shift 2 ;;
+        --binary-only) binary_only=1; shift ;;
+        --version) (($# >= 2)) || usage; version=$2; shift 2 ;;
         windows-x64|windows-arm64|linux-x64|linux-arm64) [[ -z "$target" ]] || usage; target=$1; shift ;;
         *) usage ;;
     esac
 done
-[[ -n "$target" && -n "$release" ]] || usage
+[[ -n "$target" ]] || usage
+if ((binary_only)); then
+    [[ -z "$release" && -n "$version" ]] || usage
+else
+    [[ -n "$release" && -z "$version" ]] || usage
+fi
 [[ "$target" != linux-arm64 ]] || { echo 'Linux ARM64 cross-build is not set up yet.' >&2; exit 1; }
 [[ -n "${KUVO_WIN_HOST:-}" ]] || usage
 host=$KUVO_WIN_HOST
@@ -24,11 +31,30 @@ host=$KUVO_WIN_HOST
 [[ "$host" == kuvo@* ]] || { echo 'Use the dedicated kuvo build account.' >&2; exit 2; }
 key=${KUVO_WIN_KEY:-$HOME/.ssh/id_ed25519_wintest}
 commit=$(git -C "$root" rev-parse --verify "$ref^{commit}")
-release=$(cd "$release" && pwd -P)
-[[ -s "$release/boxes.json" ]] || { echo 'Missing box-release/boxes.json' >&2; exit 2; }
-version=$(python3 -c 'import base64,json,sys; print(json.loads(base64.b64decode(json.load(open(sys.argv[1]))["manifest"]))["version"])' "$release/boxes.json")
+case "$target" in
+    windows-x64) pack_target=x86_64-pc-windows-gnullvm; exe=kuvo.exe; ext=zip ;;
+    windows-arm64) pack_target=aarch64-pc-windows-gnullvm; exe=kuvo.exe; ext=zip ;;
+    linux-x64) pack_target=x86_64-unknown-linux-musl; exe=kuvo; ext=tar.gz ;;
+esac
+if (( !binary_only )); then
+    release=$(cd "$release" && pwd -P)
+    [[ -s "$release/boxes.json" ]] || { echo 'Missing box-release/boxes.json' >&2; exit 2; }
+    version=$(python3 - "$release" "$pack_target" <<'PYTHON'
+import base64, json, pathlib, sys, urllib.parse
+media = pathlib.Path(sys.argv[1])
+manifest = json.loads(base64.b64decode(json.loads((media / "boxes.json").read_text())["manifest"]))
+pack = manifest.get("packs", {}).get(sys.argv[2])
+if not pack:
+    sys.exit("Carried release has no pack for " + sys.argv[2])
+filename = pathlib.Path(urllib.parse.urlparse(pack["url"]).path).name
+if not (media / filename).is_file():
+    sys.exit("Carried release is missing " + filename)
+print(manifest["version"])
+PYTHON
+)
+    case "$target" in windows-*) test -s "$release/kuvo-box.exe" ;; linux-*) test -x "$release/kuvo-install" ;; esac
+fi
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]] || { echo 'Invalid release version.' >&2; exit 2; }
-case "$target" in windows-*) test -s "$release/kuvo-box.exe"; ext=zip; exe=kuvo.exe ;; linux-*) test -x "$release/kuvo-install"; ext=tar.gz; exe=kuvo ;; esac
 mkdir -p "$out"
 out=$(cd "$out" && pwd -P)
 name="kuvo-$commit-$target"
@@ -51,6 +77,13 @@ set +e
 status=${PIPESTATUS[0]}
 set -e
 ((status == 0)) || exit "$status"
+if ((binary_only)); then
+    case "$target" in windows-*) suffix=.exe ;; *) suffix= ;; esac
+    mv "$work/kuvo/$exe" "$out/$name$suffix"
+    wc -c "$out/$name$suffix" | tee -a "$log"
+    printf 'Artifact (app only): %s\n' "$out/$name$suffix" | tee -a "$log"
+    exit 0
+fi
 cp -R "$release" "$work/kuvo/box-release"
 if [[ "$target" == linux-* ]]; then
     cp "$work/source/gpui/scripts/linux/install.sh" "$work/kuvo/install.sh"
