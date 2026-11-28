@@ -633,7 +633,11 @@ else if (script.includes("[IO.File]::Move")) {
   const temp = path.join(K, "bin", named(/\\$temp = Join-Path \\$bin '([^']+)'/));
   if (createHash("sha256").update(fs.readFileSync(temp)).digest("hex") !== named(/-ne '([0-9a-f]{64})'/)) process.exit(1);
   fs.renameSync(temp, path.join(K, "bin", named(/\\$target = Join-Path \\$bin '([^']+)'/)));
-} else if (script.includes("ssh-enroll")) { process.stderr.write("This stand-in PC can't run Kuvo Code."); process.exit(1); }
+} else if (script.includes("ssh-enroll")) {
+  // (As Windows PowerShell says it over SSH: the program's line, then its progress as CLIXML.)
+  process.stderr.write('#< CLIXML\\r\\nkuvo-box: This stand-in PC cannot run Kuvo Code.\\r\\n<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><Obj S="progress" RefId="0"><TN RefId="0"><T>System.Management.Automation.PSCustomObject</T></TN><MS><PR N="Record"><AV>Preparing modules for first use.</AV></PR></MS></Obj></Objs>');
+  process.exit(1);
+}
 `, { mode: 0o700 });
   // Every add stops once Kuvo Code would start there: these programs are stand-ins.
   write(path.join(fake, "fail"), 'kuvo-box" ssh-');
@@ -679,7 +683,7 @@ test("SSH Add gives a computer of another system that system's files from the si
   write(path.join(fake, "windows-pc"), "");
   const pc = await add("pc", { windows: "native" });
   assert.equal(filesStep(pc), "done", JSON.stringify(pc));
-  assert.match(pc.failure.message, /couldn’t join your computers/);
+  assert.equal(pc.failure.message, "Kuvo Code on desktop-test couldn’t join your computers. kuvo-box: This stand-in PC cannot run Kuvo Code.");
   const programs = contents["x86_64-pc-windows-gnullvm"];
   assert.deepEqual(Object.fromEntries(fs.readdirSync(windows).sort().map(name => [name, fs.readFileSync(path.join(windows, name), "utf8")])), {
     "Kuvo.exe": programs["bin/kuvo-starter.exe"], "kuvo-box.exe": programs["bin/kuvo-box.exe"], "libunwind.dll": programs["bin/libunwind.dll"],
