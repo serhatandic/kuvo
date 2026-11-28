@@ -8,7 +8,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Focusable as _, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, deferred,
     div, list, point, prelude::FluentBuilder as _, px,
 };
-use kuvo_box::work_queue::{File, Item, ItemChange, ItemSession, Link};
+use kuvo_box::work_queue::{Item, ItemChange};
 use kuvo_ui::{
     ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
     button::{Button, ButtonSize},
@@ -19,15 +19,19 @@ use kuvo_ui::{
 
 use super::{attachments, editor};
 use super::marks::{label_chip, label_dot, priority_mark, status_mark, who_mark};
-use super::{Act, DELETED, Field, NORMAL, QueueView, Row, Scope, Sheet, Shown, Target, Tone, source_name};
+use super::{Act, DELETED, Field, NORMAL, QueueView, Row, Scope, Sheet, Shown, Target, source_name};
 use crate::areas::look_tint;
 use crate::bots::dim;
 use crate::time;
 
+/// A lane band's height, and a row's: one each, folded or open.
+const BAND: f32 = 40.;
+const ROW: f32 = 40.;
+
 /// The widest the page's cards grow.
 const PAGE_WIDTH: f32 = 880.;
 
-/// A window narrower than this shows less on a row (one label, no computer).
+/// A window narrower than this shows less on a row (one label).
 const NARROW: f32 = 900.;
 
 /// A column as wide as the page's cards, in the middle.
@@ -87,49 +91,13 @@ fn bar(value: f64, width: Option<f32>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// A card's row: rounded where it's the first or the last, a line under it otherwise.
-fn card_row(first: bool, last: bool, cx: &App) -> gpui::Div {
-    let c = &cx.theme().colors;
-    div().w_full().bg(c.card).when(first, |d| d.rounded_t(radius::POPOVER)).when(last, |d| d.rounded_b(radius::POPOVER)).when(!last, |d| d.border_b_1().border_color(c.border))
-}
-
 impl QueueView {
     fn row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let Some(row) = self.rows.get(ix).cloned() else { return div().into_any_element() };
         let body: AnyElement = match row {
-            Row::Group { key, name, count, folded, first } => {
-                let selector = format!("group-{key}");
-                let act = Act::Fold(key.clone());
-                div()
-                    .pt(if first { space::S2 } else if folded { space::S0_5 } else { space::S5 })
-                    .pb(if folded { space::S0_5 } else { space::S1_5 })
-                    .child(
-                        div()
-                            .id(SharedString::from(selector.clone()))
-                            .debug_selector(move || selector)
-                            .flex()
-                            .items_center()
-                            .gap(space::S2)
-                            .h(px(if folded { 36. } else { 40. }))
-                            .px(space::S3)
-                            .rounded(radius::POPOVER)
-                            .cursor_pointer()
-                            // Folded, it's a card of its own, as a list put away.
-                            .when(folded, |d| d.bg(c.card).shadow(cx.theme().card_shadow()))
-                            .hover(|s| s.bg(c.hover))
-                            .on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx)))
-                            .child(Icon::new(if folded { IconName::ChevronRight } else { IconName::ChevronDown }).color(c.icon))
-                            .child(if key == DELETED { Icon::new(IconName::Trash).color(c.icon).into_any_element() } else { status_mark(&key, cx) })
-                            .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(name))
-                            .children(count.map(|count| {
-                                let selector = format!("group-{key}-count-{count}");
-                                div().debug_selector(move || selector).text_ui(TypeSize::Caption).text_color(c.text_faint).child(count.to_string())
-                            })),
-                    )
-                    .into_any_element()
-            }
-            Row::Item { item, first, last, deleted, busy } => self.item_row(*item, first, last, deleted, busy, cx),
+            Row::Group { key, name, count, folded, add } => self.lane_band(key, name, count, folded, add, cx),
+            Row::Item { item, depth, deleted, busy } => self.item_row(*item, depth, deleted, busy, cx),
             Row::Empty(words) => div().debug_selector(|| "queue-empty".into()).h(px(160.)).flex().items_center().justify_center().text_center().text_ui(TypeSize::Body).text_color(c.text_muted).child(div().max_w(px(420.)).child(words)).into_any_element(),
             Row::Note { key, words, busy: true } => kuvo_ui::small::LoadingLabel::new(SharedString::from(key), words).into_any_element(),
             Row::Note { key, words, busy: false } => div()
@@ -142,103 +110,64 @@ impl QueueView {
                 .text_color(c.text_muted)
                 .child(div().flex_1().min_w_0().child(words))
                 .into_any_element(),
-            Row::Back(to) => div()
-                .pt(space::S5)
-                .flex()
-                .child(
-                    div()
-                        .id("item-back")
-                        .debug_selector(|| "item-back".into())
-                        .flex()
-                        .items_center()
-                        .gap(space::S1)
-                        .h(px(28.))
-                        .pl(space::S1)
-                        .pr(space::S2)
-                        .ml(px(-6.))
-                        .rounded(radius::NAV)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(c.hover))
-                        .text_ui(TypeSize::Small)
-                        .text_color(c.text_muted)
-                        .on_click(cx.listener(|this, _, _, cx| this.act(Act::Back, cx)))
-                        .child(Icon::new(IconName::ChevronLeft).color(c.icon))
-                        .child(to),
-                )
-                .into_any_element(),
-            Row::Head { item, busy } => self.head(*item, busy, cx),
-            Row::Notice { key, tone, title, words, act } => {
-                let icon = match tone {
-                    Tone::Waiting => IconName::Clock,
-                    Tone::Quiet => IconName::Info,
-                };
-                div()
-                    .pt(space::S3)
-                    .child(
-                        div()
-                            .debug_selector(move || key)
-                            .flex()
-                            .items_center()
-                            .gap(space::S3)
-                            .px(space::S5)
-                            .py(space::S3)
-                            .rounded(radius::POPOVER)
-                            .bg(c.card)
-                            .shadow(cx.theme().card_shadow())
-                            .child(Icon::new(icon).color(c.icon))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(space::S0_5)
-                                    .when(!title.is_empty(), |d| d.child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(title)))
-                                    .when(!words.is_empty(), |d| d.child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words))),
-                            )
-                            .children(act.map(|(label, act)| Button::new("notice-act", label).size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx))))),
-                    )
-                    .into_any_element()
-            }
-            Row::Section(label) => div().pt(space::S6).pb(space::S2).text_ui(TypeSize::Body).text_color(c.text_muted).child(label).into_any_element(),
-            Row::Body(text) => div().debug_selector(|| "item-body".into()).px(space::S5).py(space::S4).rounded(radius::POPOVER).bg(c.card).shadow(cx.theme().card_shadow()).child(self.item_description(&text, cx)).into_any_element(),
-            Row::ItemLinks { relations, can_link, count } => self.relation_section(&relations, can_link, count, cx),
-            Row::Session { session, first, last } => self.session_row(session, first, last, cx),
-            Row::Link { link, first, last } => self.link_row(link, first, last, cx),
-            Row::File { file, first, last } => self.file_row(file, first, last, cx),
-            Row::Said { ix, who, ago, text, mentions, first, last } => card_row(first, last, cx)
-                .debug_selector(move || format!("item-note-{ix}"))
-                .px(space::S5)
-                .py(space::S3)
-                .flex()
-                .flex_col()
-                .gap(space::S1)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::S2)
-                        .when(!who.is_empty(), |d| d.child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(who)))
-                        .child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(ago)),
-                )
-                .child(self.item_reference_markdown(SharedString::from(format!("item-note-{ix}")), &text, &mentions, &[], cx))
-                .into_any_element(),
-            Row::Facts(words) => div().debug_selector(|| "item-facts".into()).pt(space::S5).text_ui(TypeSize::Caption).text_color(c.text_faint).child(words).into_any_element(),
             Row::End => div().h(space::S10).into_any_element(),
         };
-        column(body).into_any_element()
+        // (Bands and rows run the list's whole width.)
+        div().w_full().px(space::S6).child(body).into_any_element()
     }
 
-    /// One item in the list: its status, what names it, its title (and what's being done on it
-    /// now), its priority, labels, who it's for, when it's due, where it is, when it last changed;
-    /// it opens its page.
-    fn item_row(&mut self, item: Item, first: bool, last: bool, deleted: bool, busy: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// A lane's band: the full width, faintly tinted, the same folded or open (so nothing above it
+    /// moves when it's folded): its chevron, status, name and count, and a + that adds an item in
+    /// it. Rows sit right under it.
+    fn lane_band(&mut self, key: String, name: String, count: Option<usize>, folded: bool, add: bool, cx: &mut Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let selector = format!("group-{key}");
+        let act = Act::Fold(key.clone());
+        let new = Act::NewIn(key.clone());
+        let add_selector = format!("group-{key}-add");
+        div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .group("lane-band")
+            .flex()
+            .items_center()
+            .gap(space::S2)
+            .h(px(BAND))
+            .px(space::S3)
+            .rounded(radius::NAV)
+            .bg(c.card)
+            .cursor_pointer()
+            .hover(|s| s.bg(c.hover))
+            .on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx)))
+            .child(Icon::new(if folded { IconName::ChevronRight } else { IconName::ChevronDown }).color(c.icon))
+            .child(if key == DELETED { Icon::new(IconName::Trash).color(c.icon).into_any_element() } else { status_mark(&key, cx) })
+            .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(name))
+            .children(count.map(|count| {
+                let selector = format!("group-{key}-count-{count}");
+                div().debug_selector(move || selector).text_ui(TypeSize::Small).text_color(c.text_faint).child(count.to_string())
+            }))
+            .child(div().flex_1())
+            .when(add && !self.client.gate().is_held(), |d| d.child(div().debug_selector(move || add_selector).child(
+                Button::icon_only(SharedString::from(format!("lane-add-{key}")), IconName::Plus, "New item here").ghost().size(ButtonSize::Small)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.act(new.clone(), cx);
+                    })))))
+            .into_any_element()
+    }
+
+    /// One item in the list, flat under its lane's band, one height: its priority, what names it,
+    /// its status and title (a spinner while it's at work); then, in columns that line up row to
+    /// row, how many of its sub-items are done, its labels, who it's for, when it's due, and when it
+    /// last changed. A sub-item sits under its parent on a thin line. It opens its page.
+    fn item_row(&mut self, item: Item, depth: u8, deleted: bool, busy: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let id = item.id.clone();
         let narrow = self.viewport.width < px(NARROW);
-        // What's being done on it now, as the box says: its progress note, else the session at work.
-        let doing = item.progress.as_ref().and_then(|progress| progress.note.clone()).filter(|note| !note.is_empty()).or_else(|| item.sessions.iter().find(|session| session.working).map(|session| session.title.clone())).filter(|_| item.at_work());
-        let value = item.progress.as_ref().and_then(|progress| progress.value);
+        let working = item.at_work().then(|| {
+            let selector = format!("item-working-{id}");
+            div().debug_selector(move || selector).flex_none().child(spinner(SharedString::from(format!("item-spin-{id}")), IconSize::Nav, c.text_muted))
+        });
         let ago = (item.updated.at > 0.).then(|| crate::time::ago(item.removed.as_ref().map_or(item.updated.at, |removed| removed.at), self.now()));
         let (selector, title_selector) = (format!("item-{id}"), format!("item-{id}-title"));
         let mark: AnyElement = if busy {
@@ -247,134 +176,52 @@ impl QueueView {
             let selector = format!("item-{id}-status-{}", item.status);
             div().debug_selector(move || selector).flex_none().child(status_mark(&item.status, cx)).into_any_element()
         };
-        // Its priority, where one was set (Normal is no mark).
-        let priority = (!item.priority.is_empty() && item.priority != NORMAL).then(|| {
+        // Its priority, where one was set (Normal is no mark), in a place of its own.
+        let priority = div().flex_none().w(px(16.)).children((!item.priority.is_empty() && item.priority != NORMAL).then(|| {
             let selector = format!("item-{id}-priority-{}", item.priority);
-            div().debug_selector(move || selector).flex_none().child(priority_mark(&item.priority, cx))
-        });
+            div().debug_selector(move || selector).child(priority_mark(&item.priority, cx))
+        }));
         // Its labels, as the box's view names them: the first ones, then how many more.
         let labels: Vec<_> = item.labels.iter().filter_map(|label| self.label(label).cloned()).collect();
         let fits = if narrow { 1 } else { 2 };
-        let mut chips: Vec<AnyElement> = labels
-            .iter()
-            .take(fits)
-            .map(|label| {
-                let selector = format!("item-{id}-label-{}", label.id);
-                div().debug_selector(move || selector).flex_none().child(label_chip(&label.name, &label.color, cx)).into_any_element()
-            })
-            .collect();
+        let mut chips: Vec<AnyElement> = labels.iter().take(fits).map(|label| {
+            let selector = format!("item-{id}-label-{}", label.id);
+            div().debug_selector(move || selector).flex_none().child(label_chip(&label.name, &label.color, cx)).into_any_element()
+        }).collect();
         if labels.len() > fits {
             let selector = format!("item-{id}-more-labels");
-            chips.push(
-                div()
-                    .debug_selector(move || selector)
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(px(22.))
-                    .px(space::S1_5)
-                    .rounded(radius::PILL)
-                    .border_1()
-                    .border_color(c.border)
-                    .text_ui(TypeSize::Caption)
-                    .text_color(c.text_muted)
-                    .child(format!("+{}", labels.len() - fits))
-                    .into_any_element(),
-            );
+            chips.push(div().debug_selector(move || selector).flex().flex_none().items_center().h(px(22.)).px(space::S1_5).rounded(radius::PILL)
+                .border_1().border_color(c.border).text_ui(TypeSize::Caption).text_color(c.text_muted).child(format!("+{}", labels.len() - fits)).into_any_element());
         }
-        // Who it's for: a bot's face where the box's view gives its look.
+        // How many of its sub-items are done, as a small pill.
+        let subs = item.sub_items.filter(|subs| subs.all > 0).map(|subs| {
+            let selector = format!("item-{id}-sub-items-{}-of-{}", subs.done, subs.all);
+            div().debug_selector(move || selector).flex().items_center().gap(space::S1).h(px(22.)).px(space::S2).rounded(radius::PILL)
+                .border_1().border_color(c.border).text_ui(TypeSize::Caption).text_color(c.text_muted)
+                .child(bar(subs.done as f64 / subs.all as f64, Some(14.), cx)).child(format!("{}/{}", subs.done, subs.all))
+        });
         let who = item.assignee.as_ref().map(|assignee| {
-            // (Its look as the item says it; else as the view lists who an item may be for.)
             let look = assignee.look.clone().or_else(|| self.queue().and_then(|said| said.assignees.iter().find(|each| each.kind == assignee.kind && each.id == assignee.id)).and_then(|each| each.look.clone()));
             let selector = format!("item-{id}-assignee");
-            div().debug_selector(move || selector).flex_none().child(who_mark(look.as_ref(), &assignee.id, &assignee.name, px(18.), cx))
+            div().debug_selector(move || selector).child(who_mark(look.as_ref(), &assignee.id, &assignee.name, px(18.), cx))
         });
         let due = item.due.as_ref().map(|due| {
             let selector = format!("item-{id}-due");
             // Late where the box says so (`overdue`): nothing of it is worked out here.
             let late = item.overdue;
             let late_selector = format!("item-{id}-due-late");
-            // (Counted from the box's today.)
             let (words, id_) = (time::due_words(due, &self.today(0)), id.clone());
-            div()
-                .debug_selector(move || selector)
-                .flex_none()
-                .text_ui(TypeSize::Caption)
-                .text_color(if late { c.danger } else { c.text_muted })
+            div().debug_selector(move || selector).truncate().text_ui(TypeSize::Caption).text_color(if late { c.danger } else { c.text_muted })
                 .child(words.clone())
                 .child(div().debug_selector(move || format!("item-{id_}-due:{words}")))
                 .when(late, |d| d.child(div().debug_selector(move || late_selector)))
         });
         let open = Act::Open(id.clone());
-        let main = div()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(space::S3)
-            .pl(space::S4)
-            .pr(space::S2)
-            .py(space::S2)
-            .min_h(px(44.))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.act(open.clone(), cx)))
-            .child(mark)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::S2)
-                            .children(label(&item, cx))
-                            .child(
-                                div()
-                                    .debug_selector(move || title_selector)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_ui(TypeSize::Body)
-                                    .text_color(if deleted || item.struck { c.text_muted } else { c.text })
-                                    .when(item.struck, |d| d.line_through())
-                                    .child(item.title.clone()),
-                            ),
-                    )
-                    .children(doing.map(|doing| {
-                        let selector = format!("item-working-{id}");
-                        div()
-                            .debug_selector(move || selector)
-                            .flex()
-                            .items_center()
-                            .gap(space::S1_5)
-                            .child(spinner(SharedString::from(format!("item-spin-{id}")), IconSize::Nav, c.text_muted))
-                            .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(doing))
-                    })),
-            )
-            .children(value.map(|value| bar(value, Some(48.), cx)))
-            // (What the box shows in place of its status while GitHub makes it Done.)
-            .children(item.done_as.clone().filter(|_| !narrow).map(|words| div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(words)))
-            .children(priority)
-            .children(chips)
-            .children(who)
-            .children(due)
-            .children(item.computer.as_ref().filter(|_| !narrow).map(|computer| {
-                let selector = format!("item-{id}-computer");
-                div().debug_selector(move || selector).flex_none().child(Chip::new(SharedString::from(format!("item-{id}-computer")), crate::bots::computer_name(&computer.name).to_owned()).icon(IconName::Computer))
-            }))
-            .children(ago.map(|ago| div().flex_none().w(px(30.)).text_right().text_ui(TypeSize::Caption).text_color(c.text_faint).child(ago)));
         let trailing: Option<AnyElement> = if deleted {
-            // (Brought back where the box says it may be.)
             item.can.restore.then(|| {
                 let restore = Act::Restore(id.clone());
                 let selector = format!("item-{id}-restore");
-                div()
-                    .debug_selector(move || selector)
+                div().debug_selector(move || selector)
                     .child(Button::new(SharedString::from(format!("restore-{id}")), "Restore").size(ButtonSize::Small).loading(busy).disabled(busy).on_click(cx.listener(move |this, _, _, cx| this.act(restore.clone(), cx))))
                     .into_any_element()
             })
@@ -388,28 +235,49 @@ impl QueueView {
             self.item_menu(&item, cx).or_else(|| {
                 let why = item.can.why.clone()?;
                 let selector = format!("item-{id}-why");
-                Some(
-                    div()
-                        .id(SharedString::from(selector.clone()))
-                        .debug_selector(move || selector)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(28.))
-                        .tooltip(move |_, cx| Tooltip::new(why.clone()).build(cx))
-                        .child(Icon::new(IconName::Info).color(c.text_faint))
-                        .into_any_element(),
-                )
+                Some(div().id(SharedString::from(selector.clone())).debug_selector(move || selector).flex().items_center().justify_center().size(px(28.))
+                    .tooltip(move |_, cx| Tooltip::new(why.clone()).build(cx)).child(Icon::new(IconName::Info).color(c.text_faint)).into_any_element())
             })
         };
-        card_row(first, last, cx)
-            .when(first && last, |d| d.shadow(cx.theme().card_shadow()))
+        // (A sub-item's thin line, from its parent's row above.)
+        let tree = (depth > 0).then(|| div().flex_none().w(px(14.)).h(px(ROW)).relative()
+            .child(div().absolute().left(px(6.)).top_0().w(px(8.)).h(px(ROW / 2.)).border_l_1().border_b_1().border_color(c.border_strong).rounded_bl(px(4.))));
+        div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .w_full()
+            .h(px(ROW))
             .flex()
             .items_center()
+            .gap(space::S3)
+            .pl(space::S3)
+            .pr(space::S1)
+            .rounded(radius::NAV)
+            .cursor_pointer()
             .hover(|s| s.bg(c.hover))
-            .child(main)
+            .on_click(cx.listener(move |this, _, _, cx| this.act(open.clone(), cx)))
+            .when(depth > 0, |d| d.pl(space::S6))
+            .children(tree)
+            .child(priority)
+            .child(div().flex_none().min_w(px(44.)).flex().children(label(&item, cx)))
+            .child(mark)
+            .child(
+                div().flex_1().min_w_0().flex().items_center().gap(space::S2)
+                    .child(div().debug_selector(move || title_selector).min_w_0().truncate().text_ui(TypeSize::Body)
+                        .text_color(if deleted || item.struck { c.text_muted } else { c.text }).when(item.struck, |d| d.line_through()).child(item.title.clone()))
+                    .children(working),
+            )
+            // (What the box shows in place of its status while GitHub makes it Done.)
+            .children(item.done_as.clone().filter(|_| !narrow).map(|words| div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(words)))
+            // The columns: each its own width, so they line up row to row.
+            .child(div().flex_none().w(px(64.)).flex().justify_end().children(subs))
+            .child(div().flex_none().w(px(if narrow { 120. } else { 230. })).flex().justify_end().gap(space::S1).overflow_hidden().children(chips))
+            .child(div().flex_none().w(px(22.)).flex().justify_center().children(who))
+            .child(div().flex_none().w(px(72.)).flex().justify_end().children(due))
+            .child(div().flex_none().w(px(30.)).text_right().text_ui(TypeSize::Caption).text_color(c.text_faint).children(ago))
             // (Its place is kept where nothing may be done, so the rows' ends line up.)
-            .child(div().flex_none().w(px(40.)).pr(space::S3).flex().justify_end().children(trailing).when(deleted, |d| d.w_auto()))
+            // (Its own presses: they never open the item.)
+            .child(div().flex_none().w(px(32.)).flex().justify_end().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).children(trailing).when(deleted, |d| d.w_auto()))
             .into_any_element()
     }
 
@@ -466,8 +334,7 @@ impl QueueView {
     fn chip(&mut self, target: &Target, field: Field, mark: AnyElement, words: String, set: bool, enabled: bool, danger: bool, why: Option<&String>, in_sheet: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let selector = format!("chip-{}", field.slug());
-        let open = (in_sheet || !matches!(self.sheet, Some(Sheet::Edit(_))))
-            && self.picker.as_ref().is_some_and(|picker| &picker.target == target && picker.field == field);
+        let open = self.picker.as_ref().is_some_and(|picker| &picker.target == target && picker.field == field);
         let act = Act::Pick { target: target.clone(), field };
         let chip = div()
             .id(SharedString::from(selector.clone()))
@@ -483,7 +350,9 @@ impl QueueView {
             // One that opens a menu is a control: a card with an edge (a stronger one on a dark
             // sheet, where the quiet one is lost). One that can't be changed is a fact: no edge,
             // no fill, quieter words.
-            .when(enabled, |d| d.border_1().border_color(if open || (!in_sheet && cx.theme().appearance.is_dark()) { c.border_strong } else { c.border }).bg(if in_sheet { c.sunken } else { c.card }).text_color(if danger { c.danger } else if set { c.text } else { c.text_muted }))
+            .when(enabled && in_sheet, |d| d.border_1().border_color(if open { c.border_strong } else { c.border }).bg(c.sunken))
+            .when(enabled, |d| d.text_color(if danger { c.danger } else if set { c.text } else { c.text_muted }))
+            .when(!in_sheet, |d| d.px(space::S1))
             .when(!enabled, |d| {
                 let selector = format!("chip-{}-fact", field.slug());
                 d.px(space::S1).text_color(if danger { c.danger } else { c.text_muted }).child(div().debug_selector(move || selector))
@@ -504,7 +373,7 @@ impl QueueView {
 
     /// An item's chips (a new one's, or one that's there): its status, priority, who it's for, when
     /// it's due and its labels. One that says nothing and can't be changed isn't drawn.
-    fn chips(&mut self, target: Target, in_sheet: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn chips(&mut self, target: Target, in_sheet: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let Some(facts) = self.facts(&target) else { return div().into_any_element() };
         let quiet = |icon: IconName| div().flex().flex_none().items_center().justify_center().size(px(16.)).child(Icon::new(icon).color(c.icon)).into_any_element();
@@ -535,7 +404,8 @@ impl QueueView {
         }
         // Its labels, as the box's view names them: one by name, more by their dots and how many.
         let labels: Vec<_> = facts.labels.iter().filter_map(|label| self.label(label).cloned()).collect();
-        if !labels.is_empty() || facts.set {
+        // (On an item's page its labels have a place of their own.)
+        if in_sheet && (!labels.is_empty() || facts.set) {
             let dots = div().flex().flex_none().items_center().gap(px(3.)).children(labels.iter().take(4).map(|label| label_dot(&label.color)));
             let (mark, words) = match labels.as_slice() {
                 [] => (div().flex().flex_none().items_center().justify_center().size(px(16.)).child(div().size(px(8.)).rounded(radius::PILL).border_1().border_color(c.text_faint)).into_any_element(), "Labels".to_owned()),
@@ -545,153 +415,11 @@ impl QueueView {
             chips.push(self.chip(&target, Field::Labels, mark, words, !labels.is_empty(), facts.set, false, facts.why.as_ref(), in_sheet, cx));
         }
         div().id("item-property-chips").debug_selector(|| "item-chips".into()).flex()
-            .when(in_sheet, |d| d.w_full().overflow_x_scroll())
-            .when(!in_sheet, |d| d.flex_wrap()).items_center().gap(space::S2).children(chips).into_any_element()
+            .when(in_sheet, |d| d.w_full().overflow_x_scroll().items_center().gap(space::S2))
+            .when(!in_sheet, |d| d.flex_col().items_start().gap(space::S1)).children(chips).into_any_element()
     }
 
-    /// An item's page's head: what names it and whether it's at work, what you do to it (only what
-    /// the box says may be done), its title, and its chips.
-    fn head(&mut self, item: Item, busy: bool, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let this = cx.entity().downgrade();
-        let progress = item.progress.as_ref().map(|progress| {
-            let note = progress.note.as_deref().filter(|note| !note.trim().is_empty());
-            let value = progress.value.map(|value| format!("{:.0}%", value.clamp(0., 1.) * 100.));
-            note.into_iter().chain(value.as_deref()).collect::<Vec<_>>().join(" · ")
-        }).filter(|text| !text.is_empty());
-        let state: Option<(AnyElement, String)> = if busy {
-            Some((spinner("head-busy", IconSize::Nav, c.text_muted).into_any_element(), "Saving…".to_owned()))
-        } else if item.at_work() {
-            Some((spinner("head-spin", IconSize::Nav, c.text_muted).into_any_element(), "At work".to_owned()))
-        } else if progress.is_some() {
-            Some((status_mark(&item.status, cx), self.status_name(&item.status).unwrap_or_else(|| "Progress".to_owned())))
-        } else {
-            None
-        };
-        let status = |id: &str| Act::Set { item: item.id.clone(), change: Box::new(ItemChange { status: Some(id.to_owned()), ..ItemChange::default() }) };
-        // (The box's first closed status, Done, is the page's button; the others are in its menu.)
-        let mut closing = if item.can.close { self.closing("") } else { Vec::new() };
-        let first = (!closing.is_empty()).then(|| closing.remove(0));
-        let finish = first.filter(|(id, _)| *id != item.status);
-        let mut more = Vec::new();
-        for (id, name) in closing.into_iter().filter(|(id, _)| *id != item.status) {
-            more.push(MenuItemSpec::Entry { label: format!("Mark {name}"), icon: Some(IconName::Close), checked: false, danger: false, act: status(&id) });
-        }
-        if item.can.delete {
-            if !more.is_empty() {
-                more.push(MenuItemSpec::Separator);
-            }
-            more.push(MenuItemSpec::Entry { label: "Delete".into(), icon: Some(IconName::Trash), checked: false, danger: true, act: Act::Delete(item.id.clone()) });
-        }
-        // (While a change to it is on its way, its menu waits: no delete over a change.)
-        let more = (!more.is_empty()).then(|| {
-            if busy {
-                div().debug_selector(|| "item-more-off".into()).flex().flex_none().items_center().justify_center().size(px(28.)).opacity(0.4).child(Icon::new(IconName::More).color(c.icon))
-            } else {
-                menu_of("item-more-popover".into(), icon_trigger("item-more", IconName::More, cx), more, this, 200.)
-            }
-        });
-        // (What it says is changed where the box says it may be, once it's read whole.)
-        let can_edit = self.return_to_draft.is_none() && item.can.edit && self.whole().is_some_and(|whole| !whole.told);
-        let chips = self.chips(Target::Item(item.id.clone()), false, cx);
-        div()
-            .debug_selector(|| "item-head".into())
-            .pt(space::S3)
-            .flex()
-            .flex_col()
-            .gap(space::S2)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .h(px(30.))
-                    .children(label(&item, cx))
-                    .children(state.map(|(mark, words)| {
-                        let words = div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words);
-                        #[cfg(feature = "shots")]
-                        let words = super::ShotHoverPoint::capture(super::ShotHoverTarget::ItemStatus, words);
-                        div().id("item-state").debug_selector(|| "item-state".into())
-                            .flex().items_center().gap(space::S1_5).child(mark).child(words)
-                            .when_some(progress, |d, progress| d.tooltip(move |_, cx| Tooltip::new(progress.clone()).build(cx)))
-                    }))
-                    .child(div().flex_1())
-                    .when_some(finish, |d, (id, name)| {
-                        let finish = status(&id);
-                        d.child(div().debug_selector(|| "item-finish".into()).child(Button::new("item-finish", format!("Mark {name}")).icon(IconName::Check).size(ButtonSize::Small).disabled(busy).on_click(cx.listener(move |this, _, _, cx| this.act(finish.clone(), cx)))))
-                    })
-                    .when(can_edit, |d| d.child(div().debug_selector(|| "item-edit".into()).child(Button::new("item-edit", "Edit…").icon(IconName::Pencil).size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.act(Act::Edit, cx))))))
-                    .children(more),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "item-title".into())
-                    .text_ui(TypeSize::Title)
-                    .medium()
-                    .text_color(if item.struck { c.text_muted } else { c.text })
-                    .when(item.struck, |d| d.line_through())
-                    .child(item.title.clone()),
-            )
-            .child(div().pt(space::S1).child(chips))
-            .into_any_element()
-    }
-
-    /// A session working on it: at work or not, its title; it opens where sessions are.
-    fn session_row(&mut self, session: ItemSession, first: bool, last: bool, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let id = session.session.clone();
-        let mark: AnyElement = if session.working { spinner(SharedString::from(format!("session-spin-{id}")), IconSize::Nav, c.text_muted).into_any_element() } else { Icon::new(IconName::Message).color(c.icon).into_any_element() };
-        let title = Some(session.title.clone()).filter(|title| !title.trim().is_empty()).unwrap_or_else(|| "New Session".into());
-        let selector = format!("item-session-{id}");
-        card_row(first, last, cx)
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
-            .flex()
-            .items_center()
-            .gap(space::S3)
-            .px(space::S5)
-            .py(space::S3)
-            .cursor_pointer()
-            .hover(|s| s.bg(c.hover))
-            .on_click(cx.listener(move |this, _, _, cx| this.act(Act::Session(id.clone()), cx)))
-            .child(div().flex().flex_none().items_center().justify_center().size(px(20.)).child(mark))
-            .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).text_color(c.text).child(title))
-            .when(session.working, |d| d.child(div().flex_none().text_ui(TypeSize::Small).text_color(c.text_muted).child("At work")))
-            .child(Icon::new(IconName::ChevronRight).color(c.icon))
-            .into_any_element()
-    }
-
-    fn link_row(&mut self, link: Link, first: bool, last: bool, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let url = link.url.clone();
-        let icon = if link.kind.as_deref() == Some("github-pr") { IconName::Branch } else { IconName::Link };
-        let opens = kuvo_ui::markdown::opens(&url);
-        let title = link.title.clone().filter(|title| !title.trim().is_empty());
-        let selector = format!("item-link-{}", link.url);
-        card_row(first, last, cx)
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
-            .flex()
-            .items_center()
-            .gap(space::S3)
-            .px(space::S5)
-            .py(space::S3)
-            .when(opens, |d| d.cursor_pointer().hover(|s| s.bg(c.hover)).on_click(cx.listener(move |this, _, _, cx| this.act(Act::Link(url.clone()), cx))))
-            .child(div().flex().flex_none().items_center().justify_center().size(px(20.)).child(Icon::new(icon).color(c.icon)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(div().truncate().text_ui(TypeSize::Body).text_color(c.text).child(title.clone().unwrap_or_else(|| link.url.clone())))
-                    .when(title.is_some(), |d| d.child(div().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(link.url.clone()))),
-            )
-            .when(opens, |d| d.child(Icon::new(IconName::External).color(c.icon)))
-            .into_any_element()
-    }
-
-    fn item_description(&mut self, text: &str, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn item_description(&mut self, text: &str, cx: &mut Context<Self>) -> AnyElement {
         let (files, mentions) = self.whole().map(|whole| (attachments::kept(whole), whole.mentions.clone())).unwrap_or_default();
         for (_, url) in attachments::anchors(text, &files) {
             if let Some(file) = attachments::resolve(&url, &files) { self.load_attachment(file, false, cx); }
@@ -708,7 +436,9 @@ impl QueueView {
         let markdown = self.item_reference_markdown("item-body", text, &mentions, &files, cx)
             .pictures(std::rc::Rc::new(move |url, alt, cx| {
                 match attachments::resolve(url, &files) {
-                    Some(file) if file.image => cards.draw(file, width, 450., can_remove.then(|| (url.to_owned(), false)), cx),
+                    // (A picture's press is its own: it never begins writing the description.)
+                    Some(file) if file.image => div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(cards.draw(file, width, 450., can_remove.then(|| (url.to_owned(), false)), cx)).into_any_element(),
                     Some(_) => div().into_any_element(),
                     None if url.starts_with("kuvo-attachment:") => attachments::unavailable(cx),
                     None => div().child(alt.to_owned()).into_any_element(),
@@ -717,17 +447,6 @@ impl QueueView {
         div().flex().flex_col().gap(space::S2).child(markdown)
             .when(!extras.is_empty(), |d| d.child(div().flex().flex_wrap().gap(space::S2).children(extras)))
             .into_any_element()
-    }
-
-    fn file_row(&mut self, file: File, first: bool, last: bool, cx: &mut Context<Self>) -> AnyElement {
-        let selector = format!("item-file-{}", file.name);
-        let file = self.whole().and_then(|whole| attachments::kept(whole).into_iter().find(|each| each.name == file.name));
-        let width = (f32::from(self.viewport.width) - 380.).clamp(160., PAGE_WIDTH - 40.);
-        let card = file.map(|file| {
-            self.load_attachment(&file, false, cx);
-            self.attachment_cards(cx).draw(&file, width, 260., None, cx)
-        });
-        card_row(first, last, cx).debug_selector(move || selector).px(space::S5).py(space::S3).children(card).into_any_element()
     }
 
     // MARK: The list's head
@@ -823,21 +542,29 @@ impl QueueView {
         }
         // (As they were last drawn: how far they scroll, and how far they have.)
         let tabs_cut = self.tabs_scroll.max_offset().x + self.tabs_scroll.offset().x > px(1.);
-        let search = div()
-            .debug_selector(|| "queue-search".into())
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::S1_5)
-            .w(px(168.))
-            .h(px(30.))
-            .px(space::S2)
-            .rounded(radius::NAV)
-            .bg(c.card)
-            .border_1()
-            .border_color(c.border)
-            .child(Icon::new(IconName::Search).color(c.icon))
-            .child(div().flex_1().min_w_0().child(self.search.clone()));
+        // The search: a button, or ⌘F, opens its line (open while it has words).
+        let search: AnyElement = if self.search_open || !self.query.is_empty() {
+            div()
+                .debug_selector(|| "queue-search".into())
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(space::S1_5)
+                .w(px(200.))
+                .h(px(30.))
+                .px(space::S2)
+                .rounded(radius::NAV)
+                .bg(c.card)
+                .border_1()
+                .border_color(c.border)
+                .child(Icon::new(IconName::Search).color(c.icon))
+                .child(div().flex_1().min_w_0().child(self.search.clone()))
+                .into_any_element()
+        } else {
+            div().debug_selector(|| "queue-search".into()).child(icon_trigger("queue-search-open", IconName::Search, cx)
+                .tooltip(|_, cx| Tooltip::new("Search").shortcut("⌘F").build(cx))
+                .on_click(cx.listener(|this, _, _, cx| this.act(Act::Search(true), cx)))).into_any_element()
+        };
         // The filters the box's view offers; one that's on is checked, and picking it takes it off.
         let offered = self.offered_filters();
         let filter = (!offered.is_empty()).then(|| {
@@ -892,40 +619,56 @@ impl QueueView {
                 .child(div().flex_1())
                 .child(Button::new("filters-clear", "Clear").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.act(Act::ClearFilters, cx))))
         });
-        column(
-            div()
-                .debug_selector(|| "queue-head".into())
-                .pt(space::S5)
-                .pb(space::S2)
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::S2)
-                        // (The tabs scroll sideways where the box has more categories than fit.)
-                        .child(
-                            div()
-                                .relative()
-                                .flex_1()
-                                .min_w_0()
-                                .child(div().id("queue-tabs").track_scroll(&self.tabs_scroll).w_full().flex().items_center().gap(space::S1).py(space::S1).overflow_x_scroll().children(tabs))
-                                // More tabs than fit: the last fades, so it's seen that they scroll.
-                                .when(tabs_cut, |d| {
-                                    d.child(div().debug_selector(|| "queue-tabs-more".into()).absolute().top_0().bottom_0().right_0().w(px(36.)).bg(gpui::linear_gradient(90., gpui::linear_color_stop(c.sidebar.opacity(0.), 0.), gpui::linear_color_stop(c.sidebar, 1.))))
-                                }),
-                        )
-                        .child(search)
-                        .children(filter)
-                        .child(more)
-                        .when(self.queue().is_some(), |d| {
-                            d.child(div().debug_selector(|| "queue-new".into()).child(Button::icon_only("queue-new", IconName::Plus, "New Item").primary().size(ButtonSize::Small).tooltip("New Item").disabled(self.client.gate().is_held()).on_click(cx.listener(|this, _, _, cx| this.act(Act::New, cx)))))
-                        }),
-                )
-                .children(chips),
-        )
-        .into_any_element()
+        let title = match &self.shown {
+            Shown::List(Scope::All) => "All items".to_owned(),
+            Shown::List(scope) => self.scope_name(scope),
+            Shown::Item(_) => String::new(),
+        };
+        div()
+            .w_full()
+            .debug_selector(|| "queue-head".into())
+            .flex()
+            .flex_col()
+            // The title line: where you are, and New item.
+            .child(
+                div()
+                    .h(px(52.))
+                    .px(space::S8)
+                    .flex()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(c.border)
+                    .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
+                    .when(self.queue().is_some(), |d| {
+                        d.child(div().debug_selector(|| "queue-new".into()).child(Button::new("queue-new", "New item").icon(IconName::Plus).ghost().size(ButtonSize::Small).tooltip("New Item").disabled(self.client.gate().is_held()).on_click(cx.listener(|this, _, _, cx| this.act(Act::New, cx)))))
+                    }),
+            )
+            // The view's tabs, then the search, filters and display at their right.
+            .child(
+                div()
+                    .px(space::S6)
+                    .pt(space::S3)
+                    .pb(space::S2)
+                    .flex()
+                    .items_center()
+                    .gap(space::S2)
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().id("queue-tabs").track_scroll(&self.tabs_scroll).w_full().flex().items_center().gap(space::S1).py(space::S1).overflow_x_scroll().children(tabs))
+                            // More tabs than fit: the last fades, so it's seen that they scroll.
+                            .when(tabs_cut, |d| {
+                                d.child(div().debug_selector(|| "queue-tabs-more".into()).absolute().top_0().bottom_0().right_0().w(px(36.)).bg(gpui::linear_gradient(90., gpui::linear_color_stop(c.sidebar.opacity(0.), 0.), gpui::linear_color_stop(c.sidebar, 1.))))
+                            }),
+                    )
+                    .child(search)
+                    .children(filter)
+                    .child(more),
+            )
+            .children(chips.map(|chips| div().px(space::S6).child(chips)))
+            .into_any_element()
     }
 
     // MARK: Sheets
@@ -935,18 +678,13 @@ impl QueueView {
     fn item_sheet(&mut self, new: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let saving = self.saving;
-        let item = self.whole().map(|whole| whole.item.clone()).filter(|_| !new);
-        let computer = item.as_ref().and_then(|item| item.computer.as_ref()).map_or_else(|| self.this_box.clone(), |computer| computer.name.clone());
-        let breadcrumb = if new { "New item".into() } else {
-            item.as_ref().and_then(|item| item.number).map_or_else(|| "Edit item".into(), |number| format!("Edit #{number}"))
-        };
-        let target = item.map_or(Target::New, |item| Target::Item(item.id));
-        let chips = self.chips(target, true, cx);
+        let breadcrumb = "New item";
+        let chips = self.chips(Target::New, true, cx);
         let create_more = self.create_more;
         let enlarged = self.enlarged;
         let attaching = self.body_composer.read(cx).item_attaching();
         let suggestions = self.suggestions(window, cx);
-        let extras = self.decorate_editor(new, !suggestions.is_empty(), cx);
+        let extras = self.decorate_editor(new, !suggestions.is_empty(), false, cx);
         div()
             .flex()
             .flex_col()
@@ -958,12 +696,6 @@ impl QueueView {
                     .px(space::S4)
                     .pt(space::S4)
                     .pb(space::S5)
-                    .child(div().flex().items_center().gap(space::S1_5).min_w_0().max_w(px(210.))
-                        .px(space::S2).py(space::S0_5).rounded(radius::PILL).bg(c.sunken)
-                        .text_ui(TypeSize::Small).text_color(c.text_muted)
-                        .child(Icon::new(IconName::Computer).color(c.icon))
-                        .child(div().truncate().child(computer)))
-                    .child(Icon::new(IconName::ChevronRight).color(c.icon))
                     .child(div().debug_selector(|| "sheet-title".into()).flex_1().text_ui(TypeSize::Small).text_color(c.text).child(breadcrumb))
                     .child(Button::icon_only("sheet-size", if enlarged { IconName::CollapseEditor } else { IconName::ExpandEditor }, if enlarged { "Shrink editor" } else { "Enlarge editor" })
                         .ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.act(Act::ToggleEditorSize, cx))))
@@ -1077,11 +809,10 @@ impl QueueView {
 
     fn sheet_content(&mut self, sheet: Sheet, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let editing = matches!(sheet, Sheet::New | Sheet::Edit(_));
+        let editing = sheet == Sheet::New;
         let editor_width = if self.enlarged { f32::from(self.viewport.width) } else { 748. };
         let (width, body) = match &sheet {
             Sheet::New => (editor_width, self.item_sheet(true, window, cx)),
-            Sheet::Edit(_) => (editor_width, self.item_sheet(false, window, cx)),
             Sheet::NewLabel | Sheet::EditLabel(_) | Sheet::RemoveLabel(_) => (400., self.label_sheet(&sheet, cx)),
         };
         // Return confirms a label's sheet from anywhere in it (a colour just picked, a removal asked).
@@ -1142,7 +873,7 @@ pub(super) enum MenuItemSpec {
 }
 
 /// A menu under `trigger`, made only as it opens; each entry does its `act`.
-fn menu_of(id: SharedString, trigger: impl IntoElement, entries: Vec<MenuItemSpec>, this: WeakEntity<QueueView>, width: f32) -> gpui::Div {
+pub(super) fn menu_of(id: SharedString, trigger: impl IntoElement, entries: Vec<MenuItemSpec>, this: WeakEntity<QueueView>, width: f32) -> gpui::Div {
     let menu = PopoverMenu::new(id, trigger, move |_, cx| {
         let (entries, this) = (entries.clone(), this.clone());
         cx.new(|cx| {
@@ -1185,7 +916,7 @@ impl Render for QueueView {
         }
         self.viewport = window.viewport_size();
         // Which of an item's two fields has the keyboard: where it goes back to after a menu.
-        for field in [&self.title, &self.body] {
+        for field in [&self.title, &self.body].into_iter().filter(|_| self.sheet.is_some()) {
             let focus = gpui::Focusable::focus_handle(field.read(cx), cx);
             if focus.is_focused(window) {
                 self.text_focus = Some(focus);
@@ -1205,7 +936,10 @@ impl Render for QueueView {
             [Row::Note { key, words, busy: true }, Row::End] => Some((key.clone(), words.clone())),
             _ => None,
         };
-        let page = if let Some((key, words)) = loading {
+        self.follow_writing(window, cx);
+        let page = if let Shown::Item(_) = self.shown {
+            self.item_page(window, cx)
+        } else if let Some((key, words)) = loading {
             div().debug_selector({ let key = key.clone(); move || key }).size_full().flex().items_center().justify_center()
                 .child(kuvo_ui::small::LoadingLabel::new(SharedString::from(key), words)).into_any_element()
         } else {
@@ -1236,9 +970,9 @@ impl Render for QueueView {
                     }))),
             )
         });
-        let expanded = self.enlarged && self.return_to_draft.is_none() && matches!(self.sheet, Some(Sheet::New | Sheet::Edit(_)));
+        let expanded = self.enlarged && self.return_to_draft.is_none() && self.sheet == Some(Sheet::New);
         let sheet = self.sheet.clone().filter(|_| self.return_to_draft.is_none()).map(|sheet| {
-            let item = matches!(sheet, Sheet::New | Sheet::Edit(_));
+            let item = sheet == Sheet::New;
             let content = self.sheet_content(sheet, window, cx);
             let layer = div().id("queue-sheet-layer").flex().justify_center()
                 .when(item, |d| d.items_start()).when(!item, |d| d.items_center())
@@ -1255,6 +989,7 @@ impl Render for QueueView {
             .id("queue-page")
             .debug_selector(|| if listing { "queue-page".into() } else { "item-page".into() })
             .track_focus(&self.focus)
+            .when(listing, |d| d.key_context("QueueList").on_action(cx.listener(|this, _: &super::item_page::FindItems, _, cx| this.act(Act::Search(true), cx))))
             .relative()
             .size_full()
             .flex()

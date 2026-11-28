@@ -143,6 +143,7 @@ pub struct Stamp {
     pub by: Who,
 }
 
+/// A note or a comment; a reply names the comment it answers by when that was written.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Note {
     #[serde(default)]
@@ -153,6 +154,34 @@ pub struct Note {
     pub text: String,
     #[serde(default)]
     pub mentions: Vec<Mention>,
+    #[serde(default, rename = "replyTo")]
+    pub reply_to: Option<f64>,
+}
+
+/// Something that happened to an item, as its box keeps its history: its `kind` (created, moved,
+/// done, edited, related, started, stopped…), who did it and when, and what it names.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct Event {
+    #[serde(default)]
+    pub at: f64,
+    #[serde(default)]
+    pub by: Who,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub to: Option<String>,
+    #[serde(default)]
+    pub fields: Vec<String>,
+    /// What an edit's properties became, by field.
+    #[serde(default)]
+    pub values: Map<String, Value>,
+    /// The other item a link names, and how they're linked.
+    #[serde(default)]
+    pub item: Option<String>,
+    #[serde(default)]
+    pub relation: Option<String>,
 }
 
 /// How far an item is, and what's being done now.
@@ -299,6 +328,20 @@ pub struct Item {
     pub done_at: Option<f64>,
     #[serde(default)]
     pub removed: Option<Stamp>,
+    /// A sub-item's parent, by id (on a list's rows).
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// A parent's sub-items: how many are done, of all (on a list's rows).
+    #[serde(default, rename = "subItems")]
+    pub sub_items: Option<SubItems>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+pub struct SubItems {
+    #[serde(default)]
+    pub done: usize,
+    #[serde(default)]
+    pub all: usize,
 }
 
 impl Item {
@@ -362,6 +405,9 @@ pub struct Whole {
     pub item: Item,
     /// On another computer, as that one last told it: without what only it keeps.
     pub told: bool,
+    /// That computer answers, but this read didn't bring the rest: read again.
+    pub partial: bool,
+    pub events: Vec<Event>,
     pub body: String,
     pub notes: Vec<Note>,
     pub files: Vec<File>,
@@ -473,7 +519,7 @@ pub struct NewItem {
 }
 
 /// A change to an item: only what's said changes.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct ItemChange {
     pub title: Option<String>,
     pub body: Option<String>,
@@ -489,6 +535,10 @@ pub struct ItemChange {
     pub assignee: Option<Option<(String, String)>>,
     /// The day it's due; `Some(None)` for none.
     pub due: Option<Option<String>>,
+    /// A comment to add (its words, and the comment it answers, by when that was written).
+    pub comment: Option<(String, Option<f64>)>,
+    /// Saved only over the item as it was then (its `updated.at`): changed meanwhile, it's refused.
+    pub if_updated: Option<f64>,
 }
 
 impl ItemChange {
@@ -511,6 +561,11 @@ impl ItemChange {
         put("labels", self.labels.as_ref().map(|labels| json!(labels)));
         put("assignee", self.assignee.as_ref().map(|assignee| assignee.as_ref().map_or(Value::Null, |(kind, id)| json!({ "kind": kind, "id": id }))));
         put("due", self.due.as_ref().map(|due| due.as_ref().map_or(Value::Null, |due| json!(due))));
+        put("comment", self.comment.as_ref().map(|(text, reply)| match reply {
+            Some(reply) => json!({ "text": text, "replyTo": reply }),
+            None => json!({ "text": text }),
+        }));
+        put("ifUpdated", self.if_updated.map(|at| json!(at)));
         Value::Object(body)
     }
 }
@@ -572,6 +627,8 @@ impl BoxClient {
         Ok(Whole {
             item,
             told: said.get("told").and_then(Value::as_bool).unwrap_or(false),
+            partial: said.get("partial").and_then(Value::as_bool).unwrap_or(false),
+            events: read_all(said.get("events")),
             body: said.get("body").and_then(Value::as_str).unwrap_or_default().to_owned(),
             notes: read_all(said.get("notes")),
             files: read_all(said.get("files")),
@@ -772,6 +829,9 @@ mod tests {
         assert_eq!(change.body(), json!({ "labels": [], "assignee": null, "due": null }));
         let change = ItemChange { assignee: Some(Some(("agent".into(), "codex-cli".into()))), due: Some(Some("2026-12-01".into())), ..ItemChange::default() };
         assert_eq!(change.body(), json!({ "assignee": { "kind": "agent", "id": "codex-cli" }, "due": "2026-12-01" }));
+        // A reply names its comment; an in-place edit says what it was saved over.
+        let change = ItemChange { comment: Some(("Agreed".into(), Some(5.))), body: Some("New".into()), if_updated: Some(9.), ..ItemChange::default() };
+        assert_eq!(change.body(), json!({ "body": "New", "comment": { "text": "Agreed", "replyTo": 5.0 }, "ifUpdated": 9.0 }));
     }
 
     #[test]

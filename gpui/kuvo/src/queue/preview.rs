@@ -24,10 +24,6 @@ impl Reference {
         Self { item, queue, client, live }
     }
 
-    pub fn status(&self) -> &str {
-        self.status_name(&self.item.status)
-    }
-
     fn status_name<'a>(&'a self, id: &'a str) -> &'a str {
         self.queue.statuses.iter().find(|status| status.id == id)
             .map_or(id, |status| status.name.as_str())
@@ -275,13 +271,6 @@ impl Render for Preview {
                                 .child(div().flex_none().child(label_dot(&label.color)))
                                 .child(div().min_w_0().truncate().child(label.name.clone()))
                         })),
-                )
-            })
-            .when_some(item.computer.as_ref(), |d, computer| {
-                d.child(
-                    TextRow::truncated("queue-hover-computer", crate::bots::computer_name(&computer.name).to_owned())
-                        .text_size(TypeSize::Caption)
-                        .text_color(c.text_muted),
                 )
             })
             .when_some(self.whole.as_ref().map(|whole| &whole.body).filter(|body| !body.is_empty()), |d, body| {

@@ -14,6 +14,8 @@
 
 pub(crate) mod attachments;
 mod editor;
+mod item_page;
+pub use item_page::Entry;
 pub mod marks;
 mod references;
 mod relations;
@@ -29,7 +31,7 @@ use std::collections::HashMap;
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, ListAlignment, ListState, Pixels, ScrollHandle, Size, Subscription, Task, px};
 use kuvo_box::BoxClient;
 use kuvo_box::accounts::said;
-use kuvo_box::work_queue::{File, Item, ItemChange, ItemSession, Label, Link, Narrow, NewItem, QueueSaid, Who, Whole};
+use kuvo_box::work_queue::{Item, ItemChange, Label, Narrow, NewItem, QueueSaid, Whole};
 use kuvo_ui::{TextField, TextFieldEvent};
 
 pub use picker::{Field, Picker, Target};
@@ -39,6 +41,7 @@ use crate::time;
 
 pub(crate) fn bind_keys(cx: &mut App) {
     editor::bind_keys(cx);
+    item_page::bind_keys(cx);
 }
 
 /// The fold's key for what's deleted.
@@ -133,7 +136,10 @@ pub enum Act {
     Delete(String),
     Restore(String),
     New,
-    Edit,
+    /// New Item in a status, from that lane's band.
+    NewIn(String),
+    /// The search line, opened from its button or ⌘F (closed when it's empty and let go).
+    Search(bool),
     ToggleEditorSize,
     /// Open the menu of a chip (or close it, open already).
     Pick { target: Target, field: Field },
@@ -152,8 +158,6 @@ pub enum Act {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Sheet {
     New,
-    /// The item being rewritten, by its id.
-    Edit(String),
     NewLabel,
     EditLabel(String),
     /// Removing a label, asked first.
@@ -171,35 +175,18 @@ pub struct Draft {
     pub due: Option<String>,
 }
 
-/// How a notice reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tone {
-    Waiting,
-    Quiet,
-}
-
 /// One of the page list's rows.
 #[derive(Clone, Debug, PartialEq)]
 enum Row {
     /// A status's header (or Deleted's): its name, the box's count where it gave one for what's
     /// listed, and whether it's folded.
-    Group { key: String, name: String, count: Option<usize>, folded: bool, first: bool },
-    Item { item: Box<Item>, first: bool, last: bool, deleted: bool, busy: bool },
+    /// `add`: a new item may be added in it, from its band.
+    Group { key: String, name: String, count: Option<usize>, folded: bool, add: bool },
+    /// `depth`: under its parent (1), or not (0).
+    Item { item: Box<Item>, depth: u8, deleted: bool, busy: bool },
     /// Nothing to list, in a line.
     Empty(String),
     Note { key: String, words: String, busy: bool },
-    /// The way back from an item to the list it was opened from.
-    Back(String),
-    Head { item: Box<Item>, busy: bool },
-    Notice { key: String, tone: Tone, title: String, words: String, act: Option<(String, Act)> },
-    Section(String),
-    Body(String),
-    ItemLinks { relations: Vec<kuvo_box::work_queue::ItemRelation>, can_link: bool, count: usize },
-    Session { session: ItemSession, first: bool, last: bool },
-    Link { link: Link, first: bool, last: bool },
-    File { file: File, first: bool, last: bool },
-    Said { ix: usize, who: String, ago: String, text: String, mentions: Vec<kuvo_box::work_queue::Mention>, first: bool, last: bool },
-    Facts(String),
     End,
 }
 
@@ -214,6 +201,7 @@ pub struct QueueView {
     /// The item shown, whole.
     whole: Reading<Whole>,
     search: Entity<TextField>,
+    search_open: bool,
     /// What's searched for, as typed (the box searches; nothing is matched here).
     query: String,
     /// The box's view narrowed by the search, as it last answered one, and the words it answered
@@ -228,8 +216,6 @@ pub struct QueueView {
     /// way (sent when it answers), by the item's id.
     flying: HashMap<String, ItemChange>,
     waiting: HashMap<String, ItemChange>,
-    /// What Edit Item opened on (a title and a description): only what's changed is sent.
-    editing: Option<(String, String)>,
     /// The field of the item being written that last had the keyboard.
     text_focus: Option<FocusHandle>,
     tabs_scroll: ScrollHandle,
@@ -256,6 +242,9 @@ pub struct QueueView {
     suggestions_dismissed: bool,
     return_to_draft: Option<(Shown, Reading<Whole>)>,
     relation_picker: Option<relations::Picker>,
+    /// An item's page: where it walks, and what's being written on it.
+    page: item_page::Page,
+    page_scroll: ScrollHandle,
     name: Entity<TextField>,
     /// What New Item's chips say.
     draft: Draft,
@@ -295,7 +284,8 @@ impl Focusable for QueueView {
 impl QueueView {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> QueueView {
         let search = cx.new(|cx| TextField::new(cx).bare().placeholder("Search items"));
-        let title = cx.new(|cx| TextField::new(cx).bare().title().placeholder("Item title"));
+        // (A long title wraps, on an item's page above all; Return still goes on to the description.)
+        let title = cx.new(|cx| TextField::new(cx).bare().title().multi_line(1, 4).submits_on_enter(true).placeholder("Item title"));
         let body_composer = cx.new(|cx| crate::composer::Composer::item(client.clone(), cx));
         let body = body_composer.read(cx).field().clone();
         let name = cx.new(|cx| TextField::new(cx).placeholder("Name"));
@@ -312,6 +302,8 @@ impl QueueView {
                         this.rebuild(cx);
                     }
                 }
+                // Escape clears it; once clear, it closes.
+                TextFieldEvent::Cancel if field.read(cx).text().is_empty() => this.act(Act::Search(false), cx),
                 TextFieldEvent::Cancel => field.update(cx, |field, cx| field.set_text("", cx)),
                 TextFieldEvent::Submit(_) => {}
             }),
@@ -346,6 +338,7 @@ impl QueueView {
             scope: Scope::All,
             whole: Reading::NotYet,
             search,
+            search_open: false,
             query: String::new(),
             found: Reading::NotYet,
             found_for: String::new(),
@@ -353,7 +346,6 @@ impl QueueView {
             narrow_again: false,
             flying: HashMap::new(),
             waiting: HashMap::new(),
-            editing: None,
             text_focus: None,
             tabs_scroll: ScrollHandle::new(),
             filters: Vec::new(),
@@ -374,6 +366,8 @@ impl QueueView {
             suggestions_dismissed: false,
             return_to_draft: None,
             relation_picker: None,
+            page: item_page::Page::default(),
+            page_scroll: ScrollHandle::new(),
             name,
             draft: Draft::default(),
             create_more: false,
@@ -480,7 +474,12 @@ impl QueueView {
     }
 
     /// The box's view, as the sidebar read it.
-    pub fn set_said(&mut self, said: Reading<QueueSaid>, cx: &mut Context<Self>) {
+    pub fn set_said(&mut self, mut said: Reading<QueueSaid>, cx: &mut Context<Self>) {
+        // (The item shown, read whole since, is newer than a view read before that: kept, so no
+        // lane lags its page.)
+        if let (Reading::Ready(list), Some(whole)) = (&mut said, self.whole()) {
+            adopt(list, &whole.item);
+        }
         if self.said != said {
             self.said = said;
             // (The queue changed: a narrowed list, which is the box's answer to another ask, is
@@ -535,20 +534,9 @@ impl QueueView {
         !by.is_empty() && self.found_for != by.route()
     }
 
-    /// The line at an item's page's foot (who added and changed it, whose queue it's in), as drawn.
-    pub fn facts_line(&self) -> Option<String> {
-        self.rows.iter().find_map(|row| match row {
-            Row::Facts(words) => Some(words.clone()),
-            _ => None,
-        })
-    }
-
-    /// A notice on the page, by its key: its words, as they're drawn.
-    pub fn notice(&self, key: &str) -> Option<String> {
-        self.rows.iter().find_map(|row| match row {
-            Row::Notice { key: each, words, .. } if each == key => Some(words.clone()),
-            _ => None,
-        })
+    /// The page's line saying a save was refused as the item changed meanwhile, if it shows.
+    pub fn changed_meanwhile(&self) -> bool {
+        self.page.meanwhile.is_some()
     }
 
     /// Asks the box for the view narrowed by what's typed and the filters on. One at a time: what
@@ -617,6 +605,7 @@ impl QueueView {
             self.saving = false;
             self.whole = Reading::NotYet;
             self.list.scroll_to(gpui::ListOffset::default());
+            self.page_scroll.set_offset(gpui::point(px(0.), px(0.)));
             self.read(cx);
             // (A label's list is the box's too: its items, and its counts of them.)
             self.search(cx);
@@ -628,10 +617,13 @@ impl QueueView {
     pub fn read(&mut self, cx: &mut Context<Self>) {
         let Shown::Item(item) = self.shown.clone() else { return };
         let asked = item.clone();
-        self.run("read-item", move |client| client.work_item(&asked), move |this, read, _| {
+        self.run("read-item", move |client| client.work_item(&asked), move |this, read, cx| {
             if this.shown == Shown::Item(item) {
                 this.whole = match (read, &this.whole) {
-                    (Ok(value), _) => Reading::Ready(value),
+                    (Ok(value), _) => {
+                        this.read_whole(&value, cx);
+                        Reading::Ready(value)
+                    }
                     (Err(_), Reading::Ready(value)) => Reading::Ready(value.clone()),
                     (Err(kuvo_box::Error::NeedsUpdating { .. }), _) => {
                         this.scope = Scope::All;
@@ -642,6 +634,29 @@ impl QueueView {
                 };
             }
         }, cx);
+    }
+
+    /// An item read whole: what every list shows of it is this, at once (and the box's counts are
+    /// read again); one whose computer answers but whose read didn't bring the rest is read again
+    /// in a moment.
+    fn read_whole(&mut self, whole: &Whole, cx: &mut Context<Self>) {
+        let mut moved = false;
+        for said in [&mut self.said, &mut self.found] {
+            if let Reading::Ready(said) = said {
+                moved |= adopt(said, &whole.item);
+            }
+        }
+        if moved {
+            cx.emit(QueueEvent::Changed);
+        }
+        if whole.partial && self.live && self.page.rereads < 5 {
+            self.page.rereads += 1;
+            let task = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                this.update(cx, |this, cx| this.read(cx)).ok();
+            });
+            self.tasks.insert("reread-item".into(), task);
+        }
     }
 
     /// Runs `work` against the box, in the app off this thread, in tests and shots at once, and
@@ -739,7 +754,7 @@ impl QueueView {
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let rows = match self.shown.clone() {
             Shown::List(scope) => self.list_rows(&scope),
-            Shown::Item(id) => self.item_rows(&id),
+            Shown::Item(_) => Vec::new(),
         };
         // Only the rows that changed are laid out again; the rest keep their places and the page
         // keeps its scroll.
@@ -797,11 +812,10 @@ impl QueueView {
             let folded = !single && !narrowed && self.is_folded(&status.id);
             if !single {
                 let count = counted.then(|| said.counts.statuses.get(&status.id).copied()).flatten();
-                rows.push(Row::Group { key: status.id.clone(), name: status.name.clone(), count, folded, first: rows.is_empty() });
+                rows.push(Row::Group { key: status.id.clone(), name: status.name.clone(), count, folded, add: true });
             }
             if !folded {
-                let last = items.len() - 1;
-                rows.extend(items.into_iter().enumerate().map(|(ix, item)| Row::Item { item: Box::new(item.clone()), first: ix == 0, last: ix == last, deleted: false, busy: self.busy.contains(&item.id) }));
+                rows.extend(self.nested(items));
             }
         }
         // An item in a status the view doesn't list (kept as it came from a newer box) isn't hidden:
@@ -816,10 +830,9 @@ impl QueueView {
             for status in unlisted {
                 let items: Vec<&Item> = said.items.iter().filter(|item| item.status == status).collect();
                 let folded = !narrowed && self.is_folded(status);
-                rows.push(Row::Group { key: status.to_owned(), name: status.to_owned(), count: None, folded, first: rows.is_empty() });
+                rows.push(Row::Group { key: status.to_owned(), name: status.to_owned(), count: None, folded, add: false });
                 if !folded {
-                    let last = items.len() - 1;
-                    rows.extend(items.into_iter().enumerate().map(|(ix, item)| Row::Item { item: Box::new(item.clone()), first: ix == 0, last: ix == last, deleted: false, busy: self.busy.contains(&item.id) }));
+                    rows.extend(self.nested(items));
                 }
             }
         }
@@ -840,10 +853,9 @@ impl QueueView {
             let removed: Vec<&Item> = said.removed.iter().collect();
             if !removed.is_empty() {
                 let folded = !narrowed && self.is_folded(DELETED);
-                rows.push(Row::Group { key: DELETED.into(), name: "Deleted".into(), count: counted.then_some(said.counts.removed), folded, first: false });
+                rows.push(Row::Group { key: DELETED.into(), name: "Deleted".into(), count: counted.then_some(said.counts.removed), folded, add: false });
                 if !folded {
-                    let last = removed.len() - 1;
-                    rows.extend(removed.into_iter().enumerate().map(|(ix, item)| Row::Item { item: Box::new(item.clone()), first: ix == 0, last: ix == last, deleted: true, busy: self.busy.contains(&item.id) }));
+                    rows.extend(removed.into_iter().map(|item| Row::Item { item: Box::new(item.clone()), depth: 0, deleted: true, busy: self.busy.contains(&item.id) }));
                 }
             }
         }
@@ -851,108 +863,17 @@ impl QueueView {
         rows
     }
 
-    fn item_rows(&self, id: &str) -> Vec<Row> {
-        let mut rows = vec![Row::Back(if self.return_to_draft.is_some() { "Back to draft".into() } else { self.scope_name(&self.scope) })];
-        let Some(item) = self.item(id).cloned() else {
-            rows.push(match (&self.whole, &self.said) {
-                (Reading::Failed(why), _) => Row::Note { key: "item-failed".into(), words: format!("The item couldn’t be read: {why}"), busy: false },
-                (Reading::NotYet, _) | (_, Reading::NotYet) => Row::Note { key: "item-loading".into(), words: "Loading the item…".into(), busy: true },
-                _ => Row::Note { key: "item-gone".into(), words: "This item isn’t in the Work Queue any more.".into(), busy: false },
-            });
-            rows.push(Row::End);
-            return rows;
-        };
-        let now = self.now();
-        rows.push(Row::Head { item: Box::new(item.clone()), busy: self.busy.contains(&item.id) });
-        // Why something can't be done to it, in the box's words (`can.why`): said once, in the
-        // notice it belongs to, else in one of its own.
-        let mut why = item.can.why.clone().filter(|why| !why.trim().is_empty());
-        if let Some(removed) = &item.removed {
-            // (Bringing it back is offered where the box says it may be.)
-            let act = item.can.restore.then(|| ("Restore".to_owned(), Act::Restore(item.id.clone())));
-            rows.push(Row::Notice { key: "item-deleted".into(), tone: Tone::Quiet, title: format!("Deleted {}", ago(removed.at, now)), words: why.take().unwrap_or_else(|| "It’s kept a while, to bring back.".into()), act });
+    /// A lane's items in the box's order, each sub-item right under its parent where both are in
+    /// the lane (else in its place, as any other).
+    fn nested(&self, items: Vec<&Item>) -> Vec<Row> {
+        let here: std::collections::HashSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
+        let under = |item: &Item| item.parent.as_deref().is_some_and(|parent| parent != item.id && here.contains(parent));
+        let row = |item: &Item, depth| Row::Item { item: Box::new(item.clone()), depth, deleted: false, busy: self.busy.contains(&item.id) };
+        let mut rows = Vec::new();
+        for item in items.iter().filter(|item| !under(item)) {
+            rows.push(row(item, 0));
+            rows.extend(items.iter().filter(|child| child.parent.as_deref() == Some(item.id.as_str()) && under(child)).map(|child| row(child, 1)));
         }
-        if let Some(handing) = &item.handing {
-            rows.push(Row::Notice { key: "item-handing".into(), tone: Tone::Waiting, title: format!("On its way to {}", handing.name), words: why.take().unwrap_or_default(), act: None });
-        }
-        let whole = self.whole();
-        if let Some(computer) = &item.computer {
-            let name = crate::bots::computer_name(&computer.name);
-            // As that computer last told it (`told`): what only it keeps isn't here.
-            let read = if whole.is_some_and(|whole| whole.told) { format!("As {name} last reported it. Its description, notes, files and links are on {name}.") } else { format!("Read from {name}.") };
-            let words = match why.take() {
-                Some(why) => format!("{read} {why}"),
-                None => format!("{read} What you change here is changed there."),
-            };
-            rows.push(Row::Notice { key: "item-elsewhere".into(), tone: Tone::Quiet, title: format!("On {name}"), words, act: None });
-        }
-        if let Some(why) = why {
-            rows.push(Row::Notice { key: "item-why".into(), tone: Tone::Quiet, title: String::new(), words: why, act: None });
-        }
-        let Some(whole) = whole else {
-            rows.push(match &self.whole {
-                Reading::Failed(why) => Row::Note { key: "item-failed".into(), words: format!("The rest of it couldn’t be read: {why}"), busy: false },
-                _ => Row::Note { key: "item-loading".into(), words: "Loading what it says…".into(), busy: true },
-            });
-            rows.push(Row::End);
-            return rows;
-        };
-        if !whole.told {
-            rows.push(Row::Section("Description".into()));
-            if whole.body.trim().is_empty() {
-                rows.push(Row::Note { key: "item-no-body".into(), words: "No description yet.".into(), busy: false });
-            } else {
-                rows.push(Row::Body(whole.body.clone()));
-            }
-        }
-        if !item.sessions.is_empty() {
-            rows.push(Row::Section("Sessions".into()));
-            let last = item.sessions.len() - 1;
-            rows.extend(item.sessions.iter().enumerate().map(|(ix, session)| Row::Session { session: session.clone(), first: ix == 0, last: ix == last }));
-        }
-        if !whole.links.is_empty() || !whole.relations.is_empty() || whole.can_link_items {
-            rows.push(Row::ItemLinks { relations: whole.relations.clone(), can_link: whole.can_link_items, count: whole.relations.len() + whole.links.len() });
-        }
-        if !whole.links.is_empty() {
-            let last = whole.links.len() - 1;
-            rows.extend(whole.links.iter().enumerate().map(|(ix, link)| Row::Link { link: link.clone(), first: ix == 0, last: ix == last }));
-        }
-        if !whole.files.is_empty() {
-            let kept = attachments::kept(whole);
-            let placed: std::collections::HashSet<_> = attachments::anchors(&whole.body, &kept).iter()
-                .filter_map(|(_, url)| attachments::resolve(url, &kept).map(|file| file.name.as_str())).collect();
-            let extra: Vec<_> = whole.files.iter().filter(|file| !placed.contains(file.name.as_str())).collect();
-            if !extra.is_empty() {
-                rows.push(Row::Section("Files".into()));
-                let last = extra.len() - 1;
-                rows.extend(extra.into_iter().enumerate().map(|(ix, file)| Row::File { file: file.clone(), first: ix == 0, last: ix == last }));
-            }
-        }
-        if !whole.notes.is_empty() {
-            rows.push(Row::Section("Notes".into()));
-            let last = whole.notes.len() - 1;
-            // The newest first.
-            rows.extend(whole.notes.iter().rev().enumerate().map(|(ix, note)| Row::Said { ix, who: who(&note.by), ago: ago(note.at, now), text: note.text.clone(), mentions: note.mentions.clone(), first: ix == 0, last: ix == last }));
-        }
-        // Who added it and who changed it last, and whose queue it's in, as the box names them.
-        let mut facts = Vec::new();
-        let by = |who_: &Who| Some(who(who_)).filter(|name| !name.is_empty()).map(|name| format!(" by {name}")).unwrap_or_default();
-        if item.created.at > 0. {
-            facts.push(format!("Added{} {}", by(&item.created.by), ago(item.created.at, now)));
-        }
-        if item.updated.at > item.created.at {
-            facts.push(format!("Changed{} {}", by(&item.updated.by), ago(item.updated.at, now)));
-        }
-        match self.queue().and_then(|said| said.owners.iter().find(|owner| owner.owner == item.owner)) {
-            // (Your own: the items you added that are no conversation's.)
-            Some(owner) if owner.kind == "you" => facts.push("In your own list".into()),
-            Some(owner) => facts.extend(owner.name().map(|owner| format!("In {owner}’s queue"))),
-            None => {}
-        }
-        if !facts.is_empty() {
-            rows.push(Row::Facts(facts.join(" · ")));
-        }
-        rows.push(Row::End);
         rows
     }
 
@@ -983,7 +904,13 @@ impl QueueView {
         }
         match act {
             Act::Open(item) if self.return_to_draft.is_some() => self.open_reference(item, cx),
-            Act::Open(item) => cx.emit(QueueEvent::Select(Some(format!("item:{item}")))),
+            Act::Open(item) => {
+                // (Up and Down on its page walk the list it was opened from.)
+                if matches!(self.shown, Shown::List(_)) {
+                    self.page.walk = self.listed();
+                }
+                cx.emit(QueueEvent::Select(Some(format!("item:{item}"))))
+            }
             Act::Back if self.return_to_draft.is_some() => {
                 if let Some((shown, whole)) = self.return_to_draft.take() {
                     self.shown = shown;
@@ -1063,25 +990,17 @@ impl QueueView {
                 self.created = None;
                 self.open_sheet(Sheet::New, Some(self.title.focus_handle(cx)));
             }
-            Act::Edit if self.return_to_draft.is_none() => {
-                // (Its title and description, where the box says they may be changed.)
-                let Some(whole) = self.whole().filter(|whole| whole.item.can.edit).cloned() else { return };
-                self.title.update(cx, |field, cx| field.set_text(whole.item.title.clone(), cx));
-                self.body_composer.update(cx, |composer, cx| {
-                    composer.clear_attachments(cx);
-                    // (As its box says: where its computer keeps them.)
-                    composer.set_attaching(whole.item.can.attach, cx);
-                });
-                self.body.update(cx, |field, cx| {
-                    field.set_text(whole.body.clone(), cx);
-                    // (From its start, so a long one opens on its first lines.)
-                    field.select_range(0..0, cx);
-                });
-                self.draft_mentions = (whole.body.clone(), whole.mentions.clone());
-                self.editing = Some((whole.item.title.trim().to_owned(), whole.body.trim().to_owned()));
-                self.open_sheet(Sheet::Edit(whole.item.id), Some(self.title.focus_handle(cx)));
+            Act::New => {}
+            Act::NewIn(status) => {
+                self.act(Act::New, cx);
+                if self.sheet == Some(Sheet::New) {
+                    self.draft.status = Some(status);
+                }
             }
-            Act::New | Act::Edit => {}
+            Act::Search(open) => {
+                self.search_open = open || !self.query.is_empty();
+                self.wants_focus = Some(if self.search_open { self.search.focus_handle(cx) } else { self.focus.clone() });
+            }
             Act::ToggleEditorSize => self.enlarged = !self.enlarged,
             Act::Pick { target, field } => self.open_picker(target, field, cx),
             Act::ClosePicker => self.close_picker(cx),
@@ -1155,6 +1074,11 @@ impl QueueView {
         let id = now.id.clone();
         // A change's answer says nothing of its sessions (the box names each "New Session", none
         // at work): what's known of them here is kept until the view is read again.
+        // (Nor of its place among sub-items, which a list's rows say.)
+        if let Some(known) = self.item(&id).or_else(|| self.queue().and_then(|said| said.items.iter().find(|item| item.id == id))) {
+            now.parent = now.parent.take().or_else(|| known.parent.clone());
+            now.sub_items = now.sub_items.or(known.sub_items);
+        }
         if let Some(known) = self.item(&id).map(|item| item.sessions.clone()) {
             for session in &mut now.sessions {
                 if let Some(known) = known.iter().find(|known| known.session == session.session) {
@@ -1238,7 +1162,9 @@ impl QueueView {
         if self.saving {
             return;
         }
-        self.body_composer.update(cx, |composer, cx| composer.clear_attachments(cx));
+        if self.sheet.is_some() {
+            self.body_composer.update(cx, |composer, cx| composer.clear_attachments(cx));
+        }
         self.sheet = None;
         self.picker = None;
         self.sheet_error = None;
@@ -1255,21 +1181,11 @@ impl QueueView {
         let Some(sheet) = self.sheet.clone() else { return };
         let (title, name) = (self.title.read(cx).text().trim().to_owned(), self.name.read(cx).text().trim().to_owned());
         let files = self.body_composer.read(cx).item_attachments().map(|(key, path)| (key, path.clone())).collect();
-        let (body, paths) = if matches!(sheet, Sheet::New | Sheet::Edit(_)) {
+        let (body, paths) = if sheet == Sheet::New {
             attachments::for_save(self.body.read(cx).text().trim(), files)
         } else {
             (String::new(), Vec::new())
         };
-        // An item rewritten: only what was changed is sent; nothing changed, nothing is.
-        let mut rewritten = ItemChange::default();
-        if let (Sheet::Edit(_), Some((was_title, was_body))) = (&sheet, &self.editing) {
-            rewritten.title = (&title != was_title).then(|| title.clone());
-            rewritten.body = (&body != was_body).then(|| body.clone());
-            if rewritten == ItemChange::default() && paths.is_empty() {
-                self.close_sheet(cx);
-                return;
-            }
-        }
         self.saving = true;
         self.sheet_error = None;
         self.picker = None;
@@ -1280,19 +1196,16 @@ impl QueueView {
             Labels(kuvo_box::Result<Vec<Label>>),
         }
         let pasted = crate::pasted::folder(cx);
-        let remote_item = matches!(sheet, Sheet::Edit(_)) && self.whole().is_some_and(|whole| whole.item.computer.is_some() || whole.told);
         // (Under its own name: a later sheet's save never drops this one's answer.)
         self.run(
             format!("sheet-{opened}"),
             move |client| {
-                let files = match kuvo_box::parts::carried(&paths, client.here() && !remote_item, &|path| path.starts_with(&pasted)) {
+                let files = match kuvo_box::parts::carried(&paths, client.here(), &|path| path.starts_with(&pasted)) {
                     Ok(files) => files,
                     Err(error) => return Answer::Item(Box::new(Err(kuvo_box::Error::BadAnswer(error)))),
                 };
-                rewritten.files = files.clone();
                 match &sheet {
                     Sheet::New => Answer::Item(Box::new(client.add_work_item(&NewItem { title, body, files, status: draft.status, priority: draft.priority, labels: draft.labels, assignee: draft.assignee, due: draft.due }))),
-                    Sheet::Edit(item) => Answer::Item(Box::new(client.change_work_item(item, &rewritten))),
                     Sheet::NewLabel => Answer::Labels(client.add_label(&name, color.as_deref()).map(|(labels, _)| labels)),
                     Sheet::EditLabel(id) => Answer::Labels(client.change_label(id, Some(&name), color.as_deref()).map(|(labels, _)| labels)),
                     Sheet::RemoveLabel(id) => Answer::Labels(client.remove_label(id).map(|(labels, _)| labels)),
@@ -1344,7 +1257,7 @@ impl QueueView {
                         this.sheet_error = Some(why);
                         // The keyboard goes back to its first field, to put it right.
                         this.wants_focus = Some(match sent {
-                            Sheet::New | Sheet::Edit(_) => this.title.focus_handle(cx),
+                            Sheet::New => this.title.focus_handle(cx),
                             Sheet::NewLabel | Sheet::EditLabel(_) => this.name.focus_handle(cx),
                             Sheet::RemoveLabel(_) => this.sheet_focus.clone(),
                         });
@@ -1358,6 +1271,18 @@ impl QueueView {
     }
 }
 
+/// Puts an item read whole in place of an older copy in a view; whether that moved anything.
+fn adopt(said: &mut QueueSaid, item: &Item) -> bool {
+    let Some(listed) = said.items.iter_mut().find(|each| each.id == item.id) else { return false };
+    if listed.updated.at >= item.updated.at || listed.removed.is_some() != item.removed.is_some() {
+        return false;
+    }
+    // (A whole read's sessions are the box's, as a list's are; its place among sub-items is the list's.)
+    let (parent, sub_items) = (listed.parent.take(), listed.sub_items);
+    *listed = Item { parent, sub_items, ..item.clone() };
+    true
+}
+
 /// Puts what `later` says over what `wanted` says, field by field.
 fn merge(wanted: &mut ItemChange, later: &ItemChange) {
     macro_rules! over {
@@ -1365,11 +1290,6 @@ fn merge(wanted: &mut ItemChange, later: &ItemChange) {
     }
     over!(title, body, status, priority, labels, assignee, due);
     wanted.remove_inline_images.extend(later.remove_inline_images.iter().cloned());
-}
-
-/// Who did something, by name: you, or the name the box gave (none: unsaid).
-fn who(who: &Who) -> String {
-    if who.user { "You".to_owned() } else { who.name.clone().unwrap_or_default() }
 }
 
 /// "3h ago", or "just now".

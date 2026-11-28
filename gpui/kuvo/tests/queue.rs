@@ -9,6 +9,7 @@
 use gpui::{Bounds, Entity, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::queue::{Field, QueueView, Scope, Sheet, Shown};
+use kuvo_box::work_queue::ItemChange;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
@@ -110,12 +111,14 @@ fn the_queue_lists_the_boxs_items_under_its_statuses_with_whats_closed_folded(cx
     let order: Vec<Pixels> = rows.iter().map(|row| top(cx, row)).collect();
     assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "in the box's order: {order:?}");
     // A row says where its item stands, how pressing it is, what kind of work it is, who it's for
-    // and when it's due; one a session is at work on says what's being done.
+    // and when it's due; one a session is at work on has a spinner, in one line (what's being done
+    // is on its page).
     for part in ["item-wqi_231-status-in-progress", "item-wqi_231-priority-high", "item-wqi_231-label-lbl_bug", "item-wqi_231-assignee", "item-wqi_231-due", "item-working-wqi_231", "item-wqi_232-priority-urgent"] {
         assert!(shown(cx, part), "{part}");
     }
-    // A coding agent wears its own mark; an item on another computer says which.
-    assert!(shown(cx, "agent-mark-claude") && shown(cx, "item-wqi_242-computer") && !shown(cx, "item-wqi_234-computer"));
+    assert_eq!(bounds(cx, "item-wqi_231").unwrap().size.height, bounds(cx, "item-wqi_234").unwrap().size.height, "no second line");
+    // A coding agent wears its own mark. No row names a computer: an item is every computer's.
+    assert!(shown(cx, "agent-mark-claude") && !shown(cx, "item-wqi_242-computer") && !shown(cx, "item-wqi_236-computer"));
     // Normal is no mark; an item with nothing set shows none of them.
     assert!(!shown(cx, "item-wqi_234-priority-normal") && !shown(cx, "item-wqi_234-assignee") && !shown(cx, "item-wqi_234-due") && !shown(cx, "item-working-wqi_234"));
     // More labels than a row shows fold to how many more.
@@ -130,8 +133,12 @@ fn the_queue_lists_the_boxs_items_under_its_statuses_with_whats_closed_folded(cx
     assert!(!shown(cx, "item-wqi_251") && !shown(cx, "item-wqi_248") && !shown(cx, "item-wqi_262"));
     let folded = bounds(cx, "group-done").unwrap();
     assert!(top(cx, "group-canceled") - folded.bottom() <= px(6.));
+    // Unfolding a lane moves nothing above it, nor its own band: only what's below it moves.
+    let above = bounds(cx, "group-backlog").unwrap();
     click(cx, "group-done");
-    assert!(bounds(cx, "group-done").unwrap().size.height > folded.size.height);
+    assert_eq!(bounds(cx, "group-done").unwrap(), folded, "the band stays where it was pressed");
+    assert_eq!(bounds(cx, "group-backlog").unwrap(), above);
+    assert!(top(cx, "group-canceled") > folded.bottom() + px(100.), "what's below moved down");
     assert!(shown(cx, "item-wqi_251") && shown(cx, "item-wqi_251-status-done"));
     click(cx, "group-done");
     assert!(!shown(cx, "item-wqi_251"));
@@ -289,14 +296,16 @@ fn an_items_page_shows_what_the_box_says_of_it(cx: &mut TestAppContext) {
     assert_eq!(stand_in.seen_at("GET", "kuvo/work-queue/items/wqi_231").len(), 1);
 
     // Its title, that it's at work, its chips, how far it is, what it says, and what's kept with it.
-    for part in ["item-head", "item-state", "chip-status", "chip-priority", "chip-assignee", "chip-due", "chip-labels", "item-body", "item-session-ses_signup", "item-link-https://example.com/tone-guide", "item-file-before.png", "item-note-0", "item-note-2", "item-facts"] {
+    for part in ["item-head", "item-state", "chip-status", "chip-priority", "chip-assignee", "chip-due", "side-labels", "item-body", "item-session-ses_signup", "item-link-https://example.com/tone-guide", "item-file-before.png", "item-note-0", "item-note-2", "item-activity"] {
         assert!(shown(cx, part), "{part}");
     }
     assert!(!shown(cx, "item-progress"));
     let whole = page.read_with(cx, |page, _| page.whole().cloned().expect("read whole"));
     assert_eq!((whole.notes.len(), whole.files.len(), whole.links.len()), (3, 2, 2));
-    // The newest note first.
-    assert!(top(cx, "item-note-0") < top(cx, "item-note-2"));
+    // Its activity in the order it happened: created first, then its comments as they were written.
+    assert!(top(cx, "activity-0") < top(cx, "item-note-0") && top(cx, "item-note-0") < top(cx, "item-note-2"));
+    // Its properties and the sessions working on it are a column beside what it says.
+    assert!(bounds(cx, "item-side").unwrap().left() > bounds(cx, "item-body").unwrap().right());
 
     // A session working on it opens where sessions are; Back comes back to the item.
     click(cx, "item-session-ses_signup");
@@ -323,8 +332,9 @@ fn an_item_on_a_computer_thats_away_says_so_and_offers_nothing(cx: &mut TestAppC
     assert!(shown(cx, "item-wqi_234-more") && !shown(cx, "item-wqi_234-why") && !shown(cx, "item-wqi_242-more") && shown(cx, "item-wqi_242-why"));
     assert!(item_said(&stand_in, "wqi_242")["can"]["why"].as_str().is_some_and(|why| why.starts_with("studio-mini isn't answering now")));
     // Its page: as that computer last told it, without what only it keeps, and nothing offered.
+    // No card names its computer; why nothing can be done is one line, in the box's words.
     click(cx, "item-wqi_242");
-    assert!(shown(cx, "item-elsewhere") && !shown(cx, "item-body") && !shown(cx, "item-no-body"));
+    assert!(!shown(cx, "item-elsewhere") && shown(cx, "item-why") && !shown(cx, "item-body") && !shown(cx, "item-no-body"));
     assert!(page.read_with(cx, |page, _| page.whole().is_some_and(|whole| whole.told)));
     assert!(!shown(cx, "item-finish") && !shown(cx, "item-edit") && !shown(cx, "item-more") && !shown(cx, "link-item"));
     // Its status is said, and opens no menu.
@@ -333,14 +343,13 @@ fn an_item_on_a_computer_thats_away_says_so_and_offers_nothing(cx: &mut TestAppC
     assert!(!shown(cx, "chip-assignee") && !shown(cx, "chip-due"), "what's unset and can't be set isn't drawn");
     // A chip that can't be changed is drawn as a fact, not a control.
     assert!(shown(cx, "chip-status-fact") && shown(cx, "chip-priority-fact"));
-    // Why, on the page, in the box's words.
-    assert_eq!(page.read_with(cx, |page, _| page.notice("item-elsewhere")).as_deref(), Some("As studio-mini last reported it. Its description, notes, files and links are on studio-mini. studio-mini isn't answering now (it may be asleep, off or offline): it can be changed once it's back."));
+    assert_eq!(page.read_with(cx, |page, _| page.page_line("item-why")).as_deref(), Some("studio-mini isn't answering now (it may be asleep, off or offline): it can be changed once it's back."));
     assert!(stand_in.seen_at("PATCH", "kuvo/work-queue/items/wqi_242").is_empty());
 
-    // One on a computer that answers is read there, whole, and changed there.
+    // One on a computer that answers is read there, whole, and changed there: nothing says where.
     click(cx, "item-back");
     click(cx, "item-wqi_236");
-    assert!(shown(cx, "item-elsewhere") && shown(cx, "item-no-body") && shown(cx, "item-finish") && !shown(cx, "chip-status-fact"));
+    assert!(!shown(cx, "item-elsewhere") && !shown(cx, "item-why") && shown(cx, "item-no-body") && shown(cx, "item-finish") && !shown(cx, "chip-status-fact"));
     // Who it's for is said, and isn't changed from here (`can.assign`): this box's view lists its own
     // bots, and that computer's item is assigned there. Its other chips open.
     assert!(shown(cx, "chip-assignee-fact"));
@@ -349,15 +358,14 @@ fn an_item_on_a_computer_thats_away_says_so_and_offers_nothing(cx: &mut TestAppC
     click(cx, "chip-priority");
     assert_eq!(menu(&page, cx), Some(Field::Priority));
     keys(cx, "escape");
-    assert_eq!(page.read_with(cx, |page, _| page.notice("item-elsewhere")).as_deref(), Some("Read from devbox. What you change here is changed there."));
 
     // One on a computer that runs an older Kuvo Code, and one on a machine shared outside your
     // setup: read there, and neither takes a change from here. Each says why, as the box does.
-    for (item, why) in [("wqi_228", "Read from old-mini. old-mini runs an older Kuvo Code: update it to change this from here."), ("wqi_229", "Read from shared-box. It's on shared-box: change it there.")] {
+    for (item, why) in [("wqi_228", "old-mini runs an older Kuvo Code: update it to change this from here."), ("wqi_229", "It's on shared-box: change it there.")] {
         click(cx, "item-back");
         assert!(shown(cx, &format!("item-{item}-why")) && !shown(cx, &format!("item-{item}-more")));
         click(cx, &format!("item-{item}"));
-        assert_eq!(page.read_with(cx, |page, _| page.notice("item-elsewhere")).as_deref(), Some(why));
+        assert_eq!(page.read_with(cx, |page, _| page.page_line("item-why")).as_deref(), Some(why));
         assert!(shown(cx, "chip-status-fact") && !shown(cx, "item-finish") && !shown(cx, "item-edit") && !shown(cx, "item-more"));
         click(cx, "chip-status");
         assert_eq!(menu(&page, cx), None);
@@ -419,7 +427,7 @@ fn each_chip_on_an_items_page_changes_it_through_the_box(cx: &mut TestAppContext
     assert!(shown(cx, "queue-problem") && item_said(&stand_in, "wqi_234").get("due").is_none());
 
     // Its labels: several, the menu staying open; picking one again takes it off.
-    click(cx, "chip-labels");
+    click(cx, "side-labels");
     keys(cx, "1");
     assert_eq!(sent(&stand_in), Some(json!({ "labels": ["lbl_bug"] })));
     assert_eq!(menu(&page, cx), Some(Field::Labels));
@@ -453,40 +461,65 @@ fn each_chip_on_an_items_page_changes_it_through_the_box(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn rewriting_an_items_title_and_description(cx: &mut TestAppContext) {
+fn an_items_title_and_description_are_written_in_place(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, page, cx) = queue(cx, &stand_in);
+    let sent = |stand_in: &StandIn| bodies(stand_in, "PATCH", "kuvo/work-queue/items/wqi_234");
     click(cx, "item-wqi_234");
-    click(cx, "item-edit");
-    assert_eq!(page.read_with(cx, |page, _| page.sheet().cloned()), Some(Sheet::Edit("wqi_234".into())));
-    // Its title as it is, to change; Return goes on to the description, and ⌘↩ saves.
-    assert_eq!(page.read_with(cx, |page, cx| page.item_fields().0.read(cx).text().to_owned()), "Dark mode for the settings page");
+    let seen = item_said(&stand_in, "wqi_234")["updated"]["at"].as_f64().unwrap();
+    // The title is written where it is, and saved when the keyboard leaves it: no sheet.
+    click(cx, "item-title");
     keys(cx, "cmd-a backspace");
     cx.simulate_input("Dark mode for Settings");
-    keys(cx, "enter");
-    cx.simulate_input("Every section, and the sheets.");
-    assert!(shown(cx, "queue-sheet"));
-    keys(cx, "cmd-enter");
-    assert!(!shown(cx, "queue-sheet"));
-    assert_eq!(bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234"), vec![json!({ "title": "Dark mode for Settings", "body": "Every section, and the sheets." })]);
-    // The page shows it as the box has it now.
+    assert!(sent(&stand_in).is_empty() && !shown(cx, "queue-sheet"));
+    click(cx, "item-no-body");
+    assert_eq!(sent(&stand_in), vec![json!({ "title": "Dark mode for Settings", "ifUpdated": seen })]);
     assert_eq!(title(&workspace, cx).as_deref(), Some("Dark mode for Settings"));
-    assert!(shown(cx, "item-body") && !shown(cx, "item-no-body"));
-    // Only what was changed is sent: the title alone; and with nothing changed, nothing.
-    click(cx, "item-edit");
-    keys(cx, "cmd-a backspace");
-    cx.simulate_input("Dark mode, everywhere");
+    // The description the same way; ⌘↩ saves it too.
+    assert!(shown(cx, "item-body-editor"));
+    cx.simulate_input("Every section, and the sheets.");
     keys(cx, "cmd-enter");
-    assert_eq!(bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234").last(), Some(&json!({ "title": "Dark mode, everywhere" })));
-    click(cx, "item-edit");
+    let now = item_said(&stand_in, "wqi_234");
+    let saved = sent(&stand_in).last().cloned().unwrap();
+    assert_eq!(saved["body"], "Every section, and the sheets.");
+    assert!(saved["ifUpdated"].as_f64().is_some_and(|at| at > seen), "over the item as the title's save left it");
+    assert_eq!(now["body"], "Every section, and the sheets.");
+    assert!(shown(cx, "item-body") && !shown(cx, "item-body-editor"));
+    // Nothing changed, nothing is sent.
+    click(cx, "item-title");
+    click(cx, "item-body");
     keys(cx, "cmd-enter");
-    assert!(!shown(cx, "queue-sheet"));
-    assert_eq!(bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234").len(), 2);
-    // A title the box won't take: why not, in its words, and the sheet stays.
-    click(cx, "item-edit");
+    assert_eq!(sent(&stand_in).len(), 2);
+    // Saving and the changes on the page are history.
+    let activity = page.read_with(cx, |page, _| page.activity());
+    assert!(activity.iter().any(|entry| matches!(entry, kuvo::queue::Entry::Happened { words, .. } if words == "You renamed it")), "{activity:?}");
+    assert!(activity.iter().any(|entry| matches!(entry, kuvo::queue::Entry::Happened { words, .. } if words == "You changed the description")), "{activity:?}");
+    // A title the box won't take: why not, in its words, and the words stay.
+    click(cx, "item-title");
     keys(cx, "cmd-a backspace");
-    click(cx, "sheet-save");
-    assert!(shown(cx, "sheet-error") && shown(cx, "queue-sheet"));
+    keys(cx, "cmd-enter");
+    assert!(shown(cx, "queue-problem"));
+}
+
+#[gpui::test]
+fn a_save_over_an_item_changed_meanwhile_keeps_what_was_written(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    click(cx, "item-wqi_234");
+    click(cx, "item-no-body");
+    cx.simulate_input("My plan for it.");
+    // Meanwhile an agent changes it.
+    BoxClient::new(stand_in.clone()).change_work_item("wqi_234", &ItemChange { priority: Some("high".into()), ..ItemChange::default() }).expect("changed meanwhile");
+    keys(cx, "cmd-enter");
+    // Not saved over it: said in one quiet line, and what was written is still there to save.
+    assert_eq!(item_said(&stand_in, "wqi_234")["body"], "");
+    assert!(shown(cx, "item-meanwhile") && page.read_with(cx, |page, _| page.changed_meanwhile()));
+    assert_eq!(page.read_with(cx, |page, cx| page.item_fields().1.read(cx).text().to_owned()), "My plan for it.");
+    assert!(shown(cx, "chip-priority") && item_said(&stand_in, "wqi_234")["priority"] == "high");
+    // Saved on purpose, over the item as it is now.
+    click(cx, "item-save-anyway");
+    assert_eq!(item_said(&stand_in, "wqi_234")["body"], "My plan for it.");
+    assert!(!shown(cx, "item-meanwhile"));
 }
 
 #[gpui::test]
@@ -502,12 +535,12 @@ fn only_what_the_box_says_may_be_done_is_offered(cx: &mut TestAppContext) {
     click(cx, "item-wqi_233-more");
     assert!(!shown(cx, "menu-item-Mark Done") && !shown(cx, "menu-item-Mark Canceled") && shown(cx, "menu-item-Backlog") && shown(cx, "menu-item-Delete"));
     keys(cx, "escape");
-    // On its page: no Mark Done, no Edit…, and its status's menu has the open ones alone.
+    // On its page: no Mark Done, nothing to write in place, and its status's menu has the open ones alone.
     click(cx, "item-wqi_233");
     assert!(shown(cx, "item-head") && !shown(cx, "item-finish") && !shown(cx, "item-edit"));
-    // Why, in the box's words, in a notice of its own.
+    // Why, in the box's words, in a line of its own.
     assert!(shown(cx, "item-why"));
-    assert_eq!(page.read_with(cx, |page, _| page.notice("item-why")).as_deref(), Some("Its title, its description and closing it are GitHub's."));
+    assert_eq!(page.read_with(cx, |page, _| page.page_line("item-why")).as_deref(), Some("Its title, its description and closing it are GitHub's."));
     click(cx, "chip-status");
     assert!(shown(cx, "pick-backlog") && shown(cx, "pick-needs-you") && !shown(cx, "pick-done") && !shown(cx, "pick-canceled"));
     click(cx, "pick-backlog");
@@ -520,7 +553,7 @@ fn only_what_the_box_says_may_be_done_is_offered(cx: &mut TestAppContext) {
     click(cx, "item-back");
     click(cx, "group-done");
     click(cx, "item-wqi_250");
-    assert_eq!(page.read_with(cx, |page, _| page.notice("item-why")).as_deref(), Some("It's closed on GitHub: it's back where it stood once it's reopened there."));
+    assert_eq!(page.read_with(cx, |page, _| page.page_line("item-why")).as_deref(), Some("It's closed on GitHub: it's back where it stood once it's reopened there."));
     click(cx, "chip-status");
     assert_eq!(menu(&page, cx), None);
     click(cx, "chip-priority");
@@ -538,7 +571,7 @@ fn only_what_the_box_says_may_be_done_is_offered(cx: &mut TestAppContext) {
     keys(cx, "escape");
     click(cx, "item-wqi_241");
     assert!(shown(cx, "item-handing") && !shown(cx, "item-why") && !shown(cx, "item-finish") && !shown(cx, "item-edit"));
-    assert_eq!(page.read_with(cx, |page, _| page.notice("item-handing")).as_deref(), Some("It's on its way to Wren on another computer: it can be changed there once it's arrived."));
+    assert_eq!(page.read_with(cx, |page, _| page.page_line("item-handing")).as_deref(), Some("It's on its way to Wren on another computer: it can be changed there once it's arrived."));
     click(cx, "chip-status");
     assert_eq!(menu(&page, cx), None);
     // An item of your own has nothing to explain.
@@ -599,10 +632,10 @@ fn deleting_an_item_and_bringing_it_back(cx: &mut TestAppContext) {
     // A deleted item's page says so, offers only to bring it back, and does.
     click(cx, "item-wqi_262");
     assert!(shown(cx, "item-deleted") && !shown(cx, "item-finish") && !shown(cx, "item-edit") && !shown(cx, "item-more"));
-    assert_eq!(page.read_with(cx, |page, _| page.notice("item-deleted")).as_deref(), Some("It's deleted: bring it back to change it."));
+    assert_eq!(page.read_with(cx, |page, _| page.page_line("item-deleted")).as_deref(), Some("Deleted 1d ago. It's deleted: bring it back to change it."));
     click(cx, "chip-status");
     assert_eq!(menu(&page, cx), None);
-    click(cx, "notice-act");
+    click(cx, "item-restore");
     assert!(!shown(cx, "item-deleted") && shown(cx, "item-finish"));
     assert!(item_said(&stand_in, "wqi_262").get("removed").is_none());
 }
@@ -856,13 +889,12 @@ fn assigning_your_own_item_to_a_bot_moves_it_to_that_bots_queue(cx: &mut TestApp
     keys(cx, "cmd-enter");
     assert_eq!(item_said(&stand_in, "wqi_263")["owner"], "usr_you");
     click(cx, "item-wqi_263");
-    assert!(page.read_with(cx, |page, _| page.facts_line()).is_some_and(|line| line.ends_with("In your own list")));
     // For a bot of this box, the box hands it on: it's in that bot's queue from then.
     click(cx, "chip-assignee");
     click(cx, "pick-bot_mira");
     let item = item_said(&stand_in, "wqi_263");
     assert_eq!((item["owner"].as_str(), item["handedBy"].as_str()), (Some("ses_mira"), Some("usr_you")));
-    assert!(page.read_with(cx, |page, _| page.facts_line()).is_some_and(|line| line.ends_with("In Mira’s queue")));
+    assert!(page.read_with(cx, |page, _| page.activity()).iter().any(|entry| matches!(entry, kuvo::queue::Entry::Happened { words, .. } if words == "You assigned it to Mira")));
 
     // Your own list is an owner the box names ("Your own"): one to filter by, as any other.
     click(cx, "item-back");
@@ -879,7 +911,7 @@ fn a_label_is_made_from_the_menu_on_an_items_page(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, page, cx) = queue(cx, &stand_in);
     click(cx, "item-wqi_234");
-    click(cx, "chip-labels");
+    click(cx, "side-labels");
     cx.simulate_input("Infra");
     assert!(shown(cx, "pick-make") && !shown(cx, "pick-lbl_bug"));
     keys(cx, "enter");
@@ -1011,13 +1043,13 @@ fn every_day_is_counted_from_the_boxs_today_never_this_computers(cx: &mut TestAp
 fn a_narrow_windows_row_shows_less_and_keeps_its_title(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, _page, cx) = queue(cx, &stand_in);
-    assert!(shown(cx, "item-wqi_235-label-lbl_launch") && shown(cx, "item-wqi_242-computer"));
+    assert!(shown(cx, "item-wqi_235-label-lbl_launch"));
     let wide = bounds(cx, "item-wqi_235-title").expect("its title").size.width;
     cx.simulate_resize(size(px(760.), px(1800.)));
     cx.run_until_parked();
-    // One label, then how many more; no computer chip. What says most stays: its status, priority,
-    // who it's for and its due day.
-    assert!(shown(cx, "item-wqi_235-label-lbl_docs") && !shown(cx, "item-wqi_235-label-lbl_launch") && shown(cx, "item-wqi_235-more-labels") && !shown(cx, "item-wqi_242-computer"));
+    // One label, then how many more. What says most stays: its status, priority, who it's for and
+    // its due day.
+    assert!(shown(cx, "item-wqi_235-label-lbl_docs") && !shown(cx, "item-wqi_235-label-lbl_launch") && shown(cx, "item-wqi_235-more-labels"));
     for part in ["item-wqi_235-status-in-review", "item-wqi_235-priority-high", "item-wqi_235-assignee", "item-wqi_235-due-late", "item-wqi_235-more"] {
         assert!(shown(cx, part), "{part}");
     }
@@ -1025,7 +1057,9 @@ fn a_narrow_windows_row_shows_less_and_keeps_its_title(cx: &mut TestAppContext) 
     let title = bounds(cx, "item-wqi_235-title").expect("its title");
     assert!(title.size.width > px(120.) && title.size.width < wide);
     assert!(bounds(cx, "item-wqi_235-more").expect("its menu").right() <= px(760.));
-    // The tabs don't all fit: their end fades, to say they scroll.
+    // Narrower still, the tabs don't all fit: their end fades, to say they scroll.
+    cx.simulate_resize(size(px(640.), px(1800.)));
+    cx.run_until_parked();
     assert!(shown(cx, "queue-tabs-more"));
 }
 
@@ -1186,7 +1220,7 @@ mod live {
         page.update(cx, |page, cx| page.show(Some("item:wqi_234"), cx));
         cx.run_until_parked();
         // Two labels picked one after the other, the second before the box answers the first.
-        click(cx, "chip-labels");
+        click(cx, "side-labels");
         cx.simulate_keystrokes("1 2");
         cx.run_until_parked();
         // Both are on it: the second was sent when the first answered, with the first.
@@ -1425,9 +1459,8 @@ fn queue_editor_images_paste_into_new_and_edit_item_descriptions(cx: &mut TestAp
     assert_eq!(sent.last().unwrap()["files"].as_array().unwrap().len(), 2);
     assert!(sent.last().unwrap()["files"][0]["uri"].as_str().unwrap().starts_with("data:image/png;base64,"));
     click(cx, "item-wqi_234");
-    click(cx, "item-edit");
+    click(cx, "item-no-body");
     assert!(composer.read_with(cx, |composer, _| composer.attached().is_empty()));
-    click(cx, "sheet-body-field");
     cx.write_to_clipboard(ClipboardItem::from(Image::from_bytes(ImageFormat::Png, bytes)));
     keys(cx, "cmd-v");
     assert_eq!(composer.read_with(cx, |composer, _| composer.attached().len()), 1);
@@ -1524,11 +1557,15 @@ fn queue_editor_kept_picture_opens_from_page_and_edit_and_uses_its_saved_name(cx
     click(cx, "picture-wqi_231/2/Review 2.png");
     assert!(shown(cx, "picture-viewer"));
     keys(cx, "escape");
-    click(cx, "item-edit");
+    // Pressed on its words, the description is written in place, where the picture opens too.
+    let words = bounds(cx, "item-body").unwrap().origin + gpui::point(px(8.), px(8.));
+    cx.simulate_click(words, Modifiers::default());
+    cx.run_until_parked();
+    assert!(shown(cx, "item-body-editor"));
     click(cx, "picture-wqi_231/2/Review 2.png");
     assert!(shown(cx, "picture-viewer"));
     keys(cx, "escape");
-    assert!(shown(cx, "queue-sheet"));
+    assert!(shown(cx, "item-body-editor"));
     let tile = bounds(cx, "picture-wqi_231/2/Review 2.png").unwrap();
     cx.simulate_mouse_move(tile.center(), None, Modifiers::default());
     cx.run_until_parked();
@@ -1544,7 +1581,7 @@ fn queue_editor_empty_links_shows_add_link_in_place_of_heading(cx: &mut TestAppC
     stand_in.work_item_fixture("wqi_234", json!({ "canLinkItems": true }), None);
     let (_workspace, _page, cx) = queue(cx, &stand_in);
     click(cx, "item-wqi_234");
-    assert!(!shown(cx, "links-heading"));
+    assert!(!shown(cx, "item-relation-0"));
     click(cx, "link-item");
     assert!(shown(cx, "link-choice-wqi_231"));
 }
@@ -1558,9 +1595,9 @@ fn queue_editor_link_item_sends_the_chosen_kind_and_target(cx: &mut TestAppConte
     }), None);
     let (_workspace, _page, cx) = queue(cx, &stand_in);
     click(cx, "item-wqi_231");
-    assert!(shown(cx, "links-heading"));
+    assert!(shown(cx, "item-related"));
     let row = bounds(cx, "item-relation-0").unwrap();
-    assert_eq!(row.size.height, px(28.));
+    assert!(row.size.height >= px(28.));
     cx.simulate_mouse_move(row.center(), None, Modifiers::default());
     cx.run_until_parked();
     cx.executor().advance_clock(std::time::Duration::from_millis(320));
@@ -1702,4 +1739,235 @@ fn removing_a_page_picture_sends_its_marker_without_replacing_the_description(cx
     click(cx, "remove-queue-image");
     let patches = bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_231");
     assert_eq!(patches.last(), Some(&json!({ "removeInlineImages": [{ "url": url, "name": "Review.png" }] })));
+}
+
+#[gpui::test]
+fn an_items_page_walks_the_list_it_was_opened_from(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    let shown_item = |page: &Entity<QueueView>, cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.shown().clone());
+    // The Design label's list: its items, under their statuses, in the box's order.
+    click(cx, "label-lbl_design");
+    click(cx, "item-wqi_243");
+    let walk = page.read_with(cx, |page, _| page.walk());
+    assert_eq!(walk, ["wqi_235", "wqi_233", "wqi_243", "wqi_244", "wqi_245"], "only what that list shows, in its order");
+    assert!(shown(cx, "item-place-3-of-5"));
+    click(cx, "item-previous");
+    click(cx, "item-previous");
+    // Down and Up, as buttons and keys; nothing past either end.
+    assert!(shown(cx, "item-place-1-of-5"));
+    click(cx, "item-next");
+    assert_eq!(shown_item(&page, cx), Shown::Item(walk[1].clone()));
+    assert!(shown(cx, "item-place-2-of-5"));
+    keys(cx, "up");
+    assert_eq!(shown_item(&page, cx), Shown::Item(walk[0].clone()));
+    keys(cx, "up");
+    assert_eq!(shown_item(&page, cx), Shown::Item(walk[0].clone()), "the first stays the first");
+    for _ in 0..walk.len() + 2 {
+        keys(cx, "down");
+    }
+    assert_eq!(shown_item(&page, cx), Shown::Item(walk.last().unwrap().clone()), "the last stays the last");
+    // Opened from elsewhere (a link): it walks its status group.
+    page.update(cx, |page, cx| page.show(Some("item:wqi_237"), cx));
+    cx.run_until_parked();
+    let group = page.read_with(cx, |page, _| page.walk());
+    assert!(group.len() > 3 && group.contains(&"wqi_237".to_owned()) && !group.contains(&"wqi_234".to_owned()), "{group:?}");
+}
+
+#[gpui::test]
+fn an_items_page_copies_its_link_and_number_and_folds_its_column_when_narrow(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, _page, cx) = queue(cx, &stand_in);
+    click(cx, "item-wqi_234");
+    click(cx, "item-copy-link");
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("kuvo-code://open?item=wqi_234"));
+    click(cx, "item-copy-id");
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("#234"));
+    assert!(bounds(cx, "item-side").unwrap().left() > bounds(cx, "item-no-body").unwrap().right());
+    cx.simulate_resize(size(px(800.), px(1800.)));
+    cx.run_until_parked();
+    assert!(bounds(cx, "item-side").unwrap().top() > bounds(cx, "item-no-body").unwrap().bottom(), "under its description");
+}
+
+#[gpui::test]
+fn comments_and_replies_are_its_activity_in_the_order_they_happened(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    let sent = |stand_in: &StandIn| bodies(stand_in, "PATCH", "kuvo/work-queue/items/wqi_234");
+    click(cx, "item-wqi_234");
+    click(cx, "chip-priority");
+    click(cx, "pick-high");
+    // A comment, at the end.
+    click(cx, "comment-box");
+    cx.simulate_input("Looks right to me.");
+    keys(cx, "cmd-enter");
+    assert_eq!(sent(&stand_in).last(), Some(&json!({ "comment": { "text": "Looks right to me." } })));
+    let note = item_said(&stand_in, "wqi_234")["notes"][0].clone();
+    assert!(shown(cx, "item-note-0") && shown(cx, "reply-0-box"));
+    // A reply to it, in its card.
+    click(cx, "reply-0-box");
+    cx.simulate_input("Agreed.");
+    click(cx, "reply-0-send");
+    assert_eq!(sent(&stand_in).last(), Some(&json!({ "comment": { "text": "Agreed.", "replyTo": note["at"] } })));
+    assert!(shown(cx, "item-note-0-reply-0") && !shown(cx, "item-note-1"));
+    // Created, the priority set, then the comment with its reply under it.
+    let activity = page.read_with(cx, |page, _| page.activity());
+    let words: Vec<String> = activity.iter().map(|entry| match entry {
+        kuvo::queue::Entry::Happened { words, .. } => words.clone(),
+        kuvo::queue::Entry::Comment { note, replies, .. } => format!("{} ({} replies)", note.text, replies.len()),
+    }).collect();
+    assert_eq!(words, vec!["You created it".to_owned(), "You set priority to High".into(), "Looks right to me. (1 replies)".into()]);
+    assert!(top(cx, "activity-1") < top(cx, "item-note-0") && top(cx, "item-note-0") < top(cx, "item-note-0-reply-0"));
+    assert!(top(cx, "item-note-0-reply-0") < top(cx, "comment-box"), "Leave a comment… is at the end");
+}
+
+#[gpui::test]
+fn a_comments_picture_is_drawn_in_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(600, 95).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    stand_in.work_item_fixture("wqi_231", json!({
+        "notes": [{ "at": NOW - 60_000., "by": { "user": true }, "text": "Here it is:\n\n![shot.png](kuvo-attachment:file/shot1)" }],
+        "files": [{ "name": "shot.png", "type": "image/png", "anchor": "shot1", "size": 10, "at": 4 }],
+    }), Some(("shot.png", png.into_inner())));
+    let (_workspace, _page, cx) = queue(cx, &stand_in);
+    click(cx, "item-wqi_231");
+    let picture = bounds(cx, "picture-wqi_231/4/shot.png").expect("drawn in its comment");
+    let card = bounds(cx, "item-comment-0").expect("its comment");
+    assert!(card.contains(&picture.center()));
+    assert!(!shown(cx, "item-file-shot.png"), "not listed again as a file");
+}
+
+#[gpui::test]
+fn sub_items_are_added_and_counted_as_theyre_done(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, _page, cx) = queue(cx, &stand_in);
+    click(cx, "item-wqi_234");
+    assert!(shown(cx, "sub-items") && !shown(cx, "sub-item-wqi_243"));
+    click(cx, "sub-item-add");
+    cx.simulate_input("#243");
+    cx.run_until_parked();
+    click(cx, "link-choice-wqi_243");
+    assert_eq!(bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234").last(), Some(&json!({ "itemRelation": { "item": "wqi_243", "kind": "parent-of" } })));
+    assert!(shown(cx, "sub-item-wqi_243") && shown(cx, "sub-items-0-of-1"));
+    // It's done: counted as done.
+    BoxClient::new(stand_in.clone()).change_work_item("wqi_243", &ItemChange { status: Some("done".into()), ..ItemChange::default() }).unwrap();
+    click(cx, "sub-item-wqi_243");
+    click(cx, "item-back");
+    click(cx, "item-wqi_234");
+    assert!(shown(cx, "sub-items-1-of-1"));
+    // The sub-item names its parent among its related items.
+    click(cx, "sub-item-wqi_243");
+    assert!(shown(cx, "item-relation-0"));
+}
+
+#[gpui::test]
+fn the_description_has_its_place_while_its_still_being_read(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    // An item a session is at work on: what it says shows at once, read whole.
+    click(cx, "item-wqi_231");
+    assert!(shown(cx, "item-state") && shown(cx, "item-body") && !shown(cx, "item-body-loading"));
+    // One whose computer answers but whose read didn't bring the rest (a busy computer): a quiet
+    // placeholder where it goes, never nothing, and no card about where it is.
+    click(cx, "item-back");
+    stand_in.work_item_fixture("wqi_236", json!({ "partial": true, "body": "Build them every night." }), None);
+    click(cx, "item-wqi_236");
+    assert!(shown(cx, "item-body-loading") && shown(cx, "item-activity-loading") && !shown(cx, "item-no-body") && !shown(cx, "item-elsewhere"));
+    let placeholder = bounds(cx, "item-body-loading").unwrap();
+    // Read again: it's there, in the same place.
+    stand_in.work_item_fixture("wqi_236", json!({ "partial": false }), None);
+    page.update(cx, |page, cx| page.read(cx));
+    cx.run_until_parked();
+    let body = bounds(cx, "item-body").expect("its description");
+    assert_eq!(body.top(), placeholder.top());
+}
+
+#[gpui::test]
+fn a_status_change_moves_its_lane_in_the_same_update_as_its_page(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    // An agent moves it on while the list shows what was read before.
+    BoxClient::new(stand_in.clone()).change_work_item("wqi_234", &ItemChange { status: Some("in-review".into()), ..ItemChange::default() }).unwrap();
+    stand_in.queue_readable(false);
+    click(cx, "item-wqi_234");
+    // Its page and the list it's in say the same, from the one read.
+    assert!(shown(cx, "chip-status") && page.read_with(cx, |page, _| page.whole().map(|whole| whole.item.status.clone())) == Some("in-review".into()));
+    let listed = page.read_with(cx, |page, _| match page.said() {
+        kuvo::areas::Reading::Ready(said) => said.items.iter().find(|item| item.id == "wqi_234").map(|item| item.status.clone()),
+        _ => None,
+    });
+    assert_eq!(listed.as_deref(), Some("in-review"));
+    click(cx, "item-back");
+    assert!(shown(cx, "item-wqi_234-status-in-review") && top(cx, "item-wqi_234") < top(cx, "group-in-progress"));
+}
+
+#[gpui::test]
+fn a_lanes_band_adds_an_item_in_its_status_and_folding_keeps_it_in_place(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    // Folding a lane: its band and everything above it stay put.
+    let band = bounds(cx, "group-waiting").unwrap();
+    let above = bounds(cx, "item-wqi_231").unwrap();
+    click(cx, "group-waiting");
+    assert!(!shown(cx, "item-wqi_242"));
+    assert_eq!((bounds(cx, "group-waiting").unwrap(), bounds(cx, "item-wqi_231").unwrap()), (band, above));
+    click(cx, "group-waiting");
+    assert_eq!(bounds(cx, "group-waiting").unwrap(), band);
+    // Every row is the same height, flat under its band.
+    assert_eq!(bounds(cx, "item-wqi_233").unwrap().size.height, bounds(cx, "item-wqi_235").unwrap().size.height);
+    // Its +: New Item, in that status.
+    click(cx, "group-backlog-add");
+    assert_eq!(page.read_with(cx, |page, _| (page.sheet().cloned(), page.draft().status.clone())), (Some(Sheet::New), Some("backlog".into())));
+}
+
+#[gpui::test]
+fn a_sub_item_sits_under_its_parent_and_the_parent_says_how_many_are_done(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.work_item_fixture("wqi_234", json!({ "relations": [{ "item": "wqi_245", "kind": "parent-of" }] }), None);
+    let (_workspace, _page, cx) = queue(cx, &stand_in);
+    // Right under its parent, indented, though the box lists it later in the lane.
+    let (parent, child) = (bounds(cx, "item-wqi_234").unwrap(), bounds(cx, "item-wqi_245").unwrap());
+    assert!(child.top() >= parent.bottom() && child.top() - parent.bottom() < px(2.), "{parent:?} {child:?}");
+    assert!(bounds(cx, "item-wqi_245-title").unwrap().left() > bounds(cx, "item-wqi_234-title").unwrap().left());
+    assert!(shown(cx, "item-wqi_234-sub-items-0-of-1") && !shown(cx, "item-wqi_245-sub-items-0-of-1"));
+}
+
+#[gpui::test]
+fn the_search_opens_from_its_button_or_the_keyboard(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    // Closed, it's a button: the head is the title line, the tabs and three quiet buttons.
+    assert!(shown(cx, "queue-search-open") && shown(cx, "queue-new"));
+    cx.update(|window, cx| window.focus(&gpui::Focusable::focus_handle(page.read(cx), cx), cx));
+    keys(cx, "cmd-f");
+    assert!(!shown(cx, "queue-search-open"));
+    cx.simulate_input("docs");
+    assert_eq!(page.read_with(cx, |page, _| page.query().to_owned()), "docs");
+    // Escape clears it, then closes it.
+    keys(cx, "escape");
+    assert!(!shown(cx, "queue-search-open"));
+    keys(cx, "escape");
+    assert!(shown(cx, "queue-search-open"));
+}
+
+#[gpui::test]
+fn an_item_opened_from_the_whole_list_counts_its_place_in_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    let listed: Vec<String> = ["wqi_232", "wqi_235", "wqi_231", "wqi_242", "wqi_228", "wqi_229"].map(str::to_owned).to_vec();
+    click(cx, "item-wqi_231");
+    let walk = page.read_with(cx, |page, _| page.walk());
+    assert_eq!(&walk[..6], &listed[..], "the list's own order: {walk:?}");
+    assert!(walk.len() > 10 && !walk.contains(&"wqi_251".to_owned()), "every open row, not what's folded away");
+    assert!(shown(cx, &format!("item-place-3-of-{}", walk.len())));
+    click(cx, "item-next");
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Item("wqi_242".into()));
+    // The bar stays put while the page scrolls under it.
+    let bar = bounds(cx, "item-bar").unwrap();
+    let position = bounds(cx, "item-page-scroll").unwrap().center();
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    cx.simulate_event(gpui::ScrollWheelEvent { position, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-400.))), ..Default::default() });
+    cx.run_until_parked();
+    assert_eq!(bounds(cx, "item-bar").unwrap(), bar);
 }

@@ -6,6 +6,11 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A Work Queue item's page is laid out like an issue tracker's: its title and description are written right where they are (saved when you click away, or with ⌘↩; if someone changed the item meanwhile, it says so and keeps what you wrote), with its status, priority, assignee, labels, related items and the sessions working on it in a column beside it.
+- Move between items without going back: "1 / 4" at the top of an item's page, with arrow buttons and the Up and Down keys, walks the list you opened it from.
+- Items have sub-items, with how many are done, and an Activity timeline: what happened to the item (created, moved, edited, linked, worked on) with comments in between. Comment on an item, reply to a comment, and attach pictures, which show in place. Copy an item's link or its number from the buttons at the top.
+- Work Queue rows no longer name a computer, and an item at work shows a small spinner instead of a second line; an item's page no longer has a card saying which computer it's on.
+- An item's page shows its description as soon as it can, with a quiet placeholder while it's still being read, and an item moved on (by you or an agent) moves to its new place in the list at the same time as its page changes.
 - A coding agent's turn under way, or waiting on your answer, carries on through Kuvo's later updates on every computer, Macs and Linux included.
 - Computers on the last beta update all the way to the new version in the same update, with nothing to press, including one that was off and comes back.
 - A Mac updating from Kuvo Code 0.7 or the first 0.8 beta brings its machines along: each becomes one of its computers, listed on both, with its conversations kept and nothing to press, including one that was off and comes back.

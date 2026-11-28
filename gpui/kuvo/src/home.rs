@@ -283,6 +283,10 @@ impl Home {
             let workspace = self.workspace().clone();
             workspace.update(cx, |workspace, cx| workspace.open_session_now(session, window, cx));
         }
+        if let (true, Some(item)) = (shown, &open.item) {
+            let workspace = self.workspace().clone();
+            workspace.update(cx, |workspace, cx| workspace.open_queue_reference(item, window, cx));
+        }
         cx.notify();
     }
 
