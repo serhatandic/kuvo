@@ -990,7 +990,7 @@ impl Fleet {
                         return Err(retry::Failure::bad_archive(prepared));
                     }
                     if let Some(bridge) = candidate
-                        .bridge(&key)
+                        .bridge_for(&key, target)
                         .map_err(|error| retry::Failure::prepare(prepared.clone(), error))?
                     {
                         bridge

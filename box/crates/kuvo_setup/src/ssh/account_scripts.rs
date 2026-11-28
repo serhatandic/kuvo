@@ -39,9 +39,12 @@ fi"#
     )
 }
 
+/// The account an add over SSH holds, beside `~/.kuvo-code`.
+pub(crate) const RESERVATION: &str = ".kuvo-code-adding";
+
 pub(in crate::ssh) fn locked_script(root: &str, wait: u8, script: &str) -> String {
     let (marker, prepare) = if root == ".kuvo-code" {
-        (".kuvo-code-adding".to_owned(), String::new())
+        (RESERVATION.to_owned(), String::new())
     } else {
         (
             format!("{root}/run/ssh-adding"),
