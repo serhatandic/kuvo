@@ -2,6 +2,7 @@
 
 pub mod disk_usage;
 pub mod files;
+pub mod git;
 pub mod ipc;
 pub mod keychain;
 pub mod platform;
