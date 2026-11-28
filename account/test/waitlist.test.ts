@@ -163,14 +163,14 @@ describe("the waitlist", () => {
 
   it("one address gets at most 3 confirmation links a day, however many IPs ask", async () => {
     for (let i = 0; i < 6; i++) {
-      const asked = await call("POST", "/v1/waitlist", { body: { email: "zed@example.com", plan: "pro" }, ip: `192.0.2.${40 + i}` });
+      const asked = await call("POST", "/v1/waitlist", { body: { email: "ada@example.com", plan: "pro" }, ip: `192.0.2.${40 + i}` });
       assert.deepEqual(asked.json, { joined: true, confirmed: false });
       clock.advance(11 * MINUTE);
     }
-    assert.equal(mail.to("zed@example.com").length, 3);
+    assert.equal(mail.to("ada@example.com").length, 3);
     clock.advance(24 * 60 * MINUTE);
-    await call("POST", "/v1/waitlist", { body: { email: "zed@example.com", plan: "pro" }, ip: "192.0.2.60" });
-    assert.equal(mail.to("zed@example.com").length, 4);
+    await call("POST", "/v1/waitlist", { body: { email: "ada@example.com", plan: "pro" }, ip: "192.0.2.60" });
+    assert.equal(mail.to("ada@example.com").length, 4);
   });
 
   it("another site's form can't post a join, and the link's page can't be framed or pass its link on", async () => {
