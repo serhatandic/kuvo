@@ -580,6 +580,12 @@ Bots lead sessions; this is how the box keeps that work.
 
 - A bot's session and everything under it carry `kuvo: {startedBy, by: {bot, name}, depth}`, and a
   client marks rows by `kuvo.by`. A session's finish is told to its starter once, however it's heard.
+- **One channel.** Where a session's starter is told of its finish (`wake` has `finished`), each
+  turn's end reaches the starter with the session's whole last message, kept in
+  `run/work/wakes.json` until it's sent; a `send_message` from the session to its starter isn't
+  delivered (the tool says why), and the session is told so in its own instructions
+  (`kuvo.started`). A question from its question tool reaches the starter at once, every part, and
+  `answer_ask` answers every part (`answer`: words for one part, else JSON by part number).
 - **Homes.** The box remembers where each departed conversation lives now, by the newest word: its
   own moves, peers' `moved`, a letter's `lives`. A conversation the box still has always beats a
   home.
@@ -590,7 +596,8 @@ Bots lead sessions; this is how the box keeps that work.
 - **Limits you set** (`atOnce`, `perDay`, `depth`, `tokensPerDay`). Each start is noted before the
   check, so starts at the same moment count each other.
 - **Background work** is one fact, worked out on the box. `[Session finished]` waits while anything
-  the session left is still running, but services that only listen don't hold it.
+  the session left is still running, but services that only listen don't hold it. The turn's end
+  is told meanwhile as `[Session still working]`, with its last message.
   The process list and output read the same shell on its box. The bridge validates the session
   when resolving a shell by ID after it leaves the active list. Claude Code supplies a live SDK
   tail and a final output file. Codex reports liveness through its terminal list and output

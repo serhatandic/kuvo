@@ -8,6 +8,7 @@ pub mod background;
 mod catchup;
 mod held;
 pub mod lines;
+pub mod question;
 pub mod services;
 mod stopping;
 pub mod told;
@@ -68,6 +69,12 @@ pub fn started_by(session: &Value) -> Option<&str> {
         .filter(|by| !by.is_empty())
 }
 
+/// The conversation that gets a session's turn's end, by itself: who started it, where it's told
+/// of its finish. A message to it from the session isn't delivered: that's its one channel.
+pub fn reports_to(session: &Value) -> Option<&str> {
+    started_by(session).filter(|_| wakes_of(session).contains(&"finished"))
+}
+
 /// The bot a session works for.
 pub fn works_for(session: &Value) -> Option<&str> {
     let by = &session["metadata"]["kuvo"]["by"];
@@ -120,6 +127,8 @@ struct Inner {
     // Finishes held for a starter's own wait, and those looked at while they wait.
     holding: Mutex<HashSet<String>>,
     looking: Mutex<HashSet<String>>,
+    // Finishes that waited, being looked at now (once at a time each).
+    settling: Mutex<HashSet<String>>,
     // A bot's sessions nobody is told of, shown to their bot once what they left running is over.
     // Whether what happened while the box was down has been looked at: until then, what it hears
     // doesn't move when it last heard of everything.
@@ -167,6 +176,7 @@ impl Watcher {
             failures: Mutex::default(),
             holding: Mutex::default(),
             looking: Mutex::default(),
+            settling: Mutex::default(),
             caught: AtomicBool::new(false),
             over: AtomicBool::new(false),
             stopped: tokio_util::sync::CancellationToken::new(),
@@ -197,6 +207,7 @@ impl Watcher {
             self.kept().change_told(|_| {}, Some(ENGINE), now());
         }
         self.catch_up(before);
+        self.follow_left_running();
         tokio::spawn(async move {
             let _over = Over(self.inner.clone());
             loop {
@@ -659,9 +670,8 @@ impl Watcher {
         if last.is_none() && Self::at_work(engine, id).await {
             return;
         }
-        // (What a coding agent left running is its own to keep, `kuvo_agents::background`; this
-        // waits on none of it, as before.)
-        let still: Option<background::Running> = None;
+        // What it left running, as its coding agent says (`kuvo_agents::background`).
+        let still = background::Running::left_by(engine, id).await;
         let waited = self.kept().waited(id);
         // A turn the user had with it is theirs: nothing to tell, unless a turn its starter asked
         // for waits on what it left running. That waits on as it did, and then its starter hears
@@ -684,16 +694,48 @@ impl Watcher {
                 began.and_then(|began| began.order.clone()),
             ),
         };
+        let was = self.kept().session_told(id);
         if held::holds(still.as_ref(), asked, order.as_ref()) {
+            // Its turn's end is told now, whole, as one that isn't finished: its finish waits for
+            // what it left running.
+            if let Some(last) = last
+                .as_ref()
+                .filter(|last| !yours && turns::is_news(&was, last))
+            {
+                let rows = turns::newest(engine, id, 6).await.unwrap_or_default();
+                let left = still.as_ref().map(background::Running::words).unwrap_or_default();
+                let line = self
+                    .work()
+                    .still_working_line(session, turns::final_message(turns::latest_turn(&rows)), &left);
+                self.tell(starter, line, false);
+                let said = (!last.text.is_empty()).then(|| turns::hashed(&last.text));
+                self.note_told(
+                    id,
+                    Note {
+                        reply: reply.clone(),
+                        at: Some(at),
+                        said,
+                        early: Some(true),
+                        upto: upto.max(last.at),
+                        ..Note::default()
+                    },
+                );
+            }
             let since = waited.as_ref().map_or(at, |waited| waited.at);
             return self.wait_for(id, since, asked, order);
         }
-        let was = self.kept().session_told(id);
         self.kept().let_go_of(id);
         if let Some(last) = last
             .as_ref()
             .filter(|last| !yours && !turns::is_news(&was, last))
         {
+            // Its turn's end was told as it ended; what it left running is done now.
+            if waited.is_some() {
+                self.tell(starter, self.work().left_done_line(session), false);
+                if let Some(bot) = works_for(session) {
+                    self.work().records.note_oversight(bot, id, "finished");
+                }
+            }
             return self.note_told(id, only(last.id.clone()));
         }
         let line = if yours {
@@ -705,7 +747,7 @@ impl Watcher {
                 .map(background::Running::services_words)
                 .unwrap_or_default();
             self.work()
-                .finished_line(session, turns::reply_in(&rows), &serving)
+                .finished_line(session, turns::final_message(turns::latest_turn(&rows)), &serving)
         };
         let seen = upto.max(last.as_ref().and_then(|last| last.at));
         // Told meanwhile by another look at the same finish.
@@ -721,21 +763,8 @@ impl Watcher {
             }
             return;
         }
-        // What its reply says came to its starter already, in a message it sent it in this turn
-        // (its report, by send_message): not told again (#768).
-        let serving = still
-            .as_ref()
-            .is_some_and(|still| !still.services_words().is_empty());
-        let quiet = last.as_ref().is_some_and(|last| {
-            let since = last.began.at.or(was.at).unwrap_or(0) as i64;
-            !yours
-                && !serving
-                && !last.text.is_empty()
-                && self.work().said_already(id, starter, &last.text, since)
-        });
-        if !quiet {
-            self.tell(starter, line, false);
-        }
+        // (Its starter hears of it only this way: send_message doesn't reach it.)
+        self.tell(starter, line, false);
         // One of a bot's sessions done: for clients to show it seeing that, once, as it's told.
         if let Some(bot) = works_for(session) {
             self.work().records.note_oversight(bot, id, "finished");

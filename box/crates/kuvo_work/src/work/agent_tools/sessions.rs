@@ -79,17 +79,34 @@ impl Work {
             }
             _ => String::new(),
         };
-        let state = if text("state") == "asking" {
-            let asks = text("asks");
-            let asks = asks.strip_prefix("Wants to ").unwrap_or(asks);
-            let asks = asks.strip_suffix('.').unwrap_or(asks);
-            let id = row["askID"]
-                .as_str()
-                .map(|id| format!(" (ask {id})"))
-                .unwrap_or_default();
-            format!("asks to {asks}{id}")
-        } else {
-            text("state").to_owned()
+        let left = row["leftRunning"].as_array().into_iter().flatten();
+        let left: Vec<&str> = left.filter_map(Value::as_str).collect();
+        let state = match text("state") {
+            "asking" => {
+                let id = row["askID"]
+                    .as_str()
+                    .map(|id| format!(" (ask {id})"))
+                    .unwrap_or_default();
+                // A question, whole: every part, its choices, and how to answer it.
+                match text("asks").strip_prefix("Asks: ") {
+                    Some(question) => format!("asks{id}: {question}"),
+                    None => {
+                        let asks = text("asks");
+                        let asks = asks.strip_prefix("Wants to ").unwrap_or(asks);
+                        let asks = asks.strip_suffix('.').unwrap_or(asks);
+                        format!("asks to {asks}{id}")
+                    }
+                }
+            }
+            "limit" => format!("stopped at a usage limit: {}", text("limit")),
+            "waiting" => format!(
+                "its turn ended; waiting on what it left running: {}",
+                left.join(", ")
+            ),
+            "working" if !left.is_empty() => {
+                format!("working (and left running: {})", left.join(", "))
+            }
+            state => state.to_owned(),
         };
         let under = if row["depth"].as_u64().unwrap_or(1) > 1 {
             format!(", started by {}", text("startedBy"))
