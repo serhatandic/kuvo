@@ -9,9 +9,9 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { crc32 } from "node:zlib";
-import { boxBinary, openLine, request, scratch, until, write } from "./adapter.mjs";
-import { askFirst, assertMatch, headers, idles, sessionAsks, texts, toolCalls } from "./claude.mjs";
-import { CURSOR_PROVIDER, resolveCursorBun, scriptedCursor } from "./cursor.mjs";
+import { boxBinary, boxCommand, isolatedEnv, localRelay, openLine, privateHome, request, scratch, until, write } from "./adapter.mjs";
+import { askFirst, assertMatch, headers, holderRecords, idles, keptListener, sessionAsks, stopFixtureHolders, stopPids, texts, toolCalls, transcript, twoReleases } from "./claude.mjs";
+import { CURSOR_PROVIDER, resolveCursorBun, scriptedCursor, seedCursorAuth, seedCursorSession, writeStandInCursorSdk } from "./cursor.mjs";
 
 function storedZip(entryName, data) {
   const name = Buffer.from(entryName, "utf8");
@@ -537,4 +537,69 @@ describe("Cursor (conversations, turns, Stop, model switch, asks and usage)", { 
     assert.equal(cursorRow.calls, beforeCalls + 1);
     assert.equal(cursorRow.tokens, null);
   });
+});
+
+// A real keeper, two releases, and a single held SDK worker. The external SDK is scripted:
+// the runner opens an absolute gate path outside the SDK's control directory after switching.
+test("a Cursor turn held on an absolute gate finishes once across a resident replacement", { timeout: 90000, skip: typescript && "Rust-to-Rust recovery only." }, async () => {
+  const binary = boxBinary();
+  const root = scratch();
+  const home = path.join(root, "box");
+  const relay = await localRelay();
+  const residents = [];
+  let keeper, control;
+  try {
+    privateHome(home);
+    const base = isolatedEnv(root);
+    const sdk = path.join(root, "cursor-control");
+    const gate = path.join(root, "gate-cursor");
+    const session = "ses_cursor_kept";
+    const route = `kuvo/agents/api/session/${session}`;
+    const env = { ...base, KUVO_CURSOR_BUN: resolveCursorBun(path.join(root, "bin")), KUVO_TEST_PATH_ONLY: "1", KUVO_SANDBOX: "off", KUVO_TEST_PRICE_FEEDS: "off" };
+    writeStandInCursorSdk(home, sdk);
+    seedCursorAuth(home);
+    seedCursorSession(home, session);
+    write(path.join(home, "folder-version.json"), '{"version":23}\n');
+    write(path.join(sdk, "cursor-script.json"), JSON.stringify({ "wait for update": { steps: [
+      { type: "text-delta", text: "Before the switch. " }, { until: gate },
+      { type: "text-delta", text: "After the switch." },
+    ] } }));
+    const releases = twoReleases(binary, home, env, relay);
+    control = releases.control;
+    await control(["select", releases.old]);
+    keeper = boxCommand(binary, home, env, relay, ["keep"]);
+    const first = await keptListener(home, keeper);
+    residents.push(first.pid);
+    const prompt = await request(first, "POST", route + "/prompt", { id: "msg_cursor_kept", text: "wait for update" }, headers);
+    assert.equal(prompt.status, 200, prompt.text);
+    await until(async () => texts(await transcript(first, route)).join("") === "Before the switch. ", "Cursor never began its turn.");
+    const held = () => holderRecords(home).find(record => record.meta?.provider === CURSOR_PROVIDER && record.meta?.session === session);
+    const initial = await until(held, "Cursor never recorded its holder.");
+    assert.equal(Object.values(initial.meta.turns)[0]?.turn, "msg_cursor_kept");
+    await control(["select", releases.next]);
+    const second = await keptListener(home, keeper, first.pid);
+    residents.push(second.pid);
+    const adopted = await until(() => {
+      const record = held();
+      return record?.generation > initial.generation && record;
+    }, "The replacement did not adopt Cursor's holder.");
+    assert.deepEqual([adopted.pid, adopted.child], [initial.pid, initial.child]);
+    write(gate, "go");
+    let last;
+    const rows = await until(async () => {
+      last = await transcript(second, route);
+      return last.at(-1)?.outcome === "succeeded" && last;
+    }, () => `Cursor never completed after its gate opened: ${JSON.stringify(last?.slice(-3))}\n${keeper.log()}`, 15000);
+    assert.equal(texts(rows).join(""), "Before the switch. After the switch.");
+    assert.deepEqual(rows.filter(row => row.type === "idle").map(row => row.outcome), ["succeeded"]);
+    const heard = fs.readFileSync(path.join(sdk, "cursor-heard.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+    assert.equal(heard.filter(row => row.op === "send").length, 1);
+  } finally {
+    if (keeper && control) await control(["off"]);
+    await keeper?.stop();
+    await stopPids(residents);
+    await stopFixtureHolders(home);
+    await relay.close();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
 });
