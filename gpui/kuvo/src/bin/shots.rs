@@ -524,6 +524,21 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "computers-removed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_removed) },
     // Settings (`kuvo/src/settings`): each section, the search, a section not in this app yet, and
     // each step of signing in.
+    // Drafts of the new Settings (#5111), each look at its pages.
+    Screen { slug: "setdrafts-a-general", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(setdrafts_a_general) },
+    Screen { slug: "setdrafts-a-appearance", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(setdrafts_a_appearance) },
+    Screen { slug: "setdrafts-a-notifications", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(setdrafts_a_notifications) },
+    Screen { slug: "setdrafts-a-setup-agents", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(setdrafts_a_setup_agents) },
+    Screen { slug: "setdrafts-a-this-mac", width: 1280., height: 1380., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(setdrafts_a_this_mac) },
+    Screen { slug: "setdrafts-a-storage", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(setdrafts_a_storage) },
+    Screen { slug: "setdrafts-a-search-sleep", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(setdrafts_a_search_sleep) },
+    Screen { slug: "setdrafts-b-general", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(setdrafts_b_general) },
+    Screen { slug: "setdrafts-b-appearance", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(setdrafts_b_appearance) },
+    Screen { slug: "setdrafts-b-notifications", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(setdrafts_b_notifications) },
+    Screen { slug: "setdrafts-b-setup-agents", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(setdrafts_b_setup_agents) },
+    Screen { slug: "setdrafts-b-this-mac", width: 1280., height: 1380., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(setdrafts_b_this_mac) },
+    Screen { slug: "setdrafts-b-storage", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(setdrafts_b_storage) },
+    Screen { slug: "setdrafts-b-search-sleep", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(setdrafts_b_search_sleep) },
     Screen { slug: "settings-row-storage", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage) },
     Screen { slug: "settings-row-storage-confirm", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage_confirm) },
     Screen { slug: "settings-row-worktrees", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_worktrees) },
@@ -1363,6 +1378,31 @@ fn file_open_in(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
 fn yours_later(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     settings(w, "yours/voice", window, cx);
 }
+
+/// Drafts of the new Settings (#5111): one look at one page, or searching.
+macro_rules! draft_shot {
+    ($name:ident, $look:ident, $page:literal, $query:literal) => {
+        fn $name(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+            let view = settings(w, "yours/general", window, cx);
+            view.update(cx, |view, cx| view.show_draft(kuvo::settings::draft::Look::$look, $page, $query, cx));
+        }
+    };
+}
+draft_shot!(setdrafts_a_general, Lines, "general", "");
+draft_shot!(setdrafts_a_appearance, Lines, "appearance", "");
+draft_shot!(setdrafts_a_notifications, Lines, "notifications", "");
+draft_shot!(setdrafts_a_setup_agents, Lines, "instructions", "");
+draft_shot!(setdrafts_a_this_mac, Lines, "this-mac", "");
+draft_shot!(setdrafts_a_storage, Lines, "storage", "");
+draft_shot!(setdrafts_a_search_sleep, Lines, "general", "sleep");
+draft_shot!(setdrafts_b_general, Cards, "general", "");
+draft_shot!(setdrafts_b_appearance, Cards, "appearance", "");
+draft_shot!(setdrafts_b_notifications, Cards, "notifications", "");
+draft_shot!(setdrafts_b_setup_agents, Cards, "instructions", "");
+draft_shot!(setdrafts_b_this_mac, Cards, "this-mac", "");
+draft_shot!(setdrafts_b_storage, Cards, "storage", "");
+draft_shot!(setdrafts_b_search_sleep, Cards, "general", "sleep");
+
 fn row_storage(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "storage", window, cx); }
 fn row_worktrees(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "worktrees", window, cx); }
 /// The worktree folder's picker, opened from the folder in its field.

@@ -31,6 +31,9 @@ impl SettingsView {
     /// The sidebar of the side shown: whose settings these are (a computer's is its picker), the
     /// search, the sections it finds, what it finds on the other side, and the row to the other.
     pub fn sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(draft) = self.draft.clone() {
+            return self.draft_sidebar(draft, cx);
+        }
         let c = cx.theme().colors.clone();
         let side = self.side();
         let found = self.sections_found(side);
@@ -748,7 +751,7 @@ impl SettingsView {
 }
 
 /// The colours a whole's parts are drawn in, in order: the last a neutral grey, for what's left.
-fn part_color(ix: usize, count: usize, cx: &App) -> Hsla {
+pub(super) fn part_color(ix: usize, count: usize, cx: &App) -> Hsla {
     let c = &cx.theme().colors;
     let dark = cx.theme().appearance.is_dark();
     if ix + 1 == count && count > 1 {
@@ -895,6 +898,9 @@ fn windows(key: &str, meters: &[Meter], now: f64, cx: &App) -> AnyElement {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(draft) = self.draft.clone() {
+            return div().id("settings-draft").size_full().child(self.draft_page(draft, cx));
+        }
         let c = cx.theme().colors.clone();
         // The window's own box held for its update: its settings wait under the window's notice.
         if self.side() == Side::Computer && self.computer_key().is_none() && self.home.gate().is_held() {
