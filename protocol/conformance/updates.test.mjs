@@ -20,7 +20,7 @@ import { seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import "./update-helper.mjs";
 import { digest, encode, engineFeed, envelope, keypair, linuxInstallMedia, target, targets } from "./install-media.mjs";
-import { onWsl, windowsSide } from "./wsl-side.mjs";
+import { onWsl, windowsSide, wslSession } from "./wsl-side.mjs";
 
 const { peerTransferMs, keeperTrialMs } = readJSON(new URL("../../box/src/shared/fleet-timing.json", import.meta.url));
 const releaseReturnMs = peerTransferMs + keeperTrialMs;
@@ -3688,7 +3688,7 @@ esac
     });
     assert.equal(stopped.status, 0, stopped.stderr);
   };
-  const begin = (verb, stdout) => launch("/bin/sh", [entry, verb], fixtureEnv, env.HOME, stdout);
+  const begin = (verb, stdout, extra = {}) => launch("/bin/sh", [entry, verb], { ...fixtureEnv, ...extra }, env.HOME, stdout);
   return { env, home, cron, cronBefore, version, pack, media, key, install, begin, stop, feed };
 }
 
@@ -3861,34 +3861,50 @@ test("kuvo-install join installs a Linux computer from its Rust release, joins i
   const invite = await ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
   assert.equal(invite.status, 201, invite.text);
   await until(() => leases.leaseFor(setup), "the main must hold a relay lease");
-  const { home, cron, cronBefore, version, pack, install, stop, env } = await freshLinuxInstaller(t, binary,
+  const { home, cron, cronBefore, version, pack, begin, stop, env } = await freshLinuxInstaller(t, binary,
     `export KUVO_TEST_RELAY=${relay.url}\n`);
   const side = onWsl ? windowsSide(process.env.WSL_DISTRO_NAME, home) : undefined;
-  t.after(() => { stop(); side?.remove(); });
-  const relayEnv = { KUVO_TEST_RELAY: relay.url, KUVO_RELAY_URL: relay.url,
-    ...(onWsl && { KUVO_TEST_WSL_TASK: "1" }) };
-  const joined = install("join", invite.json.code + "\n", relayEnv);
-  assert.equal(joined.status, 0, joined.error?.message ?? joined.stdout + joined.stderr);
-  const result = JSON.parse(joined.stdout.trim().split("\n").at(-1));
-  assert.deepEqual([result.result, result.started], ["done", true], joined.stdout);
-  // Installed as `new` installs, then joined before its keeper started: a member, kept running.
-  assert.equal(fs.readlinkSync(path.join(home, "bin")), `versions/${version}-${pack.sha256.slice(0, 12)}/bin`);
-  if (side) {
-    assert.equal(fs.readFileSync(path.join(home, "run/wsl-task"), "utf8"), side.task + "\n");
-  } else {
-    assert.equal(fs.readFileSync(cron, "utf8"), cronBefore +
-      '@reboot sh "$HOME/.kuvo-code/bin/kuvo-start" >/dev/null 2>&1 # kuvo-code: starts its engine again after a restart\n');
+  // Its keeper's own stop and (in WSL) its sign-in task, before the fixture's folders go: a WSL
+  // resident runs under its task, so it waits for it.
+  const cleanUp = async () => {
+    const record = path.join(home, "run/serve.json");
+    const resident = fs.existsSync(record) ? readJSON(record).pid : undefined;
+    try { stop(); } finally { side?.remove(); }
+    const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    if (resident) await until(() => !alive(resident), "the joined computer's resident did not stop", 20_000);
+  };
+  try {
+    const relayEnv = { KUVO_TEST_RELAY: relay.url, KUVO_RELAY_URL: relay.url, ...wslSession() };
+    // (Run beside this test's relay, which answers in this process: never a blocking run.)
+    const joining = begin("join", "pipe", relayEnv);
+    let said = "";
+    joining.child.stdout.setEncoding("utf8").on("data", text => { said += text; });
+    joining.child.stdin.end(invite.json.code + "\n");
+    const exited = await joining.exited;
+    assert.equal(exited.code, 0, said + joining.log());
+    const result = JSON.parse(said.trim().split("\n").at(-1));
+    assert.deepEqual([result.result, result.started], ["done", true], said);
+    // Installed as `new` installs, then joined before its keeper started: a member, kept running.
+    assert.equal(fs.readlinkSync(path.join(home, "bin")), `versions/${version}-${pack.sha256.slice(0, 12)}/bin`);
+    if (side) {
+      assert.equal(fs.readFileSync(path.join(home, "run/wsl-task"), "utf8"), side.task + "\n");
+    } else {
+      assert.equal(fs.readFileSync(cron, "utf8"), cronBefore +
+        '@reboot sh "$HOME/.kuvo-code/bin/kuvo-start" >/dev/null 2>&1 # kuvo-code: starts its engine again after a restart\n');
+    }
+    const member = await until(async () => {
+      const file = path.join(home, "run/serve.json");
+      if (!fs.existsSync(file)) return;
+      const reply = await request(readJSON(file), "GET", "kuvo/setup").catch(() => null);
+      return reply?.status === 200 && reply.json.you.role === "member" && reply.json;
+    }, "the joined computer should answer as a member", 60_000);
+    assert.equal(member.setup, setup);
+    await until(async () => (await ask("GET", "kuvo/setup")).json.computers.length === 2,
+      "the main should list the joined computer");
+    assert.equal(fs.existsSync(path.join(env.HOME, ".kuvo-code", "updates", "install")), false);
+  } finally {
+    await cleanUp();
   }
-  const member = await until(async () => {
-    const file = path.join(home, "run/serve.json");
-    if (!fs.existsSync(file)) return;
-    const reply = await request(readJSON(file), "GET", "kuvo/setup").catch(() => null);
-    return reply?.status === 200 && reply.json.you.role === "member" && reply.json;
-  }, "the joined computer should answer as a member", 60_000);
-  assert.equal(member.setup, setup);
-  await until(async () => (await ask("GET", "kuvo/setup")).json.computers.length === 2,
-    "the main should list the joined computer");
-  assert.equal(fs.existsSync(path.join(env.HOME, ".kuvo-code", "updates", "install")), false);
 });
 
 test("signed Linux installer makes a fresh machine and keeps unrelated reboot jobs", { timeout: 120000 }, async t => {
