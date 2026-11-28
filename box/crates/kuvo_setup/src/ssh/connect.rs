@@ -830,7 +830,9 @@ fn enrollment_diagnostic(stderr: &str) -> Option<String> {
             })
             .collect();
         let plain = plain.trim();
-        if !plain.is_empty() && !plain.starts_with("Warning: Permanently added") {
+        // Windows PowerShell over SSH follows a program's own line with its progress as CLIXML.
+        let clixml = plain.starts_with("#< CLIXML") || plain.starts_with("<Objs ");
+        if !plain.is_empty() && !clixml && !plain.starts_with("Warning: Permanently added") {
             let mut bounded: Vec<_> = plain.encode_utf16().take(301).collect();
             if bounded.len() > 300 {
                 bounded.truncate(299);
