@@ -28,6 +28,15 @@ use crate::time;
 const BAND: f32 = 40.;
 const ROW: f32 = 40.;
 
+/// What names an item (`#243`, `website#318`): one width on every row, so statuses and titles
+/// start at the same place (less in a narrow window).
+const NUMBER: f32 = 96.;
+const NUMBER_NARROW: f32 = 64.;
+
+/// Where a row's first column starts, and how much further in a sub-item's does: its parent's
+/// line runs down from under the parent's first column and turns in just before the sub-item's.
+const LEAD: gpui::Pixels = space::S3;
+const STEP: gpui::Pixels = space::S6;
 /// The widest the page's cards grow.
 const PAGE_WIDTH: f32 = 880.;
 
@@ -57,23 +66,24 @@ fn icon_trigger(id: &str, icon: IconName, cx: &App) -> gpui::Stateful<gpui::Div>
         .child(Icon::new(icon).color(c.icon))
 }
 
-/// What names an item where its number would be: `#243`, or an issue's own name beside a link mark.
-fn label(item: &Item, cx: &App) -> Option<AnyElement> {
+/// What names an item where its number would be: `#243`, or an issue's own name beside a link mark,
+/// in a column of one width on every row (a long name ends in "…" and shows whole on hover).
+fn label(item: &Item, width: f32, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
-    let words = item.label()?;
+    let column = div().flex_none().w(px(width)).flex().items_center().overflow_hidden();
+    let Some(words) = item.label() else { return column.into_any_element() };
     let gone = item.seen.as_ref().is_some_and(|seen| seen.gone);
-    Some(
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::S1)
-            .text_ui(TypeSize::Caption)
-            .text_color(c.text_faint)
-            .when(item.source.is_some(), |d| d.child(Icon::new(IconName::Link).color(c.text_faint)).when(gone, |d| d.opacity(0.5)))
-            .child(words)
-            .into_any_element(),
-    )
+    let (full, selector) = (words.clone(), format!("item-{}-number", item.id));
+    column
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector)
+        .gap(space::S1)
+        .text_ui(TypeSize::Caption)
+        .text_color(c.text_faint)
+        .when(item.source.is_some(), |d| d.child(div().flex_none().child(Icon::new(IconName::Link).color(c.text_faint))).when(gone, |d| d.opacity(0.5)))
+        .child(div().min_w_0().truncate().child(words))
+        .tooltip(move |_, cx| Tooltip::new(full.clone()).build(cx))
+        .into_any_element()
 }
 
 /// A thin bar: how far, 0 to 1.
@@ -95,6 +105,8 @@ impl QueueView {
     fn row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let Some(row) = self.rows.get(ix).cloned() else { return div().into_any_element() };
+        // (A thin gap above each lane's band but the first, the same folded or open.)
+        let gap = ix > 0 && matches!(row, Row::Group { .. });
         let body: AnyElement = match row {
             Row::Group { key, name, count, folded, add } => self.lane_band(key, name, count, folded, add, cx),
             Row::Item { item, depth, deleted, busy } => self.item_row(*item, depth, deleted, busy, cx),
@@ -113,7 +125,7 @@ impl QueueView {
             Row::End => div().h(space::S10).into_any_element(),
         };
         // (Bands and rows run the list's whole width.)
-        div().w_full().px(space::S6).child(body).into_any_element()
+        div().w_full().px(space::S6).when(gap, |d| d.pt(space::S1)).child(body).into_any_element()
     }
 
     /// A lane's band: the full width, faintly tinted, the same folded or open (so nothing above it
@@ -193,13 +205,13 @@ impl QueueView {
             chips.push(div().debug_selector(move || selector).flex().flex_none().items_center().h(px(22.)).px(space::S1_5).rounded(radius::PILL)
                 .border_1().border_color(c.border).text_ui(TypeSize::Caption).text_color(c.text_muted).child(format!("+{}", labels.len() - fits)).into_any_element());
         }
-        // How many of its sub-items are done, as a small pill.
-        let subs = item.sub_items.filter(|subs| subs.all > 0).map(|subs| {
+        // How many of its sub-items are done, as a small pill: first among its labels.
+        if let Some(subs) = item.sub_items.filter(|subs| subs.all > 0) {
             let selector = format!("item-{id}-sub-items-{}-of-{}", subs.done, subs.all);
-            div().debug_selector(move || selector).flex().items_center().gap(space::S1).h(px(22.)).px(space::S2).rounded(radius::PILL)
+            chips.insert(0, div().debug_selector(move || selector).flex().flex_none().items_center().gap(space::S1).h(px(22.)).px(space::S2).rounded(radius::PILL)
                 .border_1().border_color(c.border).text_ui(TypeSize::Caption).text_color(c.text_muted)
-                .child(bar(subs.done as f64 / subs.all as f64, Some(14.), cx)).child(format!("{}/{}", subs.done, subs.all))
-        });
+                .child(bar(subs.done as f64 / subs.all as f64, Some(14.), cx)).child(format!("{}/{}", subs.done, subs.all)).into_any_element());
+        }
         let who = item.assignee.as_ref().map(|assignee| {
             let look = assignee.look.clone().or_else(|| self.queue().and_then(|said| said.assignees.iter().find(|each| each.kind == assignee.kind && each.id == assignee.id)).and_then(|each| each.look.clone()));
             let selector = format!("item-{id}-assignee");
@@ -239,9 +251,15 @@ impl QueueView {
                     .tooltip(move |_, cx| Tooltip::new(why.clone()).build(cx)).child(Icon::new(IconName::Info).color(c.text_faint)).into_any_element())
             })
         };
-        // (A sub-item's thin line, from its parent's row above.)
-        let tree = (depth > 0).then(|| div().flex_none().w(px(14.)).h(px(ROW)).relative()
-            .child(div().absolute().left(px(6.)).top_0().w(px(8.)).h(px(ROW / 2.)).border_l_1().border_b_1().border_color(c.border_strong).rounded_bl(px(4.))));
+        // (A sub-item's thin line: down from under its parent's first column, which ends 12 above (a hair short of it)
+        // this row, and in to just before its own.)
+        let lead = LEAD + STEP * f32::from(depth);
+        let tree = (depth > 0).then(|| {
+            let (from, rise) = (lead - STEP + px(8.), px(10.));
+            let selector = format!("item-{id}-tree");
+            div().debug_selector(move || selector).absolute().left(from).top(-rise).w(lead - from - space::S1).h(rise + px(ROW / 2.))
+                .border_l_1().border_b_1().border_color(c.border).rounded_bl(px(4.))
+        });
         div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
@@ -250,16 +268,16 @@ impl QueueView {
             .flex()
             .items_center()
             .gap(space::S3)
-            .pl(space::S3)
+            .relative()
+            .pl(lead)
             .pr(space::S1)
             .rounded(radius::NAV)
             .cursor_pointer()
             .hover(|s| s.bg(c.hover))
             .on_click(cx.listener(move |this, _, _, cx| this.act(open.clone(), cx)))
-            .when(depth > 0, |d| d.pl(space::S6))
             .children(tree)
             .child(priority)
-            .child(div().flex_none().min_w(px(44.)).flex().children(label(&item, cx)))
+            .child(label(&item, if narrow { NUMBER_NARROW } else { NUMBER }, cx))
             .child(mark)
             .child(
                 div().flex_1().min_w_0().flex().items_center().gap(space::S2)
@@ -270,8 +288,7 @@ impl QueueView {
             // (What the box shows in place of its status while GitHub makes it Done.)
             .children(item.done_as.clone().filter(|_| !narrow).map(|words| div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(words)))
             // The columns: each its own width, so they line up row to row.
-            .child(div().flex_none().w(px(64.)).flex().justify_end().children(subs))
-            .child(div().flex_none().w(px(if narrow { 120. } else { 230. })).flex().justify_end().gap(space::S1).overflow_hidden().children(chips))
+            .child(div().flex_none().w(px(if narrow { 180. } else { 290. })).flex().justify_end().gap(space::S1).overflow_hidden().children(chips))
             .child(div().flex_none().w(px(22.)).flex().justify_center().children(who))
             .child(div().flex_none().w(px(72.)).flex().justify_end().children(due))
             .child(div().flex_none().w(px(30.)).text_right().text_ui(TypeSize::Caption).text_color(c.text_faint).children(ago))
