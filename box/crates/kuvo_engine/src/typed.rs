@@ -211,6 +211,12 @@ fn store_error(_: std::io::Error) -> Refusal {
     )
 }
 
+/// Whether a draft was handed to its conversation here before (its receipt kept, answered or not).
+pub(crate) async fn tried(engine: &Engine, session: &str, id: &str) -> bool {
+    let path = engine.home.join("run/draft-receipts").join(format!("{}.json", disk::key(session, id)));
+    tokio::fs::try_exists(path).await.unwrap_or(true)
+}
+
 pub(crate) async fn submit(
     engine: &Engine,
     list: &LocalSessions,

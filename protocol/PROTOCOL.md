@@ -473,6 +473,14 @@ every client, and with no client connected.
 - **Your message while a command runs** (a `user` message without a box note) moves what the agent
   waits on, a command or a foreground subagent, to the background after 3 s, so it reads you now.
   Other agents' letters, notes and wake-ups never do.
+- **Edit in place** (`queue.edit`): a client changes a waiting message only through its `edit`
+  route, naming the revision it opened (the outbox's for a draft still waiting at its box, else
+  its conversation's). It never takes a message out to send it again. A `404` with `delivered`
+  means the agent took it first, and the change goes as a new message. A box without `queue.edit`
+  is edited as before: taken out, and sent again.
+- A client of a `queue.edit` box draws a message for the agent's next step (`steer`, not `held`)
+  in the conversation, wherever it waits, until the conversation has it. The queue over the
+  composer is what waits for the run to end.
 
 ### A conversation's asks
 

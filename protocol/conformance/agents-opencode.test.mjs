@@ -245,6 +245,25 @@ describe("OpenCode conversations", { skip }, () => {
     await answered(id, "Heard both.");
   });
 
+  test("a queued message edited in its place goes once, as edited", {
+    timeout: 90000, skip: binary.typescript && "Edit in place (queue.edit) came after the TypeScript box was frozen.",
+  }, async () => {
+    script.push({ wait: "edit", text: "First done." }, { text: "Heard the edit." });
+    const id = await begin();
+    await send(id, "Start.");
+    await until(() => lastTurn() && words(lastUser(lastTurn())).includes("Start."), "It never asked the model.", 60000, 100);
+    const queued = await call("POST", `kuvo/sessions/${id}/send`, { id: "msg_openCodeEdit", words: "As first written", delivery: "queue" });
+    assert.equal(queued.status, 200, queued.text);
+    const saved = await call("POST", `kuvo/sessions/${id}/queue/msg_openCodeEdit/edit`, { words: "As edited in place", revision: 0 });
+    assert.equal(saved.status, 200, saved.text);
+    assert.equal(saved.json.edited.revision, 1);
+    model.open("edit");
+    await answered(id, "Heard the edit.");
+    const asked = JSON.stringify(model.requests.map(request => request.messages));
+    assert.ok(asked.includes("As edited in place"), "The edit never reached the model.");
+    assert.ok(!asked.includes("As first written"), "It went as first written too.");
+  });
+
   test("a letter to OpenCode reaches it at its next step, without stopping the one it's on", {
     timeout: 90000, skip: binary.typescript && "The reference delivers it the same way but doesn't say how (no delivery in its answer), and it's frozen.",
   }, async () => {

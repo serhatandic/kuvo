@@ -6,7 +6,7 @@ use http::StatusCode;
 use serde_json::{Map, Value};
 
 use super::{Delivery, Inbox, Prompt};
-use crate::{AgentLinePrompt, AgentSessionSource, AgentTakeBack, Engine, api};
+use crate::{AgentEdit, AgentLineEdit, AgentLinePrompt, AgentSessionSource, AgentTakeBack, Engine, api};
 
 /// The owned place a command works on: the coding agents', whose conversation it is.
 pub(crate) struct Place(pub(crate) Arc<dyn AgentSessionSource>);
@@ -92,6 +92,11 @@ impl Target<'_> {
                 "Kuvo is checking whether the agent took this message.".into(),
             )),
         }
+    }
+
+    /// Change a waiting item in its place, from the revision the edit was made for.
+    pub(crate) async fn edit(self, session: &str, id: &str, edit: AgentLineEdit) -> Result<AgentEdit, api::Error> {
+        self.0.edit_waiting(session, id, edit).await.map_err(answered)
     }
 
     pub(crate) async fn interrupt(self, _engine: &Engine, session: &str, resume: bool) -> Result<(), api::Error> {

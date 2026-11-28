@@ -166,6 +166,7 @@ pub(super) fn advertised(
         "messages.tool-failures",
         "messages.tool-titles",
         "queue",
+        "queue.edit",
         "queue.items",
         "queue.once",
         "queue.steer",
