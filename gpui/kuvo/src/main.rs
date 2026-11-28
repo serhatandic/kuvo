@@ -50,6 +50,8 @@ fn main() {
     // Links opened in the app (`kuvo-code://open`, Kuvo Helper's menu bar item opening a computer or
     // a session in this very app): kept until the window takes them, as one can come as it opens.
     application.on_open_urls(kuvo::notifications::opened::take);
+    #[cfg(target_os = "linux")]
+    kuvo::notifications::opened::take(std::env::args().skip(1).collect());
     application.run(move |cx: &mut App| {
         bind_keys(cx);
         // Reduce Motion, as macOS has it now and as it changes: the bots and spinners hold still.
@@ -267,7 +269,9 @@ fn your_boxes(root: &str, app_id: &str) -> Result<(Boxes, BoxClient), String> {
     // (Windows: one credential for each Kuvo home, so a test's never takes the real one's.)
     #[cfg(windows)]
     let keeper: Arc<dyn kuvo_box::link::Keeper> = Arc::new(kuvo::keeper::CredentialManager::new(format!("{app_id}.desktop:{}", home.join(root).display())));
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(target_os = "linux")]
+    let keeper: Arc<dyn kuvo_box::link::Keeper> = Arc::new(kuvo::keeper::LinuxKeeper::new(format!("{app_id}.desktop:{}", home.join(root).display()), &kuvo::keeper::folder_of(&home, root)));
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     let keeper: Arc<dyn kuvo_box::link::Keeper> = Arc::new(kuvo::keeper::PrivateFile::new(kuvo::keeper::folder_of(&home, root).join("identity")));
     let (nearest, missing) = match found {
         Ok(server) => (Some(Arc::new(server) as Arc<dyn Transport>), None),

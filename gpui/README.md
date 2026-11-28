@@ -31,6 +31,32 @@ From `gpui/`, use `../scripts/cargo-locked.sh` for local Cargo builds, tests, ch
 For a long-lived app or gallery window, build first and launch the built executable separately
 so the Rust slot frees once the build finishes.
 
+## Windows and Linux builds
+
+Build from a Mac checkout through the PC's dedicated `kuvo` account. On the PC, install the
+Visual Studio C++ Build Tools (x64 and ARM64) and Windows 11 SDK into the account's
+`.kuvo-code/desktop-build/vs`, with Rust's Cargo and rustup homes beside it (`cargo`, `rustup`).
+The independent WSL distribution `Ubuntu-kuvo-build` uses Ubuntu 22.04 (glibc 2.35), a user `kuvo`,
+and Rust under `~/.kuvo-code/desktop-build`. Linux needs the C/C++ toolchain, pkg-config, fontconfig,
+FreeType, X11/XCB, xkbcommon, Wayland, Vulkan, ALSA, D-Bus and the usual development headers.
+
+Supply the corresponding signed release installer media separately (the manifest, target pack,
+installer and its runtime files). The build script will not sign anything or read a private key.
+For example, from the repository root:
+
+```sh
+KUVO_WIN_HOST=kuvo@build-pc KUVO_WIN_KEY=path/to/key \
+  scripts/build-desktop-pc.sh --commit HEAD --box-release /path/to/linux-media linux-x64
+```
+
+The same script accepts `windows-x64` and `windows-arm64`. Linux ARM64 is not yet set up.
+The source and generated routes come from the named commit, not the working tree. The PC keeps
+Cargo caches per target; `--clean` clears that target's compiled cache, not the toolchain. Logs
+and packages include the full commit and target in their names, under `.claude/desktop-builds`
+(or select a folder with `--out`). On Linux, extract the tarball and run `kuvo/install.sh` as your
+user. `~/.local/bin/kuvo` launches it, and the desktop's app menu registers `kuvo-code://` links.
+Run the installed `install.sh --uninstall` to remove the desktop app; your Kuvo data is retained.
+
 ## The app
 
 ```sh
