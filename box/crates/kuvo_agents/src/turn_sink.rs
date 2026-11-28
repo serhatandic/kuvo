@@ -221,21 +221,31 @@ impl AskSink for AskPort {
                 return Ok(Decision::Reject);
             }
             if let Some(decision) = self.policy.permission(&ask).await? {
-                return Ok(if self.asks.is_ended() {
-                    Decision::Reject
-                } else {
-                    decision
-                });
+                let decision = if self.asks.is_ended() { Decision::Reject } else { decision };
+                crate::turn_facts::decided(decision, false);
+                return Ok(decision);
             }
             let ask = self.policy.card(ask).await?;
-            self.asks
+            let asked = std::time::Instant::now();
+            let decision = self
+                .asks
                 .permission_with_policy(ask, self.policy.clone())
-                .await
+                .await;
+            crate::turn_facts::asked(kuvo_telemetry::catalog::AskKind::Permission, asked, decision.is_ok());
+            if let Ok(decision) = decision {
+                crate::turn_facts::decided(decision, true);
+            }
+            decision
         })
     }
 
     fn question(&self, ask: QuestionAsk) -> AdapterCall<'_, Answer> {
-        Box::pin(self.asks.question(ask))
+        Box::pin(async move {
+            let asked = std::time::Instant::now();
+            let answer = self.asks.question(ask).await;
+            crate::turn_facts::asked(kuvo_telemetry::catalog::AskKind::Question, asked, answer.is_ok());
+            answer
+        })
     }
 
     fn cancel_ask<'a>(&'a self, id: &'a str) -> AdapterCall<'a, ()> {

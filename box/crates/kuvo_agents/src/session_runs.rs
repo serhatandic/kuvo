@@ -484,6 +484,14 @@ impl SessionRuns {
         input: Input,
         handoff: Option<String>,
     ) -> io::Result<()> {
+        if input.synthetic.is_none() && self.running().contains(&session) {
+            use kuvo_telemetry::catalog::{Feature, FeatureUsed};
+            let feature = match input.delivery {
+                crate::inbox::Delivery::Steer => Feature::MessageSteered,
+                _ => Feature::MessageQueued,
+            };
+            kuvo_telemetry::record(FeatureUsed { feature: Some(feature) });
+        }
         self.line(|reply| line::Request::Prompt {
             session,
             input: Box::new(input),
@@ -694,12 +702,17 @@ impl SessionRuns {
     }
 
     pub async fn stage_revert(&self, session: String, message: String) -> io::Result<Value> {
-        self.call(|reply| Command::Revert {
-            session,
-            message: Some(message),
-            reply,
-        })
-        .await
+        let staged = self
+            .call(|reply| Command::Revert {
+                session,
+                message: Some(message),
+                reply,
+            })
+            .await;
+        if staged.is_ok() {
+            kuvo_telemetry::record(kuvo_telemetry::catalog::TurnReverted { agent: None });
+        }
+        staged
     }
 
     pub async fn clear_revert(&self, session: String) -> io::Result<()> {

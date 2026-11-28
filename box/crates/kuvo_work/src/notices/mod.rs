@@ -155,7 +155,9 @@ impl Notices {
         kept.push(entry.clone());
         let from = kept.len().saturating_sub(MOST);
         let bytes = serde_json::to_vec(&kept[from..]).ok()?;
-        kuvo_store::files::write_secret(&self.folder.join("told.json"), &bytes).ok()?;
+        let written = kuvo_store::files::write_secret(&self.folder.join("told.json"), &bytes);
+        sent(&entry.notice.category, written.is_ok());
+        written.ok()?;
         if let Some(told) = self.told.get() {
             told();
         }
@@ -166,4 +168,20 @@ impl Notices {
     pub fn tell(&self, notice: Notice) {
         let _ = self.keep(notice, false, |_| None);
     }
+}
+
+/// A notification handed to your clients, or not, by its kind.
+fn sent(category: &str, shown: bool) {
+    use kuvo_telemetry::catalog::{NotificationKind as Kind, NotificationResult, NotificationSent};
+    let kind = match category {
+        "finished" => Kind::TurnDone,
+        "permission" => Kind::NeedsYou,
+        "question" => Kind::Ask,
+        "usage" => Kind::Limit,
+        "report" => Kind::Bot,
+        "message" => Kind::Other,
+        _ => Kind::Other,
+    };
+    let result = if shown { NotificationResult::Shown } else { NotificationResult::Failed };
+    kuvo_telemetry::record(NotificationSent { kind: Some(kind), result: Some(result) });
 }

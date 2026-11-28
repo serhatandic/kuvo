@@ -1673,6 +1673,10 @@ impl Service {
             Ok(setup) => setup,
             Err(error) => {
                 eprintln!("Kuvo could not start coding-agent session {session}: {error}");
+                kuvo_telemetry::record(kuvo_telemetry::catalog::SystemOperationFailed {
+                    operation: Some(kuvo_telemetry::catalog::Operation::AgentStart),
+                    code: Some(kuvo_telemetry::classify::code(&error)),
+                });
                 return;
             }
         };

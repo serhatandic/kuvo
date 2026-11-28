@@ -473,6 +473,17 @@ impl MarketplaceService {
     }
 
     async fn save(&self, item: &str, body: Value, places: &[PathBuf]) -> (u16, Value) {
+        let new = item == "save-skill" && body["was"].is_null();
+        let saved = self.save_where_kept(item, body, places).await;
+        if new && saved.0 == 200 {
+            kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
+                feature: Some(kuvo_telemetry::catalog::Feature::MarketplaceInstalled),
+            });
+        }
+        saved
+    }
+
+    async fn save_where_kept(&self, item: &str, body: Value, places: &[PathBuf]) -> (u16, Value) {
         if let Some(setup) = self.installations.setup_state() && !setup.main_here {
             let comps = self.peers.computers(&self.computer_name);
             let Some(p) = comps.iter().find(|c| c.key == setup.primary) else {

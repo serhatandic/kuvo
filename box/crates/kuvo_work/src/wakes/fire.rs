@@ -239,9 +239,19 @@ impl<R: Reach> Round<'_, R> {
                 && (self.reach.waits_in_inbox(&session, &note).await
                     || (stopped && self.reach.waits_on_box(&session, &note).await));
             let went = waits || self.reach.deliver(&session, &note, summary).await.is_ok();
+            let kind = if repeating {
+                kuvo_telemetry::catalog::RoutineKind::Repeating
+            } else {
+                kuvo_telemetry::catalog::RoutineKind::OneOff
+            };
             if !went {
+                kuvo_telemetry::routines::undelivered(kind);
                 failed = true;
                 continue;
+            }
+            if !waits {
+                let late = u64::try_from(self.now.saturating_sub(due)).ok().map(|s| s * 1000);
+                kuvo_telemetry::routines::started(&session, kind, late);
             }
             let next = wake
                 .repeat
@@ -424,8 +434,12 @@ impl<R: Reach> Round<'_, R> {
                         )
                         .await
                         .is_ok();
+                    let kind = kuvo_telemetry::catalog::RoutineKind::Watch;
                     if went {
                         delivered(&watch);
+                        kuvo_telemetry::routines::started(&session, kind, None);
+                    } else {
+                        kuvo_telemetry::routines::undelivered(kind);
                     }
                 }
             }
