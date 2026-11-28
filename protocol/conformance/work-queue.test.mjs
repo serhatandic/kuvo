@@ -534,7 +534,8 @@ test("editing a local item changes status and keeps its links and history", { ti
     assert.deepEqual(detail.json.item.bodyMentions, [{
       number: second.number, start: 7, end: 8 + String(second.number).length, item: second.id,
     }]);
-    assert.deepEqual(detail.json.item.events.map(({ kind, from, to, top }) => ({ kind, from, to, top })), [
+    // (The Rust box also records edits and links, checked in its own case below.)
+    assert.deepEqual(detail.json.item.events.filter(({ kind }) => !["edited", "related"].includes(kind)).map(({ kind, from, to, top }) => ({ kind, from, to, top })), [
       { kind: "moved", from: "todo", to: "in-progress", top: true },
     ]);
     const edited = await ask(source, "PATCH", { body: `${body} Check #${second.number} again.` }, app);
@@ -549,6 +550,70 @@ test("editing a local item changes status and keeps its links and history", { ti
     assert.equal(unlinked.status, 200, unlinked.text);
     assert.deepEqual((await ask(target)).json.item.itemRelations.map(({ kind }) => kind), ["mentioned-in"]);
   }));
+
+test("an item page's comments, replies, sub-items, history and a save over a newer item", { timeout: 30000 }, async t => {
+  if (boxBinary().typescript) return t.skip("Added in the Rust box.");
+  await withQueue(async (queue, start) => {
+    write(path.join(queue, "model.json"), '{"formatVersion":1,"model":2}');
+    const ask = await start();
+    const app = { "x-kuvo-from": "app" };
+    const items = "kuvo/work-queue/items";
+    const add = async title => {
+      const reply = await ask(items, "POST", { title, operation: `page-${title}` }, app);
+      assert.equal(reply.status, 200, reply.text);
+      return reply.json.item;
+    };
+    const [parent, child, grandchild] = [await add("Parent"), await add("Child"), await add("Grandchild")];
+    const at = item => `${items}/${item.id}`;
+    const patch = (item, body) => ask(at(item), "PATCH", body, app);
+    const read = async item => (await ask(at(item))).json.item;
+
+    // A comment, then a reply to it; a reply to a reply, or to no comment, is refused.
+    assert.equal((await patch(parent, { comment: { text: "  First look  " } })).status, 200);
+    const [comment] = (await read(parent)).notes;
+    assert.deepEqual([comment.text, comment.by, comment.replyTo], ["First look", { user: true }, undefined]);
+    assert.equal((await patch(parent, { comment: { text: "Agreed", replyTo: comment.at } })).status, 200);
+    const reply = (await read(parent)).notes[1];
+    assert.equal(reply.replyTo, comment.at);
+    assert.equal((await patch(parent, { comment: { text: "Nested", replyTo: reply.at } })).status, 400);
+    assert.equal((await patch(parent, { comment: { text: "Lost", replyTo: 1 } })).status, 400);
+    assert.equal((await patch(parent, { comment: { text: "   " } })).status, 400);
+
+    // A save made over what the writer last saw is refused once the item changed meanwhile.
+    const seen = (await read(child)).updated.at;
+    assert.equal((await patch(child, { title: "Child, renamed", ifUpdated: seen })).status, 200);
+    const stale = await patch(child, { body: "Mine", ifUpdated: seen });
+    assert.equal(stale.status, 409, stale.text);
+    assert.equal(stale.json.reason, "changed-meanwhile");
+    assert.equal((await read(child)).body, "");
+
+    // Its property changes are history, with what they became.
+    assert.equal((await patch(child, { priority: "high", labels: [] })).status, 200);
+    const edited = (await read(child)).events.filter(({ kind }) => kind === "edited");
+    assert.deepEqual(edited.map(({ fields, values }) => ({ fields, values })), [{ fields: ["title"], values: undefined }, { fields: ["priority"], values: { priority: "high" } }]);
+
+    // A sub-item, kept both ways; no second parent, and no item under itself.
+    assert.equal((await patch(child, { itemRelation: { item: parent.id, kind: "sub-of" } })).status, 200);
+    assert.deepEqual((await read(parent)).itemRelations.map(({ id, kind }) => [id, kind]), [[child.id, "parent-of"]]);
+    assert.deepEqual((await read(child)).itemRelations.map(({ id, kind }) => [id, kind]), [[parent.id, "sub-of"]]);
+    assert.equal((await patch(grandchild, { itemRelation: { item: child.id, kind: "sub-of" } })).status, 200);
+    assert.equal((await patch(parent, { itemRelation: { item: grandchild.id, kind: "sub-of" } })).status, 400);
+    assert.equal((await patch(child, { itemRelation: { item: grandchild.id, kind: "sub-of" } })).status, 400);
+    assert.equal((await patch(grandchild, { itemRelation: { item: parent.id, kind: "sub-of" } })).status, 400);
+    const events = (await read(child)).events.filter(({ kind }) => kind === "related");
+    assert.deepEqual(events.map(({ item, relation }) => [item, relation]), [[parent.id, "sub-of"]]);
+    // A list names each sub-item's parent, and how many of a parent's sub-items are done.
+    const rows = (await ask("kuvo/work-queue?owner=all&counts=1")).json.items;
+    const row = item => rows.find(each => each.id === item.id);
+    assert.equal(row(child).parent, parent.id);
+    assert.equal(row(grandchild).parent, child.id);
+    assert.deepEqual([row(parent).subItems, row(child).subItems, row(parent).parent], [{ done: 0, all: 1 }, { done: 0, all: 1 }, undefined]);
+    // Taken off from the parent's side, it's gone from both.
+    assert.equal((await patch(parent, { itemRelation: { item: child.id, kind: null } })).status, 200);
+    assert.deepEqual((await read(child)).itemRelations.map(({ id, kind }) => [id, kind]), [[grandchild.id, "parent-of"]]);
+    assert.equal((await read(parent)).events.at(-1).kind, "unrelated");
+  });
+});
 
 test("removing an inline picture preserves the current text and saved attachments", { timeout: 30000 }, () =>
   withQueue(async (queue, start) => {
@@ -2623,7 +2688,7 @@ test("client status edits validate fields atomically and keep the untouched fiel
   assert.deepEqual([current.status, current.doneAt, current.due, current.assignee, current.labels, current.priority],
     ["needs-you", undefined, undefined, undefined, [], "normal"]);
   assert.equal((await ok("PATCH", address, { status: "done" })).item.status, "done");
-  assert.deepEqual((await ok("GET", address)).item.events.map(({ kind, from, to }) => [kind, from, to]),
+  assert.deepEqual((await ok("GET", address)).item.events.filter(({ kind }) => kind !== "edited").map(({ kind, from, to }) => [kind, from, to]),
     [["moved", "todo", "canceled"], ["moved", "canceled", "needs-you"], ["done", undefined, undefined]]);
   const view = () => ok("GET", "kuvo/work-queue?owner=all&glance=1&counts=1");
   await ok("PATCH", route + "/" + third.id, { before: secondNumber });

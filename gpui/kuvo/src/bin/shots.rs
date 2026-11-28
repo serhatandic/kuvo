@@ -481,6 +481,14 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "queue-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_narrow) },
     Screen { slug: "queue-item-narrow", width: 760., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item_narrow) },
     Screen { slug: "queue-new-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_new_narrow) },
+    // The item page (#828): its columns, wide and narrow; its description written in place; its
+    // activity with comments, a reply and a picture; and the list's rows with an item at work.
+    Screen { slug: "wq1128-item", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item_from_list) },
+    Screen { slug: "wq1128-item-narrow", width: 800., height: 1300., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item_from_list) },
+    Screen { slug: "wq1128-describe", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item_describe) },
+    Screen { slug: "wq1128-activity", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item_activity) },
+    Screen { slug: "wq1128-rows", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_lanes) },
+    Screen { slug: "wq1128-rows-progress", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_progress) },
     // Computers (`kuvo/src/computers.rs`): all of them, only this Mac, a long list, a computer's
     // page (this one, one at work, one away, one older, one shared), Add a Machine, a narrow window.
     Screen { slug: "computers", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
@@ -1180,9 +1188,42 @@ fn queue_new_narrow(workspace: &mut Workspace, window: &mut Window, cx: &mut Con
     queue_new_with(Field::Priority, workspace, window, cx);
     workspace.rail_pressed(Area::Queue, window, cx);
 }
+/// An item's description being written in place.
 fn queue_edit(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     queue_item(workspace, window, cx);
-    queue_page(workspace, cx).update(cx, |page, cx| page.act(QueueAct::Edit, cx));
+    queue_page(workspace, cx).update(cx, |page, cx| page.write_body(cx));
+}
+/// An item opened from the whole list, as from its row: its place among the list's items.
+fn queue_item_from_list(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    queue_all(workspace, window, cx);
+    queue_page(workspace, cx).update(cx, |page, cx| page.act(QueueAct::Open("wqi_231".into()), cx));
+    // (Shown now, as the area picks it, so what's done to its page next lands on it.)
+    pick(workspace, Area::Queue, "item:wqi_231", window, cx);
+}
+/// The list with a lane folded, a sub-item under its parent and an item at work.
+fn queue_lanes(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    queue_all(workspace, window, cx);
+    queue_page(workspace, cx).update(cx, |page, cx| page.act(QueueAct::Fold("waiting".into()), cx));
+}
+/// The item page scrolled to its activity, under its pinned bar.
+fn queue_item_activity(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    queue_item_from_list(workspace, window, cx);
+    queue_page(workspace, cx).update(cx, |page, cx| page.scroll_page_to_activity(cx));
+}
+/// The description being written, a line added.
+fn queue_item_describe(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    queue_item_from_list(workspace, window, cx);
+    queue_page(workspace, cx).update(cx, |page, cx| page.write_body(cx));
+    let body = queue_page(workspace, cx).read(cx).item_fields().1.clone();
+    body.update(cx, |field, cx| {
+        let end = field.text().len();
+        field.select_range(end..end, cx);
+        field.replace_selection("\n\nAlso keep the password hint visible after the error.", cx);
+    });
+}
+/// The list, with an item at work (a spinner, one line).
+fn queue_progress(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Queue, "status:in-progress", window, cx);
 }
 fn queue_label_new(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     queue_all(workspace, window, cx);
@@ -3042,6 +3083,35 @@ fn main() -> anyhow::Result<()> {
             }
             // One computer turned down a change held for it, in its words.
             // A queue with many more labels than a menu shows at once.
+            if screen.slug.starts_with("wq1128-") {
+                let mira = serde_json::json!({ "session": "ses_signup", "name": "Mira" });
+                let user = serde_json::json!({ "user": true });
+                const HOUR: f64 = 3_600_000.;
+                stand_in.work_item_fixture("wqi_243", serde_json::json!({ "status": "done" }), None);
+                // (A sub-item in its parent's lane: nested under it on the list.)
+                stand_in.work_item_fixture("wqi_234", serde_json::json!({ "relations": [{ "item": "wqi_245", "kind": "parent-of" }] }), None);
+                stand_in.work_item_fixture("wqi_231", serde_json::json!({
+                    "relations": [
+                        { "item": "wqi_243", "kind": "parent-of" },
+                        { "item": "wqi_244", "kind": "parent-of" },
+                        { "item": "wqi_234", "kind": "related" },
+                        { "item": "wqi_232", "kind": "blocked-by" },
+                    ],
+                    "events": [
+                        { "at": NOW - 30. * HOUR, "by": user, "kind": "related", "item": "wqi_243", "relation": "parent-of" },
+                        { "at": NOW - 29. * HOUR, "by": user, "kind": "related", "item": "wqi_234", "relation": "related" },
+                        { "at": NOW - 6. * HOUR, "by": mira, "kind": "moved", "from": "todo", "to": "in-progress" },
+                        { "at": NOW - 6. * HOUR + 1000., "by": mira, "kind": "started" },
+                        { "at": NOW - 5.5 * HOUR, "by": user, "kind": "edited", "fields": ["priority"], "values": { "priority": "high" } },
+                    ],
+                    "notes": [
+                        { "at": NOW - 5. * HOUR, "by": user, "text": "The design review is on Thursday: the error copy should match the new tone guide." },
+                        { "at": NOW - 4. * HOUR, "by": mira, "text": "Noted. I'll use the shorter wording from the guide.", "replyTo": NOW - 5. * HOUR },
+                        { "at": NOW - 2. * HOUR, "by": mira, "text": "The email field keeps its value now. How it looks:\n\n![taken.png](kuvo-attachment:file/taken)" },
+                    ],
+                    "files": [{ "name": "taken.png", "type": "image/png", "anchor": "taken", "size": 48_000, "at": 7 }],
+                }), Some(("taken.png", include_bytes!("../../../shots/screens-composer-row-light.png").to_vec())));
+            }
             if screen.slug == "queue-edit-pictures" {
                 stand_in.work_item_fixture("wqi_231", serde_json::json!({
                     "body": "The email field should keep its value if the address is taken.\n\n![signup.png](kuvo-attachment:file/signup)\n\nCheck the other fields after submitting.\n\n![signup-wide.png](kuvo-attachment:file/signup-wide)",
