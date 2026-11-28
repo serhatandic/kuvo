@@ -193,16 +193,9 @@ fn upgrade(source: &Path, identity: &OsStr, hold: bool) -> Result<Outcome, Box<d
         if home.run().join("update-trial").exists() {
             return Err(installation_busy().into());
         }
+        // Every released version this takes (0.7.2, beta.1): its own workers, by its records.
         #[cfg(target_os = "linux")]
-        let workers = if installed
-            .as_deref()
-            .is_none_or(|version| version.trim() == "0.7.2")
-        {
-            Some(legacy::Workers::inspect(&home)?)
-        } else {
-            check_processes_stopped(&home)?;
-            None
-        };
+        let workers = Some(legacy::Workers::inspect(&home)?);
         #[cfg(not(target_os = "linux"))]
         check_stopped(&home)?;
         if saved.is_none() {
@@ -293,6 +286,11 @@ fn start_installed(
         }
     }
     runtime.block_on(wait_for_resident(home))?;
+    // The media its Mac sent, kept while this didn't finish, goes with the journal.
+    let media = installer.join("media");
+    if fs::symlink_metadata(&media).is_ok_and(|entry| entry.is_dir()) {
+        files::remove_tree_synced(&media)?;
+    }
     files::remove_file_synced(journal)?;
     if let Err(error) = files::remove_empty_dir_synced(installer)
         && error.kind() != io::ErrorKind::DirectoryNotEmpty
