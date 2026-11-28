@@ -1,7 +1,7 @@
 # The porigam VPS: the relay behind /root/projects/edge-proxy (nginx), which ends TLS, passes
 # WebSocket upgrades through and reaches it on edge-kuvolink as kuvolink-http:8790. Enabled by
 # COMPOSE_FILE=docker-compose.yml:docker-compose.vps.yml in .env. No host port is published.
-# The default network stays first for going out: pushes go to Apple from here.
+# The default network stays first for going out.
 name: kuvo-link
 
 services:
