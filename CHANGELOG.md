@@ -72,6 +72,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A pending wipe can finish after another computer takes over as the main computer.
 - A computer with a configured disk backup waits for a verified copy before it erases its work.
 - Uninstalling a running member removes its desktop’s access before stopping it and keeps its saved work.
+- A Linux computer or a Windows PC's WSL 2 that you add over SSH is installed as if you'd installed Kuvo there yourself, so it starts again by itself after a restart (on WSL 2, when you sign in to Windows).
 - Add over SSH keeps an active change in place and lets you recover an interrupted one.
 - Add over SSH copies the settings, keys and sign-ins you choose before enrolling the computer. If enrollment fails after the copy, it removes the copied keys and sign-ins.
 - Uninstalling a computer added over SSH keeps its wipe pending until that computer confirms its data was erased.

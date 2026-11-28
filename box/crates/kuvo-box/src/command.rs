@@ -100,6 +100,11 @@ pub enum InstallVerb {
     Status,
     Move,
     New,
+    /// `new` up to its keeper's start: an add over SSH enrolls the computer first, then `new`
+    /// finishes the same installation.
+    Hold,
+    /// `new` that joins a setup with the installer code on stdin before its keeper starts.
+    Join,
 }
 
 #[derive(Debug)]
@@ -234,15 +239,17 @@ impl<'a> Command<'a> {
                 hold: true,
             }),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
-            [Some("install-released-machine-member"), _] => Ok(Self::InstallReleasedMember {
-                identity: &args[1],
-            }),
+            [Some("install-released-machine-member"), _] => {
+                Ok(Self::InstallReleasedMember { identity: &args[1] })
+            }
             #[cfg(any(target_os = "linux", windows))]
             [Some(FRESH_INSTALL), Some(verb), _, _] => Ok(Self::InstallFresh {
                 verb: match *verb {
                     "status" => InstallVerb::Status,
                     "move" => InstallVerb::Move,
                     "new" => InstallVerb::New,
+                    "hold" => InstallVerb::Hold,
+                    "join" => InstallVerb::Join,
                     _ => return Err(Refusal::Plain(USAGE.into())),
                 },
                 source: &args[2],

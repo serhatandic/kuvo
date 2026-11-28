@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -13,6 +13,8 @@ import { boxBinary, boxCommand, holdWindowsFile, isolatedEnv, launch, privateHom
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { loadWire, relayDesktop, wireFixture } from "./paired.mjs";
+import { keypair, linuxInstallMedia } from "./install-media.mjs";
+import { onWsl, windowsSide } from "./wsl-side.mjs";
 
 
 test("a transient addressed SSH Add refuses start, answer and cancel after authenticating", {
@@ -1462,4 +1464,129 @@ test("SSH Add preserves an independent installation that appeared after the prob
   assert.deepEqual(readJSON(link), state);
   assert.equal(fs.readFileSync(kept, "utf8"), "existing key");
   assert.equal((await existing("GET", "kuvo/setup")).json.setup, setup);
+});
+
+// A Linux computer added over SSH is installed the way every Linux computer is: from the running
+// signed release, by its own installer, with its keeper and its start after a restart (in WSL 2
+// the Windows sign-in task, elsewhere the crontab line). Then a restart brings it back.
+test("SSH Add installs a Linux computer from the signed release, with the keeper that brings it back after a restart", {
+  skip: process.platform !== "linux" || boxBinary().typescript, timeout: 240_000,
+}, async t => {
+  const implementation = boxBinary();
+  const { computer, relay } = await bench(t);
+  const root = fs.realpathSync(scratch());
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const signer = keypair();
+  // The pinned engine, a stand-in, as the release's engine download brings it.
+  const standIn = path.join(root, "stand-in");
+  stageEngine(t, standIn);
+  const pin = readJSON(new URL("../../box/src/shared/engine-pin.json", import.meta.url)).version;
+  const engine = fs.readFileSync(path.join(standIn, "engine", pin, "opencode"), "utf8");
+  const { media, tree, version, pack, bytes } = await linuxInstallMedia(t, implementation, root, signer,
+    `export KUVO_TEST_RELAY=${relay.url}\n`, engine);
+  const selected = `versions/${version}-${pack.sha256.slice(0, 12)}`;
+  let remote, fake, tools;
+  const main = await computer("Studio", implementation, folder => {
+    fake = path.join(folder, "ssh");
+    remote = path.join(folder, "remote");
+    tools = path.join(remote, "tools");
+    // The running release here, signed, with its pack: what an add gives a Linux computer.
+    const release = path.join(folder, "box", selected);
+    fs.cpSync(tree, release, { recursive: true });
+    write(path.join(release, "boxes.json"), fs.readFileSync(path.join(media, "boxes.json")));
+    write(path.join(release, "pack"), bytes);
+    fs.symlinkSync(`${selected}/bin`, path.join(folder, "box", "bin"));
+    // The remote account's crontab, a stand-in in its own folder.
+    write(path.join(tools, "table"), "30 7 * * * /bin/true\n");
+    write(path.join(tools, "crontab"), `#!/bin/sh
+case "$1" in -l) cat "$KUVO_TEST_UNINSTALL_TOOLS/table" ;; -) cat >"$KUVO_TEST_UNINSTALL_TOOLS/table" ;; *) exit 1 ;; esac
+`, { mode: 0o700 });
+    write(path.join(fake, "ssh"), addSshStandIn, { mode: 0o700 });
+    write(path.join(fake, "hostkey"), "ssh-ed25519 " + key(8));
+    return {
+      KUVO_TEST_SSH: path.join(fake, "ssh"), FAKE_SSH: fake, FAKE_SSH_HOME: remote,
+      KUVO_TEST_RELEASE_KEY: signer.key, KUVO_TEST_UNINSTALL_TOOLS: tools,
+      ...(onWsl && { KUVO_TEST_WSL_TASK: "1" }),
+    };
+  });
+  const home = path.join(remote, ".kuvo-code");
+  const starter = path.join(home, "bin", "kuvo-start");
+  const side = onWsl ? windowsSide(process.env.WSL_DISTRO_NAME, home) : undefined;
+  t.after(() => {
+    // Its keeper's own stop, then (in WSL) its disposable sign-in task.
+    if (fs.existsSync(starter)) spawnSync("/bin/sh", [starter, "off"], { cwd: home, env: { ...process.env, HOME: remote }, timeout: 20000 });
+    side?.remove();
+  });
+  const ask = main.connect(await main.start().ready());
+  const headers = { "x-kuvo-from": "mac" };
+  const page = () => ask("GET", "kuvo/computers/add");
+  // One selected key goes with it, copied into the installed computer before it joins.
+  write(path.join(main.home, "box", "keys", "KUVO_KEY_SSH_SAMPLE"), "selected fixture key", { mode: 0o600 });
+  const checklist = await ask("GET", "kuvo/computers/add/credentials", undefined, headers);
+  assert.equal(checklist.status, 200, checklist.text);
+  const credentials = checklist.json.items.filter(item => item.label === "KUVO_KEY_SSH_SAMPLE").map(item => item.id);
+  assert.equal(credentials.length, 1, checklist.text);
+  const begun = await ask("POST", "kuvo/computers/add", { destination: "lab", credentials }, headers);
+  assert.equal(begun.status, 202, begun.text);
+  const id = begun.json.try.id;
+  const attempt = async () => (await page()).json.tries.find(each => each.id === id);
+  const question = await until(async () => {
+    const now = await attempt();
+    if (now?.state === "failed") throw new Error(now.failure.message);
+    return now?.state === "asking" && now.question;
+  }, "The host key was never shown.");
+  const trusted = await ask("POST", `kuvo/computers/add/${id}/answer`, { answer: "trust", at: question.at }, headers);
+  assert.equal(trusted.status, 200, trusted.text);
+  const done = await until(async () => {
+    const now = await attempt();
+    if (now?.state === "failed") throw new Error(now.failure.message);
+    return now?.state === "done" && now;
+  }, "SSH Add did not complete.", 180_000);
+
+  // Installed as a Linux computer is: its release selected, its keeper's start after a restart.
+  assert.equal(fs.readlinkSync(path.join(home, "bin")), `${selected}/bin`);
+  assert.equal(readJSON(path.join(home, selected, "box.json")).version, version);
+  assert.equal(fs.existsSync(path.join(home, "updates", "install")), false, "the installer's staging and media are cleared");
+  assert.equal(fs.readFileSync(path.join(home, "box", "keys", "KUVO_KEY_SSH_SAMPLE"), "utf8"), "selected fixture key");
+  assert.equal(fs.existsSync(path.join(home, "run", ".ssh-fresh-add")), false);
+  if (side) {
+    assert.equal(fs.readFileSync(path.join(home, "run", "wsl-task"), "utf8"), side.task + "\n");
+    assert.equal(side.details().action, side.action("kuvo-start"));
+  } else {
+    assert.equal(fs.readFileSync(path.join(tools, "table"), "utf8"), "30 7 * * * /bin/true\n" +
+      '@reboot sh "$HOME/.kuvo-code/bin/kuvo-start" >/dev/null 2>&1 # kuvo-code: starts its engine again after a restart\n');
+  }
+  const member = async previous => until(async () => {
+    const file = path.join(home, "run", "serve.json");
+    if (!fs.existsSync(file)) return;
+    const record = readJSON(file);
+    if (record.pid === previous) return;
+    const reply = await request(record, "GET", "kuvo/setup").catch(() => null);
+    return reply?.status === 200 && reply.json.you.key === done.computer.key && reply.json.you.role === "member" && record;
+  }, () => `The computer did not answer as a member.\n${["serve.log", "engine.log"].map(name => {
+    const log = path.join(home, "run", name);
+    return fs.existsSync(log) ? fs.readFileSync(log, "utf8").slice(-2000) : "";
+  }).join("\n")}`, 60_000);
+  const before = await member();
+
+  // A restart: the keeper and its resident go at once, then the computer's start brings them back.
+  const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const keeper = Number(fs.readFileSync(path.join(home, "run", "box.pid"), "utf8"));
+  for (const pid of [keeper, before.pid]) if (Number.isSafeInteger(pid) && pid > 1) process.kill(pid, "SIGKILL");
+  await until(() => !alive(keeper) && !alive(before.pid), "The keeper and its resident did not stop.");
+  if (side) {
+    // (A run still under way ignores another start.)
+    await until(() => side.windows(`(Get-ScheduledTask -TaskName ${side.name}).State`) !== "Running",
+      "The sign-in task's run did not end with its keeper.", 30_000);
+    side.windows(`Start-ScheduledTask -TaskName ${side.name}`);
+  } else {
+    // As cron runs it after a reboot: the account's own HOME and PATH, nothing else.
+    const booted = spawnSync("/bin/sh", ["-c", fs.readFileSync(path.join(tools, "table"), "utf8").split("\n")
+      .find(line => line.startsWith("@reboot")).replace(/^@reboot /, "")], {
+      env: { HOME: remote, PATH: "/usr/bin:/bin" }, timeout: 30000,
+    });
+    assert.equal(booted.status, 0, String(booted.stderr));
+  }
+  const after = await member(before.pid);
+  assert.notEqual(after.pid, before.pid);
 });
