@@ -1,6 +1,6 @@
 //! Accept a credential seed over the local installer command.
 
-use std::{collections::HashSet, io, path::Path, time::Duration};
+use std::{collections::HashSet, fs, io, path::Path, time::Duration};
 
 use kuvo_protocol::version::{ROUTE_VERSION, ROUTE_VERSION_HEADER};
 use kuvo_store::{
@@ -92,12 +92,16 @@ impl SshSeedCopy {
 
     fn check(&self) -> Result<(), crate::Error> {
         for relative in ["", "run", "bin", "box"] {
-            no_redirected_path(&self.files.path(relative)).map_err(|source| {
-                crate::Error::File {
-                    action: "checking SSH credential copy at",
-                    path: self.files.path(relative),
-                    source,
-                }
+            let path = self.files.path(relative);
+            let checked = if relative == "bin" {
+                selected_release_or_own(&path)
+            } else {
+                no_redirected_path(&path)
+            };
+            checked.map_err(|source| crate::Error::File {
+                action: "checking SSH credential copy at",
+                path: self.files.path(relative),
+                source,
             })?;
         }
         self.account.check_seed(self.files.root())?;
@@ -514,6 +518,25 @@ fn no_redirected_path(path: &Path) -> io::Result<()> {
         Ok(_) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
+    }
+}
+
+/// `bin` is the installation's own folder, or its link to the release it selected.
+fn selected_release_or_own(bin: &Path) -> io::Result<()> {
+    use std::path::Component::Normal;
+    match bin.symlink_metadata() {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            let target = fs::read_link(bin)?;
+            match target.components().collect::<Vec<_>>().as_slice() {
+                [Normal(versions), Normal(_), Normal(folder)]
+                    if *versions == "versions" && *folder == "bin" =>
+                {
+                    Ok(())
+                }
+                _ => Err(io::Error::other("redirected settings path")),
+            }
+        }
+        _ => no_redirected_path(bin),
     }
 }
 

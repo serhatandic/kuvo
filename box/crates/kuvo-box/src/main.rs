@@ -309,7 +309,8 @@ fn at_home(command: AtHome<'_>) -> Outcome {
         AtHome::SshEnroll(name) => block_on(async {
             let joined = kuvo_setup::installer::join_ssh(&home, name.to_owned(), &code).await?;
             let (key, identity) = kuvo_setup::installer::enrolled_ssh_identity(&home)?;
-            #[cfg(not(windows))]
+            // Linux and Windows start by their installer's keeper, as every installation does.
+            #[cfg(target_os = "macos")]
             start_ssh_resident(&home, &identity).await?;
             #[cfg(unix)]
             if let Err(error) = kuvo_engine::Engine::finish_install_engine(home.root()) {
@@ -358,7 +359,7 @@ fn block_on(work: impl std::future::Future<Output = Result<(), Box<dyn std::erro
     result.map(|()| ExitCode::SUCCESS)
 }
 
-fn runtime() -> io::Result<tokio::runtime::Runtime> {
+pub(crate) fn runtime() -> io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -569,7 +570,7 @@ fn finish_headless_member(home: &Home) -> Result<ExitCode, Box<dyn std::error::E
 #[cfg(windows)]
 async fn start_windows(home: &Home) -> io::Result<kuvo_keeper::windows::StartupTask> {
     let task = kuvo_keeper::windows::StartupTask::for_home(home.root())?;
-    kuvo_keeper::windows::prepare_first_release(home.root(), env!("CARGO_PKG_VERSION"))?;
+    kuvo_keeper::windows::prepare_first_release(home.root())?;
     for marker in ["off", "paused"] {
         kuvo_store::files::remove_file_synced(&home.run().join(marker))?;
     }
@@ -585,7 +586,7 @@ async fn start_windows(home: &Home) -> io::Result<kuvo_keeper::windows::StartupT
     Ok(task)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 async fn start_ssh_resident(home: &Home, identity: &str) -> io::Result<()> {
     use kuvo_os::process::Spawn;
     use std::{fs, time::Duration};
@@ -630,7 +631,7 @@ async fn start_ssh_resident(home: &Home, identity: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn read_installer_input(limit: u64) -> io::Result<String> {
+pub(crate) fn read_installer_input(limit: u64) -> io::Result<String> {
     use std::io::{BufRead as _, Read as _};
     let mut input = String::new();
     io::stdin().lock().take(limit).read_line(&mut input)?;
