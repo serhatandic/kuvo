@@ -1,5 +1,7 @@
-//! A durable claim precedes the prompt. A retry reads the claim, then checks the
-//! queue, inbox and transcript before it can offer the original prompt again.
+//! A message is sent once by its id. Where it goes keeps it durably: the conversation's line
+//! (or the queue waiting for it), which takes an id once. Its answer is then noted, unflushed,
+//! for a send again to get; a claim an earlier version left without one is checked against
+//! the queue, inbox and transcript before the prompt is offered again.
 
 use std::{io, path::PathBuf, sync::atomic::Ordering, time::Duration};
 
@@ -415,10 +417,6 @@ async fn deliver(
             delivered = queue::reached(engine, place.target(), session, id)
                 .await
                 .map_err(|_| engine_busy())?;
-        } else {
-            disk::durable(path.clone(), receipt.clone())
-                .await
-                .map_err(disk_failure)?;
         }
         if !delivered {
             let inbox = if request.before.is_some() {
@@ -496,7 +494,7 @@ async fn deliver(
         value: answer.clone(),
         delivered,
     });
-    disk::durable(path, receipt).await.map_err(disk_failure)?;
+    disk::noted(path, receipt).await.map_err(disk_failure)?;
     if undo {
         queue::finish_undo(engine, session, &id)
             .await

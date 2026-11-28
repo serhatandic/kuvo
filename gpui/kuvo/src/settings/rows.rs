@@ -132,6 +132,8 @@ pub enum Act {
     /// Opens the address the box named: a web page, or (from its own computer's box alone) what
     /// only an app on that computer can open.
     Open(String),
+    /// Opens the page of a flow the box leads (a sign-in) as the box named it, unmarked.
+    OpenSignIn(String),
     /// Opens another section of the computer shown.
     Section(String),
     /// Opens or closes what a row keeps folded (a meter's breakdown), by its key.

@@ -184,7 +184,7 @@ impl QueueView {
         }).collect();
         let open = self.reference_click(cx);
         let chip_open = open.clone();
-        kuvo_ui::markdown::Markdown::new(id, "").item_links(&source, open)
+        kuvo_ui::markdown::Markdown::new(id, "").links_from(kuvo_ui::links::Place::WorkQueue).item_links(&source, open)
             .item_chips(Rc::new(move |key, cx| {
                 let item = items.get(key)?;
                 let open = chip_open.clone();

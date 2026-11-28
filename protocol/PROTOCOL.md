@@ -496,8 +496,9 @@ changed since it was read.
 ### Session lists
 
 - A session's `kind` is the first of these that matches: `subagent` (it has a parent), `seat`,
-  `hidden`, `bot`, `chat`, else `project` (by its worktree, then `kuvo.filed`, then its folder). A
-  client shows no kind it doesn't know.
+  `hidden`, `bot`, `chat`, else `project` where a listed project holds its folder (by its worktree,
+  then its folder, then `kuvo.filed`), else `chat`: a folder no project holds is never a project of
+  its own, and starting a session never makes one. A client shows no kind it doesn't know.
 - `since=<at>` resumes a list. A cursor the box can't resume from gets `full: true`. `pending`
   names places not read yet, and their sessions are never reported gone.
 - A client draws project sessions under their project, chats under Chats, and subagents under their
@@ -756,7 +757,9 @@ What a client must know that the routes don't say.
   client files a session whose folder is listed in `worktrees` under that project, never as a project
   of its own. A `removed` project shows again only when one of its sessions comes back.
 - **Chats.** A chat is a conversation with no project. A session's `kuvo.chat` mark, naming its own
-  folder, makes it a chat wherever it's read. A mark naming another folder is no mark.
+  folder, makes it a chat wherever it's read. A mark naming another folder is no mark. A chat in a
+  folder other than its computer's chats folder (`chats` in `kuvo/info`) works in that folder, and
+  a client's side panel shows it.
 - **Settings.** Each computer keeps its own engine settings and keys, and nothing copies them. A
   box describes its own settings pages (`kuvo/settings`): its sections, rows by kind, and every word
   and icon by name. A client shows them under that computer, never one computer's under another's

@@ -236,7 +236,7 @@ impl BranchesView {
                 Ok(PullRequest { compare_url: Some(page), .. }) => {
                     // Its page finishes it: opened, as Create does.
                     if live {
-                        cx.open_url(&page);
+                        kuvo_ui::links::open(&page, kuvo_ui::links::Place::Branches, cx);
                     }
                     Said::PullRequest { words: "Pushed. Its page opened to finish it.".into(), url: Some(page) }
                 }
@@ -333,7 +333,7 @@ impl BranchesView {
                 .child(text)
                 .children(url.map(|url| {
                     let shown = url.clone();
-                    div().child(Button::new("branches-open-url", "Open").ghost().size(ButtonSize::Small).icon_after(IconName::External).tooltip(shown).on_click(move |_, _, cx| cx.open_url(&url)))
+                    div().child(Button::new("branches-open-url", "Open").ghost().size(ButtonSize::Small).icon_after(IconName::External).tooltip(shown).on_click(move |_, _, cx| kuvo_ui::links::open(&url, kuvo_ui::links::Place::Branches, cx)))
                 }))
                 .into_any_element(),
         )

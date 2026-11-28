@@ -289,7 +289,7 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
             state: flow.state,
             title: flow.title.clone(),
             line: flow.line.clone(),
-            buttons: flow.actions.iter().filter(|action| Some(action.id.as_str()) != taken).map(|action| push(described, action, drawing)).collect(),
+            buttons: flow.actions.iter().filter(|action| Some(action.id.as_str()) != taken).map(|action| push(described, action, drawing).signing_in()).collect(),
             code: flow.code.as_ref().map(|code| {
                 let title = flow.actions.iter().find(|action| action.id == code.action).map_or_else(|| "Send".to_owned(), |action| action.title.clone());
                 (code.placeholder.clone(), title, Act::Code { at, action: code.action.clone() })
@@ -303,6 +303,17 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
 /// computer (its own Software Update).
 fn opens(address: &str, here: bool) -> bool {
     here || address.starts_with("https://") || address.starts_with("http://")
+}
+
+impl Push {
+    /// A flow's button: the page it opens is the flow's own (a sign-in), opened as given.
+    fn signing_in(mut self) -> Self {
+        self.act = self.act.map(|act| match act {
+            Act::Open(address) => Act::OpenSignIn(address),
+            other => other,
+        });
+        self
+    }
 }
 
 /// One of a row's actions as a button: it opens its address itself, or asks the box.

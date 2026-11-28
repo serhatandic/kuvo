@@ -405,21 +405,10 @@ async fn create_as(
     } else {
         named.or(touched_project(&folder, mapped.as_deref(), &projects).await)
     };
-    let under = project
-        .map(|project| project.directory.clone())
-        .or_else(|| {
-            (parent_notes("filed")["folder"].as_str() == folder.to_str())
-                .then(|| parent_notes("filed")["project"].as_str().map(PathBuf::from))
-                .flatten()
-        })
-        .or_else(|| (!chat).then(|| folder.clone()));
-    let project_title = project.map(project_name).or_else(|| {
-        under
-            .as_ref()
-            .and_then(|path| path.file_name())
-            .and_then(|name| name.to_str())
-            .map(str::to_owned)
-    });
+    // Only the project that holds the folder: none (a chat in that folder) where no project does.
+    // Starting a session never makes a project, nor borrows its starter's.
+    let under = project.map(|project| project.directory.clone());
+    let project_title = project.map(project_name);
 
     let mut model_note = None;
     let mut picked: Vec<String> = Vec::new();
@@ -1253,11 +1242,17 @@ fn project_name(project: &Project) -> String {
     })
 }
 
+/// Whether `path` is in `project`: in its folder or its other folders; a linked worktree's by
+/// where it is in its own repository (`linked`), never by where the worktree happens to sit.
 async fn in_project(path: &Path, linked: Option<&Path>, project: &Project) -> bool {
+    let Ok(path) = fs::canonicalize(path).await else {
+        return false;
+    };
+    let place = linked.unwrap_or(&path);
     for folder in std::iter::once(&project.directory).chain(&project.folders) {
-        if let (Ok(path), Ok(folder)) =
-            (fs::canonicalize(path).await, fs::canonicalize(folder).await)
-            && (path.starts_with(&folder) || linked.is_some_and(|path| path.starts_with(folder)))
+        if fs::canonicalize(folder)
+            .await
+            .is_ok_and(|folder| place.starts_with(folder))
         {
             return true;
         }

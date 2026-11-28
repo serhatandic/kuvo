@@ -41,6 +41,7 @@ pub async fn run(
     else {
         return Ok(());
     };
+    tidy_projects(home).await;
     let generation = resident.record().generation;
     let port = resident.record().port;
     let engine = Engine::new(home.to_owned(), std::env::vars_os().collect())?
@@ -1111,6 +1112,26 @@ pub async fn run(
     drop(setup);
     result?;
     Ok(())
+}
+
+/// Once on a computer, before anything lists projects: the projects sessions' starts once added
+/// for folders that are gone are taken off (their sessions stay, as chats).
+async fn tidy_projects(home: &Path) {
+    let home = home.to_owned();
+    match tokio::task::spawn_blocking(move || kuvo_services::git::tidy_once(&home)).await {
+        Ok(Ok(Some(tidied))) if !tidied.removed.is_empty() || !tidied.kept.is_empty() => {
+            eprintln!(
+                "kuvo-box: projects added by sessions' starts: took off {} whose folders are gone ({}), kept {} ({})",
+                tidied.removed.len(),
+                tidied.removed.join(", "),
+                tidied.kept.len(),
+                tidied.kept.join(", ")
+            );
+        }
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => eprintln!("kuvo-box: tidying the project list: {error}"),
+        Err(error) => eprintln!("kuvo-box: tidying the project list: {error}"),
+    }
 }
 
 async fn publish_peer_waiting(

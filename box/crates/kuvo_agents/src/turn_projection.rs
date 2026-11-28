@@ -622,13 +622,9 @@ fn saved_time(row: Option<&Value>, kind: &str) -> u64 {
 impl TurnWriter for Projection {
     fn apply<'a>(&'a mut self, event: &'a EventEnvelope) -> AdapterCall<'a, ()> {
         Box::pin(async move {
-            if matches!(event.event, TurnEvent::Finished(_)) {
+            let finished = matches!(event.event, TurnEvent::Finished(_));
+            if finished {
                 self.drop_unreplayed().await?;
-                if let Some(snapshots) = self.snapshots.take() {
-                    if let Err(error) = snapshots.finish(&self.store, &self.session).await {
-                        eprintln!("Kuvo could not finish the repository snapshot: {error}");
-                    }
-                }
             }
             let rows = self.rows(&event.event);
             if let TurnEvent::Finished(result) = &event.event
@@ -650,7 +646,16 @@ impl TurnWriter for Projection {
                     .await?;
             }
             self.write(rows).await?;
-            self.update_header(&event.event).await
+            self.update_header(&event.event).await?;
+            // Shown ended now; what the turn changed is kept for Undo (Git, as slow as it is)
+            // before the conversation takes its next message or an Undo, which wait for this.
+            if finished
+                && let Some(snapshots) = self.snapshots.take()
+                && let Err(error) = snapshots.finish(&self.store, &self.session).await
+            {
+                eprintln!("Kuvo could not finish the repository snapshot: {error}");
+            }
+            Ok(())
         })
     }
 
