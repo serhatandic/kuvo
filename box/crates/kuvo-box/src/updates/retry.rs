@@ -22,6 +22,8 @@ const RECORD: &str = "fleet-cannot.json";
 pub(super) struct Failure {
     pub(super) record: CannotUpdate,
     attempted: bool,
+    /// The release's files were held by another step (the keeper's repair, say): it waits.
+    pub(super) busy: bool,
 }
 
 impl Failure {
@@ -37,7 +39,11 @@ impl Failure {
             error.kind(),
             NotConnected | PermissionDenied | QuotaExceeded | StorageFull | TimedOut | WouldBlock
         );
-        Self::new(release, error, fixable, true)
+        let busy = error.kind() == WouldBlock;
+        Self {
+            busy,
+            ..Self::new(release, error, fixable, true)
+        }
     }
 
     pub(super) fn bad_archive(release: PreparedRelease) -> Self {
@@ -61,6 +67,7 @@ impl Failure {
                 fixable,
             },
             attempted,
+            busy: false,
         }
     }
 

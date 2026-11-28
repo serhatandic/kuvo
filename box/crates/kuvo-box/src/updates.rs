@@ -41,6 +41,9 @@ const FEED: &str = "https://github.com/serhatandic/kuvo-code/releases/latest/dow
 pub(crate) const RELEASES: &str = "https://github.com/serhatandic/kuvo-code/releases/download";
 const CHECK_EVERY_MS: i64 = 6 * 3_600_000;
 const CHECK_POLL: Duration = Duration::from_secs(10 * 60);
+/// A preparation that met the staging files held tries again after this, doubling up to the most.
+const BUSY_FIRST: Duration = Duration::from_secs(5);
+const BUSY_MOST: Duration = Duration::from_secs(5 * 60);
 const CHECK_KEPT: i64 = 24 * 60 * 60_000;
 const UPDATING: &str = "It's updating already.";
 
@@ -212,6 +215,7 @@ pub fn start(
         last_sent: None,
         summary,
         attempted: None,
+        busy: None,
         receiving: None,
         pending: None,
         mail,
@@ -505,6 +509,8 @@ struct Fleet {
     last_sent: Option<Arc<UpdatePublication>>,
     summary: summary::History,
     attempted: Option<PreparedRelease>,
+    /// A preparation that met the staging files held waits until then (its back-off doubles).
+    busy: Option<(Instant, Duration)>,
     receiving: Option<(PreparedRelease, mail::PullProgress)>,
     pending: Option<JoinHandle<Result<PreparedRelease, retry::Failure>>>,
     mail: Option<mail::Mail>,
@@ -688,23 +694,40 @@ impl Fleet {
             && let Some(pending) = self.pending.take()
         {
             let outcome = match pending.await {
-                Ok(Ok(prepared)) => Outcome::Waiting {
-                    version: prepared.version,
-                    message: None,
-                },
+                Ok(Ok(prepared)) => {
+                    self.busy = None;
+                    Some(Outcome::Waiting {
+                        version: prepared.version,
+                        message: None,
+                    })
+                }
+                Ok(Err(error)) if error.busy => {
+                    let wait = self
+                        .busy
+                        .map_or(BUSY_FIRST, |(_, wait)| (wait * 2).min(BUSY_MOST));
+                    eprintln!(
+                        "Preparing Kuvo's release waits {}s: its files are held by another step",
+                        wait.as_secs()
+                    );
+                    self.busy = Some((Instant::now() + wait, wait));
+                    self.attempted = None;
+                    None
+                }
                 Ok(Err(error)) => {
                     eprintln!("Preparing Kuvo's release: {}", error.record.reason);
                     if let Err(error) = error.save(&self.home) {
                         eprintln!("Recording the release failure: {error}");
                     }
-                    error.outcome()
+                    Some(error.outcome())
                 }
-                Err(error) => Outcome::Failed {
+                Err(error) => Some(Outcome::Failed {
                     version: None,
                     message: error.to_string(),
-                },
+                }),
             };
-            let recorded = update_status::note_last(&self.home, self.peers.reader().now(), outcome);
+            let recorded = outcome
+                .map(|outcome| update_status::note_last(&self.home, self.peers.reader().now(), outcome))
+                .transpose();
             self.step.send_replace(None);
             recorded?;
         }
@@ -961,6 +984,7 @@ impl Fleet {
                 && !update_status::legacy_updating(&self.home)
                 && !self.home.run().join("previous").exists()
                 && self.attempted.as_ref() != Some(&prepared)
+                && self.busy.is_none_or(|(until, _)| Instant::now() >= until)
                 && !fleet::stopped(&self.home)
             {
                 self.attempted = Some(prepared.clone());
