@@ -293,7 +293,11 @@ impl SetupHandle {
                 kuvo_peers::manage::SshFacts { saved, uninstalling }
             });
         }
-        kuvo_peers::manage::Listing { wipe_pending, manage }
+        kuvo_peers::manage::Listing {
+            wipe_pending,
+            manage,
+            joining: joining(&self.files),
+        }
     }
 
     pub async fn phone_activity(&self) {
@@ -1112,3 +1116,27 @@ fn with_receipt(mut value: Value, receipt: crate::Receipt) -> Value {
 #[cfg(test)]
 #[path = "actor/supervision_tests.rs"]
 mod supervision_tests;
+
+/// The released machines this box is waiting on to finish updating (`run/released-machines.json`,
+/// the update worker's record), as the computers list carries them.
+fn joining(
+    files: &Files,
+) -> Vec<(String, kuvo_protocol::routes::types::GetKuvoComputersStatus200ComputersItemJoining)> {
+    use kuvo_protocol::routes::types::{
+        GetKuvoComputersStatus200ComputersItemJoining as Joining,
+        GetKuvoComputersStatus200ComputersItemJoiningReason2 as Reason,
+        GetKuvoComputersStatus200ComputersItemJoiningState as State,
+    };
+    let Ok(Some(record)) = files.read::<serde_json::Map<String, Value>>("run/released-machines.json") else {
+        return Vec::new();
+    };
+    record
+        .into_iter()
+        .filter(|(_, waits)| waits["state"] == "waiting")
+        .map(|(id, waits)| {
+            let reason = if waits["code"] == "busy" { Reason::Busy } else { Reason::Failed };
+            let since = waits["since"].as_i64().unwrap_or_default();
+            (id, Joining { reason, since: since.into(), state: State::Waiting })
+        })
+        .collect()
+}
