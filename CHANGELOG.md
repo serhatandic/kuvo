@@ -9,6 +9,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Signing a coding agent in or out in a terminal (`codex login`, say) shows in Kuvo within a second or so, with its models and usage, without restarting anything. A turn under way finishes first; the next one uses the new sign-in.
 - Undo snapshots are about twice as fast on a Mac.
 - Adding a computer over SSH works when it runs another system than this one, a Windows PC or an Intel Linux machine from a Mac, say. Kuvo gets that system's files from the same release, checks them, and keeps them for the next computer like it, so a second one adds even offline.
+- When adding a Windows PC over SSH stops, Kuvo says why in the PC's own words, not a block of Windows output.
+- A computer that was off when an update came catches up by itself when it's back on, instead of stopping on "can't update · operation would block" until you press Try Again.
 - A computer still joining or finishing its update shows in Your Computers as a normal row with one quiet line saying why ("lokum is busy, trying again in 4 minutes") and a small Try Again; it goes by itself once the computer is in.
 - A picture pasted into a conversation can be kept with a Work Queue item. A file that can't be kept is named by its file name, not its full path.
 - A Work Queue item's page is laid out like an issue tracker's: its title and description are written right where they are (saved when you click away, or with ⌘↩; if someone changed the item meanwhile, it says so and keeps what you wrote), with its status, priority, assignee, labels, related items and the sessions working on it in a column beside it.
