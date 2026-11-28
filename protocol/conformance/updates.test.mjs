@@ -15,7 +15,7 @@ import { gzipSync } from "node:zlib";
 
 import { boxBinary, boxCommand, isolatedEnv, launch, localRelay, openLine, readJSON, relayAddress, request, scratch, startBox, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { askFirst } from "./claude.mjs";
+import { askFirst, canUse, claudeEnvironment, headers, heldClaude, result, seedSession, stopFixtureHolders, stopPids, transcript } from "./claude.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import "./update-helper.mjs";
@@ -410,6 +410,153 @@ async function macHelperRelease(t, swift, renew = false) {
     await judge?.stop();
     if (keychainCreated) assert.equal(security("delete-keychain", keychain).status, 0);
   }
+}
+
+// A Claude turn waiting on its question carries on across a signed Rust-to-Rust switch, whichever
+// keeper runs the box: Kuvo Helper on a Mac (its stand-in, as above), the shell keeper on Linux, or
+// `kuvo-box keep` on native Windows (here on this system's own release folders).
+for (const keeper of ["helper", "shell", "rust"]) {
+  test(`a Claude turn waiting on its question carries on across a signed switch under ${{ helper: "Kuvo Helper", shell: "the shell keeper", rust: "kuvo-box keep" }[keeper]}`,
+    { timeout: releaseReturnMs + firstPreparationMs }, t => heldAcrossSwitch(t, keeper));
+}
+
+async function heldAcrossSwitch(t, keeper) {
+  const binary = boxBinary();
+  if (binary.typescript || process.platform !== "darwin") return t.skip("A signed switch of the native box, with the Mac's engine build.");
+  const { computer, relay } = await bench(t);
+  const here = await computer(`Held across a ${keeper} switch`);
+  const home = path.join(here.env.HOME, ".kuvo-code");
+  fs.renameSync(here.home, home);
+  const run = path.join(home, "run");
+  if (keeper === "helper") write(path.join(home, "box/kind"), "mac\n");
+  const current = "0.8.0", next = "0.8.1", engineVersion = "2.2.6";
+  const selected = `versions/${current}-222222222222/bin`;
+  const native = fs.readFileSync(binary.file);
+  const starter = fs.readFileSync(new URL("../../box/src/keeper/kuvo-start", import.meta.url), "utf8").replaceAll("@ENGINE@", engineVersion);
+  const setsid = fs.readFileSync(new URL("../../box/src/keeper/kuvo-setsid", import.meta.url));
+  const writeTree = (folder, version) => {
+    const files = { "bin/kuvo-box": native, "bin/box-version": Buffer.from(version + "\n"), "bin/kuvo-start": starter, "bin/kuvo-setsid": setsid };
+    for (const [name, bytes] of Object.entries(files)) write(path.join(folder, name), bytes, { mode: 0o700 });
+    fs.mkdirSync(path.join(folder, "bin/opencode-plugins"), { recursive: true });
+    write(path.join(folder, "box.json"), encode({ kuvo: "box/1", version, launch: "rust", engine: engineVersion,
+      files: Object.fromEntries(Object.entries(files).map(([file, bytes]) => [file, digest(bytes)])) }));
+  };
+  writeTree(path.join(home, path.dirname(selected)), current);
+  if (keeper === "rust") write(path.join(home, "active-release"), selected + "\n");
+  else fs.symlinkSync(selected, path.join(home, "bin"), "dir");
+  write(path.join(run, "engine.json"), encode({ ...here.engine.record, version: engineVersion }));
+  const release = path.join(here.env.HOME, "release"), tree = path.join(release, "tree");
+  writeTree(tree, next);
+  const tar = path.join(release, "signed.tar");
+  assert.equal(spawnSync("tar", ["cf", tar, "-C", tree, "box.json", "bin"], { timeout: 90000 }).status, 0);
+  const packBytes = gzipSync(fs.readFileSync(tar), { level: 1 });
+  const engine = await engineFeed(t, path.join(release, "engine"), undefined, { damageFirst: false });
+  const key = keypair();
+  let offered = false, checks = 0;
+  const feed = createServer((req, res) => {
+    if (req.url === "/boxes.json") { checks++; return offered ? res.end(signed) : res.writeHead(404).end(); }
+    if (req.url === "/next.tar.gz" && offered) return res.end(packBytes);
+    res.writeHead(404).end();
+  });
+  feed.listen(0, "127.0.0.1");
+  await once(feed, "listening");
+  t.after(() => { feed.close(); feed.closeAllConnections(); });
+  const url = `http://127.0.0.1:${feed.address().port}`;
+  const pack = { url: `${url}/next.tar.gz`, sha256: digest(packBytes) };
+  const signed = encode(envelope({ kuvo: "box/1", version: next, engine: engineVersion, spreads: true, launch: "rust", pack,
+    packs: { [target]: pack }, darwin: { [process.arch === "arm64" ? "aarch64" : "x86_64"]: engine.build } }, key));
+  const tools = path.join(here.env.HOME, "tools");
+  write(path.join(tools, "launchctl"), '#!/bin/sh\ntouch "$HOME/launchd-contacted"\nexit 1\n', { mode: 0o700 });
+  write(path.join(tools, "caffeinate"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  const claude = claudeEnvironment(binary, home, here.env, { turns: true });
+  const test = { KUVO_SANDBOX: "off", KUVO_TEST_PATH_ONLY: "1", PATH: `${tools}:${claude.PATH}`, KUVO_TEST_KEEP_ROUND: "1",
+    KUVO_TEST_RELAY: relay.url, KUVO_RELAY_URL: relay.url, KUVO_TEST_RELEASE_FEED: `${url}/boxes.json`,
+    KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_UNINSTALL_TOOLS: tools };
+  const env = { ...claude, ...test, HOME: here.env.HOME, KUVO_HOME: home };
+  // (What the shell keeper gives everything it starts, as a computer's installation has it.)
+  write(path.join(run, "launch.env"), Object.entries(test).map(([name, value]) => `${name}=${value}`).join("\n") + "\n");
+  const session = "ses_claude_held_switch", route = `kuvo/agents/api/session/${session}`;
+  seedSession(home, session);
+  const questions = [{ question: "Tea or coffee?", header: "Drink", options: [{ label: "Tea" }, { label: "Coffee" }], multiSelect: false }];
+  write(path.join(here.env.HOME, "claude-script.json"), JSON.stringify({ "ask me before the update": [
+    canUse("q1", "AskUserQuestion", { questions }, "toolu_q1"),
+    { reply: "q1", allow: [
+      { type: "assistant", message: { id: "m_after", role: "assistant", model: "opus", content: [{ type: "text", text: "After the answer." }] }, parent_tool_use_id: null, session_id: "$SESSION" },
+      result(["$UUID"]),
+    ] },
+  ] }));
+  const shell = path.join(home, "bin/kuvo-start");
+  const serve = path.join(run, "serve.json");
+  let started, judge, resident;
+  const residents = [];
+  const startHelper = () => {
+    const child = launch("/bin/sh", [shell, "serve"], env, home);
+    child.child.stdin.write(JSON.stringify({ password: "fixture-helper", renews: true }) + "\n");
+    return child;
+  };
+  const log = () => [started?.log(), judge?.log(), fs.existsSync(path.join(run, "serve.log")) ? fs.readFileSync(path.join(run, "serve.log"), "utf8").slice(-3000) : ""].join("\n");
+  const ready = earlier => until(async () => {
+    try {
+      const record = readJSON(serve);
+      if (record.pid === earlier) return false;
+      return (await request(record, "GET", "kuvo/info")).status === 200 && record;
+    } catch { return false; }
+  }, () => `no resident answered\n${log()}`, 30000);
+  try {
+    if (keeper === "helper") {
+      started = startHelper();
+      judge = launch("/bin/sh", [shell, "keep"], env, home);
+    } else if (keeper === "shell") {
+      judge = launch("/bin/sh", [shell, "keep"], env, home);
+    } else {
+      judge = boxCommand(binary, home, env, relay, ["keep"]);
+    }
+    const first = await ready();
+    residents.push(first.pid);
+    const asked = await request(first, "POST", route + "/prompt", { id: "msg_held_switch", text: "ask me before the update" }, headers);
+    assert.equal(asked.status, 200, asked.text);
+    const forms = async listener => (await request(listener, "GET", route + "/form", undefined, headers)).json?.data ?? [];
+    const [question] = await until(async () => { const open = await forms(first); return open.length && open; }, "the turn should be waiting on its question");
+    const held = await until(() => heldClaude(home, session), "Claude's holder should be recorded");
+    const state = path.join(run, "update.json");
+    await until(() => checks > 0 && fs.existsSync(state) && readJSON(state).round, "its first automatic check should finish");
+    offered = true;
+    const manual = await request(first, "POST", "kuvo/update", { now: true });
+    assert.equal(manual.status, 202, manual.text);
+    if (keeper === "rust") {
+      const nextTarget = `versions/${next}-${pack.sha256.slice(0, 12)}/bin`;
+      await until(() => fs.readFileSync(path.join(home, "active-release"), "utf8").trim() === nextTarget, () => `the switch should select ${next}\n${log()}`, releaseReturnMs);
+    } else {
+      await until(() => fs.readlinkSync(path.join(home, "bin")) === `versions/${next}-${pack.sha256.slice(0, 12)}/bin`, () => `the switch should select ${next}\n${log()}`, releaseReturnMs);
+    }
+    if (keeper === "helper") {
+      // What Kuvo Helper does when its server ends: it starts the selected one.
+      assert.equal((await started.exited).code, 0, log());
+      started = startHelper();
+    }
+    const second = await ready(first.pid);
+    residents.push(second.pid);
+    const kept = await until(() => { const record = heldClaude(home, session); return record?.generation > held.generation && record; },
+      () => `the new resident should take up Claude's holder\n${JSON.stringify(heldClaude(home, session))}\n${log()}`, 20000);
+    assert.deepEqual([kept.pid, kept.child], [held.pid, held.child]);
+    let seen;
+    const still = await until(async () => { seen = { forms: await forms(second), rows: await transcript(second, route) }; return seen.forms.find(form => form.id === question.id); },
+      () => `its question should still be waiting\n${JSON.stringify(seen).slice(0, 3000)}\n${log()}`, 60000);
+    const replied = await request(second, "POST", `${route}/form/${encodeURIComponent(still.id)}/reply`, { answer: { q0: "Tea" } }, headers);
+    assert.equal(replied.status, 200, replied.text);
+    const rows = await until(async () => { const all = await transcript(second, route); return all.at(-1)?.outcome === "succeeded" && all; },
+      () => `the turn should finish after its answer\n${log()}`, 20000);
+    assert.deepEqual(rows.filter(row => row.type === "idle").map(row => row.outcome), ["succeeded"]);
+    assert.ok(rows.some(row => row.type === "assistant" && row.content?.some(part => part.text === "After the answer.")));
+    resident = second;
+  } finally {
+    write(path.join(run, "off"), "");
+    await started?.stop();
+    await judge?.stop();
+    await stopPids(residents);
+    await stopFixtureHolders(home);
+  }
+  assert.ok(resident);
 }
 
 test("a headless computer has its installed version but no local Mac app registration", async t => {

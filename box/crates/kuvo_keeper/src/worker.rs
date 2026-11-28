@@ -136,11 +136,15 @@ impl Worker {
     pub async fn stop(mut self, run: &Path, next: bool) -> io::Result<()> {
         const GRACE: Duration = Duration::from_secs(5);
         let request = run.join("keeper-stop");
+        if next {
+            announce_next(run, self.identity())?;
+        }
         // (Read on every system as the resident stops; a Windows one also waits for it.)
         files::write_secret(
             &request,
             &serde_json::to_vec(&StopRequest {
                 identity: self.identity().clone(),
+                // COMPAT(0.8.0 residents): they read whether another comes after them here.
                 next: Some(next),
             })?,
         )?;
@@ -180,29 +184,59 @@ struct StopRequest {
     next: Option<bool>,
 }
 
+/// Where a switch to another release, or a rollback, says which resident makes way for a next one:
+/// the one signal that it hands its coding agents over, whichever keeper runs it (Kuvo Helper, the
+/// shell keeper or `kuvo-box keep`), written by the step that starts it before it begins to stop.
+const NEXT_RESIDENT: &str = "next-resident.json";
+
+/// Say that `resident` makes way for a next one as it stops.
+pub(crate) fn announce_next(run: &Path, resident: &ProcessIdentity) -> io::Result<()> {
+    files::write_secret(&run.join(NEXT_RESIDENT), &serde_json::to_vec(resident)?)
+}
+
+/// Take back what `announce_next` said, for a switch that didn't start after all.
+pub(crate) fn withdraw_next(run: &Path) -> io::Result<()> {
+    files::remove_file_synced(&run.join(NEXT_RESIDENT))
+}
+
 /// Whether a resident comes after this one as it stops, so its coding agents are handed over rather
-/// than stopped with it: its keeper asked it to make way (a release switch, a rollback). Not when
-/// its keeper stopped it for good (turned off, paused), nor when no keeper keeps it.
+/// than stopped with it: a switch or a rollback named it as making way, or its keeper keeps it and
+/// will start it again (a stop from outside it). Not when it's turned off, paused or stopped, when
+/// its keeper stopped it for good, nor when no keeper keeps it.
 pub fn next_resident_coming(home: &Path) -> bool {
     let Ok(Some(this)) = ProcessIdentity::read(std::process::id()) else {
         return false;
     };
     let run = home.join("run");
     let read = |name: &str| files::read(&run.join(name)).ok().flatten();
-    if let Some(request) = read("keeper-stop")
+    if read("keeper-stop")
         .and_then(|bytes| serde_json::from_slice::<StopRequest>(&bytes).ok())
-        .filter(|request| request.identity == this)
+        .is_some_and(|request| request.identity == this && request.next == Some(false))
     {
-        return request.next.unwrap_or(true);
+        return false;
     }
-    // Kept, and stopped otherwise (an older keeper, or a stop from outside it): the keeper starts
-    // it again unless it's off or paused.
-    read("keeper-resident.json")
+    let named = read(NEXT_RESIDENT)
+        .and_then(|bytes| serde_json::from_slice::<ProcessIdentity>(&bytes).ok())
+        .is_some_and(|resident| resident == this);
+    let kept = read("keeper-resident.json")
         .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
-        .is_some_and(|record| record.identity == this)
+        .is_some_and(|record| record.identity == this);
+    (named || kept)
         && ["off", "paused", "stopped"]
             .iter()
             .all(|marker| !run.join(marker).exists())
+}
+
+/// Forget a signal naming this resident once it has stopped by it.
+pub fn spent_next_resident(home: &Path) {
+    let path = home.join("run").join(NEXT_RESIDENT);
+    let named = files::read(&path)
+        .ok()
+        .flatten()
+        .and_then(|bytes| serde_json::from_slice::<ProcessIdentity>(&bytes).ok());
+    if named.is_some() && named == ProcessIdentity::read(std::process::id()).ok().flatten() {
+        let _ = files::remove_file_synced(&path);
+    }
 }
 
 pub async fn wait_for_stop(home: &Path) {
@@ -295,29 +329,33 @@ mod tests {
         let run = home.path().join("run");
         fs::create_dir_all(&run).unwrap();
         let this = ProcessIdentity::read(std::process::id()).unwrap().unwrap();
-        let ask = |request: serde_json::Value| {
-            fs::write(run.join("keeper-stop"), request.to_string()).unwrap();
-            next_resident_coming(home.path())
-        };
-        // No keeper keeps it: a stop is for good.
+        // No keeper keeps it and nothing named it: a stop is for good.
         assert!(!next_resident_coming(home.path()));
-        let named = serde_json::to_value(&this).unwrap();
-        let mut switch = named.clone();
-        switch["next"] = true.into();
-        let mut off = named.clone();
+        // A switch or a rollback named it as making way, whichever keeper runs it.
+        announce_next(&run, &this).unwrap();
+        assert!(next_resident_coming(home.path()));
+        // Its keeper stopping it for good says so, whatever was said before.
+        let mut off = serde_json::to_value(&this).unwrap();
         off["next"] = false.into();
-        assert!(ask(switch));
-        assert!(!ask(off));
-        // An older keeper's request on Windows said only whom it stopped: a switch, as before.
-        assert!(ask(named));
-        // One for another resident isn't this one's.
-        assert!(!ask(
-            serde_json::json!({ "pid": 1, "startIdentity": "other", "next": true })
-        ));
+        fs::write(run.join("keeper-stop"), off.to_string()).unwrap();
+        assert!(!next_resident_coming(home.path()));
         fs::remove_file(run.join("keeper-stop")).unwrap();
-        // Kept, and stopped from outside its keeper: it comes back unless it's off or paused.
+        // Turned off here: no next one, even named.
+        fs::write(run.join("off"), "").unwrap();
+        assert!(!next_resident_coming(home.path()));
+        fs::remove_file(run.join("off")).unwrap();
+        // One named for another resident isn't this one's.
+        let other = serde_json::json!({ "pid": 1, "startIdentity": "other" });
+        fs::write(run.join(NEXT_RESIDENT), other.to_string()).unwrap();
+        assert!(!next_resident_coming(home.path()));
+        withdraw_next(&run).unwrap();
+        // Kept, and stopped from outside its keeper (or by an older keeper's request): it comes back
+        // unless it's off or paused.
         let kept = serde_json::json!({ "release": "0.8.0", "identity": this, "job": "job" });
         fs::write(run.join("keeper-resident.json"), kept.to_string()).unwrap();
+        let mut older = serde_json::to_value(&this).unwrap();
+        older["next"] = true.into();
+        fs::write(run.join("keeper-stop"), older.to_string()).unwrap();
         assert!(next_resident_coming(home.path()));
         fs::write(run.join("off"), "").unwrap();
         assert!(!next_resident_coming(home.path()));

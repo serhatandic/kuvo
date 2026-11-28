@@ -828,6 +828,10 @@ async fn shell_switch(home: &Home, target: Release) -> io::Result<()> {
     if let Err(error) = update_status::mark_shell_trial(home, &current, &target) {
         eprintln!("Recording the shell keeper trial: {error}");
     }
+    // This resident (the switch runs in it) makes way for the next: its coding agents go on.
+    if let Some(resident) = kuvo_os::process::ProcessIdentity::read(std::process::id())? {
+        crate::worker::announce_next(&home.run(), &resident)?;
+    }
     let mut command = kuvo_os::process::Spawn::new("/bin/sh", std::env::vars_os().collect());
     command
         .env
@@ -843,6 +847,7 @@ async fn shell_switch(home: &Home, target: Release) -> io::Result<()> {
     match command.spawn() {
         Ok(mut child) => child.leave_running_on_drop(),
         Err(error) => {
+            crate::worker::withdraw_next(&home.run())?;
             files::remove_file_synced(&previous)?;
             return Err(error);
         }
