@@ -157,6 +157,40 @@ describe("a bot and the sessions it starts", { skip }, () => {
     for (const session of sessions) assert.equal(wakes(session).filter(text => text.startsWith("[Session finished]")).length, 1, `${session} was told more than once`);
   });
 
+  test("a failed session the bot writes to once is told failed once more, not again and again", async () => {
+    const failing = { type: "result", subtype: "error_during_execution", is_error: true, session_id: "$SESSION", user_message_uuids: ["$UUID"], result: "The tool broke.", errors: ["The tool broke."] };
+    claude.script("Try once more", [say("Trying."), failing]);
+    const session = await start("Break at once", [say("Starting."), failing]);
+    const failed = () => wakes(session).filter(text => text.startsWith("[Session failed]"));
+    await until(() => failed().length >= 1, () => `Its failure never reached the bot.\n${said().slice(-4).join("\n---\n")}`, 30000, 100);
+    const sent = await tool("send_message", { to: session, text: "Try once more" });
+    assert.equal(sent.isError, false, sent.text);
+    await claude.idles(session, 2);
+    await until(() => failed().length >= 2, () => `The second failure never reached the bot.\n${failed().join("\n---\n")}`, 30000, 100);
+    // (Given time to come again.)
+    await new Promise(resolve => setTimeout(resolve, 8000));
+    assert.equal(failed().length, 2, `told of its failures:\n${failed().join("\n---\n")}`);
+    // A restart after both were told tells neither again.
+    await claude.stop();
+    listener = await claude.start();
+    await new Promise(resolve => setTimeout(resolve, 8000));
+    assert.equal(failed().length, 2, `told again after a restart:\n${failed().join("\n---\n")}`);
+  });
+
+  test("a running session's conversation reads while it works, and a message to it goes", async () => {
+    const session = await start("Work a long while", [say("Halfway through the long work."), { until: "long-work-goes" }, say("All done."), result(["$UUID"])]);
+    await until(async () => (await claude.rows(session)).some(row => row.type === "assistant"), "It never started.", 20000, 100);
+    const read = await tool("read_conversation", { of: session });
+    assert.equal(read.isError, false, read.text);
+    assert.match(read.text, /Halfway through the long work\./);
+    assert.doesNotMatch(read.text, /can't be read|Try again later/);
+    const sent = await tool("send_message", { to: session, text: "Keep going." });
+    assert.equal(sent.isError, false, sent.text);
+    assert.doesNotMatch(sent.text, /There's no agent called/);
+    claude.go("long-work-goes");
+    await claude.idles(session, 1);
+  });
+
   test("its message to the bot isn't delivered: it's told its turn's end reaches it; to another agent it goes, and it's told so in its own instructions", async () => {
     const session = await start("Report by message", [say("Ready."), result(["$UUID"])]);
     await claude.idles(session, 1);
