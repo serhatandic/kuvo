@@ -1,17 +1,17 @@
 //! Task Scheduler owns the native keeper's lifetime, independently of sshd.
 
-use crate::{Release, SELECTOR, readiness};
+use crate::readiness;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use kuvo_os::{
     platform::{Environment, windows_conventional_path},
     process::{ProcessIdentity, ProcessState},
     windows::{private_home, system_directory, user_sid},
 };
-use kuvo_store::{files, home::Home, locks};
+use kuvo_store::{files, home::Home};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{self, Read as _},
+    io,
     os::windows::{ffi::OsStrExt as _, process::CommandExt as _},
     path::{Path, PathBuf},
     process::Command,
