@@ -338,7 +338,7 @@ const LATER_WORDS: &str = "Coming to the desktop app.";
 
 impl SettingsView {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> SettingsView {
-        let draft = draft::Look::from_env().map(draft::Draft::new);
+        let draft = draft::Draft::from_env();
         let words = if draft.is_some() { "Search all settings…" } else { "Search your settings…" };
         let search = cx.new(|cx| TextField::new(cx).bare().placeholder(words));
         let subscription = cx.subscribe(&search, |this: &mut SettingsView, field, event: &TextFieldEvent, cx| match event {
@@ -483,6 +483,9 @@ impl SettingsView {
 
     /// The open page's name, for the window's title.
     pub fn title(&self) -> SharedString {
+        if let Some(draft) = &self.draft {
+            return if self.query.is_empty() { draft.title() } else { "Search".into() };
+        }
         if self.side == Side::Computer
             && let Standing::Not { .. } = self.standing
         {
@@ -920,9 +923,9 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Shows a draft of the new Settings at one of its pages, searching for `query` (for the shots).
-    pub fn show_draft(&mut self, look: draft::Look, page: &'static str, query: &str, cx: &mut Context<Self>) {
-        self.draft = Some(draft::Draft { look, page });
+    /// Shows the draft of the new Settings at `at`, searching for `query` (for the shots).
+    pub fn show_draft(&mut self, at: draft::At, query: &str, cx: &mut Context<Self>) {
+        self.draft = Some(draft::Draft { at });
         self.search.update(cx, |field, cx| {
             field.set_placeholder("Search all settings…");
             field.set_text(query, cx);
