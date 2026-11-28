@@ -45,13 +45,11 @@ pub fn random_id() -> io::Result<String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// The switch as this computer keeps it for itself.
+/// The switch as this computer keeps it for itself: whether it's on (never set: on), and
+/// whether the first-launch note was shown here; or there but unreadable, which is off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Local {
-    /// Never set: on.
-    Unset,
-    Set(bool),
-    /// There but unreadable: off.
+    Kept { enabled: Option<bool>, noted: bool },
     Unreadable,
 }
 
@@ -93,18 +91,26 @@ impl Store {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Switch {
-            enabled: bool,
+            #[serde(default)]
+            enabled: Option<bool>,
+            #[serde(default)]
+            noted: bool,
         }
         match files::read(&self.path("switch.json")) {
-            Ok(None) => Local::Unset,
+            Ok(None) => Local::Kept { enabled: None, noted: false },
             Ok(Some(bytes)) => serde_json::from_slice::<Switch>(&bytes)
-                .map_or(Local::Unreadable, |switch| Local::Set(switch.enabled)),
+                .map_or(Local::Unreadable, |switch| Local::Kept { enabled: switch.enabled, noted: switch.noted }),
             Err(_) => Local::Unreadable,
         }
     }
 
-    pub fn set_local(&self, enabled: bool) -> io::Result<()> {
-        files::write_atomic(&self.path("switch.json"), format!("{{\"enabled\":{enabled}}}\n").as_bytes())
+    pub fn set_local(&self, enabled: Option<bool>, noted: bool) -> io::Result<()> {
+        let mut switch = serde_json::Map::new();
+        if let Some(enabled) = enabled {
+            switch.insert("enabled".into(), enabled.into());
+        }
+        switch.insert("noted".into(), noted.into());
+        files::write_atomic(&self.path("switch.json"), &serde_json::to_vec(&switch)?)
     }
 
     /// The failures waiting, without those over a week old.

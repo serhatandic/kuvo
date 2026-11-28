@@ -48,9 +48,9 @@ pub(crate) struct TurnFacts {
 
 impl TurnFacts {
     pub(crate) fn new(session: &str, input: &TurnInput) -> Self {
+        // Where its message was handed over said who sent it; else it's yours.
         let started_by = match &input.kind {
-            TurnKind::Prompt(prompt) if prompt.synthetic => Some(StartedBy::Bot),
-            TurnKind::Prompt(_) => Some(StartedBy::User),
+            TurnKind::Prompt(_) => Some(kuvo_telemetry::origins::take(session).unwrap_or(StartedBy::User)),
             TurnKind::AgentStarted => Some(StartedBy::Agent),
             TurnKind::Recover { .. } => Some(StartedBy::Continuation),
             TurnKind::Compact => None,

@@ -330,6 +330,7 @@ impl Work {
                     prompt["id"].as_str().unwrap_or_default(),
                     prompt["text"].as_str().unwrap_or_default(),
                 );
+                kuvo_telemetry::origins::mark(session, kuvo_telemetry::catalog::StartedBy::Agent);
                 if !engine.work_engine().agent_prompt(session, message, text).await {
                     return Err(std::io::Error::other("The task didn't reach its conversation."));
                 }

@@ -2,6 +2,7 @@
 
 pub mod catalog;
 pub mod classify;
+pub mod origins;
 pub mod routines;
 pub mod send;
 pub mod steps;

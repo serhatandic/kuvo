@@ -11,7 +11,7 @@ use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use kuvo_setup::{SetupAnalytics, SetupHandle, SharedAnalytics};
 use kuvo_telemetry::{
     Analytics, Config, SetupSwitch,
-    catalog::{BoxStarted, DailyInventory, SystemCrashed, SystemUncleanExit, UpdateStage, UpdateStep},
+    catalog::{BoxStarted, DailyInventory, SystemCrashed, UpdateStage, UpdateStep},
     send::now_ms,
     values::{Commit, Count, Ms, Version},
 };
@@ -20,21 +20,16 @@ use serde_json::{Map, json};
 /// The commit a release was built from, where its build said.
 const COMMIT: Option<&str> = option_env!("KUVO_BUILD_COMMIT");
 
-/// Start this computer's sender; `None` only where its folder can't be written.
+/// Start this computer's sender. It records nothing until the first-launch note was shown.
 pub(super) fn start(home: &Path) -> Option<Analytics> {
     let version = kuvo_store::home::Home::new(home.to_owned())
         .ok()
         .and_then(|home| kuvo_keeper::update_status::version(&home).ok().flatten())
         .filter(|version| Version::new(version).is_some())
         .unwrap_or_else(|| "0.0.0-dev".into());
-    let config = Config::from_env(&version, |name| std::env::var(name).ok());
-    let (analytics, _ended) = match Analytics::start(home.join("run/analytics"), config) {
-        Ok(started) => started,
-        Err(error) => {
-            eprintln!("Kuvo's analytics couldn't start: {error}");
-            return None;
-        }
-    };
+    let mut config = Config::from_env(&version, |name| std::env::var(name).ok());
+    config.commit = COMMIT.map(str::to_owned);
+    let (analytics, _ended) = Analytics::start(home.join("run/analytics"), config);
     analytics.install();
     let prices = home.join("agents/usage/pricing");
     let book = std::sync::OnceLock::new();
@@ -52,24 +47,23 @@ pub(super) fn start(home: &Path) -> Option<Analytics> {
         };
         Some((pricing.canonical_name(model).to_owned(), Some(rates.cost(&tokens, true))))
     }));
-    let store = analytics.store();
-    if store.folder().join("crashed").exists() {
-        analytics.record(SystemCrashed { commit: COMMIT.and_then(Commit::new) });
-        let _ = std::fs::remove_file(store.folder().join("crashed"));
-    }
-    match store.began(&version) {
-        Ok(Some(previous)) => analytics.record(SystemUncleanExit { previous_version: Version::new(previous.trim()) }),
-        Ok(None) => {}
-        Err(error) => eprintln!("Kuvo's analytics couldn't mark this run: {error}"),
-    }
-    let crashed = store.folder().join("crashed");
+    let crashed = analytics.store().folder().join("crashed");
     let earlier = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        // Never the message: only that it happened, sent with the version and commit.
-        let _ = std::fs::write(&crashed, b"");
-        kuvo_telemetry::record(SystemCrashed { commit: COMMIT.and_then(Commit::new) });
+        // Never the message: only that it happened, sent with the version and commit; and only
+        // once sending started.
+        if kuvo_telemetry::send::current().is_some_and(|analytics| analytics.status().sending) {
+            let _ = std::fs::write(&crashed, b"");
+            kuvo_telemetry::record(SystemCrashed { commit: COMMIT.and_then(Commit::new) });
+        }
         earlier(info);
     }));
+    // The keeper runs apart: what it did since this computer last said, once sending starts.
+    let (reading, home) = (analytics.clone(), home.to_owned());
+    tokio::spawn(async move {
+        reading.sending_starts().await;
+        updates(&home, &reading);
+    });
     Some(analytics)
 }
 
@@ -90,14 +84,22 @@ pub(super) fn started(analytics: &Analytics, steps: &[(&str, Instant)], began: I
 fn switch_of(shared: SharedAnalytics) -> SetupSwitch {
     match shared {
         SharedAnalytics::Local => SetupSwitch::Local,
-        SharedAnalytics::Kept(kept) => SetupSwitch::Kept { enabled: kept.enabled, setup_id: kept.setup_id },
+        SharedAnalytics::Kept(kept) => {
+            SetupSwitch::Kept { enabled: kept.enabled, noted: kept.noted, setup_id: kept.setup_id }
+        }
         SharedAnalytics::Unreadable => SetupSwitch::Unreadable,
     }
 }
 
+/// This computer's own switch, offered to the setup where it has no value yet.
 fn local(analytics: &Analytics) -> SetupAnalytics {
     let status = analytics.status();
-    SetupAnalytics { enabled: status.enabled, setup_id: status.identity.setup }
+    let setup_id = status
+        .identity
+        .map(|identity| identity.setup)
+        .or_else(|| kuvo_telemetry::store::random_id().ok())
+        .unwrap_or_default();
+    SetupAnalytics { enabled: status.enabled, noted: status.noted, setup_id }
 }
 
 /// What the keeper did since this computer last said: it runs apart, so the next run says it.
@@ -125,7 +127,6 @@ pub(super) fn updates(home: &Path, analytics: &Analytics) {
                 step: Some(step),
                 from_version: version("from"),
                 to_version: version("to").or_else(|| version("version")),
-                duration_ms: None,
             });
         }
         newest = at;
@@ -159,10 +160,10 @@ pub(super) fn inventory(analytics: &Analytics, setup: &SetupHandle) {
 pub(super) fn follow(analytics: Analytics, mut setup: SetupHandle) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
-            let shared = setup.analytics();
-            if shared == SharedAnalytics::Local {
-                // Outside a setup it answers at once; a member waits for the main's value.
-                let _ = setup.change_analytics(None, local(&analytics)).await;
+            // A note shown here before the setup kept a value: the setup takes it (on the main
+            // computer; a member waits for the main's value).
+            if setup.analytics() == SharedAnalytics::Local && analytics.status().noted {
+                let _ = setup.change_analytics(None, false, local(&analytics)).await;
             }
             analytics.setup_switch(switch_of(setup.analytics()));
             if !setup.changed().await {
@@ -175,7 +176,7 @@ pub(super) fn follow(analytics: Analytics, mut setup: SetupHandle) -> tokio::tas
 fn answer(analytics: &Analytics) -> serde_json::Value {
     let status = analytics.status();
     let mut value = json!({
-        "enabled": status.enabled, "sending": status.sending, "setupWide": status.setup_wide,
+        "enabled": status.enabled, "noted": status.noted, "sending": status.sending, "setupWide": status.setup_wide,
         "log": analytics.store().log_path().display().to_string(),
     });
     if let Some(why) = status.why {
@@ -197,10 +198,13 @@ pub(super) fn register(analytics: Analytics, setup: SetupHandle, routes: &mut Re
     routes.register::<put_kuvo_analytics::Spec, _, _>(Access::Any, move |call| {
         let (analytics, setup) = (setting.clone(), setup.clone());
         async move {
-            let enabled = call.body.enabled;
+            let (enabled, noted) = (call.body.enabled, call.body.noted == Some(true));
+            if enabled.is_none() && !noted {
+                return Err(Refusal::new(StatusCode::BAD_REQUEST, "Say whether analytics are on, or that the note was shown."));
+            }
             // Here first, so turning it off holds even while the main computer can't be reached.
-            analytics.set(enabled).await.map_err(internal)?;
-            if let Err(message) = setup.change_analytics(Some(enabled), local(&analytics)).await {
+            analytics.change(enabled, noted).await.map_err(internal)?;
+            if let Err(message) = setup.change_analytics(enabled, noted, local(&analytics)).await {
                 eprintln!("analytics switch for all computers: {message}");
             }
             analytics.setup_switch(switch_of(setup.analytics()));

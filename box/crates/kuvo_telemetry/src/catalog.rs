@@ -27,7 +27,7 @@ words! {
         Copilot = "github_copilot", Moonshot = "moonshot", Zai = "zai", Alibaba = "alibaba",
         Ollama = "ollama", LmStudio = "lmstudio", Custom = "custom", Other = "other",
     }
-    StartedBy { User = "user", Bot = "bot", Agent = "agent", Continuation = "continuation" }
+    StartedBy { User = "user", Bot = "bot", WakeUp = "wake_up", Agent = "agent", Continuation = "continuation" }
     TurnEnd {
         Completed = "completed", Failed = "failed", Cancelled = "cancelled",
         Interrupted = "interrupted", Stalled = "stalled",
@@ -101,7 +101,7 @@ words! {
         WatchScheduled = "watch_scheduled", WorkQueueAdded = "work_queue_added",
         WorkQueueHanded = "work_queue_handed", WorktreeCreated = "worktree_created",
         MessageQueued = "message_queued", MessageSteered = "message_steered",
-        MarketplaceInstalled = "marketplace_installed", AskAside = "ask_aside", GoalSet = "goal_set",
+        MarketplaceInstalled = "marketplace_installed", AskAside = "ask_aside",
     }
     RoutineKind { OneOff = "one_off", Repeating = "repeating", Watch = "watch" }
     RoutineStatus { Completed = "completed", Failed = "failed" }

@@ -238,6 +238,9 @@ impl<R: Reach> Round<'_, R> {
             let waits = repeating
                 && (self.reach.waits_in_inbox(&session, &note).await
                     || (stopped && self.reach.waits_on_box(&session, &note).await));
+            if !waits {
+                kuvo_telemetry::origins::mark(&session, kuvo_telemetry::catalog::StartedBy::WakeUp);
+            }
             let went = waits || self.reach.deliver(&session, &note, summary).await.is_ok();
             let kind = if repeating {
                 kuvo_telemetry::catalog::RoutineKind::Repeating
@@ -425,6 +428,7 @@ impl<R: Reach> Round<'_, R> {
                     }
                     let summary = text(&watch.join("summary"));
                     let summary = summary.trim_end_matches('\n');
+                    kuvo_telemetry::origins::mark(&session, kuvo_telemetry::catalog::StartedBy::WakeUp);
                     let went = self
                         .reach
                         .deliver(
