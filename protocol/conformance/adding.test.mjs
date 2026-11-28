@@ -739,3 +739,41 @@ test("a new main can retire a provisional installer computer from its replicated
     allowObserver();
   }
 });
+
+// An SSH add puts a Windows PC's programs in its bin and the record of the release they came from
+// beside it (so its first release is named by that record), then enrolls it there.
+test("a computer added over SSH joins with its release record beside its programs", { skip: boxBinary().typescript, timeout: 90000 }, async t => {
+  const { computer, leases, relay } = await bench(t);
+  const main = await computer("Studio");
+  const pc = await computer("Workshop");
+  const ask = main.connect(await main.start().ready());
+  const setup = await ask("GET", "kuvo/setup");
+  assert.equal(setup.status, 200, setup.text);
+  const invite = await ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.json.setup), "The main computer did not claim a relay lease.");
+
+  const staged = path.join(path.dirname(pc.home), "staged");
+  privateHome(staged);
+  const program = process.platform === "win32" ? "kuvo-box.exe" : "kuvo-box";
+  write(path.join(staged, "bin", program), "the copied program\n", { mode: 0o700 });
+  write(path.join(staged, "box.json"), JSON.stringify({ kuvo: "box/1", version: "0.8.0", launch: "rust", engine: "2.2.6", files: {} }));
+  const enroll = boxCommand(boxBinary(), staged, pc.env, relay, ["ssh-enroll", "Workshop"], {}, "pipe");
+  let said = "";
+  enroll.child.stdout.setEncoding("utf8").on("data", chunk => { said += chunk; });
+  enroll.child.stdin.end(invite.json.code + "\n");
+  const ended = await enroll.exited;
+  // (A Mac starts the resident it joined with; this case stops it.)
+  t.after(async () => {
+    const record = path.join(staged, "run", "serve.json");
+    if (!fs.existsSync(record)) return;
+    const { pid } = readJSON(record);
+    try { process.kill(pid, "SIGTERM"); } catch { return; }
+    await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, "The joined resident did not stop.");
+  });
+  assert.equal(ended.code, 0, enroll.log());
+  const enrolled = JSON.parse(said.trim().split("\n").at(-1));
+  assert.equal(enrolled.setup, setup.json.setup);
+  await until(async () => (await ask("GET", "kuvo/setup")).json.computers.some(row => row.key === enrolled.key && row.name === "Workshop"),
+    "The main computer did not list the computer that joined.");
+});
