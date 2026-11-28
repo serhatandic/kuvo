@@ -676,3 +676,16 @@ fn tree_id(id: &str) -> io::Result<()> {
         ))
     }
 }
+
+#[cfg(test)]
+impl Snapshots {
+    /// Another snapshot of `directory`'s repository under way, until the guard goes.
+    pub(crate) async fn hold(&self, directory: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+        let repo = self
+            .repository(directory)
+            .await
+            .unwrap()
+            .expect("a repository");
+        self.lock(&repo).await
+    }
+}

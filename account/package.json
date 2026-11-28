@@ -1,0 +1,20 @@
+{
+  "name": "kuvo-account",
+  "private": true,
+  "type": "module",
+  "description": "Kuvo Account: sign-in by email code, plans, capacity holds, payments through Creem and the waitlist for hosted sandboxes.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node --experimental-strip-types --disable-warning=ExperimentalWarning src/server.ts",
+    "dev": "node --experimental-strip-types --disable-warning=ExperimentalWarning --env-file-if-exists=.env --watch src/server.ts",
+    "backup": "node --experimental-strip-types --disable-warning=ExperimentalWarning src/backup.ts",
+    "test": "node --experimental-strip-types --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.3"
+  }
+}

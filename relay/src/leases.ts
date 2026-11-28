@@ -1,6 +1,6 @@
 // One small record per setup. Only its holder can replace the authorized roster.
 import { createPublicKey, verify } from 'node:crypto';
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 
@@ -26,20 +26,37 @@ function authorizedRoster(value: unknown, computer: string, sign: string): Roste
   return undefined;
 }
 
+export interface SetupLeaseOptions {
+  // How many setups it keeps; past that, new ones are refused (each is a small file, kept for
+  // good: its roster and number floor matter whenever its computers come back).
+  max?: number;
+  // Where it says it's full (once, until it has room again).
+  log?: (line: string) => void;
+}
+
 export class SetupLeases {
   private readonly graceUntil: number;
+  private readonly max: number;
+  private readonly log: (line: string) => void;
+  private kept: number;
+  private saidFull = false;
 
-  constructor(privateFolder: string, now: () => number = Date.now) {
+  constructor(privateFolder: string, now: () => number = Date.now, options: SetupLeaseOptions = {}) {
     this.folder = join(privateFolder, 'setup-leases');
     this.now = now;
     this.graceUntil = now() + RESTART_GRACE_MS;
+    this.max = options.max ?? 100_000;
+    this.log = options.log ?? (() => {});
     mkdirSync(this.folder, { recursive: true, mode: 0o700 });
+    this.kept = readdirSync(this.folder).filter(name => name.endsWith('.json')).length;
   }
 
   private readonly folder: string;
   private readonly now: () => number;
 
-  async handle(request: IncomingMessage, response: ServerResponse, relayHost: boolean) {
+  // `mayStart`: whether the sender may start a new setup now (it's counted if so); asked only
+  // for a valid first claim.
+  async handle(request: IncomingMessage, response: ServerResponse, relayHost: boolean, mayStart: () => boolean = () => true) {
     function reply(status: number, value: unknown) {
       response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(value));
     }
@@ -82,6 +99,12 @@ export class SetupLeases {
     const takeoverAt = (extra: number) => Math.max(this.graceUntil, (lease?.expires ?? 0) + extra);
     let updated: Lease | undefined;
     if (!lease && action === 'claim' && term === 0 && body.bootstrap === true && roster && counter(high)) {
+      if (this.kept >= this.max) {
+        if (!this.saidFull) this.log(`Setup leases are full (${this.max}): new setups are refused.`);
+        this.saidFull = true;
+        return reply(503, {});
+      }
+      if (!mayStart()) return reply(429, {});
       updated = { holder: computer, term: 1, starts: now, expires: now + LEASE_MS, high, roster, lastWrite: at, relayHost };
     } else if (lease && lease.term === term && counter(high)) {
       if (action === 'claim' && now >= takeoverAt(body.alwaysOn === true ? 0 : LEASE_MS)) {
@@ -101,6 +124,7 @@ export class SetupLeases {
       renameSync(file + '.tmp', file);
       const folder = openSync(this.folder, 'r');
       try { fsyncSync(folder); } finally { closeSync(folder); }
+      if (!lease) this.kept += 1;
       lease = updated;
     }
     if (!lease) return reply(200, { lease: null });

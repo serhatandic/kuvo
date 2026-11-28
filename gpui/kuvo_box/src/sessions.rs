@@ -5,6 +5,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -453,6 +454,13 @@ impl Listing {
 pub enum Place {
     Project(String),
     Chat,
+}
+
+/// The folder a session's side panel shows: its own, but none for a chat in its computer's chats
+/// folder (`chats`, where its box says that is) or one whose chats folder isn't known.
+pub fn panel_folder<'a>(facts: &'a Facts, chats: Option<&str>) -> Option<&'a str> {
+    let in_chats = || chats.is_none_or(|chats| Path::new(&facts.directory).starts_with(chats));
+    (!facts.kind.is_chat() || !in_chats()).then_some(facts.directory.as_str())
 }
 
 /// Where `facts`' session shows: a project's session under its project, a chat in Chats, unless

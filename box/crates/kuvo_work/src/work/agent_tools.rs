@@ -406,6 +406,9 @@ impl Work {
                 said(self.describe_agents(
                     &agents,
                     caller.as_ref().map(|caller| caller.session.as_str()),
+                    caller
+                        .as_ref()
+                        .and_then(|caller| super::watch::reports_to(&caller.data)),
                 ))
             }
             "send_message" => {

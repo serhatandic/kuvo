@@ -20,6 +20,8 @@ use kuvo_ui::{Appearance, Theme};
 use serde_json::json;
 
 const NOW: f64 = 1_794_650_000_000.0;
+/// What a box says turning a message down (a 4xx), as it words it.
+const REFUSED: &str = "Open the conversation on its current computer.";
 
 fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(|cx| {
@@ -364,7 +366,8 @@ fn a_conversation_that_isnt_there_says_so(cx: &mut TestAppContext) {
     workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_missing", window, cx));
     cx.run_until_parked();
     let problem = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).problem().cloned());
-    assert_eq!(problem, Some(kuvo::conversation::Problem::Gone("This conversation isn’t on Stand-in Mac any more.".into())));
+    // In the box's words, as it says it.
+    assert_eq!(problem, Some(kuvo::conversation::Problem::Gone("That conversation isn’t there any more.".into())));
 }
 
 
@@ -375,7 +378,8 @@ fn the_coding_agents_down_are_said_over_the_composer_and_restarting_isnt(cx: &mu
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     let problem = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).problem().cloned());
-    // One the engine doesn't have, asked of the coding agents while they restart: no error.
+    // One the coding agents have (its box's list says so), asked of them while they restart: no error.
+    stand_in.add_agent_session("ses_agent");
     stand_in.agents_restarting();
     workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_agent", window, cx));
     cx.run_until_parked();
@@ -1424,8 +1428,8 @@ fn a_picture_you_send_is_a_thumbnail_on_your_message_in_every_state(cx: &mut Tes
     assert_eq!(size_of(&format!("{waiting}#0"), cx), Some((160., 100.)));
     assert_eq!(size_of(&format!("{waiting}#1"), cx), Some((40., 160.)));
 
-    // Not sent: still there, as it was.
-    stand_in.fail_sends();
+    // Not sent (its box turned it down): still there, as it was.
+    stand_in.refuse_sends(REFUSED);
     let failed = send(vec![shot.clone()], "Once more", cx);
     assert!(bounds(cx, "not-sent").is_some());
     assert_eq!(size_of(&format!("{failed}#0"), cx), Some((240., 150.)));
@@ -1560,11 +1564,14 @@ fn pictures_in_a_conversation_show_in_it_and_open_larger(cx: &mut TestAppContext
     let all: Vec<String> = view.read_with(cx, |view, _| view.all_pictures().into_iter().map(|picture| picture.id).collect());
     assert_eq!(all, ["msg_p1#0", "msg_p2:0-shown", "msg_p2:2~0"], "a step's own screenshot isn't among them while it's folded");
 
-    // Yours, under your words, at its own size; the one shown, fitted to 560 × 420, from its computer.
+    // Yours, under your words, at its own size; the one shown, from its computer, as wide as the
+    // conversation (720 in this window), its shape kept.
     let mine = bounds(cx, "picture-msg_p1#0").expect("your picture is drawn");
     assert_eq!((mine.size.width, mine.size.height), (px(40.), px(30.)));
     let shown = bounds(cx, "picture-msg_p2:0-shown").expect("the picture shown is drawn");
-    assert_eq!((shown.size.width, shown.size.height), (px(560.), px(280.)));
+    assert_eq!((shown.size.width, shown.size.height), (px(720.), px(360.)));
+    let caption = bounds(cx, "shown-caption-msg_p2:0-shown").expect("its caption");
+    assert!(caption.origin.y >= shown.bottom() && caption.origin.y - shown.bottom() <= px(6.), "just under it: {caption:?} {shown:?}");
     // One written in its words, from its computer too; a web address isn't fetched.
     let written = bounds(cx, "picture-msg_p2:2~0").expect("the picture in its words is drawn");
     assert_eq!(written.size.height, px(420.));
@@ -1629,37 +1636,41 @@ fn what_you_send_shows_at_once_and_the_boxs_copy_takes_its_place(cx: &mut TestAp
     assert!(matches!(view.read_with(cx, |view, _| view.entries().iter().find(|entry| entry.key() == id).cloned()), Some(Entry::Message(_))));
     assert!(bounds(cx, "sending").is_none());
 
-    // One that couldn't go stays in the conversation, saying so, with Retry; the composer is free.
-    stand_in.fail_sends();
+    // One its box turned down stays in the conversation, saying why, with Retry; the composer is
+    // free. (One its box doesn't answer waits for it instead: `sends_wait`.)
+    stand_in.refuse_sends(REFUSED);
     cx.simulate_input("And with rice?");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    assert!(matches!(view.read_with(cx, |view, _| view.entries().last().cloned()), Some(Entry::Outgoing { failed: Some(why), .. }) if why == "The engine isn't answering. Try again in a moment."));
+    assert!(matches!(view.read_with(cx, |view, _| view.entries().last().cloned()), Some(Entry::Outgoing { failed: Some(why), .. }) if why == REFUSED));
     assert!(bounds(cx, "not-sent").is_some());
     let composer = view.read_with(cx, |view, _| view.composer().clone());
     assert_eq!(typed(&composer, cx), (String::new(), None));
     let failed = stand_in.seen_at("POST", "kuvo/sessions/ses_recipes/send").last().and_then(|seen| seen.body.clone()).unwrap();
-    // Said as the one notice under its message (#339): its glyph, under the bubble, Retry in it.
+    // Said as the one notice under its message (#339): its glyph, under the bubble, Edit and
+    // Remove in it (asked again, its box would say the same: no Retry).
     let notice = bounds(cx, "not-sent").unwrap();
     let last = rows(cx).len() - 1;
     let unsent = bounds(cx, &format!("bubble-{last}")).expect("its bubble");
     assert!(notice.top() >= unsent.bottom(), "under its message");
     assert!(bounds(cx, "not-sent-icon").is_some_and(|icon| notice.contains(&icon.center())), "the notice's glyph");
-    assert!(bounds(cx, &format!("retry-{}", failed["id"].as_str().unwrap())).is_some_and(|retry| notice.contains(&retry.center())), "Retry in the notice");
+    let id = failed["id"].as_str().unwrap();
+    for action in ["edit-unsent", "remove-unsent"] {
+        assert!(bounds(cx, &format!("{action}-{id}")).is_some_and(|button| notice.contains(&button.center())), "{action} in the notice");
+    }
+    assert!(bounds(cx, &format!("retry-{id}")).is_none());
 
-    // Retry sends it again, under the same id, and it's on its way again.
+    // Remove takes it out of the conversation, and nothing goes.
     stand_in.sends_go();
-    let retry = bounds(cx, &format!("retry-{}", failed["id"].as_str().unwrap())).expect("Retry");
-    cx.simulate_click(retry.center(), Modifiers::default());
+    let sends = stand_in.seen_at("POST", "kuvo/sessions/ses_recipes/send").len();
+    let remove = bounds(cx, &format!("remove-unsent-{id}")).expect("Remove");
+    cx.simulate_click(remove.center(), Modifiers::default());
     cx.run_until_parked();
-    let again = stand_in.seen_at("POST", "kuvo/sessions/ses_recipes/send").last().and_then(|seen| seen.body.clone()).unwrap();
-    assert_eq!(again["id"], failed["id"]);
-    assert_eq!(again["words"], "And with rice?");
-    assert!(bounds(cx, "not-sent").is_none());
-    assert!(bounds(cx, "sending").is_some());
+    assert!(!rows(cx).contains(&id.to_owned()) && bounds(cx, "not-sent").is_none());
+    assert_eq!(stand_in.seen_at("POST", "kuvo/sessions/ses_recipes/send").len(), sends);
 
     // Edit, on one that couldn't go, puts it back in the composer to change.
-    stand_in.fail_sends();
+    stand_in.refuse_sends(REFUSED);
     let field = composer.read_with(cx, |composer, _| composer.field().clone());
     cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
     cx.simulate_input("Or with beans?");
@@ -1835,7 +1846,13 @@ fn followed_live_an_ask_takes_the_keyboard_as_it_comes_and_the_queue_shows_as_it
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.simulate_resize(size(px(1200.), px(800.)));
     workspace.update_in(cx, |workspace, window, cx| workspace.open_session("ses_limits", window, cx));
-    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
+    // (Opened once its box says where it runs, read on a thread of its own.)
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if workspace.read_with(cx, |workspace, _| workspace.conversation().is_some()) { break; }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().expect("its conversation, once its place is read").clone());
     let card = view.read_with(cx, |view, _| view.asks().clone());
     let field = view.read_with(cx, |view, cx| view.composer().read(cx).field().clone());
     until(cx, &view, |cx| view.read_with(cx, |view, _| !view.entries().is_empty()));
@@ -2017,6 +2034,58 @@ fn attachments_go_with_a_send_and_stay_when_a_new_session_send_fails(cx: &mut Te
     assert_eq!(failed_composer.read_with(cx, |composer, _| composer.attached().to_vec()), std::slice::from_ref(&note), "failed send on Target::New restores files");
 
     std::fs::remove_dir_all(&folder).ok();
+}
+
+/// Pictures a bot shows are drawn at their own shape with nothing around them (#5075): several in a
+/// row share its width by their shapes, as tall as each other; a tall one is as tall as it may be;
+/// ones that would get too small to read stack.
+#[gpui::test]
+fn shown_pictures_keep_their_shape_share_a_row_and_stack_when_too_small(cx: &mut TestAppContext) {
+    let png = |width: u32, height: u32| {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(width, height).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let shown = |n: usize, path: &str| json!({ "type": "tool", "id": format!("prt_{n}"), "name": "kuvo-browser_show_file", "state": { "status": "completed", "input": { "path": path, "caption": format!("Shot {n}") }, "content": [] } });
+    let text = |words: &str| json!({ "type": "text", "text": words });
+    stand_in.add_message("ses_recipes", json!({ "type": "assistant", "id": "msg_r", "time": { "created": NOW - 50_000.0, "completed": NOW - 40_000.0 }, "agent": "build", "finish": "stop", "content": [
+        shown(0, "/home/sam/a.png"), shown(1, "/home/sam/b.png"), shown(2, "/home/sam/c.png"),
+        text("A tall one:"),
+        shown(4, "/home/sam/tall.png"),
+        text("And two wide ones:"),
+        shown(6, "/home/sam/wide-1.png"), shown(7, "/home/sam/wide-2.png"),
+    ] }));
+    let sizes = [("a", 800, 500), ("b", 640, 500), ("c", 1000, 500), ("tall", 300, 1200), ("wide-1", 3000, 500), ("wide-2", 3000, 500)];
+    for (name, width, height) in sizes {
+        stand_in.put_file(&format!("/home/sam/{name}.png"), png(width, height));
+    }
+    let (workspace, cx) = open(cx, stand_in.clone());
+    cx.simulate_resize(size(px(1200.), px(2400.)));
+    open_session(&workspace, "ses_recipes", cx);
+    cx.run_until_parked();
+    let at = |n: usize, cx: &mut VisualTestContext| bounds(cx, &format!("picture-msg_r:{n}-shown")).unwrap_or_else(|| panic!("picture {n}"));
+    let shape = |b: Bounds<Pixels>| f32::from(b.size.width) / f32::from(b.size.height);
+
+    // Three in a row: as tall as each other, each its own shape, the row as wide as the conversation.
+    let row = [at(0, cx), at(1, cx), at(2, cx)];
+    for (b, (_, width, height)) in row.iter().zip(sizes) {
+        assert!((b.size.height - row[0].size.height).abs() < px(0.5), "as tall as each other: {row:?}");
+        assert!((shape(*b) - width as f32 / height as f32).abs() < 0.02, "its own shape: {b:?}");
+        assert!((b.origin.y - row[0].origin.y).abs() < px(0.5), "in one row: {row:?}");
+    }
+    assert!((row[2].right() - row[0].left() - px(720.)).abs() < px(1.), "sharing the conversation's width: {row:?}");
+    assert!(bounds(cx, "shown-caption-msg_r:1-shown").is_some_and(|caption| caption.origin.y >= row[1].bottom()), "each caption under its picture");
+
+    // A tall one: as tall as one alone may be, its shape kept.
+    let tall = at(4, cx);
+    assert_eq!((tall.size.width, tall.size.height), (px(120.), px(480.)));
+
+    // Two wide ones too small to read side by side: one under the other, each across the conversation.
+    let (first, second) = (at(6, cx), at(7, cx));
+    assert!(second.origin.y > first.bottom(), "stacked: {first:?} {second:?}");
+    assert_eq!((first.size.width, first.size.height), (px(720.), px(120.)));
+    assert_eq!(second.size, first.size);
 }
 
 /// The user's 11-21 case (#948): a bot ran a command, then showed several pictures with show_file,

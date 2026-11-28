@@ -103,6 +103,24 @@ impl BotEngine {
         source.stop_background(session).await.ok()
     }
 
+    /// What a coding agents' conversation left running besides its turn, as
+    /// `run/work/background.json` keeps it; none for nothing, or where it isn't here.
+    pub async fn left_running(&self, session: &str) -> Option<Value> {
+        let source = self.engine.agent_sessions.get()?;
+        source.left_running(session).await.ok().flatten()
+    }
+
+    /// Told as what any of their conversations left running changes.
+    pub fn left_running_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        self.engine.agent_sessions.get()?.left_running_changes()
+    }
+
+    /// Why the conversation's line is held at a usage limit, in words; none where it isn't.
+    pub async fn limit_stop(&self, session: &str) -> Option<String> {
+        let queue = self.engine.queues.get(session).await.ok()?;
+        queue.limit_line(&self.engine.home)
+    }
+
     /// Whether the coding agents have the conversation.
     pub async fn has_session(&self, session: &str) -> bool {
         self.theirs(session).await.is_some()

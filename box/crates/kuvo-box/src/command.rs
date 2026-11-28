@@ -93,8 +93,8 @@ pub enum Rehome {
     },
 }
 
-/// The Linux installer's verbs.
-#[cfg(target_os = "linux")]
+/// The fresh installer's verbs (Linux and native Windows).
+#[cfg(any(target_os = "linux", windows))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstallVerb {
     Status,
@@ -156,8 +156,10 @@ pub enum Command<'a> {
     InstallReleasedMember {
         identity: &'a OsString,
     },
-    #[cfg(target_os = "linux")]
-    InstallLinux {
+    /// A computer's first box from the signed release the installer carries
+    /// (`install-linux`, `install-windows`).
+    #[cfg(any(target_os = "linux", windows))]
+    InstallFresh {
         verb: InstallVerb,
         source: &'a OsString,
         name: &'a OsString,
@@ -187,6 +189,12 @@ pub enum BeforeRust {
     /// The copy finished with the beta stopped, and published.
     Copy,
 }
+
+/// The fresh installer's command on this system.
+#[cfg(target_os = "linux")]
+const FRESH_INSTALL: &str = "install-linux";
+#[cfg(windows)]
+const FRESH_INSTALL: &str = "install-windows";
 
 const USAGE: &str = "usage: kuvo-box serve | keep [select <release> | handover | pause | off] | install --join | installer-recovery issue|apply | box seed | uninstall [--check] | wipe-member | route [--internal [path]] | route-to (set KUVO_HOME)";
 pub const REHOME_USAGE: &str = "usage: kuvo-box rehome <root> --status | --resume | --settle | --sign-ins | --back | --new [--check | --release <folder> [--keeps-awake on|off]] | --run --app <bundle> --release <folder> --engine <folder>";
@@ -229,8 +237,8 @@ impl<'a> Command<'a> {
             [Some("install-released-machine-member"), _] => Ok(Self::InstallReleasedMember {
                 identity: &args[1],
             }),
-            #[cfg(target_os = "linux")]
-            [Some("install-linux"), Some(verb), _, _] => Ok(Self::InstallLinux {
+            #[cfg(any(target_os = "linux", windows))]
+            [Some(FRESH_INSTALL), Some(verb), _, _] => Ok(Self::InstallFresh {
                 verb: match *verb {
                     "status" => InstallVerb::Status,
                     "move" => InstallVerb::Move,

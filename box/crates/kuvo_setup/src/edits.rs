@@ -399,6 +399,9 @@ impl History {
 }
 
 fn checked_usage(key: &str, value: &Value) -> Option<Value> {
+    if key == crate::activity_card::UNIT {
+        return crate::activity_card::checked(value);
+    }
     const LISTS: [&str; 6] = [
         "placed",
         "providerOrder",

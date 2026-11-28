@@ -205,8 +205,26 @@ impl Settings {
             "permissions" => Some(self.permissions(name, here)),
             "browser" => Some(self.browser_page()),
             "computer" => Some(self.computer_page(name, here)),
+            "conversations" => {
+                // (The summarize point where a test added it, and the activity card's switches.)
+                let mut page = self.more_sections.iter().find(|(section, _)| section["id"] == json!("conversations")).map(|(_, page)| stamped(page.clone()))
+                    .unwrap_or_else(|| json!({ "id": "conversations", "title": "Conversations", "groups": [] }));
+                if let Some(groups) = page["groups"].as_array_mut() {
+                    groups.push(self.activity_card());
+                }
+                Some(page)
+            }
             other => self.more_sections.iter().find(|(section, _)| section["id"] == json!(other)).map(|(_, page)| stamped(page.clone())),
         }
+    }
+
+    /// The activity card's switches, as a box keeps them: what's live and Outputs until chosen.
+    fn activity_card(&self) -> Value {
+        const SECTIONS: [(&str, &str, bool); 7] = [("context", "Context", true), ("wake-ups", "Wake-ups & Watches", true), ("outputs", "Outputs", true), ("sessions", "Sessions", true), ("subagents", "Subagents", true), ("side-chats", "Side chats", false), ("processes", "Processes", true)];
+        let rows: Vec<Value> = SECTIONS.iter().map(|(id, title, shown)| {
+            row(json!({ "id": format!("activity-{id}"), "title": title, "kind": "switch", "value": self.activity_card.get(*id).copied().unwrap_or(*shown), "can": true }))
+        }).collect();
+        json!({ "id": "activity-card", "title": "Activity Card", "note": "What the card over a conversation shows.", "rows": rows })
     }
 
     fn clock(&self, name: &str) -> Value {
@@ -368,6 +386,12 @@ impl Settings {
             ("computer", "devices") => match value.as_bool() {
                 Some(on) => self.computer.devices = on,
                 None => return Some(refused(400, "A switch is on or off.")),
+            },
+            ("conversations", card) if card.starts_with("activity-") => match value.as_bool() {
+                Some(on) => {
+                    self.activity_card.insert(card["activity-".len()..].to_owned(), on);
+                }
+                None => return Some(refused(400, "Send true or false.")),
             },
             ("browser", "tidies" | "offers") => {
                 if !value.is_boolean() {

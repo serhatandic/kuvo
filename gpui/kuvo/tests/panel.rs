@@ -151,6 +151,29 @@ fn a_session_started_with_the_panel_open_shows_its_folder_once_the_box_lists_it(
     assert_eq!(place(&workspace, cx).as_deref(), Some("/Users/sam/Projects/api"));
 }
 
+fn panel_folder(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+    workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).place().map(|place| place.directory.clone()))
+}
+
+#[gpui::test]
+fn a_chat_in_the_chats_folder_has_no_folder_in_the_panel(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW), "ses_recipes");
+    workspace.update(cx, |workspace, cx| workspace.toggle_panel(cx));
+    cx.run_until_parked();
+    assert_eq!(panel_folder(&workspace, cx), None);
+}
+
+#[gpui::test]
+fn a_chat_in_a_folder_of_its_own_shows_that_folder_in_the_panel(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    // (A session started in a folder no project holds: a chat there, as its box lists it.)
+    stand_in.set_facts("ses_recipes", |facts| facts["directory"] = json!("/Users/sam/scratch/landing"));
+    let (workspace, cx) = open(cx, stand_in, "ses_recipes");
+    workspace.update(cx, |workspace, cx| workspace.toggle_panel(cx));
+    cx.run_until_parked();
+    assert_eq!(panel_folder(&workspace, cx).as_deref(), Some("/Users/sam/scratch/landing"));
+}
+
 #[gpui::test]
 fn each_file_shows_its_diff_under_its_header_as_the_box_sends_it(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -741,7 +764,9 @@ fn a_side_chat_asks_aside_follows_up_in_its_thread_and_opens_again_from_the_outp
     let thread = view.read_with(cx, |view, _| view.thread().map(|thread| thread.questions.len()));
     assert_eq!(thread, Some(2));
 
-    // Closed, it's in the conversation's Outputs, and opens its tab again.
+    // Closed, it's in the conversation's activity card (Side chats chosen in it), and opens its
+    // tab again.
+    stand_in.set_activity_card(&[("side-chats", true)]);
     let tab = tab_of(&workspace, cx, &Kind::SideChat(Some("btw_1".into())));
     click(cx, &format!("panel-tab-close-{tab}"));
     click(cx, "conversation-activity-button");
@@ -863,7 +888,9 @@ fn a_bots_conversation_opens_the_panel_from_the_title_bar_and_its_side_chats_ope
     click(cx, "toggle-panel");
     assert!(bounds(cx, "side-panel").is_none());
 
-    // Its Outputs list the side chat; a click opens it in the panel, the bot's conversation still there.
+    // Its activity card lists the side chat (Side chats chosen in it); a click opens it in the
+    // panel, the bot's conversation still there.
+    stand_in.set_activity_card(&[("side-chats", true)]);
     click(cx, "conversation-activity-button");
     click(cx, "activity-side-chat-btw_1");
     assert!(bounds(cx, "side-panel").is_some(), "the side chat opens the panel");

@@ -96,7 +96,7 @@ fn ui1127_bot_elsewhere(workspace: &mut Workspace, window: &mut Window, cx: &mut
 fn ui1127_use_reset(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.rings().clone().update(cx, |rings, cx| {
         rings.read_at_once(cx);
-        rings.show_card(2, cx);
+        rings.show_card(1, cx);
         rings.ask_reset("codex#pro".into(), cx);
     });
 }
@@ -237,6 +237,8 @@ fn bot_wake_list(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
 }
 
 const SCREENS: &[Screen] = &[
+    Screen { slug: "chat-folder-changes", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(changes) },
+    Screen { slug: "chat-plain-panel", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(changes) },
     Screen { slug: "help-menu", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(help_menu) },
     Screen { slug: "whats-new", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(whats_new) },
     Screen { slug: "help-shortcuts", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_shortcuts) },
@@ -527,10 +529,10 @@ const SCREENS: &[Screen] = &[
     // The box's cards (#952): on pace to run out, used up, Codex's resets and its confirm, an
     // agent's many accounts (20, and 4), one before its first reading, and one Google doesn't count.
     Screen { slug: "rail-card-claude-max", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
-    Screen { slug: "rail-card-claude-used-up", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_1) },
-    Screen { slug: "rail-card-codex-resets", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_2) },
+    Screen { slug: "rail-card-claude-used-up", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "rail-card-codex-resets", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_1) },
     Screen { slug: "rail-card-codex-confirm", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_confirm) },
-    Screen { slug: "rail-card-antigravity-20", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_3) },
+    Screen { slug: "rail-card-antigravity-20", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_2) },
     Screen { slug: "rail-card-antigravity-4", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
     Screen { slug: "rail-card-codex-no-resets", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_1) },
     Screen { slug: "rail-card-antigravity-as-of", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
@@ -685,9 +687,8 @@ const SCREENS: &[Screen] = &[
     // A long command its agent waits on in the foreground, listed under Processes while it runs.
     Screen { slug: "activity-foreground-command", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
     Screen { slug: "conversation-activity-empty", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
-    // Activity with the conversation's context (#963): open, pinned beside the chat, busy, quiet.
+    // Activity with the conversation's context (#963): open, and quiet.
     Screen { slug: "activity-context-unpinned", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
-    Screen { slug: "activity-pinned", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Let's also check how the warning reads in dark mode near 400k."), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_pinned) },
     // Small fixes B: Add Project at Projects (the heading hovered), the search without its filter
     // button, and the pinned Activity card's Summary, Full and after Unpin.
     // The six fixes of 11-27: Create Project's sheet, a Work Queue step's chip, sessions at work
@@ -699,13 +700,21 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "ui1127-sidebar-times", width: 1080., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "ui1127-settings-back", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ui1127_settings_back) },
     Screen { slug: "ui1127-bot-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ui1127_bot_elsewhere) },
+    // #5076, #5075: an agent's two accounts as one ring with its card open; pictures shown at their
+    // own shape (one, three in a row, a tall one) and yours on your messages.
+    Screen { slug: "ui1127b-rail-two-accounts", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "ui1127b-pictures-one-and-three", width: 1280., height: 1080., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "ui1127b-pictures-tall", width: 1280., height: 1080., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "ui1127b-pictures-yours", width: 1280., height: 1500., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "ui1127-use-reset", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ui1127_use_reset) },
     Screen { slug: "small-1123-b-1-add-project", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "small-1123-b-2-search", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "small-1123-b-4-pinned-summary", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_pinned) },
-    Screen { slug: "small-1123-b-4-pinned-full", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_pinned_full) },
-    Screen { slug: "small-1123-b-4-unpinned", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_unpinned) },
-    Screen { slug: "activity-pinned-busy", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_pinned) },
+    // The activity card over a busy conversation: every section on, a few on, Customize open, and
+    // a section folded.
+    Screen { slug: "activity1127-all", width: 1280., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
+    Screen { slug: "activity1127-few", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
+    Screen { slug: "activity1127-customize", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_customizing) },
+    Screen { slug: "activity1127-folded", width: 1280., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity_folded) },
     Screen { slug: "activity-context-quiet", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
     // The summarize point picked in Activity (2026-11-23, option B): early, its menu open, near
     // it, and before anything's measured.
@@ -892,28 +901,10 @@ fn conversation_activity(workspace: &mut Workspace, window: &mut Window, cx: &mu
     activity.update(cx, |activity, cx| activity.open_activity(window, cx));
 }
 
-/// Its Activity pinned at the top right of the conversation.
-fn activity_pinned(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+/// Its card with Customize open in it.
+fn activity_customizing(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let activity = workspace.conversation().expect("conversation").read(cx).bars().clone();
-    activity.update(cx, |activity, cx| activity.pin_now(window, cx));
-}
-
-/// Pinned, in Full.
-fn activity_pinned_full(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let activity = workspace.conversation().expect("conversation").read(cx).bars().clone();
-    activity.update(cx, |activity, cx| {
-        activity.pin_now(window, cx);
-        activity.show_full_now(true, cx);
-    });
-}
-
-/// Pinned, then unpinned: the card gone, nothing in its place.
-fn activity_unpinned(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let activity = workspace.conversation().expect("conversation").read(cx).bars().clone();
-    activity.update(cx, |activity, cx| {
-        activity.pin_now(window, cx);
-        activity.unpin_now(cx);
-    });
+    activity.update(cx, |activity, cx| activity.open_activity_customizing(window, cx));
 }
 
 fn conversation_activity_picking(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -924,8 +915,8 @@ fn conversation_activity_picking(workspace: &mut Workspace, window: &mut Window,
 fn conversation_activity_folded(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let activity = workspace.conversation().expect("conversation").read(cx).bars().clone();
     activity.update(cx, |activity, cx| {
-        activity.fold_section("outputs", cx);
-        activity.fold_section("processes", cx);
+        activity.fold_section(kuvo::activity_sections::Section::Outputs, cx);
+        activity.fold_section(kuvo::activity_sections::Section::Processes, cx);
         activity.open_activity(window, cx);
     });
 }
@@ -1833,7 +1824,7 @@ fn stage_pictures(stand_in: &StandIn) {
 
 /// Real conversation turns for `show-file-pictures`: one single picture with a caption, and three
 /// pictures in one turn forming the 3-across strip, with no redundant "Showed a file" step lines.
-fn stage_show_file_pictures(stand_in: &StandIn) {
+fn stage_show_file_pictures(stand_in: &StandIn, tall: bool) {
     use serde_json::json;
     stand_in.set_facts("ses_dark", |facts| {
         facts["title"] = json!("Pricing & checkout visual check");
@@ -1873,6 +1864,21 @@ fn stage_show_file_pictures(stand_in: &StandIn) {
               "state": { "status": "completed", "input": { "path": "/Users/sam/Projects/website/shots/checkout-narrow.png", "caption": "Narrow (390 px)" }, "content": [] } }
         ]
     }));
+    if tall {
+        stand_in.add_message("ses_dark", json!({
+            "type": "user", "id": "msg_sf_u3", "time": { "created": NOW - 100_000.0 },
+            "text": "And the narrow one on its own?"
+        }));
+        stand_in.add_message("ses_dark", json!({
+            "type": "assistant", "id": "msg_sf_a3", "time": { "created": NOW - 90_000.0, "completed": NOW - 84_000.0 },
+            "agent": "build", "finish": "stop",
+            "content": [
+                { "type": "text", "text": "Here it is at full height:" },
+                { "type": "tool", "id": "prt_sf_5", "name": "kuvo-browser_show_file", "title": "Showed a file", "doing": "Showing a file",
+                  "state": { "status": "completed", "input": { "path": "/Users/sam/Projects/website/shots/checkout-narrow.png", "caption": "Narrow (390 px), whole" }, "content": [] } }
+            ]
+        }));
+    }
 }
 
 /// Real conversation turns for `show-file-cards`: PDF + Markdown cards, missing file tombstones
@@ -2615,14 +2621,10 @@ fn ring_card_2(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Works
     workspace.rings().update(cx, |rings, cx| rings.show_card(2, cx));
 }
 
-fn ring_card_3(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
-    workspace.rings().update(cx, |rings, cx| rings.show_card(3, cx));
-}
-
 /// Codex's card asking before a reset is used.
 fn ring_card_confirm(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     workspace.rings().update(cx, |rings, cx| {
-        rings.show_card(2, cx);
+        rings.show_card(1, cx);
         rings.ask_reset("codex#pro".into(), cx);
     });
 }
@@ -2870,6 +2872,8 @@ fn main() -> anyhow::Result<()> {
                 };
                 change(Change::SidebarWidth(width), cx);
             });
+            // (Folds are the user's, kept for the app's life: each screen starts as a fresh app.)
+            cx.update(kuvo::work_bars::forget_folds);
             let stand_in = if screen.slug.starts_with("held-box") { StandIn::held_older(Replies::Never) } else if screen.empty { StandIn::empty(Replies::Never) } else { StandIn::at(Replies::Never, NOW) };
             // (Kept to print into a terminal once the screen has opened it.)
             let shell = stand_in.clone();
@@ -2879,6 +2883,10 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug == "sidebar-narrow-bots" {
                 stand_in.set_bot_now("bot_mira", serde_json::json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 60_000. }));
+            }
+            if screen.slug == "chat-folder-changes" {
+                // (A chat started in a folder no project holds: its folder, the stand-in's repository.)
+                stand_in.set_facts("ses_recipes", |facts| facts["directory"] = serde_json::json!(kuvo::stand_in::git::website()));
             }
             if screen.slug == "ui1127-sidebar-times" {
                 for (session, ago) in [("ses_signup", 3.0), ("ses_cms", 4.0)] {
@@ -2896,7 +2904,7 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "ui1127-create-project-empty" {
                 stand_in.share_setup_lists();
             }
-            if screen.slug == "ui1127-use-reset" {
+            if matches!(screen.slug, "ui1127-use-reset" | "ui1127b-rail-two-accounts") {
                 stand_in.set_usage_sample(kuvo::stand_in::areas::UsageSample::Cards);
             }
             if screen.slug == "warn-failed-send" {
@@ -3264,24 +3272,19 @@ fn main() -> anyhow::Result<()> {
                 let used = match screen.slug { "activity-summarize-near" => 372_000, "activity-summarize-unmeasured" => 0, _ => 89_000 };
                 stand_in.set_context(session, json!({ "used": used, "window": 1_000_000, "summarizeAt": 400_000 }));
             }
-            if screen.slug.starts_with("activity-context") || screen.slug.starts_with("activity-pinned") || screen.slug.starts_with("small-1123-b-4") {
+            if screen.slug.starts_with("activity-context") || screen.slug.starts_with("activity1127-") {
                 use serde_json::json;
-                let busy = screen.slug == "activity-pinned-busy";
-                let (used, session) = match screen.slug { "activity-pinned-busy" => (382_000, "ses_signup"), "activity-context-quiet" => (12_000, "ses_recipes"), _ => (184_000, "ses_signup") };
+                let busy = screen.slug.starts_with("activity1127-");
+                let (used, session) = match screen.slug { "activity-context-quiet" => (12_000, "ses_recipes"), _ if busy => (182_000, "ses_signup"), _ => (184_000, "ses_signup") };
                 stand_in.set_context(session, json!({ "used": used, "window": 1_000_000, "summarizeAt": 400_000 }));
-                if session == "ses_signup" {
-                    let titles: &[(&str, &str)] = if busy {
-                        &[("Check the signup forms", "working"), ("Inspect the email rate limits", "asking"), ("Verify dark contrast", "working"), ("Measure the narrow layout", "working"), ("Run the browser tests", "working")]
-                    } else {
-                        &[("Check the signup forms", "working"), ("Run the browser tests", "working")]
-                    };
+                if session == "ses_signup" && !busy {
+                    let titles: &[(&str, &str)] = &[("Check the signup forms", "working"), ("Run the browser tests", "working")];
                     let sessions: Vec<_> = titles.iter().enumerate().map(|(ix, (title, state))| json!({ "session": format!("ses_w{ix}"), "title": title, "state": state })).collect();
                     let asking = titles.iter().filter(|(_, state)| *state == "asking").count();
-                    let commands: Vec<_> = (if busy { &["npm run dev", "npx vitest --watch", "tail -f logs/signup.log"][..] } else { &["npm run dev"][..] })
+                    let commands: Vec<_> = ["npm run dev"]
                         .iter().enumerate().map(|(ix, command)| json!({ "id": format!("sh_{ix}"), "command": command, "started": NOW - 6. * 60_000. })).collect();
                     stand_in.set_background("ses_signup", json!({ "commands": commands, "subagents": [], "activity": { "working": titles.len() - asking, "asking": asking, "sessions": sessions } }), &[]);
-                    let files = if busy { 11 } else { 3 };
-                    for ix in 0..files {
+                    for ix in 0..3 {
                         let name = ["signup-review.md", "fleet.rs", "rate-limits.csv"][ix % 3];
                         stand_in.add_output("ses_signup", json!({
                             "id": format!("art_ctx_{ix:021}"), "path": format!("/Users/sam/Projects/website/notes/{ix}-{name}"), "name": format!("{ix}-{name}"),
@@ -3373,6 +3376,58 @@ fn main() -> anyhow::Result<()> {
                 })], Vec::new());
                 stand_in.add_bot("bot_ops", "Ops Watcher", json!({ "color": "orange", "shape": "capsule", "face": "bright" }));
                 stand_in.set_bot_now("bot_ops", json!({ "working": 0, "asking": 0, "blocked": 1, "blockedBy": "limit", "state": "blocked", "since": NOW - 120_000. }));
+            }
+            if screen.slug.starts_with("activity1127-") {
+                use serde_json::json;
+                // A busy conversation: images and files it made, sessions at work and finished,
+                // subagents at work and done, side chats, and commands left running.
+                let still = |dark: bool, accent: [u8; 3]| -> Vec<u8> {
+                    let bg = if dark { [24u8, 25, 29] } else { [246u8, 246, 248] };
+                    let img = image::RgbImage::from_fn(240, 152, |x, y| image::Rgb(if y > 30 && y < 120 && x > 24 && x < 216 { if (y / 12) % 2 == 0 { accent } else { bg } } else { bg }));
+                    let mut out = std::io::Cursor::new(Vec::new());
+                    img.write_to(&mut out, image::ImageFormat::Png).expect("png");
+                    out.into_inner()
+                };
+                let items: Vec<(&str, &str, &str, &str, Vec<u8>)> = vec![
+                    ("art_a01", "signup-light.png", "image", "image/png", still(false, [10, 122, 255])),
+                    ("art_a02", "signup-dark.png", "image", "image/png", still(true, [79, 156, 245])),
+                    ("art_a03", "signup-narrow.png", "image", "image/png", still(false, [46, 158, 91])),
+                    ("art_a04", "signup-review.md", "document", "text/markdown", b"# Review".to_vec()),
+                    ("art_a05", "rate-limits.csv", "download", "text/csv", b"ts,limit\n".to_vec()),
+                    ("art_a06", "SignupForm.tsx", "code", "text/plain", b"export {}".to_vec()),
+                ];
+                for (id, name, kind, mime, bytes) in items {
+                    stand_in.add_output("ses_signup", json!({ "id": id, "path": format!("/Users/sam/Projects/website/notes/{name}"), "name": name, "kind": kind, "type": mime, "latest": { "n": 1 } }), &bytes);
+                }
+                let sessions = [("ses_w0", "Check the signup forms", "working"), ("ses_w1", "Inspect the email rate limits", "asking"), ("ses_w2", "Run the browser tests", "working")];
+                let rows: Vec<_> = sessions.iter().map(|(id, title, state)| json!({ "session": id, "title": title, "state": state })).collect();
+                let commands: Vec<_> = [("npm run dev", 754_000.0), ("npx vitest --watch", 212_000.0)].iter().enumerate()
+                    .map(|(index, (command, ago))| json!({ "id": format!("sh_{index}"), "command": command, "started": NOW - ago })).collect();
+                let subagents = vec![
+                    json!({ "session": "ses_sub0", "title": "Check the sign-up copy", "since": NOW - 90_000.0, "asking": false }),
+                    json!({ "session": "ses_sub1", "title": "Measure the narrow layout", "since": NOW - 45_000.0, "asking": false }),
+                ];
+                stand_in.set_background("ses_signup", json!({ "commands": commands, "subagents": subagents, "activity": { "working": 2, "asking": 1, "sessions": rows } }), &[]);
+                for (index, (provider, model)) in [("codex-cli", "gpt-6"), ("claude-code", "opus")].iter().enumerate() {
+                    stand_in.set_model_state(&format!("ses_sub{index}"), json!({ "model": { "providerID": provider, "id": model }, "runs": true }));
+                }
+                for (id, provider, model) in [("ses_w0", "claude-code", "opus"), ("ses_w1", "codex-cli", "gpt-6"), ("ses_w2", "claude-code", "sonnet")] {
+                    stand_in.set_model_state(id, json!({ "model": { "providerID": provider, "id": model }, "runs": true }));
+                }
+                stand_in.set_subagents_done("ses_signup", vec![
+                    json!({ "session": "ses_sub8", "title": "Read the form's tests", "model": "claude-opus" }),
+                    json!({ "session": "ses_sub9", "title": "List the error messages", "model": "gpt-6" }),
+                ]);
+                stand_in.set_side_questions("ses_signup", vec![
+                    json!({ "id": "q1", "question": "Why does the taken-email check run twice?", "asked": NOW - 600_000.0, "answered": NOW - 590_000.0, "state": "answered", "answer": "It's called on blur and on submit." }),
+                    json!({ "id": "q2", "question": "Is the rate limit per address or per IP?", "asked": NOW - 120_000.0, "answered": NOW - 110_000.0, "state": "answered", "answer": "Per address." }),
+                ]);
+                match screen.slug {
+                    "activity1127-all" | "activity1127-customize" => stand_in.set_activity_card(&[("side-chats", true)]),
+                    "activity1127-few" => stand_in.set_activity_card(&[("outputs", false), ("subagents", false), ("wake-ups", false)]),
+                    _ => {}
+                }
+                stand_in.set_queue("ses_signup", vec![]);
             }
             if matches!(screen.slug, "outputs-popover-media" | "outputs-popover-images") {
                 use serde_json::json;
@@ -3581,14 +3636,17 @@ fn main() -> anyhow::Result<()> {
                 let subagents = if many { vec![subagent("ses_sub", "Check the other forms", false), subagent("ses_sub2", "Find where the email check runs", true), subagent("ses_sub3", "Write a test for a taken email", false)] } else { vec![subagent("ses_sub", "Check the other forms", false)] };
                 stand_in.set_background("ses_signup", serde_json::json!({ "commands": commands, "subagents": subagents }), &[("sh_dev", "> website@2.4.0 dev\n> vite\n\n  VITE v6.0.3  ready in 412 ms\n\n  ➜  Local:   http://localhost:5173/\n  ➜  Network: use --host to expose")]);
             }
-            if screen.slug.starts_with("pictures-") {
+            if screen.slug.starts_with("pictures-") || screen.slug == "ui1127b-pictures-yours" {
                 stage_pictures(&stand_in);
             }
             if screen.slug == "stage-viewer-single" {
                 stage_single_picture(&stand_in);
             }
-            if screen.slug == "show-file-pictures" {
-                stage_show_file_pictures(&stand_in);
+            if matches!(screen.slug, "show-file-pictures" | "ui1127b-pictures-one-and-three") {
+                stage_show_file_pictures(&stand_in, false);
+            }
+            if screen.slug == "ui1127b-pictures-tall" {
+                stage_show_file_pictures(&stand_in, true);
             }
             if screen.slug == "show-file-cards" {
                 stage_show_file_cards(&stand_in);
@@ -3982,7 +4040,51 @@ fn main() -> anyhow::Result<()> {
     first_run_shots(&mut cx, &only, &out)?;
     launch_shots(&mut cx, &only, &out)?;
     home_shots(&mut cx, &only, &out)?;
-    dots_shots(&mut cx, &only, &out)
+    dots_shots(&mut cx, &only, &out)?;
+    group_faces_shots(&mut cx, &only, &out)
+}
+
+/// Group chats' faces in the Bots sidebar (`faces1128-groups`): chats of 3 bots (unread), 2 and
+/// 5 (one on another computer), in light and dark.
+fn group_faces_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
+    let slug = "faces1128-groups";
+    if !only.is_empty() && !only.iter().any(|wanted| wanted == slug) {
+        return Ok(());
+    }
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        cx.update(|cx| {
+            Theme::set_appearance(appearance, cx);
+            use kuvo::yours::{Change, change};
+            change(Change::TextSize(kuvo::yours::TextSize::Default), cx);
+            change(Change::SidebarWidth(kuvo::sidebar::WIDTH), cx);
+        });
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.set_usage_sample(UsageSample::Cards);
+        stand_in.set_group_members("grp_planning", &["bot_release", "bot_docs", "bot_mira", "bot_inbox", "bot_wren"]);
+        let client = BoxClient::new(stand_in);
+        let window = cx.open_window(size(px(1280.), px(820.)), |window, cx| cx.new(|cx| Workspace::new(client, false, window, cx)))?;
+        let any = window.into();
+        cx.update_window(any, |root, window, cx| {
+            let workspace = root.downcast::<Workspace>().expect("the workspace");
+            workspace.update(cx, |workspace, cx| {
+                workspace.set_now(NOW, cx);
+                workspace.set_sky_hour(12., cx);
+                workspace.read_at_once(cx);
+                pick(workspace, Area::Bots, "bot:bot_mira", window, cx);
+            });
+        })?;
+        cx.run_until_parked();
+        cx.advance_clock(kuvo_ui::motion::MotionDuration::Fast.duration());
+        cx.update_window(any, |_, window, _| window.refresh())?;
+        cx.run_until_parked();
+        let image = cx.capture_screenshot(any)?;
+        let name = format!("{slug}-{}.png", if appearance.is_dark() { "dark" } else { "light" });
+        image.save(out.join(&name))?;
+        println!("{name}: {}x{}", image.width(), image.height());
+        cx.update_window(any, |_, window, _| window.remove_window())?;
+        cx.run_until_parked();
+    }
+    Ok(())
 }
 
 /// The quiet dots (`dots1127-*`): the rail with a grey dot, a blue dot and none; the Bots list;

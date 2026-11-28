@@ -10,7 +10,6 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use kuvo_os::watch::{WatchHub, FileSet};
 use sha2::{Digest, Sha256};
 use kuvo_peers::{
@@ -40,8 +39,6 @@ use kuvo_wire::{
 };
 use serde_json::{Map, Value, json};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
     sync::watch,
     task::JoinHandle,
 };
@@ -58,7 +55,7 @@ pub(super) struct ResidentLibraryArtifacts {
     folders: Option<BotFolders>,
     tasks: Vec<JoinHandle<()>>,
     recorder: Recorder,
-    run: PathBuf,
+    agents: Arc<AgentsSource>,
 }
 
 impl ResidentLibraryArtifacts {
@@ -68,6 +65,7 @@ impl ResidentLibraryArtifacts {
         peers: Reader,
         relay: Option<RelayHandle>,
         reads: MemoryReads,
+        engine: kuvo_engine::Engine,
         routes: &mut Registry,
     ) -> Self {
         let (artifacts_root, library_root, bots_dir, sessions_dir, run_dir) = (
@@ -124,11 +122,14 @@ impl ResidentLibraryArtifacts {
         let adapter = Arc::new(PeerAdapter { run: run_dir.clone(), peers, reads, changes: peer_rx });
         kuvo_services::artifacts::register(routes, artifact_handle, Some(adapter.clone()));
         kuvo_services::library::register(routes, library_handle.clone(), Some(adapter));
-        Self { library: library_handle, folders, tasks, recorder, run: run_dir }
+        let agents = Arc::new(AgentsSource::new(engine));
+        tasks.push(tokio::spawn(follow_agents(recorder.clone(), agents.clone())));
+        Self { library: library_handle, folders, tasks, recorder, agents }
     }
 
     pub(super) async fn note_download(&self, session: &str, path: &str) {
-        self.recorder.noted(&[Arc::new(LoopbackEngineSource { run: self.run.clone() })], session, path, "download").await;
+        let source: Arc<dyn SessionSource> = self.agents.clone();
+        self.recorder.noted(&[source], session, path, "download").await;
     }
 
     pub(super) async fn answer_library_read(&self, read: Read) -> Answer {
@@ -619,52 +620,54 @@ async fn push_snapshot(
     next
 }
 
-#[derive(Clone, serde::Deserialize)]
-struct EngineRecord { port: u16, password: String }
+/// The coding agents' conversations (OpenCode's too), as their records keep them: the folder each
+/// works in, the conversation that started it, Kuvo's metadata, and the agent it runs on.
+struct AgentsSource {
+    engine: kuvo_engine::Engine,
+    /// Each conversation's agent, as its record last said (`agent` is asked after `session`).
+    agents: std::sync::Mutex<HashMap<String, String>>,
+}
 
-struct LoopbackEngineSource { run: PathBuf }
-
-impl LoopbackEngineSource {
-    fn read_record(&self) -> Option<EngineRecord> {
-        serde_json::from_str(&fs::read_to_string(self.run.join("engine.json")).ok()?).ok()
+impl AgentsSource {
+    fn new(engine: kuvo_engine::Engine) -> Self {
+        Self { engine, agents: std::sync::Mutex::default() }
     }
 }
 
-impl SessionSource for LoopbackEngineSource {
-    fn name(&self) -> &'static str { "engine" }
-    fn agent(&self, _id: &str) -> Option<String> { Some("engine".to_owned()) }
+impl SessionSource for AgentsSource {
+    fn name(&self) -> &'static str { "agents" }
+    fn agent(&self, id: &str) -> Option<String> { self.agents.lock().unwrap().get(id).cloned() }
 
     fn session<'a>(&'a self, id: &'a str) -> SessionFuture<'a> {
         Box::pin(async move {
-            let record = self.read_record()?;
-            let encoded = percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC);
-            let body = http_get_json(&record, &format!("/api/session/{encoded}")).await?;
-            let data = body.get("data").unwrap_or(&body);
+            let record = self.engine.agent_source()?.session(id).await.ok()??;
+            let agent = record.get("model").and_then(|model| model.get("providerID")).and_then(Value::as_str)
+                .and_then(kuvo_agents::accounts::Provider::of_model)
+                .map(|provider| provider.kind.name().to_owned());
+            if let Some(agent) = agent {
+                self.agents.lock().unwrap().insert(id.to_owned(), agent);
+            }
             Some(SessionDetails {
-                parent_id: data.get("parentID").and_then(Value::as_str).map(str::to_owned),
-                directory: data.pointer("/location/directory").and_then(Value::as_str).map(str::to_owned),
-                metadata: data.get("metadata").cloned(),
+                parent_id: record.get("parentID").and_then(Value::as_str).map(str::to_owned),
+                directory: record.get("location").and_then(|location| location.get("directory")).or_else(|| record.get("directory")).and_then(Value::as_str).map(str::to_owned),
+                metadata: record.get("metadata").cloned(),
             })
         })
     }
 }
 
-async fn connect_engine(record: &EngineRecord, path: &str, extra: &str) -> Option<TcpStream> {
-    let mut stream = tokio::time::timeout(Duration::from_secs(2), TcpStream::connect(("127.0.0.1", record.port))).await.ok()?.ok()?;
-    let auth = STANDARD.encode(format!("opencode:{}", record.password));
-    let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Basic {auth}\r\n{extra}\r\n", record.port);
-    stream.write_all(req.as_bytes()).await.ok()?;
-    Some(stream)
+/// Hears the coding agents' conversations as they go (their finished tool calls and turns), so
+/// what each makes is kept with its outputs.
+async fn follow_agents(recorder: Recorder, source: Arc<AgentsSource>) {
+    let Some(mut events) = source.engine.agent_events() else { return };
+    loop {
+        match events.recv().await {
+            Ok(event) => {
+                let event = kuvo_services::artifacts::recorder::Event { event_type: event.kind.to_owned(), data: event.data, directory: None };
+                recorder.heard(source.as_ref(), event).await;
+            }
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+        }
+    }
 }
-
-async fn http_get_json(record: &EngineRecord, path: &str) -> Option<Value> {
-    let mut stream = connect_engine(record, path, "Connection: close\r\n").await?;
-    let mut buf = Vec::new();
-    tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut buf)).await.ok()?.ok()?;
-    let split = buf.windows(4).position(|w| w == b"\r\n\r\n")?;
-    let head = String::from_utf8_lossy(&buf[..split]);
-    (head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200"))
-        .then(|| serde_json::from_slice(&buf[split + 4..]).ok())
-        .flatten()
-}
-

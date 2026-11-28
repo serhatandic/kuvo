@@ -1,0 +1,224 @@
+# Kuvo Account
+
+The service behind Kuvo's hosted sandboxes (cloud Linux computers on monthly plans) and the work
+licence. It's a small Node server with one SQLite file, run in its own capped container on the
+VPS beside the relay. It does:
+
+- **sign-in by email code**: an 8-character code, no passwords; the account is made when a code checks out;
+- **sessions**: listable and revocable, only their hashes stored;
+- **plans and capacity**: Starter, Pro and Max (`src/plans.ts`), units held atomically while someone pays;
+- **payments through Creem**: checkouts, webhooks (signature checked, repeats ignored, the state
+  always read back from Creem's API), renewals, failed payments, cancelling, plan changes,
+  chargebacks and the billing portal;
+- **the work licence**: $12 a month or $120 a year per person, included with Pro and Max;
+- **the waitlist**: double opt-in from the website, mailed in order when room opens;
+- **an admin API**: capacity, pauses, flags, alerts and the numbers.
+
+The machines themselves (boat) come in slice 4: a sandbox's `state` in the database (`live` may
+run, `ended` is stopped) is what that slice will enforce.
+
+## Run it locally
+
+Node 24 or later; no dependencies to run, TypeScript only to typecheck.
+
+```sh
+cd account
+npm install            # typescript and @types/node, for npm run typecheck
+cp .env.example .env   # then fill in SIGNIN_SECRET, ADMIN_KEY and the Creem values
+npm run dev            # http://localhost:8791, data in ./data, mail printed to the log
+```
+
+Everything stays in this folder (`data/`, `backups/`, `.env`, all git-ignored). Locally the
+client's address is the socket's; set `TRUST_PROXY=1` only behind nginx.
+
+## Test it
+
+```sh
+npm test               # every scenario, through HTTP, each on a fresh SQLite file in a temp folder
+npm run typecheck
+```
+
+The tests start the real server on a local port with a clock they move, a mail catcher, and a
+fake Creem (`test/fake-creem.ts`) on another port that speaks Creem's API and sends events made
+from Creem's documented webhook samples (`test/creem-samples/`). The real Creem client talks to
+it; nothing reaches Creem. The backup test needs [age](https://age-encryption.org) on `PATH` (or
+`AGE_BIN=/path/to/age`, with `age-keygen` beside it) and is skipped without it.
+
+## Settings
+
+From the environment (`.env`; see `.env.example`). A missing or weak value stops the service at
+start, with every problem listed.
+
+| Name | What |
+|---|---|
+| `SIGNIN_SECRET` | Keys the HMACs of codes, IPs and rate-limit subjects. At least 32 characters |
+| `ADMIN_KEY` | The admin API's bearer key. At least 32 characters |
+| `PUBLIC_BASE_URL` | Where the service is reached (`https://api.kuvo.run`); links in mail use it |
+| `ADMIN_EMAIL` | Gets alerts. Optional |
+| `MAILER`, `MAIL_FROM`, `RESEND_API_KEY` | `console` (local: prints mail) or `resend`; the sender, e.g. `Kuvo <no-reply@mail.kuvo.run>` |
+| `CREEM_MODE` | `test` (test-api.creem.io) or `live` (api.creem.io) |
+| `CREEM_API_KEY`, `CREEM_WEBHOOK_SECRET` | From Creem's dashboard, Developers |
+| `CREEM_PRODUCTS` | Creem's product id for each thing sold: `starter_monthly=prod_…,…,licence_yearly=prod_…` (all eight) |
+| `CHECKOUT_SUCCESS_URL` | Where Creem sends the buyer after paying |
+| `TURNSTILE_SECRET` | Checks the website's waitlist form with Cloudflare Turnstile. Empty: no check |
+| `SPIKE_NEW_ACCOUNTS_PER_HOUR`, `SPIKE_CHECKOUTS_PER_HOUR` | Alert lines (20, 10) |
+| `SPIKE_ACCOUNTS_PER_IP_PER_DAY` | Flags an IP and its accounts (3) |
+| `DISPUTES_PAUSE_PER_DAY` | Pauses sales (3) |
+| `TRUST_PROXY` | `1` behind nginx: the client's address is in `X-Real-IP` |
+| `PORT`, `HOST`, `DATA_DIR` | `8791`, `0.0.0.0`, `./data` |
+| `BACKUP_AGE_RECIPIENT`, `BACKUP_DIR`, `BACKUP_KEEP` | For the backup command: the age public key, where backups go (`./backups`), how many to keep (14) |
+
+**In Creem:** make the eight products (each plan monthly and yearly, and the licence monthly and
+yearly) and set the webhook URL to `https://api.kuvo.run/v1/webhooks/creem`.
+
+## Routes
+
+All under `/v1`. Errors are `{ "error": "<code>" }` with the codes in `src/errors.ts`, plus
+`Retry-After` where waiting helps.
+
+| Route | Who | What |
+|---|---|---|
+| `GET /availability` | anyone | Plans, prices, which fit now, the licence's price, whether sales are paused |
+| `POST /signin/start` | anyone | `{email}` + `Idempotency-Key` header: mails a code; the same answer for every email |
+| `POST /signin/verify` | anyone | `{challengeId, code, label?}`: a session token, making the account if new |
+| `POST /waitlist` | anyone | `{plan, email, turnstileToken}` from the website: mails a confirmation link. Signed in: `{plan}`, joined at once |
+| `GET`, `POST /waitlist/confirm` | the mailed link | A page with one button (so mail scanners don't confirm), then the confirmation |
+| `POST /webhooks/creem` | Creem | Its events, `creem-signature` checked |
+| `GET /me` | signed in | The account |
+| `GET /sessions`, `DELETE /sessions/:id` | signed in | The account's sessions; ending one (the current one signs out) |
+| `POST /holds` | signed in | `{plan, billing}`: holds the plan's units for 60 minutes and opens its Creem checkout (`checkoutUrl`) |
+| `DELETE /holds/:id` | signed in | Releases a hold |
+| `DELETE /waitlist` | signed in | Leaves it |
+| `GET /subscriptions` | signed in | The account's subscriptions and their sandboxes |
+| `POST /subscriptions/:id/cancel` | signed in | Cancels at the end of the paid period |
+| `POST /subscriptions/:id/change` | signed in | `{plan, billing}` (a licence: `{billing}`): an upgrade now, anything else at the next renewal |
+| `POST /billing/portal` | signed in | `{url}`: Creem's portal (card, invoices, cancel, renew) |
+| `GET /licence` | signed in | Whether the account has the work licence, and through what |
+| `POST /licence/checkout` | signed in | `{billing}`: opens the licence's Creem checkout |
+| `GET /admin/overview` | admin | Capacity, used, held and free units, sales by plan, licences, chargebacks, waitlist, pauses, flags, alerts |
+| `PUT /admin/capacity` | admin | `{units}`: the units for sale |
+| `POST /admin/pauses`, `POST /admin/pauses/:id/end` | admin | Stops new sales with `{reason}`; ends a pause (automatic ones too) |
+| `POST /admin/flags/:id/end` | admin | Lifts a flag before its day is up |
+
+`GET /health` answers `ok` for the container's health check.
+
+## The rules, and where they live
+
+- **Sign-in** (`src/signin.ts`): codes from `23456789ABCDEFGHJKLMNPQRSTUVWXYZ`, typed with any case,
+  spaces or hyphens; valid 10 minutes, one use, 5 wrong tries, a new code after 60 seconds (it
+  replaces the old one). Stored as an HMAC with `SIGNIN_SECRET`.
+- **Sessions don't expire** (`src/sessions.ts`): a desktop app stays signed in until the person
+  signs that computer out, from it or from any other (they're listed with their last use and can
+  be ended one by one). Only a token's SHA-256 is stored.
+- **Limits** (`src/rate-limits.ts`): 5 starts per email and 20 per IP, 30 checks per IP, 10
+  waitlist joins per IP and 5 licence checkouts per account, every 15 minutes; nginx has its own
+  per-route limits in front.
+- **Holds** (`src/sales.ts`): one SQL statement takes a hold only if used + new units ≤ capacity,
+  no pause is open, and neither the account nor its IP is blocked or flagged. Per account: one
+  open hold, three an hour, three sandboxes. The decision and the insert are one statement in a
+  transaction, and SQLite runs one at a time, so two buyers can't both take the last units (the
+  parallel-holds test checks it).
+- **Payments** (`src/billing.ts`, `src/creem.ts`): the hold's id is the checkout's `request_id`
+  and in its metadata. A webhook is checked and then only names what to read back from Creem; a
+  repeat (same event id) is ignored. A paid checkout always gets its sandbox, even after its hold
+  ran out (counted and shown as over capacity). Renewals move the paid period on; a failed
+  payment keeps the sandbox running and mails a portal link; when Creem gives up (`unpaid`,
+  `canceled`) the sandbox stops and is mailed about, and paying within the window brings it back.
+  Cancelling runs to the end of the period. Upgrades run at once and Creem charges the prorated
+  difference; downgrades and monthly↔yearly switch Creem's product with no proration and take
+  effect on the sandbox at the next renewal, so there's never a refund. The minute job reads back
+  any subscription whose period ended an hour ago without word.
+- **Chargebacks**: a dispute blocks the account from buying again, stops that sandbox at once
+  (it never comes back) and cancels its billing.
+- **Spikes and pauses** (`src/spikes.ts`, `src/pauses.ts`): only checkouts created at Creem count.
+  3 accounts checking out from one IP in a day flag that IP and those accounts for a day (their
+  holds and licence checkouts are refused; nobody else is). Over 10 checkouts, or over 20 new
+  accounts checking out, in an hour only alert the admin (mail at most once an hour, and on the
+  overview). 3 disputes in 24 hours pause all new sales; so do the admin's switch and (slice 4)
+  boat's alarms. Only the admin ends a pause.
+- **Waitlist** (`src/waitlist.ts`): website joins pass Turnstile (when `TURNSTILE_SECRET` is set)
+  and confirm by a mailed link (one per 10 minutes); only confirmed entries are mailed when room
+  opens, in order, counting each one's plan against the free units. Unconfirmed entries go after
+  a week.
+- **The minute job** (`everyMinute` in `src/app.ts`, on a timer in `src/server.ts`): holds that
+  ran out, subscriptions to read back, boat's alarms, and old rows.
+- **Storage** (`src/db.ts`): one SQLite file (`DATA_DIR/account.sqlite`) through Node's
+  `node:sqlite`, WAL mode, `migrations/` applied in order at start.
+
+## Deploy it beside the relay
+
+The same shape as `relay/`: a sparse checkout of the repo on the VPS with `account/` in it, its
+own `.env` (never committed), a container capped at half a CPU and 256 MB, reached only through
+the edge proxy on its own network.
+
+Once:
+
+```sh
+cd /root/projects/kuvo-link            # the relay's sparse checkout
+git sparse-checkout add account
+cd account
+cp .env.example .env                   # fill in; add COMPOSE_FILE=docker-compose.yml:docker-compose.vps.yml
+chmod 600 .env
+mkdir -p backups && chown 1000:1000 backups
+docker network create edge-kuvoaccount
+docker network connect edge-kuvoaccount <the edge proxy's container>   # or add it to its compose file
+```
+
+Then add `nginx/kuvo-account.conf` to the edge proxy (its first part at http level, the server
+block beside the relay's), with the certificate paths it uses, and reload nginx. In Cloudflare:
+`api.kuvo.run` proxied (orange cloud), SSL mode Full (strict).
+
+To start or update:
+
+```sh
+cd /root/projects/kuvo-link && git pull --ff-only
+cd account
+docker compose build account && docker compose up -d --no-deps --force-recreate --wait account
+```
+
+## Backups
+
+`npm run backup` (`src/backup.ts`) makes a consistent copy with `VACUUM INTO` (safe while the
+service runs), checks it, encrypts it with age to `BACKUP_AGE_RECIPIENT` and writes
+`kuvo-account-<time>.sqlite.age` to `BACKUP_DIR`, keeping the newest 14. Only the public key is on
+the VPS: keep the private key (`age-keygen -o key.txt`) somewhere else, offline.
+
+Daily, off the machine (yours to set up): a root cron on the VPS such as
+
+```cron
+15 3 * * * cd /root/projects/kuvo-link/account && docker compose exec -T account node --experimental-strip-types --disable-warning=ExperimentalWarning src/backup.ts && rclone copy backups/ offsite:kuvo-account-backups/
+```
+
+with any off-site target `rclone` or `rsync` reaches (another machine, object storage with
+versioning). The files are encrypted, so the target needn't be trusted with their contents.
+
+To restore: stop the service, decrypt the newest backup, put it in place of the database, start.
+
+```sh
+age -d -i key.txt kuvo-account-<time>.sqlite.age > account.sqlite
+docker compose stop account
+# Copied in as the container's own user (uid 1000), so the service can write it; the old WAL goes.
+docker compose run --rm --no-deps -v "$PWD/account.sqlite:/restore/account.sqlite:ro" --entrypoint sh account \
+  -c 'cp /restore/account.sqlite /data/account.sqlite && rm -f /data/account.sqlite-wal /data/account.sqlite-shm'
+docker compose start account
+rm account.sqlite
+```
+
+## The hardening, in four parts
+
+1. **Cloudflare's proxy in front**: `api.kuvo.run` is proxied, so the VPS's address isn't the
+   service's, and Cloudflare takes floods before they reach it.
+2. **nginx accepts only Cloudflare, with rate limits**: connections from anywhere else are
+   dropped; the visitor's address comes from `CF-Connecting-IP`; sign-in, the waitlist and admin
+   each have their own `limit_req` (`nginx/kuvo-account.conf`).
+3. **Its own capped container**: half a CPU, 256 MB and no swap, 64 processes, a read-only
+   filesystem, no capabilities, no host port, its own network to the proxy; the user's other apps
+   on the VPS keep their share whatever happens here.
+4. **Daily encrypted off-site backups**: `npm run backup` with age, shipped off the machine by cron.
+
+## What it stores
+
+Emails; account ids; hashed sessions; Creem customer and subscription ids, products and states;
+plan and sandbox states; HMACs of IPs (rate limits for 15 minutes, checkouts for the per-IP
+rule, flags for a day); waitlist emails until they buy, leave, or a week passes unconfirmed. No
+card data (Creem holds it), no conversations or files.

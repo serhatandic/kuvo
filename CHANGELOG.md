@@ -9,6 +9,14 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A coding agent's turn under way, or waiting on your answer, carries on through Kuvo's later updates on every computer, Macs and Linux included.
 - Computers on the last beta update all the way to the new version in the same update, with nothing to press, including one that was off and comes back.
 - A Mac updating from Kuvo Code 0.7 or the first 0.8 beta brings its machines along: each becomes one of its computers, listed on both, with its conversations kept and nothing to press, including one that was off and comes back.
+- Group chats in the Bots sidebar show their bots' faces instead of a plain icon: up to three, then how many more.
+- A bot hears each session it started in full: the session's whole report when its turn ends, every part of a question it asks (answered part by part), and, when the session's turn ends with something still running, that it's still working. Sessions no longer report to their bot by message.
+- Back returns exactly where you were: after opening a Work Queue item from a bot's conversation (also one on another of your computers), a session or a group chat, Back takes you to that conversation, scrolled as you left it, and Forward to the item again.
+- Web pages Kuvo Code opens in your browser say they came from the app (`utm_source=kuvo`), so the site can tell. Sign-in pages, signed links and links to this computer open exactly as given.
+- A conversation's Activity is one card that floats over the chat from its toolbar button, so the chat keeps its full width. Pin, Summary and Full are gone. **Customize** in the card picks its sections (Context, Wake-ups, Outputs, Sessions, Subagents, Side chats, Processes). Your choice follows you to all your computers, and it also appears in Settings › Conversations.
+- A section you fold in the Activity card, or a sessions list you open with Show all, stays that way as sessions start and end.
+- A file reached two ways (through a link to its project, for example) shows once in Outputs.
+- Outputs now show what Claude Code, Codex, OpenCode and the other coding agents make in a conversation: images they make, look at or show you, and files they write.
 - Help in the rail opens a short menu: What's New, the changelog, the documentation, Keyboard Shortcuts and Send Feedback, with Kuvo's version at its foot. After an update, What's New shows the release's highlights once.
 - The + at Projects opens Create project: name the project and add several source folders, all on one computer you pick (this one or another of yours).
 - A Work Queue item's chip in a conversation step no longer overlaps the step's own text.
@@ -16,6 +24,12 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Settings comes back as you left it: the Settings button and ⌘, reopen the settings you last had open (yours or a computer's), each page keeps its scroll, each computer keeps its own page, and the place survives a restart. Sidebars keep their scroll when you switch areas.
 - Reopening the app with another computer's bot open waits for that computer's bots instead of showing a different bot.
 - Use a reset on a usage card asks in place in the card, and Use Reset now uses it and shows what's left.
+- An agent signed in with two accounts shows one usage circle, like one with more: it follows the account closest to its limit, with the number of accounts beside it, and its card lists both.
+- Pictures shown in a conversation are drawn at their own shape and as large as the conversation allows, with no box or thin line around them; several in a row share its width, and stack when they'd get too small.
+- The last message in a conversation or group chat no longer hides under the message field until something else redraws the window.
+- Double-clicking a step's row near the end of a conversation no longer selects text in what it opens.
+- Starting a session in a folder that isn't one of your projects no longer adds that folder to Projects: the session shows in Chats, still working in that folder, and the side panel shows its files and changes. A session in a git worktree shows under the project of its repository. Projects that sessions added on their own for folders that are now gone are cleared once; their sessions move to Chats as they are. A bot can add a folder that's already there as a project, after you allow it.
+- Antigravity's plan limits are no longer read or shown: its usage circle and card are gone, and Kuvo no longer asks Google for them, since Google doesn't allow other programs to use an Antigravity sign-in that way. Antigravity conversations and its history in Insights stay.
 
 - Quieter marks: a small grey dot shows something new you haven't opened, a blue dot shows something waiting on you, with no counts. The open area's icon is filled in, Bots has a new icon, and the usage circles no longer carry dots.
 - Marks clear the moment you open what they're about, on any of your computers: a waiting mark shows only while a question or permission truly waits, an ask answered while Kuvo was away no longer lingers, a bot's own question counts under Bots only, and a bot's own scheduled check-ins with nothing for you no longer show as new.

@@ -176,8 +176,8 @@ pub enum UsageSample {
     UnmeasuredClaude,
     Failed,
     Stale,
-    /// The box's cards and rail (#952): Claude · Max on pace to run out, Claude · $20 used up,
-    /// Codex with two resets, and 20 Antigravity accounts behind one ring.
+    /// The box's cards and rail (#952): Claude's two accounts behind one ring (Max on pace to run
+    /// out, $20 used up), Codex with two resets, and 20 Antigravity accounts behind one ring.
     Cards,
     /// The same with four Antigravity accounts, Claude before its first reading, and Codex with no reset.
     CardsFew,
@@ -973,7 +973,10 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
         }
         row(&id, "antigravity", &format!("Antigravity · {name}"), name, "Pro", windows, card)
     };
+    // An agent's two or more accounts, one ring (as the box lays them out): the closest to its limit leads.
     let group = |labs: Vec<Value>| {
+        let key = labs[0]["service"].clone();
+        let title = labs[0]["card"]["title"].as_str().unwrap_or_default().split(" · ").next().unwrap_or_default().to_owned();
         let mut strip: Vec<&Value> = labs.iter().collect();
         strip.sort_by(|a, b| {
             let left = |row: &Value| row["card"]["left"].as_f64();
@@ -995,8 +998,8 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             json!({ "row": row["id"], "name": row["card"]["name"], "left": row["card"]["left"], "tone": row["card"]["tone"], "heading": heading })
         }).collect();
         let ring = strip.iter().find(|row| row["card"]["left"].is_number()).unwrap_or(&strip[0]);
-        json!({ "key": "antigravity", "rows": strip.iter().map(|row| row["id"].clone()).collect::<Vec<_>>(), "ring": ring["id"], "selected": selected["id"],
-            "title": "Antigravity", "dot": dot, "count": labs.len(), "summary": format!("{fine} of {} fine", labs.len()), "strip": marks })
+        json!({ "key": key, "rows": strip.iter().map(|row| row["id"].clone()).collect::<Vec<_>>(), "ring": ring["id"], "selected": selected["id"],
+            "title": title, "dot": dot, "count": labs.len(), "summary": format!("{fine} of {} fine", labs.len()), "strip": marks })
     };
     match sample {
         UsageSample::CardsFew => {
@@ -1043,7 +1046,7 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             for name in ["Lab 08", "Lab 13", "Lab 17"] {
                 labs.push(lab(name, 0.0, 0.0, None, false, true));
             }
-            let rail = json!([single(&max), single(&twenty), single(&codex), group(labs.clone())]);
+            let rail = json!([group(vec![max.clone(), twenty.clone()]), single(&codex), group(labs.clone())]);
             let mut rows = vec![max, twenty, codex];
             rows.extend(labs);
             (rows, rail)

@@ -19,7 +19,8 @@ use crate::workspace::Workspace;
 
 /// How tall it is.
 pub const HEIGHT: f32 = 44.;
-/// The room the window's own buttons take at its left (macOS's traffic lights).
+/// The room the window's own buttons take at its left (macOS's traffic lights; on Windows the
+/// app menu's button, `crate::chrome`).
 pub const LIGHTS: f32 = 76.;
 
 pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, cx: &mut Context<Workspace>) -> AnyElement {
@@ -105,19 +106,11 @@ pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, cx: &m
         Button::icon_only("bot-chat", IconName::Message, "Open bot chat").ghost().tooltip("Open bot chat")
             .on_click(move |_, _, cx| page.update(cx, |page, cx| page.act(crate::bots::Act::Chat, cx)))
     });
-    div()
-        .id("title-bar")
+    crate::chrome::mover(div().id("title-bar"))
         .flex()
         .flex_none()
         .items_center()
         .h(px(HEIGHT))
-        .on_mouse_down(MouseButton::Left, |event, window, _| {
-            if event.click_count == 1 {
-                window.start_window_move();
-            } else if event.click_count == 2 {
-                window.titlebar_double_click();
-            }
-        })
         .child(
             div()
                 .flex()
@@ -126,7 +119,11 @@ pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, cx: &m
                 .gap(divider_gap)
                 .when_some(edge, |zone, edge| zone.w(edge))
                 .h_full()
-                .pl(px(LIGHTS))
+                .map(|zone| match crate::chrome::menu_button() {
+                    // (Windows: the app menu's button in the same room.)
+                    Some(menu) => zone.child(div().flex_none().w(px(LIGHTS) - divider_gap).h_full().flex().items_center().child(menu)),
+                    None => zone.pl(px(LIGHTS)),
+                })
                 .child(group)
                 .when(edge.is_some(), |zone| zone.justify_between())
                 .child(divider),
@@ -159,6 +156,7 @@ pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, cx: &m
                 .children(open_bot_chat.map(buttons))
                 .children(panel_button.map(buttons)),
         )
+        .children(crate::chrome::window_buttons(HEIGHT))
         .into_any_element()
 }
 
@@ -264,7 +262,7 @@ fn session_more_menu(workspace: &Workspace, session: &str, cx: &Context<Workspac
 
 /// A press in here is its buttons', never the title bar's window move.
 fn buttons(child: impl IntoElement) -> impl IntoElement {
-    div().flex_none().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(child)
+    crate::chrome::control(div().flex_none().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(child))
 }
 
 /// The update chip's words: short, as the card's title names the computer.

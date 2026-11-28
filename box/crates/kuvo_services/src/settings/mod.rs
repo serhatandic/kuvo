@@ -1,5 +1,6 @@
 //! Settings pages are projections of the computer's own routes. Changes to a
 //! section run in order, against the revision of the affected row or form.
+mod activity;
 mod agents;
 mod archived;
 mod claude;
@@ -107,6 +108,8 @@ struct Settings {
     account: PathBuf,
     config_file: PathBuf,
     setup: SetupHandle,
+    /// The display settings the activity card's switches are kept with.
+    usage: crate::usage::settings::Service,
     vault: Arc<crate::vault::Resident>,
     peers: kuvo_peers::setup_lists::Reader,
     engine: kuvo_engine::Engine,
@@ -179,6 +182,10 @@ impl Settings {
                 | Section::Skills
         ) {
             files.push(self.config_file.clone());
+        }
+        if section == Section::Conversations {
+            // (The activity card's switches, kept here where this computer has no setup.)
+            files.push(self.usage.file().to_owned());
         }
         if section == Section::Agents {
             folders.push((self.account.join(".claude/agents"), false));
@@ -588,6 +595,7 @@ pub fn register(
     home: PathBuf,
     account: PathBuf,
     setup: SetupHandle,
+    usage: crate::usage::settings::Service,
     is_mac: bool,
     vault: Arc<crate::vault::Resident>,
     peers: kuvo_peers::setup_lists::Reader,
@@ -604,6 +612,7 @@ pub fn register(
         account,
         config_file,
         setup,
+        usage,
         vault,
         peers,
         engine,
@@ -637,7 +646,7 @@ pub fn register(
             let mut changed = ctx.settings.changed.subscribe();
             let mut files = FileSet::new(ctx.settings.watches.clone());
             let mut peer = matches!(section, Section::Archived | Section::Computer | Section::CustomAuto | Section::Vault).then(|| ctx.settings.peers.clone());
-            let mut setup = matches!(section, Section::Clock | Section::Archived | Section::Computer | Section::Mcp).then(|| ctx.settings.setup.clone());
+            let mut setup = matches!(section, Section::Clock | Section::Conversations | Section::Archived | Section::Computer | Section::Mcp).then(|| ctx.settings.setup.clone());
             let mut sessions = matches!(section, Section::Archived | Section::Worktrees).then(|| ctx.settings.sessions.clone());
             let mut engine = matches!(section, Section::Agents | Section::Computer | Section::Worktrees | Section::Mcp | Section::CustomAuto).then(|| ctx.settings.engine.states());
             let mut agent = matches!(section, Section::CustomAuto | Section::Agents).then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();

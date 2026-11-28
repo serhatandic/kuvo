@@ -219,14 +219,9 @@ pub fn picture(picture: &Picture, most_w: f32, most_h: f32, looks: &Looks, cx: &
                 .debug_selector(move || selector)
                 .w(px(w))
                 .h(px(h))
-                .rounded(radius::CARD)
-                .overflow_hidden()
-                .border_1()
-                .border_color(c.border)
                 .cursor_pointer()
                 .on_click(move |_, window, cx| open(&id, window, cx))
-                // (Rounded itself, inside its edge: a frame clips square, and its corners would show past the edge.)
-                .child(img(thumb.clone()).size_full().rounded(radius::CARD - px(1.)).object_fit(ObjectFit::Contain))
+                .child(drawn(thumb.clone()))
                 .into_any_element()
         }
         read => {
@@ -275,10 +270,95 @@ pub fn picture(picture: &Picture, most_w: f32, most_h: f32, looks: &Looks, cx: &
         .into_any_element()
 }
 
-/// Several pictures in a row that wraps, as 0.7 drew them: one large, several smaller.
+/// A picture's own corners: light, with nothing around it (no frame, so no edge shows past it).
+const CORNERS: gpui::Pixels = radius::NAV;
+/// How tall a picture in the flow is drawn at most: one alone, and each of several in a row.
+const TALLEST: (f32, f32) = (480., 320.);
+/// How short one of several in a row may get before the row stacks it under the others, and how
+/// narrow.
+const SHORTEST: f32 = 110.;
+const NARROWEST: f32 = 130.;
+
+/// A picture drawn whole, filling what holds it (shaped as the picture is), its corners rounded.
+fn drawn(thumb: Arc<Image>) -> AnyElement {
+    img(thumb).size_full().rounded(CORNERS).object_fit(ObjectFit::Cover).into_any_element()
+}
+
+/// A read picture in the flow, shaped as it is and as wide as the room allows; a click opens it.
+pub fn in_flow(id: &str, thumb: Arc<Image>, width: u32, height: u32, open: impl Fn(&mut Window, &mut App) + 'static) -> Flowed {
+    let selector = format!("picture-{id}");
+    let body = div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector)
+        .w_full()
+        .aspect_ratio(width as f32 / height as f32)
+        .cursor_pointer()
+        .on_click(move |_, window, cx| open(window, cx))
+        .child(drawn(thumb))
+        .into_any_element();
+    Flowed { key: id.to_owned(), shape: Shape::Picture { width, height }, body, caption: None }
+}
+
+/// How a piece of the flow takes its room.
+pub enum Shape {
+    /// A picture: its width shared with the others in its row by its shape, so they're all as tall.
+    Picture { width: u32, height: u32 },
+    /// A tile of its own fixed width (one being read, or one that can't be shown).
+    Tile { width: f32 },
+}
+
+/// A piece of a row of pictures: what draws it, its shape, and its caption under it.
+pub struct Flowed {
+    /// Its picture's id (its caption's selector).
+    pub key: String,
+    pub shape: Shape,
+    pub body: AnyElement,
+    pub caption: Option<String>,
+}
+
+/// Pictures in the conversation's flow, each drawn at its own shape with nothing around it: one as
+/// large as the conversation's width allows (never larger than it is, nor taller than `TALLEST`),
+/// several sharing a row's width by their shapes so they're as tall as each other, stacking onto
+/// another row where they'd get too small to read. Each caption sits just under its picture.
+pub fn flow(list: Vec<Flowed>, cx: &App) -> AnyElement {
+    let c = &cx.theme().colors;
+    let tallest = if list.len() == 1 { TALLEST.0 } else { TALLEST.1 };
+    div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_start()
+        .gap(space::S3)
+        .children(list.into_iter().map(|each| {
+            let piece = div().flex().flex_col().gap(space::S1);
+            let piece = match each.shape {
+                Shape::Picture { width, height } => {
+                    let shape = width as f32 / height as f32;
+                    let most = (width as f32).min(tallest * shape);
+                    piece.flex_basis(px(0.)).flex_grow(shape).min_w(px((shape * SHORTEST).max(NARROWEST).min(most))).max_w(px(most))
+                }
+                Shape::Tile { width } => piece.flex_none().w(px(width)),
+            };
+            let selector = format!("shown-caption-{}", each.key);
+            piece.child(each.body).children(each.caption.map(|caption| div().debug_selector(move || selector).text_ui(TypeSize::Small).text_color(c.text_muted).child(caption)))
+        }))
+        .into_any_element()
+}
+
+/// Pictures an agent made or took, in the flow: each read one at its own shape, the others as
+/// `picture` draws them while they're read or where they can't be.
 pub fn pictures(list: &[Picture], one: (f32, f32), many: (f32, f32), looks: &Looks, cx: &App) -> AnyElement {
     let (most_w, most_h) = if list.len() == 1 { one } else { many };
-    div().flex().flex_wrap().gap(space::S2).children(list.iter().map(|each| picture(each, most_w, most_h, looks, cx))).into_any_element()
+    let pieces = list.iter().map(|each| match looks.read.get(each.id.as_str()) {
+        Some(Read::Shown { thumb, width, height, .. }) => {
+            let (id, open) = (each.id.clone(), looks.open.clone());
+            let mut piece = in_flow(&each.id, thumb.clone(), *width, *height, move |window, cx| open(&id, window, cx));
+            piece.caption = each.caption.clone();
+            piece
+        }
+        _ => Flowed { key: each.id.clone(), shape: Shape::Tile { width: most_w.min(240.) }, body: picture(each, most_w, most_h, looks, cx), caption: None },
+    });
+    flow(pieces.collect(), cx)
 }
 
 /// The pictures written in a step's words (`![alt](url)`), block `n` of step `step`, that can be
@@ -324,7 +404,7 @@ pub fn words_pictures(step: &str, n: usize, text: &str, most: (f32, f32), looks:
                 .cursor_pointer()
                 .child(Icon::new(IconName::Image).size(IconSize::Nav).color(c.accent))
                 .child(words)
-                .on_click(move |_, _, cx| cx.open_url(&address))
+                .on_click(move |_, _, cx| kuvo_ui::links::open(&address, kuvo_ui::links::Place::Conversation, cx))
                 .into_any_element();
         }
         div().text_color(c.text_muted).child(words).into_any_element()

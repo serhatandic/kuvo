@@ -61,6 +61,8 @@ pub struct Settings {
     when: BTreeMap<String, String>,
     /// Sections a test added to `kuvo/settings`: each one's line there, and its page.
     more_sections: Vec<(Value, Value)>,
+    /// The activity card's switches chosen (Conversations, "Activity Card"), by section id.
+    pub activity_card: BTreeMap<String, bool>,
     /// Its sections can't be read now (`503`).
     pub pages_down: bool,
     /// How this computer stands (`kuvo/settings/computer`).
@@ -286,6 +288,7 @@ impl Default for Settings {
             zone: None,
             when: BTreeMap::new(),
             more_sections: Vec::new(),
+            activity_card: BTreeMap::new(),
             pages_down: false,
             computer: Computer::default(),
             mcp: mcp::Mcp::default(),

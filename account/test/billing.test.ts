@@ -1,0 +1,304 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  buy,
+  call,
+  checkoutIdOf,
+  clock,
+  creem,
+  DAY,
+  db,
+  deliver,
+  hold,
+  HOUR,
+  mail,
+  matches,
+  minuteJob,
+  overview,
+  pay,
+  PRODUCT_IDS,
+  setCapacity,
+  sign,
+  signIn,
+  useService,
+} from "./http.ts";
+import { sample } from "./fake-creem.ts";
+
+useService();
+
+const subscriptions = async (token: string) => (await call("GET", "/v1/subscriptions", { token })).json.subscriptions as any[];
+const sandboxOf = async (token: string, subscriptionId: string) => (await subscriptions(token)).find((s) => s.id === subscriptionId)?.sandbox;
+const sandboxRows = () => db().all<{ id: string; state: string }>("SELECT id, state FROM sandboxes");
+
+describe("Creem webhooks", () => {
+  it("webhook signature rejected: a wrong, missing or other-secret signature changes nothing", async () => {
+    await setCapacity(4);
+    const token = await signIn("ada@example.com");
+    const held = await hold(token, "pro");
+    const paid = creem().pay(checkoutIdOf(held.json.checkoutUrl));
+    const body = JSON.stringify(paid.events[0]);
+    for (const signature of [undefined, "", "0".repeat(64), sign(body, "whsec_someone_else_0123456789abcdef0123456789"), sign(`${body} `)]) {
+      const answer = await call("POST", "/v1/webhooks/creem", { rawBody: body, headers: signature === undefined ? {} : { "creem-signature": signature } });
+      assert.equal(answer.status, 401);
+      assert.equal(answer.json.error, "bad_signature");
+    }
+    assert.deepEqual(sandboxRows(), []);
+    // Nothing was read back from Creem for a forged event.
+    assert.equal(creem().calls.filter((c) => c.method === "GET").length, 0);
+  });
+
+  it("a repeated event is ignored, and the sale recorded once", async () => {
+    await setCapacity(4);
+    const token = await signIn("bea@example.com");
+    const held = await hold(token, "pro");
+    const paid = creem().pay(checkoutIdOf(held.json.checkoutUrl));
+    const completed = paid.events[0]!;
+    assert.equal((await deliver(completed)).json.outcome, "applied");
+    // Creem retries keep the event id: ignored, without asking Creem again.
+    const reads = creem().calls.length;
+    assert.equal((await deliver(completed)).json.outcome, "repeat");
+    assert.equal(creem().calls.length, reads);
+    // The other events of the same payment (new ids) find the sale already made.
+    for (const event of paid.events.slice(1)) assert.equal((await deliver(event)).status, 200);
+    // Even two deliveries at the same moment make one sandbox.
+    const again = { ...creem().renew(paid.subscriptionId) };
+    await Promise.all([deliver(again), deliver(again)]);
+    assert.equal(sandboxRows().length, 1);
+    matches(await overview(), { liveUnits: 2, heldUnits: 0, salesByPlan: { pro: { monthly: 1 } } });
+    const [sub] = await subscriptions(token);
+    matches(sub, { id: paid.subscriptionId, kind: "sandbox", status: "active", billing: "monthly", sandbox: { plan: "pro", state: "live", overCapacity: false } });
+  });
+
+  it("an event's own body is never trusted: the state is read back from Creem", async () => {
+    await setCapacity(4);
+    const token = await signIn("cyd@example.com");
+    const { subscriptionId } = await buy(token, "starter");
+    // A genuine, signed event saying "canceled" while Creem itself still says active changes nothing.
+    const stale = sample("subscription.canceled");
+    stale.id = "evt_stale_cancel";
+    stale.object.id = subscriptionId;
+    assert.equal((await deliver(stale)).status, 200);
+    matches(await sandboxOf(token, subscriptionId), { state: "live" });
+    // A subscription Creem doesn't know: answered 503, so Creem tries again later.
+    const unknown = sample("subscription.paid");
+    assert.equal((await deliver(unknown)).status, 503);
+    // One Creem knows but that isn't ours (another product, no checkout of ours): accepted, left alone.
+    const foreign = creem().pay(creem().checkouts.keys().next().value!);
+    creem().sub(foreign.subscriptionId).productId = "prod_someone_elses";
+    creem().sub(foreign.subscriptionId).metadata = {};
+    const answer = await deliver(creem().renew(foreign.subscriptionId));
+    assert.equal(answer.status, 200);
+    assert.equal((await subscriptions(token)).length, 1);
+  });
+
+  it("events that change nothing on their own (expired, refund) are read back and leave a live sandbox live", async () => {
+    await setCapacity(4);
+    const token = await signIn("eli@example.com");
+    const { subscriptionId } = await buy(token, "starter");
+    for (const type of ["subscription.expired", "refund.created"]) {
+      const event = sample(type);
+      event.id = `evt_${type}`;
+      if (type === "refund.created") event.object.subscription.id = subscriptionId;
+      else event.object.id = subscriptionId;
+      const answer = await deliver(event);
+      assert.equal(answer.status, 200, answer.text);
+      assert.equal(answer.json.outcome, "applied");
+    }
+    matches((await subscriptions(token))[0], { status: "active", sandbox: { state: "live" } });
+  });
+
+  it("over-capacity sale still served and flagged", async () => {
+    await setCapacity(2);
+    const [ana, ben] = [await signIn("ana@example.com"), await signIn("ben@example.com")];
+    const late = await hold(ana, "pro");
+    clock.advance(61 * 60_000);
+    await minuteJob();
+    // Ben takes the room the expired hold left; then Ana's payment lands.
+    await buy(ben, "pro");
+    const sub = await pay(late.json.checkoutUrl);
+    matches(await sandboxOf(ana, sub), { state: "live", overCapacity: true });
+    matches(await overview(), { liveUnits: 4, capacityUnits: 2, overCapacity: true, overCapacitySales: 1 });
+  });
+
+  it("a missed webhook is caught up by the minute job once the period ends", async () => {
+    await setCapacity(4);
+    const token = await signIn("dot@example.com");
+    const { subscriptionId } = await buy(token, "starter");
+    // Creem cancels at the end of the period, but its webhooks never arrive.
+    creem().setStatus(subscriptionId, "canceled");
+    clock.advance(30 * DAY + 2 * HOUR);
+    await minuteJob();
+    matches(await sandboxOf(token, subscriptionId), { state: "ended" });
+    matches((await subscriptions(token))[0], { status: "canceled" });
+  });
+});
+
+describe("the lifecycle of a sandbox's plan", () => {
+  it("renewals move the paid period on; a failed payment keeps it running and mails a portal link", async () => {
+    await setCapacity(4);
+    const token = await signIn("eve@example.com");
+    const { subscriptionId } = await buy(token, "starter");
+    const firstEnd = (await subscriptions(token))[0].periodEnd;
+    clock.advance(30 * DAY);
+    await deliver(creem().renew(subscriptionId));
+    const renewed = (await subscriptions(token))[0];
+    assert.equal(Date.parse(renewed.periodEnd) - Date.parse(firstEnd), 30 * DAY);
+
+    clock.advance(30 * DAY);
+    await deliver(creem().setStatus(subscriptionId, "past_due"));
+    matches((await subscriptions(token))[0], { status: "past_due", sandbox: { state: "live" } });
+    const failed = mail.to("eve@example.com").filter((m) => m.subject.startsWith("Payment failed"));
+    assert.equal(failed.length, 1);
+    assert.match(failed[0]!.text, /https:\/\/creem\.test\/portal\/cust_/);
+    // Creem's retries end: the plan ends and the sandbox stops (its data kept for the window).
+    await deliver(creem().setStatus(subscriptionId, "unpaid"));
+    matches((await subscriptions(token))[0], { status: "unpaid", sandbox: { state: "ended" } });
+    assert.equal(mail.to("eve@example.com").filter((m) => m.subject.startsWith("Your Kuvo Starter sandbox has ended")).length, 1);
+    matches(await overview(), { liveUnits: 0 });
+    // Paying within the window brings it back, outside the capacity check.
+    await setCapacity(0);
+    await deliver(creem().renew(subscriptionId));
+    matches((await subscriptions(token))[0], { status: "active", sandbox: { state: "live" } });
+  });
+
+  it("cancel runs to the end of the period", async () => {
+    await setCapacity(4);
+    const token = await signIn("fay@example.com");
+    const { subscriptionId } = await buy(token, "pro");
+    const cancelled = await call("POST", `/v1/subscriptions/${subscriptionId}/cancel`, { token });
+    assert.equal(cancelled.status, 200, cancelled.text);
+    matches(cancelled.json, { status: "scheduled_cancel", sandbox: { state: "live" } });
+    assert.deepEqual(creem().calls.find((c) => c.path.endsWith("/cancel"))?.body, { mode: "scheduled" });
+    // Creem's own event about it changes nothing more.
+    await deliver(creem().updated(subscriptionId));
+    clock.advance(30 * DAY - HOUR);
+    await minuteJob();
+    matches(await sandboxOf(token, subscriptionId), { state: "live" });
+    // The period ends: Creem cancels it and the sandbox stops.
+    clock.advance(HOUR);
+    await deliver(creem().setStatus(subscriptionId, "canceled"));
+    matches(await sandboxOf(token, subscriptionId), { state: "ended" });
+    // Someone else's subscription can't be cancelled.
+    const other = await signIn("gus@example.com");
+    assert.equal((await call("POST", `/v1/subscriptions/${subscriptionId}/cancel`, { token: other })).status, 404);
+  });
+
+  it("upgrade now, downgrade at renewal", async () => {
+    await setCapacity(10);
+    const token = await signIn("hal@example.com");
+    const { subscriptionId } = await buy(token, "starter");
+
+    // Up: at once, with the prorated difference charged now.
+    const up = await call("POST", `/v1/subscriptions/${subscriptionId}/change`, { token, body: { plan: "pro", billing: "monthly" } });
+    assert.equal(up.status, 200, up.text);
+    matches(up.json, { sandbox: { plan: "pro", pendingPlan: null } });
+    assert.deepEqual(creem().upgrades(), [{ subscriptionId, productId: PRODUCT_IDS.pro_monthly, behavior: "proration-charge-immediately" }]);
+    matches(await overview(), { liveUnits: 2 });
+
+    // Down: Creem bills the smaller plan from the next renewal (no refund); the sandbox keeps Pro until then.
+    const down = await call("POST", `/v1/subscriptions/${subscriptionId}/change`, { token, body: { plan: "starter", billing: "monthly" } });
+    matches(down.json, { sandbox: { plan: "pro", pendingPlan: "starter", pendingBilling: "monthly" } });
+    assert.equal(creem().upgrades()[1]!.behavior, "proration-none");
+    await deliver(creem().updated(subscriptionId));
+    clock.advance(29 * DAY);
+    await deliver(creem().updated(subscriptionId));
+    matches(await sandboxOf(token, subscriptionId), { plan: "pro", pendingPlan: "starter" });
+    matches(await overview(), { liveUnits: 2 });
+    clock.advance(DAY);
+    await deliver(creem().renew(subscriptionId));
+    matches(await sandboxOf(token, subscriptionId), { plan: "starter", pendingPlan: null });
+    matches(await overview(), { liveUnits: 1 });
+
+    // Monthly to yearly also waits for the renewal.
+    const yearly = await call("POST", `/v1/subscriptions/${subscriptionId}/change`, { token, body: { plan: "starter", billing: "yearly" } });
+    matches(yearly.json, { sandbox: { billing: "monthly", pendingBilling: "yearly" } });
+    clock.advance(30 * DAY);
+    await deliver(creem().renew(subscriptionId));
+    matches(await sandboxOf(token, subscriptionId), { billing: "yearly", pendingBilling: null });
+    assert.equal((await call("POST", `/v1/subscriptions/${subscriptionId}/change`, { token, body: { plan: "starter", billing: "yearly" } })).json.error, "same_plan");
+  });
+
+  it("an upgrade while a downgrade waits charges from the plan in use", async () => {
+    await setCapacity(10);
+    const token = await signIn("ida@example.com");
+    const { subscriptionId } = await buy(token, "pro");
+    await call("POST", `/v1/subscriptions/${subscriptionId}/change`, { token, body: { plan: "starter", billing: "monthly" } });
+    const up = await call("POST", `/v1/subscriptions/${subscriptionId}/change`, { token, body: { plan: "max", billing: "monthly" } });
+    matches(up.json, { sandbox: { plan: "max", pendingPlan: null } });
+    assert.deepEqual(
+      creem().upgrades().map((u) => [u.productId, u.behavior]),
+      [
+        [PRODUCT_IDS.starter_monthly, "proration-none"],
+        [PRODUCT_IDS.pro_monthly, "proration-none"],
+        [PRODUCT_IDS.max_monthly, "proration-charge-immediately"],
+      ],
+    );
+  });
+
+  it("a chargeback blocks buying, stops that sandbox at once and ends its billing", async () => {
+    await setCapacity(10);
+    const token = await signIn("jon@example.com");
+    const disputed = await buy(token, "starter");
+    clock.advance(2 * HOUR);
+    const kept = await buy(token, "starter");
+    const answer = await deliver(creem().dispute(disputed.subscriptionId));
+    assert.equal(answer.status, 200);
+    matches(await sandboxOf(token, disputed.subscriptionId), { state: "ended" });
+    assert.equal(db().get<{ ended_reason: string }>("SELECT ended_reason FROM sandboxes WHERE id = ?1", disputed.sandboxId)?.ended_reason, "chargeback");
+    assert.deepEqual(creem().calls.find((c) => c.path === `/v1/subscriptions/${disputed.subscriptionId}/cancel`)?.body, { mode: "immediate" });
+    // The other sandbox, paid separately, goes on; but nothing more can be bought.
+    matches(await sandboxOf(token, kept.subscriptionId), { state: "live" });
+    clock.advance(2 * HOUR);
+    const refused = await hold(token, "starter");
+    assert.equal(refused.status, 403);
+    assert.equal(refused.json.error, "account_blocked");
+    assert.equal((await call("POST", "/v1/licence/checkout", { token, body: { billing: "monthly" } })).json.error, "account_blocked");
+    // A later "paid" from Creem doesn't bring the disputed one back.
+    await deliver(creem().renew(disputed.subscriptionId));
+    matches(await sandboxOf(token, disputed.subscriptionId), { state: "ended" });
+    matches(await overview(), { chargebacks: 1 });
+  });
+
+  it("portal links come from Creem for the account's customer", async () => {
+    await setCapacity(4);
+    const token = await signIn("kim@example.com");
+    assert.equal((await call("POST", "/v1/billing/portal", { token })).json.error, "no_billing_account");
+    await buy(token, "starter");
+    const link = await call("POST", "/v1/billing/portal", { token });
+    assert.match(link.json.url, /^https:\/\/creem\.test\/portal\/cust_/);
+  });
+});
+
+describe("the work licence", () => {
+  it("the work licence bought, and included with Pro and Max", async () => {
+    await setCapacity(10);
+    const [lea, max, ned] = [await signIn("lea@example.com"), await signIn("max@example.com"), await signIn("ned@example.com")];
+    assert.deepEqual((await call("GET", "/v1/licence", { token: lea })).json, { active: false, via: null, subscriptionId: null });
+
+    // Bought on its own: $12 a month or $120 a year, no capacity needed.
+    await setCapacity(0);
+    const checkout = await call("POST", "/v1/licence/checkout", { token: lea, body: { billing: "yearly" } });
+    assert.equal(checkout.status, 201, checkout.text);
+    assert.equal(creem().checkouts.get(checkoutIdOf(checkout.json.checkoutUrl))?.productId, PRODUCT_IDS.licence_yearly);
+    const licence = await pay(checkout.json.checkoutUrl);
+    assert.deepEqual((await call("GET", "/v1/licence", { token: lea })).json, { active: true, via: "subscription", subscriptionId: licence });
+    matches((await subscriptions(lea))[0], { kind: "licence", billing: "yearly", status: "active", sandbox: null });
+    assert.equal((await call("POST", "/v1/licence/checkout", { token: lea, body: { billing: "monthly" } })).json.error, "licence_active");
+    matches(await overview(), { licences: { monthly: 0, yearly: 1 }, liveUnits: 0 });
+
+    // Included with Pro and Max, not with Starter.
+    await setCapacity(10);
+    const pro = await buy(max, "pro");
+    matches((await call("GET", "/v1/licence", { token: max })).json, { active: true, via: "plan", subscriptionId: pro.subscriptionId });
+    assert.equal((await call("POST", "/v1/licence/checkout", { token: max, body: { billing: "monthly" } })).json.error, "licence_active");
+    await buy(ned, "starter");
+    matches((await call("GET", "/v1/licence", { token: ned })).json, { active: false });
+
+    // A cancelled licence runs to its period's end.
+    await call("POST", `/v1/subscriptions/${licence}/cancel`, { token: lea });
+    matches((await call("GET", "/v1/licence", { token: lea })).json, { active: true });
+    clock.advance(366 * DAY);
+    await deliver(creem().setStatus(licence, "canceled"));
+    matches((await call("GET", "/v1/licence", { token: lea })).json, { active: false });
+  });
+});

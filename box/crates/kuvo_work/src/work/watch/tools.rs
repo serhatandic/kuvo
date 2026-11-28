@@ -9,8 +9,9 @@ use kuvo_engine::{BotEngine, NoteEdits};
 use serde_json::{Map, Value, json};
 
 use super::{
-    catchup::{asks_in, question_text, work_sessions},
+    catchup::{asks_in, work_sessions},
     lines::{describe_permission, folder_of},
+    question::Question,
     started_by,
     turns::{last_turn_end, past_summaries, reply_in, turn_in, work_outcome},
     works_for,
@@ -111,7 +112,8 @@ async fn asking_now(engine: &BotEngine, session: &str) -> Option<(String, String
     }
     let question = questions.first()?;
     let id = question["id"].as_str().unwrap_or_default().to_owned();
-    Some((id, format!("Asks: {}", question_text(question))))
+    let question = Question::of(question);
+    Some((id, format!("Asks: {}\n{}", question.whole(), question.how_to_answer())))
 }
 
 async fn last_messages(engine: &BotEngine, session: &str, limit: u32) -> Vec<Value> {
@@ -209,12 +211,26 @@ impl Work {
             _ if super::truthy(&data["time"]["idle"]) => "finished",
             _ => "idle",
         };
+        // As Kuvo knows it, not as its agent says: a stop at a usage limit, and what it left
+        // running (its turn's end is no finish while that goes on).
+        let limit = engine.limit_stop(id).await;
+        let left = super::background::Running::left_by(engine, id)
+            .await
+            .map(|left| left.words())
+            .unwrap_or_default();
+        // (At work with only what it left running: its turn is over.)
+        let in_turn = working.contains(id)
+            && (left.is_empty() || engine.running_ids().await.contains(id));
         let state = if asking.is_some() {
             "asking"
-        } else if working.contains(id) {
+        } else if in_turn {
             "working"
+        } else if limit.is_some() {
+            "limit"
         } else if at_rest {
             "stopped"
+        } else if !left.is_empty() && matches!(ended, "finished" | "idle") {
+            "waiting"
         } else {
             ended
         };
@@ -222,7 +238,7 @@ impl Work {
         let as_said = if before_stop { ended } else { state };
         let reply = match () {
             () if !replies || state == "working" => None,
-            () if matches!(as_said, "stopped" | "failed") => reply_of_last_turn(&page),
+            () if matches!(as_said, "stopped" | "failed" | "limit") => reply_of_last_turn(&page),
             () if read => reply_in(&page),
             () => reply_in(&last_messages(engine, id, 6).await),
         };
@@ -264,6 +280,12 @@ impl Work {
         if let Some((ask, what)) = asking {
             row.insert("asks".into(), json!(what));
             row.insert("askID".into(), json!(ask));
+        }
+        if let Some(limit) = limit {
+            row.insert("limit".into(), json!(limit));
+        }
+        if !left.is_empty() {
+            row.insert("leftRunning".into(), json!(left));
         }
         let started = &data["time"]["created"];
         row.insert(
@@ -445,23 +467,6 @@ pub enum Ask {
 /// The answers kept on a session, at most this many (the latest).
 const ANSWERS_KEPT: usize = 40;
 
-/// The question a form asks in one field, by that field's key; none for one of more parts.
-fn question_key(form: &Value) -> Option<&str> {
-    let shown = |field: &&Value| {
-        field["hidden"] != true && field["when"].as_array().is_none_or(Vec::is_empty)
-    };
-    let fields: Vec<&Value> = form["fields"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(shown)
-        .collect();
-    match fields.as_slice() {
-        [field] if field["type"] == "string" => field["key"].as_str(),
-        _ => None,
-    }
-}
-
 impl Work {
     /// What one of `lead`'s sessions asks that `args` answers, before anything's answered: or what
     /// to say where it can't be.
@@ -642,25 +647,30 @@ impl Work {
         let at = super::told::now();
         let (kept, answered) = match ask {
             Ask::Question(question) => {
-                let answer = text("answer");
-                let asked = question_text(&question);
-                if answer.is_empty() {
+                let asked = Question::of(&question);
+                let given = args.get("answer").filter(|given| match given {
+                    Value::String(words) => !words.trim().is_empty(),
+                    given => !given.is_null(),
+                });
+                let Some(given) = given else {
                     return refused(format!(
-                        "\"{title}\" asks: {asked} Answer it in words (answer)."
+                        "\"{title}\" asks: {}\n{}.",
+                        asked.whole(),
+                        asked.how_to_answer()
                     ));
-                }
-                let Some(key) = question_key(&question) else {
-                    return refused(format!(
-                        "\"{title}\"'s question has more than one part: tell the user, who answers it in the session."
-                    ));
+                };
+                let fields = match asked.answer(given) {
+                    Ok(fields) => fields,
+                    Err(why) => return refused(format!("Not answered: {why}")),
                 };
                 let asker = question["asker"].as_str().unwrap_or(id);
                 let form = question["id"].as_str().unwrap_or_default();
-                let body = json!({ "answer": { key: answer } });
+                let shown = asked.said(&fields);
+                let body = json!({ "answer": fields });
                 if let Err(error) = engine.answer(asker, form, body).await {
                     return refused(format!("Couldn't answer it: {}", error.0));
                 }
-                let kept = json!({ "ask": form, "what": format!("Asks: {asked}"), "decision": "answer", "reason": format!("{answer} ({reason})"), "by": by, "at": at });
+                let kept = json!({ "ask": form, "what": format!("Asks: {}", asked.summary()), "decision": "answer", "reason": format!("{shown} ({reason})"), "by": by, "at": at });
                 (kept, format!("Answered \"{title}\"."))
             }
             Ask::Permission(permission) => {

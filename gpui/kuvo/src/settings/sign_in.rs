@@ -314,7 +314,7 @@ impl SignIn {
                         this.copied = true;
                     }
                     if is_page(&attempt.url) {
-                        cx.open_url(&attempt.url);
+                        kuvo_ui::links::open(&attempt.url, kuvo_ui::links::Place::SignIn, cx);
                     }
                     // (One that ends on a code to paste: its field is there at once, focused.)
                     this.pasting = attempt.mode == "code" || attempt.paste_address;
@@ -388,7 +388,7 @@ impl SignIn {
         // A page that came after it started (an agent downloaded first): opened as it comes.
         if let Some(url) = status.url.as_ref().filter(|url| **url != attempt.url && is_page(url)) {
             attempt.url = url.clone();
-            cx.open_url(url);
+            kuvo_ui::links::open(url, kuvo_ui::links::Place::SignIn, cx);
         }
         if let Some(code) = status.user_code.as_ref().filter(|code| attempt.user_code.as_ref() != Some(*code)) {
             attempt.user_code = Some(code.clone());
@@ -824,7 +824,7 @@ impl SignIn {
             div()
                 .flex()
                 .ml(px(-8.))
-                .child(Button::new("sign-in-open", "Open the Page Again").ghost().size(ButtonSize::Small).icon_after(IconName::External).on_click(move |_, _, cx| cx.open_url(&url)))
+                .child(Button::new("sign-in-open", "Open the Page Again").ghost().size(ButtonSize::Small).icon_after(IconName::External).on_click(move |_, _, cx| kuvo_ui::links::open(&url, kuvo_ui::links::Place::SignIn, cx)))
                 .into_any_element(),
         );
         out
