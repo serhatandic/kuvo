@@ -255,6 +255,7 @@ impl Work {
         let refused = |text: String| Admission::Refused(Answer::refused(text));
         let (data, permission) = match self.ask_to_answer(engine, lead, args).await {
             Err(said) => return refused(said.text),
+            // (Ask First is about what a session does: what it asks to know is its bot's to answer.)
             Ok((_, Ask::Question(_))) => return Admission::Ready,
             Ok((data, Ask::Permission(permission))) => (data, permission),
         };

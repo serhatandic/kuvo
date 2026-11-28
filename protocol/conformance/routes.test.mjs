@@ -186,7 +186,8 @@ async function run(t, scenario, kind, features, opencode) {
     } else if (step.engineGot && !binary.typescript) {
       // (The Rust box has no engine: what it was to be sent is looked for where the conversation
       // keeps it, the coding agents' store.)
-      const wanted = filled(step.engineGot, vars);
+      // (`rust`: what the Rust box sends instead, where it differs by design, as said.)
+      const wanted = filled(step.rust?.engineGot ?? step.engineGot, vars);
       // (Whether it was queued or steered isn't kept with the message: it differs only for a
       // conversation at work, which the scenario's lead isn't.)
       if (wanted.json) delete wanted.json.delivery;

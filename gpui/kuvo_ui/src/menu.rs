@@ -370,7 +370,7 @@ impl Render for Menu {
                         // (A long detail gives way too, so neither pushes the other out of the menu.)
                         .children(entry.detail.clone().map(|d| div().min_w_0().max_w(gpui::relative(0.6)).truncate().text_color(c.text_faint).child(d)))
                         .children(entry.shortcut.clone().map(|k| {
-                            div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(k)
+                            div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(crate::button::keys_said(k))
                         }))
                         .into_any_element()
                 }

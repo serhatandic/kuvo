@@ -12,6 +12,7 @@ pub mod area;
 pub mod areas;
 pub mod ask_card;
 pub mod blocked;
+pub mod chrome;
 pub mod bot_face;
 pub mod bots;
 pub mod browser_view;
@@ -96,4 +97,43 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-l", ToggleAppearance, Some("Workspace")),
         KeyBinding::new("cmd-q", Quit, None),
     ]);
+    #[cfg(windows)]
+    command_as_control(cx);
+}
+
+/// Windows has no Command key: each ⌘ binding takes Ctrl in its place, and a Control binding of
+/// the Mac's on the same keys (a text field's Emacs moves) gives way to it.
+#[cfg(windows)]
+fn command_as_control(cx: &mut App) {
+    // (Its keys as they're written, with Ctrl for ⌘.)
+    let said = |binding: &KeyBinding| -> String {
+        let strokes = binding.keystrokes().iter().map(|stroke| {
+            let held = stroke.inner().modifiers;
+            let mut text = String::new();
+            for (down, name) in [(held.control || held.platform, "ctrl-"), (held.alt, "alt-"), (held.shift, "shift-"), (held.function, "fn-")] {
+                if down {
+                    text.push_str(name);
+                }
+            }
+            text + &stroke.inner().key
+        });
+        strokes.collect::<Vec<_>>().join(" ")
+    };
+    let keymap = cx.key_bindings();
+    let bindings: Vec<(String, bool, Box<dyn gpui::Action>, Option<std::rc::Rc<gpui::KeyBindingContextPredicate>>, Option<gpui::SharedString>)> = keymap
+        .borrow()
+        .bindings()
+        .map(|binding| {
+            let command = binding.keystrokes().iter().any(|stroke| stroke.inner().modifiers.platform);
+            (said(binding), command, binding.action().boxed_clone(), binding.predicate(), binding.action_input())
+        })
+        .collect();
+    let taken: std::collections::HashSet<String> = bindings.iter().filter(|binding| binding.1).map(|binding| binding.0.clone()).collect();
+    let rebound: Vec<KeyBinding> = bindings
+        .into_iter()
+        .filter(|(keys, command, ..)| *command || !taken.contains(keys))
+        .filter_map(|(keys, _, action, context, input)| KeyBinding::load(&keys, action, context, false, input, cx).ok())
+        .collect();
+    cx.clear_key_bindings();
+    cx.bind_keys(rebound);
 }

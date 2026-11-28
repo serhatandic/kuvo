@@ -2,12 +2,15 @@
 // under the capacity while sales aren't paused, decided in one SQL statement so buyers at the same
 // moment can't both take the last units.
 
+import { HOUR, iso } from "./clock.ts";
+import { productFor } from "./config.ts";
 import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError, parseErrorCode } from "./errors.ts";
-import { checkCheckoutSpike, listPauses, type PauseView } from "./pauses.ts";
-import { PLAN_IDS, PLANS, type Billing, type PlanId } from "./plans.ts";
+import { listPauses, type PauseView } from "./pauses.ts";
+import { LICENCE, PLAN_IDS, PLANS, type Billing, type PlanId } from "./plans.ts";
 import type { Signedin } from "./sessions.ts";
+import { activeAlerts, listFlags, type AlertView, type FlagView } from "./spikes.ts";
 import { notifyWaitlist, waitlistCounts } from "./waitlist.ts";
 
 export const HOLD_RULES = {
@@ -32,11 +35,11 @@ export interface SalesState {
   paused: boolean;
 }
 
-export async function salesState(deps: Deps): Promise<SalesState> {
-  const row = await deps.db
-    .prepare(`SELECT ${CAPACITY} AS capacity, ${LIVE_UNITS} AS live, ${heldUnits("?1")} AS held, ${PAUSED} AS paused`)
-    .bind(deps.clock.now())
-    .first<{ capacity: number; live: number; held: number; paused: number }>();
+export function salesState(deps: Deps): SalesState {
+  const row = deps.db.get<{ capacity: number; live: number; held: number; paused: number }>(
+    `SELECT ${CAPACITY} AS capacity, ${LIVE_UNITS} AS live, ${heldUnits("?1")} AS held, ${PAUSED} AS paused`,
+    deps.clock.now(),
+  );
   if (!row) throw new Error("sales_settings has no row");
   return {
     capacityUnits: row.capacity,
@@ -52,7 +55,7 @@ export function planFits(state: SalesState, plan: PlanId): boolean {
 }
 
 export async function setCapacity(deps: Deps, units: number): Promise<void> {
-  await deps.db.prepare("UPDATE sales_settings SET capacity_units = ?1 WHERE id = 1").bind(units).run();
+  deps.db.run("UPDATE sales_settings SET capacity_units = ?1 WHERE id = 1", units);
   await notifyWaitlist(deps);
 }
 
@@ -64,13 +67,21 @@ export interface HoldView {
   expiresAt: string;
 }
 
+/** Refusals of anything bought (sandbox or licence) that come from the account itself. ?2 the account, ?1 now, ?5 the IP's hash. */
+const BUYER_REFUSAL = `
+      WHEN (SELECT blocked_at FROM accounts WHERE id = ?2) IS NOT NULL THEN 'account_blocked'
+      WHEN EXISTS (SELECT 1 FROM flags WHERE ended_at IS NULL AND expires_at > ?1
+                   AND ((subject_kind = 'account' AND subject = ?2) OR (subject_kind = 'ip' AND subject = ?5)))
+        THEN 'flagged'`;
+
 /**
  * Why a hold would be refused right now, or NULL when it may be taken. ?1 now, ?2 the account,
- * ?3 the plan's units, ?4 an hour ago. The insert and the explanation both run exactly this.
+ * ?3 the plan's units, ?4 an hour ago, ?5 the buyer's IP hash. The insert and the explanation both run exactly this.
  */
 const HOLD_VERDICT = `
   WITH verdict AS (
     SELECT CASE
+      ${BUYER_REFUSAL}
       WHEN ${PAUSED} THEN 'sales_paused'
       WHEN (SELECT COUNT(*) FROM holds WHERE account_id = ?2 AND ${openHold("?1")}) >= ${HOLD_RULES.openPerAccount}
         THEN 'hold_open'
@@ -82,49 +93,55 @@ const HOLD_VERDICT = `
     END AS refusal
   )`;
 
-export async function createHold(deps: Deps, who: Signedin, plan: PlanId, billing: Billing): Promise<HoldView> {
+export function createHold(deps: Deps, who: Signedin, plan: PlanId, billing: Billing, ipHash: string): HoldView {
   const { units } = PLANS[plan];
-  // Room can open between a refused insert and its explanation; then the insert is simply tried again.
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const now = deps.clock.now();
-    const verdictParams = [now, who.accountId, units, now - 60 * 60_000] as const;
-    const hold = await deps.db
-      .prepare(
-        `${HOLD_VERDICT}
-         INSERT INTO holds (id, account_id, plan, billing, units, created_at, expires_at)
-         SELECT ?5, ?2, ?6, ?7, ?3, ?1, ?8 FROM verdict WHERE refusal IS NULL
-         RETURNING id, expires_at`,
-      )
-      .bind(...verdictParams, randomId("hld"), plan, billing, now + HOLD_RULES.lifetimeMs)
-      .first<{ id: string; expires_at: number }>();
-    if (hold) {
-      await checkCheckoutSpike(deps);
-      return { id: hold.id, plan, billing, units, expiresAt: new Date(hold.expires_at).toISOString() };
-    }
-    const why = await deps.db
-      .prepare(`${HOLD_VERDICT} SELECT refusal FROM verdict`)
-      .bind(...verdictParams)
-      .first<{ refusal: string | null }>();
-    if (why?.refusal) throw new ApiError(parseErrorCode(why.refusal));
-  }
-  throw new Error("a hold was refused three times without a reason");
+  const now = deps.clock.now();
+  const verdictParams = [now, who.accountId, units, now - HOUR, ipHash] as const;
+  // Deciding and inserting are one statement; its explanation runs in the same transaction, so it
+  // sees the state the refusal saw.
+  return deps.db.transaction(() => {
+    const hold = deps.db.get<{ id: string; expires_at: number }>(
+      `${HOLD_VERDICT}
+       INSERT INTO holds (id, account_id, plan, billing, units, created_at, expires_at)
+       SELECT ?6, ?2, ?7, ?8, ?3, ?1, ?9 FROM verdict WHERE refusal IS NULL
+       RETURNING id, expires_at`,
+      ...verdictParams,
+      randomId("hld"),
+      plan,
+      billing,
+      now + HOLD_RULES.lifetimeMs,
+    );
+    if (hold) return { id: hold.id, plan, billing, units, expiresAt: iso(hold.expires_at) };
+    const why = deps.db.get<{ refusal: string | null }>(`${HOLD_VERDICT} SELECT refusal FROM verdict`, ...verdictParams);
+    if (!why?.refusal) throw new Error("a hold was refused without a reason");
+    throw new ApiError(parseErrorCode(why.refusal));
+  });
+}
+
+/** Why the account can't buy anything right now (a licence has no capacity, only these). */
+export function buyerRefusal(deps: Deps, accountId: string, ipHash: string): void {
+  const why = deps.db.get<{ refusal: string | null }>(
+    `SELECT CASE ${BUYER_REFUSAL} END AS refusal`,
+    deps.clock.now(),
+    accountId,
+    null,
+    null,
+    ipHash,
+  );
+  if (why?.refusal) throw new ApiError(parseErrorCode(why.refusal));
 }
 
 /** The buyer cancels in the app: the units are free at once. */
 export async function releaseHold(deps: Deps, who: Signedin, holdId: string): Promise<void> {
   const now = deps.clock.now();
-  const released = await deps.db
-    .prepare(
-      `UPDATE holds SET state = 'released', ended_at = ?1
-       WHERE id = ?2 AND account_id = ?3 AND ${openHold("?1")} RETURNING id`,
-    )
-    .bind(now, holdId, who.accountId)
-    .first();
-  if (!released) {
-    const mine = await deps.db
-      .prepare("SELECT 1 FROM holds WHERE id = ?1 AND account_id = ?2")
-      .bind(holdId, who.accountId)
-      .first();
+  const released = deps.db.run(
+    `UPDATE holds SET state = 'released', ended_at = ?1 WHERE id = ?2 AND account_id = ?3 AND ${openHold("?1")}`,
+    now,
+    holdId,
+    who.accountId,
+  );
+  if (released === 0) {
+    const mine = deps.db.get("SELECT 1 FROM holds WHERE id = ?1 AND account_id = ?2", holdId, who.accountId);
     throw new ApiError(mine ? "hold_ended" : "not_found");
   }
   await notifyWaitlist(deps);
@@ -132,12 +149,12 @@ export async function releaseHold(deps: Deps, who: Signedin, holdId: string): Pr
 
 /** Every minute: holds that ran out are marked so, and the waitlist hears of the room. */
 export async function expireHolds(deps: Deps): Promise<number> {
-  const { meta } = await deps.db
-    .prepare("UPDATE holds SET state = 'expired', ended_at = expires_at WHERE state = 'open' AND expires_at <= ?1")
-    .bind(deps.clock.now())
-    .run();
-  if (meta.changes > 0) await notifyWaitlist(deps);
-  return meta.changes;
+  const changed = deps.db.run(
+    "UPDATE holds SET state = 'expired', ended_at = expires_at WHERE state = 'open' AND expires_at <= ?1",
+    deps.clock.now(),
+  );
+  if (changed > 0) await notifyWaitlist(deps);
+  return changed;
 }
 
 export interface Sale {
@@ -147,43 +164,50 @@ export interface Sale {
 }
 
 /**
- * The seam slice 3 calls once a payment is confirmed: the hold becomes a live sandbox. It never
- * goes through the capacity check (a payment always gets its sandbox) and is safe to repeat.
+ * Once a payment is confirmed: the hold becomes a live sandbox. It never goes through the capacity
+ * check (a payment always gets its sandbox) and is safe to repeat.
  */
-export async function recordSale(deps: Deps, holdId: string): Promise<Sale> {
+export function recordSale(deps: Deps, holdId: string): Sale {
   const now = deps.clock.now();
-  const [inserted] = await deps.db.batch<{ id: string; over_capacity: number }>([
-    deps.db
-      .prepare(
-        `INSERT INTO sandboxes (id, account_id, hold_id, plan, billing, units, state, over_capacity, created_at)
-         SELECT ?1, h.account_id, h.id, h.plan, h.billing, h.units, 'live',
-           CASE WHEN h.state = 'open' AND h.expires_at > ?3 THEN 0
-                WHEN ${LIVE_UNITS} + ${heldUnits("?3")} + h.units > ${CAPACITY} THEN 1
-                ELSE 0 END,
-           ?3
-         FROM holds h WHERE h.id = ?2 AND h.state <> 'sold'
-         RETURNING id, over_capacity`,
-      )
-      .bind(randomId("sbx"), holdId, now),
-    deps.db.prepare("UPDATE holds SET state = 'sold', ended_at = ?2 WHERE id = ?1 AND state <> 'sold'").bind(holdId, now),
-  ]);
-  const made = inserted?.results[0];
-  if (made) return { sandboxId: made.id, overCapacity: made.over_capacity === 1 };
-  const earlier = await deps.db
-    .prepare("SELECT id, over_capacity FROM sandboxes WHERE hold_id = ?1")
-    .bind(holdId)
-    .first<{ id: string; over_capacity: number }>();
-  if (!earlier) throw new ApiError("not_found");
-  return { sandboxId: earlier.id, overCapacity: earlier.over_capacity === 1 };
+  return deps.db.transaction(() => {
+    const made = deps.db.get<{ id: string; over_capacity: number }>(
+      `INSERT INTO sandboxes (id, account_id, hold_id, plan, billing, units, state, over_capacity, created_at)
+       SELECT ?1, h.account_id, h.id, h.plan, h.billing, h.units, 'live',
+         CASE WHEN h.state = 'open' AND h.expires_at > ?3 THEN 0
+              WHEN ${LIVE_UNITS} + ${heldUnits("?3")} + h.units > ${CAPACITY} THEN 1
+              ELSE 0 END,
+         ?3
+       FROM holds h WHERE h.id = ?2 AND h.state <> 'sold'
+       RETURNING id, over_capacity`,
+      randomId("sbx"),
+      holdId,
+      now,
+    );
+    if (made) {
+      deps.db.run("UPDATE holds SET state = 'sold', ended_at = ?2 WHERE id = ?1", holdId, now);
+      return { sandboxId: made.id, overCapacity: made.over_capacity === 1 };
+    }
+    const earlier = deps.db.get<{ id: string; over_capacity: number }>(
+      "SELECT id, over_capacity FROM sandboxes WHERE hold_id = ?1",
+      holdId,
+    );
+    if (!earlier) throw new ApiError("not_found");
+    return { sandboxId: earlier.id, overCapacity: earlier.over_capacity === 1 };
+  });
 }
 
-/** The seam slices 3–4 call when a sandbox is deleted: its units free up. */
-export async function endSandbox(deps: Deps, sandboxId: string): Promise<void> {
-  const { meta } = await deps.db
-    .prepare("UPDATE sandboxes SET state = 'ended', ended_at = ?1 WHERE id = ?2 AND state = 'live'")
-    .bind(deps.clock.now(), sandboxId)
-    .run();
-  if (meta.changes > 0) await notifyWaitlist(deps);
+export type EndReason = "plan_ended" | "chargeback";
+
+/** A sandbox stops for good (its plan ended, or a chargeback): its units free up. True if it was live. */
+export function endSandbox(deps: Deps, sandboxId: string, reason: EndReason = "plan_ended"): boolean {
+  return (
+    deps.db.run(
+      "UPDATE sandboxes SET state = 'ended', ended_at = ?1, ended_reason = ?3 WHERE id = ?2 AND state = 'live'",
+      deps.clock.now(),
+      sandboxId,
+      reason,
+    ) > 0
+  );
 }
 
 export interface Availability {
@@ -196,12 +220,14 @@ export interface Availability {
     monthlyCents: number;
     yearlyCents: number;
     available: boolean;
+    includesLicence: boolean;
   }[];
+  licence: { name: string; currency: "USD"; monthlyCents: number; yearlyCents: number };
 }
 
 /** What the app and the website show: prices, and which plans fit now. No unit counts leave the service. */
-export async function availability(deps: Deps): Promise<Availability> {
-  const state = await salesState(deps);
+export function availability(deps: Deps): Availability {
+  const state = salesState(deps);
   return {
     sales: state.paused ? "paused" : "open",
     plans: PLAN_IDS.map((id) => {
@@ -214,8 +240,10 @@ export async function availability(deps: Deps): Promise<Availability> {
         monthlyCents: plan.cents.monthly,
         yearlyCents: plan.cents.yearly,
         available: planFits(state, id),
+        includesLicence: plan.includesLicence,
       };
     }),
+    licence: { name: LICENCE.name, currency: "USD", monthlyCents: LICENCE.cents.monthly, yearlyCents: LICENCE.cents.yearly },
   };
 }
 
@@ -224,28 +252,33 @@ export interface Overview extends SalesState {
   overCapacity: boolean;
   overCapacitySales: number;
   salesByPlan: Record<PlanId, Record<Billing, number>>;
-  waitlist: { waiting: number; notified: number };
+  licences: Record<Billing, number>;
+  chargebacks: number;
+  waitlist: { waiting: number; unconfirmed: number; notified: number };
   pauses: PauseView[];
+  flags: FlagView[];
+  alerts: AlertView[];
 }
 
 /** The admin's numbers. */
-export async function overview(deps: Deps): Promise<Overview> {
-  const [state, sales, waitlist, pauses] = await Promise.all([
-    salesState(deps),
-    deps.db
-      .prepare(
-        `SELECT plan, billing, COUNT(*) AS n, SUM(over_capacity) AS over FROM sandboxes
-         WHERE state = 'live' GROUP BY plan, billing`,
-      )
-      .all<{ plan: PlanId; billing: Billing; n: number; over: number }>(),
-    waitlistCounts(deps),
-    listPauses(deps),
-  ]);
+export function overview(deps: Deps): Overview {
+  const state = salesState(deps);
   const salesByPlan = Object.fromEntries(PLAN_IDS.map((id) => [id, { monthly: 0, yearly: 0 }])) as Overview["salesByPlan"];
   let overCapacitySales = 0;
-  for (const row of sales.results) {
+  const sold = deps.db.all<{ plan: PlanId; billing: Billing; n: number; over: number }>(
+    `SELECT plan, billing, COUNT(*) AS n, SUM(over_capacity) AS over FROM sandboxes
+     WHERE state = 'live' GROUP BY plan, billing`,
+  );
+  for (const row of sold) {
     salesByPlan[row.plan][row.billing] = row.n;
     overCapacitySales += row.over;
+  }
+  const licences: Record<Billing, number> = { monthly: 0, yearly: 0 };
+  for (const row of deps.db.all<{ product_id: string }>(
+    "SELECT product_id FROM subscriptions WHERE kind = 'licence' AND status <> 'canceled'",
+  )) {
+    const product = productFor(deps.config, row.product_id);
+    if (product) licences[product.billing]++;
   }
   const usedUnits = state.liveUnits + state.heldUnits;
   return {
@@ -254,7 +287,11 @@ export async function overview(deps: Deps): Promise<Overview> {
     overCapacity: usedUnits > state.capacityUnits,
     overCapacitySales,
     salesByPlan,
-    waitlist,
-    pauses,
+    licences,
+    chargebacks: deps.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM disputes")?.n ?? 0,
+    waitlist: waitlistCounts(deps),
+    pauses: listPauses(deps),
+    flags: listFlags(deps),
+    alerts: activeAlerts(deps),
   };
 }
