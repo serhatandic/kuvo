@@ -221,14 +221,10 @@ impl Candidate {
     ) -> io::Result<Vec<u8>> {
         let (home, key, reference) = (home.clone(), key.to_owned(), self.local()?);
         let held = tokio::task::spawn_blocking(move || {
-            let held =
-                HeldPack::find(&home, &key, &reference.version, Some(&reference.sha256)).ok()??;
-            let mut bytes = Vec::with_capacity(held.size);
-            held.file
-                .take(staging::MAX_PACK + 1)
-                .read_to_end(&mut bytes)
-                .ok()?;
-            reference.matches_bytes(&bytes).then_some(bytes)
+            HeldPack::find(&home, &key, &reference.version, Some(&reference.sha256))
+                .ok()??
+                .into_verified_bytes()
+                .ok()
         })
         .await
         .map_err(io::Error::other)?;
@@ -564,7 +560,7 @@ impl HeldPack {
         .await?;
         tokio::task::spawn_blocking(move || {
             if !reference.matches_bytes(&bytes) {
-                return Err(io::Error::other("The pack isn't what the release says."));
+                return Err(not_as_signed());
             }
             files::write_secret(&path, &bytes)?;
             let file = File::open(path)?;
@@ -581,6 +577,20 @@ impl HeldPack {
         .map_err(io::Error::other)?
     }
 
+    /// The whole pack, once it matches its signed manifest.
+    pub fn into_verified_bytes(mut self) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::with_capacity(self.size);
+        self.file.seek(SeekFrom::Start(0))?;
+        self.file
+            .take(staging::MAX_PACK + 1)
+            .read_to_end(&mut bytes)?;
+        if self.reference.matches_bytes(&bytes) {
+            Ok(bytes)
+        } else {
+            Err(not_as_signed())
+        }
+    }
+
     pub fn part(&mut self, index: usize) -> io::Result<Option<Vec<u8>>> {
         let Some(start) = index
             .checked_mul(PACK_PART)
@@ -593,6 +603,98 @@ impl HeldPack {
         self.file.read_exact(&mut bytes)?;
         Ok(Some(bytes))
     }
+}
+
+/// Why the running release can't give another system its pack.
+#[derive(Debug)]
+pub enum PackError {
+    /// This computer runs no signed release of its own.
+    NoRelease,
+    /// The release has no pack for that system.
+    NotShipped,
+    /// The pack isn't kept here and couldn't be downloaded.
+    Unreachable,
+    /// The manifest's signature or the pack's SHA-256 doesn't check out.
+    Refused,
+}
+
+/// One target's pack of the running release, checked against its signed manifest.
+pub struct VerifiedPack {
+    /// The release and the pack's SHA-256, as the manifest names them.
+    pub release: ReleaseRef,
+    /// The pack's file name at the release's location (`box-….tar.gz`).
+    pub name: String,
+    /// The signed manifest (`boxes.json`) it was checked against.
+    pub envelope: String,
+    /// The pack itself.
+    pub bytes: Vec<u8>,
+}
+
+/// The running release's verified pack for `target`, a pack name such as
+/// `x86_64-unknown-linux-musl`: the one this computer holds, one kept beside
+/// it, or one downloaded from the release's own location and kept there.
+pub async fn release_pack(
+    home: &Home,
+    key: &str,
+    target: &str,
+    fetcher: &Fetcher,
+) -> Result<VerifiedPack, PackError> {
+    let running = installed(home)
+        .ok()
+        .and_then(|(_, running)| running)
+        .ok_or(PackError::NoRelease)?;
+    let envelope = installed_envelope(home, &running).ok_or(PackError::NoRelease)?;
+    let candidate = Candidate::verify(envelope, key).map_err(|_| PackError::Refused)?;
+    let pack = candidate
+        .signed
+        .launches_rust()
+        .then(|| candidate.signed.pack_for(target).ok())
+        .flatten()
+        .ok_or(PackError::NotShipped)?;
+    let name = pack.filename().map_err(|_| PackError::Refused)?;
+    let release = candidate.signed.reference(pack);
+    let (version, hash) = (release.version.as_str(), release.sha256.as_str());
+    for _ in 0..2 {
+        let held = HeldPack::mirror(home, key, version, hash, fetcher)
+            .await
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::InvalidData => PackError::Refused,
+                _ => PackError::Unreachable,
+            })?
+            .ok_or(PackError::NoRelease)?;
+        let kept = held.folder.join(format!("relay-pack-{hash}"));
+        match tokio::task::spawn_blocking(move || held.into_verified_bytes()).await {
+            Ok(Ok(bytes)) => {
+                return Ok(VerifiedPack {
+                    envelope: candidate.envelope().to_owned(),
+                    release,
+                    name,
+                    bytes,
+                });
+            }
+            // A kept copy that no longer matches is fetched again once.
+            _ if kept.is_file() => {
+                files::remove_file_synced(&kept).map_err(|_| PackError::Refused)?
+            }
+            _ => break,
+        }
+    }
+    Err(PackError::Refused)
+}
+
+/// The key a release must be signed with here; a test's own home may name its own.
+pub fn trusted_key(home: &Home) -> String {
+    std::env::var("KUVO_TEST_RELEASE_KEY")
+        .ok()
+        .filter(|_| crate::prepare_command::is_scratch(home).unwrap_or(false))
+        .unwrap_or_else(|| crate::manifest::UPDATE_KEY.into())
+}
+
+fn not_as_signed() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "The pack isn't what the release says.",
+    )
 }
 
 /// The old updater kept a manual engine-data copy for thirty days. These
