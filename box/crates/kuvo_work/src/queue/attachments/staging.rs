@@ -155,6 +155,7 @@ impl ClientFiles {
         store: &Store,
         given: Option<&Value>,
         directory: Option<&Path>,
+        conversation: Option<&str>,
     ) -> Result<Staged, Refusal> {
         let Some(given) = given else {
             return Ok(Staged::default());
@@ -173,7 +174,7 @@ impl ClientFiles {
         if names.len() > MOST_FILES {
             return Err(refused("An item keeps 50 files at most."));
         }
-        let places = AgentPlaces::read(store, directory);
+        let places = AgentPlaces::read(store, directory, conversation);
         let root = store.root.join("staging");
         files::create_private_dirs(&root).map_err(internal)?;
         let folder = tempfile::Builder::new()
@@ -412,6 +413,9 @@ impl ClientFiles {
 
 struct AgentPlaces {
     own: Option<PathBuf>,
+    /// The files Kuvo kept for this conversation (pictures pasted into it): its own, so kept
+    /// with an item though they're in Kuvo's folders.
+    pasted: Vec<PathBuf>,
     roots: Vec<PathBuf>,
     private: Vec<PathBuf>,
     library: Vec<PathBuf>,
@@ -419,12 +423,29 @@ struct AgentPlaces {
 }
 
 impl AgentPlaces {
-    fn read(store: &Store, directory: Option<&Path>) -> Self {
+    fn read(store: &Store, directory: Option<&Path>, conversation: Option<&str>) -> Self {
         let home = store
             .root
             .parent()
             .and_then(Path::parent)
             .expect("Work Queue under home");
+        // (A conversation's id names one folder: never a path.)
+        let conversation = conversation.filter(|id| {
+            id.starts_with("ses_") && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        });
+        let legacy = std::env::var_os("KUVO_MAC_ATTACHMENTS")
+            .filter(|root| !root.is_empty())
+            .map(PathBuf::from);
+        let pasted = conversation
+            .into_iter()
+            .flat_map(|id| {
+                [Some(home.join("attachments")), legacy.clone()]
+                    .into_iter()
+                    .flatten()
+                    .map(move |root| root.join(id))
+            })
+            .filter_map(|folder| folder.canonicalize().ok())
+            .collect();
         let own = directory.and_then(|folder| folder.canonicalize().ok());
         let projects: Value = fs::read(home.join("box/projects.json"))
             .ok()
@@ -483,6 +504,7 @@ impl AgentPlaces {
         });
         Self {
             own,
+            pasted,
             roots,
             private,
             library,
@@ -492,21 +514,24 @@ impl AgentPlaces {
 
     fn read_file(&self, given: &str) -> Result<(String, Vec<u8>), Refusal> {
         let path = Path::new(given);
+        // Said by its name alone, never the path it was given.
+        let given = &path
+            .file_name()
+            .map_or_else(|| "That file".into(), |name| name.to_string_lossy().into_owned());
         if !path.is_absolute() {
             return Err(refused(&format!("Give {given} as a full path.")));
         }
         let file = path
             .canonicalize()
-            .map_err(|_| refused(&format!("There's no file at {given}.")))?;
+            .map_err(|_| refused(&format!("There's no file named {given} there.")))?;
         let denied = || {
             refused(&format!(
-                "{given} isn't in this conversation's folder, its project or a temporary folder: only files from there are kept with an item."
+                "{given} isn't in this conversation's folder, its project, the pictures pasted into it or a temporary folder: only files from there are kept with an item."
             ))
         };
-        let root = self
-            .roots
-            .iter()
-            .find(|root| file.starts_with(root))
+        let pasted = self.pasted.iter().find(|folder| file.starts_with(folder));
+        let root = pasted
+            .or_else(|| self.roots.iter().find(|root| file.starts_with(root)))
             .ok_or_else(denied)?;
         let own_private = Some(root) == self.own.as_ref()
             && self.private.iter().any(|base| root.starts_with(base));
@@ -526,7 +551,7 @@ impl AgentPlaces {
                             .starts_with("run.kuvo.code")
                     })
             });
-        if !own_private && (mac_private || self.private.iter().any(|base| file.starts_with(base))) {
+        if pasted.is_none() && !own_private && (mac_private || self.private.iter().any(|base| file.starts_with(base))) {
             return Err(denied());
         }
         if file
