@@ -299,7 +299,18 @@ impl Readers {
             antigravity: Default::default(),
         })
     }
-    fn candidate(&self, record: AgentAccount, at: u64) -> std::io::Result<Option<Candidate>> {
+    /// Google's plans are read only with the switch on (`limits::ANTIGRAVITY_PLAN_LIMITS`), and
+    /// an isolated test only with its own loopback stand-in.
+    fn reads_google(&self, service: &Service) -> bool {
+        service.reads(&Provider::Antigravity) && (!self.isolated || self.fixture.is_some())
+    }
+    /// An account whose plan can be read; Antigravity's only `with_google` (`reads_google`).
+    fn candidate(
+        &self,
+        record: AgentAccount,
+        with_google: bool,
+        at: u64,
+    ) -> std::io::Result<Option<Candidate>> {
         let managed = self.accounts.home(&record);
         let provider = record.provider().to_string();
         let (service, sign_in, who, credential) = match record.kind {
@@ -344,7 +355,7 @@ impl Readers {
                     Credential::Cursor { key },
                 )
             }
-            AgentKind::Antigravity if !self.isolated || self.fixture.is_some() => {
+            AgentKind::Antigravity if with_google => {
                 let folder = managed.unwrap_or_else(|| self.root.join("antigravity"));
                 let profile = folder.join("profile");
                 let credential = google(&folder)?;
@@ -392,15 +403,20 @@ impl Readers {
             credential,
         }))
     }
-    async fn candidates(&self, at: u64) -> std::io::Result<(Vec<Candidate>, BTreeSet<String>)> {
+    async fn candidates(
+        &self,
+        service: &Service,
+        at: u64,
+    ) -> std::io::Result<(Vec<Candidate>, BTreeSet<String>)> {
         let list = self.accounts.all().await?;
         let readers = self.clone();
+        let with_google = self.reads_google(service);
         tokio::task::spawn_blocking(move || {
             let mut found = vec![];
             let mut unreadable = BTreeSet::new();
             for record in list {
                 let id = record.provider().to_string();
-                match readers.candidate(record, at) {
+                match readers.candidate(record, with_google, at) {
                     Ok(Some(c)) => found.push(c),
                     Ok(None) => {}
                     Err(error) => {
@@ -413,8 +429,13 @@ impl Readers {
         })
         .await?
     }
-    async fn prune_google(&self, found: &[Candidate], unreadable: &BTreeSet<String>) {
-        if self.isolated && self.fixture.is_none() {
+    async fn prune_google(
+        &self,
+        service: &Service,
+        found: &[Candidate],
+        unreadable: &BTreeSet<String>,
+    ) {
+        if !self.reads_google(service) {
             return;
         }
         let ids = found
@@ -491,13 +512,14 @@ impl Readers {
                         let Some(notice)=notice else {return;};
                         if matches!(&notice,Notice::Changed{paths} if !paths.iter().any(|p|p==Path::new("accounts.json"))) {continue;}
                         let Ok(records)=readers.accounts.all().await else{continue;};
+                        let with_google=readers.reads_google(&service);
                         let mut wanted=BTreeSet::new();
                         for record in records {
                             let managed=readers.accounts.home(&record);
                             match record.kind {
                                 AgentKind::Grok=>{wanted.insert(grok_native::folder(managed,&readers.env,&readers.personal).join("auth.json"));},
                                 AgentKind::Cursor if !readers.isolated||readers.fixture.is_some()=>{wanted.insert(managed.unwrap_or_else(||readers.root.join("cursor")).join("auth.json"));},
-                                AgentKind::Antigravity if !readers.isolated||readers.fixture.is_some()=>{
+                                AgentKind::Antigravity if with_google=>{
                                     let folder=managed.unwrap_or_else(||readers.root.join("antigravity")).join("profile/antigravity-acp");
                                     for name in ["acp_token.json","kuvo-sign-in.json"] {wanted.insert(folder.join(name));}
                                 },
@@ -520,8 +542,8 @@ impl Readers {
     }
 
     pub async fn confirm(&self, service: &Service) {
-        if let Ok((found, unreadable)) = self.candidates(now()).await {
-            self.prune_google(&found, &unreadable).await;
+        if let Ok((found, unreadable)) = self.candidates(service, now()).await {
+            self.prune_google(service, &found, &unreadable).await;
             service.confirm_standalone_accounts(
                 &found.into_iter().map(|c| c.account).collect::<Vec<_>>(),
                 &unreadable,
@@ -531,7 +553,7 @@ impl Readers {
     }
     pub async fn refresh(&self, service: Service, selected: Option<&str>, explicit: bool) -> bool {
         let at = now();
-        let (found, unreadable) = match self.candidates(at).await {
+        let (found, unreadable) = match self.candidates(&service, at).await {
             Ok(c) => c,
             Err(error) => {
                 eprintln!("Could not read standalone plan accounts: {error}");
@@ -539,13 +561,14 @@ impl Readers {
             }
         };
         let mut failed = !unreadable.is_empty();
-        self.prune_google(&found, &unreadable).await;
+        self.prune_google(&service, &found, &unreadable).await;
         // Preserve held/unreadable rows, remove only ones known signed out.
         service.confirm_standalone_accounts(
             &found.iter().map(|c| c.account.clone()).collect::<Vec<_>>(),
             &unreadable,
             at,
         );
+        let with_google = self.reads_google(&service);
         for mut source in found {
             if selected.is_some_and(|id| id != source.account.provider) {
                 continue;
@@ -642,11 +665,12 @@ impl Readers {
             }
             let readers = self.clone();
             let record = source.record.clone();
-            let live = tokio::task::spawn_blocking(move || readers.candidate(record, now()))
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .flatten();
+            let live =
+                tokio::task::spawn_blocking(move || readers.candidate(record, with_google, now()))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .flatten();
             let Some(live) = live else {
                 continue;
             };

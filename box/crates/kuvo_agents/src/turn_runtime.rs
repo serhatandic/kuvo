@@ -37,6 +37,9 @@ impl Moments {
     }
 
     fn heard(&mut self, event: &TurnEvent) {
+        if let Some(call) = crate::session::FinishedTool::of(event) {
+            let _ = self.events.send(InboxEvent::ToolDone { session: self.session.clone(), call });
+        }
         let kind = match event {
             TurnEvent::TextDelta {
                 kind: TextKind::Reasoning,
@@ -509,4 +512,35 @@ async fn couldnt_start(
         eprintln!("Kuvo could not write a turn that failed to start: {unwritten}");
     }
     Err(Arc::new(error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::{ToolOutput, ToolState};
+    use serde_json::json;
+
+    /// A tool call that finished is told once, in the engine's words, with its name, input and
+    /// what it gave back (what the outputs keep); one still running isn't.
+    #[test]
+    fn a_finished_tool_call_is_told_with_what_it_gave_back() {
+        let (events, mut heard) = broadcast::channel(16);
+        let mut moments = Moments::new("ses_a", events);
+        let tool = |state| TurnEvent::Tool { id: "c1".into(), name: "generate_image".into(), state, metadata: Default::default() };
+        moments.heard(&tool(ToolState::Running { input: json!({"prompt": "a hero"}) }));
+        moments.heard(&tool(ToolState::Completed {
+            input: json!({"prompt": "a hero"}),
+            content: vec![ToolOutput::File { uri: "file:///tmp/hero.png".into(), mime: "image/png".into(), name: Some("hero.png".into()) }],
+        }));
+        let told: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok()).map(|event| {
+            let (session, kind, data) = event.engine_words();
+            (session.to_owned(), kind, data)
+        }).filter(|(_, kind, _)| *kind == "session.tool.success").collect();
+        assert_eq!(told.len(), 1, "told once, when it finished");
+        let (session, _, data) = &told[0];
+        assert_eq!(session, "ses_a");
+        assert_eq!(data["name"], "generate_image");
+        assert_eq!(data["input"], json!({"prompt": "a hero"}));
+        assert_eq!(data["content"], json!([{"type": "file", "uri": "file:///tmp/hero.png", "mime": "image/png", "filename": "hero.png"}]));
+    }
 }

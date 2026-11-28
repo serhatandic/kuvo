@@ -762,7 +762,9 @@ pub(super) fn rail(rows: &[Value]) -> Vec<Value> {
         let Some(members) = groups.get(key) else {
             continue;
         };
-        if members.len() < 3 {
+        // One account is its own ring; an agent's two or more share one, led by the account
+        // closest to its limit, with every account in its card's strip.
+        if members.len() == 1 {
             let mut item = json!({"key":key,"rows":[row["id"]],"ring":row["id"],"selected":row["id"],"title":row["card"]["title"]});
             if let Some(dot) = row["card"].get("dot") {
                 item["dot"] = dot.clone();

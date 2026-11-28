@@ -39,7 +39,7 @@ pub fn enrolled_ssh_identity(home: &Home) -> Result<(String, String), Error> {
 }
 
 /// Ensure a newly installed computer has the identifier used by saved SSH connections.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub fn ensure_machine_id(home: &Home) -> Result<(), Error> {
     machine_id(&crate::storage::Files::new(home.root().to_owned())).map(drop)
 }

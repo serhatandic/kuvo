@@ -426,8 +426,7 @@ impl ImageViewer {
         };
         let name = session.items[session.active].name.clone();
         let bytes = image.bytes().to_vec();
-        let dir = std::env::var_os("HOME")
-            .map(PathBuf::from)
+        let dir = kuvo_box::place::home_folder()
             .map(|home| {
                 let downloads = home.join("Downloads");
                 if downloads.is_dir() { downloads } else { home }

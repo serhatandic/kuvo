@@ -1302,18 +1302,17 @@ impl AreaView {
             let when = group.last.as_ref().map(|last| time::ago(last.at_ms(), now)).unwrap_or_default();
             let selector = format!("group-{}", group.id);
             let when_selector = format!("group-{}-when-{when}", group.id);
-            let leading = if group.unread {
-                let dot = crate::dots::Dot::New.row(cx);
-                div().debug_selector({ let id = group.id.clone(); move || format!("group-{id}-unread") }).flex().items_center().justify_center().size(px(16.)).child(dot).into_any_element()
-            } else {
-                Icon::new(kuvo_ui::IconName::Message).color(c.icon).into_any_element()
-            };
             let selected = self.is_selected(&key) || self.is_selected(&format!("edit-group:{}", group.id));
+            let faces = crate::groups::avatars::faces(group, bots, if selected { c.sidebar.blend(c.selected) } else { c.sidebar }, cx);
             let target = MoveTarget::new(MoveKind::Group, &group.id);
             let detail = self.moves.as_ref().and_then(|moves| moves.read(cx).row_status(&target, cx));
+            let trailing = detail.unwrap_or_else(|| {
+                let unread = group.unread.then(|| div().debug_selector({ let id = group.id.clone(); move || format!("group-{id}-unread") }).child(crate::dots::Dot::New.row(cx)));
+                div().flex().items_center().gap(space::S1_5).child(div().debug_selector(move || when_selector).text_role(TextRole::Meta).text_color(c.text_faint).child(when)).children(unread).into_any_element()
+            });
             let row = NavRow::new(SharedString::from(selector.clone()), group.name.clone())
-                .leading(leading)
-                .trailing(detail.unwrap_or_else(|| div().debug_selector(move || when_selector).text_role(TextRole::Meta).text_color(c.text_faint).child(when).into_any_element()))
+                .leading(faces)
+                .trailing(trailing)
                 .selected(selected)
                 .on_click(self.row_click(key.clone(), cx));
             rows.push(div().debug_selector(move || selector).pb(space::S0_5).child(self.move_menu(&key, row, target, None)).into_any_element());

@@ -496,8 +496,9 @@ changed since it was read.
 ### Session lists
 
 - A session's `kind` is the first of these that matches: `subagent` (it has a parent), `seat`,
-  `hidden`, `bot`, `chat`, else `project` (by its worktree, then `kuvo.filed`, then its folder). A
-  client shows no kind it doesn't know.
+  `hidden`, `bot`, `chat`, else `project` where a listed project holds its folder (by its worktree,
+  then its folder, then `kuvo.filed`), else `chat`: a folder no project holds is never a project of
+  its own, and starting a session never makes one. A client shows no kind it doesn't know.
 - `since=<at>` resumes a list. A cursor the box can't resume from gets `full: true`. `pending`
   names places not read yet, and their sessions are never reported gone.
 - A client draws project sessions under their project, chats under Chats, and subagents under their
@@ -580,6 +581,12 @@ Bots lead sessions; this is how the box keeps that work.
 
 - A bot's session and everything under it carry `kuvo: {startedBy, by: {bot, name}, depth}`, and a
   client marks rows by `kuvo.by`. A session's finish is told to its starter once, however it's heard.
+- **One channel.** Where a session's starter is told of its finish (`wake` has `finished`), each
+  turn's end reaches the starter with the session's whole last message, kept in
+  `run/work/wakes.json` until it's sent; a `send_message` from the session to its starter isn't
+  delivered (the tool says why), and the session is told so in its own instructions
+  (`kuvo.started`). A question from its question tool reaches the starter at once, every part, and
+  `answer_ask` answers every part (`answer`: words for one part, else JSON by part number).
 - **Homes.** The box remembers where each departed conversation lives now, by the newest word: its
   own moves, peers' `moved`, a letter's `lives`. A conversation the box still has always beats a
   home.
@@ -590,7 +597,8 @@ Bots lead sessions; this is how the box keeps that work.
 - **Limits you set** (`atOnce`, `perDay`, `depth`, `tokensPerDay`). Each start is noted before the
   check, so starts at the same moment count each other.
 - **Background work** is one fact, worked out on the box. `[Session finished]` waits while anything
-  the session left is still running, but services that only listen don't hold it.
+  the session left is still running, but services that only listen don't hold it. The turn's end
+  is told meanwhile as `[Session still working]`, with its last message.
   The process list and output read the same shell on its box. The bridge validates the session
   when resolving a shell by ID after it leaves the active list. Claude Code supplies a live SDK
   tail and a final output file. Codex reports liveness through its terminal list and output
@@ -733,7 +741,9 @@ to the box on loopback ([one client process](../docs/architecture/one-client-pro
   (`box.rehome`, `kuvo-link.js rehome`). The box decides and does each step, journalled so the move
   can be cut short and resumed. The app only shows it.
 - `kuvo-install status|new|move|update`, which a release carries, is how the app learns what a
-  computer holds and puts a box there. It decides nothing itself.
+  computer holds and puts a box there. It decides nothing itself. Windows has no shell for it: the
+  app runs the carried `kuvo-box.exe install-windows status|new|move <release> <root>`, which
+  answers in the same lines and starts the box by its sign-in task.
 - A server that hangs (it doesn't answer, sleeps and uses under 2% of a CPU, at every look for ten
   minutes) is stopped and started again by whatever keeps it, at most three times in six hours.
 - The engine writes a session's metadata whole. So every writer reads it, changes only its own keys
@@ -747,7 +757,9 @@ What a client must know that the routes don't say.
   client files a session whose folder is listed in `worktrees` under that project, never as a project
   of its own. A `removed` project shows again only when one of its sessions comes back.
 - **Chats.** A chat is a conversation with no project. A session's `kuvo.chat` mark, naming its own
-  folder, makes it a chat wherever it's read. A mark naming another folder is no mark.
+  folder, makes it a chat wherever it's read. A mark naming another folder is no mark. A chat in a
+  folder other than its computer's chats folder (`chats` in `kuvo/info`) works in that folder, and
+  a client's side panel shows it.
 - **Settings.** Each computer keeps its own engine settings and keys, and nothing copies them. A
   box describes its own settings pages (`kuvo/settings`): its sections, rows by kind, and every word
   and icon by name. A client shows them under that computer, never one computer's under another's

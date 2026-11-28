@@ -237,10 +237,10 @@ const DEFINED: Tool[] = [
     }, ["session", "ask", "reason"]),
   tool("list_models", "List the models sessions can start on here or on another computer (computer), the ones the user has an account for, as provider/model, with their efforts.",
     { computer: { type: "string" } }),
-  tool("make_project", "Make a new project: a folder named after it, in the folder the user picked for projects (or one they named for it), with a new git repository (or a clone), added to Kuvo Code's sidebar. Make every new project with it, never with mkdir or git init. The user is asked first (once for a bot, if they say Always); if they haven't answered in ten minutes it stays asked, and you're told when they answer. Then start sessions in it with start_session.",
+  tool("make_project", "Make a new project: a folder named after it, in the folder the user picked for projects (or one they named for it), with a new git repository (or a clone), added to Kuvo Code's sidebar. Make every new project with it, never with mkdir or git init. With folder set to an existing folder with files in it, it adds that folder as a project as it is, nothing made in it (a computer that can't yet says so). The user is asked first (once for a bot, if they say Always); if they haven't answered in ten minutes it stays asked, and you're told when they answer. Then start sessions in it with start_session.",
     {
       clone: { type: "string", description: "A repository to clone into it instead: an https or ssh address." },
-      folder: { type: "string", description: "Only where the user named one: its full path (~/Desktop/tidepool)." },
+      folder: { type: "string", description: "Only where the user named one: its full path (~/Desktop/tidepool). An existing folder with files in it is added as it is." },
       git: { type: "boolean", description: "false for a plain folder, without git." },
       name: { type: "string", description: "The project's name, like Tidepool." },
     }, ["name"]),

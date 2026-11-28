@@ -17,6 +17,7 @@ const PARTS: &[&str] = &[
     "totalSpend",
     "codexFallback",
     "notifications",
+    kuvo_setup::activity_card::UNIT,
 ];
 const LAYOUT: &[&str] = &[
     "placed",
@@ -150,6 +151,9 @@ fn ids(value: &Value) -> Option<Value> {
     Some(json!(result))
 }
 fn checked(name: &str, value: &Value) -> Option<Value> {
+    if name == kuvo_setup::activity_card::UNIT {
+        return kuvo_setup::activity_card::checked(value);
+    }
     if name == "codexFallback" {
         return (value.is_null() || value.as_str().is_some_and(|model| id(model, 200)))
             .then(|| value.clone());
@@ -297,6 +301,9 @@ pub struct Service {
     setup: kuvo_setup::SetupHandle,
     unnamed: String,
     gate: Arc<Mutex<()>>,
+    /// The activity card's choice sent to the setup's main computer and not yet accepted there:
+    /// shown here meanwhile.
+    pending_card: Arc<std::sync::Mutex<Option<Value>>>,
 }
 impl Service {
     pub fn new(home: PathBuf, setup: kuvo_setup::SetupHandle) -> Self {
@@ -307,7 +314,44 @@ impl Service {
             setup,
             unnamed: format!("?{}", hex::encode(bytes)),
             gate: Arc::default(),
+            pending_card: Arc::default(),
         }
+    }
+
+    /// Where these settings are kept when this computer has no setup (watched by Settings).
+    pub fn file(&self) -> &std::path::Path {
+        &self.file
+    }
+
+    /// The activity card's choices, as kept: by the setup (one for every computer in it), else
+    /// here; one sent to the main computer and not accepted yet shows meanwhile.
+    pub fn activity_card(&self) -> Map<String, Value> {
+        let shared = self.shared();
+        let kept = self
+            .read(shared.as_ref())
+            .ok()
+            .and_then(|settings| settings.units.get(kuvo_setup::activity_card::UNIT).map(|unit| unit.value.clone()))
+            .unwrap_or_default();
+        let mut pending = self.pending_card.lock().expect("pending card");
+        if pending.as_ref().is_some_and(|waiting| *waiting == kept) {
+            *pending = None;
+        }
+        pending.clone().unwrap_or(kept).as_object().cloned().unwrap_or_default()
+    }
+
+    /// Keeps the activity card's choices (each section's, whole): through the setup's edits where
+    /// this computer is in one, so every computer takes it, else here.
+    pub async fn set_activity_card(&self, chosen: Map<String, Value>) -> Result<(), Refusal> {
+        let value = Value::Object(chosen);
+        if self.shared().is_none() {
+            self.route(Some(json!({ kuvo_setup::activity_card::UNIT: value })), false).await?;
+            return Ok(());
+        }
+        let (status, _) = self.setup.edit_usage_unit(kuvo_setup::activity_card::UNIT, value.clone()).await?;
+        if status == 202 {
+            *self.pending_card.lock().expect("pending card") = Some(value);
+        }
+        Ok(())
     }
     pub fn codex_fallback(&self) -> (Option<String>, bool) {
         let shared = self.shared();

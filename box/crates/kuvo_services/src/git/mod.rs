@@ -22,7 +22,9 @@ use kuvo_protocol::version::{FormatRefusalCode, UnsupportedFormatVersion};
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use serde_json::{Value, json};
 
-pub use projects::{ChangeFailed, ProjectNames, Unsupported, change_projects, read_projects};
+pub use projects::{
+    ChangeFailed, ProjectNames, Tidied, Unsupported, change_projects, read_projects, tidy_once,
+};
 use trees::LinkedTrees;
 
 /// The features these routes answer whole (`projects` waits on its changes and events).

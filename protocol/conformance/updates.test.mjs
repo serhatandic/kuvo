@@ -4019,6 +4019,83 @@ test("signed Linux installer makes a fresh machine and keeps unrelated reboot jo
   }
 });
 
+test("signed Windows installer makes a fresh computer that starts at sign-in", { timeout: 240000 }, async t => {
+  const binary = boxBinary();
+  if (binary.typescript || process.platform !== "win32") return t.skip("Uses the native Windows installer.");
+  const root = fs.realpathSync(scratch());
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = isolatedEnv(root);
+  const key = keypair();
+  const media = path.join(root, "media");
+  const tree = path.join(media, "files");
+  const version = "0.8.0";
+  const pin = "2.2.6";
+  const starter = fs.readFileSync(new URL("../../box/src/keeper/kuvo-start", import.meta.url), "utf8").replaceAll("@ENGINE@", pin);
+  const payload = {
+    "bin/box-version": Buffer.from(version + "\n"),
+    "bin/kuvo-start": Buffer.from(starter),
+    "bin/kuvo-box.exe": fs.readFileSync(binary.file),
+    ...windowsRuntimeFiles(binary),
+  };
+  for (const [file, bytes] of Object.entries(payload)) write(path.join(tree, file), bytes, { mode: 0o700 });
+  write(path.join(tree, "box.json"), encode({ kuvo: "box/1", version, engine: pin, launch: "rust",
+    files: Object.fromEntries(Object.entries(payload).map(([file, bytes]) => [file, digest(bytes)])) }));
+  const archive = path.join(media, "fresh.tar");
+  const packed = spawnSync("tar", ["cf", archive, "-C", tree, "box.json", "bin"], { encoding: "utf8", timeout: 90000 });
+  assert.equal(packed.status, 0, packed.stderr);
+  const bytes = gzipSync(fs.readFileSync(archive), { level: 1 });
+  write(path.join(media, "fresh.tar.gz"), bytes);
+  const pack = { url: "https://example.invalid/fresh.tar.gz", sha256: digest(bytes) };
+  const feed = await engineFeed(t, media, undefined, { damageFirst: false });
+  write(path.join(media, "boxes.json"), encode(envelope({ kuvo: "box/1", version, engine: pin, launch: "rust", spreads: true,
+    pack, packs: { [target]: pack }, windows: { x86_64: feed.build } }, key)));
+  const home = path.join(env.USERPROFILE, ".kuvo-code");
+  // (Its sign-in task is registered for this test's home only, and removed by its uninstall.)
+  const fixtureEnv = { ...env, KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_WINDOWS_TASK: "1" };
+  const install = verb => spawnSync(binary.file, ["install-windows", verb, media, ".kuvo-code"], {
+    cwd: env.USERPROFILE, env: fixtureEnv, encoding: "utf8", timeout: 180000,
+  });
+  const answer = (ran, code) => {
+    assert.equal(ran.status, code, ran.error?.message ?? ran.stdout + ran.stderr);
+    return JSON.parse(ran.stdout.trim().split("\n").at(-1));
+  };
+  const status = answer(install("status"), 0);
+  assert.deepEqual([status.verdict, status.verb], ["fresh", "new"]);
+  assert.equal(fs.existsSync(home), false);
+  assert.equal(answer(install("move"), 1).message, "There's nothing to move on this computer: Kuvo is where it belongs already.");
+  assert.equal(fs.existsSync(home), false);
+  try {
+    const began = performance.now();
+    const made = answer(install("new"), 0);
+    assert.deepEqual([made.result, made.verdict, made.started], ["done", "machine", true]);
+    const selected = `versions/${version}-${pack.sha256.slice(0, 12)}/bin`;
+    assert.equal(fs.readFileSync(path.join(home, "active-release"), "utf8").trim(), selected);
+    // The stable programs Task Scheduler starts, copied from the release; Unix's environment file isn't written.
+    for (const name of ["Kuvo.exe", "kuvo-box.exe"]) assert.ok(fs.statSync(path.join(home, "bin", name)).isFile(), name);
+    assert.deepEqual(fs.readFileSync(path.join(home, "bin/kuvo-box.exe")), payload["bin/kuvo-box.exe"]);
+    assert.equal(fs.existsSync(path.join(home, "run/launch.env")), false);
+    assert.match(fs.readFileSync(path.join(home, "machine-id"), "utf8"), /^[a-f0-9]{32}$/);
+    const resident = readJSON(path.join(home, "run/serve.json"));
+    const info = await request(resident, "GET", "kuvo/info");
+    assert.equal(info.status, 200, info.text);
+    t.diagnostic(`fresh Windows computer made and answered in ${Math.round(performance.now() - began)} ms`);
+    const again = answer(install("status"), 0);
+    assert.deepEqual([again.verdict, again.verb], ["machine", null]);
+    assert.deepEqual(answer(install("new"), 1), {
+      result: "refused", verdict: "machine",
+      message: "This computer is set up as one of your machines already: Kuvo uses what's here.",
+    });
+    assert.equal(readJSON(path.join(home, "run/serve.json")).pid, resident.pid);
+    assert.equal(fs.existsSync(path.join(home, "updates/install")), false);
+  } finally {
+    const box = path.join(home, "bin/kuvo-box.exe");
+    if (fs.existsSync(box)) {
+      const removed = spawnSync(box, ["uninstall", "--startup"], { cwd: home, env: { ...fixtureEnv, KUVO_HOME: home }, encoding: "utf8", timeout: 60000 });
+      assert.equal(removed.status, 0, removed.stdout + removed.stderr);
+    }
+  }
+});
+
 test("a Linux installer retries a failed first start and keeps its earlier files", { timeout: 180000 }, async t => {
   const binary = boxBinary();
   if (binary.typescript || process.platform !== "linux") return t.skip("Uses the native Linux installer.");

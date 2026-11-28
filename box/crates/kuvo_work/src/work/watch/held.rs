@@ -62,6 +62,25 @@ impl Watcher {
         );
     }
 
+    /// Every finish that waits, looked at again as what any session left running changes: one
+    /// whose work is done is told at once (the timed looks stay, in case a change isn't heard).
+    pub(super) fn follow_left_running(&self) {
+        let engine = self.work().list.engine().work_engine();
+        let Some(mut changes) = engine.left_running_changes() else {
+            return;
+        };
+        let watcher = self.clone();
+        tokio::spawn(async move {
+            while changes.changed().await.is_ok() && !watcher.inner.over() {
+                for (session, waited) in watcher.kept().all_waited() {
+                    if waited.from == ENGINE {
+                        let _ = watcher.settle(&session).await;
+                    }
+                }
+            }
+        });
+    }
+
     pub(super) fn look_while_waiting(&self, session: &str, after: Duration) {
         if self.inner.over()
             || !self
@@ -86,12 +105,11 @@ impl Watcher {
                 .kept()
                 .waited(&session)
                 .filter(|waited| waited.from == ENGINE);
-            let Some(waited) = waited.filter(|_| !watcher.inner.over()) else {
+            if waited.is_none() || watcher.inner.over() {
                 return;
-            };
-            if !holds(None, waited.asked, waited.asked_order.as_ref()) {
-                let _ = watcher.settle(&session).await;
             }
+            // (Looked at again as its finish would be: told, or held on.)
+            let _ = watcher.settle(&session).await;
             if watcher
                 .kept()
                 .waited(&session)
@@ -105,6 +123,15 @@ impl Watcher {
     /// One whose finish waits, looked at now: gone, at work again (its end comes back here), or
     /// told as its finish would be. An error where it couldn't be read.
     pub(super) async fn settle(&self, id: &str) -> Result<(), ()> {
+        if !self.inner.settling.lock().expect("settling").insert(id.to_owned()) {
+            return Ok(());
+        }
+        let settled = self.settle_now(id).await;
+        self.inner.settling.lock().expect("settling").remove(id);
+        settled
+    }
+
+    async fn settle_now(&self, id: &str) -> Result<(), ()> {
         if self.inner.over()
             || self
                 .kept()

@@ -250,7 +250,11 @@ impl Recorder {
             }
             "session.tool.success" => {
                 let call_id = data.get("id").and_then(Value::as_str);
-                let call = call_id.and_then(|cid| live.calls.remove(cid)).unwrap_or_default();
+                // (A coding agent tells a finished call once, with its name and input.)
+                let call = call_id.and_then(|cid| live.calls.remove(cid)).unwrap_or_else(|| Call {
+                    name: data.get("name").and_then(Value::as_str).unwrap_or("").to_owned(),
+                    input: data.get("input").cloned().unwrap_or_else(|| Value::Object(Default::default())),
+                });
                 self.succeeded(source, id, live.turn.as_ref(), &call, event, call_id).await;
             }
             "session.tool.failed" => {

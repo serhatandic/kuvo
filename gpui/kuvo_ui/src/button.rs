@@ -441,8 +441,26 @@ impl RenderOnce for Button {
     }
 }
 
+/// Keys as this system writes them: as given (the Mac's ⌘⌥⇧⌃) on a Mac; on Windows `Ctrl+`,
+/// `Alt+` and `Shift+` in their place, where ⌘'s bindings are Ctrl's (`kuvo::bind_keys`).
+pub fn keys_said(keys: SharedString) -> SharedString {
+    if !cfg!(windows) || !keys.contains(['⌘', '⌥', '⇧', '⌃']) {
+        return keys;
+    }
+    let mut said = String::new();
+    // (Windows writes them Ctrl, Alt, Shift, whatever order the Mac's are in.)
+    for (glyphs, name) in [(&['⌘', '⌃'][..], "Ctrl+"), (&['⌥'][..], "Alt+"), (&['⇧'][..], "Shift+")] {
+        if keys.contains(glyphs) {
+            said.push_str(name);
+        }
+    }
+    said.extend(keys.chars().filter(|key| !matches!(key, '⌘' | '⌥' | '⇧' | '⌃')));
+    said.into()
+}
+
 /// A small keycap, like the Return hint on a dialog's main button.
 pub fn keycap(keys: SharedString, border: Hsla, color: Hsla) -> impl IntoElement {
+    let keys = keys_said(keys);
     div()
         .flex()
         .flex_none()

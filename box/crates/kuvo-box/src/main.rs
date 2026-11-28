@@ -1,5 +1,6 @@
-#[cfg(target_os = "linux")]
-mod install_linux;
+#[cfg(any(target_os = "linux", windows))]
+mod install_fresh;
+mod install_checks;
 #[cfg(target_os = "macos")]
 mod install_media;
 #[cfg(target_os = "macos")]
@@ -131,9 +132,9 @@ fn run() -> Outcome {
         } => Ok(install_released::run(source, identity, hold)),
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Command::InstallReleasedMember { identity } => Ok(install_released::member(identity)),
-        #[cfg(target_os = "linux")]
-        Command::InstallLinux { verb, source, name } => {
-            Ok(install_linux::run(verb, source, name))
+        #[cfg(any(target_os = "linux", windows))]
+        Command::InstallFresh { verb, source, name } => {
+            Ok(install_fresh::run(verb, source, name))
         }
     }
 }
@@ -825,8 +826,7 @@ fn refused_install_attempt(home: &Home) -> bool {
     false
 }
 
-/// What the Mac and Linux install moves answer while a wipe is under way.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+/// What the install moves answer while a wipe is under way.
 const WIPE_WAIT: &str = "This computer’s wipe hasn’t finished.";
 
 fn wipe_waiting_status(home: &Home, message: &str) -> serde_json::Value {

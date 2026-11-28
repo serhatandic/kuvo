@@ -9,6 +9,7 @@ impl Service {
         let accounts = state
             .ordered()
             .into_iter()
+            .filter(|entry| self.reads(&entry.account.service))
             .filter(|entry| {
                 !entry
                     .facts

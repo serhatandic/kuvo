@@ -1098,6 +1098,8 @@ struct Filing<'a> {
     saved: &'a BTreeMap<String, String>,
     engine: &'a EngineFacts,
     other_folders: BTreeMap<&'a str, &'a str>,
+    /// Every listed project's folder, removed ones too (their archived sessions keep its name).
+    listed: BTreeSet<&'a str>,
 }
 
 impl<'a> Filing<'a> {
@@ -1125,7 +1127,35 @@ impl<'a> Filing<'a> {
             saved,
             engine,
             other_folders,
+            listed: projects
+                .iter()
+                .map(|project| project.directory.as_str())
+                .collect(),
         }
+    }
+
+    /// The project that holds a session's folder: the one a worktree record or another folder
+    /// files it under, a listed one its repository's worktree belongs to, one listed with that
+    /// folder, or the one its start filed it under (`filed`) while it's still there. None for a
+    /// folder no project holds.
+    fn holder<'s>(&'s self, folder: &'s str, filed: &'s Value) -> Option<&'s str> {
+        let held = |folder: &'s str| {
+            let tree = || {
+                let repository = self.engine.worktree(folder).and_then(Path::to_str)?;
+                let listed = self.listed.contains(repository) || self.other_folders.contains_key(repository);
+                listed.then_some(repository)
+            };
+            let project = (self.saved.get(folder).map(String::as_str))
+                .or_else(|| self.other_folders.get(folder).copied())
+                .or_else(tree)
+                .or_else(|| self.listed.contains(folder).then_some(folder))?;
+            Some(self.other_folders.get(project).copied().unwrap_or(project))
+        };
+        if let Some(project) = held(folder) {
+            return Some(project);
+        }
+        let named = filed["project"].as_str().filter(|named| *named != folder)?;
+        held((filed["folder"] == folder).then_some(named)?)
     }
 
     fn known(&self, folder: &str) -> Option<&str> {
@@ -1316,6 +1346,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, running: bool) -> 
             .and_then(|notes| notes.get(key))
             .unwrap_or(&Value::Null)
     };
+    let mut held = None;
     let kind = if session.parent.as_ref().is_some_and(|id| !id.is_empty()) {
         Kind::Subagent
     } else if !note("seat").is_null() {
@@ -1329,7 +1360,13 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, running: bool) -> 
     {
         Kind::Chat
     } else {
-        Kind::Project
+        // (A folder no project holds is a chat's: it never makes a project of its own.)
+        held = filing.holder(directory, note("filed"));
+        if held.is_some() {
+            Kind::Project
+        } else {
+            Kind::Chat
+        }
     };
 
     let mut facts = Facts {
@@ -1348,17 +1385,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, running: bool) -> 
     let mut set = |key: &str, value: Value| {
         facts.extra.insert(key.to_owned(), value);
     };
-    if kind == Kind::Project {
-        let mark = note("filed");
-        let project = filing
-            .known(directory)
-            .or_else(|| {
-                let named = mark["project"]
-                    .as_str()
-                    .filter(|named| !named.is_empty() && *named != directory)?;
-                (mark["folder"] == directory).then(|| filing.known(named).unwrap_or(named))
-            })
-            .unwrap_or(directory);
+    if let Some(project) = held {
         set("project", json!(project));
     }
     if !session.title.is_empty() {

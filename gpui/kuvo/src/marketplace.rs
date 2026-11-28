@@ -515,7 +515,7 @@ impl MarketplaceView {
                 },
                 |this, connected, window, cx| match connected {
                     Ok(Connected::SignIn(sign_in)) => {
-                        cx.open_url(&sign_in.opens);
+                        kuvo_ui::links::open(&sign_in.opens, kuvo_ui::links::Place::SignIn, cx);
                         this.follow_sign_in(sign_in, window, cx);
                         this.read_now(cx);
                     }
@@ -1712,7 +1712,7 @@ impl MarketplaceView {
                                     .text_ui(TypeSize::Caption)
                                     .text_color(c.text_muted)
                                     .hover(|s| s.text_color(c.text))
-                                    .on_click(move |_, _, cx| cx.open_url(&help))
+                                    .on_click(move |_, _, cx| kuvo_ui::links::open(&help, kuvo_ui::links::Place::Marketplace, cx))
                                     .child(Icon::new(IconName::External).size(IconSize::XSmall).color(c.text_faint))
                                     .child(host)
                                     .into_any_element(),

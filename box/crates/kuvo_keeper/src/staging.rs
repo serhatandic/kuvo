@@ -360,7 +360,7 @@ pub fn select_install(
     select_initial(home, &selection)
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub fn prepare_install_selection(
     home: &Home,
     signed: &SignedRelease,
@@ -380,6 +380,17 @@ pub fn prepare_install_selection(
         |_| {},
     )?
     .target()
+}
+
+/// Select the staged release before the installed keeper starts. On Windows a running program
+/// can't be replaced, so `bin` holds the stable programs Task Scheduler starts (the starter, and
+/// the keeper it runs), copied from the release, and the plain selector file names the release.
+#[cfg(windows)]
+pub fn select_initial(home: &Home, selection: &Release) -> io::Result<()> {
+    selection.validate(home.root())?;
+    files::create_private_dirs(&home.bin())?;
+    crate::windows::stage_local_release(home.root(), &selection.executable(home.root()))?;
+    selection.write(&home.root().join(crate::SELECTOR))
 }
 
 /// Select the staged release before the installed keeper starts.

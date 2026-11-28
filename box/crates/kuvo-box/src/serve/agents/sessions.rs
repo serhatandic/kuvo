@@ -736,6 +736,17 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn left_running<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Value>> {
+        Box::pin(async move {
+            let work = self.store.background().work(false).remove(id);
+            work.map(serde_json::to_value).transpose().map_err(io::Error::other)
+        })
+    }
+
+    fn left_running_changes(&self) -> Option<watch::Receiver<u64>> {
+        Some(self.store.background().changes())
+    }
+
     fn decline_seat_asks<'a>(&'a self, id: &'a str) -> AgentCall<'a, ()> {
         Box::pin(async move {
             use kuvo_agents::{

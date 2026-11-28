@@ -15,7 +15,7 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, ScrollHandle,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::BoxClient;
@@ -1426,13 +1426,7 @@ fn framed(card: Vec<AnyElement>, dot: Option<(usize, usize)>, cx: &App) -> gpui:
         .text_ui(TypeSize::Small)
         .text_color(c.text)
         .child(backdrop())
-        .child(div().id("first-run-title-bar").h(px(title_bar::HEIGHT)).flex_none().on_mouse_down(MouseButton::Left, |event, window, _| {
-            if event.click_count == 1 {
-                window.start_window_move();
-            } else if event.click_count == 2 {
-                window.titlebar_double_click();
-            }
-        }))
+        .child(crate::chrome::plain_bar("first-run-title-bar", title_bar::HEIGHT))
         .child(
             div()
                 .flex_1()

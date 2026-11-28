@@ -267,5 +267,5 @@ fn edit_items_are_off_where_nothing_takes_them(cx: &mut TestAppContext) {
 fn help_opens_kuvos_documentation(cx: &mut TestAppContext) {
     let (_, cx) = open(cx);
     choose(cx, "Help", "Kuvo Help");
-    assert_eq!(cx.opened_url().as_deref(), Some("https://www.kuvo.run/code/docs/"));
+    assert_eq!(cx.opened_url().as_deref(), Some("https://www.kuvo.run/code/docs/?utm_source=kuvo&utm_medium=app&utm_content=help_menu"));
 }

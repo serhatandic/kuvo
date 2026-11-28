@@ -996,7 +996,7 @@ impl QueueView {
             Act::Session(session) => cx.emit(QueueEvent::Session(session)),
             Act::Link(url) => {
                 if kuvo_ui::markdown::opens(&url) {
-                    cx.open_url(&url);
+                    kuvo_ui::links::open(&url, kuvo_ui::links::Place::WorkQueue, cx);
                 }
             }
             Act::Scope(scope) => cx.emit(QueueEvent::Select(scope.key())),

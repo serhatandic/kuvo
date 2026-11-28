@@ -1,0 +1,297 @@
+// Capacity and holds. Used units = live sandboxes + open holds; a hold is taken only if it fits
+// under the capacity while sales aren't paused, decided in one SQL statement so buyers at the same
+// moment can't both take the last units.
+
+import { HOUR, iso } from "./clock.ts";
+import { productFor } from "./config.ts";
+import { randomId } from "./crypto.ts";
+import type { Deps } from "./deps.ts";
+import { ApiError, parseErrorCode } from "./errors.ts";
+import { listPauses, type PauseView } from "./pauses.ts";
+import { LICENCE, PLAN_IDS, PLANS, type Billing, type PlanId } from "./plans.ts";
+import type { Signedin } from "./sessions.ts";
+import { activeAlerts, listFlags, type AlertView, type FlagView } from "./spikes.ts";
+import { notifyWaitlist, waitlistCounts } from "./waitlist.ts";
+
+export const HOLD_RULES = {
+  lifetimeMs: 60 * 60_000,
+  openPerAccount: 1,
+  perAccountPerHour: 3,
+  sandboxesPerAccount: 3,
+} as const;
+
+// The SQL pieces every capacity decision shares. `now` is the parameter holding the time now.
+const CAPACITY = "(SELECT capacity_units FROM sales_settings WHERE id = 1)";
+const LIVE_UNITS = "(SELECT COALESCE(SUM(units), 0) FROM sandboxes WHERE state = 'live')";
+const openHold = (now: string) => `state = 'open' AND expires_at > ${now}`;
+const heldUnits = (now: string) => `(SELECT COALESCE(SUM(units), 0) FROM holds WHERE ${openHold(now)})`;
+const PAUSED = "EXISTS (SELECT 1 FROM pauses WHERE ended_at IS NULL)";
+
+export interface SalesState {
+  capacityUnits: number;
+  liveUnits: number;
+  heldUnits: number;
+  freeUnits: number;
+  paused: boolean;
+}
+
+export function salesState(deps: Deps): SalesState {
+  const row = deps.db.get<{ capacity: number; live: number; held: number; paused: number }>(
+    `SELECT ${CAPACITY} AS capacity, ${LIVE_UNITS} AS live, ${heldUnits("?1")} AS held, ${PAUSED} AS paused`,
+    deps.clock.now(),
+  );
+  if (!row) throw new Error("sales_settings has no row");
+  return {
+    capacityUnits: row.capacity,
+    liveUnits: row.live,
+    heldUnits: row.held,
+    freeUnits: Math.max(0, row.capacity - row.live - row.held),
+    paused: row.paused === 1,
+  };
+}
+
+export function planFits(state: SalesState, plan: PlanId): boolean {
+  return !state.paused && PLANS[plan].units <= state.freeUnits;
+}
+
+export async function setCapacity(deps: Deps, units: number): Promise<void> {
+  deps.db.run("UPDATE sales_settings SET capacity_units = ?1 WHERE id = 1", units);
+  await notifyWaitlist(deps);
+}
+
+export interface HoldView {
+  id: string;
+  plan: PlanId;
+  billing: Billing;
+  units: number;
+  expiresAt: string;
+}
+
+/** Refusals of anything bought (sandbox or licence) that come from the account itself. ?2 the account, ?1 now, ?5 the IP's hash. */
+const BUYER_REFUSAL = `
+      WHEN (SELECT blocked_at FROM accounts WHERE id = ?2) IS NOT NULL THEN 'account_blocked'
+      WHEN EXISTS (SELECT 1 FROM flags WHERE ended_at IS NULL AND expires_at > ?1
+                   AND ((subject_kind = 'account' AND subject = ?2) OR (subject_kind = 'ip' AND subject = ?5)))
+        THEN 'flagged'`;
+
+/**
+ * Why a hold would be refused right now, or NULL when it may be taken. ?1 now, ?2 the account,
+ * ?3 the plan's units, ?4 an hour ago, ?5 the buyer's IP hash. The insert and the explanation both run exactly this.
+ */
+const HOLD_VERDICT = `
+  WITH verdict AS (
+    SELECT CASE
+      ${BUYER_REFUSAL}
+      WHEN ${PAUSED} THEN 'sales_paused'
+      WHEN (SELECT COUNT(*) FROM holds WHERE account_id = ?2 AND ${openHold("?1")}) >= ${HOLD_RULES.openPerAccount}
+        THEN 'hold_open'
+      WHEN (SELECT COUNT(*) FROM sandboxes WHERE account_id = ?2 AND state = 'live') >= ${HOLD_RULES.sandboxesPerAccount}
+        THEN 'sandbox_limit'
+      WHEN (SELECT COUNT(*) FROM holds WHERE account_id = ?2 AND created_at > ?4) >= ${HOLD_RULES.perAccountPerHour}
+        THEN 'too_many_holds'
+      WHEN ${LIVE_UNITS} + ${heldUnits("?1")} + ?3 > ${CAPACITY} THEN 'sold_out'
+    END AS refusal
+  )`;
+
+export function createHold(deps: Deps, who: Signedin, plan: PlanId, billing: Billing, ipHash: string): HoldView {
+  const { units } = PLANS[plan];
+  const now = deps.clock.now();
+  const verdictParams = [now, who.accountId, units, now - HOUR, ipHash] as const;
+  // Deciding and inserting are one statement; its explanation runs in the same transaction, so it
+  // sees the state the refusal saw.
+  return deps.db.transaction(() => {
+    const hold = deps.db.get<{ id: string; expires_at: number }>(
+      `${HOLD_VERDICT}
+       INSERT INTO holds (id, account_id, plan, billing, units, created_at, expires_at)
+       SELECT ?6, ?2, ?7, ?8, ?3, ?1, ?9 FROM verdict WHERE refusal IS NULL
+       RETURNING id, expires_at`,
+      ...verdictParams,
+      randomId("hld"),
+      plan,
+      billing,
+      now + HOLD_RULES.lifetimeMs,
+    );
+    if (hold) return { id: hold.id, plan, billing, units, expiresAt: iso(hold.expires_at) };
+    const why = deps.db.get<{ refusal: string | null }>(`${HOLD_VERDICT} SELECT refusal FROM verdict`, ...verdictParams);
+    if (!why?.refusal) throw new Error("a hold was refused without a reason");
+    throw new ApiError(parseErrorCode(why.refusal));
+  });
+}
+
+/** Why the account can't buy anything right now (a licence has no capacity, only these). */
+export function buyerRefusal(deps: Deps, accountId: string, ipHash: string): void {
+  const why = deps.db.get<{ refusal: string | null }>(
+    `SELECT CASE ${BUYER_REFUSAL} END AS refusal`,
+    deps.clock.now(),
+    accountId,
+    null,
+    null,
+    ipHash,
+  );
+  if (why?.refusal) throw new ApiError(parseErrorCode(why.refusal));
+}
+
+/** The buyer cancels in the app: the units are free at once. */
+export async function releaseHold(deps: Deps, who: Signedin, holdId: string): Promise<void> {
+  const now = deps.clock.now();
+  const released = deps.db.run(
+    `UPDATE holds SET state = 'released', ended_at = ?1 WHERE id = ?2 AND account_id = ?3 AND ${openHold("?1")}`,
+    now,
+    holdId,
+    who.accountId,
+  );
+  if (released === 0) {
+    const mine = deps.db.get("SELECT 1 FROM holds WHERE id = ?1 AND account_id = ?2", holdId, who.accountId);
+    throw new ApiError(mine ? "hold_ended" : "not_found");
+  }
+  await notifyWaitlist(deps);
+}
+
+/** Every minute: holds that ran out are marked so, and the waitlist hears of the room. */
+export async function expireHolds(deps: Deps): Promise<number> {
+  const changed = deps.db.run(
+    "UPDATE holds SET state = 'expired', ended_at = expires_at WHERE state = 'open' AND expires_at <= ?1",
+    deps.clock.now(),
+  );
+  if (changed > 0) await notifyWaitlist(deps);
+  return changed;
+}
+
+export interface Sale {
+  sandboxId: string;
+  /** Paid after its hold had ended while sales were full: it still gets its sandbox. */
+  overCapacity: boolean;
+}
+
+/**
+ * Once a payment is confirmed: the hold becomes a live sandbox. It never goes through the capacity
+ * check (a payment always gets its sandbox) and is safe to repeat.
+ */
+export function recordSale(deps: Deps, holdId: string): Sale {
+  const now = deps.clock.now();
+  return deps.db.transaction(() => {
+    const made = deps.db.get<{ id: string; over_capacity: number }>(
+      `INSERT INTO sandboxes (id, account_id, hold_id, plan, billing, units, state, over_capacity, created_at)
+       SELECT ?1, h.account_id, h.id, h.plan, h.billing, h.units, 'live',
+         CASE WHEN h.state = 'open' AND h.expires_at > ?3 THEN 0
+              WHEN ${LIVE_UNITS} + ${heldUnits("?3")} + h.units > ${CAPACITY} THEN 1
+              ELSE 0 END,
+         ?3
+       FROM holds h WHERE h.id = ?2 AND h.state <> 'sold'
+       RETURNING id, over_capacity`,
+      randomId("sbx"),
+      holdId,
+      now,
+    );
+    if (made) {
+      deps.db.run("UPDATE holds SET state = 'sold', ended_at = ?2 WHERE id = ?1", holdId, now);
+      return { sandboxId: made.id, overCapacity: made.over_capacity === 1 };
+    }
+    const earlier = deps.db.get<{ id: string; over_capacity: number }>(
+      "SELECT id, over_capacity FROM sandboxes WHERE hold_id = ?1",
+      holdId,
+    );
+    if (!earlier) throw new ApiError("not_found");
+    return { sandboxId: earlier.id, overCapacity: earlier.over_capacity === 1 };
+  });
+}
+
+export type EndReason = "plan_ended" | "chargeback";
+
+/** A sandbox stops for good (its plan ended, or a chargeback): its units free up. True if it was live. */
+export function endSandbox(deps: Deps, sandboxId: string, reason: EndReason = "plan_ended"): boolean {
+  return (
+    deps.db.run(
+      "UPDATE sandboxes SET state = 'ended', ended_at = ?1, ended_reason = ?3 WHERE id = ?2 AND state = 'live'",
+      deps.clock.now(),
+      sandboxId,
+      reason,
+    ) > 0
+  );
+}
+
+export interface Availability {
+  sales: "open" | "paused";
+  plans: {
+    id: PlanId;
+    name: string;
+    units: number;
+    currency: "USD";
+    monthlyCents: number;
+    yearlyCents: number;
+    available: boolean;
+    includesLicence: boolean;
+  }[];
+  licence: { name: string; currency: "USD"; monthlyCents: number; yearlyCents: number };
+}
+
+/** What the app and the website show: prices, and which plans fit now. No unit counts leave the service. */
+export function availability(deps: Deps): Availability {
+  const state = salesState(deps);
+  return {
+    sales: state.paused ? "paused" : "open",
+    plans: PLAN_IDS.map((id) => {
+      const plan = PLANS[id];
+      return {
+        id,
+        name: plan.name,
+        units: plan.units,
+        currency: "USD",
+        monthlyCents: plan.cents.monthly,
+        yearlyCents: plan.cents.yearly,
+        available: planFits(state, id),
+        includesLicence: plan.includesLicence,
+      };
+    }),
+    licence: { name: LICENCE.name, currency: "USD", monthlyCents: LICENCE.cents.monthly, yearlyCents: LICENCE.cents.yearly },
+  };
+}
+
+export interface Overview extends SalesState {
+  usedUnits: number;
+  overCapacity: boolean;
+  overCapacitySales: number;
+  salesByPlan: Record<PlanId, Record<Billing, number>>;
+  licences: Record<Billing, number>;
+  chargebacks: number;
+  waitlist: { waiting: number; unconfirmed: number; notified: number };
+  pauses: PauseView[];
+  flags: FlagView[];
+  alerts: AlertView[];
+}
+
+/** The admin's numbers. */
+export function overview(deps: Deps): Overview {
+  const state = salesState(deps);
+  const salesByPlan = Object.fromEntries(PLAN_IDS.map((id) => [id, { monthly: 0, yearly: 0 }])) as Overview["salesByPlan"];
+  let overCapacitySales = 0;
+  const sold = deps.db.all<{ plan: PlanId; billing: Billing; n: number; over: number }>(
+    `SELECT plan, billing, COUNT(*) AS n, SUM(over_capacity) AS over FROM sandboxes
+     WHERE state = 'live' GROUP BY plan, billing`,
+  );
+  for (const row of sold) {
+    salesByPlan[row.plan][row.billing] = row.n;
+    overCapacitySales += row.over;
+  }
+  const licences: Record<Billing, number> = { monthly: 0, yearly: 0 };
+  for (const row of deps.db.all<{ product_id: string }>(
+    "SELECT product_id FROM subscriptions WHERE kind = 'licence' AND status <> 'canceled'",
+  )) {
+    const product = productFor(deps.config, row.product_id);
+    if (product) licences[product.billing]++;
+  }
+  const usedUnits = state.liveUnits + state.heldUnits;
+  return {
+    ...state,
+    usedUnits,
+    overCapacity: usedUnits > state.capacityUnits,
+    overCapacitySales,
+    salesByPlan,
+    licences,
+    chargebacks: deps.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM disputes")?.n ?? 0,
+    waitlist: waitlistCounts(deps),
+    pauses: listPauses(deps),
+    flags: listFlags(deps),
+    alerts: activeAlerts(deps),
+  };
+}

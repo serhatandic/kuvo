@@ -15,7 +15,7 @@ use std::{
 use kuvo_os::process::{AdoptedProcess, ProcessIdentity, ProcessState};
 use kuvo_store::home::Home;
 
-use super::{process_pid, running};
+use crate::install_checks::{process_pid, running};
 
 /// How long each worker has to stop on its own before it's stopped.
 const GRACE: Duration = Duration::from_secs(3);

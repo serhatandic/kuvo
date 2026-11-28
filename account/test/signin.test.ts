@@ -1,0 +1,206 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { call, clock, db, freshKey, mail, MINUTE, signIn, startSignIn, useService, verify } from "./http.ts";
+
+useService();
+
+const count = (table: string) => db().get<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`)!.n;
+
+describe("signing in by email code", () => {
+  it("sign-in happy path: a code by mail, typed loosely, gives a session and makes the account", async () => {
+    const started = await startSignIn("Ada@Example.com ");
+    assert.equal(started.status, 202);
+    assert.equal(started.json.challengeId.startsWith("chl_"), true);
+    assert.deepEqual(started.json, {
+      challengeId: started.json.challengeId,
+      expiresAt: new Date(clock.now() + 10 * MINUTE).toISOString(),
+      resendAt: new Date(clock.now() + MINUTE).toISOString(),
+    });
+    const code = mail.codeFor("ada@example.com");
+    assert.match(code, /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$/);
+    assert.equal(count("accounts"), 0);
+
+    const typed = `${code.slice(0, 4).toLowerCase()} - ${code.slice(4)}`;
+    const verified = await verify(started.json.challengeId, typed);
+    assert.equal(verified.status, 200);
+    assert.equal(verified.json.account.email, "ada@example.com");
+    assert.equal(verified.json.account.created, true);
+
+    const me = await call("GET", "/v1/me", { token: verified.json.token });
+    assert.deepEqual(me.json.account, { id: verified.json.account.id, email: "ada@example.com" });
+
+    // One use only.
+    assert.equal((await verify(started.json.challengeId, code)).json.error, "code_used");
+
+    // Nothing readable is stored: no code, no token.
+    const challenge = db().get<{ code_hmac: string }>("SELECT code_hmac FROM signin_challenges")!;
+    assert.equal(challenge.code_hmac.includes(code), false);
+    const session = db().get<{ token_hash: string }>("SELECT token_hash FROM sessions")!;
+    assert.notEqual(session.token_hash, verified.json.token);
+
+    // Signing in again finds the same account.
+    clock.advance(2 * MINUTE);
+    const again = await startSignIn("ada@example.com");
+    const second = await verify(again.json.challengeId, mail.codeFor("ada@example.com"));
+    assert.deepEqual(second.json.account, { id: verified.json.account.id, email: "ada@example.com", created: false });
+  });
+
+  it("the wrong code five times ends the code, even for the right one after", async () => {
+    const started = await startSignIn("bea@example.com");
+    const code = mail.codeFor("bea@example.com");
+    for (let left = 4; left >= 0; left--) {
+      const wrong = await verify(started.json.challengeId, "ZZZZZZZZ");
+      assert.equal(wrong.status, 400);
+      assert.deepEqual(wrong.json, { error: "wrong_code", attemptsLeft: left });
+    }
+    const right = await verify(started.json.challengeId, code);
+    assert.equal(right.status, 429);
+    assert.equal(right.json.error, "too_many_attempts");
+    assert.equal(count("accounts"), 0);
+  });
+
+  it("an expired code is refused after ten minutes", async () => {
+    const started = await startSignIn("cy@example.com");
+    clock.advance(10 * MINUTE);
+    const late = await verify(started.json.challengeId, mail.codeFor("cy@example.com"));
+    assert.equal(late.json.error, "code_expired");
+    assert.equal(count("accounts"), 0);
+  });
+
+  it("resend too soon is refused for 60 seconds, then a new code replaces the old one", async () => {
+    const first = await startSignIn("dee@example.com");
+    const firstCode = mail.codeFor("dee@example.com");
+    clock.advance(59_000);
+    const early = await startSignIn("dee@example.com");
+    assert.equal(early.status, 429);
+    assert.equal(early.json.error, "code_recently_sent");
+    assert.equal(early.headers.get("retry-after"), "1");
+    assert.equal(mail.to("dee@example.com").length, 1);
+
+    clock.advance(1_000);
+    const second = await startSignIn("dee@example.com");
+    assert.equal(second.status, 202);
+    assert.equal(mail.to("dee@example.com").length, 2);
+    assert.equal((await verify(first.json.challengeId, firstCode)).json.error, "code_replaced");
+    assert.equal((await verify(second.json.challengeId, mail.codeFor("dee@example.com"))).status, 200);
+  });
+
+  it("the same answer for unknown and known emails", async () => {
+    await signIn("known@example.com");
+    clock.advance(2 * MINUTE);
+    const known = await startSignIn("known@example.com");
+    const unknown = await startSignIn("unknown@example.com");
+    assert.equal(known.status, unknown.status);
+    assert.deepEqual(Object.keys(known.json).sort(), Object.keys(unknown.json).sort());
+    assert.equal(known.json.expiresAt, unknown.json.expiresAt);
+    assert.equal(known.json.resendAt, unknown.json.resendAt);
+    assert.equal(mail.to("known@example.com").length, 2);
+    assert.equal(mail.to("unknown@example.com").length, 1);
+  });
+
+  it("a retried start with the same idempotency key sends one mail and gives the same answer", async () => {
+    const key = freshKey();
+    const first = await startSignIn("eve@example.com", { key });
+    const retry = await startSignIn("eve@example.com", { key });
+    assert.equal(retry.status, 202);
+    assert.deepEqual(retry.json, first.json);
+    assert.equal(mail.to("eve@example.com").length, 1);
+    assert.equal((await startSignIn("other@example.com", { key })).json.error, "idempotency_key_reused");
+    assert.equal((await call("POST", "/v1/signin/start", { body: { email: "eve@example.com" } })).json.error, "missing_idempotency_key");
+  });
+
+  it("a code that couldn't be mailed is forgotten, so trying again sends one at once", async () => {
+    const key = freshKey();
+    mail.failing = true;
+    assert.equal((await startSignIn("fay@example.com", { key })).json.error, "mail_unavailable");
+    mail.failing = false;
+    const retry = await startSignIn("fay@example.com", { key });
+    assert.equal(retry.status, 202);
+    assert.equal((await verify(retry.json.challengeId, mail.codeFor("fay@example.com"))).status, 200);
+  });
+
+  it("parallel checks of one code make one session", async () => {
+    const started = await startSignIn("gil@example.com");
+    const code = mail.codeFor("gil@example.com");
+    const answers = await Promise.all(Array.from({ length: 6 }, () => verify(started.json.challengeId, code)));
+    assert.equal(answers.filter((a) => a.status === 200).length, 1);
+    assert.equal(count("sessions"), 1);
+  });
+});
+
+describe("rate limits", () => {
+  it("5 starts per email every 15 minutes", async () => {
+    for (let i = 0; i < 5; i++) {
+      assert.equal((await startSignIn("gus@example.com", { ip: `192.0.2.${i + 1}` })).status, 202);
+      clock.advance(MINUTE);
+    }
+    const sixth = await startSignIn("gus@example.com", { ip: "192.0.2.99" });
+    assert.equal(sixth.status, 429);
+    assert.equal(sixth.json.error, "rate_limited");
+    assert.ok(Number(sixth.headers.get("retry-after")) > 0);
+    clock.advance(15 * MINUTE);
+    assert.equal((await startSignIn("gus@example.com", { ip: "192.0.2.99" })).status, 202);
+  });
+
+  it("20 starts per IP every 15 minutes", async () => {
+    for (let i = 0; i < 20; i++) {
+      assert.equal((await startSignIn(`person${i}@example.com`, { ip: "192.0.2.50" })).status, 202);
+    }
+    assert.equal((await startSignIn("person20@example.com", { ip: "192.0.2.50" })).json.error, "rate_limited");
+    assert.equal((await startSignIn("person20@example.com", { ip: "192.0.2.51" })).status, 202);
+  });
+
+  it("30 code checks per IP every 15 minutes", async () => {
+    const challenges: string[] = [];
+    for (let i = 0; i < 10; i++) challenges.push((await startSignIn(`hal${i}@example.com`)).json.challengeId);
+    // 10 codes × 3 wrong tries: 30 checks, all allowed from one IP.
+    for (const id of challenges) {
+      for (let t = 0; t < 3; t++) assert.equal((await verify(id, "ZZZZZZZZ", "192.0.2.77")).json.error, "wrong_code");
+    }
+    const over = await verify(challenges[0]!, mail.codeFor("hal0@example.com"), "192.0.2.77");
+    assert.equal(over.status, 429);
+    assert.equal(over.json.error, "rate_limited");
+    // Another IP can still use that code: its tries weren't used up.
+    assert.equal((await verify(challenges[0]!, mail.codeFor("hal0@example.com"), "192.0.2.78")).status, 200);
+  });
+
+  it("a request without the address nginx passes on is refused", async () => {
+    const answer = await call("POST", "/v1/signin/start", {
+      body: { email: "nia@example.com" },
+      headers: { "idempotency-key": freshKey(), "x-real-ip": "" },
+    });
+    assert.equal(answer.json.error, "no_client_address");
+  });
+});
+
+describe("sessions", () => {
+  it("a revoked session refused, while the account's other sessions go on", async () => {
+    const laptop = await signIn("ivy@example.com");
+    clock.advance(2 * MINUTE);
+    const desktop = await signIn("ivy@example.com");
+
+    const listed = await call("GET", "/v1/sessions", { token: desktop });
+    assert.equal(listed.json.sessions.length, 2);
+    const laptopSession = listed.json.sessions.find((s: any) => !s.current);
+    assert.equal(laptopSession.label, "Test Mac");
+
+    assert.equal((await call("DELETE", `/v1/sessions/${laptopSession.id}`, { token: desktop })).status, 204);
+    const refused = await call("GET", "/v1/me", { token: laptop });
+    assert.equal(refused.status, 401);
+    assert.equal(refused.json.error, "signed_out");
+    assert.equal((await call("GET", "/v1/me", { token: desktop })).status, 200);
+    assert.equal((await call("GET", "/v1/sessions", { token: desktop })).json.sessions.length, 1);
+
+    // Someone else's session can't be revoked.
+    const other = await signIn("jo@example.com");
+    const mine = (await call("GET", "/v1/sessions", { token: desktop })).json.sessions[0].id;
+    assert.equal((await call("DELETE", `/v1/sessions/${mine}`, { token: other })).status, 404);
+    assert.equal((await call("GET", "/v1/me", { token: desktop })).status, 200);
+  });
+
+  it("a desktop session doesn't expire: still signed in a year on", async () => {
+    const token = await signIn("kai@example.com");
+    clock.advance(365 * 24 * 60 * MINUTE);
+    assert.equal((await call("GET", "/v1/me", { token })).status, 200);
+  });
+});

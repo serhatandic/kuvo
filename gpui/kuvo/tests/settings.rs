@@ -492,7 +492,7 @@ fn every_kind_of_row_is_drawn_from_the_boxs_description(cx: &mut TestAppContext)
     // What only an installed app does says the box's why; a page opens; a section opens in Settings.
     assert_eq!(view.read_with(cx, |view, _| view.row_why("row-background")).as_deref(), Some("Turn it on in Kuvo Code on that computer."));
     click(cx, "row-docs");
-    assert_eq!(cx.opened_url().as_deref(), Some("https://www.kuvo.run/code/docs/settings/"));
+    assert_eq!(cx.opened_url().as_deref(), Some("https://www.kuvo.run/code/docs/settings/?utm_source=kuvo&utm_medium=app&utm_content=settings"));
     click(cx, "row-rules");
     assert_eq!(title(&workspace, cx).as_deref(), Some("Permissions"));
 }
@@ -1086,7 +1086,7 @@ fn the_sandbox_is_drawn_in_the_boxs_words(cx: &mut TestAppContext) {
     section(&workspace, cx, "Browser");
     section(&workspace, cx, "Permissions");
     click(cx, "row-sandbox-how-to-check");
-    assert_eq!(cx.opened_url().as_deref(), Some("https://docs.stand-in.invalid/sandbox"), "the address the box named, none of this app's own");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://docs.stand-in.invalid/sandbox?utm_source=kuvo&utm_medium=app&utm_content=settings"), "the address the box named, none of this app's own, marked as opened from Settings");
     assert!(stand_in.seen_at("POST", "kuvo/settings/permissions/sandbox/help").is_empty());
 
     // The computer's own Software Update: opened where this app runs beside its box; from
@@ -1546,12 +1546,21 @@ mod live {
             }
 
             fn open(&self, request: &Request, hold: &dyn Fn(Closer) -> bool) -> kuvo_box::Result<Stream> {
-                let (read, write) = UnixStream::pair().unwrap();
-                let shutdown = read.try_clone().unwrap();
-                let closer = Closer::new(move || { let _ = shutdown.shutdown(std::net::Shutdown::Both); });
-                let ready = hold(closer.clone()).then(|| (self.writers.clone(), request.path.clone(), write));
-                let reader = Box::new(BufReader::new(Listening { read, ready }));
-                Ok(Stream { status: 200, content_type: Some("text/event-stream".into()), reader, closer })
+                let writers = self.writers.clone();
+                let stream = move |request: &Request, hold: &dyn Fn(Closer) -> bool| -> kuvo_box::Result<Stream> {
+                    let (read, write) = UnixStream::pair().unwrap();
+                    let shutdown = read.try_clone().unwrap();
+                    let closer = Closer::new(move || { let _ = shutdown.shutdown(std::net::Shutdown::Both); });
+                    let ready = hold(closer.clone()).then(|| (writers.clone(), request.path.clone(), write));
+                    let reader = Box::new(BufReader::new(Listening { read, ready }));
+                    Ok(Stream { status: 200, content_type: Some("text/event-stream".into()), reader, closer })
+                };
+                // The one line (`kuvo/line`) carries each event stream, as a box's does.
+                let stream = std::sync::Arc::new(stream);
+                if let Some(line) = kuvo_box::line::by_routes::open(request, hold, stream.clone()) {
+                    return line;
+                }
+                stream(request, hold)
             }
 
             fn streams(&self) -> bool { true }

@@ -62,18 +62,42 @@ impl StoreInner {
             Some(list) => list.iter().map(|s| Scope { session: Some(s.clone()), ..Default::default() }).collect(),
             None => vec![Scope::default()],
         };
-        let (mut seen, mut out) = (HashSet::new(), Vec::new());
+        let (mut seen, mut found) = (HashSet::new(), Vec::new());
         for scope in scopes {
             for artifact in self.artifacts.values(&scope, false) {
                 if seen.insert(artifact.id.clone())
                     && !artifact.where_.sessions.is_empty()
                     && artifact.versions.iter().any(|v| v.before != Some(true))
                 {
-                    out.push(make_summary(artifact));
+                    found.push(artifact);
                 }
             }
         }
-        out
+        self.one_each(found).into_iter().map(make_summary).collect()
+    }
+
+    /// One record of each file, as `list` keeps it: of records that are one file by two paths
+    /// (reached through a link, recorded before the record named each file one way), the pinned
+    /// one, else the latest changed. It keeps every conversation the others were made in.
+    fn one_each(&self, artifacts: Vec<Artifact>) -> Vec<Artifact> {
+        let first = |a: &Artifact| (a.pinned.is_some(), a.updated.clone(), a.id.clone());
+        let mut kept: Vec<Artifact> = Vec::with_capacity(artifacts.len());
+        let mut by_file: HashMap<String, usize> = HashMap::new();
+        for artifact in artifacts {
+            let file = self.file_of(&artifact).to_owned();
+            let Some(&at) = by_file.get(&file) else {
+                by_file.insert(file, kept.len());
+                kept.push(artifact);
+                continue;
+            };
+            let mut other = artifact;
+            if first(&other) > first(&kept[at]) { std::mem::swap(&mut other, &mut kept[at]); }
+            let sessions = &mut kept[at].header.where_.sessions;
+            for session in other.header.where_.sessions {
+                if !sessions.contains(&session) { sessions.push(session); }
+            }
+        }
+        kept
     }
 
     pub(super) fn timeline(&self, scope: &Scope, limit: usize, before: Option<&str>) -> (Vec<(ArtifactHeader, Version)>, Option<String>) {

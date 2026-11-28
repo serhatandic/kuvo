@@ -9,16 +9,19 @@ impl Service {
         // The contract names the supported service families even when no account is
         // signed into one. Keep the TypeScript order; active rows remain independent.
         let services = [
-            "claude",
-            "codex",
-            "cursor",
-            "grok",
-            "antigravity",
-            "copilot",
-            "openrouter",
-            "zai",
-            "opencode",
-        ];
+            Provider::Claude,
+            Provider::Codex,
+            Provider::Cursor,
+            Provider::Grok,
+            Provider::Antigravity,
+            Provider::Copilot,
+            Provider::Openrouter,
+            Provider::Zai,
+            Provider::Opencode,
+        ]
+        .into_iter()
+        .filter(|service| self.reads(service))
+        .collect::<Vec<_>>();
         let mut updated = 0;
         struct Group {
             entry: Entry,
@@ -48,6 +51,11 @@ impl Service {
                        away: bool,
                        away_at: Option<u64>,
                        agents_reset: bool| {
+            // Every view, card, notice and the plan tool are drawn from here: a service whose
+            // limits aren't read shows nothing, whichever computer kept it.
+            if !self.reads(&entry.account.service) {
+                return;
+            }
             if entry
                 .facts
                 .problem
