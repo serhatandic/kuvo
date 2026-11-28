@@ -1,6 +1,6 @@
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
@@ -20,6 +20,7 @@ use super::{
     transport::{self, Connection, Input, Ran, SeedTransfer},
 };
 
+mod programs;
 pub(super) mod reservation;
 mod windows;
 
@@ -113,16 +114,7 @@ pub(super) struct Target {
 }
 
 pub(super) fn has_release(home: &Path) -> bool {
-    // The installed release supplies the executable. A disposable fixture may
-    // provide a freshly built binary while the keeper is not installed there.
-    binary(
-        home,
-        Target {
-            os: std::env::consts::OS,
-            cpu: std::env::consts::ARCH,
-        },
-    )
-    .is_some()
+    programs::own(home, Target::local()).is_some()
 }
 
 impl Destination {
@@ -405,13 +397,14 @@ mv -f "$T" "$M"
         account: Option<&mut Reservation<'_>>,
         resume: bool,
     ) -> Result<(), String> {
-        let root = job.files.root().to_owned();
-        let target = self.target;
-        let path = binary(&root, target)
-            .ok_or_else(|| format!("Kuvo Code has no files of its own to give {} yet. Update Kuvo Code here, then try again.", self.name))?;
+        let programs = programs::find(job.files.root(), self.target, &self.name).await?;
         if self.target.os == "windows" {
-            return self.install_native(job, path).await;
+            return self.install_native(job, programs).await;
         }
+        let [(_, path)] = programs.files.as_slice() else {
+            return Err("Couldn’t read the Kuvo Code release.".into());
+        };
+        let path = path.clone();
         let binary = tokio::task::spawn_blocking(move || read_binary(&path)).await.map_err(|_| "Couldn’t read the Kuvo Code release.")?
             .ok_or_else(|| format!("Kuvo Code has no files of its own to give {} yet. Update Kuvo Code here, then try again.", self.name))?;
         let digest = hex::encode(Sha256::digest(&binary));
@@ -636,21 +629,6 @@ async fn run_with_stop(
     .await
     .map_err(|_| "The SSH command stopped.".to_owned())?
     .map_err(|_| "The SSH command could not complete.".to_owned())
-}
-
-fn binary(home: &Path, target: Target) -> Option<PathBuf> {
-    if scratch(home)
-        && let Some(path) = std::env::var_os("KUVO_TEST_SSH_BINARY").map(PathBuf::from)
-        && path.is_absolute()
-        && path.is_file()
-    {
-        return Some(path);
-    }
-    if target.os != std::env::consts::OS || target.cpu != std::env::consts::ARCH {
-        return None;
-    }
-    let bin = home.join(format!("bin/kuvo-box{}", std::env::consts::EXE_SUFFIX));
-    bin.is_file().then_some(bin)
 }
 
 fn scratch(home: &Path) -> bool {
