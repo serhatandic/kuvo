@@ -293,3 +293,32 @@ fn a_fixable_cannot_names_the_computer_and_offers_try_again_alone(cx: &mut TestA
         assert!(!shown(cx, &format!("fleet-card-update-{key}")), "{key}");
     }
 }
+
+#[gpui::test]
+fn a_machine_still_joining_shows_one_quiet_line_and_tries_again_at_once(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.machine_joining("mac-mini", "starting", "busy");
+    stand_in.machine_joining("lokum", "waiting", "busy");
+    let (home, cx) = open(cx, stand_in.clone());
+    computers(&home, cx);
+    // Beside your computers, each in the box's words: just started, with no Try Again yet; waiting,
+    // why and when, with Try Again.
+    assert!(shown(cx, "computers-joining-mac-mini") && shown(cx, "computers-joining-lokum"));
+    assert!(shown(cx, "joining-line-mac-mini-Finishing the update…"));
+    assert!(!shown(cx, "joining-retry-mac-mini"));
+    assert!(shown(cx, "joining-line-lokum-lokum is busy, trying again in 4 minutes"));
+    assert!(shown(cx, "computer-joining-lokum"), "the sidebar lists it too");
+    assert!(!shown(cx, "fleet-chip-failed") && !shown(cx, "notice-update"), "nothing alarming");
+
+    // Try Again: the box tries at once, and its line says so.
+    click(cx, "joining-retry-lokum");
+    assert!(shown(cx, "joining-line-lokum-Trying again now…"));
+    assert!(!shown(cx, "joining-retry-lokum"), "nothing to press while it's at it");
+
+    // Once in, it's no longer listed as joining: its rows go by themselves.
+    stand_in.machine_joined("lokum");
+    stand_in.machine_joined("mac-mini");
+    read_again(&home, cx);
+    assert!(!shown(cx, "computers-joining-lokum") && !shown(cx, "computer-joining-lokum"));
+    assert!(!shown(cx, "computers-joining-mac-mini"));
+}

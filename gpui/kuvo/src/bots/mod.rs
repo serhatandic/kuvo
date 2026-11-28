@@ -916,7 +916,7 @@ impl BotsView {
         let mut items = vec![Item::Title("New Bot".into())];
         let templates = match &self.templates {
             Reading::NotYet => {
-                items.push(Item::Note { key: "new-loading".into(), words: "Loading what a bot can be here…".into(), busy: true });
+                items.push(Item::Note { key: "new-loading".into(), words: "Loading…".into(), busy: true });
                 items.push(Item::End);
                 return items;
             }

@@ -134,6 +134,8 @@ pub(crate) enum SidebarMode {
 pub struct AreaView {
     /// Computers' main view, in the Computers area.
     computers_page: Option<gpui::Entity<ComputersView>>,
+    /// Machines still joining, as the box listed them beside your computers.
+    joining: Vec<Computer>,
     _computers_page: Vec<gpui::Subscription>,
     area: Area,
     sidebar_mode: SidebarMode,
@@ -353,7 +355,7 @@ impl AreaView {
             });
             (follow, task)
         });
-        AreaView { moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, queue: Reading::NotYet, computers: Reading::NotYet, this_box: "This Mac".into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_adds: adds, _settings_opens: opens, _settings_changes: changes, computer_settings, _computer_settings: computer_settings_subscriptions, list_scroll: gpui::ScrollHandle::new(), strip_scroll: gpui::ScrollHandle::new() }
+        AreaView { moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, queue: Reading::NotYet, computers: Reading::NotYet, this_box: "This Mac".into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_adds: adds, _settings_opens: opens, _settings_changes: changes, computer_settings, _computer_settings: computer_settings_subscriptions, list_scroll: gpui::ScrollHandle::new(), strip_scroll: gpui::ScrollHandle::new() }
     }
 
     /// Settings' view, in the Settings area; a computer's settings, in Computers while they're
@@ -637,6 +639,18 @@ impl AreaView {
                 page.update(cx, |page, cx| page.set_this_box(&name, cx));
             }
             self.this_box = name;
+            cx.notify();
+        }
+    }
+
+    /// Machines still joining, as the box listed them: drawn after your computers until they're in.
+    pub fn set_joining(&mut self, joining: Vec<Computer>, cx: &mut Context<Self>) {
+        if self.joining != joining {
+            if let Some(page) = &self.computers_page {
+                let joining = joining.clone();
+                page.update(cx, |page, cx| page.set_joining(joining, cx));
+            }
+            self.joining = joining;
             cx.notify();
         }
     }
@@ -1451,6 +1465,7 @@ impl AreaView {
             rows.push(self.this_row(cx));
         }
         rows.extend(computers.iter().map(|computer| self.computer_row(computer, cx)));
+        rows.extend(self.joining.iter().map(|machine| joining_row(machine, cx)));
         rows.push(add_row(self, cx));
         rows
     }
@@ -1508,6 +1523,23 @@ impl AreaView {
             .children(working)
             .into_any_element()
     }
+}
+
+/// A machine still joining: a quiet tile and the box's short words, muted; it has no page yet.
+fn joining_row(machine: &Computer, cx: &App) -> AnyElement {
+    let c = cx.theme().colors.clone();
+    let selector = format!("computer-joining-{}", machine.name);
+    div()
+        .debug_selector(move || selector)
+        .flex()
+        .items_center()
+        .gap(space::S2)
+        .px(space::S2)
+        .py(space::S1_5)
+        .mb(space::S0_5)
+        .child(crate::computers::quiet_tile(machine, px(28.), cx))
+        .child(two_lines(machine.name.clone(), div().truncate().text_role(TextRole::RowDetail).text_color(c.text_muted).child(machine.title.clone()), &c))
+        .into_any_element()
 }
 
 /// What a computer's row is picked by.

@@ -10,6 +10,7 @@ pub mod forward_ledger;
 mod helper_menu;
 mod kept;
 mod letters;
+mod joining;
 pub mod lists;
 pub mod manage;
 pub mod memory_read;

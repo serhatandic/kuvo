@@ -174,7 +174,7 @@ impl SubagentsView {
                     .gap(space::S1_5)
                     .text_ui(TypeSize::Caption)
                     .text_color(if active.asking { c.attention } else { c.text_faint })
-                    .child(status_dot(if active.asking { c.attention } else { c.success }))
+                    .child(status_dot(if active.asking { c.needs_you } else { c.success }))
                     .child(if active.asking { "Waiting for you" } else { "Working" })
                     .into_any_element();
                 self.row(active.session.clone(), &active.title, trailing, cx)
