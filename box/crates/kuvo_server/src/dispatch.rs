@@ -694,6 +694,7 @@ impl Dispatcher {
         cancel: CancellationToken,
         extensions: http::Extensions,
     ) -> Reply {
+        let _step = kuvo_telemetry::steps::step("kuvo_server::dispatch::dispatch_scoped");
         let client = self
             .0
             .client_activity

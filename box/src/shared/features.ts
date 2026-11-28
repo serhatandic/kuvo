@@ -25,6 +25,7 @@ export const FEATURES = [
   "agents.updates",
   "agents.updates.notices",
   "agents.voice",
+  "analytics",
   "approval",
   "approval.default",
   "approval.fullAccess",

@@ -259,6 +259,7 @@ impl Wakes {
                 let _ = fs::remove_file(folder.join("summaries").join(&letters));
                 kept_in()
             })?;
+        kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed { feature: Some(kuvo_telemetry::catalog::Feature::WakeUpScheduled) });
         Ok(name)
     }
 
@@ -301,6 +302,7 @@ impl Wakes {
             let _ = fs::remove_dir_all(&fresh);
             Said(format!("Couldn't keep it in {}.", folder.display()))
         })?;
+        kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed { feature: Some(kuvo_telemetry::catalog::Feature::WatchScheduled) });
         Ok(letters)
     }
 

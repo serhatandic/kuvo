@@ -395,6 +395,9 @@ impl ChildTurn {
                 Some(directory.clone()),
             );
         }
+        let task_agent = crate::turn_facts::agent_of(&input.model);
+        crate::turn_facts::task_started(task_agent);
+        let began = std::time::Instant::now();
         tokio::spawn(async move {
             let stop = activity.cancelled();
             let outcome = loop {
@@ -426,6 +429,7 @@ impl ChildTurn {
                                     if let Some(port) = asks.get() { let _ = port.asks.end().await; }
                                     drop(activity);
                                     tell_end(feed.as_ref(), &session, &directory, &outcome);
+                                    crate::turn_facts::task_finished(task_agent, began, &outcome);
                                     return;
                                 }
                             }
@@ -446,6 +450,7 @@ impl ChildTurn {
             }
             drop(activity);
             tell_end(feed.as_ref(), &session, &directory, &outcome);
+            crate::turn_facts::task_finished(task_agent, began, &outcome);
         });
         Ok(Self {
             id,

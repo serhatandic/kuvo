@@ -1,0 +1,367 @@
+//! Analytics on this computer: the sender, the setup-wide switch, and the routes the app uses
+//! (`kuvo/analytics`). What's sent is `docs/telemetry.md`.
+
+use std::{path::Path, sync::Arc, time::{Duration, Instant}};
+
+use http::StatusCode;
+use kuvo_protocol::routes::{
+    get_kuvo_analytics, get_kuvo_analytics_sent, post_kuvo_analytics_events, put_kuvo_analytics,
+};
+use kuvo_server::{Access, Refusal, Registry, RouteReply};
+use kuvo_setup::{SetupAnalytics, SetupHandle, SharedAnalytics};
+use kuvo_telemetry::{
+    Analytics, Config, SetupSwitch,
+    catalog::{BoxStarted, DailyInventory, SystemCrashed, UpdateStage, UpdateStep},
+    send::now_ms,
+    values::{Commit, Count, Ms, Version},
+};
+use serde_json::{Map, json};
+
+/// The commit a release was built from, where its build said.
+const COMMIT: Option<&str> = option_env!("KUVO_BUILD_COMMIT");
+
+/// Start this computer's sender. It records nothing until the first-launch note was shown.
+pub(super) fn start(home: &Path) -> Option<Analytics> {
+    let version = kuvo_store::home::Home::new(home.to_owned())
+        .ok()
+        .and_then(|home| kuvo_keeper::update_status::version(&home).ok().flatten())
+        .filter(|version| Version::new(version).is_some())
+        .unwrap_or_else(|| "0.0.0-dev".into());
+    let mut config = Config::from_env(&version, |name| std::env::var(name).ok());
+    config.commit = COMMIT.map(str::to_owned);
+    let (analytics, _ended) = Analytics::start(home.join("run/analytics"), config);
+    analytics.install();
+    let prices = home.join("agents/usage/pricing");
+    let book = std::sync::OnceLock::new();
+    analytics.price_with(Arc::new(move |model: &str, [input, cached, written, output]: [u64; 4]| {
+        let pricing = book
+            .get_or_init(|| kuvo_services::usage::pricing::Pricing::load(Some(&prices)).ok())
+            .as_ref()?;
+        let rates = pricing.resolve(model)?;
+        let tokens = kuvo_services::usage::pricing::Tokens {
+            input,
+            output,
+            cache_write_5m: written,
+            cache_read: cached,
+            ..Default::default()
+        };
+        Some((pricing.canonical_name(model).to_owned(), Some(rates.cost(&tokens, true))))
+    }));
+    let crashed = analytics.store().folder().join("crashed");
+    let earlier = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        // Never the message: only that it happened, sent with the version and commit; and only
+        // once sending started.
+        if kuvo_telemetry::send::current().is_some_and(|analytics| analytics.status().sending) {
+            let _ = std::fs::write(&crashed, b"");
+            kuvo_telemetry::record(SystemCrashed { commit: COMMIT.and_then(Commit::new) });
+        }
+        earlier(info);
+    }));
+    // The keeper runs apart: what it did since this computer last said, once sending starts.
+    let (reading, home) = (analytics.clone(), home.to_owned());
+    tokio::spawn(async move {
+        reading.sending_starts().await;
+        updates(&home, &reading);
+    });
+    Some(analytics)
+}
+
+/// How long start-up's steps took, once the box serves.
+pub(super) fn started(analytics: &Analytics, steps: &[(&str, Instant)], began: Instant) {
+    let since = |at: Instant| Ms::new(at.saturating_duration_since(began).as_millis() as u64);
+    let at = |name: &str| steps.iter().find(|(step, _)| *step == name).and_then(|(_, at)| since(*at));
+    analytics.record(BoxStarted {
+        start_ms: since(Instant::now()),
+        home_ms: at("home"),
+        engine_ms: at("engine"),
+        link_ms: at("link"),
+        agents_ms: at("agents"),
+        server_ms: at("server"),
+    });
+}
+
+fn switch_of(shared: SharedAnalytics) -> SetupSwitch {
+    match shared {
+        SharedAnalytics::Local => SetupSwitch::Local,
+        SharedAnalytics::Kept(kept) => {
+            SetupSwitch::Kept { enabled: kept.enabled, noted: kept.noted, setup_id: kept.setup_id }
+        }
+        SharedAnalytics::Unreadable => SetupSwitch::Unreadable,
+    }
+}
+
+/// This computer's own switch, offered to the setup where it has no value yet.
+fn local(analytics: &Analytics) -> SetupAnalytics {
+    let status = analytics.status();
+    let setup_id = status
+        .identity
+        .map(|identity| identity.setup)
+        .or_else(|| kuvo_telemetry::store::random_id().ok())
+        .unwrap_or_default();
+    SetupAnalytics { enabled: status.enabled, noted: status.noted, setup_id }
+}
+
+/// What the keeper did since this computer last said: it runs apart, so the next run says it.
+pub(super) fn updates(home: &Path, analytics: &Analytics) {
+    let run = home.join("run");
+    let seen_file = analytics.store().folder().join("update-seen");
+    let seen: i64 = kuvo_store::files::text_of(&seen_file).and_then(|text| text.trim().parse().ok()).unwrap_or(0);
+    let mut newest = seen;
+    let state: serde_json::Value = kuvo_store::files::read(&run.join("update.json"))
+        .ok()
+        .flatten()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let last = &state["last"];
+    if let Some(at) = last["at"].as_i64().filter(|at| *at > seen) {
+        let version = |key: &str| last[key].as_str().and_then(Version::new);
+        let stage = match last["result"].as_str() {
+            Some("updated") => Some(UpdateStage::Switched),
+            Some("waiting") => Some(UpdateStage::Prepared),
+            Some("failed") => Some(UpdateStage::HealthFailed),
+            _ => None,
+        };
+        if let Some(step) = stage {
+            analytics.record(UpdateStep {
+                step: Some(step),
+                from_version: version("from"),
+                to_version: version("to").or_else(|| version("version")),
+            });
+        }
+        newest = at;
+    }
+    let refused = std::fs::metadata(run.join("update-cannot"))
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|at| at.as_millis() as i64);
+    if let Some(at) = refused.filter(|at| *at > seen) {
+        analytics.record(UpdateStep { step: Some(UpdateStage::RolledBack), ..Default::default() });
+        newest = newest.max(at);
+    }
+    if newest > seen {
+        let _ = kuvo_store::files::write_atomic_unflushed(&seen_file, newest.to_string().as_bytes());
+    }
+}
+
+/// The day's inventory: how many computers there are.
+/// The day's inventory: your computers, bots, wake-ups waiting and agent accounts, and which of
+/// Kuvo's own settings you've changed (each one's file is written only when you change it).
+pub(super) fn inventory(
+    analytics: &Analytics,
+    setup: &SetupHandle,
+    home: &Path,
+    agents: Option<kuvo_agents::resident::ResidentAgents>,
+) {
+    use kuvo_telemetry::{catalog::Setting, values::List};
+    let (rosters, setup, home) = (setup.rosters(), setup.clone(), home.to_owned());
+    analytics.inventory(Arc::new(move || {
+        let computers = rosters.borrow().as_ref().map_or(1, |roster| roster.members.len() as u64 + 1);
+        let accounts = agents.as_ref().map(|agents| agents.roster().all().len() as u64);
+        let roots = kuvo_work::wakes::Roots::of(&home);
+        let (mut bots, mut wake_ups) = (0, 0);
+        for (kind, folder) in roots.folders() {
+            bots += u64::from(kind == kuvo_work::wakes::folder::Kind::Bot);
+            wake_ups += kuvo_work::wakes::folder::names(&folder.join("wakes")).len() as u64;
+        }
+        let set = |path: &str| home.join(path).exists();
+        let mut changed: Vec<Setting> = [
+            ("box/agents-update-themselves.json", Setting::AgentsUpdate),
+            ("box/conversation-compaction.json", Setting::Compaction),
+            ("browser/settings.json", Setting::Browser),
+            ("box/sandbox.json", Setting::Sandbox),
+            ("box/git.json", Setting::Git),
+            ("agents/usage/settings.json", Setting::UsageDisplay),
+        ]
+        .into_iter()
+        .filter(|(path, _)| set(path))
+        .map(|(_, setting)| setting)
+        .collect();
+        if setup.time_zone().is_some() {
+            changed.push(Setting::TimeZone);
+        }
+        Box::pin(async move {
+            DailyInventory {
+                computers: Count::new(computers),
+                bots: Count::new(bots),
+                wake_ups: Count::new(wake_ups),
+                agent_accounts: accounts.and_then(Count::new),
+                changed_settings: Some(List(changed)),
+            }
+            .into()
+        })
+    }));
+}
+
+/// Follow the setup's switch; on the main computer, give the setup its value the first time.
+pub(super) fn follow(analytics: Analytics, mut setup: SetupHandle) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            // A note shown here before the setup kept a value: the setup takes it (on the main
+            // computer; a member waits for the main's value).
+            if setup.analytics() == SharedAnalytics::Local && analytics.status().noted {
+                let _ = setup.change_analytics(None, false, local(&analytics)).await;
+            }
+            analytics.setup_switch(switch_of(setup.analytics()));
+            if !setup.changed().await {
+                return;
+            }
+        }
+    })
+}
+
+fn answer(analytics: &Analytics) -> serde_json::Value {
+    let status = analytics.status();
+    let mut value = json!({
+        "enabled": status.enabled, "noted": status.noted, "sending": status.sending, "setupWide": status.setup_wide,
+        "log": analytics.store().log_path().display().to_string(),
+    });
+    if let Some(why) = status.why {
+        value["why"] = json!(why.word());
+    }
+    value
+}
+
+fn internal(error: impl std::fmt::Display) -> Refusal {
+    Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+}
+
+pub(super) fn register(analytics: Analytics, setup: SetupHandle, routes: &mut Registry) {
+    let reading = analytics.clone();
+    routes.register::<get_kuvo_analytics::Spec, _, _>(Access::Any, move |_| {
+        std::future::ready(serde_json::from_value(answer(&reading)).map(RouteReply::json::<200>).map_err(internal))
+    });
+    let setting = analytics.clone();
+    routes.register::<put_kuvo_analytics::Spec, _, _>(Access::Any, move |call| {
+        let (analytics, setup) = (setting.clone(), setup.clone());
+        async move {
+            let (enabled, noted) = (call.body.enabled, call.body.noted.is_some());
+            if enabled.is_none() && !noted {
+                return Err(Refusal::new(StatusCode::BAD_REQUEST, "Say whether analytics are on, or that the note was shown."));
+            }
+            // Here first, so turning it off holds even while the main computer can't be reached.
+            analytics.change(enabled, noted).await.map_err(internal)?;
+            if let Err(message) = setup.change_analytics(enabled, noted, local(&analytics)).await {
+                eprintln!("analytics switch for all computers: {message}");
+            }
+            analytics.setup_switch(switch_of(setup.analytics()));
+            serde_json::from_value(answer(&analytics)).map(RouteReply::json::<200>).map_err(internal)
+        }
+    });
+    let log = analytics.clone();
+    routes.register::<get_kuvo_analytics_sent::Spec, _, _>(Access::Any, move |_| {
+        let events = log.store().sent(now_ms());
+        std::future::ready(serde_json::from_value(json!({"events": events})).map(RouteReply::json::<200>).map_err(internal))
+    });
+    routes.register::<post_kuvo_analytics_events::Spec, _, _>(Access::Any, move |call| {
+        let analytics = analytics.clone();
+        async move {
+            let events = call
+                .body
+                .events
+                .into_iter()
+                .take(100)
+                .map(|event| (event.name, event.properties.into_iter().collect::<Map<_, _>>()))
+                .collect();
+            let taken = analytics
+                .record_app(events)
+                .map_err(|error| Refusal::new(StatusCode::BAD_REQUEST, error))?;
+            serde_json::from_value(json!({"taken": taken})).map(RouteReply::json::<202>).map_err(internal)
+        }
+    });
+}
+
+/// At shutdown: what waits goes, for at most 3 seconds, and this run is marked clean.
+pub(super) async fn finish(analytics: &Analytics) {
+    let _ = tokio::time::timeout(Duration::from_secs(3), analytics.flush()).await;
+    analytics.store().ended();
+    // A crash it lived through went out as it happened.
+    let _ = std::fs::remove_file(analytics.store().folder().join("crashed"));
+}
+
+/// The stall watch runs while any agent's turn is under way.
+pub(super) fn watch_stalls(mut running: tokio::sync::watch::Receiver<Arc<std::collections::BTreeSet<String>>>) {
+    let (busy, watching) = tokio::sync::watch::channel(false);
+    tokio::spawn(kuvo_telemetry::steps::watch(watching));
+    tokio::spawn(async move {
+        loop {
+            busy.send_if_modified(|now| {
+                let next = !running.borrow_and_update().is_empty();
+                std::mem::replace(now, next) != next
+            });
+            if running.changed().await.is_err() {
+                return;
+            }
+        }
+    });
+}
+
+/// Your computers as this one hears them: each the first time it's heard this run
+/// (`computer_connected`, always through the relay); and, on the main computer, when all of them
+/// run the same version, how long that took from the first one on it (`setup_current`).
+pub(super) fn follow_computers(analytics: Analytics, mut peers: kuvo_peers::setup_lists::Reader) {
+    use kuvo_telemetry::catalog::{ComputerConnected, SetupCurrent};
+    let began = Instant::now();
+    tokio::spawn(async move {
+        let mut heard = std::collections::BTreeSet::new();
+        loop {
+            let view = peers.view();
+            if analytics.status().sending {
+                for (key, _) in view.member_versions() {
+                    if view.has_announcement(&key) && heard.insert(key) {
+                        analytics.record(ComputerConnected {
+                            connect_ms: Ms::new(began.elapsed().as_millis() as u64),
+                        });
+                    }
+                }
+                if view.leads() {
+                    let versions: Vec<Option<String>> = std::iter::once(view.running_version().map(str::to_owned))
+                        .chain(view.member_versions().into_iter().map(|(_, version)| version.map(str::to_owned)))
+                        .collect();
+                    if let Some((spread, computers)) = current(analytics.store().folder(), &versions) {
+                        analytics.record(SetupCurrent { spread_ms: Ms::new(spread), computers: Count::new(computers) });
+                    }
+                }
+            }
+            if peers.changed().await.is_err() {
+                return;
+            }
+        }
+    });
+}
+
+/// When each version was first seen in the setup, and the last one all its computers reached:
+/// `Some((spread, computers))` the first time they all run one new version.
+fn current(folder: &Path, versions: &[Option<String>]) -> Option<(u64, u64)> {
+    #[derive(Default, serde::Serialize, serde::Deserialize)]
+    struct Seen {
+        first: std::collections::BTreeMap<String, u64>,
+        current: Option<String>,
+    }
+    let path = folder.join("versions.json");
+    let mut seen: Seen = kuvo_store::files::read(&path).ok().flatten().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let now = now_ms();
+    let mut changed = false;
+    for version in versions.iter().flatten() {
+        if !seen.first.contains_key(version) {
+            seen.first.insert(version.clone(), now);
+            changed = true;
+        }
+    }
+    let all: Option<Vec<&String>> = versions.iter().map(Option::as_ref).collect();
+    let one = all.as_ref().and_then(|all| all.first().filter(|first| all.iter().all(|v| v == *first)).copied());
+    let mut answer = None;
+    if let Some(version) = one.filter(|version| seen.current.as_ref() != Some(*version)) {
+        if seen.current.is_some() && versions.len() > 1 {
+            answer = Some((now.saturating_sub(seen.first[version]), versions.len() as u64));
+        }
+        seen.current = Some(version.clone());
+        changed = true;
+    }
+    seen.first.retain(|version, _| versions.iter().flatten().any(|v| v == version) || seen.current.as_ref() == Some(version));
+    if changed {
+        let _ = serde_json::to_vec(&seen).map(|bytes| kuvo_store::files::write_atomic_unflushed(&path, &bytes));
+    }
+    answer
+}

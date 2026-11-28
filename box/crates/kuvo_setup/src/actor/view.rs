@@ -156,6 +156,7 @@ pub(super) fn make_view(
         access,
         ownership,
         insight_origins: link.historical_insight_origins().unwrap_or_default(),
+        analytics: super::analytics::Shared::of(link.value(SharedKind::SetupAnalytics)),
         model_stars: link
             .value(SharedKind::SetupStarredModels)
             .map(|value| model_stars::list(Some(value))),
