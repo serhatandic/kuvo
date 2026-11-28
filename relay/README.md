@@ -48,7 +48,9 @@ the container's user (uid 1000), and its ID and team in `.env` (see `.env.exampl
 The deployment configuration points to `wss://kuvolink.porigam.com.tr/`, behind
 `/root/projects/edge-proxy` with no published port: `.env` adds
 `COMPOSE_FILE=docker-compose.yml:docker-compose.vps.yml`, and nginx reaches it on the
-`edge-kuvolink` network as `kuvolink-http:8790`.
+`edge-kuvolink` network as `kuvolink-http:8790`. `nginx/kuvo-link.conf` is that proxy's part:
+`link.kuvo.run` behind Cloudflare, accepting only Cloudflare, and the old name direct for older
+apps, both with per-route rate limits. The container is capped at one CPU and 512 MB.
 
 The deployment checkout at `/root/projects/kuvo-link` is a sparse checkout of
 `serhatandic/kuvo` on `main`, with only `relay/` checked out. Keep the server's existing
