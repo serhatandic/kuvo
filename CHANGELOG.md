@@ -6,7 +6,11 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Signing a coding agent in or out in a terminal (`codex login`, say) shows in Kuvo within a second or so, with its models and usage, without restarting anything. A turn under way finishes first; the next one uses the new sign-in.
+- Undo snapshots are about twice as fast on a Mac.
 - Adding a computer over SSH works when it runs another system than this one, a Windows PC or an Intel Linux machine from a Mac, say. Kuvo gets that system's files from the same release, checks them, and keeps them for the next computer like it, so a second one adds even offline.
+- A computer still joining or finishing its update shows in Your Computers as a normal row with one quiet line saying why ("lokum is busy, trying again in 4 minutes") and a small Try Again; it goes by itself once the computer is in.
+- A picture pasted into a conversation can be kept with a Work Queue item. A file that can't be kept is named by its file name, not its full path.
 - A coding agent's turn under way, or waiting on your answer, carries on through Kuvo's later updates on every computer, Macs and Linux included.
 - Computers on the last beta update all the way to the new version in the same update, with nothing to press, including one that was off and comes back.
 - A Mac updating from Kuvo Code 0.7 or the first 0.8 beta brings its machines along: each becomes one of its computers, listed on both, with its conversations kept and nothing to press, including one that was off and comes back.
@@ -32,7 +36,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Starting a session in a folder that isn't one of your projects no longer adds that folder to Projects: the session shows in Chats, still working in that folder, and the side panel shows its files and changes. A session in a git worktree shows under the project of its repository. Projects that sessions added on their own for folders that are now gone are cleared once; their sessions move to Chats as they are. A bot can add a folder that's already there as a project, after you allow it.
 - Antigravity's plan limits are no longer read or shown: its usage circle and card are gone, and Kuvo no longer asks Google for them, since Google doesn't allow other programs to use an Antigravity sign-in that way. Antigravity conversations and its history in Insights stay.
 
-- Quieter marks: a small grey dot shows something new you haven't opened, a blue dot shows something waiting on you, with no counts. The open area's icon is filled in, Bots has a new icon, and the usage circles no longer carry dots.
+- Quieter marks: a small blue dot shows something new you haven't opened, an amber dot shows something waiting on you (and "Waiting for you" is amber too), with no counts. The open area's icon is filled in, Bots has a new icon, and the usage circles no longer carry dots.
 - Marks clear the moment you open what they're about, on any of your computers: a waiting mark shows only while a question or permission truly waits, an ask answered while Kuvo was away no longer lingers, a bot's own question counts under Bots only, and a bot's own scheduled check-ins with nothing for you no longer show as new.
 - Moving your sessions from Kuvo Code 0.7 brings the built-in browser's history along, as the move says it does.
 - Moving your sessions from Kuvo Code 0.7 no longer fails on every try when a session's saved details are damaged: Kuvo leaves out only what it can't read, brings the rest, and names the sessions it changed or left behind.

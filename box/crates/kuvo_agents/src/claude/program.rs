@@ -227,6 +227,16 @@ impl Program {
         Some(personal.join(".claude"))
     }
 
+    /// The files `local_status` reads. (On a Mac the sign-in itself is in the Keychain, and
+    /// `.claude.json` says who it is.)
+    pub fn sign_in_files(&self) -> Vec<PathBuf> {
+        let record = self.record_home().map(|home| home.join(".claude.json"));
+        let config = self.config_home(self.home.root()).into_iter().flat_map(|folder| {
+            [".credentials.json", "settings.json"].map(|name| folder.join(name))
+        });
+        record.into_iter().chain(config).collect()
+    }
+
     /// Where Claude Code keeps who's signed in (`.claude.json`): its folder when it's given one,
     /// else your home.
     fn record_home(&self) -> Option<PathBuf> {

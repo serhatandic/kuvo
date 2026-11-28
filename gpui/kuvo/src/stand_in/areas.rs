@@ -84,6 +84,8 @@ pub struct Areas {
     pub retry_refused: Option<String>,
     /// What renaming named each computer, by key.
     pub renamed: Vec<(String, String)>,
+    /// The machines still joining (`joining`), as the box lists them.
+    pub joining: Vec<Value>,
 }
 
 /// Who leads the stand-in's setup.
@@ -242,6 +244,9 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
             let mut list = json!({ "computers": listed(areas) });
             if let Some(summary) = &areas.fleet {
                 list["fleetUpdate"] = summary.clone();
+            }
+            if !areas.joining.is_empty() {
+                list["joining"] = json!(areas.joining);
             }
             list
         }
@@ -858,10 +863,34 @@ fn level(used: f64) -> &'static str {
     }
 }
 
+/// A machine still joining, as the box lists it (`joining`): `state` `starting`, `waiting` or
+/// `trying`, with its words.
+pub fn joining(name: &str, state: &str, reason: &str) -> Value {
+    let (title, detail) = match state {
+        "starting" => ("Finishing the update…".to_owned(), "Finishing the update…".to_owned()),
+        "trying" => ("Trying again…".to_owned(), "Trying again now…".to_owned()),
+        _ if reason == "failed" => ("Waiting to finish…".to_owned(), format!("{name} couldn’t finish its update, trying again in 4 minutes")),
+        _ => ("Waiting to finish…".to_owned(), format!("{name} is busy, trying again in 4 minutes")),
+    };
+    json!({ "key": "", "name": name, "id": name, "kind": "machine", "reach": "connecting", "via": "relay",
+        "system": "Ubuntu 24.04.1 LTS", "title": title, "detail": detail, "limits": [], "limitServices": [], "actions": [],
+        "joining": { "state": state, "reason": reason, "since": 1_800_000_000_000_i64, "tries": 2, "next": 1_800_000_240_000_i64 } })
+}
+
 /// The retry route accepts a fixable failure for the current target.
 pub fn fleet(areas: &mut Areas, method: &str, route: &str, body: &Value) -> Option<(u16, Value)> {
     if method == "POST" && route == "kuvo/update" && body["now"] == json!(true) {
         return areas.check_says.clone();
+    }
+    // Try Again on a machine still joining: its next try at once, as the box then lists it.
+    if method == "POST" && route == "kuvo/computers/joining/retry" {
+        let waiting = areas.joining.iter_mut().find(|row| row["id"] == body["id"] && row["joining"]["state"] == "waiting");
+        let Some(row) = waiting else {
+            return Some((404, json!({ "message": "No machine is waiting to finish updating by that name." })));
+        };
+        let name = row["name"].as_str().unwrap_or_default().to_owned();
+        *row = joining(&name, "trying", "busy");
+        return Some((202, json!({})));
     }
     if method != "POST" || route != "kuvo/update/retry" {
         return None;

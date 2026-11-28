@@ -22,7 +22,7 @@ use kuvo_peers::{
 use kuvo_protocol::{
     gate::compatibility,
     json::{Null, Nullable},
-    routes::{get_kuvo_info as info, types::GetKuvoInfoStatus200MacEngineState3 as EngineState},
+    routes::{get_kuvo_info as info, types::GetKuvoInfoStatus200MacEngineState2 as EngineState},
 };
 use kuvo_server::{
     Access, LineTiming, LocalOrigin, Registry, Resident, RouteReply, Transport,
@@ -107,6 +107,7 @@ pub async fn run(
                         Arc::new(agents::tools::EnginePort(engine.clone())),
                     ),
                 );
+                agents.follow_sign_ins();
                 for failure in failures {
                     eprintln!(
                         "Kuvo could not take up agent holder {}: {}",

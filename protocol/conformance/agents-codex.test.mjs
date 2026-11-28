@@ -181,6 +181,60 @@ describe("Codex's account and models", { skip }, () => {
       assert.ok((await offered(codex.listener)).some((model) => model.id === "gpt-test"));
     });
   });
+
+  // Signed in or out in a terminal (`codex login`, `codex logout`): the box sees it without a
+  // restart, well inside the half minute it keeps an answer, and without a picker asking again.
+  const outside = boxBinary().typescript && "The reference asks its long-running Codex, which sees an outside sign-in only once it starts again.";
+  const account = async (listener) => {
+    const rows = await request(listener, "GET", "kuvo/agents/api/integration", undefined, headers);
+    assert.equal(rows.status, 200, rows.text);
+    return rows.json.data.find((row) => row.id === provider)?.metadata.account;
+  };
+  const seen = (check, why) => until(check, why, 8000, 100);
+
+  test("signed in outside Kuvo: the account and its models are there without restarting", { timeout: 60000, skip: outside }, async () => {
+    await withCodex({ signedIn: false }, async (codex) => {
+      assert.equal(await account(codex.listener), undefined);
+      assert.deepEqual(ids(await listed(codex.listener, passive)), []);
+      seedCodexAuth(path.join(codex.root, ".codex"), { type: "chatgpt", email: "you@example.test", planType: "pro" });
+      await seen(async () => await account(codex.listener) === "you@example.test · ChatGPT Pro", "The sign-in made outside Kuvo wasn't seen.");
+      await seen(async () => ids(await listed(codex.listener, passive)).includes("gpt-test"), "Its models weren't offered after the sign-in made outside Kuvo.");
+    });
+  });
+
+  test("signed out outside Kuvo: it's seen as signed out, and offers no models", { timeout: 60000, skip: outside }, async () => {
+    await withCodex({}, async (codex) => {
+      assert.equal(await account(codex.listener), "you@example.test · ChatGPT Pro");
+      for (const file of ["auth.json", "fixture-auth.json"]) fs.rmSync(path.join(codex.root, ".codex", file));
+      await seen(async () => await account(codex.listener) === undefined, "The sign-out made outside Kuvo wasn't seen.");
+      await seen(async () => ids(await listed(codex.listener, passive)).length === 0, "It still offered models once signed out.");
+    });
+  });
+
+  test("another sign-in outside Kuvo while it works: the turn ends on its app-server, and the next starts a new one", { timeout: 60000, skip: outside }, async () => {
+    const id = "ses_codex_outside_001";
+    await withCodex({}, async (codex) => {
+      codex.script("hold on", [{ until: "codex-turn-go" }, item("item/completed", { type: "agentMessage", id: "a1", text: "Done on the first." })]);
+      await codex.prompt(id, "hold on");
+      const first = (await until(() => codex.heard().find((line) => line.message?.method === "turn/start"), "The turn never started.")).pid;
+      assert.equal(await account(codex.listener), "you@example.test · ChatGPT Pro");
+      seedCodexAuth(path.join(codex.root, ".codex"), { type: "chatgpt", email: "other@example.test", planType: "plus" });
+      await seen(async () => await account(codex.listener) === "other@example.test · ChatGPT Plus", "The new sign-in wasn't seen.");
+      assert.equal((await codex.rows(id)).filter((row) => row.type === "idle").length, 0, "The turn ended when the sign-in changed.");
+      process.kill(first, 0);
+      codex.go("codex-turn-go");
+      const rows = await codex.idles(id);
+      assert.ok(texts(rows).some((text) => text.includes("Done on the first.")), JSON.stringify(rows.slice(-4)));
+      await codex.prompt(id, "next one");
+      await codex.idles(id, 2);
+      const starts = codex.heard().filter((line) => line.message?.method === "turn/start").map((line) => line.pid);
+      assert.deepEqual(starts.length, 2);
+      assert.notEqual(starts[1], first, "The next turn ran on the app-server started with the old sign-in.");
+    }, (codex) => {
+      write(path.join(codex.root, "projects", id, ".keep"), "");
+      codex.seed(id, { directory: path.join(codex.root, "projects", id) });
+    });
+  });
 });
 
 /** One resident for a describe's cases, with sessions seeded before it starts. */

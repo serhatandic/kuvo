@@ -781,7 +781,7 @@ impl BotsView {
         let Some(looks) = self.templates().map(|templates| templates.looks.clone()) else {
             let words = match &self.templates {
                 crate::areas::Reading::Failed(_) => "Couldn’t load avatars. Reopen this page to try again.".to_owned(),
-                _ => "Loading the looks…".to_owned(),
+                _ => "Loading…".to_owned(),
             };
             return div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words).into_any_element();
         };

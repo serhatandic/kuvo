@@ -40,7 +40,7 @@ pub(crate) struct Listed {
 /// The files git has in `folder` (tracked and new, without what it ignores, names as they are), as
 /// many as `limit`, git stopped once there are enough. None where git failed (outside a repository).
 pub(crate) async fn names(folder: &Path, limit: usize) -> Option<Listed> {
-    let mut git = Command::new("git");
+    let mut git = Command::new(kuvo_os::git::program());
     if kuvo_os::platform::ON_WINDOWS {
         git.args(["-c", "core.longpaths=true"]);
     }

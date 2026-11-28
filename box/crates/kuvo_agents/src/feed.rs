@@ -37,6 +37,14 @@ impl Feed {
         });
     }
 
+    /// An account's sign-in, name or place on this computer changed.
+    pub fn account_changed(&self, provider: &crate::accounts::Provider) {
+        self.emit(
+            "kuvo.agent.account.changed",
+            serde_json::json!({"integrationID": provider.to_string()}),
+        );
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<FeedEvent> {
         self.0.subscribe()
     }

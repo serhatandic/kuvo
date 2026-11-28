@@ -849,10 +849,10 @@ impl Shared {
         Ok(())
     }
 
-    /// Its program was updated: the active app-server on the old version is retired so new turns
-    /// start on the new version at once while running turns finish undisturbed, and idle ones stop
-    /// immediately.
-    pub async fn program_updated(&self) {
+    /// Its program or its sign-in changed: the active app-server, on the old one, is retired so new
+    /// turns start on the new one at once while running turns finish undisturbed, and idle ones
+    /// stop immediately.
+    pub async fn retire_server(&self) {
         self.account.forget_models();
         let starting = self.starting.lock().await;
         {

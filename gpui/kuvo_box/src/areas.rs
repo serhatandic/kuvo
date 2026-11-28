@@ -321,6 +321,36 @@ pub struct Computer {
     /// opened with it, which checks for its own update then (once for each version).
     #[serde(default, rename = "appCheck")]
     pub app_check: Option<String>,
+    /// A machine still joining (in `Computers::joining`): where it stands, the box's word; its
+    /// `title` (short) and `detail` (the line) say it.
+    #[serde(default, deserialize_with = "readable_one")]
+    pub joining: Option<Joining>,
+}
+
+/// Where a machine still joining stands, as the box says it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct Joining {
+    #[serde(default)]
+    pub state: JoiningState,
+}
+
+/// `starting` (its first try a moment ago), `waiting` (Try Again offered) or `trying` (under way);
+/// a word a newer box adds reads as waiting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JoiningState {
+    Starting,
+    Trying,
+    #[default]
+    #[serde(other)]
+    Waiting,
+}
+
+impl Computer {
+    /// Try Again is offered: it's waiting for its next try.
+    pub fn joining_waits(&self) -> bool {
+        self.joining.as_ref().is_some_and(|joining| joining.state == JoiningState::Waiting)
+    }
 }
 
 /// How bringing a computer's Kuvo up to date stands, as the box that does it says (every word the
@@ -700,6 +730,9 @@ pub struct Computers {
     pub computers: Vec<Computer>,
     #[serde(default, rename = "fleetUpdate", deserialize_with = "readable_one")]
     pub fleet_update: Option<FleetUpdateSummary>,
+    /// Machines the box is bringing in that aren't among `computers` yet.
+    #[serde(default, deserialize_with = "readable")]
+    pub joining: Vec<Computer>,
 }
 
 // MARK: Plan limits
@@ -1087,6 +1120,11 @@ impl BoxClient {
 
     pub fn computers_snapshot(&self) -> Result<Computers> {
         self.get("kuvo/computers")
+    }
+
+    /// Try Again on a machine still joining (its `id`): its next try at once.
+    pub fn retry_joining(&self, id: &str) -> Result<()> {
+        self.value::<serde_json::Value>(&Request::post("kuvo/computers/joining/retry", serde_json::json!({ "id": id }))).map(drop)
     }
 
     /// Try Again for one of your computers (`key`), asked of the box that lists them, which passes
