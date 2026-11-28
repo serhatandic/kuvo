@@ -36,3 +36,30 @@ esac
     fs::write(own.join("box/kind"), "machine").unwrap();
     assert_eq!(this_mac(&home).unwrap().folder, own);
 }
+
+#[test]
+fn the_linux_installer_keeps_only_the_test_switches() {
+    // Use a child, so no test changes the process environment of another test.
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "linux_install_test_child", "--nocapture"])
+        .env("KUVO_TEST_LINUX_INSTALL", "fixture")
+        .env("KUVO_HOME", "/not-the-installers-home")
+        .output().unwrap();
+    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn linux_install_test_child() {
+    if std::env::var_os("KUVO_TEST_LINUX_INSTALL").is_none() { return; }
+    let scratch = tempfile::tempdir().unwrap();
+    let app = scratch.path().join("app");
+    let release = app.join("box-release");
+    fs::create_dir_all(&release).unwrap();
+    fs::write(release.join("boxes.json"), "{}").unwrap();
+    fs::write(release.join("kuvo-install"), r#"#!/bin/sh
+[ "$KUVO_TEST_LINUX_INSTALL" = fixture ] && [ -z "${KUVO_HOME:-}" ] || exit 2
+printf '%s\n' '{"verdict":"ours","status":{}}'
+"#).unwrap();
+    let installer = Installer::for_app(&app.join("kuvo"), None, scratch.path()).unwrap();
+    assert_eq!(installer.set_up(&mut |_| {}).end, End::Attach);
+}
