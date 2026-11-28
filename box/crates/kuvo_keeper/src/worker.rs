@@ -195,6 +195,7 @@ pub(crate) fn announce_next(run: &Path, resident: &ProcessIdentity) -> io::Resul
 }
 
 /// Take back what `announce_next` said, for a switch that didn't start after all.
+#[cfg(any(unix, test))]
 pub(crate) fn withdraw_next(run: &Path) -> io::Result<()> {
     files::remove_file_synced(&run.join(NEXT_RESIDENT))
 }
