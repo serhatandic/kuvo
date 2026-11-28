@@ -77,7 +77,7 @@ pub(super) fn offered() -> Value {
             "status":status,"priority":priority,"labels":labels,"assignee":assignee,"due":due,"top":top,
             "before":field(json!(["string","integer"]),"Just before this item."),
             "after":field(json!(["string","integer"]),"Just after this item."),
-            "progress":progress,"progress_note":progress_note,"note":string,"links":links,"files":files,
+            "progress":progress,"progress_note":progress_note,"note":string,"reply_to":field(json!("integer"),"The note's number in queue_read: note answers it."),"links":links,"files":files,
             "remove":array("Links or files to take away."),"working":working,"sessions":array("Sessions to link, by address."),
             "unlink":json!({"type":"array","items":{"type":"string"}}),
         }),

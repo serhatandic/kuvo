@@ -257,6 +257,16 @@ pub(super) fn list(
             .as_str()
             .is_some_and(|owner| !names.contains(owner))
     }));
+    // A sub-item names its parent, and a parent how many of its sub-items are done, so a list
+    // nests them.
+    let parents = super::refs::parents(&all);
+    let mut subs: std::collections::HashMap<&str, (usize, usize)> = std::collections::HashMap::new();
+    for (child, parent) in &parents {
+        let done = all.iter().any(|item| item.id == *child && item.status == "done");
+        let count = subs.entry(*parent).or_default();
+        count.0 += usize::from(done);
+        count.1 += 1;
+    }
     let mut items = Vec::new();
     let mut removed = Vec::new();
     for item in visible
@@ -264,6 +274,12 @@ pub(super) fn list(
         .filter(|item| query.finds(item, &labels))
     {
         let mut row = summary(item, today, references, &seen, sessions, &assignees);
+        if let Some(parent) = parents.get(item.id.as_str()) {
+            row["parent"] = (*parent).into();
+        }
+        if let Some((done, count)) = subs.get(item.id.as_str()) {
+            row["subItems"] = json!({"done": done, "all": count});
+        }
         if moving.as_ref().map_or_else(
             || peers.local.ownership.frozen.contains(&item.owner),
             |fences| !fences.permits(&item.owner, |_| true),
