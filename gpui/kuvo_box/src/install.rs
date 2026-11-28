@@ -349,11 +349,11 @@ impl Installer {
     pub fn run(&self, verb: Verb, on: &mut dyn FnMut(Progress)) -> Ran {
         let mut command = self.command(verb);
         // Nothing this app was started with reaches the box's own commands (the script drops them
-        // too): a shell's, an older app's. (Windows: but a test's switches, which the box takes only
+        // too): a shell's, an older app's. (Windows and Linux: but a test's switches, which the box takes only
         // in a test's home, as the script keeps them.)
         for (name, _) in std::env::vars_os() {
             let name_said = name.to_string_lossy();
-            if name_said.starts_with("KUVO_") && !(cfg!(windows) && name_said.starts_with("KUVO_TEST_")) {
+            if name_said.starts_with("KUVO_") && !(cfg!(any(windows, target_os = "linux")) && name_said.starts_with("KUVO_TEST_")) {
                 command.env_remove(name);
             }
         }
