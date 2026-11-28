@@ -24,9 +24,16 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    # Hard caps: the other apps on this machine keep their share whatever happens here. The relay
+    # takes 10,000 connections (about 15 KB each) and keeps what waits to go out under 96 MB.
     pids_limit: 128
-    mem_limit: 256m
-    cpus: 0.5
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1.0
+    ulimits:
+      nofile:
+        soft: 16384
+        hard: 16384
     ports:
       - "127.0.0.1:8790:8790"
     healthcheck:
