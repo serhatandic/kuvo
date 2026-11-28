@@ -319,6 +319,8 @@ pub struct Markdown {
     on_link: Option<LinkClick>,
     item_chip: Option<ItemChip>,
     inline_items: Option<InlineItems>,
+    /// Where its web links are opened from (a conversation's, unless said).
+    links_from: crate::links::Place,
 }
 
 /// What draws an item named in the text (its [`item_label`]) as a chip where it's written, by its
@@ -500,12 +502,18 @@ impl Selectable {
 
 impl Markdown {
     pub fn new(id: impl Into<ElementId>, source: &str) -> Self {
-        Self { id: id.into(), blocks: parse(source), selectable: None, pictures: None, on_link: None, item_chip: None, inline_items: None }
+        Self { id: id.into(), blocks: parse(source), selectable: None, pictures: None, on_link: None, item_chip: None, inline_items: None, links_from: crate::links::Place::Conversation }
     }
 
     pub fn item_links(mut self, source: &str, open: LinkClick) -> Self {
         self.blocks = parse_with(source, |url| url.strip_prefix("kuvo-item:").is_some_and(|key| key.parse::<u64>().is_ok() || key.strip_prefix("wqi_").is_some_and(|id| !id.is_empty() && id.bytes().all(|ch| ch.is_ascii_alphanumeric() || ch == b'-' || ch == b'_'))));
         self.on_link = Some(open);
+        self
+    }
+
+    /// Its web links as opened from `place`.
+    pub fn links_from(mut self, place: crate::links::Place) -> Self {
+        self.links_from = place;
         self
     }
 
@@ -537,7 +545,7 @@ impl RenderOnce for Markdown {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
         let mut path = Vec::new();
-        let draw = Draw { id: &self.id, c: &colors, sel: self.selectable.as_ref(), pictures: self.pictures.as_ref(), on_link: self.on_link.as_ref(), item_chip: self.item_chip.as_ref(), inline_items: self.inline_items.as_ref(), cx };
+        let draw = Draw { id: &self.id, c: &colors, sel: self.selectable.as_ref(), pictures: self.pictures.as_ref(), on_link: self.on_link.as_ref(), item_chip: self.item_chip.as_ref(), inline_items: self.inline_items.as_ref(), links_from: self.links_from, cx };
         blocks(&draw, &mut path, &self.blocks, TextLevel::Normal)
             .text_ui(TypeSize::Body)
             .text_color(colors.text)
@@ -553,6 +561,7 @@ struct Draw<'a> {
     on_link: Option<&'a LinkClick>,
     item_chip: Option<&'a ItemChip>,
     inline_items: Option<&'a InlineItems>,
+    links_from: crate::links::Place,
     cx: &'a App,
 }
 
@@ -896,13 +905,14 @@ fn inline_text(d: &Draw, path: &[u32], inline: &Inline, color: Hsla, weight: Fon
         }
     }
     let open = d.on_link.cloned();
+    let from = d.links_from;
     SelectableText::new(element_id(d.id, path), inline.text.clone())
         .runs(runs)
         .items(items)
         .chips(code_chips(inline, d.c))
         .links(inline.links.clone(), move |url, window, cx| {
             if opens(url) {
-                cx.open_url(url);
+                crate::links::open(url, from, cx);
             } else if let Some(open) = &open {
                 open(url, window, cx);
             }
