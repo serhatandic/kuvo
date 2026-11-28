@@ -237,7 +237,11 @@ async fn a_late_sign_in_code_belongs_only_to_the_account_that_started_it() {
         user_code: None,
     };
     let attempt = Arc::new(Fixture(Mutex::new(Status::Pending { page: page.clone() })));
-    let id = flow.track(provider.clone(), attempt.clone(), now).unwrap();
+    let method = kuvo_agents::sign_in::Method {
+        kind: kuvo_telemetry::catalog::SignInMethod::Browser,
+        plan: kuvo_telemetry::catalog::Plan::Subscription,
+    };
+    let id = flow.track(provider.clone(), attempt.clone(), now, method).unwrap();
     assert!(flow.waiting(now));
     assert!(flow.for_code(&provider, &id, now).is_err());
     let late = Status::Pending {

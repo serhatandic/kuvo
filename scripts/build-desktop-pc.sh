@@ -1,0 +1,99 @@
+#!/bin/bash
+# Build one committed desktop revision on a Windows build host, under its separate kuvo account.
+set -euo pipefail
+export COPYFILE_DISABLE=1
+here=$(cd "$(dirname "$0")" && pwd -P)
+root=$(git -C "$here" rev-parse --show-toplevel)
+usage() { echo 'Usage: KUVO_WIN_HOST=kuvo@host KUVO_WIN_KEY=key build-desktop-pc.sh [--clean] [--commit ref] [--out directory] (--box-release directory | --binary-only --version version) target' >&2; exit 2; }
+clean=0 ref=HEAD out="$root/.claude/desktop-builds" release= target= version= binary_only=0
+while (($#)); do
+    case "$1" in
+        --clean) clean=1; shift ;;
+        --commit) (($# >= 2)) || usage; ref=$2; shift 2 ;;
+        --out) (($# >= 2)) || usage; out=$2; shift 2 ;;
+        --box-release) (($# >= 2)) || usage; release=$2; shift 2 ;;
+        --binary-only) binary_only=1; shift ;;
+        --version) (($# >= 2)) || usage; version=$2; shift 2 ;;
+        windows-x64|windows-arm64|linux-x64|linux-arm64) [[ -z "$target" ]] || usage; target=$1; shift ;;
+        *) usage ;;
+    esac
+done
+[[ -n "$target" ]] || usage
+if ((binary_only)); then
+    [[ -z "$release" && -n "$version" ]] || usage
+else
+    [[ -n "$release" && -z "$version" ]] || usage
+fi
+[[ "$target" != linux-arm64 ]] || { echo 'Linux ARM64 cross-build is not set up yet.' >&2; exit 1; }
+[[ -n "${KUVO_WIN_HOST:-}" ]] || usage
+host=$KUVO_WIN_HOST
+[[ "$host" == *@* ]] || host="kuvo@$host"
+[[ "$host" == kuvo@* ]] || { echo 'Use the dedicated kuvo build account.' >&2; exit 2; }
+key=${KUVO_WIN_KEY:-$HOME/.ssh/id_ed25519_wintest}
+commit=$(git -C "$root" rev-parse --verify "$ref^{commit}")
+case "$target" in
+    windows-x64) pack_target=x86_64-pc-windows-gnullvm; exe=kuvo.exe; ext=zip ;;
+    windows-arm64) pack_target=aarch64-pc-windows-gnullvm; exe=kuvo.exe; ext=zip ;;
+    linux-x64) pack_target=x86_64-unknown-linux-musl; exe=kuvo; ext=tar.gz ;;
+esac
+if (( !binary_only )); then
+    release=$(cd "$release" && pwd -P)
+    [[ -s "$release/boxes.json" ]] || { echo 'Missing box-release/boxes.json' >&2; exit 2; }
+    version=$(python3 - "$release" "$pack_target" <<'PYTHON'
+import base64, json, pathlib, sys, urllib.parse
+media = pathlib.Path(sys.argv[1])
+manifest = json.loads(base64.b64decode(json.loads((media / "boxes.json").read_text())["manifest"]))
+pack = manifest.get("packs", {}).get(sys.argv[2])
+if not pack:
+    sys.exit("Carried release has no pack for " + sys.argv[2])
+filename = pathlib.Path(urllib.parse.urlparse(pack["url"]).path).name
+if not (media / filename).is_file():
+    sys.exit("Carried release is missing " + filename)
+print(manifest["version"])
+PYTHON
+)
+    case "$target" in windows-*) test -s "$release/kuvo-box.exe" ;; linux-*) test -x "$release/kuvo-install" ;; esac
+fi
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]] || { echo 'Invalid release version.' >&2; exit 2; }
+mkdir -p "$out"
+out=$(cd "$out" && pwd -P)
+name="kuvo-$commit-$target"
+log="$out/$name-$(date -u +%Y%m%dT%H%M%SZ).log"
+mkdir -p "$root/.claude"
+work=$(mktemp -d "$root/.claude/desktop-pc.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+mkdir "$work/source" "$work/kuvo"
+# Only tracked source, not the caller's modified files or its home. Build generated route data
+# from that exact snapshot before shipping it; native Cargo does not need Bun.
+git -C "$root" archive "$commit" gpui box protocol catalog scripts LICENSE mac/AppIcon.icon | tar -xf - -C "$work/source"
+(cd "$work/source" && scripts/build-built.sh) 2>&1 | tee "$log"
+# Ship only the build inputs, not node_modules, and no credentials or local build output.
+tar -czf "$work/source.tar.gz" -C "$work/source" gpui box/Cargo.toml box/Cargo.lock box/rust-toolchain.toml box/crates protocol/vectors/routes/shapes/answers.json protocol/vectors/routes/features.json protocol/gate-required.txt LICENSE catalog
+# Hold the shared PC lane for transfer, build and download. The runner scripts live in the
+# local checkout; the application sources and generated files are exclusively from the commit.
+export KUVO_PC_HOST="$host" KUVO_PC_KEY="$key"
+set +e
+"${KUVO_HEAVY_SH:-$here/heavy.sh}" pc bash "$here/desktop-pc/transfer.sh" "$work" "$target" "$commit" "$clean" "$exe" "$version" 2>&1 | tee -a "$log"
+status=${PIPESTATUS[0]}
+set -e
+((status == 0)) || exit "$status"
+if ((binary_only)); then
+    case "$target" in windows-*) suffix=.exe ;; *) suffix= ;; esac
+    mv "$work/kuvo/$exe" "$out/$name$suffix"
+    wc -c "$out/$name$suffix" | tee -a "$log"
+    printf 'Artifact (app only): %s\n' "$out/$name$suffix" | tee -a "$log"
+    exit 0
+fi
+cp -R "$release" "$work/kuvo/box-release"
+if [[ "$target" == linux-* ]]; then
+    cp "$work/source/gpui/scripts/linux/install.sh" "$work/kuvo/install.sh"
+    sips -Z 512 "$work/source/mac/AppIcon.icon/Assets/artwork-light.png" --out "$work/kuvo/kuvo.png" >/dev/null
+    chmod 755 "$work/kuvo/kuvo" "$work/kuvo/install.sh"
+    tar -czf "$work/$name.$ext" -C "$work" kuvo
+else
+    (cd "$work" && zip -qr "$name.$ext" kuvo)
+fi
+mv "$work/$name.$ext" "$out/$name.$ext"
+wc -c "$work/kuvo/$exe" "$out/$name.$ext" | tee -a "$log"
+du -sk "$work/kuvo" | tee -a "$log"
+printf 'Artifact: %s\n' "$out/$name.$ext" | tee -a "$log"

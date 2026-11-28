@@ -509,3 +509,51 @@ impl AdoptedProcess {
         self.0.terminate()
     }
 }
+
+/// This process's memory in use (bytes) and the processor time it has had, where the platform
+/// says them cheaply.
+#[cfg(unix)]
+pub fn own_usage() -> Option<(u64, std::time::Duration)> {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+    // SAFETY: getrusage fills the whole structure it's given when it returns 0.
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: initialized by the successful call above.
+    let usage = unsafe { usage.assume_init() };
+    let time = |t: libc::timeval| {
+        std::time::Duration::new(t.tv_sec.max(0) as u64, (t.tv_usec.max(0) as u32) * 1000)
+    };
+    Some((own_memory()?, time(usage.ru_utime) + time(usage.ru_stime)))
+}
+
+#[cfg(not(unix))]
+pub fn own_usage() -> Option<(u64, std::time::Duration)> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn own_memory() -> Option<u64> {
+    let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
+    // SAFETY: sysconf has no preconditions.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    Some(pages * u64::try_from(page).ok()?)
+}
+
+#[cfg(target_os = "macos")]
+fn own_memory() -> Option<u64> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
+    let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
+    // SAFETY: the buffer has the advertised length and type for PROC_PIDTASKINFO.
+    let read = unsafe {
+        libc::proc_pidinfo(std::process::id() as i32, libc::PROC_PIDTASKINFO, 0, info.as_mut_ptr().cast(), size)
+    };
+    // SAFETY: proc_pidinfo filled the whole structure when it returned its size.
+    (read == size).then(|| unsafe { info.assume_init() }.pti_resident_size)
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn own_memory() -> Option<u64> {
+    None
+}

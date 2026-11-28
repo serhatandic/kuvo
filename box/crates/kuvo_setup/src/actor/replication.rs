@@ -546,6 +546,9 @@ impl Owner {
             for doc in document::stored(&self.link)
                 .chain(document::cached(&self.link, Kind::SetupShared))
                 .filter(|doc| document::missing(given, doc))
+                .filter(|doc| {
+                    doc.body["replica"].get("setupAnalytics").is_none() || self.knows_analytics(&peer.key)
+                })
             {
                 self.send_doc(&peer, doc.envelope).await;
             }
@@ -656,8 +659,9 @@ impl Owner {
         struct Replica {
             id: String,
             epoch: u64,
+            #[serde(deserialize_with = "crate::model::known_shared")]
             replica: Shared,
-            #[serde(default)]
+            #[serde(default, deserialize_with = "crate::model::known_outcomes")]
             outcomes: Outcomes,
         }
         let setup = self.link.setup()?;
@@ -750,6 +754,7 @@ impl Owner {
                 .shared
                 .iter()
                 .filter(|(kind, _)| kind.published())
+                .filter(|(kind, _)| **kind != SharedKind::SetupAnalytics || self.knows_analytics(&peer.key))
                 .map(|(kind, value)| (*kind, value.clone()))
                 .collect();
             let mut outcomes: Vec<_> = self.link.shared_outcomes.iter().collect();
@@ -798,6 +803,15 @@ impl Owner {
             .mail(peer.clone(), mail::Envelope(object(value)))
             .await
             .is_ok()
+    }
+
+    /// Whether a computer runs a release that reads the analytics switch: a released one drops
+    /// a whole replica holding a kind it doesn't know, so it's sent one without it.
+    pub(super) fn knows_analytics(&self, key: &[u8; 32]) -> bool {
+        self.handle
+            .heard
+            .get()
+            .is_some_and(|peers| peers.view().advertises(key, crate::ANALYTICS_FEATURE))
     }
 
     pub(super) fn host(&self, key: &str) -> Option<Host> {

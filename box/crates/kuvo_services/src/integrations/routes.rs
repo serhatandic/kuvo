@@ -115,6 +115,9 @@ impl IntegrationsService {
         let mut h = match srv.and_then(|s| s.status.as_deref()) {
             Some("connected") => "connected", Some("needs_auth") => "needsSignIn", Some("failed") => "failed", _ => "starting",
         };
+        if srv.is_some() {
+            kuvo_telemetry::classify::integration_seen(&entry.id, h == "connected", h == "failed");
+        }
         if h == "connected" && let Some(id) = srv.and_then(|s| s.integration_id.as_deref()) && signed_in.is_some_and(|set| !set.contains(id)) && matches!(entry.way.as_str(), "official" | "app") {
             h = "needsSignIn";
         }

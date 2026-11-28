@@ -58,7 +58,8 @@ pub enum Entry {
     /// until the box's copy (by the same id) takes its place. `failed`: why it couldn't go; `waits`:
     /// its box took it while the agent works, and it's read at the agent's next step.
     /// `files`: the names of those that aren't pictures; `pictures`: those that are, read from here.
-    Outgoing { id: String, words: String, files: Vec<String>, pictures: Vec<Picture>, failed: Option<String>, interruption: Option<String>, waits: bool, held: bool },
+    /// `editing`: the composer holds it to change in place (`queue.edit`).
+    Outgoing { id: String, words: String, files: Vec<String>, pictures: Vec<Picture>, failed: Option<String>, interruption: Option<String>, waits: bool, held: bool, editing: bool },
 }
 
 impl Entry {
@@ -115,7 +116,7 @@ impl Entry {
         let waits = waits && outgoing.failed.is_none();
         let interruption = outgoing.interruption().map(str::to_owned);
         let revision = if outgoing.failed.is_some() { u64::MAX - 1 } else if waits { u64::MAX - 2 } else if interruption.is_some() { u64::MAX - 3 } else { u64::MAX };
-        (Entry::Outgoing { id: outgoing.id.clone(), words: outgoing.words.clone(), files, pictures: shown, failed: outgoing.failed.clone(), interruption, waits, held: outgoing.held && outgoing.failed.is_none() }, revision)
+        (Entry::Outgoing { id: outgoing.id.clone(), words: outgoing.words.clone(), files, pictures: shown, failed: outgoing.failed.clone(), interruption, waits, held: outgoing.held && outgoing.failed.is_none(), editing: false }, revision)
     }
 }
 
@@ -323,10 +324,11 @@ pub fn render(
     let actions = actions.map(|actions| (actions_row(entry.key(), matches!(entry, Entry::Message(_)), &actions, cx), actions.shown));
     let body: AnyElement = match entry {
         Entry::Earlier => own,
-        Entry::Outgoing { words, files, pictures, failed, interruption, waits, held, .. } => {
+        Entry::Outgoing { words, files, pictures, failed, interruption, waits, held, editing, .. } => {
             let sel = Selectable::new(selection.clone(), SharedString::from(entry.key().to_owned()), &[]);
             let shown = (!pictures.is_empty()).then(|| yours_pictures(pictures, looks, cx));
-            outgoing(ix, words, files, shown, failed.as_deref(), interruption.as_deref(), *waits, *held, sel, own, cx)
+            let state = Waiting { failed: failed.as_deref(), interruption: interruption.as_deref(), waits: *waits, held: *held, editing: *editing };
+            outgoing(ix, words, files, shown, state, sel, own, cx)
         }
         Entry::Message(message) => match &**message {
             Message::User(user) if user.is_letter() => {
@@ -633,17 +635,39 @@ fn content_units(step: &Step, n: usize, at: u32, open: &HashSet<Fold>) -> Vec<Un
     units
 }
 
+/// Where yours on its way stands: why its box won't take it, or it waits for the agent's next
+/// step, or here for its computer, or in the composer to change in place.
+struct Waiting<'a> {
+    failed: Option<&'a str>,
+    interruption: Option<&'a str>,
+    waits: bool,
+    held: bool,
+    editing: bool,
+}
+
 /// Yours on its way: your message as it will show, its files' names under it, and under them
-/// nothing more while it's on its way, "At its next step", or why its box won't take it with `actions` (Edit, Remove) beside it.
-#[allow(clippy::too_many_arguments)]
-fn outgoing(ix: usize, words: &str, files: &[String], shown: Option<AnyElement>, failed: Option<&str>, interruption: Option<&str>, waits: bool, held: bool, sel: Selectable, actions: AnyElement, cx: &App) -> AnyElement {
+/// nothing more while it's on its way, "Reaches it after this step" until the agent has it,
+/// "Editing…" while the composer changes it, or why its box won't take it with `actions` (Edit,
+/// Remove) beside it.
+fn outgoing(ix: usize, words: &str, files: &[String], shown: Option<AnyElement>, state: Waiting, sel: Selectable, actions: AnyElement, cx: &App) -> AnyElement {
+    let Waiting { failed, interruption, waits, held, editing } = state;
     let c = &cx.theme().colors;
     let parts = Parts::words(words.to_owned());
     let names = files.iter().enumerate().map(|(n, name)| Chip::new(("sending-file", ix * 1000 + n), name.clone()).icon(IconName::File).into_any_element());
-    let sending = failed.is_none() && interruption.is_none() && !waits;
+    let sending = failed.is_none() && interruption.is_none() && !waits && !editing;
     let status = match (failed, interruption) {
         (_, Some(why)) => Some(Notice::inline("interrupted", Tone::Warning, SharedString::from(why.to_owned())).into_any_element()),
-        // Its box has it; the agent reads it at its next step (0.7's words), and it can be taken back.
+        // In the composer to change in place: nothing else is done with it meanwhile.
+        (None, None) if editing => Some(div()
+            .debug_selector(|| "editing-waiting".into())
+            .flex()
+            .justify_end()
+            .text_ui(TypeSize::Caption)
+            .text_color(c.text_faint)
+            .child("Editing…")
+            .into_any_element()),
+        // Its box has it; the agent reads it after the step under way (one quiet line, gone once it
+        // has it), and it can be changed or taken back meanwhile.
         (None, None) if waits => Some(div()
             .debug_selector(|| "at-next-step".into())
             .flex()
@@ -651,7 +675,7 @@ fn outgoing(ix: usize, words: &str, files: &[String], shown: Option<AnyElement>,
             .justify_end()
             .items_center()
             .gap(space::S2)
-            .child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child("At its next step"))
+            .child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child("Reaches it after this step"))
             .child(actions)
             .into_any_element()),
         // Still here, its computer not answering: it goes by itself once it does (the composer's

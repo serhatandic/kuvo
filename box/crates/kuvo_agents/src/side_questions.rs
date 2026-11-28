@@ -302,6 +302,9 @@ impl SideQuestions {
         model: Option<Model>,
         files: Vec<Value>,
     ) -> io::Result<Value> {
+        kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
+            feature: Some(kuvo_telemetry::catalog::Feature::AskAside),
+        });
         let text = text.trim();
         if text.is_empty() {
             return Err(bad("Say what you'd like to know."));

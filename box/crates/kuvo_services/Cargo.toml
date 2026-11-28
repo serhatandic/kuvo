@@ -35,6 +35,7 @@ kuvo_protocol = { path = "../kuvo_protocol" }
 kuvo_server = { path = "../kuvo_server" }
 kuvo_setup = { path = "../kuvo_setup" }
 kuvo_store = { path = "../kuvo_store" }
+kuvo_telemetry = { path = "../kuvo_telemetry" }
 kuvo_wire = { path = "../kuvo_wire" }
 percent-encoding = "2"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "stream"] }

@@ -4,6 +4,8 @@
 //! test's own, saying what each test tells it to) and so is the box: nothing real is installed,
 //! started or reached. Clicks and keys go through the window; waiting is on the test's own clock.
 
+#![cfg(target_os = "macos")]
+
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

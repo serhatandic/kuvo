@@ -12,11 +12,12 @@ use kuvo_agents::{
     session_view,
 };
 use kuvo_agents::{
-    session_runs::{Cancelled, SessionRuns},
+    session_runs::{Cancelled, Edited, LineEdit, SessionRuns},
     session_store::{MessageOrder, SessionStore},
 };
 use kuvo_engine::{
-    AgentAsk, AgentCall, AgentEvent, AgentLinePrompt, AgentPrompt, AgentSessionPatch,
+    AgentAsk, AgentCall, AgentEdit, AgentEvent, AgentLineEdit, AgentLinePrompt, AgentPrompt,
+    AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
     NewAgentSession,
 };
@@ -616,6 +617,27 @@ impl AgentSessionSource for Inventory {
                     Cancelled::Removed => AgentTakeBack::Removed,
                     Cancelled::Missing => AgentTakeBack::Missing,
                     Cancelled::Busy => AgentTakeBack::Busy,
+                },
+            )
+        })
+    }
+
+    fn edit_waiting<'a>(
+        &'a self,
+        id: &'a str,
+        item: &'a str,
+        edit: AgentLineEdit,
+    ) -> AgentCall<'a, AgentEdit> {
+        Box::pin(async move {
+            self.taken(id).await?;
+            let AgentLineEdit { revision, text, files, metadata } = edit;
+            let edit = LineEdit { revision, text, files, metadata };
+            Ok(
+                match self.runs()?.edit_input(id.to_owned(), item.to_owned(), edit).await? {
+                    Edited::Changed(revision) => AgentEdit::Changed(revision),
+                    Edited::Missing => AgentEdit::Missing,
+                    Edited::Busy => AgentEdit::Busy,
+                    Edited::Stale(revision) => AgentEdit::Stale(revision),
                 },
             )
         })
