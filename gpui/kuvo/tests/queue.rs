@@ -1944,6 +1944,40 @@ fn a_sub_item_sits_under_its_parent_and_the_parent_says_how_many_are_done(cx: &m
 }
 
 #[gpui::test]
+fn a_sub_items_line_runs_from_its_parents_mark_into_each_of_its_own(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    // #234 (no priority) over two sub-items; website#318, from GitHub, over one.
+    stand_in.work_item_fixture("wqi_234", json!({ "relations": [{ "item": "wqi_245", "kind": "parent-of" }, { "item": "wqi_236", "kind": "parent-of" }] }), None);
+    stand_in.work_item_fixture("wqi_233", json!({ "relations": [{ "item": "wqi_237", "kind": "parent-of" }] }), None);
+    stand_in.work_item_fixture("wqi_237", json!({ "status": "todo" }), None);
+    let (_workspace, _page, cx) = queue(cx, &stand_in);
+    let near = |a: Pixels, b: Pixels| (a - b).abs() <= px(1.);
+    let mark_of = |cx: &mut VisualTestContext, id: &str| ["none", "low", "high", "urgent"].iter().find_map(|level| bounds(cx, &format!("item-{id}-priority-{level}"))).expect("its mark");
+    for (parent, children) in [("wqi_234", &["wqi_236", "wqi_245"][..]), ("wqi_233", &["wqi_237"][..])] {
+        // No priority set: a faint mark all the same, so the first column is never empty.
+        let mark = bounds(cx, &format!("item-{parent}-priority-none")).expect("a no-priority mark");
+        let mut reach = mark.bottom() - px(2.);
+        for (at, child) in children.iter().enumerate() {
+            let line = bounds(cx, &format!("item-{child}-tree")).expect("its line");
+            let own = mark_of(cx, child);
+            // Down from the centre of the parent's mark (or on from the one above), unbroken...
+            assert!(near(line.left(), mark.center().x), "{child}: under the parent's mark {line:?} {mark:?}");
+            assert!(line.top() <= reach && line.top() >= reach - px(4.), "{child}: from where the line reached {line:?} {reach:?}");
+            // ...and in to 4 before what its own mark draws (12 wide in its 16), at its middle.
+            assert!(near(line.right(), own.left() + px(2.) - px(4.)) && near(line.bottom(), own.center().y), "{child}: {line:?} {own:?}");
+            reach = line.bottom();
+            if at + 1 < children.len() {
+                let on = bounds(cx, &format!("item-{child}-tree-on")).expect("on down to the next");
+                assert!(near(on.left(), line.left()) && near(on.top(), line.bottom()), "{child}: {on:?}");
+                reach = on.bottom();
+            } else {
+                assert!(!shown(cx, &format!("item-{child}-tree-on")), "{child}: the last stops");
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn rows_line_up_whatever_names_them_and_lanes_stand_a_little_apart(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.work_item_fixture("wqi_234", json!({ "relations": [{ "item": "wqi_245", "kind": "parent-of" }] }), None);
