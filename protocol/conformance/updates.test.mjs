@@ -4577,6 +4577,30 @@ test("a released machine's install that can't finish backs off, keeps its media,
   assert.ok(alive(scene.unrelated.child.pid), "a process outside that home is never stopped");
   assert.equal(scene.sends(), 1, "the media went once, however many tries");
   assert.equal((await scene.computers(scene.server)).length, 1);
+  // The computers list carries it as still joining, with one typed state, beside its computers.
+  const listed = await request(scene.server, "GET", "kuvo/computers");
+  assert.equal(listed.json.joining?.length, 1, listed.text);
+  const [joining] = listed.json.joining;
+  assert.equal(joining.id, "released-lab");
+  assert.equal(joining.kind, "machine");
+  assert.deepEqual({ ...joining.joining, since: typeof joining.joining.since },
+    { state: "waiting", reason: "busy", since: "number" });
+  assert.ok(Math.abs(joining.joining.since - tries[0].since) < 1000, listed.text);
+  assert.deepEqual(joining.actions, []);
+  assert.ok(!listed.json.computers.some(row => row.id === "released-lab"));
+  // Try Again: its next try at once, long before its wait was up.
+  const retry = (id, headers = { "x-kuvo-from": "mac" }) =>
+    request(scene.server, "POST", "kuvo/computers/joining/retry", { id }, headers);
+  assert.equal((await retry("released-lab", {})).status, 403, "only this computer's app tries again");
+  const unknown = await retry("elsewhere");
+  assert.equal(unknown.status, 404, unknown.text);
+  const waited = scene.waitingOn();
+  const again = await retry("released-lab");
+  assert.equal(again.status, 202, again.text);
+  await until(() => scene.waitingOn()?.tries > waited.tries,
+    () => `Try Again should try at once\n${JSON.stringify(scene.waitingOn())}`, 15000);
+  assert.ok(Date.now() < waited.next, `tried again before its wait was up: ${JSON.stringify(waited)}`);
+  assert.equal(scene.sends(), 1, "Try Again sends no media again");
   // Once nothing of another's runs there, the next try finishes, from the media it kept.
   scene.unrelated.child.kill("SIGTERM");
   await scene.unrelated.exited;
@@ -4585,6 +4609,7 @@ test("a released machine's install that can't finish backs off, keeps its media,
   assert.equal(scene.sends(), 1);
   // (The round that finished it says so as it ends.)
   await until(() => scene.waitingOn() === undefined, () => JSON.stringify(scene.waitingOn()), 30000);
+  assert.equal((await request(scene.server, "GET", "kuvo/computers")).json.joining, undefined);
   assert.equal(fs.existsSync(path.join(scene.returned.home, "updates/install/media")), false);
 });
 

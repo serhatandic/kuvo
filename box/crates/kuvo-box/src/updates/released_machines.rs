@@ -72,6 +72,21 @@ impl Checks {
     }
 }
 
+impl Checks {
+    /// Try Again on a machine still joining: its wait cleared, and a round at once. False when this
+    /// box isn't waiting on it.
+    pub fn retry(&mut self, home: &Home, id: &str) -> io::Result<bool> {
+        let mut record = waiting(home);
+        let Some(waits) = record.get_mut(id) else {
+            return Ok(false);
+        };
+        waits.next = 0;
+        files::write_secret(&home.root().join(WAITING), &serde_json::to_vec(&record)?)?;
+        self.next = Instant::now();
+        Ok(true)
+    }
+}
+
 impl Drop for Checks {
     fn drop(&mut self) {
         if let Some(task) = &self.task {
@@ -110,6 +125,10 @@ const LONGEST: u32 = 16;
 #[serde(rename_all = "camelCase")]
 struct Waiting {
     state: String,
+    /// Why, for the computers list: `busy` (another installation change, or its own processes in
+    /// the way) or `failed`; `reason` says it in words, for the log.
+    #[serde(default)]
+    code: String,
     reason: String,
     tries: u32,
     since: i64,
@@ -120,7 +139,7 @@ struct Waiting {
 enum Step {
     Nothing,
     Done,
-    Waits(String),
+    Waits(&'static str, String),
 }
 
 fn now() -> i64 {
@@ -161,25 +180,27 @@ async fn round(
         if after.get(destination).is_some_and(|waits| waits.next > now()) {
             continue;
         }
-        let reason = match upgrade(&home, destination, &release, &fetcher, &setup, standalone).await {
+        let (code, reason) = match upgrade(&home, destination, &release, &fetcher, &setup, standalone).await {
             Ok(Step::Nothing | Step::Done) => {
                 after.remove(destination);
                 continue;
             }
             // Off, or not answering at its address: tried again each round, quietly.
             Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => continue,
-            Ok(Step::Waits(reason)) => reason,
-            Err(error) => error.to_string(),
+            Ok(Step::Waits(code, reason)) => (code, reason),
+            Err(error) => ("failed", error.to_string()),
         };
         eprintln!("Checking the released machine {destination}: {reason}");
         let entry = after.entry(destination.to_owned()).or_insert(Waiting {
         state: "waiting".into(),
+            code: String::new(),
         reason: String::new(),
         tries: 0,
         since: now(),
         next: 0,
         });
         entry.tries += 1;
+        code.clone_into(&mut entry.code);
         entry.reason = reason;
         let rounds = 1u32 << entry.tries.saturating_sub(1).min(4);
         let wait = every.saturating_mul(rounds.min(LONGEST));
@@ -237,6 +258,7 @@ async fn upgrade(
         let reply = last_line(&installed.stdout);
         if installed.status.code() == Some(4) {
             return Ok(Step::Waits(
+                "busy",
                 reply["message"]
                     .as_str()
                     .unwrap_or("Another installation change is under way there.")
@@ -247,7 +269,7 @@ async fn upgrade(
             let message = reply["message"]
                 .as_str()
                 .unwrap_or("The released machine couldn't install its signed update.");
-            return Ok(Step::Waits(message.to_owned()));
+            return Ok(Step::Waits("failed", message.to_owned()));
         }
         if reply["result"] != "held" {
             return Ok(Step::Done);
@@ -273,7 +295,7 @@ async fn upgrade(
             let message = reply["message"]
                 .as_str()
                 .unwrap_or("The released machine's new keeper couldn't start.");
-            return Ok(Step::Waits(message.to_owned()));
+            return Ok(Step::Waits("failed", message.to_owned()));
         }
         if let Some(message) = reply["message"].as_str() {
             eprintln!("Bringing {destination} into this setup: {message}");
