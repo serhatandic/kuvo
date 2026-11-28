@@ -20,6 +20,7 @@ use super::{
     transport::{self, Connection, Input, Ran, SeedTransfer},
 };
 
+mod release;
 pub(super) mod reservation;
 mod windows;
 
@@ -286,7 +287,9 @@ fi
         let probe = format!(
             r#"
 K="$HOME/{root}"
-[ ! -L "$K" ] && [ ! -L "$K/bin" ] && [ ! -L "$K/run" ] || exit {OCCUPIED_ACCOUNT}
+[ ! -L "$K" ] && [ ! -L "$K/run" ] || exit {OCCUPIED_ACCOUNT}
+# (An installation this add held before its keeper started links bin to its release.)
+if [ -L "$K/bin" ]; then case "$(readlink "$K/bin")" in versions/*/bin) ;; *) exit {OCCUPIED_ACCOUNT} ;; esac; fi
 M="$K/{fresh_file}"
 if [ -e "$M" ] || [ -L "$M" ]; then
   if [ -f "$M" ] && [ ! -L "$M" ]; then printf 'fresh %s\n' "$(head -c 143 "$M")"; else echo invalid-fresh; fi
@@ -405,6 +408,11 @@ mv -f "$T" "$M"
         account: Option<&mut Reservation<'_>>,
         resume: bool,
     ) -> Result<(), String> {
+        if self.target.os == "linux" {
+            let media = release::media(job.files.root(), self.target, &self.name).await?;
+            let account = account.ok_or("The SSH account is no longer reserved.")?;
+            return self.install_release(account, media).await;
+        }
         let root = job.files.root().to_owned();
         let target = self.target;
         let path = binary(&root, target)
@@ -544,21 +552,38 @@ KUVO_HOME="$K" KUVO_SSH_ACCOUNT_TOKEN='{token}' exec "$K/bin/kuvo-box" ssh-rollb
         }
         let quoted_name = name.replace('\'', "'\"'\"'");
         let account = account.ok_or("The SSH account is no longer reserved.")?;
+        let enroll = format!(
+            r#"KUVO_HOME="$K" KUVO_SSH_ACCOUNT_TOKEN='{}' "$K/bin/kuvo-box" ssh-enroll '{quoted_name}'"#,
+            account.token()
+        );
+        // Linux: the installation this add held finishes once the computer has joined.
+        let enroll = if self.target.os == "linux" {
+            format!(
+                "enrolled=$({enroll}) || exit $?\n{}\nprintf '%s\\n' \"$enrolled\"",
+                self.finish_release()
+            )
+        } else {
+            format!("exec {enroll}")
+        };
         let script = format!(
             r#"K="$HOME/{}"
 for state in "$K/run/setup-card.json" "$K/run/link.json" "$K/bin/kuvo-link.js"; do
   if [ -e "$state" ] || [ -L "$state" ]; then exit {OCCUPIED_ACCOUNT}; fi
 done
-KUVO_HOME="$K" KUVO_SSH_ACCOUNT_TOKEN='{}' exec "$K/bin/kuvo-box" ssh-enroll '{quoted_name}'
+{enroll}
 "#,
             self.root,
-            account.token()
         );
         let mut input = code.as_bytes().to_vec();
         input.push(b'\n');
-        let ran = account.run(&script, input, 90).await?;
+        // (A keeper's first start, and in WSL its sign-in task, follow the enrollment there.)
+        let seconds = if self.target.os == "linux" { 240 } else { 90 };
+        let ran = account.run(&script, input, seconds).await?;
         if ran.status.code() == Some(OCCUPIED_ACCOUNT) {
             return Err(AddError::occupied(name));
+        }
+        if self.target.os == "linux" && ran.status.code() == Some(release::NOT_STARTED) {
+            return Err(release::not_started(&ran.stderr, name).into());
         }
         Ok(enrollment(ran, name)?)
     }

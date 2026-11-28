@@ -94,6 +94,10 @@ pub use routes::{PERSONALITY_EXCHANGE, RecordEditAnswer, RecordEditCall, RecordE
 pub use preferences::{project_app_personalities, project_kit_personalities};
 pub use installer::brought::BroughtComputer;
 pub use ssh::{SavedMachine, SavedOutput, with_saved_machine};
+/// An add over SSH's record of its fresh installation, which that installation leaves in place.
+pub const SSH_ADD_RECORD: &str = ssh::fresh::FILE;
+/// The account an add over SSH holds while it lasts, beside `~/.kuvo-code`.
+pub const SSH_ADD_RESERVATION: &str = ssh::account_scripts::RESERVATION;
 
 pub mod uninstall;
 pub mod wipe;

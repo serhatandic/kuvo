@@ -19,6 +19,8 @@ import { askFirst, canUse, claudeEnvironment, headers, heldClaude, result, seedS
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import "./update-helper.mjs";
+import { digest, encode, engineFeed, envelope, keypair, linuxInstallMedia, target, targets } from "./install-media.mjs";
+import { onWsl, windowsSide } from "./wsl-side.mjs";
 
 const { peerTransferMs, keeperTrialMs } = readJSON(new URL("../../box/src/shared/fleet-timing.json", import.meta.url));
 const releaseReturnMs = peerTransferMs + keeperTrialMs;
@@ -27,20 +29,6 @@ const leaseElectionMs = 30_000;
 const failoverTestMs = firstPreparationMs + leaseElectionMs + keeperTrialMs + releaseReturnMs;
 const bridgeTestMs = firstPreparationMs + 2 * keeperTrialMs + 2 * releaseReturnMs;
 
-const keypair = () => {
-  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-  return {
-    privateKey,
-    key: publicKey.export({ type: "spki", format: "der" }).subarray(-32).toString("base64url"),
-  };
-};
-const digest = bytes => createHash("sha256").update(bytes).digest("hex");
-const encode = body => Buffer.from(JSON.stringify(body));
-const envelope = (body, signer, claimed = signer.key) => ({
-  key: claimed,
-  manifest: encode(body).toString("base64"),
-  signature: sign(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), encode(body)]), signer.privateKey).toString("base64"),
-});
 
 function privateWindowsHome(home) {
   if (process.platform !== "win32") return;
@@ -2250,67 +2238,7 @@ test("a machine refuses the Mac Helper's Stop request", async t => {
   assert.equal(fs.existsSync(path.join(here.home, "run/paused")), false);
 });
 
-const targets = {
-  "darwin:arm64": "aarch64-apple-darwin",
-  "darwin:x64": "x86_64-apple-darwin",
-  "linux:arm64": "aarch64-unknown-linux-musl",
-  "linux:x64": "x86_64-unknown-linux-musl",
-  "win32:x64": "x86_64-pc-windows-gnullvm",
-};
-const target = targets[`${process.platform}:${process.arch}`];
 
-async function engineFeed(t, release, fixture, { damageFirst = !fixture, holdDownload = false } = {}) {
-  const executable = process.platform === "win32" ? "opencode.exe" : "opencode";
-  const source = path.join(release, "engine-source");
-  const engine = path.join(source, "package/bin", executable);
-  if (fixture) {
-    write(engine, fixture, { mode: 0o700 });
-  } else if (process.platform === "win32") {
-    fs.mkdirSync(path.dirname(engine), { recursive: true });
-    fs.copyFileSync(process.execPath, engine);
-  } else {
-    write(engine, '#!/bin/sh\n[ "$1" = --version ]\n', { mode: 0o700 });
-  }
-  const archive = path.join(release, "engine.tar.gz");
-  const packed = spawnSync("tar", ["czf", archive, "-C", source, "package"], { encoding: "utf8", timeout: 90000 });
-  assert.equal(packed.status, 0, packed.stderr);
-  const calls = path.join(release, "engine-downloads");
-  const feed = new Worker(String.raw`
-    const { createServer } = require("node:http");
-    const { appendFileSync, createReadStream, existsSync } = require("node:fs");
-    const { parentPort, workerData } = require("node:worker_threads");
-    let requests = 0;
-    let hold = workerData.holdDownload;
-    const waiting = [];
-    const send = response => createReadStream(workerData.archive).pipe(response);
-    parentPort.on("message", message => {
-      if (message === "release") {
-        hold = false;
-        for (const response of waiting.splice(0)) send(response);
-      }
-    });
-    const server = createServer((request, response) => {
-      if (request.url !== "/engine.tar.gz") {
-        response.writeHead(404).end(); return;
-      }
-      appendFileSync(workerData.calls, "download\n");
-      if (!existsSync(workerData.archive)) { response.writeHead(404).end(); return; }
-      if (++requests === 1 && workerData.damageFirst) { response.end("incomplete download"); return; }
-      if (hold) waiting.push(response);
-      else send(response);
-    });
-    server.listen(0, "127.0.0.1", () => parentPort.postMessage(server.address().port));
-  `, { eval: true, workerData: { archive, calls, damageFirst, holdDownload } });
-  t.after(() => feed.terminate());
-  const [port] = await once(feed, "message");
-  return {
-    archive, calls, executable, engine, releaseDownload: () => feed.postMessage("release"),
-    build: {
-      url: `http://127.0.0.1:${port}/engine.tar.gz`,
-      integrity: "sha512-" + createHash("sha512").update(fs.readFileSync(archive)).digest("base64"),
-    },
-  };
-}
 
 // (The Rust box has no engine release to hold: OpenCode updates beside the one running, as a
 // coding agent does.)
@@ -3722,35 +3650,6 @@ async function checkReleasedMachine(t, { root, tag, fixture, environment, instal
   }
 }
 
-async function linuxInstallMedia(t, binary, root, key, beforeStart = "") {
-  const media = path.join(root, "media");
-  const tree = path.join(media, "files");
-  const version = "0.8.0";
-  const pin = "2.2.6";
-  const starter = fs.readFileSync(new URL("../../box/src/keeper/kuvo-start", import.meta.url), "utf8")
-    .replaceAll("@ENGINE@", pin).replace("#!/bin/sh\n", `#!/bin/sh\n${beforeStart}`);
-  const payload = {
-    "bin/box-version": Buffer.from(version + "\n"),
-    "bin/kuvo-start": Buffer.from(starter),
-    "bin/kuvo-box": fs.readFileSync(binary.file),
-  };
-  for (const [file, bytes] of Object.entries(payload)) write(path.join(tree, file), bytes, { mode: 0o700 });
-  write(path.join(tree, "box.json"), encode({ kuvo: "box/1", version, engine: pin, launch: "rust",
-    files: Object.fromEntries(Object.entries(payload).map(([file, bytes]) => [file, digest(bytes)])) }));
-  const archive = path.join(media, "move.tar");
-  const packed = spawnSync("tar", ["cf", archive, "-C", tree, "box.json", "bin"], { encoding: "utf8", timeout: 90000 });
-  assert.equal(packed.status, 0, packed.stderr);
-  const bytes = gzipSync(fs.readFileSync(archive), { level: 1 });
-  write(path.join(media, "move.tar.gz"), bytes);
-  const pack = { url: "https://example.invalid/move.tar.gz", sha256: digest(bytes) };
-  const feed = await engineFeed(t, media, `#!/bin/sh\n[ "$1" = --version ] && echo ${pin}\n`);
-  const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
-  write(path.join(media, "boxes.json"), encode(envelope({ kuvo: "box/1", version, engine: pin, launch: "rust", spreads: true,
-    pack, packs: { [target]: pack }, linux: { [arch]: feed.build } }, key)));
-  fs.copyFileSync(new URL("../../box/src/install/kuvo-install", import.meta.url), path.join(media, "kuvo-install"));
-  fs.copyFileSync(binary.file, path.join(media, "kuvo-install-bin"));
-  return { media, tree, version, pack, bytes, feed };
-}
 
 async function freshLinuxInstaller(t, binary, beforeStart = "") {
   const root = fs.realpathSync(scratch());
@@ -3779,8 +3678,8 @@ esac
   const fixtureEnv = { ...env, PATH: `${tools}${path.delimiter}${env.PATH}`, KUVO_TEST_UNINSTALL_TOOLS: tools,
     KUVO_TEST_RELEASE_KEY: key.key };
   const entry = path.join(media, "kuvo-install");
-  const install = verb => spawnSync("/bin/sh", [entry, verb], {
-    cwd: env.HOME, env: fixtureEnv, encoding: "utf8", timeout: 90000,
+  const install = (verb, input, extra = {}) => spawnSync("/bin/sh", [entry, verb], {
+    cwd: env.HOME, env: { ...fixtureEnv, ...extra }, encoding: "utf8", timeout: 90000, input,
   });
   const stop = () => {
     if (!fs.existsSync(path.join(home, "bin/kuvo-start"))) return;
@@ -3950,6 +3849,46 @@ test("Linux installer status distinguishes a machine launcher from an interrupte
     [starterBody, "1\n", linkBody, "saved key"]);
   assert.equal(fs.existsSync(path.join(home, "active-release")), false);
   t.diagnostic(JSON.stringify({ machine, fresh }));
+});
+
+test("kuvo-install join installs a Linux computer from its Rust release, joins it with the code and keeps it running", { timeout: 180_000 }, async t => {
+  const binary = boxBinary();
+  if (binary.typescript || process.platform !== "linux") return t.skip("Uses the native Linux installer.");
+  const { computer, leases, relay } = await bench(t);
+  const main = await computer("Studio");
+  const ask = main.connect(await main.start().ready());
+  const setup = (await ask("GET", "kuvo/setup")).json.setup;
+  const invite = await ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup), "the main must hold a relay lease");
+  const { home, cron, cronBefore, version, pack, install, stop, env } = await freshLinuxInstaller(t, binary,
+    `export KUVO_TEST_RELAY=${relay.url}\n`);
+  const side = onWsl ? windowsSide(process.env.WSL_DISTRO_NAME, home) : undefined;
+  t.after(() => { stop(); side?.remove(); });
+  const relayEnv = { KUVO_TEST_RELAY: relay.url, KUVO_RELAY_URL: relay.url,
+    ...(onWsl && { KUVO_TEST_WSL_TASK: "1" }) };
+  const joined = install("join", invite.json.code + "\n", relayEnv);
+  assert.equal(joined.status, 0, joined.error?.message ?? joined.stdout + joined.stderr);
+  const result = JSON.parse(joined.stdout.trim().split("\n").at(-1));
+  assert.deepEqual([result.result, result.started], ["done", true], joined.stdout);
+  // Installed as `new` installs, then joined before its keeper started: a member, kept running.
+  assert.equal(fs.readlinkSync(path.join(home, "bin")), `versions/${version}-${pack.sha256.slice(0, 12)}/bin`);
+  if (side) {
+    assert.equal(fs.readFileSync(path.join(home, "run/wsl-task"), "utf8"), side.task + "\n");
+  } else {
+    assert.equal(fs.readFileSync(cron, "utf8"), cronBefore +
+      '@reboot sh "$HOME/.kuvo-code/bin/kuvo-start" >/dev/null 2>&1 # kuvo-code: starts its engine again after a restart\n');
+  }
+  const member = await until(async () => {
+    const file = path.join(home, "run/serve.json");
+    if (!fs.existsSync(file)) return;
+    const reply = await request(readJSON(file), "GET", "kuvo/setup").catch(() => null);
+    return reply?.status === 200 && reply.json.you.role === "member" && reply.json;
+  }, "the joined computer should answer as a member", 60_000);
+  assert.equal(member.setup, setup);
+  await until(async () => (await ask("GET", "kuvo/setup")).json.computers.length === 2,
+    "the main should list the joined computer");
+  assert.equal(fs.existsSync(path.join(env.HOME, ".kuvo-code", "updates", "install")), false);
 });
 
 test("signed Linux installer makes a fresh machine and keeps unrelated reboot jobs", { timeout: 120000 }, async t => {
