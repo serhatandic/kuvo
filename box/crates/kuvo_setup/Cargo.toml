@@ -20,6 +20,7 @@ hex = "0.4"
 hmac = "0.12"
 http = "1"
 jiff = { version = "0.2", features = ["tzdb-bundle-always"] }
+kuvo_keeper = { path = "../kuvo_keeper" }
 kuvo_os = { path = "../kuvo_os" }
 kuvo_peers = { path = "../kuvo_peers" }
 kuvo_protocol = { path = "../kuvo_protocol" }
@@ -43,5 +44,4 @@ tempfile = "3"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-kuvo_keeper = { path = "../kuvo_keeper" }
 windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
