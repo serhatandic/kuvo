@@ -1,5 +1,5 @@
-//! The quiet dots: a small grey one for something new you haven't opened (a reply, finished
-//! work), a calm blue one for something that waits on you (a question, a permission). Never a
+//! The quiet dots: a small blue one for something new you haven't opened (a reply, finished
+//! work), a warm amber one for something that waits on you (a question, a permission). Never a
 //! count. What each one means is the box's to say; this only draws them.
 
 use gpui::{AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Styled, div, px};
@@ -22,13 +22,18 @@ pub enum Dot {
 }
 
 impl Dot {
+    /// Its colour, the theme's: the accent's blue for new, amber for what waits on you.
+    pub fn color(self, cx: &App) -> Hsla {
+        let c = &cx.theme().colors;
+        match self {
+            Dot::New => c.accent,
+            Dot::NeedsYou => c.needs_you,
+        }
+    }
+
     /// A row's dot.
     pub fn row(self, cx: &App) -> AnyElement {
-        let c = &cx.theme().colors;
-        let color = match self {
-            Dot::New => c.icon,
-            Dot::NeedsYou => c.attention,
-        };
+        let color = self.color(cx);
         div().flex_none().size(ROW).rounded(radius::PILL).bg(color).into_any_element()
     }
 
@@ -37,11 +42,7 @@ impl Dot {
     /// colour while the pointer is over the element `group` names, so the cut stays clean. It's
     /// found as `{name}-dot-new` or `{name}-dot-needs-you`.
     pub fn on_icon(self, name: &str, behind: Hsla, hovered: Hsla, group: SharedString, cx: &App) -> AnyElement {
-        let c = &cx.theme().colors;
-        let color = match self {
-            Dot::New => c.icon,
-            Dot::NeedsYou => c.accent,
-        };
+        let color = self.color(cx);
         let selector = format!("{name}-dot-{}", if self == Dot::NeedsYou { "needs-you" } else { "new" });
         div()
             .debug_selector(move || selector)
