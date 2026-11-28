@@ -485,6 +485,9 @@ const SCREENS: &[Screen] = &[
     // page (this one, one at work, one away, one older, one shared), Add a Machine, a narrow window.
     Screen { slug: "computers", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
     Screen { slug: "computers-alone", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "small1128-joining-started", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "small1128-joining-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "small1128-joining-trying", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
     Screen { slug: "computers-versions", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
     Screen { slug: "computers-many", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
     Screen { slug: "computer-this", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
@@ -3095,6 +3098,11 @@ fn main() -> anyhow::Result<()> {
                     metadata["programUpdate"] = serde_json::json!({ "state": "updating", "at": 1 });
                 }
                 stand_in.set_agent_metadata("claude-code", metadata);
+            }
+            // A machine still joining: just started, waiting (why and when), trying again now.
+            if let Some(state) = screen.slug.strip_prefix("small1128-joining-") {
+                let state = if state == "started" { "starting" } else { state };
+                stand_in.machine_joining("lokum", state, "busy");
             }
             // Computers: only this Mac, and a long list.
             if screen.slug == "computers-alone" {

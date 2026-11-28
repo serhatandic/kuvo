@@ -768,7 +768,7 @@ impl Workspace {
                 workspace.tasks.push(cx.spawn(async move |this, cx| {
                     while let Ok(update) = updates.recv().await {
                         let read = match update {
-                            Followed::Now(said) => Ok(said.computers),
+                            Followed::Now(said) => Ok(said),
                             Followed::Failed(error) => Err(error),
                         };
                         if this.update(cx, |this, cx| this.take_computers(read, cx)).is_err() {
@@ -3379,19 +3379,26 @@ impl Workspace {
     fn read_computers(&mut self, cx: &mut Context<Self>) {
         let client = self.client.clone();
         if !self.live {
-            let read = client.computers();
+            let read = client.computers_snapshot();
             self.take_computers(read, cx);
             return;
         }
         self.computers_task = Some(cx.spawn(async move |this, cx| {
-            let read = cx.background_executor().spawn(async move { client.computers() }).await;
+            let read = cx.background_executor().spawn(async move { client.computers_snapshot() }).await;
             this.update(cx, |this, cx| this.take_computers(read, cx)).ok();
         }));
     }
 
     /// What the box said of your computers: kept, and handed to the Computers area.
-    fn take_computers(&mut self, read: kuvo_box::Result<Vec<Computer>>, cx: &mut Context<Self>) {
+    fn take_computers(&mut self, read: kuvo_box::Result<kuvo_box::areas::Computers>, cx: &mut Context<Self>) {
         let reachability = Reachability::of(&read);
+        // Machines still joining, beside them in the Computers area (kept while a read fails).
+        let read = read.map(|said| {
+            if let Some(view) = self.area_view(Area::Computers).cloned() {
+                view.update(cx, |view, cx| view.set_joining(said.joining, cx));
+            }
+            said.computers
+        });
         if self.computers_reachability != reachability {
             self.computers_reachability = reachability;
             cx.notify();
