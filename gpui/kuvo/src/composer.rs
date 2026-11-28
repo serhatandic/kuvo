@@ -311,6 +311,8 @@ pub struct Composer {
     /// An item's description (`Composer::item`) in place of a message: the same paste and drop of
     /// files, without a conversation's controls.
     item_editor: bool,
+    /// What a test finds it by: an item's description, or a comment on one.
+    item_selector: &'static str,
     /// An item's description takes files: only where the item's computer keeps them
     /// (`set_attaching`); with none offered, ⌘V pastes text and nothing can be dropped.
     item_attaching: bool,
@@ -373,15 +375,22 @@ impl Composer {
     /// The same, for a conversation in `folder` (as its box lists it): what's offered is read
     /// there from the first read (`set_folder`).
     pub fn in_folder(client: BoxClient, target: Target, folder: Option<String>, read: bool, cx: &mut Context<Self>) -> Composer {
-        Self::make(client, target, folder, read, false, cx)
+        Self::make(client, target, folder, read, None, cx)
     }
 
     /// The shared composer attachment flow, with an item description instead of chat controls.
     pub fn item(client: BoxClient, cx: &mut Context<Self>) -> Composer {
-        Self::make(client, Target::New(StartIn::Chat), None, false, true, cx)
+        Self::make(client, Target::New(StartIn::Chat), None, false, Some((3, "Add description…")), cx)
     }
 
-    fn make(client: BoxClient, target: Target, folder: Option<String>, read: bool, item_editor: bool, cx: &mut Context<Self>) -> Composer {
+    /// The same, for a comment or a reply on an item's page: `lines` tall at first.
+    pub fn item_comment(client: BoxClient, lines: usize, placeholder: &'static str, cx: &mut Context<Self>) -> Composer {
+        Self::make(client, Target::New(StartIn::Chat), None, false, Some((lines, placeholder)), cx)
+    }
+
+    fn make(client: BoxClient, target: Target, folder: Option<String>, read: bool, item: Option<(usize, &'static str)>, cx: &mut Context<Self>) -> Composer {
+        let item_editor = item.is_some();
+        let item_selector = if item.is_some_and(|(_, words)| words != "Add description…") { "comment-composer" } else { "item-composer" };
         let placeholder: SharedString = match &target {
             Target::Session { .. } => "Ask anything".into(),
             Target::New(_) => "What should we work on?".into(),
@@ -390,7 +399,7 @@ impl Composer {
         // (A group chat's messages carry no files.)
         let takes_files = !matches!(target, Target::Group { .. });
         let field = cx.new(|cx| {
-            let field = TextField::new(cx).multi_line(if item_editor { 3 } else { 1 }, if item_editor { 12 } else { 10 }).bare().submits_on_enter(!item_editor).placeholder(if item_editor { "Add description…".into() } else { placeholder.clone() });
+            let field = TextField::new(cx).multi_line(item.map_or(1, |(lines, _)| lines), if item_editor { 12 } else { 10 }).bare().submits_on_enter(!item_editor).placeholder(item.map_or_else(|| placeholder.clone(), |(_, words)| words.into()));
             if takes_files && !item_editor { field.takes_files() } else { field }
         });
         let pasting = cx.subscribe(&field, |this: &mut Composer, _, pasted: &Pasted, cx| this.paste(pasted.clone(), cx));
@@ -419,6 +428,7 @@ impl Composer {
         });
         let mut composer = Composer {
             item_editor,
+            item_selector,
             item_attaching: false,
             attachment_generation: 0,
             item_keys: Vec::new(),
@@ -2839,7 +2849,8 @@ pub fn controls() -> gpui::Div {
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.item_editor {
-            return div().id("item-composer").debug_selector(|| "item-composer".into()).w_full().flex().flex_col().gap(space::S2)
+            let selector = self.item_selector;
+            return div().id(selector).debug_selector(move || selector.into()).w_full().flex().flex_col().gap(space::S2)
                 .child(self.field.clone())
                 .children(self.note.as_ref().map(|note| div().child(note.text.clone())))
                 .when(self.item_attaching, |editor| editor.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.attach_named(paths.paths().to_vec(), cx))))

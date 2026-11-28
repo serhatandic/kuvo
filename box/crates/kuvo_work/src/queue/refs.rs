@@ -229,8 +229,38 @@ pub(super) fn inverse(kind: &str) -> Option<&'static str> {
         "blocked-by" => "blocks",
         "duplicate-of" => "duplicated-by",
         "duplicated-by" => "duplicate-of",
+        "sub-of" => "parent-of",
+        "parent-of" => "sub-of",
         _ => return None,
     })
+}
+
+/// Each live sub-item's parent, by id, read in one pass however either side keeps the link.
+pub(super) fn parents(items: &[Item]) -> std::collections::HashMap<&str, &str> {
+    let mut parents = std::collections::HashMap::new();
+    for item in items.iter().filter(|item| item.removed.is_none()) {
+        for (other, kind) in direct(item) {
+            match kind {
+                "sub-of" => parents.insert(item.id.as_str(), other),
+                "parent-of" => parents.insert(other, item.id.as_str()),
+                _ => None,
+            };
+        }
+    }
+    let live: std::collections::HashSet<&str> = items.iter().filter(|item| item.removed.is_none()).map(|item| item.id.as_str()).collect();
+    parents.retain(|child, parent| live.contains(child) && live.contains(parent));
+    parents
+}
+
+/// The item `of` is a sub-item of, as either of the two keeps the link.
+pub(super) fn parent<'a>(of: &str, items: &'a [Item]) -> Option<&'a Item> {
+    let live = || items.iter().filter(|item| item.removed.is_none());
+    let id = live().find(|item| item.id == of).and_then(|item| {
+        direct(item).find_map(|(target, kind)| (kind == "sub-of").then_some(target))
+    }).or_else(|| live().find_map(|other| {
+        direct(other).any(|(target, kind)| target == of && kind == "parent-of").then_some(other.id.as_str())
+    }))?;
+    live().find(|item| item.id == id)
 }
 
 fn direct(item: &Item) -> impl Iterator<Item = (&str, &str)> {

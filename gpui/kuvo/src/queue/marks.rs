@@ -48,6 +48,12 @@ pub fn priority_mark(id: &str, cx: &App) -> AnyElement {
     boxed(div().flex().items_end().gap(px(1.5)).h(px(11.)).children((0..3).map(|bar| div().w(px(3.)).h(px(5. + 3. * bar as f32)).rounded(px(1.)).bg(if bar < filled { color } else { c.border_strong }))))
 }
 
+/// No priority set: three short faint dashes in the priority mark's place.
+pub fn no_priority_mark(cx: &App) -> AnyElement {
+    let c = &cx.theme().colors;
+    boxed(div().flex().items_center().gap(px(1.5)).children((0..3).map(|_| div().w(px(3.)).h(px(1.5)).rounded(px(1.)).bg(c.text_muted))))
+}
+
 /// A label's dot, in its colour.
 pub fn label_dot(color: &str) -> AnyElement {
     div().size(px(8.)).flex_none().rounded(radius::PILL).bg(look_tint(color)).into_any_element()
