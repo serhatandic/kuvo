@@ -4034,7 +4034,174 @@ fn main() -> anyhow::Result<()> {
     first_run_shots(&mut cx, &only, &out)?;
     launch_shots(&mut cx, &only, &out)?;
     home_shots(&mut cx, &only, &out)?;
-    dots_shots(&mut cx, &only, &out)
+    dots_shots(&mut cx, &only, &out)?;
+    drafts1128_shots(&mut cx, &only, &out)
+}
+
+/// Drafts for #5080 (group chat row avatars: 3 options, showing 2, 3 and 5 bots) and #5088
+/// (a computer still joining or finishing its update: 2 options, showing just started, waiting
+/// with a plain reason, and right after Try Again), in light and dark.
+fn drafts1128_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
+    use std::collections::HashMap;
+    use kuvo::computers::joining::{FinishingState, FinishingUpdate, JoiningStyle};
+    use kuvo::groups::avatars::GroupAvatarStyle;
+    use serde_json::json;
+
+    let wanted = |slug: &str| only.is_empty() || only.iter().any(|w| w == slug || w == "drafts1128");
+
+    // Draft 1: group chat avatars in the Bots sidebar (2, 3 and 5 bots).
+    let group_cases = [
+        ("drafts1128-group-avatars-a", GroupAvatarStyle::Stack),
+        ("drafts1128-group-avatars-b", GroupAvatarStyle::Grid),
+        ("drafts1128-group-avatars-c", GroupAvatarStyle::Corner),
+    ];
+    for (slug, style) in group_cases {
+        if !wanted(slug) {
+            continue;
+        }
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            cx.update(|cx| {
+                Theme::set_appearance(appearance, cx);
+                use kuvo::yours::{Change, change};
+                change(Change::TextSize(kuvo::yours::TextSize::Default), cx);
+                change(Change::SidebarWidth(kuvo::sidebar::WIDTH), cx);
+            });
+            let stand_in = StandIn::at(Replies::Never, NOW);
+            stand_in.set_usage_sample(UsageSample::Cards);
+            // Groups with 3 bots (Launch crew, unread), 2 bots (Design review), and 5 bots (Weekly planning).
+            stand_in.set_group_members("grp_launch", &["bot_mira", "bot_release", "bot_docs"]);
+            stand_in.set_group_members("grp_design", &["bot_mira", "bot_inbox"]);
+            stand_in.set_group_members("grp_planning", &["bot_mira", "bot_inbox", "bot_release", "bot_docs", "bot_wren"]);
+            let client = BoxClient::new(stand_in);
+            let window = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+                cx.new(|cx| Workspace::new(client, false, window, cx))
+            })?;
+            let any = window.into();
+            cx.update_window(any, |root, window, cx| {
+                let workspace = root.downcast::<Workspace>().expect("the workspace");
+                workspace.update(cx, |workspace, cx| {
+                    workspace.set_now(NOW, cx);
+                    workspace.set_sky_hour(12., cx);
+                    workspace.read_at_once(cx);
+                    if let Some(area) = workspace.area_view(Area::Bots) {
+                        area.update(cx, |area, cx| area.set_group_avatar_draft(Some(style), cx));
+                    }
+                    pick(workspace, Area::Bots, "bot:bot_mira", window, cx);
+                });
+            })?;
+            cx.run_until_parked();
+            cx.advance_clock(kuvo_ui::motion::MotionDuration::Fast.duration());
+            cx.update_window(any, |_, window, _| window.refresh())?;
+            cx.run_until_parked();
+            let image = cx.capture_screenshot(any)?;
+            let name = format!("screens-{slug}-{}.png", if appearance.is_dark() { "dark" } else { "light" });
+            image.save(out.join(&name))?;
+            println!("{name}: {}x{}", image.width(), image.height());
+            cx.update_window(any, |_, window, _| window.remove_window())?;
+            cx.run_until_parked();
+        }
+    }
+
+    // Draft 2: a computer still joining or finishing its update in the Computers list.
+    let joining_cases = [
+        ("drafts1128-joining-a", JoiningStyle::InRow),
+        ("drafts1128-joining-b", JoiningStyle::InlineNotice),
+    ];
+    for (slug, style) in joining_cases {
+        if !wanted(slug) {
+            continue;
+        }
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            cx.update(|cx| {
+                Theme::set_appearance(appearance, cx);
+                use kuvo::yours::{Change, change};
+                change(Change::TextSize(kuvo::yours::TextSize::Default), cx);
+                change(Change::SidebarWidth(kuvo::sidebar::WIDTH), cx);
+            });
+            let stand_in = StandIn::at(Replies::Never, NOW);
+            stand_in.set_usage_sample(UsageSample::Cards);
+            stand_in.set_custom_computers(vec![
+                json!({
+                    "key": "key_stand_in", "name": "Studio", "kind": "mac", "here": true, "reach": "connected",
+                    "version": "0.8.0-beta.33", "kuvo": "0.8.0-beta.33", "engine": "2.3.0", "system": "macOS 15.1",
+                    "via": "here", "working": 1, "atWork": [{ "id": "ses_limits", "title": "Plan limits" }],
+                    "limits": ["claude", "codex"], "features": kuvo_box::gate::REQUIRED, "actions": [],
+                }),
+                json!({
+                    "key": "key_mac_mini", "name": "mac-mini", "kind": "mac", "id": "mac-mini", "reach": "connected",
+                    "title": "Connected", "version": "0.8.0-beta.32", "kuvo": "0.8.0-beta.32", "engine": "2.3.0",
+                    "system": "macOS 15.1", "via": "relay", "working": 0, "atWork": [], "limits": [],
+                    "features": kuvo_box::gate::REQUIRED, "actions": [],
+                }),
+                json!({
+                    "key": "key_lokum", "name": "lokum", "kind": "machine", "id": "lokum", "reach": "connected",
+                    "title": "Connected", "version": "0.8.0-beta.32", "kuvo": "0.8.0-beta.32", "engine": "2.3.0",
+                    "system": "Ubuntu 24.04.1 LTS", "via": "relay", "working": 0, "atWork": [], "limits": [],
+                    "features": kuvo_box::gate::REQUIRED, "actions": [],
+                }),
+                json!({
+                    "key": "key_devbox", "name": "devbox", "kind": "machine", "id": "devbox", "reach": "connected",
+                    "title": "Connected", "version": "0.8.0-beta.32", "kuvo": "0.8.0-beta.32", "engine": "2.3.0",
+                    "system": "Ubuntu 24.04.1 LTS", "via": "relay", "working": 0, "atWork": [], "limits": [],
+                    "features": kuvo_box::gate::REQUIRED, "actions": [],
+                }),
+                json!({
+                    "key": "key_lab", "name": "lab", "kind": "machine", "id": "lab", "reach": "connected",
+                    "title": "Connected", "version": "0.8.0-beta.33", "kuvo": "0.8.0-beta.33", "engine": "2.3.0",
+                    "system": "Ubuntu 24.04.1 LTS", "via": "relay", "working": 0, "atWork": [], "limits": [],
+                    "features": kuvo_box::gate::REQUIRED, "actions": [],
+                }),
+            ]);
+            let mut entries = HashMap::new();
+            entries.insert(
+                "key_mac_mini".to_owned(),
+                FinishingUpdate { state: FinishingState::Started, reason: None },
+            );
+            entries.insert(
+                "key_lokum".to_owned(),
+                FinishingUpdate {
+                    state: FinishingState::Waiting,
+                    reason: Some("lokum is busy, trying again in 4 minutes".into()),
+                },
+            );
+            entries.insert(
+                "key_devbox".to_owned(),
+                FinishingUpdate {
+                    state: FinishingState::Retrying,
+                    reason: Some("devbox is busy, trying again in 3 minutes".into()),
+                },
+            );
+
+            let client = BoxClient::new(stand_in);
+            let window = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+                cx.new(|cx| Workspace::new(client, false, window, cx))
+            })?;
+            let any = window.into();
+            cx.update_window(any, |root, window, cx| {
+                let workspace = root.downcast::<Workspace>().expect("the workspace");
+                workspace.update(cx, |workspace, cx| {
+                    workspace.set_now(NOW, cx);
+                    workspace.set_sky_hour(12., cx);
+                    workspace.read_at_once(cx);
+                    if let Some(area) = workspace.area_view(Area::Computers) {
+                        area.update(cx, |area, cx| area.set_joining_draft(style, entries, cx));
+                    }
+                    workspace.show_area(Area::Computers, window, cx);
+                });
+            })?;
+            cx.run_until_parked();
+            cx.advance_clock(kuvo_ui::motion::MotionDuration::Fast.duration());
+            cx.update_window(any, |_, window, _| window.refresh())?;
+            cx.run_until_parked();
+            let image = cx.capture_screenshot(any)?;
+            let name = format!("screens-{slug}-{}.png", if appearance.is_dark() { "dark" } else { "light" });
+            image.save(out.join(&name))?;
+            println!("{name}: {}x{}", image.width(), image.height());
+            cx.update_window(any, |_, window, _| window.remove_window())?;
+            cx.run_until_parked();
+        }
+    }
+    Ok(())
 }
 
 /// The quiet dots (`dots1127-*`): the rail with a grey dot, a blue dot and none; the Bots list;

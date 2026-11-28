@@ -84,6 +84,8 @@ pub struct Areas {
     pub retry_refused: Option<String>,
     /// What renaming named each computer, by key.
     pub renamed: Vec<(String, String)>,
+    /// Custom computer list override for draft/shot fixtures.
+    pub custom_computers: Option<Vec<Value>>,
 }
 
 /// Who leads the stand-in's setup.
@@ -506,6 +508,16 @@ fn reach_titles() -> Value {
 }
 
 fn listed(areas: &Areas) -> Vec<Value> {
+    if let Some(custom) = &areas.custom_computers {
+        return custom
+            .iter()
+            .cloned()
+            .map(|mut computer| {
+                computer["reachTitles"] = reach_titles();
+                computer
+            })
+            .collect();
+    }
     let added = areas.added.iter().map(|name| {
         let busy = areas.tries.iter().any(|each| each["destination"] == json!(name) && each["state"] == json!("working"));
         let mut setup = json!({ "id": "setup", "label": "Set Up Again" });

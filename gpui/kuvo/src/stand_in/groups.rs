@@ -333,6 +333,13 @@ impl Groups {
         self.chats.iter().find(|chat| chat.id == id).map(|chat| said(chat).to_string())
     }
 
+    /// Replaces the member list of `group` (for draft/shot fixtures).
+    pub fn set_members(&mut self, group: &str, members: &[&str]) {
+        if let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == group) {
+            chat.members = members.iter().map(|id| (*id).to_owned()).collect();
+        }
+    }
+
     /// Makes `bot` say `text` in `group` now (ms), and ends its turn.
     pub fn say(&mut self, group: &str, bot: &str, text: &str, now: f64) {
         let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == group) else { return };
