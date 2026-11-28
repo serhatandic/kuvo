@@ -12,6 +12,9 @@ use crate::{Error, SharedKind, edits::Submitter, model::Role};
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetupAnalytics {
     pub enabled: bool,
+    /// The first-launch note was shown on one of the setup's computers: nothing is recorded before.
+    #[serde(default)]
+    pub noted: bool,
     pub setup_id: String,
 }
 
@@ -44,16 +47,18 @@ impl SetupHandle {
         self.views.borrow().analytics.clone()
     }
 
-    /// Set the switch for all the setup's computers (`set`), or only make sure the setup has
-    /// its value, from this computer's own (`local`) where it has none yet. Whether the switch is
+    /// Set the switch for all the setup's computers (`set`), say the first-launch note was shown
+    /// (`noted`), or only make sure the setup has its value, from this computer's own (`local`)
+    /// where it has none yet. Whether the switch is
     /// the setup's (`true`) or this computer's alone for now; the main computer's words if not.
     pub async fn change_analytics(
         &self,
         set: Option<bool>,
+        noted: bool,
         local: SetupAnalytics,
     ) -> Result<bool, String> {
         let answer = self
-            .request_command(super::Command::Analytics { set, local })
+            .request_command(super::Command::Analytics { set, noted, local })
             .await
             .map_err(|error| error.to_string())?;
         if answer.status != 200 {
@@ -70,17 +75,18 @@ impl Owner {
     pub(super) async fn analytics(
         &mut self,
         set: Option<bool>,
+        noted: bool,
         local: SetupAnalytics,
         reply: tokio::sync::oneshot::Sender<Result<Response, Error>>,
     ) {
         let answer = match self.link.setup().map(|setup| (setup.role, setup.position.primary.clone())) {
             Err(_) => Ok(alone()),
-            Ok((Role::Primary, _)) => self.keep_analytics(set, local).await,
-            Ok((Role::Member, primary)) => match set {
-                None => Ok(Response::ok(json!({
+            Ok((Role::Primary, _)) => self.keep_analytics(set, noted, local).await,
+            Ok((Role::Member, primary)) => match (set, noted) {
+                (None, false) => Ok(Response::ok(json!({
                     "setupWide": matches!(self.handle.analytics(), Shared::Kept(_)),
                 }))),
-                Some(enabled) => {
+                (enabled, noted) => {
                     let main_reads_it = kuvo_wire::keys::decode_exact::<32>(&primary)
                         .is_some_and(|key| self.knows_analytics(&key));
                     if !main_reads_it {
@@ -88,7 +94,7 @@ impl Owner {
                         // always works.
                         Ok(alone())
                     } else {
-                        let request = ComputerRequest::Analytics { enabled };
+                        let request = ComputerRequest::Analytics { enabled, noted };
                         if let Err(error) =
                             self.begin_computer_request(request, Submitter::Computer, reply).await
                         {
@@ -106,6 +112,7 @@ impl Owner {
     pub(super) async fn keep_analytics(
         &mut self,
         set: Option<bool>,
+        noted: bool,
         local: SetupAnalytics,
     ) -> Result<Response, Error> {
         let before = match Shared::of(self.link.value(SharedKind::SetupAnalytics)) {
@@ -114,6 +121,7 @@ impl Owner {
         };
         let after = SetupAnalytics {
             enabled: set.or(before.as_ref().map(|kept| kept.enabled)).unwrap_or(local.enabled),
+            noted: noted || before.as_ref().map_or(local.noted, |kept| kept.noted),
             setup_id: before.as_ref().map_or(local.setup_id, |kept| kept.setup_id.clone()),
         };
         if before.as_ref() != Some(&after) {
@@ -138,7 +146,7 @@ mod tests {
         assert_eq!(Shared::of(None), Shared::Local);
         assert_eq!(
             Shared::of(Some(&json!({"enabled": false, "setupId": id}))),
-            Shared::Kept(SetupAnalytics { enabled: false, setup_id: id.into() })
+            Shared::Kept(SetupAnalytics { enabled: false, noted: false, setup_id: id.into() })
         );
         for broken in [json!({"enabled": "no", "setupId": id}), json!({"enabled": true}), json!({"enabled": true, "setupId": "me@example.com"}), json!(null)] {
             assert_eq!(Shared::of(Some(&broken)), Shared::Unreadable, "{broken}");

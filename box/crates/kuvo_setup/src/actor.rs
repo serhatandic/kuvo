@@ -481,6 +481,7 @@ pub(crate) enum Command {
     ComputerViaMain(computer_requests::ComputerRequest, edits::Submitter),
     Analytics {
         set: Option<bool>,
+        noted: bool,
         local: analytics::SetupAnalytics,
     },
     InstallerCode(Option<crate::seed::source::Prepared>, edits::Submitter),
@@ -786,8 +787,8 @@ impl Owner {
             self.ask_model_star(change, reply).await;
             return;
         }
-        if let Command::Analytics { set, local } = command {
-            self.analytics(set, local, reply).await;
+        if let Command::Analytics { set, noted, local } = command {
+            self.analytics(set, noted, local, reply).await;
             return;
         }
         if let Command::ComputerViaMain(request, by) = command {

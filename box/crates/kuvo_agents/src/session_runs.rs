@@ -1503,6 +1503,9 @@ impl Service {
             self.settings.home.join("tmp"),
         ]);
         let recovering_auto = auto_resume.is_some();
+        if recovering_auto {
+            kuvo_telemetry::origins::mark(session, kuvo_telemetry::catalog::StartedBy::Continuation);
+        }
         let (attempt, auto, notices) = if let Some(saved) = auto_resume {
             input.auto = true;
             let auto = AutoRun::resume(

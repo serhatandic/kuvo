@@ -56,8 +56,8 @@ pub(crate) enum ComputerRequest {
         key: String,
         name: String,
     },
-    /// The analytics switch, for all the setup's computers.
-    Analytics { enabled: bool },
+    /// The analytics switch, or that the first-launch note was shown, for all the setup's computers.
+    Analytics { enabled: Option<bool>, noted: bool },
 }
 
 impl ComputerRequest {
@@ -72,8 +72,11 @@ impl ComputerRequest {
     }
 
     fn outgoing(&self, at: u64, id: String, position: &Position, by: Submitter) -> Outgoing {
-        if let Self::Analytics { enabled } = self {
-            let body = json!({"enabled": enabled});
+        if let Self::Analytics { enabled, noted } = self {
+            let mut body = json!({"noted": noted});
+            if let Some(enabled) = enabled {
+                body["enabled"] = json!(enabled);
+            }
             let (area, method, item) = ("analytics".into(), "PUT".into(), "switch".into());
             return Outgoing { act: Act { id, at, area, method, item, body }, grant: None };
         }
@@ -711,18 +714,21 @@ impl Owner {
 
     async fn forwarded_change(&mut self, act: Act, by: Submitter) -> Response {
         let done = if act.area == "analytics" {
-            let Some(enabled) = act.body["enabled"].as_bool() else {
-                return refused(400, "Say whether analytics are on.");
-            };
+            let enabled = act.body["enabled"].as_bool();
+            let noted = act.body["noted"] == true;
+            if enabled.is_none() && !noted {
+                return refused(400, "Say whether analytics are on, or that the note was shown.");
+            }
             let local = super::analytics::SetupAnalytics {
-                enabled,
+                enabled: enabled.unwrap_or(true),
+                noted,
                 setup_id: random::<16>()
                     .unwrap_or_default()
                     .iter()
                     .map(|byte| format!("{byte:02x}"))
                     .collect(),
             };
-            self.keep_analytics(Some(enabled), local).await
+            self.keep_analytics(enabled, noted, local).await
         } else if act.method == "PATCH" {
             let name = act.body["name"].as_str().unwrap_or_default().to_owned();
             self.rename_computer(act.item, name, by).await

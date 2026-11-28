@@ -40,6 +40,8 @@ const DURABLE: &[&str] = &[
 /// Why a computer doesn't send.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
+    /// The first-launch note hasn't been shown yet: nothing starts before it.
+    NotShown,
     DoNotTrack,
     Ci,
     Development,
@@ -49,6 +51,7 @@ pub enum Why {
 impl Why {
     pub fn word(self) -> &'static str {
         match self {
+            Self::NotShown => "notShown",
             Self::DoNotTrack => "doNotTrack",
             Self::Ci => "ci",
             Self::Development => "development",
@@ -62,7 +65,7 @@ impl Why {
 pub enum SetupSwitch {
     /// Outside a setup, or not reached here yet: this computer's own holds.
     Local,
-    Kept { enabled: bool, setup_id: String },
+    Kept { enabled: bool, noted: bool, setup_id: String },
     Unreadable,
 }
 
@@ -70,16 +73,21 @@ pub enum SetupSwitch {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status {
     pub enabled: bool,
+    /// The first-launch note was shown, here or on another of the setup's computers.
+    pub noted: bool,
     pub sending: bool,
     pub why: Option<Why>,
     pub setup_wide: bool,
-    pub identity: Identity,
+    /// Made when sending first starts; none before.
+    pub identity: Option<Identity>,
 }
 
 /// Where and whether this build sends, from its environment.
 #[derive(Clone, Debug)]
 pub struct Config {
     pub version: String,
+    /// The commit a release was built from, for crash reports.
+    pub commit: Option<String>,
     pub endpoint: Result<String, Why>,
     pub batch: Duration,
 }
@@ -103,7 +111,7 @@ impl Config {
             .filter(|_| cfg!(debug_assertions))
             .and_then(|ms| ms.parse().ok())
             .map_or(BATCH, Duration::from_millis);
-        Self { version: version.into(), endpoint, batch }
+        Self { version: version.into(), commit: None, endpoint, batch }
     }
 }
 
@@ -136,7 +144,7 @@ enum Msg {
     Pause(Duration),
     Inventory(Inventory),
     Setup(SetupSwitch),
-    Set(bool, oneshot::Sender<std::io::Result<()>>),
+    Change(Option<bool>, bool, oneshot::Sender<std::io::Result<()>>),
     Flush(oneshot::Sender<()>),
 }
 
@@ -167,22 +175,22 @@ pub fn current() -> Option<&'static Analytics> {
 
 impl Analytics {
     /// Start the sender for a computer whose analytics live in `folder`.
-    pub fn start(folder: std::path::PathBuf, config: Config) -> std::io::Result<(Self, Ended)> {
+    pub fn start(folder: std::path::PathBuf, config: Config) -> (Self, Ended) {
         let store = Store::new(folder);
-        let (identity, new) = store.identity()?;
         let (tx, rx) = mpsc::unbounded_channel();
         let local = store.local();
         let mut sender = Sender {
-            status: watch::channel(status(&config, local, &SetupSwitch::Local, &identity)).0,
-            queue: store.queue(now_ms()),
+            status: watch::channel(status(&config, local, &SetupSwitch::Local, None)).0,
+            queue: Vec::new(),
             store: store.clone(),
             config,
-            identity,
+            identity: None,
+            held: Vec::new(),
             local,
             setup: SetupSwitch::Local,
             pending: Vec::new(),
             due: None,
-            daily: store.daily(),
+            daily: store::Daily::default(),
             inventory: None,
             pricer: None,
             sampled: None,
@@ -195,25 +203,22 @@ impl Analytics {
                 .build()
                 .unwrap_or_default(),
         };
-        if !sender.queue.is_empty() {
-            sender.due = Some(Instant::now());
-        }
-        if sender.daily.last == 0 {
-            sender.daily.last = now_ms();
-            store.keep_daily(&sender.daily)?;
-        }
+        // Nothing is read or written before sending starts: not even the computer's IDs.
+        sender.refresh();
         let wakes = sender.wakes.clone();
         let analytics = Self { tx, wakes, status: sender.status.subscribe(), store };
         let (done, ended) = oneshot::channel();
-        let task = tokio::spawn(async move {
+        drop(tokio::spawn(async move {
             sender.run(rx).await;
             let _ = done.send(());
-        });
-        drop(task);
-        if new {
-            analytics.record(catalog::BoxInstalled {});
-        }
-        Ok((analytics, Ended(ended)))
+        }));
+        (analytics, Ended(ended))
+    }
+
+    /// Resolves once this computer sends: after the note was shown, with analytics on.
+    pub async fn sending_starts(&self) {
+        let mut status = self.status.clone();
+        let _ = status.wait_for(|status| status.sending).await;
     }
 
     /// Make this the box's recorder (`record`).
@@ -262,10 +267,11 @@ impl Analytics {
         let _ = self.tx.send(Msg::Setup(switch));
     }
 
-    /// Turn analytics on or off here. Off sends one last event first, then clears what waits.
-    pub async fn set(&self, enabled: bool) -> std::io::Result<()> {
+    /// Turn analytics on or off here, or say the first-launch note was shown (`noted`). Off
+    /// sends one last event first, then clears what waits.
+    pub async fn change(&self, enabled: Option<bool>, noted: bool) -> std::io::Result<()> {
         let (reply, answer) = oneshot::channel();
-        let _ = self.tx.send(Msg::Set(enabled, reply));
+        let _ = self.tx.send(Msg::Change(enabled, noted, reply));
         answer.await.unwrap_or_else(|_| Err(std::io::Error::other("analytics stopped")))
     }
 
@@ -300,24 +306,38 @@ impl Ended {
     }
 }
 
-fn status(config: &Config, local: Local, setup: &SetupSwitch, identity: &Identity) -> Status {
-    let (enabled, readable, setup_wide) = match setup {
-        SetupSwitch::Kept { enabled, .. } => (*enabled, true, true),
-        SetupSwitch::Unreadable => (false, false, true),
+fn status(config: &Config, local: Local, setup: &SetupSwitch, identity: Option<&Identity>) -> Status {
+    let (enabled, noted, readable, setup_wide) = match setup {
+        SetupSwitch::Kept { enabled, noted, .. } => (*enabled, *noted, true, true),
+        SetupSwitch::Unreadable => (false, false, false, true),
         SetupSwitch::Local => match local {
-            Local::Unset => (true, true, false),
-            Local::Set(enabled) => (enabled, true, false),
-            Local::Unreadable => (false, false, false),
+            Local::Kept { enabled, noted } => (enabled.unwrap_or(true), noted, true, false),
+            Local::Unreadable => (false, false, false, false),
         },
     };
-    let why = config.endpoint.as_ref().err().copied().or((!readable).then_some(Why::Unreadable));
-    Status { enabled, sending: enabled && why.is_none(), why, setup_wide, identity: identity.clone() }
+    let why = config
+        .endpoint
+        .as_ref()
+        .err()
+        .copied()
+        .or((!readable).then_some(Why::Unreadable))
+        .or((!noted).then_some(Why::NotShown));
+    Status {
+        enabled,
+        noted,
+        sending: enabled && why.is_none(),
+        why,
+        setup_wide,
+        identity: identity.cloned(),
+    }
 }
 
 struct Sender {
     store: Store,
     config: Config,
-    identity: Identity,
+    identity: Option<Identity>,
+    /// What sending's start found, taken as soon as it sends.
+    held: Vec<Outgoing>,
     local: Local,
     setup: SetupSwitch,
     status: watch::Sender<Status>,
@@ -348,7 +368,7 @@ impl Sender {
                 + Duration::from_millis((self.daily.last + DAY_MS).saturating_sub(now_ms()));
             let message = tokio::select! {
                 message = rx.recv() => message,
-                () = sleep_until(daily) => {
+                () = sleep_until(daily), if self.identity.is_some() => {
                     self.day().await;
                     continue;
                 }
@@ -375,16 +395,11 @@ impl Sender {
                 Some(Msg::Inventory(read)) => self.inventory = Some(read),
                 Some(Msg::Pricer(pricer)) => self.pricer = Some(pricer),
                 Some(Msg::Setup(switch)) => {
-                    if let SetupSwitch::Kept { setup_id, .. } = &switch
-                        && crate::values::Id::new(setup_id).is_some()
-                    {
-                        self.identity.setup = setup_id.clone();
-                    }
                     self.setup = switch;
                     self.refresh();
                 }
-                Some(Msg::Set(enabled, reply)) => {
-                    let _ = reply.send(self.set(enabled).await);
+                Some(Msg::Change(enabled, noted, reply)) => {
+                    let _ = reply.send(self.change(enabled, noted).await);
                 }
                 Some(Msg::Flush(reply)) => {
                     self.send().await;
@@ -399,11 +414,66 @@ impl Sender {
     }
 
     fn refresh(&mut self) {
-        let status = status(&self.config, self.local, &self.setup, &self.identity);
+        let mut status = status(&self.config, self.local, &self.setup, self.identity.as_ref());
+        if status.sending && self.identity.is_none() {
+            match self.begin() {
+                Ok(identity) => status.identity = Some(identity),
+                Err(error) => {
+                    eprintln!("analytics: couldn't start: {error}");
+                    status.sending = false;
+                }
+            }
+        }
+        if let (Some(identity), SetupSwitch::Kept { setup_id, .. }) = (&mut self.identity, &self.setup)
+            && crate::values::Id::new(setup_id).is_some()
+        {
+            identity.setup = setup_id.clone();
+            status.identity = Some(identity.clone());
+        }
         if !status.sending {
             self.forget();
         }
         self.status.send_replace(status);
+        for event in std::mem::take(&mut self.held) {
+            self.take(event);
+        }
+    }
+
+    /// Sending starts: the computer's IDs (made the first time), what waited from earlier runs,
+    /// and what the last run left: an unclean end, or a crash.
+    fn begin(&mut self) -> std::io::Result<Identity> {
+        let (identity, new) = self.store.identity()?;
+        self.identity = Some(identity.clone());
+        self.queue = self.store.queue(now_ms());
+        if !self.queue.is_empty() {
+            self.due = Some(Instant::now());
+        }
+        self.daily = self.store.daily();
+        if self.daily.last == 0 {
+            self.daily.last = now_ms();
+            self.store.keep_daily(&self.daily)?;
+        }
+        let previous = self.store.began(&self.config.version)?;
+        let crashed = self.store.folder().join("crashed");
+        let mut events: Vec<Event> = Vec::new();
+        if new {
+            events.push(catalog::BoxInstalled {}.into());
+        }
+        if crashed.exists() {
+            let commit = self.config.commit.as_deref().and_then(crate::values::Commit::new);
+            events.push(catalog::SystemCrashed { commit }.into());
+            let _ = std::fs::remove_file(&crashed);
+        }
+        if let Some(previous) = previous {
+            let previous_version = crate::values::Version::new(previous.trim());
+            events.push(catalog::SystemUncleanExit { previous_version }.into());
+        }
+        // Taken once the status says it sends.
+        self.held = events
+            .into_iter()
+            .map(|event| Outgoing { name: event.name().into(), at: now_ms(), properties: event.properties() })
+            .collect();
+        Ok(identity)
     }
 
     /// Nothing waits once analytics are off.
@@ -438,9 +508,12 @@ impl Sender {
             ("version", json!(self.config.version)),
             ("os", json!(os.text())),
             ("cpu", json!(cpu.text())),
-            ("install_id", json!(self.identity.install)),
-            ("setup_id", json!(self.identity.setup)),
         ];
+        let Some(identity) = &self.identity else { return };
+        let common = common.into_iter().chain([
+            ("install_id", json!(identity.install)),
+            ("setup_id", json!(identity.setup)),
+        ]);
         for (key, value) in common {
             event.properties.insert(key.into(), value);
         }
@@ -531,10 +604,10 @@ impl Sender {
         let daily = std::mem::take(&mut self.daily);
         let day = Duration::from_millis(now_ms().saturating_sub(daily.last));
         self.daily.last = now_ms();
-        let _ = self.store.keep_daily(&self.daily);
         if !self.sending() {
             return;
         }
+        let _ = self.store.keep_daily(&self.daily);
         use crate::values::{Count, Mb, Percent};
         let mut memory = daily.memory_mb.clone();
         memory.sort_unstable();
@@ -569,24 +642,28 @@ impl Sender {
         }
     }
 
-    async fn set(&mut self, enabled: bool) -> std::io::Result<()> {
-        if !enabled && self.sending() {
-            self.take(Outgoing {
-                name: "analytics_preference_changed".into(),
-                at: now_ms(),
-                properties: Event::from(AnalyticsPreferenceChanged { enabled: Some(false) }).properties(),
-            });
+    async fn change(&mut self, enabled: Option<bool>, noted: bool) -> std::io::Result<()> {
+        if enabled == Some(false) && self.sending() {
+            let event = Event::from(AnalyticsPreferenceChanged { enabled: Some(false) });
+            self.take(Outgoing { name: event.name().into(), at: now_ms(), properties: event.properties() });
             self.send().await;
         }
-        self.store.set_local(enabled)?;
-        self.local = Local::Set(enabled);
-        if let SetupSwitch::Kept { setup_id, .. } = &self.setup {
-            // The setup's value follows when the main computer has it; until then this holds.
-            self.setup = SetupSwitch::Kept { enabled, setup_id: setup_id.clone() };
+        let (kept, was_noted) = match self.local {
+            Local::Kept { enabled, noted } => (enabled, noted),
+            Local::Unreadable => (None, false),
+        };
+        let enabled = enabled.or(kept);
+        let noted = noted || was_noted || matches!(self.setup, SetupSwitch::Kept { noted: true, .. });
+        self.store.set_local(enabled, noted)?;
+        self.local = Local::Kept { enabled, noted };
+        if let SetupSwitch::Kept { setup_id, enabled: setup_enabled, .. } = &self.setup {
+            // The setup's value follows once the main computer has it; until then this holds.
+            let enabled = enabled.unwrap_or(*setup_enabled);
+            self.setup = SetupSwitch::Kept { enabled, noted, setup_id: setup_id.clone() };
         }
         let was = self.sending();
         self.refresh();
-        if enabled && !was && self.sending() {
+        if enabled == Some(true) && !was && self.sending() && was_noted {
             let event = Event::from(AnalyticsPreferenceChanged { enabled: Some(true) });
             self.take(Outgoing { name: event.name().into(), at: now_ms(), properties: event.properties() });
         }

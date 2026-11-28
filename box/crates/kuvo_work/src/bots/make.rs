@@ -383,6 +383,7 @@ impl Bots {
             .filter(|message| !message.is_empty())
             .or(shared);
         if first.is_none() && !made_for {
+            kuvo_telemetry::origins::mark(&session, kuvo_telemetry::catalog::StartedBy::Bot);
             engine
                 .agent_synthetic(&session, &kit.greeting, "A new bot's first message")
                 .await;

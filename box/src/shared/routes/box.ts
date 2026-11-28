@@ -287,12 +287,13 @@ export const HELP = object({
 });
 
 /** The analytics switch as this computer has it (`kuvo/analytics`): `enabled` as you set it for all
- * your computers (on unless you turned it off); whether this computer sends now (`sending`, false
- * where `why` says: `doNotTrack` or `ci` set where it runs, a `development` build, or a switch it
- * can't read, `unreadable`); `setupWide`, false while the switch is this computer's alone (outside a
+ * your computers (on unless you turned it off); `noted`, whether the first-launch note was shown on
+ * any of them (nothing is recorded before); whether this computer sends now (`sending`, false where
+ * `why` says: the note `notShown` yet, `doNotTrack` or `ci` set where it runs, a `development`
+ * build, or a switch it can't read, `unreadable`); `setupWide`, false while the switch is this computer's alone (outside a
  * setup, or before the setup's value reaches it); and `log`, the file of what it sent. */
 export const ANALYTICS = object({
-  enabled: bool, sending: bool, "why?": words("doNotTrack", "ci", "development", "unreadable"), setupWide: bool, log: string,
+  enabled: bool, noted: bool, sending: bool, "why?": words("notShown", "doNotTrack", "ci", "development", "unreadable"), setupWide: bool, log: string,
 });
 /** What this computer sent in the last 7 days, oldest first: each event as it went. */
 export const ANALYTICS_SENT = object({ events: list(object({ at: number, name: string, properties: map(any) })) });
@@ -710,8 +711,9 @@ export const BOX_ROUTES: RouteShape[] = [
   { route: "POST kuvo/setup/welcomed", feature: "setup.welcomed", answers: { 200: WELCOMED, 400: object({ message: string }) } },
   // The analytics switch, and whether this computer sends (docs/telemetry.md lists what).
   { route: "GET kuvo/analytics", feature: "analytics", answers: { 200: ANALYTICS } },
-  // Turn analytics on or off for all your computers; off sends one last event, then nothing.
-  { route: "PUT kuvo/analytics", feature: "analytics", body: object({ enabled: bool }), answers: { 200: ANALYTICS, 400: object({ message: string }) } },
+  // Turn analytics on or off for all your computers (off sends one last event, then nothing), or
+  // say the first-launch note was shown (`noted`), once for the setup: nothing is recorded before.
+  { route: "PUT kuvo/analytics", feature: "analytics", body: object({ "enabled?": bool, "noted?": literal(true) }), answers: { 200: ANALYTICS, 400: object({ message: string }) } },
   // What this computer sent lately.
   { route: "GET kuvo/analytics/sent", feature: "analytics", answers: { 200: ANALYTICS_SENT } },
   // The app's own events, sent from here; only the app's events on the published list are taken.

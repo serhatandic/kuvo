@@ -87,6 +87,13 @@ fn config(url: &str, batch_ms: u64) -> Config {
     })
 }
 
+/// A sender whose first-launch note was shown.
+async fn noted(folder: std::path::PathBuf, config: Config) -> Analytics {
+    let (analytics, _) = Analytics::start(folder, config);
+    analytics.change(None, true).await.unwrap();
+    analytics
+}
+
 async fn until(what: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !what() {
@@ -103,9 +110,10 @@ fn names(events: &[Value]) -> Vec<String> {
 async fn on_by_default_with_every_common_property() {
     let home = tempfile::tempdir().unwrap();
     let (capture, url) = Capture::start(&[]).await;
-    let (analytics, _) = Analytics::start(home.path().join("analytics"), config(&url, 0)).unwrap();
+    let analytics = noted(home.path().join("analytics"), config(&url, 0)).await;
     let status = analytics.status();
-    assert!(status.enabled && status.sending && status.why.is_none() && !status.setup_wide);
+    assert!(status.enabled && status.noted && status.sending && status.why.is_none() && !status.setup_wide);
+    let identity = status.identity.clone().unwrap();
     analytics.record(FeatureUsed { feature: Some(Feature::BotCreated) });
     analytics.flush().await;
     let events = capture.events();
@@ -116,7 +124,7 @@ async fn on_by_default_with_every_common_property() {
             assert!(properties.contains_key(common.name), "{} lacks {}", event["name"], common.name);
         }
         assert_eq!(properties["surface"], "box");
-        assert_eq!(properties["install_id"], json!(status.identity.install));
+        assert_eq!(properties["install_id"], json!(identity.install));
         catalog::check(event["name"].as_str().unwrap(), properties).unwrap();
     }
     // What went is in the sent log.
@@ -130,7 +138,7 @@ async fn an_unreadable_switch_and_the_opt_outs_send_nothing() {
     let folder = home.path().join("analytics");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("switch.json"), b"{\"enabled\": \"yes\"}").unwrap();
-    let (analytics, _) = Analytics::start(folder, config(&url, 0)).unwrap();
+    let (analytics, _) = Analytics::start(folder, config(&url, 0));
     let status = analytics.status();
     assert!(!status.enabled && !status.sending);
     assert_eq!(status.why, Some(Why::Unreadable));
@@ -139,7 +147,7 @@ async fn an_unreadable_switch_and_the_opt_outs_send_nothing() {
 
     // The setup's value, unreadable, is off too.
     let home = tempfile::tempdir().unwrap();
-    let (setup, _) = Analytics::start(home.path().join("analytics"), config(&url, 0)).unwrap();
+    let (setup, _) = Analytics::start(home.path().join("analytics"), config(&url, 0));
     setup.setup_switch(SetupSwitch::Unreadable);
     setup.flush().await;
     assert!(!setup.status().sending);
@@ -151,7 +159,7 @@ async fn an_unreadable_switch_and_the_opt_outs_send_nothing() {
         });
         assert_eq!(config.endpoint, Err(why));
         let home = tempfile::tempdir().unwrap();
-        let (analytics, _) = Analytics::start(home.path().join("analytics"), config).unwrap();
+        let (analytics, _) = Analytics::start(home.path().join("analytics"), config);
         assert_eq!(analytics.status().why, Some(why));
         analytics.flush().await;
     }
@@ -167,10 +175,10 @@ async fn turning_it_off_sends_one_last_event_then_nothing_and_clears_the_queue()
     let (capture, url) = Capture::start(&[]).await;
     let home = tempfile::tempdir().unwrap();
     let folder = home.path().join("analytics");
-    let (analytics, _) = Analytics::start(folder.clone(), config(&url, 600_000)).unwrap();
+    let analytics = noted(folder.clone(), config(&url, 600_000)).await;
     analytics.record(SystemOperationFailed { operation: Some(Operation::Backup), code: Some(Code::DiskFull) });
     analytics.record(FeatureUsed { feature: Some(Feature::AskAside) });
-    analytics.set(false).await.unwrap();
+    analytics.change(Some(false), false).await.unwrap();
     let sent = names(&capture.events());
     assert_eq!(sent.last().unwrap(), "analytics_preference_changed");
     assert_eq!(capture.events().last().unwrap()["properties"]["enabled"], false);
@@ -179,9 +187,9 @@ async fn turning_it_off_sends_one_last_event_then_nothing_and_clears_the_queue()
     let after = capture.requests();
     assert!(!folder.join("queue.jsonl").exists());
     assert!(!analytics.status().sending);
-    assert_eq!(std::fs::read_to_string(folder.join("switch.json")).unwrap().trim(), "{\"enabled\":false}");
+    assert_eq!(std::fs::read_to_string(folder.join("switch.json")).unwrap().trim(), "{\"enabled\":false,\"noted\":true}");
     // On again: sends that it's back on.
-    analytics.set(true).await.unwrap();
+    analytics.change(Some(true), false).await.unwrap();
     analytics.flush().await;
     assert_eq!(capture.requests(), after + 1);
     assert_eq!(names(&capture.events()).last().unwrap(), "analytics_preference_changed");
@@ -192,7 +200,8 @@ async fn failures_wait_on_disk_with_backoff_and_survive_a_restart() {
     let (down, url) = Capture::start(&[500; 20]).await;
     let home = tempfile::tempdir().unwrap();
     let folder = home.path().join("analytics");
-    let (analytics, ended) = Analytics::start(folder.clone(), config(&url, 0)).unwrap();
+    let (analytics, ended) = Analytics::start(folder.clone(), config(&url, 0));
+    analytics.change(None, true).await.unwrap();
     analytics.record(AgentCrashed { agent: Some(Agent::Codex) });
     until(|| down.requests() >= 3).await;
     let times: Vec<Instant> = down.batches.lock().unwrap().iter().map(|(at, _)| *at).collect();
@@ -205,7 +214,7 @@ async fn failures_wait_on_disk_with_backoff_and_survive_a_restart() {
     assert_eq!(kept.iter().filter(|event| event.name == "agent_crashed").count(), 1);
     // The next run sends what waited; only a 200 or 202 counted as sent.
     let (up, url) = Capture::start(&[]).await;
-    let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0)).unwrap();
+    let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
     until(|| up.events().iter().any(|e| e["name"] == "agent_crashed")).await;
     analytics.flush().await;
     assert!(store::Store::new(folder).queue(now_ms()).is_empty());
@@ -236,7 +245,7 @@ async fn a_marker_in_anything_private_never_goes_out() {
     const MARKER: &str = "zq7marker";
     let (capture, url) = Capture::start(&[]).await;
     let home = tempfile::tempdir().unwrap();
-    let (analytics, _) = Analytics::start(home.path().join("analytics"), config(&url, 0)).unwrap();
+    let analytics = noted(home.path().join("analytics"), config(&url, 0)).await;
     analytics.price_with(Arc::new(|model, _| (model == "claude-haiku-5-5").then(|| ("claude-haiku-5-5".into(), Some(0.01)))));
     // Words a person wrote reach the box's mapping functions: each gives back only a listed word.
     let error = format!("Error at /Users/{MARKER}/project/{MARKER}.rs: {MARKER} prompt failed with network");
@@ -281,7 +290,7 @@ async fn a_marker_in_anything_private_never_goes_out() {
 async fn a_turn_is_priced_by_the_box_and_named_only_from_its_price_list() {
     let (capture, url) = Capture::start(&[]).await;
     let home = tempfile::tempdir().unwrap();
-    let (analytics, _) = Analytics::start(home.path().join("analytics"), config(&url, 0)).unwrap();
+    let analytics = noted(home.path().join("analytics"), config(&url, 0)).await;
     analytics.price_with(Arc::new(|model, [input, _, _, output]| {
         (model == "claude-haiku-5-5").then(|| ("claude-haiku-5-5".into(), Some((input + output) as f64 / 1_000_000.0)))
     }));
@@ -309,7 +318,7 @@ async fn a_turn_is_priced_by_the_box_and_named_only_from_its_price_list() {
 async fn an_event_for_each_dashboard_arrives_checked() {
     let (capture, url) = Capture::start(&[]).await;
     let home = tempfile::tempdir().unwrap();
-    let (analytics, _) = Analytics::start(home.path().join("analytics"), config(&url, 0)).unwrap();
+    let analytics = noted(home.path().join("analytics"), config(&url, 0)).await;
     let events: Vec<Event> = vec![
         TurnFinished { agent: Some(Agent::OpenCode), end: Some(TurnEnd::Completed), started_by: Some(StartedBy::User), ..Default::default() }.into(),
         ComputerAdded { kind: Some(ComputerKind::Ssh), outcome: Some(Outcome::Succeeded), ..Default::default() }.into(),
@@ -345,10 +354,40 @@ async fn an_idle_sender_makes_no_requests_and_takes_no_wakeups() {
     let folder = home.path().join("analytics");
     // An existing install: nothing waits to be sent.
     store::Store::new(folder.clone()).identity().unwrap();
+    store::Store::new(folder.clone()).set_local(None, true).unwrap();
     let (capture, url) = Capture::start(&[]).await;
-    let (analytics, _) = Analytics::start(folder, config(&url, 180_000)).unwrap();
+    let (analytics, _) = Analytics::start(folder, config(&url, 180_000));
     assert!(analytics.status().sending);
     tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
     assert_eq!(capture.requests(), 0);
     assert_eq!(analytics.wakes(), 0, "the sender slept through six idle hours");
+}
+
+#[tokio::test]
+async fn nothing_is_recorded_or_written_before_the_first_launch_note() {
+    let (capture, url) = Capture::start(&[]).await;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
+    let status = analytics.status();
+    assert!(status.enabled && !status.noted && !status.sending && status.identity.is_none());
+    assert_eq!(status.why, Some(Why::NotShown));
+    analytics.record(AgentCrashed { agent: Some(Agent::Codex) });
+    analytics.record(FeatureUsed { feature: Some(Feature::BotCreated) });
+    assert_eq!(analytics.record_app(vec![("update_now_shown".into(), serde_json::Map::new())]), Ok(1));
+    analytics.flush().await;
+    // The setup's value, the note not shown yet, holds it too.
+    let setup_id = "00112233445566778899aabbccddeeff".to_owned();
+    analytics.setup_switch(SetupSwitch::Kept { enabled: true, noted: false, setup_id: setup_id.clone() });
+    analytics.flush().await;
+    assert_eq!(capture.requests(), 0);
+    assert!(!folder.exists(), "nothing written: no IDs, queue, log or markers");
+    // Shown on another of the setup's computers: this one starts.
+    analytics.setup_switch(SetupSwitch::Kept { enabled: true, noted: true, setup_id: setup_id.clone() });
+    analytics.record(FeatureUsed { feature: Some(Feature::AskAside) });
+    analytics.flush().await;
+    let events = capture.events();
+    assert_eq!(names(&events), ["box_installed", "feature_used"], "what came before the note is gone");
+    assert!(events.iter().all(|event| event["properties"]["setup_id"] == json!(setup_id)));
+    assert!(folder.join("identity.json").exists() && folder.join("sent.log").exists());
 }

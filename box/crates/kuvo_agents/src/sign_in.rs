@@ -89,6 +89,7 @@ pub trait Attempt: Send + Sync {
 
 struct Pending {
     provider: Provider,
+    method: Method,
     deadline: Instant,
     attempt: Arc<dyn Attempt>,
 }
@@ -104,15 +105,17 @@ impl SignIns {
         provider: Provider,
         attempt: Arc<dyn Attempt>,
         now: Instant,
+        method: Method,
     ) -> io::Result<String> {
         let mut random = [0; 16];
         getrandom::fill(&mut random).map_err(io::Error::other)?;
         let id = format!("att_{}", hex::encode(random));
-        signed_in(&provider, kuvo_telemetry::catalog::SignInStep::Started, None);
+        signed_in(&provider, kuvo_telemetry::catalog::SignInStep::Started, Some(method));
         self.attempts.insert(
             id.clone(),
             Pending {
                 provider,
+                method,
                 deadline: now + LIFETIME,
                 attempt,
             },
@@ -131,9 +134,10 @@ impl SignIns {
             .attempts
             .get(id)
             .filter(|entry| entry.provider == *provider)?;
+        let method = entry.method;
         if now >= entry.deadline {
             self.cancel(provider, id);
-            signed_in(provider, kuvo_telemetry::catalog::SignInStep::Failed, None);
+            signed_in(provider, kuvo_telemetry::catalog::SignInStep::Failed, Some(method));
             return Some(Status::Expired);
         }
         let status = entry.attempt.status();
@@ -143,7 +147,7 @@ impl SignIns {
                 Status::Complete => kuvo_telemetry::catalog::SignInStep::Succeeded,
                 _ => kuvo_telemetry::catalog::SignInStep::Failed,
             };
-            signed_in(provider, step, None);
+            signed_in(provider, step, Some(method));
         }
         Some(status)
     }
@@ -213,19 +217,29 @@ impl Drop for SignIns {
     }
 }
 
-/// A step of signing an agent in, as analytics count it: the agent and the step, never the
-/// account.
-pub(crate) fn signed_in(
-    provider: &Provider,
-    step: kuvo_telemetry::catalog::SignInStep,
-    method: Option<kuvo_telemetry::catalog::SignInMethod>,
-) {
-    use kuvo_telemetry::catalog::{AgentSignIn, Plan, SignInMethod};
-    let api_key = method == Some(SignInMethod::ApiKey);
-    kuvo_telemetry::record(AgentSignIn {
+/// How a sign-in went, as analytics count it: the way, and whether it's a plan or a key.
+#[derive(Clone, Copy, Debug)]
+pub struct Method {
+    pub kind: kuvo_telemetry::catalog::SignInMethod,
+    pub plan: kuvo_telemetry::catalog::Plan,
+}
+
+/// A sign-in method its agent names for paying by key (Claude Code's `console`, say), else a plan.
+pub(crate) fn plan_of(method: &str) -> kuvo_telemetry::catalog::Plan {
+    let method = method.to_ascii_lowercase();
+    if ["console", "api", "key"].iter().any(|word| method.contains(word)) {
+        kuvo_telemetry::catalog::Plan::ApiKey
+    } else {
+        kuvo_telemetry::catalog::Plan::Subscription
+    }
+}
+
+/// A step of signing an agent in or out: the agent, the step and how, never the account.
+pub(crate) fn signed_in(provider: &Provider, step: kuvo_telemetry::catalog::SignInStep, method: Option<Method>) {
+    kuvo_telemetry::record(kuvo_telemetry::catalog::AgentSignIn {
         agent: kuvo_telemetry::classify::agent(provider.kind.name()),
         step: Some(step),
-        method: method.or(Some(SignInMethod::Browser)),
-        plan: Some(if api_key { Plan::ApiKey } else { Plan::Subscription }),
+        method: method.map(|method| method.kind),
+        plan: method.map(|method| method.plan),
     });
 }
