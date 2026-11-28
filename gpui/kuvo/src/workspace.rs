@@ -2527,7 +2527,11 @@ impl Workspace {
     fn place_panel(&mut self, cx: &mut Context<Self>) {
         let key = self.panel_session().map(str::to_owned);
         let place = match self.panel_session() {
-            Some(session) => self.listing.facts(session).filter(|facts| !facts.kind.is_chat()).map(|facts| Place { directory: facts.directory.clone(), session: Some(session.to_owned()) }),
+            Some(session) => self.listing.facts(session).and_then(|facts| {
+                // (A chat's own folder, where it isn't its computer's chats folder: this one's, as its box says.)
+                let chats = facts.on.is_none().then(|| self.info.as_ref()?.chats.as_deref()).flatten();
+                kuvo_box::sessions::panel_folder(facts, chats).map(|directory| Place { directory: directory.to_owned(), session: Some(session.to_owned()) })
+            }),
             None => match self.landing_place() {
                 StartIn::Project(directory) => Some(Place { directory, session: None }),
                 _ => None,
