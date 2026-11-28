@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use kuvo_keeper::{
-    fleet::{self, Fetcher, PackError},
+    fleet::{self, Fetcher, PackError, VerifiedPack},
     manifest, staging,
 };
 use kuvo_store::{files, home::Home};
@@ -16,6 +16,10 @@ pub(super) struct Programs {
     pub(super) files: Vec<(&'static str, PathBuf)>,
     _unpacked: Option<tempfile::TempDir>,
 }
+
+/// The record of the release the programs came from, at the root of its pack and beside a
+/// Windows home's `bin`: the installation there is named by it.
+pub(super) const RECORD: &str = "box.json";
 
 /// A program: its place in a pack, its name on the other computer, and whether it must be there.
 type Program = (&'static str, &'static str, bool);
@@ -33,6 +37,7 @@ impl Target {
             &[
                 ("bin/kuvo-starter.exe", "Kuvo.exe", true),
                 ("bin/libunwind.dll", "libunwind.dll", false),
+                (RECORD, RECORD, true),
                 ("bin/kuvo-box.exe", "kuvo-box.exe", true),
             ]
         } else {
@@ -64,11 +69,12 @@ pub(super) fn own(home: &Path, target: Target) -> Option<Programs> {
     let mut files = Vec::new();
     for (packed, there, required) in target.programs() {
         let name = packed.strip_prefix("bin/").unwrap_or(packed);
-        match [name, there]
-            .map(|name| bin.join(name))
-            .into_iter()
-            .find(|path| path.is_file())
-        {
+        let places = if *packed == RECORD {
+            [home.join(RECORD), home.join(RECORD)]
+        } else {
+            [name, there].map(|name| bin.join(name))
+        };
+        match places.into_iter().find(|path| path.is_file()) {
             Some(path) => files.push((*there, path)),
             None if *required => return None,
             None => {}
@@ -82,35 +88,49 @@ pub(super) fn own(home: &Path, target: Target) -> Option<Programs> {
 
 /// The programs for a computer of `target`'s system called `name`.
 pub(super) async fn find(home: &Path, target: Target, name: &str) -> Result<Programs, String> {
-    let no_files = || {
-        format!(
-            "Kuvo Code has no files of its own to give {name} yet. Update Kuvo Code here, then try again."
-        )
-    };
     if target == Target::local() {
-        return own(home, target).ok_or_else(no_files);
+        return own(home, target).ok_or_else(|| no_files(name));
     }
-    let system = target.system();
-    let not_shipped = || {
-        format!(
-            "{name} runs {system}, and this version of Kuvo Code doesn’t come for it yet. Update Kuvo Code here when a newer version is out, then try again."
-        )
-    };
-    let unpacked = async {
+    let verified = pack(home, target, name).await?;
+    let home = Home::new(home.to_owned()).map_err(|_| no_files(name))?;
+    tokio::task::spawn_blocking(move || unpack(&home, target, &verified.bytes))
+        .await
+        .map_err(|_| no_files(name))?
+        .map_err(|error| said(error, target, name))
+}
+
+/// The running release's verified pack for a computer of `target`'s system called `name`.
+pub(super) async fn pack(home: &Path, target: Target, name: &str) -> Result<VerifiedPack, String> {
+    let verified = async {
         let pack = manifest::pack_target(target.os, target.cpu).ok_or(PackError::NotShipped)?;
         let home = Home::new(home.to_owned()).map_err(|_| PackError::NoRelease)?;
         let key = fleet::trusted_key(&home);
-        let pack = fleet::release_pack(&home, &key, pack, &Fetcher::default()).await?;
-        tokio::task::spawn_blocking(move || unpack(&home, target, &pack.bytes))
-            .await
-            .map_err(|_| PackError::NoRelease)?
+        fleet::release_pack(&home, &key, pack, &Fetcher::default()).await
     };
-    unpacked.await.map_err(|error| match error {
-        PackError::NoRelease => no_files(),
-        PackError::NotShipped => not_shipped(),
-        PackError::Unreachable => format!("Kuvo Code needs to download its files for {name} ({system}) and couldn’t. Connect to the internet and try again."),
-        PackError::Refused => format!("Kuvo Code’s files for {name} didn’t pass their check, so nothing was copied. Try again, and if it happens again, update Kuvo Code here."),
-    })
+    verified.await.map_err(|error| said(error, target, name))
+}
+
+fn no_files(name: &str) -> String {
+    format!(
+        "Kuvo Code has no files of its own to give {name} yet. Update Kuvo Code here, then try again."
+    )
+}
+
+/// Why `name` can't be given its files, in words.
+fn said(error: PackError, target: Target, name: &str) -> String {
+    let system = target.system();
+    match error {
+        PackError::NoRelease => no_files(name),
+        PackError::NotShipped => format!(
+            "{name} runs {system}, and this version of Kuvo Code doesn’t come for it yet. Update Kuvo Code here when a newer version is out, then try again."
+        ),
+        PackError::Unreachable => format!(
+            "Kuvo Code needs to download its files for {name} ({system}) and couldn’t. Connect to the internet and try again."
+        ),
+        PackError::Refused => format!(
+            "Kuvo Code’s files for {name} didn’t pass their check, so nothing was copied. Try again, and if it happens again, update Kuvo Code here."
+        ),
+    }
 }
 
 /// The programs of a verified pack, in a private folder of their own while they're copied.

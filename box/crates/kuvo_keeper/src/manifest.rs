@@ -196,6 +196,16 @@ impl SignedRelease {
         }
     }
 
+    /// Whether a computer of `target` runs this release: a Rust release has its pack, an earlier
+    /// one has its engine for that system.
+    pub fn runs_on(&self, target: &str) -> bool {
+        if self.launches_rust() {
+            self.manifest.packs.contains_key(target)
+        } else {
+            self.engine_build(target).is_some()
+        }
+    }
+
     pub(crate) fn rust_pack_by_hash(&self, digest: &str) -> Option<&Pack> {
         self.launches_rust().then_some(())?;
         self.manifest
