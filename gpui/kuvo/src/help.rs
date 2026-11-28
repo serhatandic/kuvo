@@ -30,7 +30,7 @@ const OPENS_BROWSER: &str = "↗";
 pub fn menu(help: Option<&Help>, workspace: WeakEntity<Workspace>, cx: &mut App) -> Entity<Menu> {
     let open = |link: &str| {
         let link = link.to_owned();
-        move |_: &mut Window, cx: &mut App| cx.open_url(&link)
+        move |_: &mut Window, cx: &mut App| kuvo_ui::links::open(&link, kuvo_ui::links::Place::HelpMenu, cx)
     };
     cx.new(|cx| {
         let mut menu = Menu::new(cx).width(px(MENU_WIDTH));
@@ -168,7 +168,7 @@ pub fn whats_new(help: &Help, focus: &FocusHandle, cx: &mut Context<Workspace>) 
                             Button::new("whats-new-changelog", "Full Changelog")
                                 .style(ButtonStyle::Ghost)
                                 .icon_after(IconName::External)
-                                .on_click(move |_, _, cx| cx.open_url(&changelog)),
+                                .on_click(move |_, _, cx| kuvo_ui::links::open(&changelog, kuvo_ui::links::Place::WhatsNew, cx)),
                         )
                         .child(
                             Button::new("whats-new-done", "Continue")

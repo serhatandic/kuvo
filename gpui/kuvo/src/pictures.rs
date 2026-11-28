@@ -404,7 +404,7 @@ pub fn words_pictures(step: &str, n: usize, text: &str, most: (f32, f32), looks:
                 .cursor_pointer()
                 .child(Icon::new(IconName::Image).size(IconSize::Nav).color(c.accent))
                 .child(words)
-                .on_click(move |_, _, cx| cx.open_url(&address))
+                .on_click(move |_, _, cx| kuvo_ui::links::open(&address, kuvo_ui::links::Place::Conversation, cx))
                 .into_any_element();
         }
         div().text_color(c.text_muted).child(words).into_any_element()
