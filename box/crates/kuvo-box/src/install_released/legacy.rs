@@ -1,13 +1,27 @@
-//! Recorded 0.7.2 Linux workers, whose launcher predates the resident keeper.
+//! A released Linux machine's own workers (0.7.2's engine, link and agents bridge; beta.1's keeper
+//! loop with them), found by that home's records and stopped by their exact PIDs before the signed
+//! update installs. A recorded process belongs to the home when its executable or one of its
+//! arguments is inside it (never just its working folder: a reused PID's process may only be
+//! standing there); any other live recorded process refuses the update and is left alone, and
+//! nothing is ever found by its name.
 
-use std::{fs, io, os::unix::ffi::OsStrExt, path::Path, time::Duration};
+use std::{
+    fs, io,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use kuvo_os::process::{AdoptedProcess, ProcessIdentity, ProcessState};
 use kuvo_store::home::Home;
 
 use super::{process_pid, running};
 
+/// How long each worker has to stop on its own before it's stopped.
+const GRACE: Duration = Duration::from_secs(3);
+
 pub(super) struct Workers {
+    keeper: Option<AdoptedProcess>,
     supervisor: Option<AdoptedProcess>,
     bridge: Option<AdoptedProcess>,
     link: Option<AdoptedProcess>,
@@ -16,51 +30,29 @@ pub(super) struct Workers {
 
 impl Workers {
     pub(super) fn inspect(home: &Home) -> io::Result<Self> {
-        for file in ["box.pid", "serve.json"] {
-            if let Some(pid) = process_pid(home, file)?
-                && ProcessIdentity::read(pid)?.is_some()
-            {
-                return Err(running());
-            }
+        // A Rust resident is never a released worker.
+        if let Some(pid) = process_pid(home, "serve.json")?
+            && ProcessIdentity::read(pid)?.is_some()
+        {
+            return Err(running());
         }
-        let engine = home.root().join("engine/2.0.32/opencode");
-        let engine_pid = process_pid(home, "engine.json")?;
-        let engine_worker = recorded(home, "engine.json", &engine, |args| {
-            args.first() == Some(&engine.as_os_str().as_bytes())
-                && args.get(1) == Some(&b"serve".as_slice())
-        })?;
-        let link = recorded(home, "link.pid", &engine, |args| {
-            args.get(1) == Some(&home.bin().join("kuvo-link.js").as_os_str().as_bytes())
-                && args.get(2) == Some(&b"run".as_slice())
-        })?;
-        let bridge = Self::bridge(home, &engine)?;
-        let supervisor = recorded(home, "agents.pid", Path::new("/bin/sh"), |args| {
-            let pid = engine_pid.map(|pid| pid.to_string());
-            args.get(1) == Some(&b"-c".as_slice())
-                && args.get(3) == Some(&b"kuvo-agents".as_slice())
-                && pid
-                    .as_ref()
-                    .is_some_and(|pid| args.get(4) == Some(&pid.as_bytes()))
-                && args.get(5) == Some(&engine.as_os_str().as_bytes())
-                && args.get(6) == Some(&home.bin().join("kuvo-agents.js").as_os_str().as_bytes())
-                && args.get(7) == Some(&home.run().join("agents.log").as_os_str().as_bytes())
-        })?;
+        let root = home.root().canonicalize()?;
+        let keeper = recorded(&root, home, "box.pid")?;
+        let supervisor = recorded(&root, home, "agents.pid")?;
+        let link = recorded(&root, home, "link.pid")?;
+        let bridge = recorded(&root, home, "bridge.json")?;
+        let engine = recorded(&root, home, "engine.json")?;
         // A supervisor can be starting its child. Wait for the child's own
         // record instead of stopping a shell while an unrecorded writer starts.
         if supervisor.is_some() && bridge.is_none() {
             return Err(running());
         }
         Ok(Self {
+            keeper,
             supervisor,
             bridge,
             link,
-            engine: engine_worker,
-        })
-    }
-
-    fn bridge(home: &Home, engine: &Path) -> io::Result<Option<AdoptedProcess>> {
-        recorded(home, "bridge.json", engine, |args| {
-            args.get(1) == Some(&home.bin().join("kuvo-agents.js").as_os_str().as_bytes())
+            engine,
         })
     }
 
@@ -68,18 +60,18 @@ impl Workers {
         let engine_pid = process_pid(home, "engine.json")?;
         let stop = |worker: Option<AdoptedProcess>| -> io::Result<()> {
             if let Some(mut worker) = worker {
-                worker.stop(Duration::from_secs(3))?;
+                worker.stop(GRACE)?;
             }
             Ok(())
         };
+        // The keeper first: it would start the engine and bridge again.
+        stop(self.keeper)?;
         stop(self.supervisor)?;
         stop(self.bridge)?;
-        // Once the supervisor cannot restart it, check the actual child
-        // record again in case its predecessor exited during inspection.
-        stop(Self::bridge(
-            home,
-            &home.root().join("engine/2.0.32/opencode"),
-        )?)?;
+        // Once nothing can restart it, check the bridge's record again in case
+        // its predecessor exited during inspection.
+        let root = home.root().canonicalize()?;
+        stop(recorded(&root, home, "bridge.json")?)?;
         stop(self.link)?;
         stop(self.engine)?;
         // The earlier watchdog checks this record after its sleep. Withdraw
@@ -94,12 +86,9 @@ impl Workers {
     }
 }
 
-fn recorded(
-    home: &Home,
-    file: &str,
-    executable: &Path,
-    matches_args: impl FnOnce(&[&[u8]]) -> bool,
-) -> io::Result<Option<AdoptedProcess>> {
+/// The live process a record names, when it belongs to this home; none when the record names no
+/// live process. A live one that doesn't belong refuses the update.
+fn recorded(root: &Path, home: &Home, file: &str) -> io::Result<Option<AdoptedProcess>> {
     let Some(pid) = process_pid(home, file)? else {
         return Ok(None);
     };
@@ -111,19 +100,24 @@ fn recorded(
         Err(_) if identity.state() == ProcessState::Stale => return Ok(None),
         Err(error) => return Err(error),
     };
-    let args: Vec<_> = args.split(|byte| *byte == 0).collect();
-    if !matches_args(&args) {
-        return Err(running());
-    }
-    let executable = executable.canonicalize().map_err(|_| running())?;
+    let inside = |path: &Path| path.starts_with(root);
+    let names_home = args
+        .split(|byte| *byte == 0)
+        .filter(|arg| !arg.is_empty())
+        .any(|arg| inside(&resolved(Path::new(std::ffi::OsStr::from_bytes(arg)))));
     let worker = AdoptedProcess::open(
         pid,
         Some(&identity.start_identity),
-        |path| path == executable,
+        |executable| inside(executable) || names_home,
         None,
     )?;
     if worker.is_none() && identity.state() != ProcessState::Stale {
         return Err(running());
     }
     Ok(worker)
+}
+
+/// A path as the system finds it (through `bin`'s link, say), else as written.
+fn resolved(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_owned())
 }
