@@ -229,11 +229,12 @@ impl Writer {
         {
             let writer = self.clone();
             let directory = caller.directory.clone();
+            let root = caller.root.clone();
             let name = comp["name"].as_str().unwrap_or_default().to_owned();
             let files = tokio::task::spawn_blocking(move || {
                 writer
                     .files
-                    .stage_agent(&writer.store, Some(&given), directory.as_deref())?
+                    .stage_agent(&writer.store, Some(&given), directory.as_deref(), Some(&root))?
                     .for_computer(&name)
             })
             .await
@@ -354,11 +355,12 @@ impl Writer {
         let issue = self.issue_for(&args["issue"], &owner, None).await?;
         let writer = self.clone();
         let folder = caller.directory.clone();
+        let root = caller.root.clone();
         let files = args.get("files").cloned();
         let staged = tokio::task::spawn_blocking(move || {
             writer
                 .files
-                .stage_agent(&writer.store, files.as_ref(), folder.as_deref())
+                .stage_agent(&writer.store, files.as_ref(), folder.as_deref(), Some(&root))
         })
         .await
         .map_err(internal)??;

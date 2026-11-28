@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A picture pasted into a conversation can be kept with a Work Queue item. A file that can't be kept is named by its file name, not its full path.
 - A coding agent's turn under way, or waiting on your answer, carries on through Kuvo's later updates on every computer, Macs and Linux included.
 - Computers on the last beta update all the way to the new version in the same update, with nothing to press, including one that was off and comes back.
 - A Mac updating from Kuvo Code 0.7 or the first 0.8 beta brings its machines along: each becomes one of its computers, listed on both, with its conversations kept and nothing to press, including one that was off and comes back.

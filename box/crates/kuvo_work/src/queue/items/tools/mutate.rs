@@ -102,6 +102,7 @@ impl Writer {
         };
         let writer = self.clone();
         let folder = caller.directory.clone();
+        let root = caller.root.clone();
         let file_args = args.get("files").cloned();
         let staged = tokio::task::spawn_blocking(move || {
             if forwarded {
@@ -109,7 +110,7 @@ impl Writer {
             } else {
                 writer
                     .files
-                    .stage_agent(&writer.store, file_args.as_ref(), folder.as_deref())
+                    .stage_agent(&writer.store, file_args.as_ref(), folder.as_deref(), Some(&root))
             }
         })
         .await
@@ -416,11 +417,12 @@ impl Writer {
         }
         let writer = self.clone();
         let folder = caller.directory.clone();
+        let root = caller.root.clone();
         let file_args = args.get("files").cloned();
         let staged = tokio::task::spawn_blocking(move || {
             writer
                 .files
-                .stage_agent(&writer.store, file_args.as_ref(), folder.as_deref())
+                .stage_agent(&writer.store, file_args.as_ref(), folder.as_deref(), Some(&root))
         })
         .await
         .map_err(internal)??;
