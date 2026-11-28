@@ -32,8 +32,6 @@ use crate::areas::{Reading, reading};
 use crate::settings::page::{ConfirmIds, confirm_card, sheet};
 use crate::workspace::{HeldUpdate, UpdateDoes, behind_words, held_words};
 
-#[path = "computers_joining.rs"]
-pub mod joining;
 #[path = "computers_manage.rs"]
 mod manage;
 use manage::{Role, Sheet};
@@ -267,8 +265,6 @@ pub struct ComputersView {
     _subscriptions: Vec<gpui::Subscription>,
     items: Vec<Item>,
     list: ListState,
-    #[cfg(feature = "stand-in")]
-    joining_draft: Option<(joining::JoiningStyle, HashMap<String, joining::FinishingUpdate>)>,
 }
 
 impl EventEmitter<ComputersEvent> for ComputersView {}
@@ -323,8 +319,6 @@ impl ComputersView {
             _subscriptions: vec![typed],
             items: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(400.)),
-            #[cfg(feature = "stand-in")]
-            joining_draft: None,
         };
         let sized = kuvo_ui::theme::remeasure_on_text_size(&view.list, cx);
         view._subscriptions.push(sized);
@@ -354,16 +348,6 @@ impl ComputersView {
 
     pub fn shown(&self) -> &Shown {
         &self.shown
-    }
-
-    #[cfg(feature = "stand-in")]
-    pub fn set_joining_draft(
-        &mut self,
-        draft: Option<(joining::JoiningStyle, HashMap<String, joining::FinishingUpdate>)>,
-        cx: &mut Context<Self>,
-    ) {
-        self.joining_draft = draft;
-        self.rebuild(cx);
     }
 
     /// What the page says under `key`, as it draws it: a notice's title and words, a fact's value, a
@@ -1296,12 +1280,6 @@ impl ComputersView {
     /// A computer among all of them: how it stands, its system, the Kuvo it has, what's at
     /// work there; it opens its page.
     fn row(&mut self, computer: &Computer, role: Option<Role>, first: bool, last: bool, cx: &mut Context<Self>) -> AnyElement {
-        #[cfg(feature = "stand-in")]
-        if let Some((style, entries)) = &self.joining_draft
-            && let Some(info) = entries.get(&computer.key).cloned()
-        {
-            return self.joining_draft_row(computer, role, first, last, *style, &info, cx);
-        }
         let c = cx.theme().colors.clone();
         let key = if computer.here { "this".to_owned() } else { format!("computer:{}", computer.key) };
         let id = if computer.here { "this".to_owned() } else { computer.key.clone() };
@@ -1362,128 +1340,6 @@ impl ComputersView {
             }))
             .child(Icon::new(IconName::ChevronRight).color(c.icon))
             .into_any_element()
-    }
-
-    /// Draft rendering for a computer still joining or finishing its update (#5088): Option A puts
-    /// a quiet muted second line and small Try Again button inside the row; Option B keeps the row
-    /// normal and tucks a slim inline notice directly underneath it.
-    #[cfg(feature = "stand-in")]
-    #[allow(clippy::too_many_arguments)]
-    fn joining_draft_row(
-        &mut self,
-        computer: &Computer,
-        role: Option<Role>,
-        first: bool,
-        last: bool,
-        style: joining::JoiningStyle,
-        info: &joining::FinishingUpdate,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let key = if computer.here { "this".to_owned() } else { format!("computer:{}", computer.key) };
-        let id = if computer.here { "this".to_owned() } else { computer.key.clone() };
-        let selector = format!("computers-row-{id}");
-        let computer_key = computer.key.clone();
-        let retry = joining::retry_button(
-            &id,
-            info,
-            cx.listener(move |this, _, _, cx| {
-                if let Some((_, entries)) = &mut this.joining_draft
-                    && let Some(entry) = entries.get_mut(&computer_key)
-                {
-                    entry.state = joining::FinishingState::Retrying;
-                    cx.notify();
-                }
-            }),
-        );
-        let what = computer
-            .system
-            .clone()
-            .unwrap_or_else(|| if computer.is_mac() { "Mac".into() } else { "Machine".into() });
-        let version = computer.kuvo_version().map(|version| format!("Kuvo {version}"));
-
-        match style {
-            joining::JoiningStyle::InRow => card_row(selector.clone(), first, last, cx)
-                .id(SharedString::from(selector))
-                .cursor_pointer()
-                .hover(|s| s.bg(c.hover))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(ComputersEvent::Select(Some(key.clone())))))
-                .child(quiet_tile(computer, px(32.), cx))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(space::S0_5)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(space::S2)
-                                .min_w_0()
-                                .child(div().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(computer.name.clone()))
-                                .children(role.map(|role| manage::chip(role, &id)))
-                                .child(div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(what)),
-                        )
-                        .child(joining::status_line(&id, info, cx)),
-                )
-                .children(retry)
-                .children(version.filter(|_| info.state == joining::FinishingState::Started).map(|version| {
-                    div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(version)
-                }))
-                .child(Icon::new(IconName::ChevronRight).color(c.icon))
-                .into_any_element(),
-            joining::JoiningStyle::InlineNotice => {
-                let top = div()
-                    .id(SharedString::from(selector.clone()))
-                    .debug_selector(move || selector)
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .px(space::S5)
-                    .pt(space::S3)
-                    .pb(space::S2)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c.hover))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(ComputersEvent::Select(Some(key.clone())))))
-                    .child(quiet_tile(computer, px(32.), cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(space::S2)
-                                    .min_w_0()
-                                    .child(div().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(computer.name.clone()))
-                                    .children(role.map(|role| manage::chip(role, &id))),
-                            )
-                            .child(div().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(what)),
-                    )
-                    .children(version.map(|version| {
-                        div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(version)
-                    }))
-                    .child(Icon::new(IconName::ChevronRight).color(c.icon));
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .bg(c.card)
-                    .when(first, |d| d.rounded_t(radius::POPOVER))
-                    .when(last, |d| d.rounded_b(radius::POPOVER))
-                    .when(!last, |d| d.border_b_1().border_color(c.border))
-                    .shadow(if first && last { cx.theme().card_shadow() } else { Vec::new() })
-                    .child(top)
-                    .child(joining::inline_notice(&id, info, retry, cx))
-                    .into_any_element()
-            }
-        }
     }
 
     /// Update Now for a computer's update, where it's behind and not progressing and the box lets
@@ -1742,28 +1598,6 @@ pub fn reach_color(computer: &Computer, cx: &App) -> Option<Hsla> {
         "away" => c.danger,
         _ => c.text_faint,
     })
-}
-
-/// A computer's tile with a calm neutral dot (no alarm colours) for a machine still joining or
-/// finishing its update.
-#[allow(dead_code)]
-pub fn quiet_tile(computer: &Computer, size: gpui::Pixels, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    let dot = (size * 0.32).min(px(12.));
-    div()
-        .relative()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(size)
-        .rounded(radius::NAV)
-        .bg(c.sunken)
-        .border_1()
-        .border_color(c.border)
-        .child(Icon::new(if computer.is_mac() { IconName::Computer } else { IconName::Terminal }).size(if size > px(40.) { IconSize::Card } else { IconSize::Nav }).color(c.icon))
-        .child(div().absolute().bottom(px(-2.)).right(px(-2.)).size(dot).rounded(radius::PILL).border_2().border_color(c.surface).bg(c.border_strong))
-        .into_any_element()
 }
 
 /// A computer's tile: a Mac or a machine, with a dot for how it stands.

@@ -875,11 +875,6 @@ impl StandIn {
         }
     }
 
-    /// Replaces the computers returned by `kuvo/computers` (for draft/shot fixtures).
-    pub fn set_custom_computers(&self, computers: Vec<Value>) {
-        self.state().areas.custom_computers = Some(computers);
-    }
-
     /// Its list of computers has this computer alone.
     pub fn computers_alone(&self) {
         self.state().areas.computers_alone = true;
@@ -1197,7 +1192,7 @@ impl StandIn {
         self.state().groups.down = !readable;
     }
 
-    /// Replaces a group chat's members (for draft/shot fixtures).
+    /// `group`'s bots are `members`, in that order (those it has as bots; others left out).
     pub fn set_group_members(&self, group: &str, members: &[&str]) {
         self.state().groups.set_members(group, members);
     }
