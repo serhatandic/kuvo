@@ -433,6 +433,60 @@ pub fn select_initial(home: &Home, selection: &Release) -> io::Result<()> {
     files::remove_tree_synced(&next)
 }
 
+/// A home's first release from the programs in its own `bin` (on Windows, where Task Scheduler
+/// starts them and a running program can't be replaced): selected, and named by the release they
+/// came from. Its record (`box.json`, beside `bin` as in a pack) must name the box's own bytes, so
+/// the version is the release's, never this build's.
+pub fn select_first_release(home: &Path, runtime: &[&str]) -> io::Result<()> {
+    let run = home.join("run");
+    files::create_private_dirs(&run)?;
+    let _lock = locks::try_file_lock(&run.join(".keeper-selection.lock"))?;
+    let selector = home.join(SELECTOR);
+    if Release::read(&selector)?.is_some() {
+        return Ok(());
+    }
+    let program = format!("kuvo-box{}", std::env::consts::EXE_SUFFIX);
+    let stable = home.join("bin");
+    let digest = {
+        let mut digest = Sha256::new();
+        io::copy(&mut File::open(stable.join(&program))?, &mut digest)?;
+        format!("{:x}", digest.finalize())
+    };
+    let missing = || {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "This copy of Kuvo is missing its release record (box.json beside its bin folder). Download it again, then try again.",
+        )
+    };
+    let record = read_release(&home.join("box.json"), 10_000_000).map_err(|_| missing())?;
+    let contents = contents(&record).map_err(|_| missing())?;
+    if contents.kuvo != "box/1"
+        || contents.launch != "rust"
+        || contents.files.get(&format!("bin/{program}")) != Some(&digest)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "This copy of Kuvo's release record doesn't name its program. Download it again, then try again.",
+        ));
+    }
+    let release: Release =
+        format!("versions/{}-{}/bin", contents.version, &digest[..12]).parse()?;
+    let folder = release.folder(home);
+    let bin = folder.join("bin");
+    files::create_private_dirs(&bin)?;
+    for name in std::iter::once(program.as_str()).chain(runtime.iter().copied()) {
+        let source = stable.join(name);
+        if name == program || source.try_exists()? {
+            files::write_generated(&bin.join(name), |writer| {
+                io::copy(&mut File::open(&source)?, writer).map(drop)
+            })?;
+        }
+    }
+    files::write_secret(&folder.join("box.json"), &record)?;
+    release.validate(home)?;
+    release.write(&selector)
+}
+
 fn check_downgrade(home: &Home, next: &Contents) -> io::Result<()> {
     let read = |path: &Path, field: &str| -> io::Result<Option<String>> {
         files::read(path)?
@@ -563,7 +617,11 @@ fn contents(bytes: &[u8]) -> io::Result<Contents> {
 /// The programs this computer runs from a release: the box, and on native
 /// Windows its runtime library and the starter Task Scheduler launches.
 const PROGRAMS: &[&str] = if cfg!(windows) {
-    &["bin/kuvo-box.exe", "bin/libunwind.dll", "bin/kuvo-starter.exe"]
+    &[
+        "bin/kuvo-box.exe",
+        "bin/libunwind.dll",
+        "bin/kuvo-starter.exe",
+    ]
 } else {
     &["bin/kuvo-box"]
 };
@@ -710,4 +768,63 @@ fn outside() -> io::Error {
         io::ErrorKind::InvalidData,
         "The release names a file outside Kuvo’s folder.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    use super::select_first_release;
+    use crate::fleet;
+    use kuvo_store::home::Home;
+
+    #[test]
+    fn a_first_release_from_a_package_is_named_by_its_release_and_isnt_updated_to_itself() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().join("home");
+        let program = format!("kuvo-box{}", std::env::consts::EXE_SUFFIX);
+        // As `install --startup` stages a package: its programs in bin, its record beside bin.
+        fs::create_dir_all(home.join("bin")).unwrap();
+        let bytes = b"the release's own program".to_vec();
+        fs::write(home.join("bin").join(&program), &bytes).unwrap();
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let record = |files| json!({"kuvo": "box/1", "version": "0.8.0", "engine": "2.2.6", "launch": "rust", "files": files});
+        let other = format!("{:x}", Sha256::digest(b"another program"));
+        fs::write(
+            home.join("box.json"),
+            record(json!({format!("bin/{program}"): other})).to_string(),
+        )
+        .unwrap();
+        let refused = select_first_release(&home, &[]).unwrap_err();
+        assert!(
+            refused.to_string().contains("doesn't name its program"),
+            "{refused}"
+        );
+        fs::remove_file(home.join("box.json")).unwrap();
+        let missing = select_first_release(&home, &[]).unwrap_err();
+        assert!(
+            missing.to_string().contains("missing its release record"),
+            "{missing}"
+        );
+
+        fs::write(
+            home.join("box.json"),
+            record(json!({format!("bin/{program}"): digest})).to_string(),
+        )
+        .unwrap();
+        select_first_release(&home, &[]).unwrap();
+        let home = Home::new(home).unwrap();
+        let (version, selected) = fleet::installed(&home).unwrap();
+        assert_eq!(version.as_deref(), Some("0.8.0"));
+        assert_eq!(
+            selected.unwrap().to_string(),
+            format!("versions/0.8.0-{}/bin", &digest[..12])
+        );
+        // The main's release, the same one, is no update for it (as a candidate compares).
+        let order = crate::prepare_command::version_order;
+        assert!(order("0.8.0") <= version.as_deref().and_then(order));
+    }
 }
