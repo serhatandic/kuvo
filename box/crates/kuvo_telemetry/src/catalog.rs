@@ -30,7 +30,7 @@ words! {
     StartedBy { User = "user", Bot = "bot", WakeUp = "wake_up", Agent = "agent", Continuation = "continuation" }
     TurnEnd {
         Completed = "completed", Failed = "failed", Cancelled = "cancelled",
-        Interrupted = "interrupted", Stalled = "stalled",
+        Interrupted = "interrupted",
     }
     /// Why a turn failed, from what Kuvo already knows of it: never its words.
     Cause {
@@ -51,26 +51,20 @@ words! {
         Mcp = "mcp", Subagent = "subagent", Todo = "todo", Ask = "ask", Plan = "plan",
         Notebook = "notebook", Image = "image", Kuvo = "kuvo", Other = "other",
     }
-    AskKind { Question = "question", Permission = "permission", Plan = "plan" }
-    AskOutcome {
-        Answered = "answered", Dismissed = "dismissed", Expired = "expired", Cancelled = "cancelled",
-    }
+    AskKind { Question = "question", Permission = "permission" }
+    AskOutcome { Answered = "answered", Cancelled = "cancelled" }
     Decision { Once = "once", Always = "always", Reject = "reject" }
     DecidedBy { User = "user", Rule = "rule" }
     SignInStep {
         Started = "started", Succeeded = "succeeded", Failed = "failed", SignedOut = "signed_out",
     }
-    SignInMethod {
-        Browser = "browser", DeviceCode = "device_code", ApiKey = "api_key", Cli = "cli",
-        Outside = "outside_kuvo",
-    }
+    SignInMethod { Browser = "browser", DeviceCode = "device_code", ApiKey = "api_key" }
     Plan { Subscription = "subscription", ApiKey = "api_key" }
     LimitScope { Provider = "provider", Model = "model" }
     LimitChoice { SwitchedModel = "switched_model", SwitchedAgent = "switched_agent", Waited = "waited" }
     Trigger { Auto = "auto", Manual = "manual" }
     TaskStatus { Completed = "completed", Failed = "failed", Cancelled = "cancelled" }
     ProviderChange { Connected = "connected", Disconnected = "disconnected" }
-    IntegrationKind { Mcp = "mcp", Integration = "integration" }
     /// Integrations and MCP servers by name; anyone else's own goes out as `custom`.
     IntegrationName {
         GitHub = "github", GitLab = "gitlab", Linear = "linear", Notion = "notion",
@@ -82,47 +76,39 @@ words! {
     IntegrationState { Connected = "connected", Failed = "failed", Dropped = "dropped" }
     /// A failure, by a fixed code.
     Code {
-        Network = "network", Timeout = "timeout", Refused = "refused", NotFound = "not_found",
+        Network = "network", Timeout = "timeout", NotFound = "not_found",
         Permission = "permission", DiskFull = "disk_full", Conflict = "conflict",
-        Invalid = "invalid", Unavailable = "unavailable", AuthFailed = "auth_failed",
-        Exited = "exited", Other = "other",
+        Invalid = "invalid", Unavailable = "unavailable", Other = "other",
     }
     /// The action that failed.
     Operation {
-        EngineStart = "engine_start", AgentStart = "agent_start", AgentInstall = "agent_install",
-        UpdatePrepare = "update_prepare", UpdateSwitch = "update_switch",
-        RelayConnect = "relay_connect", PeerSend = "peer_send", SetupSave = "setup_save",
-        SessionMove = "session_move", WorktreeCreate = "worktree_create",
-        MarketplaceInstall = "marketplace_install", Backup = "backup",
-        RoutineStart = "routine_start", Notification = "notification", Other = "other",
+        AgentStart = "agent_start", SetupPublish = "setup_publish", SessionMove = "session_move",
+        WorktreeCreate = "worktree_create", RoutineStart = "routine_start",
+        Notification = "notification",
     }
     Feature {
         BotCreated = "bot_created", WakeUpScheduled = "wake_up_scheduled",
         WatchScheduled = "watch_scheduled", WorkQueueAdded = "work_queue_added",
-        WorkQueueHanded = "work_queue_handed", WorktreeCreated = "worktree_created",
+        WorktreeCreated = "worktree_created",
         MessageQueued = "message_queued", MessageSteered = "message_steered",
         MarketplaceInstalled = "marketplace_installed", AskAside = "ask_aside",
     }
     RoutineKind { OneOff = "one_off", Repeating = "repeating", Watch = "watch" }
     RoutineStatus { Completed = "completed", Failed = "failed" }
-    ComputerKind { Mac = "mac", Linux = "linux", Wsl = "wsl", Windows = "windows", Ssh = "ssh" }
     Outcome { Succeeded = "succeeded", Failed = "failed" }
-    Path { Direct = "direct", Relay = "relay" }
     UpdateStage {
         Prepared = "prepared", Switched = "switched", HealthFailed = "health_failed",
         RolledBack = "rolled_back",
     }
     NotificationKind {
-        TurnDone = "turn_done", NeedsYou = "needs_you", Ask = "ask", Limit = "limit",
-        Update = "update", Bot = "bot", Routine = "routine", Computer = "computer", Other = "other",
+        TurnDone = "turn_done", NeedsYou = "needs_you", Ask = "ask", Limit = "limit", Bot = "bot",
+        Other = "other",
     }
     NotificationResult { Shown = "shown", Failed = "failed" }
-    /// Kuvo's own settings, by name, when they differ from the defaults.
+    /// Kuvo's own settings, by name, once you've changed them.
     Setting {
-        Theme = "theme", TimeZone = "time_zone", DefaultAgent = "default_agent",
-        SendKey = "send_key", Notifications = "notifications", Sandbox = "sandbox",
-        Worktrees = "worktrees", AutoCompact = "auto_compact", Permissions = "permissions",
-        UsageUnits = "usage_units", ReleaseChoice = "release_choice",
+        AgentsUpdate = "agents_update_themselves", Compaction = "compaction", Browser = "browser",
+        Sandbox = "sandbox", Git = "git", TimeZone = "time_zone", UsageDisplay = "usage_display",
     }
 }
 
@@ -224,10 +210,8 @@ events! {
         turns_failed: Count, tool_calls: Count, routines: Count, notifications: Count,
     }
     Box DailyInventory "daily_inventory"
-        "Once a day: how much of each thing there is, and which settings differ from the defaults." {
-        computers: Count, ssh_machines: Count, agents_signed_in: List<Agent>,
-        providers_connected: Count, bots: Count, wake_ups: Count, projects: Count,
-        worktrees: Count, queue_items: Count, mcp_servers: Count, skills: Count,
+        "Once a day: how many computers, bots, wake-ups and agent accounts, and which of Kuvo's settings you've changed." {
+        computers: Count, bots: Count, wake_ups: Count, agent_accounts: Count,
         changed_settings: List<Setting>,
     }
     Box TurnFinished "turn_finished" "When an agent's turn ends, on the computer it ran on." {
@@ -280,7 +264,7 @@ events! {
         provider: Provider, change: ProviderChange,
     }
     Box IntegrationStatus "integration_status" "When an MCP server or integration connects, fails or drops." {
-        kind: IntegrationKind, name: IntegrationName, state: IntegrationState, code: Code,
+        name: IntegrationName, state: IntegrationState,
     }
     Box FeatureUsed "feature_used" "When you use one of Kuvo's features." {
         feature: Feature,
@@ -291,18 +275,19 @@ events! {
     Box RoutineFinished "routine_finished" "When it ends." {
         kind: RoutineKind, status: RoutineStatus, duration_ms: Ms,
     }
-    Box ComputerAdded "computer_added" "When adding a computer ends, with how long each step took." {
-        kind: ComputerKind, outcome: Outcome, code: Code, total_ms: Ms, invite_ms: Ms,
-        reach_ms: Ms, install_ms: Ms, join_ms: Ms,
+    Box ComputerAdded "computer_added"
+        "When adding a computer over SSH ends: how long reaching it, installing and joining took." {
+        outcome: Outcome, code: Code, total_ms: Ms, reach_ms: Ms, install_ms: Ms, join_ms: Ms,
     }
-    Box ComputerConnected "computer_connected" "The first time each run that two computers connect." {
-        path: Path, connect_ms: Ms,
+    Box ComputerConnected "computer_connected"
+        "The first time each run another of your computers is heard, and how long after Kuvo started." {
+        connect_ms: Ms,
     }
     Box UpdateStep "update_step" "Each step of an update on a computer." {
-        step: UpdateStage, from_version: Version, to_version: Version, duration_ms: Ms,
+        step: UpdateStage, from_version: Version, to_version: Version,
     }
     Box SetupCurrent "setup_current"
-        "Sent by the main computer when all your computers run the same version." {
+        "Sent by the main computer when all your computers run a new version, with how long since the first did." {
         spread_ms: Ms, computers: Count,
     }
     Box NotificationSent "notification_sent" "When Kuvo shows a notification, or fails to." {

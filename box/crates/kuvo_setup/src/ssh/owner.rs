@@ -665,7 +665,7 @@ fn added_computer(
     steps: &[(&'static str, std::time::Instant)],
     failed: Option<&super::AddError>,
 ) {
-    use kuvo_telemetry::{catalog::{Code, ComputerAdded, ComputerKind, Outcome}, values::Ms};
+    use kuvo_telemetry::{catalog::{Code, ComputerAdded, Outcome}, values::Ms};
     let first = |names: &[&str]| steps.iter().find(|(id, _)| names.contains(id)).map(|(_, at)| *at);
     let span = |from: Option<std::time::Instant>, to: Option<std::time::Instant>| {
         from.zip(to).and_then(|(from, to)| Ms::new(to.saturating_duration_since(from).as_millis() as u64))
@@ -673,7 +673,6 @@ fn added_computer(
     let (files, settled, joining) = (first(&["files"]), first(&["seeding", "joining"]), first(&["joining"]));
     let end = failed.is_none().then(std::time::Instant::now);
     kuvo_telemetry::record(ComputerAdded {
-        kind: Some(ComputerKind::Ssh),
         outcome: Some(if failed.is_none() { Outcome::Succeeded } else { Outcome::Failed }),
         code: failed.map(|error| match error.outcome {
             super::FailureOutcome::AccountOccupied => Code::Conflict,

@@ -222,7 +222,7 @@ impl AskSink for AskPort {
             }
             if let Some(decision) = self.policy.permission(&ask).await? {
                 let decision = if self.asks.is_ended() { Decision::Reject } else { decision };
-                crate::turn_facts::decided(decision, false);
+                crate::turn_facts::decided(self.asks.session(), decision, false);
                 return Ok(decision);
             }
             let ask = self.policy.card(ask).await?;
@@ -231,9 +231,9 @@ impl AskSink for AskPort {
                 .asks
                 .permission_with_policy(ask, self.policy.clone())
                 .await;
-            crate::turn_facts::asked(kuvo_telemetry::catalog::AskKind::Permission, asked, decision.is_ok());
+            crate::turn_facts::asked(self.asks.session(), kuvo_telemetry::catalog::AskKind::Permission, asked, decision.is_ok());
             if let Ok(decision) = decision {
-                crate::turn_facts::decided(decision, true);
+                crate::turn_facts::decided(self.asks.session(), decision, true);
             }
             decision
         })
@@ -243,7 +243,7 @@ impl AskSink for AskPort {
         Box::pin(async move {
             let asked = std::time::Instant::now();
             let answer = self.asks.question(ask).await;
-            crate::turn_facts::asked(kuvo_telemetry::catalog::AskKind::Question, asked, answer.is_ok());
+            crate::turn_facts::asked(self.asks.session(), kuvo_telemetry::catalog::AskKind::Question, asked, answer.is_ok());
             answer
         })
     }

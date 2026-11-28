@@ -23,6 +23,7 @@ pub fn started(session: &str, kind: RoutineKind, late_ms: Option<u64>) {
 
 /// A routine couldn't be delivered.
 pub fn undelivered(kind: RoutineKind) {
+    crate::classify::failed(crate::catalog::Operation::RoutineStart, crate::catalog::Code::Unavailable);
     crate::record(RoutineFinished { kind: Some(kind), status: Some(RoutineStatus::Failed), duration_ms: None });
 }
 

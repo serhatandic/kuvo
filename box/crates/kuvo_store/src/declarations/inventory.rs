@@ -1149,6 +1149,23 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         }),
         external: None,
     },
+    // Rust only: the setup's analytics switch, first-launch note and random ID (docs/telemetry.md).
+    DataDeclaration {
+        kind: "setupAnalytics",
+        owner: Authority::Fixed(Owner::Primary),
+        conflict: Conflict::Fields,
+        backup: Backup::Via {
+            policy: BackupVia::AcceptedSetup,
+            storage: &[],
+        },
+        restore: Restore::Portable,
+        families: &["Computer settings and local tools"],
+        shared: Some(SharedPolicy {
+            publish: true,
+            ..SharedPolicy::DEFAULT
+        }),
+        external: None,
+    },
     DataDeclaration {
         kind: "setupStarredModels",
         owner: Authority::Fixed(Owner::Primary),

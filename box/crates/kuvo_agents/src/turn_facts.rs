@@ -23,6 +23,15 @@ use crate::{
 /// agent's program last ended under a turn. Kept only while this box runs.
 static AFTER: std::sync::Mutex<Afters> = std::sync::Mutex::new(Afters { limits: BTreeMap::new(), crashes: BTreeMap::new() });
 
+/// Each conversation's agent, as its last turn ran it, for what's counted outside a turn's
+/// events (its asks, approvals and reverts).
+static AGENTS: std::sync::Mutex<BTreeMap<String, catalog::Agent>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// The agent conversation `session` last ran on.
+pub(crate) fn agent_in(session: &str) -> Option<catalog::Agent> {
+    AGENTS.lock().ok()?.get(session).copied()
+}
+
 struct Afters {
     limits: BTreeMap<String, (ModelRef, Instant)>,
     crashes: BTreeMap<&'static str, Instant>,
@@ -33,6 +42,7 @@ pub(crate) struct TurnFacts {
     began: Instant,
     model: ModelRef,
     started_by: Option<StartedBy>,
+    queue_wait: Option<std::time::Duration>,
     compacting: bool,
     agent_started: Option<Instant>,
     first_output: Option<Instant>,
@@ -43,6 +53,8 @@ pub(crate) struct TurnFacts {
     commits: u64,
     pull_requests: u64,
     compaction: Option<u64>,
+    /// A compaction that ended, its size before, waiting for the next reading of the context.
+    compacted: Option<Option<u64>>,
     context: Option<u64>,
 }
 
@@ -55,11 +67,22 @@ impl TurnFacts {
             TurnKind::Recover { .. } => Some(StartedBy::Continuation),
             TurnKind::Compact => None,
         };
+        if let (Some(agent), Ok(mut agents)) = (who(&input.model).0, AGENTS.lock()) {
+            if agents.len() >= 1024 {
+                agents.pop_first();
+            }
+            agents.insert(session.to_owned(), agent);
+        }
+        let queue_wait = match &input.kind {
+            TurnKind::Prompt(prompt) => kuvo_telemetry::origins::waited(&prompt.id),
+            _ => None,
+        };
         Self {
             session: session.to_owned(),
             began: Instant::now(),
             model: input.model.clone(),
             started_by,
+            queue_wait,
             compacting: matches!(input.kind, TurnKind::Compact),
             agent_started: None,
             first_output: None,
@@ -70,6 +93,7 @@ impl TurnFacts {
             commits: 0,
             pull_requests: 0,
             compaction: None,
+            compacted: None,
             context: None,
         }
     }
@@ -90,11 +114,15 @@ impl TurnFacts {
                 self.usage.cache_read += usage.cache_read;
                 self.usage.cache_write += usage.cache_write;
             }
-            TurnEvent::Context { used, .. } => self.context = used.or(self.context),
+            TurnEvent::Context { used, .. } => {
+                self.context = used.or(self.context);
+                if let Some(before) = self.compacted.take() {
+                    self.compacted(before, *used);
+                }
+            }
             TurnEvent::CompactionStarted => self.compaction = self.context,
             TurnEvent::CompactionEnded { succeeded: true } => {
-                let before = self.compaction.take();
-                self.compacted(before);
+                self.compacted = Some(self.compaction.take());
             }
             _ => {}
         }
@@ -123,12 +151,12 @@ impl TurnFacts {
         }
     }
 
-    fn compacted(&mut self, before: Option<u64>) {
+    fn compacted(&self, before: Option<u64>, after: Option<u64>) {
         kuvo_telemetry::record(ConversationCompacted {
             agent: who(&self.model).0,
             trigger: Some(if self.compacting { Trigger::Manual } else { Trigger::Auto }),
             tokens_before: before.and_then(Tokens::new),
-            tokens_after: None,
+            tokens_after: after.and_then(Tokens::new),
         });
     }
 
@@ -138,7 +166,10 @@ impl TurnFacts {
     }
 
     /// The turn is over: what it was, sent once, from this computer.
-    pub(crate) fn finish(self, outcome: Option<&Outcome>, cancelled: bool, retried: bool) {
+    pub(crate) fn finish(mut self, outcome: Option<&Outcome>, cancelled: bool, retried: bool) {
+        if let Some(before) = self.compacted.take() {
+            self.compacted(before, None);
+        }
         let (agent, provider) = who(&self.model);
         if self.compacting {
             return;
@@ -182,7 +213,7 @@ impl TurnFacts {
             cause,
             retries_exhausted: (retried && end == TurnEnd::Failed).then_some(true),
             duration_ms: Ms::new(self.began.elapsed().as_millis() as u64),
-            queue_wait_ms: None,
+            queue_wait_ms: self.queue_wait.and_then(|wait| Ms::new(wait.as_millis() as u64)),
             agent_start_ms: since(self.agent_started),
             first_output_ms: since(self.first_output),
             tokens_input: tokens(self.usage.input),
@@ -261,9 +292,9 @@ fn who(model: &ModelRef) -> (Option<catalog::Agent>, catalog::Provider) {
 }
 
 /// An agent's ask, settled: answered, or withdrawn.
-pub(crate) fn asked(kind: catalog::AskKind, at: Instant, answered: bool) {
+pub(crate) fn asked(session: &str, kind: catalog::AskKind, at: Instant, answered: bool) {
     kuvo_telemetry::record(catalog::AskFinished {
-        agent: None,
+        agent: agent_in(session),
         kind: Some(kind),
         outcome: Some(if answered { catalog::AskOutcome::Answered } else { catalog::AskOutcome::Cancelled }),
         wait_ms: Ms::new(at.elapsed().as_millis() as u64),
@@ -271,10 +302,10 @@ pub(crate) fn asked(kind: catalog::AskKind, at: Instant, answered: bool) {
 }
 
 /// A request for permission, decided by you or by a rule.
-pub(crate) fn decided(decision: crate::session::Decision, by_you: bool) {
+pub(crate) fn decided(session: &str, decision: crate::session::Decision, by_you: bool) {
     use crate::session::Decision;
     kuvo_telemetry::record(catalog::ApprovalDecided {
-        agent: None,
+        agent: agent_in(session),
         decision: Some(match decision {
             Decision::Once => catalog::Decision::Once,
             Decision::Always => catalog::Decision::Always,

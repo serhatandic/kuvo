@@ -767,6 +767,7 @@ impl Owner {
     }
 
     async fn request(&mut self, request: Request) {
+        let _step = kuvo_telemetry::steps::step("kuvo_setup::actor::request");
         let Request { command, reply } = request;
         if let Command::Handover {
             primary,
@@ -1116,6 +1117,7 @@ impl Owner {
         self.commit(next).await?;
         if let Err(error) = self.publish(false).await {
             eprintln!("publishing saved setup values: {error}");
+            kuvo_telemetry::classify::failed(kuvo_telemetry::catalog::Operation::SetupPublish, kuvo_telemetry::catalog::Code::Other);
         }
         Ok(receipt)
     }

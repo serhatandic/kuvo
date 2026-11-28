@@ -19,6 +19,23 @@ pub fn mark(session: &str, by: StartedBy) {
     }
 }
 
+static ARRIVED: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+
+/// Message `id` was handed to its conversation now.
+pub fn arrived(id: &str) {
+    if let Ok(mut arrived) = ARRIVED.lock() {
+        arrived.retain(|_, at| at.elapsed() < KEPT * 6);
+        if arrived.len() < 4096 {
+            arrived.insert(id.to_owned(), Instant::now());
+        }
+    }
+}
+
+/// How long message `id` waited before its turn started.
+pub fn waited(id: &str) -> Option<Duration> {
+    Some(ARRIVED.lock().ok()?.remove(id)?.elapsed())
+}
+
 /// Who started the turn starting now in `session`, where a hand-over said.
 pub fn take(session: &str) -> Option<StartedBy> {
     let (by, at) = MARKS.lock().ok()?.remove(session)?;

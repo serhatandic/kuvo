@@ -489,6 +489,13 @@ fn sqlite_adopts_its_schema_once_in_wal_and_leaves_a_future_database_untouched()
     assert!(db.execute_batch("CREATE TABLE unexpected(v);").is_err());
 }
 
+/// Kinds declared here alone, as `protocol/conformance/reference-gaps.mjs` names the routes:
+/// what came after the TypeScript box was frozen.
+const RUST_ONLY_KINDS: &[(&str, &str)] = &[(
+    "setupAnalytics",
+    "the analytics switch, first-launch note and setup ID came after the TypeScript box was frozen",
+)];
+
 #[test]
 fn declarations_cover_each_required_kind_and_family_with_queue_specific_authority() {
     let required: BTreeSet<_> = include_str!("../../../test/data-declarations.test.ts")
@@ -501,9 +508,15 @@ fn declarations_cover_each_required_kind_and_family_with_queue_specific_authorit
         .lines()
         .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
         .collect();
+    // Kinds the Rust box keeps that the frozen TypeScript box never will, each with why.
+    let rust_only: BTreeSet<_> = RUST_ONLY_KINDS.iter().map(|(kind, why)| {
+        assert!(!why.is_empty(), "{kind} needs its reason");
+        *kind
+    }).collect();
     let kinds: BTreeSet<_> = DATA_DECLARATIONS.iter().map(|row| row.kind).collect();
     assert_eq!(kinds.len(), DATA_DECLARATIONS.len());
-    assert_eq!(kinds, required);
+    assert!(rust_only.is_disjoint(&required), "a Rust-only kind is in the TypeScript list now");
+    assert_eq!(kinds, required.union(&rust_only).copied().collect());
     let inventory: BTreeSet<_> = include_str!("../../../../docs/architecture/stored-formats.md")
         .split("## Stored formats")
         .nth(1)

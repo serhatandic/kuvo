@@ -160,6 +160,7 @@ impl<R: Reach> Round<'_, R> {
     /// Each due wake-up sent, root by root; then each root's watches, apart, so a slow check
     /// never holds a wake-up up.
     pub async fn wakes(&self) {
+        let _step = kuvo_telemetry::steps::step("kuvo_work::wakes::fire::wakes");
         // An interrupted restore must finish before its records can fire.
         if self
             .roots
