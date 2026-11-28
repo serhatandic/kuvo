@@ -9,4 +9,4 @@ pub mod paint;
 
 pub use look::{Shape, swatch};
 pub use motion::{Glyph, Motion, Pose, State, seed_of};
-pub use paint::paint_bot;
+pub use paint::{paint_bot, paint_profile_bot, paint_profile_bot_cutout};

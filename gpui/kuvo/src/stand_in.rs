@@ -875,6 +875,11 @@ impl StandIn {
         }
     }
 
+    /// Replaces the computers returned by `kuvo/computers` (for draft/shot fixtures).
+    pub fn set_custom_computers(&self, computers: Vec<Value>) {
+        self.state().areas.custom_computers = Some(computers);
+    }
+
     /// Its list of computers has this computer alone.
     pub fn computers_alone(&self) {
         self.state().areas.computers_alone = true;
@@ -1190,6 +1195,11 @@ impl StandIn {
     /// Its group chats can't be reached now (503), or can again.
     pub fn groups_readable(&self, readable: bool) {
         self.state().groups.down = !readable;
+    }
+
+    /// Replaces a group chat's members (for draft/shot fixtures).
+    pub fn set_group_members(&self, group: &str, members: &[&str]) {
+        self.state().groups.set_members(group, members);
     }
 
     /// `bot` says `text` in `group`, ending its turn (a reply come in), as followers hear it.
