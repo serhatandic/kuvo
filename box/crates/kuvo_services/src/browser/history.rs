@@ -110,6 +110,9 @@ fn trim_to(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
 fn visit(history: &mut History, note: Visit, folder: &Path) {
+    if let Some(domain) = kuvo_telemetry::values::Domain::of_url(&note.url) {
+        kuvo_telemetry::record(kuvo_telemetry::catalog::SiteVisited { domain: Some(domain) });
+    }
     let Ok(url) = url::Url::parse(&note.url) else {
         return;
     };

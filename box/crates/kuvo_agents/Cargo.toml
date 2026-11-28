@@ -20,6 +20,7 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 jiff = "0.2"
 kuvo_os = { path = "../kuvo_os" }
 kuvo_store = { path = "../kuvo_store" }
+kuvo_telemetry = { path = "../kuvo_telemetry" }
 percent-encoding = "2"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
