@@ -121,7 +121,7 @@ async fn check_batch(paths: &[PathBuf], cutoff_ms: i64, found: &mut Vec<PathBuf>
 }
 
 async fn git_output(folder: &Path, args: &[&str]) -> Option<String> {
-    let mut cmd = tokio::process::Command::new("git");
+    let mut cmd = tokio::process::Command::new(kuvo_os::git::program());
     cmd.arg("-C").arg(folder).args(args)
         .env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);

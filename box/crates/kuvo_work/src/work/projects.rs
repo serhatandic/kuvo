@@ -175,7 +175,7 @@ async fn clone_into(address: &str, folder: &Path) -> Option<String> {
     let Ok(Ok(args)) = asked else {
         return Some("Kuvo Code won’t run git there.".into());
     };
-    let mut command = Command::new("git");
+    let mut command = Command::new(kuvo_os::git::program());
     command.args(args).env("GIT_TERMINAL_PROMPT", "0");
     if !own_ssh {
         command.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
