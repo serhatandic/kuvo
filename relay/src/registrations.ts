@@ -49,7 +49,7 @@ export class Registrations {
 
   // Keeps them in `folder` when given; only in memory otherwise.
   constructor(folder?: string, options: RegistrationOptions = {}) {
-    this.max = options.max ?? 200_000;
+    this.max = options.max ?? 10_000;
     this.lastsMs = options.lastsMs ?? 90 * DAY;
     this.now = options.now ?? Date.now;
     if (!folder) return;
@@ -133,18 +133,26 @@ export class Registrations {
   }
 
   // Writes soon, once for a burst of changes.
-  private save() {
+  private save(after = 1000) {
     if (!this.file || this.saving) return;
-    this.saving = setTimeout(() => this.flush(), 1000);
+    this.saving = setTimeout(() => this.flush(), after);
     this.saving.unref();
   }
 
-  flush() {
+  // Writes now. One that fails (a full or unwritable disk) is tried again in a minute, and the
+  // registrations stay in memory meanwhile. Whether it wrote.
+  flush(): boolean {
     clearTimeout(this.saving);
     this.saving = undefined;
-    if (!this.file) return;
+    if (!this.file) return true;
     const temporary = `${this.file}.tmp`;
-    writeFileSync(temporary, JSON.stringify(Object.fromEntries(this.entries)), { mode: 0o600 });
-    renameSync(temporary, this.file);
+    try {
+      writeFileSync(temporary, JSON.stringify(Object.fromEntries(this.entries)), { mode: 0o600 });
+      renameSync(temporary, this.file);
+      return true;
+    } catch {
+      this.save(60_000);
+      return false;
+    }
   }
 }

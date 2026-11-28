@@ -18,7 +18,7 @@ const push = pem && env.APNS_KEY_ID && env.APNS_TEAM_ID ? apnsSender({ keyID: en
 
 const data = env.DATA_DIR ?? './data';
 const registrations = new Registrations(data);
-const leases = new SetupLeases(data);
+const leases = new SetupLeases(data, Date.now, { log: line => console.log(line) });
 const leaseRelayHostIPs = env.LEASE_RELAY_HOST_IPS?.split(',').map(ip => ip.trim()).filter(Boolean);
 const relay = createRelay({ registrations, leases, leaseRelayHostIPs, push, trustProxy: env.TRUST_PROXY === '1', log: line => console.log(line) });
 const port = Number(env.PORT ?? 8790);
@@ -27,11 +27,13 @@ relay.server.listen(port, env.HOST ?? '0.0.0.0', () => {
 });
 
 // Counts only: who talks to whom stays out of the logs. With how the hour's pushes went (sent, no
-// phone registered there, not one of its senders, refused by Apple, and Apple's reasons).
+// phone registered there, not one of its senders, refused by Apple, and Apple's reasons), and
+// how many the relay's limits turned away or cut off.
 setInterval(() => {
   const pushes = relay.pushCounts();
   const reasons = Object.entries(pushes.reasons).map(([reason, count]) => `${reason} ${count}`).join(', ');
-  console.log(`${relay.connections()} connected, ${registrations.size} phones registered for pushes; pushes this hour: ${pushes.sent} sent, ${pushes.noPhone} no phone, ${pushes.notAllowed} not allowed, ${pushes.refused} refused${reasons ? ` (${reasons})` : ''}`);
+  const turned = relay.refusals();
+  console.log(`${relay.connections()} connected, ${registrations.size} phones registered for pushes; pushes this hour: ${pushes.sent} sent, ${pushes.noPhone} no phone, ${pushes.notAllowed} not allowed, ${pushes.refused} refused${reasons ? ` (${reasons})` : ''}; turned away this hour: ${turned.connections} connections, ${turned.setups} new setups, ${turned.registrations} new phones; ${turned.slow} too slow, cut off`);
 }, 60 * 60_000).unref();
 
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
