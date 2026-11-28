@@ -1931,6 +1931,34 @@ fn a_sub_item_sits_under_its_parent_and_the_parent_says_how_many_are_done(cx: &m
     assert!(child.top() >= parent.bottom() && child.top() - parent.bottom() < px(2.), "{parent:?} {child:?}");
     assert!(bounds(cx, "item-wqi_245-title").unwrap().left() > bounds(cx, "item-wqi_234-title").unwrap().left());
     assert!(shown(cx, "item-wqi_234-sub-items-0-of-1") && !shown(cx, "item-wqi_245-sub-items-0-of-1"));
+    // Its line leaves the parent's row from under its first column and turns in just before the
+    // sub-item's own: one piece, from one row into the next.
+    let tree = bounds(cx, "item-wqi_245-tree").unwrap();
+    let (parent_number, child_number) = (bounds(cx, "item-wqi_234-number").unwrap(), bounds(cx, "item-wqi_245-number").unwrap());
+    assert!(tree.top() < child.top() && tree.top() > parent.center().y, "{tree:?}");
+    assert!((tree.bottom() - child.center().y).abs() < px(1.), "{tree:?} {child:?}");
+    // (A row's first column, its priority, is 16 wide and 12 before its number.)
+    let (parent_first, child_first) = (parent_number.left() - px(28.), child_number.left() - px(28.));
+    assert!(tree.left() > parent_first && tree.left() < parent_first + px(16.), "under the parent's first column: {tree:?}");
+    assert!(tree.right() < child_first && tree.right() > child_first - px(8.), "just before the sub-item's: {tree:?} {child_number:?}");
+}
+
+#[gpui::test]
+fn rows_line_up_whatever_names_them_and_lanes_stand_a_little_apart(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.work_item_fixture("wqi_234", json!({ "relations": [{ "item": "wqi_245", "kind": "parent-of" }] }), None);
+    let (_workspace, _page, cx) = queue(cx, &stand_in);
+    // An outside number (website#318) takes the same width as #234: statuses and titles line up.
+    let (outside, own) = (bounds(cx, "item-wqi_233-number").unwrap(), bounds(cx, "item-wqi_234-number").unwrap());
+    assert_eq!((outside.left(), outside.size.width), (own.left(), own.size.width));
+    assert_eq!(bounds(cx, "item-wqi_233-status-todo").unwrap().left(), bounds(cx, "item-wqi_234-status-todo").unwrap().left());
+    assert_eq!(bounds(cx, "item-wqi_233-title").unwrap().left(), bounds(cx, "item-wqi_234-title").unwrap().left());
+    // The sub-items' count sits in the right-hand columns, where another row's labels end.
+    assert_eq!(bounds(cx, "item-wqi_234-sub-items-0-of-1").unwrap().right(), bounds(cx, "item-wqi_233-label-lbl_design").unwrap().right());
+    // A thin gap between one lane's band and the next, folded or open.
+    click(cx, "group-waiting");
+    let gap = bounds(cx, "group-todo").unwrap().top() - bounds(cx, "group-waiting").unwrap().bottom();
+    assert_eq!(gap, px(4.));
 }
 
 #[gpui::test]
