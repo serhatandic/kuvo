@@ -22,6 +22,8 @@ echo "$dest $strict \${control:-run}" >>"$F/log"
 [ -n "$control" ] && exit 0
 case "$dest" in nowhere) echo "ssh: Could not resolve hostname nowhere: Name or service not known" >&2; exit 255 ;; esac
 [ -f "$F/away-$dest" ] && { echo "ssh: connect to host $dest port 22: No route to host" >&2; exit 255; }
+# Another system's uname, for a computer that isn't this one's kind.
+[ -d "$F/system-$dest" ] && PATH="$F/system-$dest:$PATH"
 # (Reached at another of its addresses: its key is checked as the one known for the first's.)
 [ -n "$alias" ] && dest=$alias
 key=$(cat "$F/hostkey")
@@ -45,14 +47,23 @@ else
   fi
 fi
 if [ "$pubkey" = no ] || [ -f "$F/refuse" ]; then echo "you@$dest: Permission denied (publickey)." >&2; exit 255; fi
+[ -f "$F/home-$dest" ] && FAKE_SSH_HOME=$(cat "$F/home-$dest")
+# scp in SFTP mode, as the native Windows add copies its programs.
+if [ "$cmd" = sftp ]; then
+  for server in /usr/libexec/sftp-server /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server; do
+    [ -x "$server" ] && cd "$FAKE_SSH_HOME" && exec "$server"
+  done
+  exit 127
+fi
 if [ -f "$F/windows-$dest" ]; then
   case "$cmd" in
     cmd.exe*) printf 'KUVO-WINDOWS-DESKTOP-TEST\\r\\n'; exit 0 ;;
+    powershell.exe*) [ -x "$F/powershell" ] && exec "$F/powershell" "$cmd"
+      echo "'exec' is not recognized as an internal or external command." >&2; exit 255 ;;
     'wsl.exe --list --verbose') printf '  NAME  STATE  VERSION\\r\\n* Ubuntu  Stopped  1\\r\\n' | iconv -f UTF-8 -t UTF-16LE; exit 0 ;;
     *) echo "'exec' is not recognized as an internal or external command." >&2; exit 255 ;;
   esac
 fi
-[ -f "$F/home-$dest" ] && FAKE_SSH_HOME=$(cat "$F/home-$dest")
 # A detached simulated SSH command stays identifiable by its script even when macOS
 # hides the environment of /bin/sh and its SSH parent has gone away.
 remote_script=$(mktemp "$F/ssh-command.XXXXXXXX") || exit 1
