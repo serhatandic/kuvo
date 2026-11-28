@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Kuvo can be installed on a Linux desktop for your own account, opens its links from the app menu, and keeps its device key in your desktop keyring where one is available.
+
 - Signing a coding agent in or out in a terminal (`codex login`, say) shows in Kuvo within a second or so, with its models and usage, without restarting anything. A turn under way finishes first; the next one uses the new sign-in.
 - Undo snapshots are about twice as fast on a Mac.
 - Adding a computer over SSH works when it runs another system than this one, a Windows PC or an Intel Linux machine from a Mac, say. Kuvo gets that system's files from the same release, checks them, and keeps them for the next computer like it, so a second one adds even offline.

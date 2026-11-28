@@ -2917,11 +2917,13 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-uniform-type-identifiers",
  "objc2-user-notifications",
+ "oo7",
  "raw-window-handle",
  "security-framework",
  "serde",
  "serde_json",
  "sha2",
+ "smol",
  "tempfile",
  "windows-sys 0.61.2",
 ]
