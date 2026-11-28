@@ -569,7 +569,7 @@ fn finish_headless_member(home: &Home) -> Result<ExitCode, Box<dyn std::error::E
 #[cfg(windows)]
 async fn start_windows(home: &Home) -> io::Result<kuvo_keeper::windows::StartupTask> {
     let task = kuvo_keeper::windows::StartupTask::for_home(home.root())?;
-    kuvo_keeper::windows::prepare_first_release(home.root(), env!("CARGO_PKG_VERSION"))?;
+    kuvo_keeper::windows::prepare_first_release(home.root())?;
     for marker in ["off", "paused"] {
         kuvo_store::files::remove_file_synced(&home.run().join(marker))?;
     }

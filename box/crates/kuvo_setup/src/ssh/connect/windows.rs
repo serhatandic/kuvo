@@ -1,7 +1,11 @@
 use super::{Computer, Destination, Existing, Job, Ran, Target, read_binary, run};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
-use std::{path::PathBuf, sync::atomic::AtomicBool, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+    time::Duration,
+};
 
 impl Destination {
     pub(super) async fn native(mut self, job: &Job, host: &str) -> Result<Self, String> {
@@ -55,6 +59,15 @@ if ((Test-Path -LiteralPath (Join-Path $K 'run/setup-card.json')) -or
         if unwind.is_file() {
             self.copy_native(job, unwind, "libunwind.dll").await?;
         }
+        // The record of the release the program came from, beside bin as in its pack: its
+        // installation is named by it (`install --startup`).
+        let record = path
+            .parent()
+            .and_then(Path::parent)
+            .map(|release| release.join("box.json"))
+            .filter(|record| record.is_file())
+            .ok_or_else(|| format!("Kuvo Code’s release here has no record of its own to give {}. Update Kuvo Code here, then try again.", self.name))?;
+        self.copy_native(job, record, "../box.json").await?;
         self.copy_native(job, path, "kuvo-box.exe").await
     }
 
