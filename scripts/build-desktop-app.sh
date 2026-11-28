@@ -35,7 +35,22 @@
 #   BOX_RELEASE a box release packed already (boxes.json, box-<version>.tar.gz and kuvo-install in a
 #               folder: the release workflow's, with Kuvo Helper signed and notarized in it), carried
 #               as it is, so the app carries the very files published beside it (the helper built
-#               here goes in none).
+#               here goes in none). A Rust release's target packs and the TypeScript bridge's pack,
+#               where its boxes.json names them, come with it: every one named must be there; and
+#               its kuvo-install-bin, the Mac's program kuvo-install hands making and moving to.
+#   RUST_PROGRAMS  a folder of the Rust box's programs, one folder per target as the release
+#               workflow keeps them (rust-program-<target>/kuvo-box; Windows's kuvo-box.exe with
+#               kuvo-starter.exe and libunwind.dll), for all five targets: the release built here is
+#               then the Rust one, as release.yml's rust_packs makes it, carried whole in the app
+#               (a box given the app's folder takes the pack for its target from beside boxes.json):
+#               the TypeScript compatibility pack, each target's pack (scripts/box-release.sh
+#               --rust-pack) and boxes.json naming them all (scripts/sign-box.mjs), at BOX_URL's
+#               folder; and beside kuvo-install the Mac's program it hands making and moving to
+#               (kuvo-install-bin, the Apple silicon kuvo-box), which stages the Mac's pack as an
+#               update does.
+#   TYPESCRIPT_BRIDGE  with RUST_PROGRAMS: a folder with the signed TypeScript bridge release
+#               (its boxes.json and its pack), named in boxes.json and carried beside it, which a
+#               TypeScript beta takes first.
 #   FEED        1: the app reads Kuvo Code's own update feed, with its own key (which 0.7 reads
 #               too), and updates itself from the releases. Only for run.kuvo.code, and only the
 #               release asks for it (release.yml). Without it the app carries Sparkle all the same
@@ -131,6 +146,22 @@ if [ -n "${BOX_RELEASE:-}" ]; then
     for name in boxes.json kuvo-install "box-$VERSION.tar.gz"; do
         test -f "$BOX_RELEASE/$name" || { echo "BOX_RELEASE has no $name for $VERSION: $BOX_RELEASE" >&2; exit 2; }
     done
+fi
+RUST_TARGETS="aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnullvm"
+if [ -n "${RUST_PROGRAMS:-}" ]; then
+    [ -z "${BOX_RELEASE:-}" ] || { echo "RUST_PROGRAMS builds the release here: not with BOX_RELEASE." >&2; exit 2; }
+    RUST_PROGRAMS=$(cd "$RUST_PROGRAMS" && pwd -P)
+    for target in $RUST_TARGETS; do
+        case "$target" in *-windows-*) names="kuvo-box.exe kuvo-starter.exe libunwind.dll" ;; *) names=kuvo-box ;; esac
+        for name in $names; do
+            test -s "$RUST_PROGRAMS/rust-program-$target/$name" || { echo "RUST_PROGRAMS has no rust-program-$target/$name." >&2; exit 2; }
+        done
+    done
+fi
+if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then
+    [ -n "${RUST_PROGRAMS:-}" ] || { echo "TYPESCRIPT_BRIDGE goes with RUST_PROGRAMS." >&2; exit 2; }
+    TYPESCRIPT_BRIDGE=$(cd "$TYPESCRIPT_BRIDGE" && pwd -P)
+    test -f "$TYPESCRIPT_BRIDGE/boxes.json" || { echo "TYPESCRIPT_BRIDGE has no boxes.json." >&2; exit 2; }
 fi
 MIN_SYSTEM="${MIN_SYSTEM:-26.0}"
 NODE="${NODE:-node}"
@@ -233,15 +264,59 @@ ditto "$SPARKLE/Sparkle.framework" "$NEW/Contents/Frameworks/Sparkle.framework"
 
 # The box's release, from this checkout's own sources, with the helper in its pack. Signed with
 # the box releases' key where it's given; else with one made here and gone with this build.
+# (The packs a release's boxes.json names, by the names their addresses end in: a Rust release's
+# targets' and its TypeScript bridge's, beside the compatibility pack.)
+named_packs() {
+    "$NODE" -e '
+const fs = require("node:fs");
+const name = url => new URL(url).pathname.split("/").pop();
+const manifest = JSON.parse(Buffer.from(JSON.parse(fs.readFileSync(process.argv[1], "utf8")).manifest, "base64"));
+const names = Object.values(manifest.packs ?? {}).map(pack => name(pack.url));
+if (manifest.bridge) names.push(name(JSON.parse(Buffer.from(JSON.parse(manifest.bridge).manifest, "base64")).pack.url));
+process.stdout.write([...new Set(names)].join("\n"));
+' "$1"
+}
+RELEASE_DIR="$NEW/Contents/Resources/box-release"
 if [ -n "${BOX_RELEASE:-}" ]; then
-    mkdir "$NEW/Contents/Resources/box-release"
-    cp -p "$BOX_RELEASE/boxes.json" "$BOX_RELEASE/kuvo-install" "$BOX_RELEASE/box-$VERSION.tar.gz" "$NEW/Contents/Resources/box-release/"
+    mkdir "$RELEASE_DIR"
+    cp -p "$BOX_RELEASE/boxes.json" "$BOX_RELEASE/kuvo-install" "$BOX_RELEASE/box-$VERSION.tar.gz" "$RELEASE_DIR/"
+    for name in $(named_packs "$BOX_RELEASE/boxes.json"); do
+        test -f "$BOX_RELEASE/$name" || { echo "BOX_RELEASE's boxes.json names $name, which isn't beside it: $BOX_RELEASE" >&2; exit 2; }
+        cp -p "$BOX_RELEASE/$name" "$RELEASE_DIR/"
+    done
+    [ ! -f "$BOX_RELEASE/kuvo-install-bin" ] || cp -p "$BOX_RELEASE/kuvo-install-bin" "$RELEASE_DIR/"
 else
     if [ -z "$BOX_SIGNING_KEY" ]; then
         BOX_SIGNING_KEY=$("$NODE" -e 'process.stdout.write(require("node:crypto").generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }))')
         echo "No KUVO_BOX_SIGNING_KEY: the box's release is signed with a key made for this build, which no box trusts for an update."
     fi
-    env -u BOX_SOURCES KUVO_BOX_SIGNING_KEY="$BOX_SIGNING_KEY" NODE="$NODE" ./scripts/box-release.sh "$VERSION" "$BOX_URL" "$NEW/Contents/Resources/box-release" "$work/helper/Kuvo Helper.app"
+    env -u BOX_SOURCES KUVO_BOX_SIGNING_KEY="$BOX_SIGNING_KEY" NODE="$NODE" ./scripts/box-release.sh "$VERSION" "$BOX_URL" "$RELEASE_DIR" "$work/helper/Kuvo Helper.app"
+    if [ -n "${RUST_PROGRAMS:-}" ]; then
+        # The Rust release, as release.yml's rust_packs makes it: each target's pack beside the
+        # compatibility pack, at the same folder's address, and boxes.json signed again naming them.
+        set --
+        for target in $RUST_TARGETS; do
+            case "$target" in *-windows-*) program=kuvo-box.exe ;; *) program=kuvo-box ;; esac
+            case "$target" in *-apple-darwin) bundle="$work/helper/Kuvo Helper.app" ;; *) bundle="" ;; esac
+            env -u BOX_SOURCES -u ENGINE_CHECK NODE="$NODE" ./scripts/box-release.sh --rust-pack "$target" \
+                "$RUST_PROGRAMS/rust-program-$target/$program" "$VERSION" "$work/rust-$target" ${bundle:+"$bundle"}
+            cp "$work/rust-$target/box-$VERSION-$target.tar.gz" "$RELEASE_DIR/"
+            [ "$target" != aarch64-apple-darwin ] || cp "$work/rust-$target/kuvo-install-bin" "$RELEASE_DIR/"
+            set -- "$@" --target "$target" "$RELEASE_DIR/box-$VERSION-$target.tar.gz" "${BOX_URL%/*}/box-$VERSION-$target.tar.gz"
+        done
+        if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then
+            set -- "$@" --bridge "$TYPESCRIPT_BRIDGE/boxes.json"
+        fi
+        KUVO_BOX_SIGNING_KEY="$BOX_SIGNING_KEY" "$NODE" scripts/sign-box.mjs "$VERSION" "$RELEASE_DIR/box-$VERSION.tar.gz" "$BOX_URL" \
+            "$work/rust-aarch64-apple-darwin/box.json" "$@" >"$work/boxes.json"
+        mv "$work/boxes.json" "$RELEASE_DIR/boxes.json"
+        if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then
+            for name in $(named_packs "$RELEASE_DIR/boxes.json"); do
+                [ -f "$RELEASE_DIR/$name" ] || cp -p "$TYPESCRIPT_BRIDGE/$name" "$RELEASE_DIR/" ||
+                    { echo "TYPESCRIPT_BRIDGE has no $name, its pack." >&2; exit 2; }
+            done
+        fi
+    fi
 fi
 
 # Signed inside out: Sparkle's programs and the framework, kuvo-keys (as Kuvo Code itself to the

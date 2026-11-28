@@ -21,7 +21,7 @@ import type { LinkHost } from "../relay/host";
 import { readLink } from "../state";
 import {
   type BoxRelease, UPDATE_KEYS, boxVersion, installedPack, isUpdating, newerVersion,
-  localPack, namesPack, packName, releaseDrainDeferred, startUpdate, switchPending, updateOnTrial, updatesBlocked, verifyBoxes,
+  goesOnToRust, localPack, namesPack, packName, releaseDrainDeferred, startUpdate, switchPending, updateOnTrial, updatesBlocked, verifyBoxes,
 } from "./update";
 
 /** The newest shareable release held here. */
@@ -41,6 +41,7 @@ const MOST_PACK = 100_000_000;
 /** A pull that heard nothing this long asks again for what it waits for; one that made no progress
  * for `GIVE_UP` leaves that peer for the next. */
 const QUIET = 60_000;
+const ONWARD_AGAIN = 60_000;
 const GIVE_UP = 5 * 60_000;
 
 /** The newest signed release this box holds: its version, its signed manifest as it came
@@ -190,8 +191,9 @@ export function isUpdateMain(): boolean {
   return followedSetup(readLink())?.role !== "member";
 }
 
-export interface FleetTarget { version: string; sha256?: string }
-interface Candidate extends FleetTarget { peer?: string; boxes?: string }
+/** `compatibility`: going on to Rust, the release's compatibility pack, as far on as the Rust pack. */
+export interface FleetTarget { version: string; sha256?: string; compatibility?: string }
+interface Candidate extends FleetTarget { peer?: string; boxes?: string; onward?: true }
 const heldFolders = [HELD, RUNNING, PREVIOUS_CHOICE];
 
 function matchingPack(target: FleetTarget, keys = heldKeys()): Held | undefined {
@@ -242,14 +244,35 @@ function candidates(now: number): Candidate[] {
 }
 
 function nextCandidate(now: number): Candidate | undefined {
-  return candidates(now).find(candidate => newerVersion(candidate.version, runningVersion(boxVersion())));
+  return candidates(now).find(candidate => newerVersion(candidate.version, runningVersion(boxVersion()))) ?? onward();
+}
+
+// COMPAT(TypeScript bridge): goes once no TypeScript box can be handed a Rust release's compatibility pack.
+/** A TypeScript box on a Rust release's compatibility pack (the deployed beta takes its `pack`)
+ * goes on to its own Rust pack, at the same version, in the same offer: the main from the pack's
+ * signed address, a member once its main runs Rust (which holds or fetches this computer's pack).
+ * A Rust pack that didn't start here stays refused (`cannotFor`). */
+function onward(): Candidate | undefined {
+  const keys = heldKeys();
+  for (const folder of heldFolders) {
+    const boxes = textOf(path.join(folder, "boxes.json"));
+    const manifest = boxes ? goesOnToRust(boxes, keys) : null;
+    if (!manifest) continue;
+    const found: Candidate = { version: manifest.version, sha256: manifest.pack.sha256, boxes: boxes!, onward: true, compatibility: installedPack()! };
+    const setup = followedSetup(readLink());
+    if (setup?.role !== "member") return found;
+    const main = readPeerAgents()[setup.primary]?.computer;
+    return main?.kuvo === manifest.version && main.installedSha256 && namesPack(manifest, main.installedSha256)
+      ? { ...found, peer: setup.primary } : undefined;
+  }
+  return undefined;
 }
 
 export function fleetTarget(now = Date.now()): FleetTarget | undefined {
   const next = nextCandidate(now);
   if (next) {
     const kept = matchingPack(next);
-    return { version: next.version, sha256: next.sha256 ?? kept?.sha256 };
+    return { version: next.version, sha256: next.sha256 ?? kept?.sha256, ...(next.compatibility ? { compatibility: next.compatibility } : {}) };
   }
   const setup = followedSetup(readLink());
   if (setup?.role === "member") {
@@ -451,8 +474,11 @@ function followRelease(options: FleetOptions): void {
     return;
   }
   if (!next) return repairPull(options, now);
-  const source = sourcesFor(next, now)[0];
-  if (source) beginPull(source, options, now);
+  // (One just kept is checked first, off the request loop: not fetched again meanwhile.)
+  if (next.onward && heldFolders.some(folder => packChecking.has(folder))) return;
+  // (A main's own Rust pack: only its signed address has it.)
+  const source = next.onward && !next.peer ? { ...next, peer: "" } : sourcesFor(next, now)[0];
+  if (source && !tried.has(tryKey(source.peer, source.version, source.sha256))) beginPull(source, options, now);
 }
 
 function sourcesFor(target: Candidate, now: number): (Candidate & { peer: string })[] {
@@ -470,7 +496,8 @@ function beginPull(source: Candidate & { peer: string }, options: FleetOptions, 
   const current = pull = { peer: source.peer, version: source.version, sha256: source.sha256,
     got: new Set(), asked: new Map(), heard: now, progressed: now, forRepair };
   if (source.boxes) {
-    downloadPack(current, source.boxes, options, () => ask(current, options, now, true));
+    downloadPack(current, source.boxes, options, () => current.peer ? ask(current, options, now, true)
+      : failPull(current, options, "Couldn't download this computer's pack."));
   } else ask(current, options, now, false);
 }
 
@@ -514,12 +541,15 @@ function endPull(): void {
 
 function failPull(current: Pull, options: FleetOptions, reason: string): void {
   if (pull !== current) return;
-  tried.add(tryKey(current.peer, current.version, current.sha256));
+  const key = tryKey(current.peer, current.version, current.sha256);
+  tried.add(key);
   log(`${current.version}: ${reason}`);
   endPull();
   const now = (options.clock ?? Date.now)();
   const target = nextCandidate(now);
-  if (!current.forRepair && target && current.sha256 && !sourcesFor(target, now).length) {
+  // (Going on to Rust asks again a minute later: a Rust main fetches a member's pack when asked.)
+  if (target?.onward) setTimeout(() => { tried.delete(key); followPeers(options); }, ONWARD_AGAIN).unref?.();
+  else if (!current.forRepair && target && current.sha256 && !sourcesFor(target, now).length) {
     try { recordCannot({ version: current.version, sha256: current.sha256 }, reason, true); } catch {}
   }
   followPeers(options);

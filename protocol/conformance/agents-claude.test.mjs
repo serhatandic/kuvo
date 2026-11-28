@@ -372,6 +372,28 @@ test("a saved Claude session receives a prompt through the resident", { timeout:
   }, home => seedSession(home, session));
 });
 
+test("a Claude turn runs in a home the TypeScript beta left with its sandbox's marks", { timeout: 60000, skip: boxBinary().typescript && "The beta's marks are its own sandbox's; the Rust box runs none yet." }, async t => {
+  const session = "ses_claude_beta_fence";
+  const route = `kuvo/agents/api/session/${session}`;
+  await withClaude(t, { turns: true }, async listener => {
+    const started = await request(listener, "POST", route + "/prompt", { id: "msg_beta_fence", text: "hello" }, headers, 45000);
+    assert.equal(started.status, 200, started.text);
+    const rows = await until(async () => {
+      const answer = await request(listener, "GET", route + "/message?order=asc", undefined, headers);
+      assert.equal(answer.status, 200, answer.text);
+      return answer.json.data.at(-1)?.type === "idle" && answer.json.data;
+    }, "The Claude fixture did not finish its turn.");
+    assert.deepEqual(rows.at(-1).outcome, "succeeded", JSON.stringify(rows.at(-1)));
+  }, (home, env) => {
+    seedSession(home, session);
+    // (As a computer has it: no switch turning the sandbox off.)
+    delete env.KUVO_SANDBOX;
+    // As the beta left them on its last run: its sandbox on and ready, by a process that's gone.
+    write(path.join(home, "run", "fence", "on"), JSON.stringify({ pid: 2 ** 22 - 1, on: "beta" }));
+    write(path.join(home, "run", "fence", "ready"), "");
+  });
+});
+
 test("a saved Claude session in each agent's slot resumes its own conversation", { timeout: 60000 }, async t => {
   const session = "ses_claude_slots";
   const native = "6f1c2a4e-8b3d-4c5a-9e7f-0a1b2c3d4e5f";

@@ -1029,6 +1029,7 @@ pub async fn run(
     {
         server.stop().await;
     }
+    kuvo_keeper::spent_next_resident(home);
     tools.shutdown().await;
     browser_task.stop().await;
     browser_downloads.abort();

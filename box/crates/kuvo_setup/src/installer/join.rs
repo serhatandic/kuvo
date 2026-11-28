@@ -771,6 +771,20 @@ async fn exchange(
 }
 
 fn adopt(link: &mut Link, identity: &Identity, code: &Code, doc: Document) -> Result<(), Error> {
+    adopt_membership(link, identity, &code.setup, &code.primary, &code.relay, doc)
+}
+
+/// Make this computer a member of the setup whose signed roster `doc` is, as its main sent it:
+/// the one way a member's link is written, whether it joined with an installer code or its Mac
+/// brought it along (`super::brought`).
+pub(super) fn adopt_membership(
+    link: &mut Link,
+    identity: &Identity,
+    setup: &str,
+    primary: &str,
+    relay: &str,
+    doc: Document,
+) -> Result<(), Error> {
     let invalid = || refused("The main computer didn’t send this computer's accepted membership.");
     let position: Position =
         serde_json::from_value(doc.body.get("setup").cloned().ok_or_else(invalid)?)
@@ -781,8 +795,8 @@ fn adopt(link: &mut Link, identity: &Identity, code: &Code, doc: Document) -> Re
         .and_then(Value::as_str)
         .filter(|hash| safe_token(hash, 11, 11));
     if validate_position(&position).is_err()
-        || position.id != code.setup
-        || position.primary != code.primary
+        || position.id != setup
+        || position.primary != primary
         || doc.body.get("managed") != Some(&Value::Bool(true))
         || doc.body.get("checkpointed") != Some(&Value::Bool(true))
         || leadership.is_none()
@@ -804,7 +818,7 @@ fn adopt(link: &mut Link, identity: &Identity, code: &Code, doc: Document) -> Re
         .extra
         .insert("leadershipHash".into(), json!(leadership));
     link.setup = Some(setup);
-    link.relay = Some(code.relay.clone());
+    link.relay = Some(relay.to_owned());
     link.shared.clear();
     link.leadership.clear();
     link.shared_outcomes.clear();

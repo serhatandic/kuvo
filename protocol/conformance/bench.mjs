@@ -30,6 +30,8 @@ export async function bench(t, { handover = false, orderedMessages = false, pres
     relay, leases,
     async computer(name, implementation = binary, configure = () => ({}), { canonical = false } = {}) {
       const folder = path.join(root, name);
+      // (A scenario's own fixtures go in its computer's folder: there before it's configured.)
+      fs.mkdirSync(folder, { recursive: true });
       const configured = configure(folder);
       const env = { ...isolatedEnv(folder), KUVO_SANDBOX: "off", ...configured };
       const home = canonical ? path.join(env.HOME, ".kuvo-code") : path.join(folder, "box");
