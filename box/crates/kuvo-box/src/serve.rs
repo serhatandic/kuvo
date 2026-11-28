@@ -107,6 +107,7 @@ pub async fn run(
                         Arc::new(agents::tools::EnginePort(engine.clone())),
                     ),
                 );
+                agents.follow_sign_ins();
                 for failure in failures {
                     eprintln!(
                         "Kuvo could not take up agent holder {}: {}",

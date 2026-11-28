@@ -424,6 +424,23 @@ impl Agent for Codex {
         Duration::from_secs(30)
     }
 
+    /// `auth.json`, and `config.toml` that says where it's kept. (One kept in the Keychain or
+    /// keyring is read again only when asked for.)
+    fn sign_in_files(&self) -> Vec<PathBuf> {
+        let Some(home) = self.shared.program.codex_home() else {
+            return Vec::new();
+        };
+        vec![home.join("auth.json"), home.join("config.toml")]
+    }
+
+    /// Its app-server keeps the sign-in it started with.
+    fn sign_in_changed(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async {
+            self.shared.retire_server().await;
+            Ok(())
+        })
+    }
+
     /// ChatGPT's device code works wherever its page is opened.
     fn remote_sign_in(&self) -> bool {
         true
@@ -489,7 +506,7 @@ impl Agent for Codex {
 
     fn program_updated(&self) -> AdapterCall<'_, ()> {
         Box::pin(async {
-            self.shared.program_updated().await;
+            self.shared.retire_server().await;
             Ok(())
         })
     }
