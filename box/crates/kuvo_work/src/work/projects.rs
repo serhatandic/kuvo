@@ -17,7 +17,8 @@ use super::{WorkSettings, asks::project_place, settings::normalized};
 
 /// Why one wasn't made: a status and its words. No projects folder picked yet (403, which needs
 /// `projectsFolder`), a name or address that won't do (400), a folder that's there with files in it
-/// already (409), git failing (502), or this computer failing (500).
+/// already where one wasn't named, or one to clone into (409), git failing (502), or this computer
+/// failing (500).
 pub type Refused = (u16, String);
 
 fn no<T>(status: u16, message: impl Into<String>) -> Result<T, Refused> {
@@ -28,14 +29,15 @@ fn failed(error: impl ToString) -> Refused {
     (500, error.to_string())
 }
 
-/// What a made project is: a new git repository, one cloned, or a plain folder (as asked, or as
-/// git isn't there).
+/// What a made project is: a new git repository, one cloned, a plain folder (as asked, or as
+/// git isn't there), or a folder that was there with files in it, added as it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Git,
     Cloned,
     Plain,
     NoGit,
+    Existing,
 }
 
 /// A project made: what's kept of it, and what it is.
@@ -122,6 +124,26 @@ pub(super) fn named_place(given: Option<&str>, home: &Path) -> Result<PathBuf, R
         );
     }
     Ok(folder)
+}
+
+/// Why a project can't be at `folder`, a full one: one not named for it (the name's own in the
+/// projects folder: pick another), or one named to clone into; or that it isn't a folder. None
+/// where it can be, an existing folder named for it included.
+pub(super) fn taken(folder: &Path, named: bool, clones: bool, shown: &str) -> Option<String> {
+    if folder.exists() && !folder.is_dir() {
+        return Some(format!("{shown} is a file, not a folder."));
+    }
+    if !folder.exists() || is_empty_folder(folder) || (named && !clones) {
+        return None;
+    }
+    let next = if named {
+        "Leave out clone to add it as it is."
+    } else {
+        "Pick another name. To add it as it is, name the folder (folder)."
+    };
+    Some(format!(
+        "There's a folder at {shown} already, with files in it. {next}"
+    ))
 }
 
 /// A command run to its end, never asking anything, stopped after `limit`.
@@ -220,17 +242,13 @@ pub async fn make_project(
         );
     }
     let there = folder.exists();
-    if there && !is_empty_folder(&folder) {
-        let next = match named {
-            Some(_) => format!(
-                "To work on what's there, start sessions in it with start_session (folder: \"{shown}\")."
-            ),
-            None => "Pick another name.".into(),
-        };
-        let why = format!("There's a folder at {shown} already, with files in it. {next}");
+    if let Some(why) = taken(&folder, named.is_some(), clone.is_some(), &shown) {
         return no(409, why);
     }
-    let kind = if let Some(clone) = clone {
+    let kind = if there && !is_empty_folder(&folder) {
+        // (A folder named for it, with files in it: added as it is, nothing made in it.)
+        Kind::Existing
+    } else if let Some(clone) = clone {
         // git makes the folder, and takes away what it made of one that failed. (An empty one there
         // goes first: git clones only into a folder it makes, and a Finder note isn't anything.)
         if there {
@@ -292,14 +310,19 @@ pub fn made_words(made: &Made, home: &Path, here: &str) -> String {
     let directory = made.project["directory"].as_str().unwrap_or_default();
     let name = made.project.get("name").and_then(Value::as_str);
     let name = name.map_or_else(|| base(Path::new(directory)), str::to_owned);
+    let shown = shown_path(directory, home);
+    let next = format!("start sessions in it with start_session (project: \"{name}\")");
     let what = match made.kind {
         Kind::Git => "a new git repository".to_owned(),
         Kind::Cloned => "cloned into it".to_owned(),
         Kind::Plain => "a plain folder".to_owned(),
         Kind::NoGit => format!("a plain folder (git isn't on {here})"),
+        Kind::Existing => {
+            return format!(
+                "Added {name}, the folder at {shown} as it is, on {here}. It's in the sidebar; {next}."
+            );
+        }
     };
-    let shown = shown_path(directory, home);
-    let next = format!("start sessions in it with start_session (project: \"{name}\")");
     format!("Made {name} at {shown}, {what}, on {here}. It's in the sidebar; {next}.")
 }
 

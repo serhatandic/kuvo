@@ -392,6 +392,36 @@
      }
     },
     {
+     "send": "POST kuvo/projects/new",
+     "body": {
+      "name": "Notes",
+      "folder": "{{work}}/projects/notes"
+     },
+     "why": "A folder named for it, with files in it: the frozen reference refuses it; the Rust box adds it as it is.",
+     "expect": {
+      "status": 409,
+      "json": {
+       "message": {
+        "<contains>": "already, with files in it."
+       }
+      },
+      "rust": {
+       "status": 201,
+       "json": {
+        "project": {
+         "directory": "<string>",
+         "folders": [],
+         "addedByBox": true,
+         "name": "Notes"
+        },
+        "text": {
+         "<contains>": "as it is, on this machine. It's in the sidebar; start sessions in it with start_session (project: \"Notes\")."
+        }
+       }
+      }
+     }
+    },
+    {
      "send": "GET kuvo/projects",
      "expect": {
       "status": 200
