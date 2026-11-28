@@ -27,7 +27,13 @@ if ($Target -eq 'linux-x64') {
     $env:KUVO_APP_VERSION = $Version
     $env:CARGO_PROFILE_RELEASE_STRIP = 'symbols'
     $env:CARGO_INCREMENTAL = '0'
-    if ($Target -eq 'windows-arm64') { $arch = 'x64_arm64'; $triple = 'aarch64-pc-windows-msvc' }
+    if ($Target -eq 'windows-arm64') {
+        $arch = 'x64_arm64'; $triple = 'aarch64-pc-windows-msvc'
+        # Some native dependencies use Clang for ARM64 assembly, alongside the MSVC linker.
+        $llvm = @("$base\vs\VC\Tools\Llvm\x64\bin", "$base\vs\VC\Tools\Llvm\bin") | Where-Object { Test-Path "$_\clang.exe" } | Select-Object -First 1
+        if (!$llvm) { throw 'Install the Visual Studio C++ Clang Compiler component for ARM64 builds.' }
+        $env:Path = "$llvm;$env:Path"
+    }
     else { $arch = 'x64'; $triple = 'x86_64-pc-windows-msvc' }
     if ($Clean -eq '1' -and (Test-Path $env:CARGO_TARGET_DIR)) { Remove-Item -LiteralPath $env:CARGO_TARGET_DIR -Recurse -Force }
     $vcvars = "$base\vs\VC\Auxiliary\Build\vcvarsall.bat"
