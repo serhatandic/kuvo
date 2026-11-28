@@ -1,0 +1,655 @@
+//! The sender: one task that takes events, keeps failures on disk, and sends in batches. It
+//! wakes only for an event, a batch that's due, or the day's summary.
+
+use std::{
+    sync::OnceLock,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use serde_json::{Map, Value, json};
+use tokio::{
+    sync::{mpsc, oneshot, watch},
+    time::{Instant, sleep_until},
+};
+
+use crate::{
+    catalog::{self, AnalyticsPreferenceChanged, BOX_SCHEMA, DESKTOP_SCHEMA, Event, Surface},
+    store::{self, DAY_MS, Identity, Local, Outgoing, Store},
+    values::Word,
+};
+
+/// Where batches go: our own ingest, which holds OpenPanel's secret (docs/architecture/telemetry.md).
+pub const ENDPOINT: &str = "https://api.kuvo.run/analytics/v1/batch";
+/// How long events wait to go together.
+const BATCH: Duration = Duration::from_secs(180);
+const BATCH_EVENTS: usize = 100;
+const BATCH_BYTES: usize = 60_000;
+/// Events kept in memory while sending fails.
+const MEMORY_EVENTS: usize = 1000;
+const FIRST_RETRY: Duration = Duration::from_secs(1);
+const LAST_RETRY: Duration = Duration::from_secs(300);
+/// The events that wait on disk until they're sent.
+const DURABLE: &[&str] = &[
+    "system_crashed",
+    "system_unclean_exit",
+    "system_operation_failed",
+    "system_stalled",
+    "agent_crashed",
+];
+
+/// Why a computer doesn't send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    DoNotTrack,
+    Ci,
+    Development,
+    Unreadable,
+}
+
+impl Why {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::DoNotTrack => "doNotTrack",
+            Self::Ci => "ci",
+            Self::Development => "development",
+            Self::Unreadable => "unreadable",
+        }
+    }
+}
+
+/// The setup's switch, as its main computer keeps it for all its computers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SetupSwitch {
+    /// Outside a setup, or not reached here yet: this computer's own holds.
+    Local,
+    Kept { enabled: bool, setup_id: String },
+    Unreadable,
+}
+
+/// How the switch stands here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Status {
+    pub enabled: bool,
+    pub sending: bool,
+    pub why: Option<Why>,
+    pub setup_wide: bool,
+    pub identity: Identity,
+}
+
+/// Where and whether this build sends, from its environment.
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub version: String,
+    pub endpoint: Result<String, Why>,
+    pub batch: Duration,
+}
+
+impl Config {
+    /// `DO_NOT_TRACK=1` and `CI` turn it off. A development build sends only to a test's own
+    /// capture server on this computer (`KUVO_TEST_ANALYTICS_URL`), and never to ours.
+    pub fn from_env(version: &str, var: impl Fn(&str) -> Option<String>) -> Self {
+        let set = |name| var(name).is_some_and(|value| !value.is_empty());
+        let capture = var("KUVO_TEST_ANALYTICS_URL").filter(|url| loopback(url));
+        let endpoint = if var("DO_NOT_TRACK").is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes")) {
+            Err(Why::DoNotTrack)
+        } else if set("CI") {
+            Err(Why::Ci)
+        } else if cfg!(debug_assertions) {
+            capture.ok_or(Why::Development)
+        } else {
+            Ok(ENDPOINT.into())
+        };
+        let batch = var("KUVO_TEST_ANALYTICS_BATCH_MS")
+            .filter(|_| cfg!(debug_assertions))
+            .and_then(|ms| ms.parse().ok())
+            .map_or(BATCH, Duration::from_millis);
+        Self { version: version.into(), endpoint, batch }
+    }
+}
+
+fn loopback(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?']).next().unwrap_or_default();
+    let host = host.rsplit_once(':').map_or(host, |(host, _)| host);
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// What the day's inventory reads, when it's due.
+pub type Inventory =
+    std::sync::Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Event> + Send>> + Send + Sync>;
+
+/// The box's own price list: a model's name as the list has it and, for these tokens (input,
+/// cached, cache-written, output), what they'd cost; `None` for a model it doesn't list.
+pub type Pricer = std::sync::Arc<dyn Fn(&str, [u64; 4]) -> Option<(String, Option<f64>)> + Send + Sync>;
+
+enum Msg {
+    Event(Outgoing),
+    Pricer(Pricer),
+    Pause(Duration),
+    Inventory(Inventory),
+    Setup(SetupSwitch),
+    Set(bool, oneshot::Sender<std::io::Result<()>>),
+    Flush(oneshot::Sender<()>),
+}
+
+/// The handle every part of the box records through.
+#[derive(Clone)]
+pub struct Analytics {
+    tx: mpsc::UnboundedSender<Msg>,
+    wakes: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    status: watch::Receiver<Status>,
+    store: Store,
+}
+
+static RECORDER: OnceLock<Analytics> = OnceLock::new();
+
+/// Record an event from anywhere in the box, once its sender runs. Analytics are a concern of
+/// every part, like its log, so this is the one process-wide hook rather than a handle passed
+/// through each constructor.
+pub fn record(event: impl Into<Event>) {
+    if let Some(analytics) = RECORDER.get() {
+        analytics.record(event);
+    }
+}
+
+/// The sender, where one runs in this process.
+pub fn current() -> Option<&'static Analytics> {
+    RECORDER.get()
+}
+
+impl Analytics {
+    /// Start the sender for a computer whose analytics live in `folder`.
+    pub fn start(folder: std::path::PathBuf, config: Config) -> std::io::Result<(Self, Ended)> {
+        let store = Store::new(folder);
+        let (identity, new) = store.identity()?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        let local = store.local();
+        let mut sender = Sender {
+            status: watch::channel(status(&config, local, &SetupSwitch::Local, &identity)).0,
+            queue: store.queue(now_ms()),
+            store: store.clone(),
+            config,
+            identity,
+            local,
+            setup: SetupSwitch::Local,
+            pending: Vec::new(),
+            due: None,
+            daily: store.daily(),
+            inventory: None,
+            pricer: None,
+            sampled: None,
+            started: Instant::now(),
+            wakes: Default::default(),
+            retry: FIRST_RETRY,
+            client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(15))
+                .build()
+                .unwrap_or_default(),
+        };
+        if !sender.queue.is_empty() {
+            sender.due = Some(Instant::now());
+        }
+        if sender.daily.last == 0 {
+            sender.daily.last = now_ms();
+            store.keep_daily(&sender.daily)?;
+        }
+        let wakes = sender.wakes.clone();
+        let analytics = Self { tx, wakes, status: sender.status.subscribe(), store };
+        let (done, ended) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            sender.run(rx).await;
+            let _ = done.send(());
+        });
+        drop(task);
+        if new {
+            analytics.record(catalog::BoxInstalled {});
+        }
+        Ok((analytics, Ended(ended)))
+    }
+
+    /// Make this the box's recorder (`record`).
+    pub fn install(&self) {
+        let _ = RECORDER.set(self.clone());
+    }
+
+    pub fn record(&self, event: impl Into<Event>) {
+        let event = event.into();
+        let at = now_ms();
+        let _ = self.tx.send(Msg::Event(Outgoing { name: event.name().into(), at, properties: event.properties() }));
+    }
+
+    /// Events from the app: taken only when every one is one of the app's on the list.
+    pub fn record_app(&self, events: Vec<(String, Map<String, Value>)>) -> Result<usize, String> {
+        for (name, properties) in &events {
+            let spec = catalog::check(name, properties)?;
+            if spec.surface != Surface::Desktop || properties.keys().any(|key| spec.kind_of(key).is_none()) {
+                return Err(format!("{name} isn't one of the app's events"));
+            }
+        }
+        let taken = events.len();
+        for (name, mut properties) in events {
+            properties.insert("surface".into(), "desktop".into());
+            let _ = self.tx.send(Msg::Event(Outgoing { name, at: now_ms(), properties }));
+        }
+        Ok(taken)
+    }
+
+    /// Kuvo was unresponsive this long (from the stall watch).
+    pub fn pause(&self, length: Duration) {
+        let _ = self.tx.send(Msg::Pause(length));
+    }
+
+    /// How a turn's model is named and priced.
+    pub fn price_with(&self, pricer: Pricer) {
+        let _ = self.tx.send(Msg::Pricer(pricer));
+    }
+
+    /// How the day's inventory is read.
+    pub fn inventory(&self, read: Inventory) {
+        let _ = self.tx.send(Msg::Inventory(read));
+    }
+
+    pub fn setup_switch(&self, switch: SetupSwitch) {
+        let _ = self.tx.send(Msg::Setup(switch));
+    }
+
+    /// Turn analytics on or off here. Off sends one last event first, then clears what waits.
+    pub async fn set(&self, enabled: bool) -> std::io::Result<()> {
+        let (reply, answer) = oneshot::channel();
+        let _ = self.tx.send(Msg::Set(enabled, reply));
+        answer.await.unwrap_or_else(|_| Err(std::io::Error::other("analytics stopped")))
+    }
+
+    /// Send what waits now (at shutdown, and in tests).
+    pub async fn flush(&self) {
+        let (reply, answer) = oneshot::channel();
+        if self.tx.send(Msg::Flush(reply)).is_ok() {
+            let _ = answer.await;
+        }
+    }
+
+    pub fn status(&self) -> Status {
+        self.status.borrow().clone()
+    }
+
+    /// How many times the sender woke since it started.
+    pub fn wakes(&self) -> u64 {
+        self.wakes.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+}
+
+/// Resolves when the sender has stopped.
+pub struct Ended(oneshot::Receiver<()>);
+
+impl Ended {
+    pub async fn wait(self) {
+        let _ = self.0.await;
+    }
+}
+
+fn status(config: &Config, local: Local, setup: &SetupSwitch, identity: &Identity) -> Status {
+    let (enabled, readable, setup_wide) = match setup {
+        SetupSwitch::Kept { enabled, .. } => (*enabled, true, true),
+        SetupSwitch::Unreadable => (false, false, true),
+        SetupSwitch::Local => match local {
+            Local::Unset => (true, true, false),
+            Local::Set(enabled) => (enabled, true, false),
+            Local::Unreadable => (false, false, false),
+        },
+    };
+    let why = config.endpoint.as_ref().err().copied().or((!readable).then_some(Why::Unreadable));
+    Status { enabled, sending: enabled && why.is_none(), why, setup_wide, identity: identity.clone() }
+}
+
+struct Sender {
+    store: Store,
+    config: Config,
+    identity: Identity,
+    local: Local,
+    setup: SetupSwitch,
+    status: watch::Sender<Status>,
+    /// Events in memory, and the failures also kept on disk.
+    pending: Vec<Outgoing>,
+    queue: Vec<Outgoing>,
+    due: Option<Instant>,
+    daily: store::Daily,
+    inventory: Option<Inventory>,
+    pricer: Option<Pricer>,
+    /// The last sample of processor time, to measure use since.
+    sampled: Option<(Instant, Duration)>,
+    started: Instant,
+    /// How many times the task woke, for the idle test.
+    wakes: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    retry: Duration,
+    client: reqwest::Client,
+}
+
+impl Sender {
+    async fn run(&mut self, mut rx: mpsc::UnboundedReceiver<Msg>) {
+        let mut first = true;
+        loop {
+            if !std::mem::replace(&mut first, false) {
+                self.wakes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            let daily = Instant::now()
+                + Duration::from_millis((self.daily.last + DAY_MS).saturating_sub(now_ms()));
+            let message = tokio::select! {
+                message = rx.recv() => message,
+                () = sleep_until(daily) => {
+                    self.day().await;
+                    continue;
+                }
+                () = sleep_until(self.due.unwrap_or_else(Instant::now)), if self.due.is_some() => {
+                    self.due = None;
+                    self.send().await;
+                    continue;
+                }
+            };
+            match message {
+                None => {
+                    self.send().await;
+                    return;
+                }
+                Some(Msg::Event(event)) => self.take(event),
+                Some(Msg::Pause(length)) => {
+                    let bucket = [100, 500, 2000, 10_000]
+                        .iter()
+                        .rposition(|ms| length >= Duration::from_millis(*ms));
+                    if let Some(bucket) = bucket {
+                        self.daily.pauses[bucket] += 1;
+                    }
+                }
+                Some(Msg::Inventory(read)) => self.inventory = Some(read),
+                Some(Msg::Pricer(pricer)) => self.pricer = Some(pricer),
+                Some(Msg::Setup(switch)) => {
+                    if let SetupSwitch::Kept { setup_id, .. } = &switch
+                        && crate::values::Id::new(setup_id).is_some()
+                    {
+                        self.identity.setup = setup_id.clone();
+                    }
+                    self.setup = switch;
+                    self.refresh();
+                }
+                Some(Msg::Set(enabled, reply)) => {
+                    let _ = reply.send(self.set(enabled).await);
+                }
+                Some(Msg::Flush(reply)) => {
+                    self.send().await;
+                    let _ = reply.send(());
+                }
+            }
+        }
+    }
+
+    fn sending(&self) -> bool {
+        self.status.borrow().sending
+    }
+
+    fn refresh(&mut self) {
+        let status = status(&self.config, self.local, &self.setup, &self.identity);
+        if !status.sending {
+            self.forget();
+        }
+        self.status.send_replace(status);
+    }
+
+    /// Nothing waits once analytics are off.
+    fn forget(&mut self) {
+        self.pending.clear();
+        self.queue.clear();
+        self.due = None;
+        let _ = self.store.keep_queue(&[]);
+    }
+
+    fn take(&mut self, mut event: Outgoing) {
+        if !self.sending() {
+            return;
+        }
+        let surface = event.properties.get("surface").cloned().unwrap_or_else(|| "box".into());
+        let schema = if surface == "desktop" { DESKTOP_SCHEMA } else { BOX_SCHEMA };
+        let platform = kuvo_os::platform::Platform::current();
+        let os = match platform {
+            kuvo_os::platform::Platform::Mac => catalog::Os::Mac,
+            kuvo_os::platform::Platform::Linux => catalog::Os::Linux,
+            kuvo_os::platform::Platform::Wsl => catalog::Os::Wsl,
+            kuvo_os::platform::Platform::Windows => catalog::Os::Windows,
+        };
+        let cpu = match std::env::consts::ARCH {
+            "aarch64" => catalog::Cpu::Arm64,
+            "x86_64" => catalog::Cpu::X86_64,
+            _ => catalog::Cpu::Other,
+        };
+        let common = [
+            ("surface", surface),
+            ("schema", json!(schema)),
+            ("version", json!(self.config.version)),
+            ("os", json!(os.text())),
+            ("cpu", json!(cpu.text())),
+            ("install_id", json!(self.identity.install)),
+            ("setup_id", json!(self.identity.setup)),
+        ];
+        for (key, value) in common {
+            event.properties.insert(key.into(), value);
+        }
+        if event.name == "turn_finished" {
+            self.price(&mut event.properties);
+        }
+        // The last wall: nothing unlisted goes, whatever made it.
+        if let Err(error) = catalog::check(&event.name, &event.properties) {
+            eprintln!("analytics: left out {error}");
+            return;
+        }
+        self.count(&event);
+        if DURABLE.contains(&event.name.as_str()) {
+            self.queue.push(event);
+            store::trim_queue(&mut self.queue, now_ms());
+            if let Err(error) = self.store.keep_queue(&self.queue) {
+                eprintln!("analytics: keeping a failure to send: {error}");
+            }
+        } else {
+            self.pending.push(event);
+            let overflow = self.pending.len().saturating_sub(MEMORY_EVENTS);
+            self.pending.drain(..overflow);
+        }
+        if self.pending.len() + self.queue.len() >= BATCH_EVENTS {
+            self.due = Some(Instant::now());
+        } else if self.due.is_none() {
+            self.due = Some(Instant::now() + self.config.batch);
+        }
+    }
+
+    /// A turn's model goes by its name on the price list, priced here; any other as `other`.
+    fn price(&self, properties: &mut Map<String, Value>) {
+        let model = properties.get("model").and_then(Value::as_str).unwrap_or("other").to_owned();
+        let custom = properties.get("provider").and_then(Value::as_str) == Some("custom");
+        let number = |key: &str| properties.get(key).and_then(Value::as_u64).unwrap_or(0);
+        let tokens = ["tokens_input", "tokens_cached", "tokens_cache_written", "tokens_output"].map(number);
+        let priced = self.pricer.as_ref().filter(|_| !custom && model != "other").and_then(|price| price(&model, tokens));
+        let (name, cost) = match priced {
+            Some((name, cost)) if crate::values::Kind::Model.check(&json!(name)) => (name, cost),
+            _ => ("other".into(), None),
+        };
+        properties.insert("model".into(), json!(name));
+        let measured = properties.contains_key("tokens_input") || properties.contains_key("tokens_output");
+        if let Some(cost) = cost.filter(|_| measured).and_then(crate::values::Usd::new) {
+            properties.insert("cost_usd".into(), crate::values::Prop::json(&cost));
+        }
+    }
+
+    /// The day's counts, from the events that went by.
+    fn count(&mut self, event: &Outgoing) {
+        let number = |key: &str| event.properties.get(key).and_then(Value::as_u64);
+        let counts = &mut self.daily.counts;
+        let mut add = |key: &str, by: u64| *counts.entry(key.into()).or_default() += by;
+        match event.name.as_str() {
+            "turn_finished" => {
+                add("turns", 1);
+                if event.properties.get("end").and_then(Value::as_str) == Some("failed") {
+                    add("turns_failed", 1);
+                }
+            }
+            "tool_used" => add("tool_calls", number("calls").unwrap_or(1)),
+            "routine_started" => add("routines", 1),
+            "notification_sent" => add("notifications", 1),
+            _ => {}
+        }
+    }
+
+    /// Memory and processor use, read when the sender is awake anyway: at most every ten minutes.
+    fn sample(&mut self) {
+        let now = Instant::now();
+        if self.sampled.is_some_and(|(at, _)| now - at < Duration::from_secs(600)) {
+            return;
+        }
+        let Some((memory, cpu)) = kuvo_os::process::own_usage() else {
+            return;
+        };
+        if let Some((at, before)) = self.sampled {
+            let wall = (now - at).as_secs_f64();
+            let percent = (cpu.saturating_sub(before).as_secs_f64() / wall * 100.0).max(0.0);
+            push_capped(&mut self.daily.cpu_percent, percent);
+        }
+        push_capped(&mut self.daily.memory_mb, memory >> 20);
+        self.sampled = Some((now, cpu));
+    }
+
+    /// Once a day: the summary and the inventory, then a fresh day.
+    async fn day(&mut self) {
+        let daily = std::mem::take(&mut self.daily);
+        let day = Duration::from_millis(now_ms().saturating_sub(daily.last));
+        self.daily.last = now_ms();
+        let _ = self.store.keep_daily(&self.daily);
+        if !self.sending() {
+            return;
+        }
+        use crate::values::{Count, Mb, Percent};
+        let mut memory = daily.memory_mb.clone();
+        memory.sort_unstable();
+        let mut cpu = daily.cpu_percent.clone();
+        cpu.sort_by(f64::total_cmp);
+        let count = |key: &str| Count::new(daily.counts.get(key).copied().unwrap_or(0));
+        let pauses = |i: usize| Count::new(daily.pauses[i]);
+        let summary = catalog::DailySummary {
+            memory_mb_median: memory.get(memory.len() / 2).copied().and_then(Mb::new),
+            memory_mb_max: memory.last().copied().and_then(Mb::new),
+            cpu_percent_mean: (!cpu.is_empty())
+                .then(|| cpu.iter().sum::<f64>() / cpu.len() as f64)
+                .and_then(Percent::new),
+            cpu_percent_p95: cpu.get(cpu.len() * 95 / 100).copied().and_then(Percent::new),
+            uptime_minutes: crate::values::Minutes::new((self.started.elapsed().min(day).as_secs() / 60) as u64),
+            pauses_100ms: pauses(0),
+            pauses_500ms: pauses(1),
+            pauses_2s: pauses(2),
+            pauses_10s: pauses(3),
+            turns: count("turns"),
+            turns_failed: count("turns_failed"),
+            tool_calls: count("tool_calls"),
+            routines: count("routines"),
+            notifications: count("notifications"),
+        };
+        let mut events = vec![Event::from(summary)];
+        if let Some(read) = self.inventory.clone() {
+            events.push(read().await);
+        }
+        for event in events {
+            self.take(Outgoing { name: event.name().into(), at: now_ms(), properties: event.properties() });
+        }
+    }
+
+    async fn set(&mut self, enabled: bool) -> std::io::Result<()> {
+        if !enabled && self.sending() {
+            self.take(Outgoing {
+                name: "analytics_preference_changed".into(),
+                at: now_ms(),
+                properties: Event::from(AnalyticsPreferenceChanged { enabled: Some(false) }).properties(),
+            });
+            self.send().await;
+        }
+        self.store.set_local(enabled)?;
+        self.local = Local::Set(enabled);
+        if let SetupSwitch::Kept { setup_id, .. } = &self.setup {
+            // The setup's value follows when the main computer has it; until then this holds.
+            self.setup = SetupSwitch::Kept { enabled, setup_id: setup_id.clone() };
+        }
+        let was = self.sending();
+        self.refresh();
+        if enabled && !was && self.sending() {
+            let event = Event::from(AnalyticsPreferenceChanged { enabled: Some(true) });
+            self.take(Outgoing { name: event.name().into(), at: now_ms(), properties: event.properties() });
+        }
+        Ok(())
+    }
+
+    /// Send what waits, in batches; on a failure, keep it and try again later, backing off.
+    async fn send(&mut self) {
+        let Ok(endpoint) = self.config.endpoint.clone() else {
+            return;
+        };
+        if !self.sending() {
+            return;
+        }
+        self.sample();
+        let _ = self.store.keep_daily(&self.daily);
+        while !self.queue.is_empty() || !self.pending.is_empty() {
+            let durable = !self.queue.is_empty();
+            let source = if durable { &self.queue } else { &self.pending };
+            let mut count = 0;
+            let mut bytes = 0;
+            for event in source.iter().take(BATCH_EVENTS) {
+                bytes += event.size();
+                if count > 0 && bytes > BATCH_BYTES {
+                    break;
+                }
+                count += 1;
+            }
+            let batch: Vec<Outgoing> = source[..count].to_vec();
+            let body = json!({"events": batch});
+            let sent = self
+                .client
+                .post(&endpoint)
+                .header("user-agent", format!("Kuvo/{}", self.config.version))
+                .json(&body)
+                .send()
+                .await
+                .is_ok_and(|answer| matches!(answer.status().as_u16(), 200 | 202));
+            if !sent {
+                self.due = Some(Instant::now() + self.retry);
+                self.retry = (self.retry * 2).min(LAST_RETRY);
+                return;
+            }
+            self.retry = FIRST_RETRY;
+            if durable {
+                self.queue.drain(..count);
+                if let Err(error) = self.store.keep_queue(&self.queue) {
+                    eprintln!("analytics: clearing sent failures: {error}");
+                }
+            } else {
+                self.pending.drain(..count);
+            }
+            if let Err(error) = self.store.log(&batch, now_ms()) {
+                eprintln!("analytics: writing the sent log: {error}");
+            }
+        }
+        self.due = None;
+    }
+}
+
+fn push_capped<T>(samples: &mut Vec<T>, sample: T) {
+    if samples.len() >= 288 {
+        samples.remove(0);
+    }
+    samples.push(sample);
+}

@@ -17,6 +17,7 @@ pub(super) fn advertised(
         "sessions.mentions",
         "names.titles",
         "help",
+        kuvo_setup::ANALYTICS_FEATURE,
         super::found::FEATURE,
     ];
     if !is_mac {

@@ -2,7 +2,7 @@
 // updates, the phones paired with it, whether you're at a computer, and who `&` can name.
 
 import { FEATURES } from "../features";
-import { bool, BYTES, type Infer, list, literal, map, NOTHING, nullable, number, object, oneOf, type RouteShape, string, words } from "../shape";
+import { any, bool, BYTES, type Infer, list, literal, map, NOTHING, nullable, number, object, oneOf, type RouteShape, string, words } from "../shape";
 import { PENDING_COMPUTERS } from "./list-computers";
 import { MAC_FEATURES } from "./mac";
 import { SAVE_RECEIPT } from "./setup-save";
@@ -285,6 +285,17 @@ export const HELP = object({
   links: object({ changelog: string, docs: string, feedback: string }),
   news: object({ version: string, highlights: list(object({ "title?": string, body: string, "icon?": string })), show: bool }),
 });
+
+/** The analytics switch as this computer has it (`kuvo/analytics`): `enabled` as you set it for all
+ * your computers (on unless you turned it off); whether this computer sends now (`sending`, false
+ * where `why` says: `doNotTrack` or `ci` set where it runs, a `development` build, or a switch it
+ * can't read, `unreadable`); `setupWide`, false while the switch is this computer's alone (outside a
+ * setup, or before the setup's value reaches it); and `log`, the file of what it sent. */
+export const ANALYTICS = object({
+  enabled: bool, sending: bool, "why?": words("doNotTrack", "ci", "development", "unreadable"), setupWide: bool, log: string,
+});
+/** What this computer sent in the last 7 days, oldest first: each event as it went. */
+export const ANALYTICS_SENT = object({ events: list(object({ at: number, name: string, properties: map(any) })) });
 
 /** Whether you've had the first run with this box, as `POST kuvo/setup/welcomed` left it. */
 export const WELCOMED = object({ welcomed: bool });
@@ -697,6 +708,14 @@ export const BOX_ROUTES: RouteShape[] = [
   { route: "GET kuvo/setup/ready", feature: "setup.ready", answers: { 200: SETUP_READY } },
   // Set whether you've had the first run with this box (`false`: have it again).
   { route: "POST kuvo/setup/welcomed", feature: "setup.welcomed", answers: { 200: WELCOMED, 400: object({ message: string }) } },
+  // The analytics switch, and whether this computer sends (docs/telemetry.md lists what).
+  { route: "GET kuvo/analytics", feature: "analytics", answers: { 200: ANALYTICS } },
+  // Turn analytics on or off for all your computers; off sends one last event, then nothing.
+  { route: "PUT kuvo/analytics", feature: "analytics", body: object({ enabled: bool }), answers: { 200: ANALYTICS, 400: object({ message: string }) } },
+  // What this computer sent lately.
+  { route: "GET kuvo/analytics/sent", feature: "analytics", answers: { 200: ANALYTICS_SENT } },
+  // The app's own events, sent from here; only the app's events on the published list are taken.
+  { route: "POST kuvo/analytics/events", feature: "analytics", body: object({ events: list(object({ name: string, properties: map(any) })) }), answers: { 202: object({ taken: number }), 400: object({ message: string }) } },
   // The Help menu's links and What's New, as this computer's release has them.
   { route: "GET kuvo/help", feature: "help", answers: { 200: HELP } },
   // What's New was shown for this version: it doesn't show again by itself.

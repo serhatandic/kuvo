@@ -41,4 +41,35 @@ limits. That costs us some noise in the totals, never anyone's data. The server 
 
 ## In the box
 
-<!-- Filled in with the pipeline. -->
+- **The list** is `kuvo_telemetry::catalog`: an enum of events whose properties are typed
+  (fixed word lists, capped numbers, registrable domains, Kuvo's own IDs). `catalog::check` runs
+  on every event before it's kept, from the box or the app, so nothing unlisted can go; a test
+  holds `docs/telemetry.md` to the list (`KUVO_TEST_WRITE_TELEMETRY_DOC=1` rewrites it).
+- **Words into the list:** `kuvo_telemetry::classify` turns what the box knows (an error's kind,
+  status and text, a tool's name, a provider's id, an integration's name) into a listed word,
+  here; the input never leaves. A turn's model goes by its name on the box's price list (the
+  same pricing as usage and insights), priced there, else `other`.
+- **Where events start:** each computer records its own work through `kuvo_telemetry::record`,
+  the process's one hook (like its log), whether or not an app is open. Turns, tools, limits,
+  crashes, compaction and asks are gathered in `kuvo_agents` for every agent alike
+  (`turn_facts.rs`, fed from the turn runtime); the app's own events come through
+  `POST kuvo/analytics/events`, which takes only the app's events on the list.
+- **The switch** is the setup's (`setupAnalytics`: on or off, and the setup's random ID), kept
+  the way the time zone is. Any computer can change it: a member passes the change to the main
+  computer as a forwarded act. A computer whose release doesn't read the kind (it doesn't
+  advertise `analytics`) is sent the replica without it, since a released one drops a whole
+  replica holding a kind it doesn't know; readers here skip kinds they don't know. Until the
+  setup's value reaches a computer, its own switch (`run/analytics/switch.json`) holds; turning
+  it off always works there first. Missing is on; unreadable is off.
+- **Sending:** one task. Events wait in memory for 3 minutes (or until 100 are waiting) and go
+  in one batch; failures and crashes also wait on disk (`run/analytics/queue.jsonl`: 1,000
+  events or 1 MiB, 7 days), backing off from 1 second to 5 minutes. At shutdown, what waits gets
+  3 seconds. Only 200 and 202 count as sent. What went is appended to `run/analytics/sent.log`
+  (a week, at most 1 MiB).
+- **Idle:** no timer runs while nothing waits, except the day's summary. Memory and processor
+  use are sampled only when the sender is awake anyway, at most every 10 minutes. The stall
+  watch ticks four times a second only while an agent's turn runs.
+- **Crashes:** a panic marks `run/analytics/crashed` and records `system_crashed` with the
+  version and commit, never the message; a run that didn't end cleanly says so next start.
+- **Updates:** the keeper runs apart, so the resident reads its record (`run/update.json`,
+  `run/update-cannot`) at start and says what's new since it last did.
