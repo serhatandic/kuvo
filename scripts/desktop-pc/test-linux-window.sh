@@ -2,7 +2,7 @@
 # Smoke the installed app on a Linux display, in an already prepared, disposable home.
 # The screenshot is only the window belonging to the process we start, not the desktop.
 set -euo pipefail
-[[ $# == 2 ]] || { echo 'Usage: test-linux-window.sh installed-app screenshot.png' >&2; exit 2; }
+[[ $# == 1 || $# == 2 ]] || { echo 'Usage: test-linux-window.sh installed-app [screenshot.png]' >&2; exit 2; }
 [[ $(uname -s) == Linux && -n "${DISPLAY:-}" ]]
 account_home=$(getent passwd "$(id -un)" | cut -d: -f6)
 [[ -n "$account_home" && -d "$HOME" && $(realpath "$HOME") != "$(realpath "$account_home")" ]] || {
@@ -30,12 +30,15 @@ while (( SECONDS < deadline )); do
     sleep .1
 done
 [[ -n "$window" ]] || { cat "$log"; echo 'Kuvo never opened a visible window on this display.' >&2; exit 1; }
+printf 'Kuvo opened a mapped X11 window (pid %s).\n' "$pid"
+# Some display servers expose a window but only their compositor can capture its pixels.
+# The mapping check above is independent of whether XGetImage can read a painted frame.
+(( $# == 2 )) || exit 0
 # The X server mapped the window; give the renderer a bounded wait for actual contents.
 frame_deadline=$((SECONDS + 20))
 while :; do
-    import -window "$window" "$2"
-    if identify -format '%[fx:standard_deviation]' "$2" | awk '{exit !($1 > 0.005)}'; then break; fi
-    (( SECONDS < frame_deadline )) || { echo 'The window did not paint a frame.' >&2; exit 1; }
+    if import -window "$window" "$2" 2> "$log.screenshot" && identify -format '%[fx:standard_deviation]' "$2" | awk '{exit !($1 > 0.005)}'; then break; fi
+    (( SECONDS < frame_deadline )) || { cat "$log.screenshot" >&2; echo 'Could not capture a painted frame.' >&2; exit 1; }
     sleep .2
 done
-printf 'Kuvo opened a window (pid %s).\n' "$pid"
+printf 'Captured a painted frame.\n'
