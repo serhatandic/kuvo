@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A computer still joining or finishing its update shows in Your Computers as a normal row with one quiet line saying why ("lokum is busy, trying again in 4 minutes") and a small Try Again; it goes by itself once the computer is in.
 - A picture pasted into a conversation can be kept with a Work Queue item. A file that can't be kept is named by its file name, not its full path.
 - A coding agent's turn under way, or waiting on your answer, carries on through Kuvo's later updates on every computer, Macs and Linux included.
 - Computers on the last beta update all the way to the new version in the same update, with nothing to press, including one that was off and comes back.

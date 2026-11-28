@@ -1125,7 +1125,7 @@ fn joining(
     use kuvo_protocol::routes::types::{
         GetKuvoComputersStatus200ComputersItemJoining as Joining,
         GetKuvoComputersStatus200ComputersItemJoiningReason2 as Reason,
-        GetKuvoComputersStatus200ComputersItemJoiningState as State,
+        GetKuvoComputersStatus200ComputersItemJoiningState3 as State,
     };
     let Ok(Some(record)) = files.read::<serde_json::Map<String, Value>>("run/released-machines.json") else {
         return Vec::new();
@@ -1136,7 +1136,9 @@ fn joining(
         .map(|(id, waits)| {
             let reason = if waits["code"] == "busy" { Reason::Busy } else { Reason::Failed };
             let since = waits["since"].as_i64().unwrap_or_default();
-            (id, Joining { reason, since: since.into(), state: State::Waiting })
+            let tries = waits["tries"].as_i64().map(Into::into);
+            let next = waits["next"].as_i64().map(Into::into);
+            (id, Joining { reason, since: since.into(), state: State::Waiting, tries, next })
         })
         .collect()
 }
