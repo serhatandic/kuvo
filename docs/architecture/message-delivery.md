@@ -102,6 +102,12 @@ Rule 2, for one computer at a time. The merged lists come later and ride the sam
 **Also built.**
 
 - An event topic whose source says nothing at all for a minute is opened again by the box, with a gap. A stalled engine stream never freezes a conversation.
+- Edit changes a waiting message in place (`queue.edit`, #5107), keeping its id and place. The
+  edit names the revision it opened, and where the message waits decides it between deliveries,
+  so it goes once. A draft whose delivery answer was lost is never handed back from the outbox
+  while its conversation's queue has it: that was how an edited message went twice.
+- A message sent while the agent works stays in the conversation, with one quiet line, until the
+  agent has it (#5060). The queue over the composer holds what waits for the run.
 - A queued message still on its way keeps Steer, Send Now, Edit and Remove. `DELETE …/queue/<id>?arriving=1` takes it out as it arrives (`409`, asked again), or says it went to the agent already (`404 delivered`).
 
 **Next, on the same line.**
