@@ -875,6 +875,20 @@ impl StandIn {
         }
     }
 
+    /// A machine still joining, listed beside its computers: `state` `starting`, `waiting` or
+    /// `trying`, why (`busy` or `failed`), in the box's words.
+    pub fn machine_joining(&self, name: &str, state: &str, reason: &str) {
+        let row = areas::joining(name, state, reason);
+        let mut state = self.state();
+        state.areas.joining.retain(|each| each["name"] != json!(name));
+        state.areas.joining.push(row);
+    }
+
+    /// A machine that was joining is in now: no longer listed as joining.
+    pub fn machine_joined(&self, name: &str) {
+        self.state().areas.joining.retain(|each| each["name"] != json!(name));
+    }
+
     /// Its list of computers has this computer alone.
     pub fn computers_alone(&self) {
         self.state().areas.computers_alone = true;

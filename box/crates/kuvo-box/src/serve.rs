@@ -22,7 +22,7 @@ use kuvo_peers::{
 use kuvo_protocol::{
     gate::compatibility,
     json::{Null, Nullable},
-    routes::{get_kuvo_info as info, types::GetKuvoInfoStatus200MacEngineState3 as EngineState},
+    routes::{get_kuvo_info as info, types::GetKuvoInfoStatus200MacEngineState2 as EngineState},
 };
 use kuvo_server::{
     Access, LineTiming, LocalOrigin, Registry, Resident, RouteReply, Transport,

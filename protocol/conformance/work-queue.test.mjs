@@ -5118,6 +5118,42 @@ test("a surrounding project folder does not make the computer's bookkeeping an a
   assert.deepEqual((await ask("GET", "kuvo/work-queue?owner=all&glance=1")).json.items, []);
 });
 
+test("a picture pasted into a conversation is kept with an item; a file outside its places is refused in plain words", {
+  timeout: 45000, skip: boxBinary().typescript && "The frozen TypeScript box refuses the conversation's own pasted pictures (#807).",
+}, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const studio = await computer("Studio");
+  const project = path.join(studio.home, "..", "pasted-project");
+  const session = { id: "ses_PastedPicture", title: "Pasted", location: { directory: project }, time: { created: 1, updated: 2 } };
+  seedSessions(studio, session);
+  write(path.join(project, "README.md"), "Project.");
+  // Where Kuvo keeps what's pasted into a conversation: its own folder for that conversation.
+  const pasted = path.join(studio.home, "attachments", session.id, "screenshot.png");
+  write(pasted, "PICTURE");
+  const another = path.join(studio.home, "attachments", "ses_SomeoneElse", "theirs.png");
+  write(another, "THEIRS");
+  const ask = studio.connect(await studio.start().ready());
+  const tool = async args => {
+    await studio.agents.holdTurn(session.id, { name: "queue_add", args });
+    const answer = await ask("POST", "kuvo/work-queue/tools", { name: "queue_add", arguments: args, session: session.id });
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json;
+  };
+  const added = await tool({ title: "With the screenshot", files: [pasted] });
+  assert.equal(added.isError, false, added.text);
+  const items = (await ask("GET", "kuvo/work-queue?owner=all&glance=1")).json.items;
+  const id = items.find(row => row.title === "With the screenshot").id;
+  assert.equal((await ask("GET", `kuvo/work-queue/items/${id}/files/screenshot.png`)).text, "PICTURE");
+  // Another conversation's pictures, and Kuvo's own files, stay out: said by the file's name, never its path.
+  for (const outside of [another, path.join(studio.home, "run", "fixture-bookkeeping.json")]) {
+    write(outside, "{}");
+    const refused = await tool({ title: "Not this", files: [outside] });
+    assert.equal(refused.isError, true, refused.text);
+    assert.match(refused.text, new RegExp(`^${path.basename(outside).replace(".", "\\.")} isn't in this conversation's folder, its project, the pictures pasted into it or a temporary folder`), refused.text);
+    assert.ok(!refused.text.includes(path.dirname(outside)), refused.text);
+  }
+});
+
 test("completing a GitHub device sign-in refreshes the located account connection", { timeout: 45000 }, async t => {
   const { computer } = await bench(t);
   let fixture;

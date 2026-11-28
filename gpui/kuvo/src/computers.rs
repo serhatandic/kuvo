@@ -32,6 +32,8 @@ use crate::areas::{Reading, reading};
 use crate::settings::page::{ConfirmIds, confirm_card, sheet};
 use crate::workspace::{HeldUpdate, UpdateDoes, behind_words, held_words};
 
+#[path = "computers_joining.rs"]
+mod joining;
 #[path = "computers_manage.rs"]
 mod manage;
 use manage::{Role, Sheet};
@@ -185,6 +187,8 @@ enum What {
     /// Update Now for the setup's release (`POST kuvo/update/retry`), asked of that computer's own
     /// box.
     FleetRetry,
+    /// Try Again on a machine still joining (by its name): its next try at once.
+    JoiningRetry,
 }
 
 impl What {
@@ -203,6 +207,7 @@ impl What {
             What::AddMachine => "action-add",
             What::Offer => "action-offer",
             What::FleetRetry => "fleet-update",
+            What::JoiningRetry => "joining-retry",
         }
     }
 }
@@ -212,6 +217,8 @@ pub struct ComputersView {
     /// Run against a live box (off this thread), else at once (tests and shots).
     live: bool,
     computers: Reading<Vec<Computer>>,
+    /// Machines still joining, as the box listed them beside your computers.
+    joining: Vec<Computer>,
     /// What the box says about this app's pairing.
     pairing: Option<Item>,
     /// The actions under way, by computer and row: their words meanwhile, and the work.
@@ -284,6 +291,7 @@ impl ComputersView {
             client,
             live,
             computers: Reading::NotYet,
+            joining: Vec::new(),
             pairing: None,
             busy: HashMap::new(),
             problem: None,
@@ -635,6 +643,14 @@ impl ComputersView {
         }
     }
 
+    /// Machines still joining, drawn after your computers until they're in.
+    pub fn set_joining(&mut self, joining: Vec<Computer>, cx: &mut Context<Self>) {
+        if self.joining != joining {
+            self.joining = joining;
+            self.rebuild(cx);
+        }
+    }
+
     pub fn set_this_box(&mut self, name: &str, kind: &str, cx: &mut Context<Self>) {
         if self.this_box != name || self.this_kind != kind {
             self.this_box = name.to_owned();
@@ -727,8 +743,8 @@ impl ComputersView {
             items.push(roles);
             items.push(Item::Group("Computers & updates".into()));
         }
-        let count = yours.len();
-        items.extend(yours.into_iter().enumerate().map(|(ix, computer)| {
+        let count = yours.len() + self.joining.len();
+        items.extend(yours.into_iter().chain(self.joining.iter().cloned()).enumerate().map(|(ix, computer)| {
             let role = self.role_of(&computer.key);
             Item::Row { computer: Box::new(computer), role, first: ix == 0, last: ix + 1 == count }
         }));
@@ -923,6 +939,7 @@ impl ComputersView {
             What::UpdateHere => ("Updating…", Box::new(|client| client.update_here())),
             What::PairAgain => return cx.emit(ComputersEvent::PairAgain),
             What::AddMachine => return,
+            What::JoiningRetry => ("Trying again…", Box::new(move |client| client.retry_joining(&act.key))),
             // Asked of the box that lists your computers, which passes it on to that one.
             What::FleetRetry => {
                 let computer = if act.key == self.this().key || act.key.is_empty() { Some(self.this()) } else { self.other(&act.key) };
@@ -1280,6 +1297,9 @@ impl ComputersView {
     /// A computer among all of them: how it stands, its system, the Kuvo it has, what's at
     /// work there; it opens its page.
     fn row(&mut self, computer: &Computer, role: Option<Role>, first: bool, last: bool, cx: &mut Context<Self>) -> AnyElement {
+        if computer.joining.is_some() {
+            return self.joining_row(computer, first, last, cx);
+        }
         let c = cx.theme().colors.clone();
         let key = if computer.here { "this".to_owned() } else { format!("computer:{}", computer.key) };
         let id = if computer.here { "this".to_owned() } else { computer.key.clone() };
@@ -1339,6 +1359,42 @@ impl ComputersView {
                 div().debug_selector(move || selector).flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(version)
             }))
             .child(Icon::new(IconName::ChevronRight).color(c.icon))
+            .into_any_element()
+    }
+
+    /// A machine still joining: its name and what it is, the box's line under it (a spinner while
+    /// it's at it, a clock while it waits), and Try Again while it waits. It has no page yet.
+    fn joining_row(&mut self, machine: &Computer, first: bool, last: bool, cx: &mut Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let id = machine.name.clone();
+        let busy = self.busy.contains_key(&(id.clone(), What::JoiningRetry.row()));
+        let retry = machine.joining_waits().then(|| {
+            let act = Manage { what: What::JoiningRetry, key: id.clone(), confirm: None, does: None };
+            joining::retry_button(&id, busy, cx.listener(move |this, _, _, cx| this.manage(act.clone(), cx)))
+        });
+        let what = machine.system.clone().unwrap_or_else(|| "Machine".into());
+        let line = machine.detail.clone().unwrap_or_else(|| machine.title.clone());
+        card_row(format!("computers-joining-{id}"), first, last, cx)
+            .child(quiet_tile(machine, px(32.), cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(space::S0_5)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::S2)
+                            .min_w_0()
+                            .child(div().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(machine.name.clone()))
+                            .child(div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(what)),
+                    )
+                    .child(joining::status_line(&id, line, machine.joining_waits() && !busy, cx)),
+            )
+            .children(retry)
             .into_any_element()
     }
 
@@ -1598,6 +1654,26 @@ pub fn reach_color(computer: &Computer, cx: &App) -> Option<Hsla> {
         "away" => c.danger,
         _ => c.text_faint,
     })
+}
+
+/// A machine's tile with a calm neutral dot (no alarm colours), while it's still joining.
+pub fn quiet_tile(computer: &Computer, size: gpui::Pixels, cx: &App) -> AnyElement {
+    let c = &cx.theme().colors;
+    let dot = (size * 0.32).min(px(12.));
+    div()
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(size)
+        .rounded(radius::NAV)
+        .bg(c.sunken)
+        .border_1()
+        .border_color(c.border)
+        .child(Icon::new(if computer.is_mac() { IconName::Computer } else { IconName::Terminal }).size(if size > px(40.) { IconSize::Card } else { IconSize::Nav }).color(c.icon))
+        .child(div().absolute().bottom(px(-2.)).right(px(-2.)).size(dot).rounded(radius::PILL).border_2().border_color(c.surface).bg(c.border_strong))
+        .into_any_element()
 }
 
 /// A computer's tile: a Mac or a machine, with a dot for how it stands.
