@@ -110,6 +110,34 @@ impl Running {
                 .any(|each| since(each.since, each.order.as_ref()))
     }
 
+    /// What `session` left running now, as its coding agent says, that still counts; none for
+    /// nothing.
+    pub async fn left_by(engine: &kuvo_engine::BotEngine, session: &str) -> Option<Running> {
+        let work = engine.left_running(session).await?;
+        let work: Running = serde_json::from_value(work).ok()?;
+        work.counting(super::told::now())
+    }
+
+    /// It in words, a part each: "`cargo build`", "1 subagent", "2 background tasks".
+    pub fn words(&self) -> Vec<String> {
+        let mut words: Vec<String> = self
+            .commands
+            .iter()
+            .map(|each| {
+                let first = each.command.lines().next().unwrap_or_default();
+                format!("`{}`", first.chars().take(80).collect::<String>())
+            })
+            .collect();
+        let counted = |count: usize, one: &str, more: &str| match count {
+            0 => None,
+            1 => Some(format!("1 {one}")),
+            count => Some(format!("{count} {more}")),
+        };
+        words.extend(counted(self.subagents.len(), "subagent", "subagents"));
+        words.extend(counted(self.tasks.len(), "background task", "background tasks"));
+        words
+    }
+
     /// The services among it, in words: "`npm run dev` on :5173".
     pub fn services_words(&self) -> Vec<String> {
         let services = self

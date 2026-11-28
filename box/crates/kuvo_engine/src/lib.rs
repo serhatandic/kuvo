@@ -98,7 +98,8 @@ pub use session_move::{
     AgentMove, LetterDelivery, LetterPrompt, LetterText, LetterTiming, MoveEngineError,
 };
 pub use start_session::{
-    ParentLead, Permission as SessionPermission, RemoteLead, StartSteps, session_note,
+    ParentLead, Permission as SessionPermission, RemoteLead, StartSteps, asks_with_its_tool,
+    session_note,
 };
 pub use transcript::{TranscriptError, TranscriptScope, folded};
 pub use waiting::PeerWaiting;

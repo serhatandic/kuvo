@@ -39,6 +39,7 @@ pub struct Carried {
 
 /// What the bundle around `executable` carries (`<bundle>/Contents/MacOS/<executable>`); none for
 /// a program that isn't in a bundle, or a bundle with no ID or no release in it.
+#[cfg(not(windows))]
 pub fn carried(executable: &Path) -> Option<Carried> {
     let contents = executable.parent().filter(|folder| folder.file_name().is_some_and(|name| name == "MacOS"))?.parent()?;
     let bundle = contents.parent()?;
@@ -55,6 +56,20 @@ pub fn carried(executable: &Path) -> Option<Carried> {
     Some(Carried { bundle: bundle.to_owned(), id, release, installer, keys })
 }
 
+/// What the app's folder carries on Windows: the release in `box-release` beside its program,
+/// with the box's own program (`kuvo-box.exe`, which installs it) and its signed `boxes.json`.
+/// There's no bundle ID: the app that carries a release is Kuvo itself.
+#[cfg(windows)]
+pub fn carried(executable: &Path) -> Option<Carried> {
+    let folder = executable.parent()?;
+    let release = folder.join("box-release");
+    let installer = release.join("kuvo-box.exe");
+    if !installer.is_file() || !release.join("boxes.json").is_file() {
+        return None;
+    }
+    Some(Carried { bundle: folder.to_owned(), id: REAL_APP.to_owned(), release, installer, keys: None })
+}
+
 /// Whose folders a build keeps to: the box's home (a folder's name in your home folder) and the
 /// bundle ID its own things are named by (its folder in Application Support, its Keychain item).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +83,7 @@ pub struct Names {
 /// attaches), keep to the real ones. A copy of the app (a bundle with another ID) keeps to its
 /// own ID and the root it was given (`demo_root`); given none, or one that isn't its own, it has
 /// nothing: it never reads the real Kuvo's password, Keychain item or folders.
+#[cfg(not(windows))]
 pub fn names_for(executable: &Path, demo_root: Option<&str>, home: &Path) -> Option<Names> {
     let real = || Names { root: REAL_ROOT.to_owned(), app_id: REAL_APP.to_owned() };
     let Some(contents) = executable.parent().filter(|folder| folder.file_name().is_some_and(|name| name == "MacOS")).and_then(Path::parent).filter(|contents| contents.file_name().is_some_and(|name| name == "Contents") && contents.parent().is_some_and(|bundle| bundle.extension().is_some_and(|extension| extension == "app"))) else {
@@ -79,6 +95,13 @@ pub fn names_for(executable: &Path, demo_root: Option<&str>, home: &Path) -> Opt
         return Some(real());
     }
     demo_root.filter(|root| own_root(root, home)).map(|root| Names { root: root.to_owned(), app_id: id })
+}
+
+/// On Windows every build keeps to the real names: there's no bundle ID to tell a copy by, and a
+/// test's Kuvo is in a home folder of its own (`USERPROFILE`).
+#[cfg(windows)]
+pub fn names_for(_executable: &Path, _demo_root: Option<&str>, _home: &Path) -> Option<Names> {
+    Some(Names { root: REAL_ROOT.to_owned(), app_id: REAL_APP.to_owned() })
 }
 
 /// Whether `root` can be a copy's own home in `home`: a plain folder's name that isn't the real
@@ -104,6 +127,7 @@ fn own_root(root: &str, home: &Path) -> bool {
 
 /// The ID of the bundle whose Info.plist is at `plist`: read as XML, and where it's written the
 /// binary way, asked of macOS's own `plutil` (as the box's installer reads it).
+#[cfg(not(windows))]
 fn bundle_id_at(plist: &Path) -> Option<String> {
     if let Some(id) = std::fs::read_to_string(plist).ok().and_then(|text| bundle_id(&text)) {
         return Some(id);
@@ -117,6 +141,7 @@ fn bundle_id_at(plist: &Path) -> Option<String> {
 }
 
 /// `CFBundleIdentifier` in an Info.plist written as XML (as every build of ours writes it).
+#[cfg(not(windows))]
 fn bundle_id(plist: &str) -> Option<String> {
     let after = &plist[plist.find("<key>CFBundleIdentifier</key>")? + "<key>CFBundleIdentifier</key>".len()..];
     let value = &after[after.find("<string>")? + "<string>".len()..];
@@ -133,6 +158,7 @@ pub struct OnlyAttaches(pub String);
 pub struct Installer {
     carried: Carried,
     root: String,
+    #[cfg_attr(windows, allow(dead_code))]
     shell: PathBuf,
 }
 
@@ -309,16 +335,13 @@ impl Installer {
 
     /// Runs one verb to its end, handing each step on as it's said.
     pub fn run(&self, verb: Verb, on: &mut dyn FnMut(Progress)) -> Ran {
-        let mut command = Command::new(&self.shell);
-        command.arg(&self.carried.installer).arg(verb.word());
-        command.arg("--app").arg(&self.carried.bundle);
-        if self.root != REAL_ROOT {
-            command.arg("--root").arg(&self.root);
-        }
+        let mut command = self.command(verb);
         // Nothing this app was started with reaches the box's own commands (the script drops them
-        // too): a shell's, an older app's.
+        // too): a shell's, an older app's. (Windows: but a test's switches, which the box takes only
+        // in a test's home, as the script keeps them.)
         for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().starts_with("KUVO_") {
+            let name_said = name.to_string_lossy();
+            if name_said.starts_with("KUVO_") && !(cfg!(windows) && name_said.starts_with("KUVO_TEST_")) {
                 command.env_remove(name);
             }
         }
@@ -376,6 +399,31 @@ impl Installer {
                 (None, None) => "Its installer was stopped before it answered.".into(),
             }),
         }
+    }
+
+    /// `kuvo-install <verb> --app <bundle> [--root <name>]`, run by the shell.
+    #[cfg(not(windows))]
+    fn command(&self, verb: Verb) -> Command {
+        let mut command = Command::new(&self.shell);
+        command.arg(&self.carried.installer).arg(verb.word());
+        command.arg("--app").arg(&self.carried.bundle);
+        if self.root != REAL_ROOT {
+            command.arg("--root").arg(&self.root);
+        }
+        command
+    }
+
+    /// Windows has no installer script: the box's own program installs from the release beside
+    /// it (`kuvo-box.exe install-windows <verb> <release> <root>`), and never shows a console.
+    #[cfg(windows)]
+    fn command(&self, verb: Verb) -> Command {
+        use std::os::windows::process::CommandExt as _;
+        /// `CREATE_NO_WINDOW`.
+        const NO_WINDOW: u32 = 0x0800_0000;
+        let mut command = Command::new(&self.carried.installer);
+        command.arg("install-windows").arg(verb.word()).arg(&self.carried.release).arg(&self.root);
+        command.creation_flags(NO_WINDOW);
+        command
     }
 
     /// Sets Kuvo up anew on a computer whose last setup was wiped, as you chose from its offer
@@ -463,6 +511,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(not(windows))]
     fn a_bundle_s_id_is_read_from_its_plist() {
         let plist = "<plist><dict>\n<key>CFBundleExecutable</key><string>kuvo</string>\n<key>CFBundleIdentifier</key>\n\t<string>run.kuvo.code</string></dict></plist>";
         assert_eq!(bundle_id(plist).as_deref(), Some("run.kuvo.code"));

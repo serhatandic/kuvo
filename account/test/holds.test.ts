@@ -1,146 +1,180 @@
-import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
-import { recordSale } from "../src/sales.ts";
-import { admin, call, hold, minuteCron, overview, setCapacity, signIn } from "./http.ts";
-import { clock, depsFor } from "./worker.ts";
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  ADMIN_EMAIL,
+  accounts,
+  admin,
+  buy,
+  call,
+  clock,
+  creem,
+  db,
+  deliver,
+  HOUR,
+  hold,
+  mail,
+  matches,
+  MINUTE,
+  minuteJob,
+  overview,
+  paid,
+  setCapacity,
+  signIn,
+  useService,
+} from "./http.ts";
 
-const MINUTE = 60_000;
-const sell = (holdId: string) => recordSale(depsFor(env), holdId);
-
-async function accounts(count: number): Promise<string[]> {
-  const tokens: string[] = [];
-  for (let i = 0; i < count; i++) tokens.push(await signIn(`buyer${i}@example.com`));
-  return tokens;
-}
+useService();
 
 async function available(): Promise<Record<string, boolean>> {
   const answer = await call("GET", "/v1/availability");
   return Object.fromEntries(answer.json.plans.map((p: any) => [p.id, p.available]));
 }
 
+const UNITS: Record<string, number> = { starter: 1, pro: 2, max: 4 };
+
 describe("capacity holds", () => {
   it("availability lists the plans with their prices", async () => {
     await setCapacity(4);
     const answer = await call("GET", "/v1/availability");
-    expect(answer.json).toEqual({
+    assert.deepEqual(answer.json, {
       sales: "open",
       plans: [
-        { id: "starter", name: "Starter", units: 1, currency: "USD", monthlyCents: 1900, yearlyCents: 19000, available: true },
-        { id: "pro", name: "Pro", units: 2, currency: "USD", monthlyCents: 4900, yearlyCents: 49000, available: true },
-        { id: "max", name: "Max", units: 4, currency: "USD", monthlyCents: 9900, yearlyCents: 99000, available: true },
+        { id: "starter", name: "Starter", units: 1, currency: "USD", monthlyCents: 1900, yearlyCents: 19000, available: true, includesLicence: false },
+        { id: "pro", name: "Pro", units: 2, currency: "USD", monthlyCents: 4900, yearlyCents: 49000, available: true, includesLicence: true },
+        { id: "max", name: "Max", units: 4, currency: "USD", monthlyCents: 9900, yearlyCents: 99000, available: true, includesLicence: true },
       ],
+      licence: { name: "Work licence", currency: "USD", monthlyCents: 1200, yearlyCents: 12000 },
     });
   });
 
-  it.each([
+  for (const { capacity, plans } of [
     { capacity: 7, plans: ["pro"] },
     { capacity: 9, plans: ["starter", "pro", "max"] },
     { capacity: 1, plans: ["max", "pro", "starter"] },
-  ])("holds never exceed capacity in parallel (capacity $capacity, plans $plans)", async ({ capacity, plans }) => {
-    await setCapacity(capacity);
-    const tokens = await accounts(15);
-    const answers = await Promise.all(tokens.map((t, i) => hold(t, plans[i % plans.length]!)));
+  ]) {
+    it(`holds never exceed capacity in parallel (capacity ${capacity}, plans ${plans})`, async () => {
+      await setCapacity(capacity);
+      const tokens = await accounts(15);
+      const answers = await Promise.all(tokens.map((t, i) => hold(t, plans[i % plans.length]!)));
 
-    const UNITS = { starter: 1, pro: 2, max: 4 } as Record<string, number>;
-    const asked = answers.map((answer, i) => ({ answer, units: UNITS[plans[i % plans.length]!]! }));
-    const taken = asked.filter((a) => a.answer.status === 201);
-    const units = taken.reduce((sum, a) => sum + a.units, 0);
-    expect(units).toBeLessThanOrEqual(capacity);
-    expect(taken.length).toBeGreaterThan(0);
-    // Every refusal was sold out, and right: what it asked for no longer fit.
-    for (const refused of asked.filter((a) => a.answer.status !== 201)) {
-      expect(refused.answer.json.error).toBe("sold_out");
-      expect(capacity - units).toBeLessThan(refused.units);
-    }
-    const numbers = await overview();
-    expect(numbers.heldUnits).toBe(units);
-    expect(numbers.usedUnits).toBeLessThanOrEqual(capacity);
-  });
+      const asked = answers.map((answer, i) => ({ answer, units: UNITS[plans[i % plans.length]!]! }));
+      const taken = asked.filter((a) => a.answer.status === 201);
+      const units = taken.reduce((sum, a) => sum + a.units, 0);
+      assert.ok(units <= capacity, `${units} units held under capacity ${capacity}`);
+      assert.ok(taken.length > 0);
+      // Every refusal was sold out, and right: what it asked for no longer fit.
+      for (const refused of asked.filter((a) => a.answer.status !== 201)) {
+        assert.equal(refused.answer.json.error, "sold_out");
+        assert.ok(capacity - units < refused.units);
+      }
+      const numbers = await overview();
+      assert.equal(numbers.heldUnits, units);
+      assert.ok(numbers.usedUnits <= capacity);
+      // Each hold opened its own Creem checkout, the hold's id as its request_id and in its metadata.
+      for (const { answer } of taken) {
+        const checkout = creem().checkouts.get(answer.json.checkoutUrl.split("/").pop());
+        assert.equal(checkout?.requestId, answer.json.id);
+        assert.equal(checkout?.metadata.kuvoHoldId, answer.json.id);
+      }
+    });
+  }
 
   it("a hold released on cancel frees its units at once", async () => {
     await setCapacity(2);
     const [ana, ben] = await accounts(2);
     const held = await hold(ana!, "pro");
-    expect(held.status).toBe(201);
-    expect((await hold(ben!, "starter")).json.error).toBe("sold_out");
+    assert.equal(held.status, 201);
+    assert.equal((await hold(ben!, "starter")).json.error, "sold_out");
 
-    expect((await call("DELETE", `/v1/holds/${held.json.id}`, { token: ben })).status).toBe(404);
-    expect((await call("DELETE", `/v1/holds/${held.json.id}`, { token: ana })).status).toBe(204);
-    expect((await call("DELETE", `/v1/holds/${held.json.id}`, { token: ana })).json.error).toBe("hold_ended");
-    expect((await hold(ben!, "pro")).status).toBe(201);
+    assert.equal((await call("DELETE", `/v1/holds/${held.json.id}`, { token: ben })).status, 404);
+    assert.equal((await call("DELETE", `/v1/holds/${held.json.id}`, { token: ana })).status, 204);
+    assert.equal((await call("DELETE", `/v1/holds/${held.json.id}`, { token: ana })).json.error, "hold_ended");
+    assert.equal((await hold(ben!, "pro")).status, 201);
   });
 
   it("a hold released on expiry after 60 minutes", async () => {
     await setCapacity(2);
     const [ana, ben] = await accounts(2);
     const held = await hold(ana!, "pro");
-    expect(held.json.expiresAt).toBe(new Date(clock.now() + 60 * MINUTE).toISOString());
+    assert.equal(held.json.expiresAt, new Date(clock.now() + 60 * MINUTE).toISOString());
     clock.advance(60 * MINUTE - 1);
-    expect(await available()).toMatchObject({ starter: false });
+    matches(await available(), { starter: false });
     clock.advance(1);
-    expect(await available()).toMatchObject({ starter: true, pro: true });
-    await minuteCron();
-    const row = await env.DB.prepare("SELECT state FROM holds WHERE id = ?1").bind(held.json.id).first("state");
-    expect(row).toBe("expired");
-    expect((await hold(ben!, "pro")).status).toBe(201);
+    matches(await available(), { starter: true, pro: true });
+    await minuteJob();
+    assert.equal(db().get<{ state: string }>("SELECT state FROM holds WHERE id = ?1", held.json.id)?.state, "expired");
+    assert.equal((await hold(ben!, "pro")).status, 201);
+  });
+
+  it("a hold whose checkout Creem can't open is let go at once", async () => {
+    await setCapacity(2);
+    const [ana] = await accounts(1);
+    creem().failing = true;
+    const refused = await hold(ana!, "pro");
+    assert.equal(refused.status, 503);
+    assert.equal(refused.json.error, "payments_unavailable");
+    creem().failing = false;
+    matches(await overview(), { heldUnits: 0, freeUnits: 2 });
+    assert.equal((await hold(ana!, "pro")).status, 201);
   });
 
   it("sold out turning holds away while existing sales are unaffected", async () => {
     await setCapacity(4);
     const [ana, ben, cat, dan] = await accounts(4);
-    const anaHold = await hold(ana!, "pro");
-    await sell(anaHold.json.id);
+    await buy(ana!, "pro");
     const benHold = await hold(ben!, "starter");
 
     // Capacity drops under what's sold: new holds are turned away...
     await setCapacity(2);
-    expect((await hold(cat!, "starter")).json.error).toBe("sold_out");
-    expect(await available()).toEqual({ starter: false, pro: false, max: false });
+    assert.equal((await hold(cat!, "starter")).json.error, "sold_out");
+    assert.deepEqual(await available(), { starter: false, pro: false, max: false });
     // ...while the open hold still becomes a sale, and the sold sandbox stays.
-    expect(await sell(benHold.json.id)).toEqual({ sandboxId: expect.stringMatching(/^sbx_/), overCapacity: false });
+    const benSale = await paid(ben!, benHold.json);
+    assert.match(benSale.sandboxId, /^sbx_/);
+    assert.equal(benSale.overCapacity, false);
     let numbers = await overview();
-    expect(numbers).toMatchObject({ capacityUnits: 2, liveUnits: 3, heldUnits: 0, freeUnits: 0, overCapacity: true });
-    expect(numbers.salesByPlan).toEqual({ starter: { monthly: 1, yearly: 0 }, pro: { monthly: 1, yearly: 0 }, max: { monthly: 0, yearly: 0 } });
+    matches(numbers, { capacityUnits: 2, liveUnits: 3, heldUnits: 0, freeUnits: 0, overCapacity: true });
+    assert.deepEqual(numbers.salesByPlan, { starter: { monthly: 1, yearly: 0 }, pro: { monthly: 1, yearly: 0 }, max: { monthly: 0, yearly: 0 } });
 
     // A payment that lands after its hold ran out still gets its sandbox, marked over capacity.
     await setCapacity(4);
     const danHold = await hold(dan!, "starter");
     clock.advance(61 * MINUTE);
     await setCapacity(3);
-    expect(await sell(danHold.json.id)).toMatchObject({ overCapacity: true });
-    expect(await sell(danHold.json.id)).toMatchObject({ overCapacity: true });
+    const late = await paid(dan!, danHold.json);
+    assert.equal(late.overCapacity, true);
     numbers = await overview();
-    expect(numbers).toMatchObject({ liveUnits: 4, overCapacitySales: 1 });
+    matches(numbers, { liveUnits: 4, overCapacitySales: 1 });
   });
 
   it("each account: one open hold, three an hour, three sandboxes", async () => {
     await setCapacity(40);
     const [ana] = await accounts(1);
     const first = await hold(ana!, "starter");
-    expect((await hold(ana!, "starter")).json.error).toBe("hold_open");
+    assert.equal((await hold(ana!, "starter")).json.error, "hold_open");
     await call("DELETE", `/v1/holds/${first.json.id}`, { token: ana });
     const second = await hold(ana!, "starter");
     await call("DELETE", `/v1/holds/${second.json.id}`, { token: ana });
     const third = await hold(ana!, "starter");
     await call("DELETE", `/v1/holds/${third.json.id}`, { token: ana });
     const fourth = await hold(ana!, "starter");
-    expect(fourth.status).toBe(429);
-    expect(fourth.json.error).toBe("too_many_holds");
+    assert.equal(fourth.status, 429);
+    assert.equal(fourth.json.error, "too_many_holds");
 
     for (let i = 0; i < 3; i++) {
       clock.advance(61 * MINUTE);
-      await sell((await hold(ana!, "pro", "yearly")).json.id);
+      await buy(ana!, "pro", "yearly");
     }
     clock.advance(61 * MINUTE);
-    expect((await hold(ana!, "starter")).json.error).toBe("sandbox_limit");
+    assert.equal((await hold(ana!, "starter")).json.error, "sandbox_limit");
   });
 
   it("holds need a session, a known plan and a billing period", async () => {
     await setCapacity(4);
     const [ana] = await accounts(1);
-    expect((await call("POST", "/v1/holds", { body: { plan: "pro", billing: "monthly" } })).status).toBe(401);
-    expect((await hold(ana!, "huge")).json.error).toBe("invalid_request");
-    expect((await hold(ana!, "pro", "weekly")).json.error).toBe("invalid_request");
+    assert.equal((await call("POST", "/v1/holds", { body: { plan: "pro", billing: "monthly" } })).status, 401);
+    assert.equal((await hold(ana!, "huge")).json.error, "invalid_request");
+    assert.equal((await hold(ana!, "pro", "weekly")).json.error, "invalid_request");
   });
 });
 
@@ -148,49 +182,106 @@ describe("pauses", () => {
   it("an admin pause turns holds away until it ends, and only an admin key can", async () => {
     await setCapacity(4);
     const [ana] = await accounts(1);
-    expect((await call("POST", "/v1/admin/pauses", { body: { reason: "x" } })).status).toBe(401);
-    expect((await call("GET", "/v1/admin/overview", { token: "wrong-key" })).json.error).toBe("not_admin");
+    assert.equal((await call("POST", "/v1/admin/pauses", { body: { reason: "x" } })).status, 401);
+    assert.equal((await call("GET", "/v1/admin/overview", { token: "wrong-key" })).json.error, "not_admin");
 
     const paused = await admin("POST", "/pauses", { reason: "Checking boat's bill" });
-    expect(paused.status).toBe(201);
+    assert.equal(paused.status, 201);
     const pause = paused.json.pauses[0];
-    expect(pause).toMatchObject({ kind: "admin", reason: "Checking boat's bill", endedAt: null });
-    expect((await hold(ana!, "starter")).json.error).toBe("sales_paused");
-    expect((await call("GET", "/v1/availability")).json.sales).toBe("paused");
+    matches(pause, { kind: "admin", reason: "Checking boat's bill", endedAt: null });
+    assert.equal((await hold(ana!, "starter")).json.error, "sales_paused");
+    assert.equal((await call("GET", "/v1/availability")).json.sales, "paused");
 
     const ended = await admin("POST", `/pauses/${pause.id}/end`);
-    expect(ended.json.pauses[0].endedAt).not.toBeNull();
-    expect((await admin("POST", `/pauses/${pause.id}/end`)).json.error).toBe("pause_ended");
-    expect((await hold(ana!, "starter")).status).toBe(201);
+    assert.notEqual(ended.json.pauses[0].endedAt, null);
+    assert.equal((await admin("POST", `/pauses/${pause.id}/end`)).json.error, "pause_ended");
+    assert.equal((await hold(ana!, "starter")).status, 201);
+  });
+});
+
+describe("spikes", () => {
+  const alertMails = () => mail.to(ADMIN_EMAIL).filter((m) => m.subject.includes("checkouts"));
+
+  it("a volume spike alerts the admin without pausing: more than 10 checkouts in an hour", async () => {
+    await setCapacity(40);
+    const tokens = await accounts(13);
+    // Sign-ins alone never count: 13 new accounts and no alert.
+    assert.deepEqual((await overview()).alerts, []);
+    for (const t of tokens.slice(0, 10)) assert.equal((await hold(t, "starter")).status, 201);
+    assert.deepEqual((await overview()).alerts, []);
+    assert.equal(alertMails().length, 0);
+
+    assert.equal((await hold(tokens[10]!, "starter")).status, 201);
+    const numbers = await overview();
+    matches(numbers, { pauses: [], alerts: [{ kind: "volume_spike" }] });
+    assert.equal(alertMails().length, 1);
+    assert.match(alertMails()[0]!.text, /11 checkouts and 11 new accounts/);
+    assert.match(alertMails()[0]!.text, /buyer\d+@example\.com  1 checkouts/);
+    // Sales go on, and the alert mails at most once an hour while it lasts.
+    assert.equal((await hold(tokens[11]!, "starter")).status, 201);
+    assert.equal(alertMails().length, 1);
+    clock.advance(30 * MINUTE);
+    assert.equal((await hold(tokens[12]!, "starter")).status, 201);
+    assert.equal(alertMails().length, 1);
+    assert.equal((await call("GET", "/v1/availability")).json.sales, "open");
   });
 
-  it("a signup spike pauses sales: more than 20 new accounts in an hour", async () => {
+  it("a spike refuses only the flagged IP or account", async () => {
     await setCapacity(40);
-    const tokens = await accounts(20);
-    expect((await overview()).pauses).toEqual([]);
-    await signIn("one-too-many@example.com");
-    const { pauses } = await overview();
-    expect(pauses).toMatchObject([{ kind: "signup_spike", endedAt: null }]);
-    expect((await hold(tokens[0]!, "starter")).json.error).toBe("sales_paused");
+    const shared = "192.0.2.200";
+    const [ann, bob, cyd, dee, eli] = await accounts(5, "ip");
+    // Two accounts check out from one IP: nothing happens.
+    const annHold = await hold(ann!, "starter", "monthly", shared);
+    assert.equal(annHold.status, 201);
+    assert.equal((await hold(bob!, "starter", "monthly", shared)).status, 201);
+    assert.deepEqual((await overview()).flags, []);
+    // The third account from it in a day: that IP and those three accounts are flagged.
+    clock.advance(10 * HOUR);
+    assert.equal((await hold(cyd!, "starter", "monthly", shared)).status, 201);
+    const { flags, pauses } = await overview();
+    assert.deepEqual(pauses, []);
+    assert.deepEqual(flags.map((f: any) => f.subjectKind).sort(), ["account", "account", "account", "ip"]);
+
+    // A fourth account from that IP is refused; so are the flagged accounts from anywhere else.
+    const fromFlaggedIp = await hold(dee!, "starter", "monthly", shared);
+    assert.equal(fromFlaggedIp.status, 403);
+    assert.equal(fromFlaggedIp.json.error, "flagged");
+    assert.equal((await hold(ann!, "starter", "monthly", "198.51.100.77")).json.error, "flagged");
+    assert.equal((await call("POST", "/v1/licence/checkout", { token: bob, body: { billing: "monthly" }, ip: "198.51.100.78" })).json.error, "flagged");
+    // Everyone else buys as before, the unflagged account from another IP too.
+    assert.equal((await hold(eli!, "starter")).status, 201);
+    assert.equal((await hold(dee!, "starter", "monthly", "198.51.100.79")).status, 201);
+
+    // The admin can lift a flag; the others run out after a day.
+    const ipFlag = flags.find((f: any) => f.subjectKind === "ip");
+    assert.equal((await admin("POST", `/flags/${ipFlag.id}/end`)).status, 200);
+    assert.equal((await admin("POST", `/flags/${ipFlag.id}/end`)).json.error, "flag_ended");
+    assert.equal((await overview()).flags.length, 3);
+    clock.advance(24 * HOUR);
+    assert.deepEqual((await overview()).flags, []);
+    // A day on, the checkouts no longer keep their IP's HMAC.
+    clock.advance(MINUTE);
+    await minuteJob();
+    assert.equal(db().get<{ n: number }>("SELECT COUNT(*) AS n FROM checkouts WHERE ip_hash <> ''")?.n, 0);
   });
 
-  it("three accounts from one IP in a day pause sales", async () => {
+  it("the third dispute in 24 hours pauses sales", async () => {
     await setCapacity(40);
-    await signIn("x1@example.com", "192.0.2.200");
-    clock.advance(10 * 60 * MINUTE);
-    await signIn("x2@example.com", "192.0.2.200");
-    expect((await overview()).pauses).toEqual([]);
-    clock.advance(10 * 60 * MINUTE);
-    await signIn("x3@example.com", "192.0.2.200");
-    expect((await overview()).pauses).toMatchObject([{ kind: "ip_spike" }]);
-  });
+    const tokens = await accounts(4, "disputer");
+    const bought = [];
+    for (const t of tokens) bought.push(await buy(t, "starter"));
 
-  it("a checkout spike pauses sales: more than 10 checkouts in an hour", async () => {
-    await setCapacity(40);
-    const tokens = await accounts(11);
-    for (const t of tokens.slice(0, 10)) expect((await hold(t, "starter")).status).toBe(201);
-    expect((await overview()).pauses).toEqual([]);
-    expect((await hold(tokens[10]!, "starter")).status).toBe(201);
-    expect((await overview()).pauses).toMatchObject([{ kind: "checkout_spike" }]);
+    for (const [i, sale] of bought.slice(0, 2).entries()) {
+      clock.advance(5 * HOUR);
+      assert.equal((await deliver(creem().dispute(sale.subscriptionId))).status, 200);
+      assert.equal((await overview()).pauses.length, 0, `after dispute ${i + 1}`);
+    }
+    clock.advance(5 * HOUR);
+    await deliver(creem().dispute(bought[2]!.subscriptionId));
+    const numbers = await overview();
+    matches(numbers, { chargebacks: 3, pauses: [{ kind: "disputes", reason: "3 disputes in 24 hours", endedAt: null }] });
+    assert.equal(mail.to(ADMIN_EMAIL).filter((m) => m.subject.includes("disputes")).length, 1);
+    const other = await signIn("innocent@example.com");
+    assert.equal((await hold(other, "starter")).json.error, "sales_paused");
   });
 });

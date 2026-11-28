@@ -690,11 +690,31 @@ async fn create_as(
             answer["wakes"] = json!(requested);
         }
         let heard = marked && requested.contains(&Wake::Finished);
+        // Told in its own instructions that its turn's end is its report, and how it asks: its
+        // starter's words never need to say it.
+        if heard {
+            let starter = match (remote, local, parent.as_ref()) {
+                (Some(lead), ..) => Some((lead.name.clone(), lead.session.clone())),
+                (None, Some(lead), Some(parent)) => Some((lead.name.clone(), parent.id.clone())),
+                (None, None, Some(parent)) if !parent.title.is_empty() => {
+                    Some((parent.title.clone(), parent.id.clone()))
+                }
+                (None, None, Some(parent)) => Some(("another agent".into(), parent.id.clone())),
+                _ => None,
+            };
+            if let Some((name, address)) = starter {
+                let provider = made["model"]["providerID"].as_str().unwrap_or_default();
+                let told = started_instructions(&name, &address, provider);
+                if !matches!(agents.set_instruction(id, STARTED, Some(told)).await, Ok(true)) {
+                    eprintln!("Kuvo could not tell session {id} who started it.");
+                }
+            }
+        }
         let text = match remote {
             Some(lead) => {
                 // (Its lead is on another computer: it never waits on the answer here.)
                 let note = if heard {
-                    format!("They get your last reply when you finish: end with your report there, not in a message. Use send_message to {} only to ask something or say how it's going.", lead.session)
+                    "They get your last reply when you finish.".to_owned()
                 } else {
                     format!("To answer, use send_message to {}.", lead.session)
                 };
@@ -716,7 +736,7 @@ async fn create_as(
                 let note = if wait {
                     "They're waiting for your reply: just answer, in your words.".to_owned()
                 } else if marked && requested.contains(&Wake::Finished) {
-                    format!("They get your last reply when you finish: end with your report there, not in a message. Use send_message to {} only to ask something or say how it's going.", parent.id)
+                    "They get your last reply when you finish.".to_owned()
                 } else {
                     format!("To answer, use send_message to {}.", parent.id)
                 };
@@ -840,6 +860,33 @@ pub struct ParentLead {
     pub depth: u64,
 }
 
+/// The key of what a session is told of who started it, in its own instructions.
+pub const STARTED: &str = "kuvo.started";
+
+/// Whether a session on `provider`'s coding agent asks with a question tool of its agent's: every
+/// one but Cursor's, which has none (its questions come at its turn's end).
+pub fn asks_with_its_tool(provider: &str) -> bool {
+    provider.split_once('@').map_or(provider, |(base, _)| base) != "cursor"
+}
+
+/// What a session another conversation started (`name`, at `address`) is told in its own
+/// instructions, as Kuvo makes it work: its turn's end reaches its starter by itself, and how it
+/// asks its starter something.
+pub fn started_instructions(name: &str, address: &str, provider: &str) -> String {
+    let asks = if asks_with_its_tool(provider) {
+        format!(
+            "To ask {name} something, use your question tool, the one you'd ask the user with: it reaches {name} at once, even while something you started still runs, and {name}'s answer comes back to it."
+        )
+    } else {
+        format!(
+            "To ask {name} something, end your turn with the question: it reaches {name} whole, and the answer comes to you as a message."
+        )
+    };
+    format!(
+        "You were started by {name} (address {address}). Kuvo sends {name} your result by itself: each time your turn ends, your last message reaches {name} whole. So report by ending your turn with it, and only when your work is done; never send it with send_message, which doesn't reach {name}. {asks}"
+    )
+}
+
 /// What a session a bot started is told with its task: its half of the playbook. `heard`: its
 /// finish is told its bot with its last reply. `review`: false for a task its bot says needs no
 /// review.
@@ -850,7 +897,7 @@ pub fn session_note(bot: &str, heard: bool, review: bool) -> String {
         "end with a short report as your last reply: what you did, and anything left"
     };
     let told = if heard {
-        format!("{bot} gets that reply when you finish: don't also send it with send_message.")
+        format!("{bot} gets that reply when your turn ends.")
     } else {
         format!("{bot} reads that report.")
     };

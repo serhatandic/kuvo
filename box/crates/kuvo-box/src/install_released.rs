@@ -8,17 +8,13 @@ use std::{
     fs, io,
     path::Path,
     process::{Command, ExitCode, Stdio},
-    time::Duration,
 };
 
 use kuvo_keeper::{
     manifest::{SignedRelease, UPDATE_KEY, local_target},
     staging::{self, MAX_ENVELOPE},
 };
-use kuvo_os::{
-    platform::{Account, Platform},
-    process::ProcessIdentity,
-};
+use kuvo_os::platform::{Account, Platform};
 use kuvo_store::{
     files,
     home::Home,
@@ -26,6 +22,10 @@ use kuvo_store::{
     locks,
 };
 use serde_json::{Value, json};
+
+#[cfg(not(target_os = "linux"))]
+use crate::install_checks::check_stopped;
+use crate::install_checks::{check_processes_stopped, installation_busy, regular, wait_for_resident};
 
 const JOURNAL: &str = "released-machine.json";
 
@@ -227,100 +227,3 @@ fn upgrade(source: &Path, identity: &OsStr) -> Result<bool, Box<dyn std::error::
     Ok(true)
 }
 
-pub(super) fn regular(path: &Path, directory: bool) -> io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(entry)
-            if if directory {
-                entry.is_dir()
-            } else {
-                entry.is_file()
-            } =>
-        {
-            Ok(())
-        }
-        Ok(_) => Err(io::Error::other(format!(
-            "{} is outside the saved installation.",
-            path.display()
-        ))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
-pub(super) async fn wait_for_resident(home: &Home) -> io::Result<()> {
-    let file = home.run().join("serve.json");
-    let listen = async {
-        loop {
-            if let Some(bytes) = files::read(&file)?
-                && let Ok(record) = serde_json::from_slice::<kuvo_server::ServeRecord>(&bytes)
-                && kuvo_keeper::resident_info(home.root(), record.pid)
-                    .await?
-                    .is_some()
-            {
-                return Ok(());
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(30), listen)
-        .await
-        .map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                "The installed keeper did not answer.",
-            )
-        })?
-}
-
-pub(super) fn check_stopped(home: &Home) -> io::Result<()> {
-    if home.run().join(".launching").exists() || home.run().join("update-trial").exists() {
-        return Err(installation_busy());
-    }
-    check_processes_stopped(home)
-}
-
-fn installation_busy() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::WouldBlock,
-        "Another installation change is under way.",
-    )
-}
-
-fn running() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::WouldBlock,
-        "Kuvo is still running on this computer.",
-    )
-}
-
-fn process_pid(home: &Home, file: &str) -> io::Result<Option<u32>> {
-    let path = home.run().join(file);
-    regular(&path, false)?;
-    let Some(bytes) = files::read(&path)? else {
-        return Ok(None);
-    };
-    let value: Value = serde_json::from_slice(&bytes)?;
-    Ok(value
-        .as_u64()
-        .or_else(|| value["pid"].as_u64())
-        .and_then(|pid| u32::try_from(pid).ok())
-        .filter(|pid| *pid > 1))
-}
-
-fn check_processes_stopped(home: &Home) -> io::Result<()> {
-    for file in [
-        "box.pid",
-        "link.pid",
-        "engine.json",
-        "bridge.json",
-        "agents.pid",
-        "serve.json",
-    ] {
-        if let Some(pid) = process_pid(home, file)?
-            && ProcessIdentity::read(pid)?.is_some()
-        {
-            return Err(running());
-        }
-    }
-    Ok(())
-}

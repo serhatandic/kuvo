@@ -25,6 +25,10 @@ webpki-roots = "1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# Windows: whose a process is and what it was started with, read as the box reads them.
+[target.'cfg(windows)'.dependencies]
+kuvo_os = { path = "../../box/crates/kuvo_os" }
+
 [features]
 # The stand-in relay and host (`link::stand_in`), for tests and the app's `--stand-in`; not in the app shipped.
 stand-in = []

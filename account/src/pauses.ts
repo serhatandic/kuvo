@@ -1,23 +1,15 @@
-// Pauses stop new sales while any is open. The admin opens and ends them; the spike rules and
-// (from slice 4) boat's alarms open them on their own, and only the admin ends those.
+// Pauses stop all new sales while any is open, so they're kept for what threatens every sale: the
+// admin's switch, a run of disputes, and (from slice 4) boat's alarms. Only the admin ends one.
+// Spikes from one place don't pause anything: they flag that place (spikes.ts).
 
 import type { BoatAlarmKind } from "./boat.ts";
+import { iso, isoOrNull } from "./clock.ts";
 import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
 import { notifyWaitlist } from "./waitlist.ts";
 
-export type SpikeKind = "signup_spike" | "checkout_spike" | "ip_spike";
-export type PauseKind = "admin" | SpikeKind | BoatAlarmKind;
-
-const HOUR = 60 * 60_000;
-
-/** The spike rules from the design: more than 20 new accounts or 10 checkouts an hour, or 3+ accounts from one IP in a day. */
-export const SPIKE_RULES = {
-  newAccountsPerHourAbove: 20,
-  checkoutsPerHourAbove: 10,
-  accountsFromOneIpPerDay: 3,
-} as const;
+export type PauseKind = "admin" | "disputes" | BoatAlarmKind;
 
 export interface PauseView {
   id: string;
@@ -27,77 +19,41 @@ export interface PauseView {
   endedAt: string | null;
 }
 
-/** Opens a pause. An automatic kind that is already open isn't opened twice. */
-export async function openPause(deps: Deps, kind: PauseKind, reason: string): Promise<void> {
-  const inserted = await deps.db
-    .prepare("INSERT OR IGNORE INTO pauses (id, kind, reason, started_at) VALUES (?1, ?2, ?3, ?4) RETURNING id")
-    .bind(randomId("pau"), kind, reason, deps.clock.now())
-    .first();
-  if (inserted && kind !== "admin") console.warn(`sales paused automatically (${kind}): ${reason}`);
+/** Opens a pause. An automatic kind that is already open isn't opened twice; true if this opened one. */
+export function openPause(deps: Deps, kind: PauseKind, reason: string): boolean {
+  const opened =
+    deps.db.run(
+      "INSERT OR IGNORE INTO pauses (id, kind, reason, started_at) VALUES (?1, ?2, ?3, ?4)",
+      randomId("pau"),
+      kind,
+      reason,
+      deps.clock.now(),
+    ) > 0;
+  if (opened && kind !== "admin") console.warn(`sales paused automatically (${kind}): ${reason}`);
+  return opened;
 }
 
 export async function endPause(deps: Deps, pauseId: string): Promise<void> {
-  const ended = await deps.db
-    .prepare("UPDATE pauses SET ended_at = ?1 WHERE id = ?2 AND ended_at IS NULL RETURNING id")
-    .bind(deps.clock.now(), pauseId)
-    .first();
-  if (!ended) {
-    const exists = await deps.db.prepare("SELECT 1 FROM pauses WHERE id = ?1").bind(pauseId).first();
+  const ended = deps.db.run("UPDATE pauses SET ended_at = ?1 WHERE id = ?2 AND ended_at IS NULL", deps.clock.now(), pauseId);
+  if (ended === 0) {
+    const exists = deps.db.get("SELECT 1 FROM pauses WHERE id = ?1", pauseId);
     throw new ApiError(exists ? "pause_ended" : "not_found");
   }
   // With the last pause gone, the people waiting may fit again.
   await notifyWaitlist(deps);
 }
 
-export async function listPauses(deps: Deps, limit = 50): Promise<PauseView[]> {
-  const { results } = await deps.db
-    .prepare(
+export function listPauses(deps: Deps, limit = 50): PauseView[] {
+  return deps.db
+    .all<{ id: string; kind: PauseKind; reason: string; started_at: number; ended_at: number | null }>(
       `SELECT id, kind, reason, started_at, ended_at FROM pauses
        ORDER BY ended_at IS NOT NULL, started_at DESC LIMIT ?1`,
+      limit,
     )
-    .bind(limit)
-    .all<{ id: string; kind: PauseKind; reason: string; started_at: number; ended_at: number | null }>();
-  return results.map((r) => ({
-    id: r.id,
-    kind: r.kind,
-    reason: r.reason,
-    startedAt: new Date(r.started_at).toISOString(),
-    endedAt: r.ended_at === null ? null : new Date(r.ended_at).toISOString(),
-  }));
-}
-
-async function count(deps: Deps, sql: string, ...params: unknown[]): Promise<number> {
-  const row = await deps.db.prepare(sql).bind(...params).first<{ n: number }>();
-  return row?.n ?? 0;
-}
-
-/** After a new account: too many new accounts this hour, or from one IP today. */
-export async function checkSignupSpikes(deps: Deps, ipHash: string): Promise<void> {
-  const now = deps.clock.now();
-  const lastHour = await count(deps, "SELECT COUNT(*) AS n FROM accounts WHERE created_at > ?1", now - HOUR);
-  if (lastHour > SPIKE_RULES.newAccountsPerHourAbove) {
-    await openPause(deps, "signup_spike", `${lastHour} new accounts in an hour`);
-  }
-  const fromIp = await count(
-    deps,
-    "SELECT COUNT(*) AS n FROM signup_sources WHERE ip_hash = ?1 AND created_at > ?2",
-    ipHash,
-    now - 24 * HOUR,
-  );
-  if (fromIp >= SPIKE_RULES.accountsFromOneIpPerDay) {
-    await openPause(deps, "ip_spike", `${fromIp} accounts from one IP in a day`);
-  }
-}
-
-/** After a hold (each hold starts a checkout): too many checkouts this hour. */
-export async function checkCheckoutSpike(deps: Deps): Promise<void> {
-  const lastHour = await count(deps, "SELECT COUNT(*) AS n FROM holds WHERE created_at > ?1", deps.clock.now() - HOUR);
-  if (lastHour > SPIKE_RULES.checkoutsPerHourAbove) {
-    await openPause(deps, "checkout_spike", `${lastHour} checkouts in an hour`);
-  }
+    .map((r) => ({ id: r.id, kind: r.kind, reason: r.reason, startedAt: iso(r.started_at), endedAt: isoOrNull(r.ended_at) }));
 }
 
 /** Every minute: boat's alarms (none until slice 4) open their pauses. */
 export async function checkBoatAlarms(deps: Deps): Promise<void> {
-  for (const alarm of await deps.boat.alarms()) await openPause(deps, alarm.kind, alarm.reason);
+  for (const alarm of await deps.boat.alarms()) openPause(deps, alarm.kind, alarm.reason);
 }
