@@ -49,7 +49,7 @@ One WebSocket per device, binary messages, the first byte the kind (`relay/`).
 | `0x02` send | device | `to(16) payload` | Pass `payload` to `to`. |
 | `0x02` deliver | relay | `from(16) payload` | Something sent to you. |
 | `0x03` unreachable | relay | `to(16)` | Nothing is connected at `to`; what you sent is dropped. |
-| `0x04`–`0x06` | | | Push registration and pushes for installed phones (APNs). No current client uses them. |
+| `0x04`–`0x06` | | | Retired: the phone app's push registration and pushes. The relay drops a `0x04` or `0x05` unread and never sends `0x06`. |
 | `0x07` gone | relay | `address(16) reason(1)` | A device you sent to on this connection has a new connection (0) or none (1, or any other value). Your sessions with it are over. |
 
 - Known kinds keep their lengths. Once welcomed, a device skips a kind it doesn't know, so a new

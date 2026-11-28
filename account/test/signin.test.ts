@@ -142,6 +142,21 @@ describe("rate limits", () => {
     assert.equal((await startSignIn("gus@example.com", { ip: "192.0.2.99" })).status, 202);
   });
 
+  it("one inbox gets at most 10 codes a day, from however many IPs", async () => {
+    // Someone with many addresses asks for a stranger's codes, keeping under the 15-minute limit.
+    for (let i = 0; i < 10; i++) {
+      assert.equal((await startSignIn("hoa@example.com", { ip: `192.0.2.${i + 1}` })).status, 202);
+      clock.advance(4 * MINUTE);
+    }
+    const eleventh = await startSignIn("hoa@example.com", { ip: "192.0.2.200" });
+    assert.equal(eleventh.status, 429);
+    assert.equal(eleventh.json.error, "rate_limited");
+    assert.equal(mail.to("hoa@example.com").length, 10);
+    // The next day, codes come again.
+    clock.advance(24 * 60 * MINUTE);
+    assert.equal((await startSignIn("hoa@example.com", { ip: "192.0.2.201" })).status, 202);
+  });
+
   it("20 starts per IP every 15 minutes", async () => {
     for (let i = 0; i < 20; i++) {
       assert.equal((await startSignIn(`person${i}@example.com`, { ip: "192.0.2.50" })).status, 202);

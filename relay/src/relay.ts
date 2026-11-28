@@ -1,56 +1,38 @@
 // The relay: one WebSocket per device, binary messages whose first byte says what they are
-// (kuvo-ai's protocol/PROTOCOL.md, "The relay"). It passes payloads between addresses
-// and sends phones' pushes. It keeps push registrations and setup leases, and never reads
-// the encrypted payloads it carries.
+// (kuvo-ai's protocol/PROTOCOL.md, "The relay"). It passes payloads between addresses, keeps
+// setup leases, and never reads the encrypted payloads it carries.
 import { createHash } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { IncomingMessage } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { SetupLeases } from './leases.ts';
 import { addressGroup, PerHour } from './limits.ts';
-import type { Registrations } from './registrations.ts';
 
 export const SECRET_LENGTH = 32;
 export const ADDRESS_LENGTH = 16;
 export const MAX_PAYLOAD = 65_600;
 
-export const Kind = { Hello: 1, Send: 2, Unreachable: 3, Register: 4, Push: 5, Pushed: 6, Left: 7 } as const;
+export const Kind = { Hello: 1, Send: 2, Unreachable: 3, Left: 7 } as const;
+// The retired phone app's push registration (4) and pushes (5, answered by 6): an old phone or
+// box may still send them, so they're read and dropped, never kept or answered.
+const RETIRED_KINDS: ReadonlySet<number> = new Set([4, 5]);
 // Why a device that was sent to left (`Kind.Left`): another connection took its address, or its
 // connection closed with none after it.
 export const Left = { Replaced: 0, Gone: 1 } as const;
-export const PushStatus = { Sent: 0, NoPhone: 1, NotAllowed: 2, Refused: 3 } as const;
 export const Close = { Malformed: 4000, BadSecret: 4001, Replaced: 4002, TooFast: 4003, TooMany: 4005 } as const;
 
-// Sends one push to Apple. Returns whether Apple took it; whether the token is gone for good; whether
-// Apple says this environment doesn't know the token (`wrongEnvironment`: it may be the other's);
-// and, when it didn't take it, why (Apple's reason, like "BadDeviceToken").
-export type PushSender = (registration: { token: string; environment: string; topic: string }, payload: object) => Promise<{ ok: boolean; gone?: boolean; wrongEnvironment?: boolean; reason?: string }>;
-
 // Who the relay turned away or cut off since they were last counted: past a limit, too many
-// connections, setups or registrations from one address, and devices taking in nothing or too
-// little of what waits for them.
+// connections or setups from one address, and devices taking in nothing or too little of what
+// waits for them.
 export interface Refusals {
   connections: number;
   setups: number;
-  registrations: number;
   slow: number;
 }
 
-// How pushes went since they were last counted: by the relay's answer, and Apple's reasons for
-// those it refused. No tokens or addresses.
-export interface PushCounts {
-  sent: number;
-  noPhone: number;
-  notAllowed: number;
-  refused: number;
-  reasons: Record<string, number>;
-}
-
 export interface RelayOptions {
-  registrations: Registrations;
   leases?: SetupLeases;
   leaseRelayHostIPs?: string[];
-  push?: PushSender;
   // Messages a connection may send per second, on average; past that it's held back.
   messagesPerSecond?: number;
   // Connections from one IP address (an IPv6 network, by its /64) at once, and from everyone.
@@ -63,10 +45,9 @@ export interface RelayOptions {
   // What may wait to go out to all devices together; past it, those with the most waiting are
   // cut off.
   waitingBytes?: number;
-  // New setups (their first lease) and new phones' push registrations one address may start in
-  // an hour. Computers on the relay's own host start setups freely.
+  // New setups (their first lease) one address may start in an hour. Computers on the relay's
+  // own host start setups freely.
   setupsPerHour?: number;
-  registrationsPerHour?: number;
   // How long an HTTP request (a lease, the health check, a WebSocket's upgrade) may take, and
   // its headers.
   requestTimeoutMs?: number;
@@ -81,8 +62,8 @@ export interface RelayOptions {
   pingIntervalMs?: number;
   // Monotonic milliseconds for connection activity (the relay tests advance this clock).
   pingClock?: () => number;
-  // Where it says what's worth a look on the host (Apple refusing pushes, a token from the other
-  // environment): never a token, an address or anything sent.
+  // Where it says what's worth a look on the host (a lease it couldn't read or save): never an
+  // address or anything sent.
   log?: (line: string) => void;
 }
 
@@ -114,13 +95,8 @@ function clientAddress(request: IncomingMessage, trustProxy: boolean): string {
   return last || request.socket.remoteAddress || '?';
 }
 
-export function createRelay(options: RelayOptions): { server: Server; connections: () => number; pushCounts: () => PushCounts; refusals: () => Refusals; close: () => Promise<void> } {
-  const { registrations, push } = options;
+export function createRelay(options: RelayOptions): { server: Server; connections: () => number; refusals: () => Refusals; close: () => Promise<void> } {
   const log = options.log ?? (() => {});
-  const fresh = (): PushCounts => ({ sent: 0, noPhone: 0, notAllowed: 0, refused: 0, reasons: {} });
-  let counts = fresh();
-  // Apple's reasons said once already, so each is logged the first time only (the counts carry the rest).
-  const said = new Set<string>();
   // A phone sending a 10 MB file is ~220 messages at once, so the bucket holds a few such bursts.
   const rate = options.messagesPerSecond ?? 500;
   const perAddress = options.connectionsPerAddress ?? 64;
@@ -129,8 +105,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
   const dropBytes = options.dropBytes ?? 8 * 1024 * 1024;
   const waitingAtMost = options.waitingBytes ?? 96 * 1024 * 1024;
   const setupsFrom = new PerHour(options.setupsPerHour ?? 20);
-  const registrationsFrom = new PerHour(options.registrationsPerHour ?? 20);
-  const noRefusals = (): Refusals => ({ connections: 0, setups: 0, registrations: 0, slow: 0 });
+  const noRefusals = (): Refusals => ({ connections: 0, setups: 0, slow: 0 });
   let refused = noRefusals();
   const devices = new Map<string, Device>();
   const fromAddress = new Map<string, number>();
@@ -371,26 +346,8 @@ export function createRelay(options: RelayOptions): { server: Server; connection
           }
           return;
         }
-        case Kind.Register: {
-          let body: unknown;
-          try { body = JSON.parse(message.subarray(1).toString('utf8')); } catch { return socket.close(Close.Malformed, 'bad registration'); }
-          // A phone not registered yet counts against its address's hour; past it, it isn't
-          // kept, and isn't told (an installed phone would only send it again).
-          if (!registrations.get(from.address) && !registrationsFrom.take(client)) {
-            refused.registrations += 1;
-            return;
-          }
-          if (!registrations.set(from.address, body)) return socket.close(Close.Malformed, 'bad registration');
-          return;
-        }
-        case Kind.Push: {
-          if (message.length < 1 + ADDRESS_LENGTH + 1) return socket.close(Close.Malformed, 'short');
-          const to = message.subarray(1, 1 + ADDRESS_LENGTH);
-          const payload = message.subarray(1 + ADDRESS_LENGTH);
-          void sendPush(from, to, payload);
-          return;
-        }
         default:
+          if (RETIRED_KINDS.has(kind!)) return;
           return socket.close(Close.Malformed, 'unknown kind');
       }
     });
@@ -409,62 +366,9 @@ export function createRelay(options: RelayOptions): { server: Server; connection
     socket.on('error', () => socket.terminate());
   });
 
-  async function sendPush(from: Device, to: Buffer, payload: Buffer) {
-    const answer = (status: number) => {
-      counts[(['sent', 'noPhone', 'notAllowed', 'refused'] as const)[status]!] += 1;
-      if (from.socket.readyState === from.socket.OPEN) deliver(from.socket, Buffer.concat([Buffer.from([Kind.Pushed]), to, Buffer.from([status])]));
-    };
-    const refused = (reason: string, environment: string) => {
-      counts.reasons[reason] = (counts.reasons[reason] ?? 0) + 1;
-      if (said.has(reason)) return;
-      said.add(reason);
-      log(`Apple refused a push (${environment}): ${reason}`);
-    };
-    const address = base64url(to);
-    const registration = registrations.get(address);
-    if (!registration || !push) return answer(PushStatus.NoPhone);
-    if (!registration.senders.includes(from.address)) return answer(PushStatus.NotAllowed);
-    // What Apple and anyone between see: that something happened. The phone decrypts the rest.
-    const notification = {
-      aps: { alert: { title: 'Kuvo Code', body: 'New activity' }, 'mutable-content': 1, sound: 'default' },
-      f: from.address,
-      k: payload.toString('base64'),
-    };
-    // Which environment answered last, for the log.
-    let environment: string = registration.environment;
-    try {
-      let result = await push(registration, notification);
-      // A token the phone said was the other environment's (a build signed for development that
-      // took itself for the App Store's, or the other way): Apple's other host takes it, and the
-      // registration keeps the one that did. Neither knowing it, it's gone. (Only that token's:
-      // a phone that registered another meanwhile keeps its own.)
-      if (!result.ok && result.wrongEnvironment) {
-        const other = registration.environment === 'production' ? 'sandbox' : 'production';
-        environment = other;
-        const retried = await push({ ...registration, environment: other }, notification);
-        if (retried.ok && registrations.setEnvironment(address, registration.token, other)) {
-          log(`A phone's push token was ${other}'s, not ${registration.environment}'s: sent there, and kept so`);
-        }
-        result = retried.ok ? retried : { ...retried, gone: retried.gone || retried.wrongEnvironment };
-      }
-      if (!result.ok) refused(result.reason ?? 'unknown', environment);
-      if (result.gone) registrations.delete(address, registration.token);
-      answer(result.ok ? PushStatus.Sent : PushStatus.Refused);
-    } catch {
-      refused('failed', environment);
-      answer(PushStatus.Refused);
-    }
-  }
-
   return {
     server,
     connections: () => devices.size,
-    // How pushes went since the last time this was asked.
-    pushCounts: () => {
-      const taken = counts;
-      counts = fresh();
-      return taken;
-    },
     // Who was turned away or cut off since the last time this was asked.
     refusals: () => {
       const taken = refused;

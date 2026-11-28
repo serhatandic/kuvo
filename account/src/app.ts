@@ -57,7 +57,9 @@ class Ctx {
     return this.#clientIp;
   }
 
+  /** A JSON body. It must say it's JSON: a browser can send other types from any site without asking first. */
   async body(): Promise<Body> {
+    if (!/^application\/json\s*(;|$)/i.test(this.header("content-type") ?? "")) throw new ApiError("invalid_request");
     const value: unknown = await this.request.json().catch(() => null);
     if (typeof value !== "object" || value === null || Array.isArray(value)) throw new ApiError("invalid_request");
     return value as Body;
@@ -91,7 +93,15 @@ function noContent(): Response {
 
 function html(body: string, status = 200): Response {
   const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Kuvo</title></head><body>${body}</body></html>`;
-  return new Response(page, { status, headers: { "content-type": "text/html; charset=utf-8" } });
+  return new Response(page, {
+    status,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      // The pages load nothing, post only here, can't be framed, and never pass their link (it holds a token) on.
+      "content-security-policy": "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "referrer-policy": "no-referrer",
+    },
+  });
 }
 
 function text(value: unknown, maxLength: number): string {
@@ -193,8 +203,9 @@ export function createService(deps: Deps): Service {
     const address = email(input.email);
     const wanted = plan(input.plan);
     if (!(await deps.humanCheck.verify(optionalText(input.turnstileToken, 4096), ip))) throw new ApiError("human_check_failed");
-    const result = await joinWaitlist(deps, address, wanted, false);
-    return json({ joined: true, confirmed: result === "joined" }, 202);
+    // The same answer whether or not the address was on the list already: the mail confirms it.
+    await joinWaitlist(deps, address, wanted, false);
+    return json({ joined: true, confirmed: false }, 202);
   });
 
   // The link in the confirmation mail opens a page with one button, so a mail scanner that

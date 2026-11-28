@@ -3,10 +3,9 @@
 import assert from "node:assert/strict"
 import { writeSync } from "node:fs"
 import { createRelay } from "../../../relay/src/relay.ts"
-import { Registrations } from "../../../relay/src/registrations.ts"
 
 assert(process.env.KUVO_HOME?.endsWith("/ts-peer"), "requires a private peer home")
-const relay = createRelay({ registrations: new Registrations() })
+const relay = createRelay({})
 await new Promise<void>(done => relay.server.listen(0, "127.0.0.1", done))
 const address = relay.server.address()
 assert(address && typeof address !== "string")

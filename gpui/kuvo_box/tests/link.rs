@@ -75,9 +75,8 @@ fn addresses_frames_and_messages_match_the_link_vectors() {
             ("relay", "welcome") => assert_eq!(frames::read_relay(&bytes), Some(frames::FromRelay::Welcome(address()))),
             ("relay", "deliver") => assert_eq!(frames::read_relay(&bytes), Some(frames::FromRelay::Deliver { from: address(), payload: hex(case["payload"].as_str().unwrap()) })),
             ("relay", "unreachable") => assert_eq!(frames::read_relay(&bytes), Some(frames::FromRelay::Unreachable(address()))),
-            ("relay", "pushed") => assert_eq!(frames::read_relay(&bytes), Some(frames::FromRelay::Pushed { to: address(), status: case["status"].as_u64().unwrap() as u8 })),
             ("relay", "gone") => assert_eq!(frames::read_relay(&bytes), Some(frames::FromRelay::Gone { address: address(), replaced: case["reads"] == "replaced" })),
-            // What only a phone or a host sends (register, push): not this client's.
+            // What only a host sends: not this client's.
             _ => {}
         }
     }

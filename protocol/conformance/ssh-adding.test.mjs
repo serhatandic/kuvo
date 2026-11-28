@@ -120,7 +120,7 @@ test("SSH Add trusts the selected host, copies the running Rust release and star
   const main = await computer("Studio", boxBinary(), folder => {
     const fake = path.join(folder, "ssh");
     remote = path.join(folder, "remote");
-    fs.mkdirSync(remote);
+    fs.mkdirSync(remote, { recursive: true });
     const installed = path.join(folder, "box", "bin");
     fs.mkdirSync(installed, { recursive: true });
     fs.copyFileSync(boxBinary().file, path.join(installed, "kuvo-box"));
@@ -504,7 +504,7 @@ async function addBench(t, options) {
     fake = path.join(folder, "ssh");
     remote = path.join(folder, "remote");
     account = path.join(folder, "account");
-    fs.mkdirSync(remote);
+    fs.mkdirSync(remote, { recursive: true });
     releaseMarker = addRelease(path.join(folder, "box"), implementation);
     const program = path.join(fake, "ssh");
     write(program, addSshStandIn, { mode: 0o700 });

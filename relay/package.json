@@ -2,7 +2,7 @@
   "name": "kuvo-link-relay",
   "private": true,
   "type": "module",
-  "description": "Passes Kuvo Link's encrypted messages between phones and the computers they're paired with, and sends their push notifications.",
+  "description": "Passes Kuvo Link's encrypted messages between computers and the apps paired with them, and keeps setup leases.",
   "engines": {
     "node": ">=22.6"
   },
