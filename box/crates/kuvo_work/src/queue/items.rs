@@ -1358,6 +1358,43 @@ fn event(item: &mut Value, now: i64, kind: &str) {
     append_event(item, json!({"at":now,"by":{"user":true},"kind":kind}));
 }
 
+/// A note added to an item: its newest 200 are kept.
+pub(super) fn append_note(item: &mut Value, note: Value) {
+    let mut notes = store::array(item.get("notes")).to_vec();
+    notes.push(note);
+    notes.drain(..notes.len().saturating_sub(200));
+    item["notes"] = notes.into();
+}
+
+/// What changed between `before` and `after` among `fields`, as one `edited` event; a property's
+/// new value goes with it (`values`), so a history says what it became.
+pub(super) fn edited_event(before: &Value, after: &Value, fields: &[&str], now: i64, who: &Value) -> Option<Value> {
+    let missing = |row: &Value, field: &str| match row.get(field) {
+        None | Some(Value::Null) => Value::Null,
+        Some(value) if field == "priority" && value == "normal" => Value::Null,
+        Some(Value::Array(list)) if list.is_empty() => Value::Null,
+        Some(value) => value.clone(),
+    };
+    let changed: Vec<_> = fields.iter().copied().filter(|field| missing(before, field) != missing(after, field)).collect();
+    if changed.is_empty() {
+        return None;
+    }
+    let mut to = serde_json::Map::new();
+    for field in changed.iter().filter(|field| matches!(**field, "priority" | "labels" | "assignee" | "due")) {
+        let value = match (*field, missing(after, field)) {
+            ("assignee", Value::Null) => Value::Null,
+            ("assignee", who) => json!({"kind":who["kind"],"id":who["id"],"name":who["name"]}),
+            (_, value) => value,
+        };
+        to.insert((*field).into(), value);
+    }
+    let mut event = json!({"at":now,"by":who,"kind":"edited","fields":changed});
+    if !to.is_empty() {
+        event["values"] = to.into();
+    }
+    Some(event)
+}
+
 pub(super) fn append_event(item: &mut Value, event: Value) {
     let mut events = store::array(item.get("events")).to_vec();
     let last = events.last_mut();

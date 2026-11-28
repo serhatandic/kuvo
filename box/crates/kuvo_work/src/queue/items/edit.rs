@@ -82,6 +82,10 @@ impl Writer {
                 if item.removed.is_some() {
                     return Err(bad("It's deleted: bring it back first."));
                 }
+                // (Saved over what the writer last saw, or not at all.)
+                if fields.get("ifUpdated").is_some_and(|seen| seen.as_f64() != Some(item.updated.at)) {
+                    return Err(Refusal::json(StatusCode::CONFLICT, json!({"message":"It was changed meanwhile.","reason":"changed-meanwhile"})));
+                }
                 writer.edit_fields(
                     item,
                     &fields,
@@ -135,11 +139,14 @@ impl Writer {
                 }
                 kind.as_str()
                     .filter(|kind| {
-                        matches!(*kind, "related" | "blocks" | "blocked-by" | "duplicate-of")
+                        matches!(*kind, "related" | "blocks" | "blocked-by" | "duplicate-of" | "sub-of" | "parent-of")
                     })
                     .map(Some)
             })
             .ok_or_else(|| bad("Choose a kind of link and try again."))?;
+        if let Some(kind @ ("sub-of" | "parent-of")) = kind {
+            refuse_sub_item(all, item, other, kind == "sub-of")?;
+        }
         let (holder, counterpart) = if item.id < other.id {
             (item, other)
         } else {
@@ -172,7 +179,19 @@ impl Writer {
         } else {
             saved["relations"] = links.into();
         }
+        let event = match kind {
+            Some(kind) => json!({"at":now,"by":{"user":true},"kind":"related","item":other.id,"relation":kind}),
+            None => json!({"at":now,"by":{"user":true},"kind":"unrelated","item":other.id}),
+        };
+        let mut elsewhere = (item.owner != holder.owner).then(|| self.read_owner(&item.owner, now)).transpose()?;
+        let kept = elsewhere.as_mut().unwrap_or(&mut document);
+        if let Some(row) = kept.items.iter_mut().find(|candidate| candidate["id"] == item.id) {
+            append_event(row, event);
+        }
         document.save(&self.store).map_err(storage_refusal)?;
+        if let Some(elsewhere) = elsewhere {
+            elsewhere.save(&self.store).map_err(storage_refusal)?;
+        }
         let mut answer = view::mutation(item, people);
         answer["itemRelationApplied"] = true.into();
         Ok(answer)
@@ -468,13 +487,27 @@ impl Writer {
             &mut row,
             fields.get("remove").filter(|_| who["user"] != true),
         );
-        let published = self.files.publish(
-            &self.store,
-            &mut row,
-            staged,
-            fields.get("body").is_some(),
-            now,
-        )?;
+        let comment = fields.get("comment").map(|said| comment_of(said, item)).transpose()?;
+        let published = if let Some((text, reply)) = comment {
+            // A comment's pictures are the item's files, named in the comment as a description names them.
+            let body = std::mem::replace(&mut row["body"], text.into());
+            let published = self.files.publish(&self.store, &mut row, staged, true, now)?;
+            let text = std::mem::replace(&mut row["body"], body);
+            let mut note = json!({"at":now,"by":who,"text":text});
+            if let Some(reply) = reply {
+                note["replyTo"] = reply.into();
+            }
+            super::append_note(&mut row, note);
+            published
+        } else {
+            self.files.publish(&self.store, &mut row, staged, fields.get("body").is_some(), now)?
+        };
+        if who["user"] == true {
+            let before = Value::Object(item.saved.clone());
+            if let Some(event) = super::edited_event(&before, &row, &["title", "body", "priority", "labels", "assignee", "due"], now, who) {
+                append_event(&mut row, event);
+            }
+        }
         revise(&mut row, &mut documents)?;
         super::super::attachments::remove(&self.store, &item.id, &removed).map_err(internal)?;
         let parsed = Item::read(destination, &row).expect("changed queue item");
@@ -658,4 +691,43 @@ pub(super) fn pictures_to_remove<'a>(
         }
     }
     Ok(urls)
+}
+
+/// A sub-item has one parent, and no item is its own ancestor.
+fn refuse_sub_item(all: &[Item], item: &Item, other: &Item, item_is_sub: bool) -> Result<(), Refusal> {
+    let (child, parent) = if item_is_sub { (item, other) } else { (other, item) };
+    if let Some(current) = super::super::refs::parent(&child.id, all).filter(|current| current.id != parent.id) {
+        return Err(bad(format!(
+            "{} is a sub-item of {} already: take it off there first.",
+            item_name(child),
+            item_name(current)
+        )));
+    }
+    let mut above = Some(parent);
+    let mut steps = 0;
+    while let Some(ancestor) = above {
+        if ancestor.id == child.id || steps > all.len() {
+            return Err(bad("That would make an item a sub-item of itself."));
+        }
+        above = super::super::refs::parent(&ancestor.id, all);
+        steps += 1;
+    }
+    Ok(())
+}
+
+/// A comment as sent (`{text, replyTo?}`): its words, and the note it answers, by when that was
+/// written. A reply answers a comment, never another reply.
+fn comment_of(said: &Value, item: &Item) -> Result<(String, Option<f64>), Refusal> {
+    let words = text(&said["text"], 20_000, "The comment")?.trim().to_owned();
+    if words.is_empty() {
+        return Err(bad("A comment can't be empty."));
+    }
+    let reply = match said.get("replyTo") {
+        None | Some(Value::Null) => None,
+        Some(at) => {
+            let at = at.as_f64().filter(|at| item.notes.iter().any(|note| note["at"].as_f64() == Some(*at) && note.get("replyTo").is_none()));
+            Some(at.ok_or_else(|| bad("That comment isn't there any more."))?)
+        }
+    };
+    Ok((words, reply))
 }

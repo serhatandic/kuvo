@@ -1,7 +1,7 @@
 // The update command admits only signed manifests and checks the selected pack before staging.
 // Each scenario uses freshly generated test signing keys and isolated local packs.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, createHmac, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -1918,6 +1918,35 @@ test("the main can ask a reachable member to retry its failed fleet download", {
   await until(() => downloaded() === 3 && initial(memberFailure) && initial(memberFailure) !== oldMember,
     "the member must try its signed target again");
   assert.equal(initial(mainFailure), oldMain);
+});
+
+// A computer that comes back on runs its release repair as it starts; a release it prepares in the
+// same moment meets the repair's hold on the staging files. That's no failure: it waits, then goes on.
+test("a release prepared while the staging files are held is tried again by itself, not left failed", {
+  timeout: 90000, skip: boxBinary().typescript || process.platform === "win32" || !fs.existsSync("/usr/bin/python3"),
+}, async t => {
+  const binary = boxBinary();
+  const { main, member } = await pairedUpdateComputers(t);
+  const { updateEnv, downloaded } = await fixtureReleaseFeed(t, Buffer.from("a pack that can't be unpacked"));
+  for (const peer of [main, member]) write(path.join(peer.home, "bin/box-version"), "0.8.0-beta.1\n");
+  // (Held as a kernel lock by another process, as the keeper's repair holds it.)
+  const lock = path.join(member.home, "run", ".release-staging.lock");
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  const holder = spawn("/usr/bin/python3", ["-c", "import fcntl,sys; f=open(sys.argv[1],'a'); fcntl.flock(f, fcntl.LOCK_EX); print('held', flush=True); sys.stdin.read()", lock], { stdio: ["pipe", "pipe", "inherit"] });
+  t.after(() => holder.kill());
+  await once(holder.stdout, "data");
+  await Promise.all([main.start(binary, updateEnv).ready(), member.start(binary, updateEnv).ready()]);
+  const failure = path.join(member.home, "run", "fleet-cannot.json");
+  await until(() => downloaded() >= 2, "both computers must fetch the release");
+  // Give the member time to meet the held lock.
+  await new Promise(resolve => setTimeout(resolve, 3000));
+  const held = fs.existsSync(failure) ? readJSON(failure) : undefined;
+  assert.notEqual(held?.reason, "operation would block", "a held lock must not be recorded as the release's failure");
+  holder.stdin.end();
+  await once(holder, "exit");
+  // Let go, it prepares the release again by itself: this pack can't be unpacked, which it records.
+  const after = await until(() => fs.existsSync(failure) && readJSON(failure), "the member must try the release again by itself", 30000);
+  assert.notEqual(after.reason, "operation would block");
 });
 
 test("a member keeps its signed switching row during a quiet relay restart", { timeout: 60000 }, async t => {
