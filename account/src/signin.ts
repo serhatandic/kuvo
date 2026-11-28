@@ -107,6 +107,7 @@ export async function startSignIn(deps: Deps, input: StartInput): Promise<StartA
   const lastSentAt = latestCodeSentAt(deps, email);
   if (lastSentAt !== null && now - lastSentAt < SIGNIN_RULES.resendAfterMs) throw tooSoon(lastSentAt, now);
   spend(deps, "signin_start_email", email);
+  spend(deps, "signin_start_email_day", email);
 
   const id = randomId("chl");
   const code = randomCode();

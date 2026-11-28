@@ -73,15 +73,16 @@ yearly) and set the webhook URL to `https://api.kuvo.run/v1/webhooks/creem`.
 
 ## Routes
 
-All under `/v1`. Errors are `{ "error": "<code>" }` with the codes in `src/errors.ts`, plus
-`Retry-After` where waiting helps.
+All under `/v1`. Bodies are JSON sent as `Content-Type: application/json` (anything else is
+refused, so no other site's form can post them). Errors are `{ "error": "<code>" }` with the codes
+in `src/errors.ts`, plus `Retry-After` where waiting helps.
 
 | Route | Who | What |
 |---|---|---|
 | `GET /availability` | anyone | Plans, prices, which fit now, the licence's price, whether sales are paused |
 | `POST /signin/start` | anyone | `{email}` + `Idempotency-Key` header: mails a code; the same answer for every email |
 | `POST /signin/verify` | anyone | `{challengeId, code, label?}`: a session token, making the account if new |
-| `POST /waitlist` | anyone | `{plan, email, turnstileToken}` from the website: mails a confirmation link. Signed in: `{plan}`, joined at once |
+| `POST /waitlist` | anyone | `{plan, email, turnstileToken}` from the website: mails a confirmation link, the same answer whether or not the address is on the list. Signed in: `{plan}`, joined at once |
 | `GET`, `POST /waitlist/confirm` | the mailed link | A page with one button (so mail scanners don't confirm), then the confirmation |
 | `POST /webhooks/creem` | Creem | Its events, `creem-signature` checked |
 | `GET /me` | signed in | The account |
@@ -111,8 +112,9 @@ All under `/v1`. Errors are `{ "error": "<code>" }` with the codes in `src/error
   signs that computer out, from it or from any other (they're listed with their last use and can
   be ended one by one). Only a token's SHA-256 is stored.
 - **Limits** (`src/rate-limits.ts`): 5 starts per email and 20 per IP, 30 checks per IP, 10
-  waitlist joins per IP and 5 licence checkouts per account, every 15 minutes; nginx has its own
-  per-route limits in front.
+  waitlist joins per IP and 5 licence checkouts per account, every 15 minutes; one inbox gets at
+  most 10 codes and 3 waitlist links a day, from however many IPs; nginx has its own per-route
+  limits in front.
 - **Holds** (`src/sales.ts`): one SQL statement takes a hold only if used + new units ≤ capacity,
   no pause is open, and neither the account nor its IP is blocked or flagged. Per account: one
   open hold, three an hour, three sandboxes. The decision and the insert are one statement in a
@@ -120,7 +122,9 @@ All under `/v1`. Errors are `{ "error": "<code>" }` with the codes in `src/error
   parallel-holds test checks it).
 - **Payments** (`src/billing.ts`, `src/creem.ts`): the hold's id is the checkout's `request_id`
   and in its metadata. A webhook is checked and then only names what to read back from Creem; a
-  repeat (same event id) is ignored. A paid checkout always gets its sandbox, even after its hold
+  repeat (same event id) is ignored. Read-backs of one subscription run one at a time, so events
+  and answers arriving out of order still end at Creem's latest state. A sandbox exists only once
+  Creem says `active` (a trial has paid nothing). A paid checkout always gets its sandbox, even after its hold
   ran out (counted and shown as over capacity). Renewals move the paid period on; a failed
   payment keeps the sandbox running and mails a portal link; when Creem gives up (`unpaid`,
   `canceled`) the sandbox stops and is mailed about, and paying within the window brings it back.
@@ -130,6 +134,8 @@ All under `/v1`. Errors are `{ "error": "<code>" }` with the codes in `src/error
   any subscription whose period ended an hour ago without word.
 - **Chargebacks**: a dispute blocks the account from buying again, stops that sandbox at once
   (it never comes back) and cancels its billing.
+- **Refunds** follow Creem's state, like everything else: a full refund ends the subscription
+  there, and so the sandbox; a partial (goodwill) one leaves both running.
 - **Spikes and pauses** (`src/spikes.ts`, `src/pauses.ts`): only checkouts created at Creem count.
   3 accounts checking out from one IP in a day flag that IP and those accounts for a day (their
   holds and licence checkouts are refused; nobody else is). Over 10 checkouts, or over 20 new
@@ -137,7 +143,8 @@ All under `/v1`. Errors are `{ "error": "<code>" }` with the codes in `src/error
   overview). 3 disputes in 24 hours pause all new sales; so do the admin's switch and (slice 4)
   boat's alarms. Only the admin ends a pause.
 - **Waitlist** (`src/waitlist.ts`): website joins pass Turnstile (when `TURNSTILE_SECRET` is set)
-  and confirm by a mailed link (one per 10 minutes); only confirmed entries are mailed when room
+  and confirm by a mailed link (one per 10 minutes); a website join for an address already on the
+  list changes its plan only once that link is opened; only confirmed entries are mailed when room
   opens, in order, counting each one's plan against the free units. Unconfirmed entries go after
   a week.
 - **The minute job** (`everyMinute` in `src/app.ts`, on a timer in `src/server.ts`): holds that

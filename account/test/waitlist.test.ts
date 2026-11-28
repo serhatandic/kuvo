@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { admin, buy, call, clock, creem, deliver, hold, humanCheck, mail, MINUTE, minuteJob, overview, setCapacity, signIn, useService } from "./http.ts";
+import { admin, buy, call, clock, creem, db, deliver, hold, humanCheck, mail, MINUTE, minuteJob, overview, setCapacity, signIn, useService } from "./http.ts";
 
 useService();
 
 /** Joins from the website: the form, then the link in the confirmation mail, as a person would. */
 async function join(email: string, plan: string, ip = "198.51.100.7") {
+  const address = email.trim().toLowerCase();
+  const links = () => mail.to(address).filter((m) => m.subject.startsWith("Confirm")).length;
+  const before = links();
   const joined = await call("POST", "/v1/waitlist", { body: { email, plan }, ip });
-  if (joined.status === 202 && !joined.json.confirmed && mail.to(email.trim().toLowerCase()).some((m) => m.subject.startsWith("Confirm"))) {
-    await confirm(email.trim().toLowerCase());
-  }
+  if (joined.status === 202 && links() > before) await confirm(address);
   return joined;
 }
 
@@ -37,7 +38,7 @@ describe("the waitlist", () => {
     await join("bob@example.com", "max");
     await join("cal@example.com", "starter");
     await join("dot@example.com", "starter");
-    // No duplicates: joining again changes the plan and keeps the place.
+    // No duplicates: joining again keeps the place.
     await join("Ann@Example.com", "pro");
     assert.deepEqual((await overview()).waitlist, { waiting: 4, unconfirmed: 0, notified: 0 });
     assert.deepEqual(roomMails(), []);
@@ -135,6 +136,53 @@ describe("the waitlist", () => {
     clock.advance(7 * 24 * 60 * MINUTE + 1);
     await minuteJob();
     assert.equal((await overview()).waitlist.unconfirmed, 0);
+  });
+
+  it("the website's form can't change or reveal an entry: a plan asked for there counts once its link is opened", async () => {
+    await setCapacity(0);
+    const token = await signIn("xan@example.com");
+    assert.equal((await call("POST", "/v1/waitlist", { token, body: { plan: "starter" } })).status, 202);
+    const planOf = () => db().get<{ plan: string }>("SELECT plan FROM waitlist WHERE email = 'xan@example.com'")!.plan;
+
+    // Someone else puts Xan's address in the form with another plan: the same answer as for an
+    // address never seen, and nothing changes until the mailed link is opened.
+    clock.advance(11 * MINUTE);
+    const known = await call("POST", "/v1/waitlist", { body: { email: "xan@example.com", plan: "max" }, ip: "192.0.2.30" });
+    const unknown = await call("POST", "/v1/waitlist", { body: { email: "yul@example.com", plan: "max" }, ip: "192.0.2.30" });
+    assert.equal(known.status, unknown.status);
+    assert.deepEqual(known.json, unknown.json);
+    assert.deepEqual(known.json, { joined: true, confirmed: false });
+    assert.equal(planOf(), "starter");
+    assert.deepEqual((await overview()).waitlist, { waiting: 1, unconfirmed: 1, notified: 0 });
+
+    // Xan opens the link: the new plan counts, and Xan keeps the place.
+    await confirm("xan@example.com");
+    assert.equal(planOf(), "max");
+    assert.deepEqual((await overview()).waitlist, { waiting: 1, unconfirmed: 1, notified: 0 });
+  });
+
+  it("one address gets at most 3 confirmation links a day, however many IPs ask", async () => {
+    for (let i = 0; i < 6; i++) {
+      const asked = await call("POST", "/v1/waitlist", { body: { email: "zed@example.com", plan: "pro" }, ip: `192.0.2.${40 + i}` });
+      assert.deepEqual(asked.json, { joined: true, confirmed: false });
+      clock.advance(11 * MINUTE);
+    }
+    assert.equal(mail.to("zed@example.com").length, 3);
+    clock.advance(24 * 60 * MINUTE);
+    await call("POST", "/v1/waitlist", { body: { email: "zed@example.com", plan: "pro" }, ip: "192.0.2.60" });
+    assert.equal(mail.to("zed@example.com").length, 4);
+  });
+
+  it("another site's form can't post a join, and the link's page can't be framed or pass its link on", async () => {
+    // Any site's form can send text/plain without the browser asking first: only a body that says it's JSON is read.
+    const body = JSON.stringify({ email: "ola@example.com", plan: "pro" });
+    const posted = await call("POST", "/v1/waitlist", { rawBody: body, headers: { "content-type": "text/plain" } });
+    assert.equal(posted.status, 400);
+    assert.equal(posted.json.error, "invalid_request");
+    assert.equal(mail.to("ola@example.com").length, 0);
+    const page = await call("GET", "/v1/waitlist/confirm?token=wlc_x");
+    assert.match(page.headers.get("content-security-policy") ?? "", /default-src 'none'.*frame-ancestors 'none'/);
+    assert.equal(page.headers.get("referrer-policy"), "no-referrer");
   });
 
   it("the website's human check (Turnstile) is verified before a join counts", async () => {

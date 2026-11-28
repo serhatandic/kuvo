@@ -58,6 +58,7 @@ export class FakeCreem {
   readonly calls: Call[] = [];
   /** Creem's API answers 500 to everything while set. */
   failing = false;
+  #slowRead: { received: () => void; released: Promise<void> } | null = null;
   #server: Server | null = null;
   #base = "";
   readonly #clock: Clock;
@@ -89,6 +90,13 @@ export class FakeCreem {
       if (this.failing) return answer(500, { error: "Internal" });
       try {
         const result = this.#route(req.method ?? "", url, body);
+        const slow = req.method === "GET" && url.pathname === "/v1/subscriptions" ? this.#slowRead : null;
+        if (slow) {
+          // Answered as things stand now, but only once the test lets it go.
+          this.#slowRead = null;
+          slow.received();
+          await slow.released;
+        }
         return result === null ? answer(404, { error: "Not Found" }) : answer(200, result);
       } catch (error) {
         return answer(400, { error: String(error) });
@@ -96,6 +104,31 @@ export class FakeCreem {
     });
     await new Promise<void>((resolve) => this.#server!.listen(0, "127.0.0.1", resolve));
     this.#base = `http://127.0.0.1:${(this.#server!.address() as AddressInfo).port}`;
+  }
+
+  /**
+   * The next subscription read is answered with the state at the moment it's asked, held back
+   * until `release()`: a slow answer, overtaken by later changes.
+   */
+  slowNextRead(): { received: Promise<void>; release: () => void } {
+    let received!: () => void;
+    let release!: () => void;
+    const receivedP = new Promise<void>((resolve) => (received = resolve));
+    const released = new Promise<void>((resolve) => (release = resolve));
+    this.#slowRead = { received, released };
+    return { received: receivedP, release };
+  }
+
+  /** The merchant refunds the last payment in full: Creem ends the subscription and says so. */
+  refund(id: string): Json {
+    const sub = this.sub(id);
+    sub.status = "canceled";
+    sub.canceledAt = this.#clock.now();
+    const object = sample("refund.created").object;
+    object.id = rid("ref");
+    object.transaction.subscription = sub.id;
+    object.subscription = { ...this.subscriptionObject(sub), product: sub.productId, customer: sub.customerId };
+    return this.#event("refund.created", object);
   }
 
   async stop(): Promise<void> {

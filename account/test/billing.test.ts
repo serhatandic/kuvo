@@ -107,6 +107,48 @@ describe("Creem webhooks", () => {
     matches((await subscriptions(token))[0], { status: "active", sandbox: { state: "live" } });
   });
 
+  it("out of order or repeated, events end at Creem's state: a slow answer from before a refund never brings the sandbox back", async () => {
+    await setCapacity(4);
+    const token = await signIn("fin@example.com");
+    const { subscriptionId } = await buy(token, "starter");
+    // A renewal's event is read back while the subscription runs, and Creem's answer is slow…
+    const slow = creem().slowNextRead();
+    const renewed = deliver(creem().renew(subscriptionId));
+    await slow.received;
+    // …while the owner refunds in full: Creem ends the subscription and sends the refund, then the cancel.
+    const refund = creem().refund(subscriptionId);
+    const canceled = { ...sample("subscription.canceled"), id: "evt_canceled_after_refund", object: creem().subscriptionObject(creem().sub(subscriptionId)) };
+    const later = Promise.all([deliver(refund), deliver(canceled)]);
+    // The later events get every chance to finish first, as they would if nothing kept them in turn.
+    await Promise.race([later, new Promise((resolve) => setTimeout(resolve, 300))]);
+    slow.release();
+    for (const answer of [await renewed, ...(await later)]) assert.equal(answer.status, 200, answer.text);
+    matches((await subscriptions(token))[0], { status: "canceled", sandbox: { state: "ended" } });
+
+    // A repeat, or an old event arriving late: read back again, still ended.
+    assert.equal((await deliver(refund)).json.outcome, "repeat");
+    const old = sample("subscription.paid");
+    old.id = "evt_old_paid";
+    old.object.id = subscriptionId;
+    assert.equal((await deliver(old)).json.outcome, "applied");
+    matches((await subscriptions(token))[0], { status: "canceled", sandbox: { state: "ended" } });
+    assert.deepEqual(sandboxRows().map((r) => r.state), ["ended"]);
+  });
+
+  it("a trial pays nothing: no sandbox until Creem says the subscription is active", async () => {
+    await setCapacity(4);
+    const token = await signIn("gia@example.com");
+    const held = await hold(token, "starter");
+    const paid = creem().pay(checkoutIdOf(held.json.checkoutUrl));
+    creem().sub(paid.subscriptionId).status = "trialing";
+    for (const event of paid.events) assert.equal((await deliver(event)).status, 200);
+    assert.deepEqual(sandboxRows(), []);
+    matches((await subscriptions(token))[0], { status: "trialing", sandbox: null });
+    // The first payment: now it's a sandbox.
+    assert.equal((await deliver(creem().setStatus(paid.subscriptionId, "active"))).status, 200);
+    matches((await subscriptions(token))[0], { status: "active", sandbox: { state: "live" } });
+  });
+
   it("over-capacity sale still served and flagged", async () => {
     await setCapacity(2);
     const [ana, ben] = [await signIn("ana@example.com"), await signIn("ben@example.com")];
