@@ -87,8 +87,12 @@ pub use actor::{
     QueueNumberAllocation, QueueNumberLease, QueueSetup, SetupHandle, SetupRuntime, UsageSetup,
     is_mac_home, transient_ssh_pairings,
 };
+pub use actor::analytics::{SetupAnalytics, Shared as SharedAnalytics};
 pub use discovery::locate;
 pub use model::{Receipt, SharedKind};
+
+/// What a computer whose release reads the setup's analytics switch says it answers.
+pub const ANALYTICS_FEATURE: &str = "analytics";
 pub use routes::{PERSONALITY_EXCHANGE, RecordEditAnswer, RecordEditCall, RecordEditFuture, RecordEdits};
 
 pub use preferences::{project_app_personalities, project_kit_personalities};
