@@ -1278,7 +1278,7 @@ async fn touched_project<'a>(
 }
 
 pub(crate) async fn git(folder: &Path, args: &[&str]) -> Option<String> {
-    let mut command = Command::new("git");
+    let mut command = Command::new(kuvo_os::git::program());
     command
         .kill_on_drop(true)
         .current_dir(folder)

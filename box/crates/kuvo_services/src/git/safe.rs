@@ -242,12 +242,6 @@ pub async fn run(
     })
     .await.map_err(|error| error.to_string())?
     .map_err(|_| "This repository’s own settings name a program Kuvo Code won’t run for it, or lead git to another repository’s.".to_owned())?;
-    let mut command = tokio::process::Command::new("git");
-    command
-        .args(args)
-        .current_dir(folder)
-        .stdin(Stdio::null())
-        .kill_on_drop(true);
     let mut environment = crate::vault::command_environment();
     if intent == Intent::Yours
         && kuvo_os::platform::ON_MAC
@@ -269,8 +263,16 @@ pub async fn run(
             }
         }
     }
-    command.env_clear().envs(environment);
-    command.env("GIT_TERMINAL_PROMPT", "0");
+    let path = environment.get(std::ffi::OsStr::new("PATH")).cloned().unwrap_or_default();
+    let mut command = tokio::process::Command::new(kuvo_os::git::program_under(&path));
+    command
+        .args(args)
+        .current_dir(folder)
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .env_clear()
+        .envs(environment)
+        .env("GIT_TERMINAL_PROMPT", "0");
     if intent == Intent::Own {
         command.env("GIT_OPTIONAL_LOCKS", "0");
     }
@@ -787,7 +789,7 @@ struct Ran {
 
 /// git with `args` from `cwd`, never asking anything, stopped after `within`.
 fn git(args: &[String], cwd: Option<&Path>, within: Duration) -> Ran {
-    let mut command = Command::new("git");
+    let mut command = Command::new(kuvo_os::git::program());
     command
         .args(args)
         .env(GIT_QUIET.0, GIT_QUIET.1)

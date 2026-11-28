@@ -464,6 +464,9 @@ impl Agent for Cursor {
     fn keep_account(&self) -> Duration {
         Duration::from_secs(60)
     }
+    fn sign_in_files(&self) -> Vec<PathBuf> {
+        vec![self.shared.auth_file()]
+    }
     fn remote_sign_in(&self) -> bool {
         true
     }
