@@ -666,6 +666,28 @@ fn unpack(folder: &Path, bytes: &[u8]) -> io::Result<BTreeMap<String, String>> {
     Ok(hashes)
 }
 
+/// The named files of a verified pack, in the order asked; `None` for one it doesn't have.
+pub fn pack_files(bytes: &[u8], names: &[&str]) -> io::Result<Vec<Option<Vec<u8>>>> {
+    let mut found = vec![None; names.len()];
+    let mut archive = tar::Archive::new(GzDecoder::new(bytes).take(MAX_EXPANDED));
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let raw = entry.path_bytes().into_owned();
+        let name = String::from_utf8_lossy(&raw);
+        let name = name.strip_prefix("./").unwrap_or(&name);
+        let Some(slot) = names.iter().position(|wanted| *wanted == name) else {
+            continue;
+        };
+        if !entry.header().entry_type().is_file() {
+            return Err(damaged());
+        }
+        let mut file = Vec::new();
+        entry.read_to_end(&mut file)?;
+        found[slot] = Some(file);
+    }
+    Ok(found)
+}
+
 fn safe_component(part: &str) -> bool {
     // Use one spelling on every platform, including Windows' alternate streams
     // and device names, where an apparently relative path can escape the draft.

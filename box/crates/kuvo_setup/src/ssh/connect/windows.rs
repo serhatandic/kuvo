@@ -1,4 +1,6 @@
-use super::{Computer, Destination, Existing, Job, Ran, Target, read_binary, run};
+use super::{
+    Computer, Destination, Existing, Job, Ran, Target, programs::Programs, read_binary, run,
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 use std::{path::PathBuf, sync::atomic::AtomicBool, time::Duration};
@@ -44,18 +46,11 @@ if ((Test-Path -LiteralPath (Join-Path $K 'run/setup-card.json')) -or
         Ok(self)
     }
 
-    pub(super) async fn install_native(&self, job: &Job, path: PathBuf) -> Result<(), String> {
-        let starter = ["kuvo-starter.exe", "Kuvo.exe"]
-            .into_iter()
-            .map(|name| path.with_file_name(name))
-            .find(|path| path.is_file())
-            .ok_or("The Windows release is missing Kuvo's sign-in starter.")?;
-        self.copy_native(job, starter, "Kuvo.exe").await?;
-        let unwind = path.with_file_name("libunwind.dll");
-        if unwind.is_file() {
-            self.copy_native(job, unwind, "libunwind.dll").await?;
+    pub(super) async fn install_native(&self, job: &Job, programs: Programs) -> Result<(), String> {
+        for (name, path) in &programs.files {
+            self.copy_native(job, path.clone(), name).await?;
         }
-        self.copy_native(job, path, "kuvo-box.exe").await
+        Ok(())
     }
 
     async fn copy_native(&self, job: &Job, path: PathBuf, name: &str) -> Result<(), String> {
