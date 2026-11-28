@@ -192,7 +192,7 @@ impl SessionStore {
     }
 
     /// One after tree completes the accepted message marks of this turn, not another capture
-    /// for every message steered into it. All are saved before the idle row appears.
+    /// for every message steered into it. All are saved before the conversation goes on.
     async fn snapshot_finish(&self, id: &str, turns: Vec<String>) -> io::Result<()> {
         if turns.is_empty() {
             return Ok(());
@@ -438,5 +438,119 @@ impl SessionStore {
         })
         .await?;
         Ok(Some(cut))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        session::{
+            Delivery, EventEnvelope, ModelRef, Outcome, PermissionMode, TurnEvent, TurnInput,
+            TurnKind, TurnResult,
+        },
+        turn_projection::Projection,
+        turn_runtime::TurnWriter,
+    };
+
+    fn git(directory: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(directory)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    async fn idle_rows(store: &SessionStore, id: &str) -> usize {
+        let page = store
+            .message_page(id, None, 50, super::super::MessageOrder::OldestFirst)
+            .await
+            .unwrap()
+            .unwrap();
+        page.messages
+            .iter()
+            .filter(|row| row["type"] == "idle")
+            .count()
+    }
+
+    // #5089: a turn whose agent had answered showed as working for as long as Git took to keep
+    // what it changed (here another conversation's snapshot of the same repository holds it).
+    #[tokio::test]
+    async fn a_turn_shows_ended_while_what_it_changed_is_still_being_kept() {
+        let scratch = tempfile::tempdir().unwrap();
+        let project = scratch.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        git(&project, &["init", "-q"]);
+        std::fs::write(project.join("notes.txt"), "before\n").unwrap();
+        let store = SessionStore::new(scratch.path().join("agents/sessions"));
+        let id = "ses_keeping";
+        let folder = scratch.path().join("agents/sessions").join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("session.json"),
+            json!({
+                "id": id, "projectID": "stand", "agent": "build",
+                "location": {"directory": project},
+                "model": {"providerID": "codex-cli", "id": "one"},
+                "time": {"created": 1, "updated": 1},
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let input = TurnInput {
+            id: "msg_keeping1".into(),
+            kind: TurnKind::AgentStarted,
+            model: ModelRef {
+                provider: "codex-cli".into(),
+                id: "one".into(),
+                variant: None,
+            },
+            instructions: String::new(),
+            permissions: PermissionMode::AskFirst,
+            plan: false,
+            auto: false,
+            start_cancel: Default::default(),
+        };
+        assert!(store.snapshot_start(id, &input.id, &project).await.unwrap());
+        let mut writer =
+            Projection::start(store.clone(), id.into(), "build".into(), &input, None, None)
+                .await
+                .unwrap()
+                .with_snapshots(TurnSnapshots::new(vec![input.id.clone()]));
+        // What the turn did, and its agent's end.
+        std::fs::write(project.join("notes.txt"), "after\n").unwrap();
+        let held = store.snapshots.hold(&project).await;
+        let end = tokio::spawn(async move {
+            writer
+                .apply(&EventEnvelope {
+                    position: None,
+                    delivery: Delivery::Live,
+                    event: TurnEvent::Finished(TurnResult {
+                        outcome: Outcome::Succeeded,
+                        took_prompt: true,
+                        missed: Vec::new(),
+                    }),
+                })
+                .await
+        });
+        let mut shown = false;
+        for _ in 0..500 {
+            if idle_rows(&store, id).await == 1 {
+                shown = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(shown, "the turn's end waited for the repository snapshot");
+        // The turn isn't over for the conversation until what it changed is kept.
+        assert!(!end.is_finished());
+        drop(held);
+        end.await.unwrap().unwrap();
+        let kept = notes(&read_agent(&folder).unwrap());
+        assert_eq!(
+            kept[&input.id].files.as_deref(),
+            Some(&["notes.txt".to_owned()][..])
+        );
     }
 }
