@@ -4,6 +4,7 @@
 //! (`kuvo/groups/joinable`), and every rule of what a chat may be, which it says when it turns
 //! one down (`POST kuvo/groups`, `PATCH` and `DELETE kuvo/groups/<id>`). The app draws what it says.
 
+pub mod avatars;
 pub mod chat;
 
 use std::collections::HashMap;

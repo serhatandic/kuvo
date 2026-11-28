@@ -4040,7 +4040,51 @@ fn main() -> anyhow::Result<()> {
     first_run_shots(&mut cx, &only, &out)?;
     launch_shots(&mut cx, &only, &out)?;
     home_shots(&mut cx, &only, &out)?;
-    dots_shots(&mut cx, &only, &out)
+    dots_shots(&mut cx, &only, &out)?;
+    group_faces_shots(&mut cx, &only, &out)
+}
+
+/// Group chats' faces in the Bots sidebar (`faces1128-groups`): chats of 3 bots (unread), 2 and
+/// 5 (one on another computer), in light and dark.
+fn group_faces_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
+    let slug = "faces1128-groups";
+    if !only.is_empty() && !only.iter().any(|wanted| wanted == slug) {
+        return Ok(());
+    }
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        cx.update(|cx| {
+            Theme::set_appearance(appearance, cx);
+            use kuvo::yours::{Change, change};
+            change(Change::TextSize(kuvo::yours::TextSize::Default), cx);
+            change(Change::SidebarWidth(kuvo::sidebar::WIDTH), cx);
+        });
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.set_usage_sample(UsageSample::Cards);
+        stand_in.set_group_members("grp_planning", &["bot_release", "bot_docs", "bot_mira", "bot_inbox", "bot_wren"]);
+        let client = BoxClient::new(stand_in);
+        let window = cx.open_window(size(px(1280.), px(820.)), |window, cx| cx.new(|cx| Workspace::new(client, false, window, cx)))?;
+        let any = window.into();
+        cx.update_window(any, |root, window, cx| {
+            let workspace = root.downcast::<Workspace>().expect("the workspace");
+            workspace.update(cx, |workspace, cx| {
+                workspace.set_now(NOW, cx);
+                workspace.set_sky_hour(12., cx);
+                workspace.read_at_once(cx);
+                pick(workspace, Area::Bots, "bot:bot_mira", window, cx);
+            });
+        })?;
+        cx.run_until_parked();
+        cx.advance_clock(kuvo_ui::motion::MotionDuration::Fast.duration());
+        cx.update_window(any, |_, window, _| window.refresh())?;
+        cx.run_until_parked();
+        let image = cx.capture_screenshot(any)?;
+        let name = format!("{slug}-{}.png", if appearance.is_dark() { "dark" } else { "light" });
+        image.save(out.join(&name))?;
+        println!("{name}: {}x{}", image.width(), image.height());
+        cx.update_window(any, |_, window, _| window.remove_window())?;
+        cx.run_until_parked();
+    }
+    Ok(())
 }
 
 /// The quiet dots (`dots1127-*`): the rail with a grey dot, a blue dot and none; the Bots list;
