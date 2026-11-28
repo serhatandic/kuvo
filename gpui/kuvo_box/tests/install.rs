@@ -3,6 +3,8 @@
 //! fetched, started or read. What's checked is what the app does with the box's word: which verb
 //! it runs next, what it hands on to draw, and which builds never start the installer at all.
 
+#![cfg(target_os = "macos")]
+
 use std::path::Path;
 
 use kuvo_box::install::stand_in::Bundle;

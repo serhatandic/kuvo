@@ -55,7 +55,7 @@ export function writeStandInCursorSdk(home, controlDir) {
   );
   const rootLit = JSON.stringify(controlDir);
   const code = `import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 
 const root = ${rootLit};
 const heardFile = join(root, "cursor-heard.jsonl");
@@ -70,7 +70,7 @@ const readJson = (file, fallback) => {
 const waitFile = (name, signal) => new Promise((resolve) => {
   const check = () => {
     if (signal?.aborted) return resolve("aborted");
-    if (existsSync(join(root, name))) return resolve("ready");
+    if (existsSync(isAbsolute(name) ? name : join(root, name))) return resolve("ready");
     setTimeout(check, 20);
   };
   check();
