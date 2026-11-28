@@ -58,6 +58,28 @@ impl Compacting {
     }
 }
 
+/// A waiting message's new words and files, made for the revision it changes.
+#[derive(Debug)]
+pub struct LineEdit {
+    pub revision: u32,
+    pub text: String,
+    pub files: Vec<Value>,
+    pub metadata: Option<serde_json::Map<String, Value>>,
+}
+
+/// What became of an edit of a waiting message.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Edited {
+    /// Changed in its place, now at this revision.
+    Changed(u32),
+    /// It isn't waiting any more.
+    Missing,
+    /// It's being handed to the agent, or Kuvo is checking whether it took it.
+    Busy,
+    /// It was changed meanwhile: its revision now.
+    Stale(u32),
+}
+
 /// What became of a message taken back from the line.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Cancelled {
@@ -589,6 +611,18 @@ impl SessionRuns {
             session,
             id,
             defer,
+            reply,
+        })
+        .await
+    }
+
+    /// Change a waiting message's words and files in its place, if it's still at `edit`'s
+    /// revision: the line decides it between deliveries, so it goes once, edited or not.
+    pub async fn edit_input(&self, session: String, id: String, edit: LineEdit) -> io::Result<Edited> {
+        self.line(|reply| line::Request::Edit {
+            session,
+            id,
+            edit,
             reply,
         })
         .await

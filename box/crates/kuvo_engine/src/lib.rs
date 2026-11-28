@@ -68,7 +68,8 @@ pub use agent_models::{
     AgentCatalog, AgentModel, AgentModelSource, AutoModel, CatalogRead, ModelAccount,
 };
 pub use agent_sessions::{
-    AgentAsk, AgentCall, AgentEvent, AgentLinePrompt, AgentPrompt, AgentSessionPatch,
+    AgentAsk, AgentCall, AgentEdit, AgentEvent, AgentLineEdit, AgentLinePrompt, AgentPrompt,
+    AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
     NewAgentSession,
 };
@@ -127,6 +128,7 @@ impl Engine {
         models::register(self, list.clone(), routes);
         search::register(self, routes);
         queue::register(self, routes);
+        queue::edit::register(self, list.clone(), routes);
         send::register(self, list.clone(), routes);
         sessions::register(self, routes);
         read::register(self, routes);

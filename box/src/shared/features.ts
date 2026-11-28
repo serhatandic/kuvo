@@ -203,6 +203,7 @@ export const FEATURES = [
   "providers.models",
   "pty.socket",
   "queue",
+  "queue.edit",
   "queue.items",
   "queue.once",
   "queue.steer",
