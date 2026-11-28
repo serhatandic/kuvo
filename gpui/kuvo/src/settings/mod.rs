@@ -14,6 +14,7 @@
 //! only the rows on screen. Each group of rows is one card.
 
 mod described;
+pub mod draft;
 pub mod form;
 pub(crate) mod page;
 mod rows;
@@ -155,6 +156,8 @@ struct Confirm {
 
 /// The Settings area: its sidebars and its pages.
 pub struct SettingsView {
+    /// The new Settings' draft shown instead, if one is asked for (#5111).
+    draft: Option<draft::Draft>,
     /// A computer's settings, under Computers › that computer (the user's pick, 2026-11-23: each
     /// computer's settings live with it). Settings itself has your own alone.
     of_computers: bool,
@@ -335,7 +338,9 @@ const LATER_WORDS: &str = "Coming to the desktop app.";
 
 impl SettingsView {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> SettingsView {
-        let search = cx.new(|cx| TextField::new(cx).bare().placeholder("Search your settings…"));
+        let draft = draft::Look::from_env().map(draft::Draft::new);
+        let words = if draft.is_some() { "Search all settings…" } else { "Search your settings…" };
+        let search = cx.new(|cx| TextField::new(cx).bare().placeholder(words));
         let subscription = cx.subscribe(&search, |this: &mut SettingsView, field, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Changed => {
                 let query = field.read(cx).text().trim().to_lowercase();
@@ -345,6 +350,7 @@ impl SettingsView {
             TextFieldEvent::Submit(_) => {}
         });
         let mut view = SettingsView {
+            draft,
             of_computers: false,
             client: Some(client.clone()),
             home: client,
@@ -911,6 +917,17 @@ impl SettingsView {
     /// The one row over what isn't in the desktop app yet: opens its short list, or folds it.
     pub(crate) fn toggle_later(&mut self, cx: &mut Context<Self>) {
         self.later_open = !self.later_open;
+        cx.notify();
+    }
+
+    /// Shows a draft of the new Settings at one of its pages, searching for `query` (for the shots).
+    pub fn show_draft(&mut self, look: draft::Look, page: &'static str, query: &str, cx: &mut Context<Self>) {
+        self.draft = Some(draft::Draft { look, page });
+        self.search.update(cx, |field, cx| {
+            field.set_placeholder("Search all settings…");
+            field.set_text(query, cx);
+        });
+        self.query = query.to_lowercase();
         cx.notify();
     }
 
