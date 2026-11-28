@@ -469,7 +469,9 @@ export const LISTED_COMPUTER = object({
   "appCheck?": string,
   // A machine still joining (in `joining`): a released one waiting to finish its update, why
   // (`busy`, another installation change or its own processes in the way; `failed`), and since when.
-  "joining?": object({ state: words("waiting"), reason: words("busy", "failed"), since: number }),
+  // `state`: `starting` (its first try just met that), `waiting` (until `next`, Try Again offered),
+  // `trying` (its next try is under way); `tries` so far. The row's `title` and `detail` say it.
+  "joining?": object({ state: words("starting", "waiting", "trying"), reason: words("busy", "failed"), since: number, "tries?": number, "next?": number }),
 });
 const WIPE_NEXT_ACTION = words("choose-export", "revise-export", "cancel-wipe");
 export const COMPUTERS = object({ "fleetUpdate?": FLEET_SUMMARY,

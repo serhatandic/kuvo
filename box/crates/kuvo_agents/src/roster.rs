@@ -142,6 +142,17 @@ pub trait Agent: Adoption {
         false
     }
 
+    /// The files its sign-in is kept in, wherever it was made: one changing is read again.
+    fn sign_in_files(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    /// Its sign-in changed outside Kuvo: what still runs on the old one makes way once its turns
+    /// end, never during one.
+    fn sign_in_changed(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn sign_in(&self, _request: Request) -> AdapterCall<'_, Arc<dyn Attempt>> {
         Box::pin(async {
             Err(io::Error::new(

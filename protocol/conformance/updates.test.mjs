@@ -4762,8 +4762,19 @@ test("a released machine's install that can't finish backs off, keeps its media,
   const [joining] = listed.json.joining;
   assert.equal(joining.id, "released-lab");
   assert.equal(joining.kind, "machine");
-  assert.deepEqual({ ...joining.joining, since: typeof joining.joining.since },
-    { state: "waiting", reason: "busy", since: "number" });
+  const { state, tries: tried, next, ...rest } = joining.joining;
+  assert.deepEqual({ ...rest, since: typeof rest.since }, { reason: "busy", since: "number" });
+  assert.ok(tried >= 1 && typeof next === "number", listed.text);
+  // Its row says where it stands, in plain words: just started, waiting (and why), or trying now.
+  const says = {
+    starting: ["Finishing the update…", "Finishing the update…"],
+    waiting: ["Waiting to finish…", /^released-lab is busy, trying again in /],
+    trying: ["Trying again…", "Trying again now…"],
+  }[state];
+  assert.ok(says, listed.text);
+  assert.equal(joining.title, says[0]);
+  if (typeof says[1] === "string") assert.equal(joining.detail, says[1]);
+  else assert.match(joining.detail, says[1]);
   assert.ok(Math.abs(joining.joining.since - tries[0].since) < 1000, listed.text);
   assert.deepEqual(joining.actions, []);
   assert.ok(!listed.json.computers.some(row => row.id === "released-lab"));

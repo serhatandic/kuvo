@@ -1,0 +1,76 @@
+//! Sign-ins made or ended outside Kuvo (`codex login` in a terminal, say): each agent's sign-in
+//! follows the files it keeps it in. When one changes its sign-in is read again; only a different
+//! answer counts (a renewed token is the same sign-in), and that one is said as Kuvo's own are.
+
+use std::{sync::Arc, time::Duration};
+
+use kuvo_os::{
+    timer_fires::{self, Timer},
+    watch::{FileSet, WatchHub},
+};
+use tokio::{sync::watch, task::JoinSet};
+
+use crate::{account_check::AccountStatus, feed::Feed, roster::Entry, roster::Roster};
+
+/// A sign-in writes several files: read it once they're written.
+const SETTLE: Duration = Duration::from_millis(300);
+
+/// Follows every account on `roster` until the agents stop.
+pub(crate) async fn follow(mut roster: watch::Receiver<Arc<Roster>>, feed: Feed) {
+    loop {
+        let mut accounts = JoinSet::new();
+        for entry in roster.borrow_and_update().all() {
+            let files = entry.agent.sign_in_files();
+            if !files.is_empty() {
+                accounts.spawn(account(entry.clone(), files, feed.clone()));
+            }
+        }
+        if roster.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// What tells one sign-in from another.
+#[derive(PartialEq)]
+struct Seen {
+    installed: bool,
+    signed_in: bool,
+    ended: bool,
+    identity: Option<String>,
+    label: Option<String>,
+}
+
+impl Seen {
+    fn of(status: AccountStatus) -> Option<Self> {
+        (!status.unchecked).then_some(Self {
+            installed: status.installed,
+            signed_in: status.signed_in,
+            ended: status.ended,
+            identity: status.identity,
+            label: status.label,
+        })
+    }
+}
+
+async fn account(entry: Entry, files: Vec<std::path::PathBuf>, feed: Feed) {
+    let mut watched = FileSet::new(WatchHub::default());
+    watched.set_files(files);
+    let mut seen = entry.status(false).await.ok().and_then(Seen::of);
+    loop {
+        watched.changed().await;
+        timer_fires::sleep(Timer::AgentSignInSettle, SETTLE).await;
+        let Some(now) = entry.status(true).await.ok().and_then(Seen::of) else {
+            continue;
+        };
+        if seen.as_ref() == Some(&now) {
+            continue;
+        }
+        seen = Some(now);
+        entry.credentials_changed().await;
+        if let Err(error) = entry.agent.sign_in_changed().await {
+            eprintln!("Kuvo could not move {} to its new sign-in: {error}", entry.account.provider());
+        }
+        feed.account_changed(&entry.account.provider());
+    }
+}

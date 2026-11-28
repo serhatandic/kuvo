@@ -173,6 +173,12 @@ impl Agent for Acp {
         }
     }
 
+    /// A process started on another sign-in starts again at its next turn: `credential` is in
+    /// its launch key.
+    fn sign_in_files(&self) -> Vec<PathBuf> {
+        self.flavour().sign_in_files()
+    }
+
     /// Its page's code is pasted back here, or its device code entered, from any device.
     fn remote_sign_in(&self) -> bool {
         true

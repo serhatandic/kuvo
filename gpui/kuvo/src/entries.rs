@@ -1066,7 +1066,7 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
                         .debug_selector(|| "waits-for-you".into())
                         .ml(UNDER)
                         .text_ui(TypeSize::Caption)
-                        .text_color(c.warning)
+                        .text_color(c.attention)
                         .child("Waiting for you")
                         .into_any_element(),
                 );

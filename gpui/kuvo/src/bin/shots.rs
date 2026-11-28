@@ -485,6 +485,9 @@ const SCREENS: &[Screen] = &[
     // page (this one, one at work, one away, one older, one shared), Add a Machine, a narrow window.
     Screen { slug: "computers", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
     Screen { slug: "computers-alone", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "small1128-joining-started", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "small1128-joining-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "small1128-joining-trying", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
     Screen { slug: "computers-versions", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
     Screen { slug: "computers-many", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
     Screen { slug: "computer-this", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_this) },
@@ -3096,6 +3099,11 @@ fn main() -> anyhow::Result<()> {
                 }
                 stand_in.set_agent_metadata("claude-code", metadata);
             }
+            // A machine still joining: just started, waiting (why and when), trying again now.
+            if let Some(state) = screen.slug.strip_prefix("small1128-joining-") {
+                let state = if state == "started" { "starting" } else { state };
+                stand_in.machine_joining("lokum", state, "busy");
+            }
             // Computers: only this Mac, and a long list.
             if screen.slug == "computers-alone" {
                 stand_in.computers_alone();
@@ -4100,6 +4108,8 @@ fn dots_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
         ("dots1127-bots", "mixed", Area::Bots),
         ("dots1127-sessions", "mixed", Area::Sessions),
         ("dots1127-rings", "none", Area::Queue),
+        // New blue, waiting on you amber (#5104): the rail and the Bots list.
+        ("small1128-dots-bots", "mixed", Area::Bots),
     ];
     for (slug, marked, open) in cases {
         if !only.is_empty() && !only.iter().any(|wanted| wanted == slug || wanted == "dots1127") {

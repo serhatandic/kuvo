@@ -673,12 +673,14 @@ fn computers(
     // again, `kuvo/computers/joining/retry`).
     let joining: Vec<_> = joining
         .into_iter()
-        .map(|(id, state)| {
+        .map(|(id, mut state)| {
+            let said = crate::joining::said(&id, &state, now);
+            state.state = said.state;
             let mut row = computer_row(String::new(), id.clone(), Reach::Connecting, Via::Relay, false, &here.name);
             row.id = Some(id);
             row.kind = GetKuvoBotsStatus200ElsewhereItemKind3::Machine;
-            row.title = "Waiting to finish updating".into();
-            row.detail = None;
+            row.title = said.title.into();
+            row.detail = Some(said.detail);
             row.notice = None;
             row.settings_notice = None;
             row.actions = Vec::new();

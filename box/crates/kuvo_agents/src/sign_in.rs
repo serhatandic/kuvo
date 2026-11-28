@@ -1,6 +1,7 @@
 //! Sign-in attempts are scoped to the initiating provider and live in the resident.
 
 pub mod command;
+pub(crate) mod outside;
 
 use std::{collections::HashMap, io, sync::Arc, time::Duration};
 
