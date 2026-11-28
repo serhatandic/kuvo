@@ -172,9 +172,6 @@ struct Saved {
     removal_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     removed_delivery: Option<Removed>,
-    /// Handed to its conversation's computer at least once without an answer: it may be there.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    attempted: bool,
     /// How many times it was edited while it waited here.
     #[serde(default, skip_serializing_if = "is_zero")]
     revision: u32,
@@ -432,9 +429,6 @@ async fn finish(
     let Some(id) = op.body["id"].as_str().map(str::to_owned) else {
         return Ok(false);
     };
-    // (Marked first: an answer lost on the way leaves it maybe there, which a take-back or an
-    // edit here must not ignore.)
-    attempt(engine, root, &saved.receipt.operation).await?;
     let result = if op.owner == "here" {
         apply_delivery(engine, list, op).await
     } else {
@@ -495,23 +489,6 @@ async fn finish(
     disk::durable(file(root, "message-receipts", key), saved.clone()).await?;
     let _ = tokio::fs::remove_file(file(root, "outbox", key)).await;
     Ok(true)
-}
-
-async fn attempt(engine: &Engine, root: &Path, key: &str) -> io::Result<()> {
-    let _writer = engine
-        .decision_writer
-        .acquire()
-        .await
-        .expect("the decision writer stays open");
-    if let Some(mut current) = lookup(root, key).await?
-        && !current.removed
-        && !current.attempted
-        && current.queued().is_some()
-    {
-        current.attempted = true;
-        disk::durable(file(root, "outbox", key), current).await?;
-    }
-    Ok(())
 }
 
 /// Whether its conversation here has the message, waiting in its queue or delivered. Unknown
@@ -952,7 +929,6 @@ impl Delivery {
             removed: false,
             removal_token: None,
             removed_delivery: None,
-            attempted: false,
             revision: 0,
         };
         disk::durable(file(&self.store, "outbox", &key), saved.clone())
@@ -1027,12 +1003,9 @@ impl Delivery {
             self.changed();
             return Err(missing());
         }
-        // Handed to another computer with no answer yet, it may be there: settled first. (Here,
-        // the conversation itself said it isn't, so only a change to what goes waits.)
-        if saved.attempted
-            && (target.owner != "here" || matches!(edit, Edit::Change))
-            && !matches!(edit, Edit::Open)
-        {
+        // Tried here before without an answer: its draft is kept as first sent, and the next try
+        // settles it. A change waits for that.
+        if matches!(edit, Edit::Change) && target.owner == "here" && typed::tried(engine, &session, id).await {
             return Err(checking());
         }
         if matches!(edit, Edit::Change) {
