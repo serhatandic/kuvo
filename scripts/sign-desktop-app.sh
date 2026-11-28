@@ -23,6 +23,8 @@
 #                                           an update and show its progress), then the framework
 #   Contents/MacOS/kuvo-keys                as the app itself to the Keychain: its identifier, and
 #                                           no entitlements
+#   Contents/Resources/box-release/kuvo-install-bin   a Rust release's: the program kuvo-install
+#                                           hands a Mac's making and moving to
 #   the app                                 as its bundle ID; no entitlements (what macOS asks
 #                                           about is asked of Kuvo Helper, signed in the box's
 #                                           release, which this never changes)
@@ -58,6 +60,11 @@ if [ -e "$KEYS" ]; then
         rm -f "$KEYS"
         echo "No kuvo-keys in this app: signed with a real identity only with KUVO_SIGNED_KEYS=1 (#713 piece 4). It can't hand Kuvo Code 0.7's Keychain items over." >&2
     fi
+fi
+
+INSTALLER="$APP/Contents/Resources/box-release/kuvo-install-bin"
+if [ -f "$INSTALLER" ]; then
+    codesign "$@" "$INSTALLER"
 fi
 
 if [ -n "$APP_RUNTIME" ]; then

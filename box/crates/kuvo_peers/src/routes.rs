@@ -553,6 +553,7 @@ fn computers(
     let crate::manage::Listing {
         wipe_pending: pending_wipes,
         manage,
+        joining,
     } = listing;
     use GetKuvoComputersStatus200ComputersItemReach4 as Reach;
     use GetKuvoComputersStatus200ComputersItemVia3 as Via;
@@ -668,9 +669,27 @@ fn computers(
             row.actions = vec![legacy_removal(&row.name)];
         }
     }
+    // Machines still joining: not members yet, so nothing to do with them here but wait (or try
+    // again, `kuvo/computers/joining/retry`).
+    let joining: Vec<_> = joining
+        .into_iter()
+        .map(|(id, state)| {
+            let mut row = computer_row(String::new(), id.clone(), Reach::Connecting, Via::Relay, false, &here.name);
+            row.id = Some(id);
+            row.kind = GetKuvoBotsStatus200ElsewhereItemKind3::Machine;
+            row.title = "Waiting to finish updating".into();
+            row.detail = None;
+            row.notice = None;
+            row.settings_notice = None;
+            row.actions = Vec::new();
+            row.joining = Some(state);
+            row
+        })
+        .collect();
     get_kuvo_computers::Status200 {
         computers: rows,
         fleet_update: view.fleet_summary().cloned(),
+        joining: (!joining.is_empty()).then_some(joining),
         wipe_pending: (!pending_wipes.is_empty()).then_some(pending_wipes),
     }
 }
@@ -787,6 +806,7 @@ fn computer_row(
         features: None,
         fleet_update: None,
         id: None,
+        joining: None,
         kuvo: None,
         relay: None,
         ssh: None,

@@ -38,12 +38,13 @@ step() { printf '{"step":"%s","title":"%s"}\n' "$1" "$2"; }
 
 VERB=${1:-}
 case "$VERB" in status | new | move | join | released-machine) shift ;; *) usage ;; esac
-APP="" ROOT=.kuvo-code IDENTITY=""
+APP="" ROOT=.kuvo-code IDENTITY="" HOLD=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --app) [ $# -ge 2 ] || usage; APP=$2; shift 2 ;;
         --root) [ $# -ge 2 ] || usage; ROOT=$2; shift 2 ;;
         --identity) [ "$VERB" = released-machine ] && [ $# -ge 2 ] && [ -z "$IDENTITY" ] || usage; IDENTITY=$2; shift 2 ;;
+        --hold) [ "$VERB" = released-machine ] && [ -z "$HOLD" ] || usage; HOLD=--hold; shift ;;
         *) usage ;;
     esac
 done
@@ -121,7 +122,7 @@ done
 if [ "$VERB" = released-machine ]; then
     [ "$ROOT" = .kuvo-code ] && [ -n "$IDENTITY" ] || usage
     [ -x "$D/kuvo-install-bin" ] || fail "$DAMAGED"
-    exec "$D/kuvo-install-bin" install-released-machine "$D" "$IDENTITY"
+    exec "$D/kuvo-install-bin" install-released-machine "$D" "$IDENTITY" $HOLD
 fi
 
 # The native bootstrap is part of the installer media. It validates the signed
@@ -148,6 +149,9 @@ decoded() { printf '%s' "$1" | base64 --decode 2>/dev/null || printf '%s' "$1" |
 manifest=$(decoded "$(sed -n 's|.*"manifest":"\([A-Za-z0-9+/=]*\)".*|\1|p' "$D/boxes.json")") || fail "$DAMAGED"
 field() { printf '%s' "$manifest" | sed -n "s|.*\"$1\":\"\([^\"]*\)\".*|\1|p"; }
 [ "$(field kuvo)" = box/1 ] || refuse "Unsupported release manifest format. Update Kuvo and retry."
+# (A release that starts Rust makes and moves a home only through its own program, above, which
+# stages it as an update does: its compatibility pack is for boxes that update, never this.)
+case "$VERB" in status | new | move) [ "$(field launch)" != rust ] || fail "$DAMAGED" ;; esac
 VERSION=$(field version) ENGINE=$(field engine) PACK_SUM=$(field sha256)
 # (Each names a file or a folder: nothing but what a version is written with.)
 case "$VERSION" in '' | *[!0-9a-z.-]* | .* | *..*) fail "$DAMAGED" ;; esac

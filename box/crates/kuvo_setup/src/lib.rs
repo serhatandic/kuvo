@@ -92,6 +92,7 @@ pub use model::{Receipt, SharedKind};
 pub use routes::{PERSONALITY_EXCHANGE, RecordEditAnswer, RecordEditCall, RecordEditFuture, RecordEdits};
 
 pub use preferences::{project_app_personalities, project_kit_personalities};
+pub use installer::brought::BroughtComputer;
 pub use ssh::{SavedMachine, SavedOutput, with_saved_machine};
 
 pub mod uninstall;
