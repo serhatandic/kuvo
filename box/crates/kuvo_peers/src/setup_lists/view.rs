@@ -40,6 +40,23 @@ impl View {
         self.local_running_version()
     }
 
+    /// The version each other computer in the setup said it runs (none where it hasn't said).
+    pub fn member_versions(&self) -> Vec<(ComputerKey, Option<&str>)> {
+        self.roster
+            .members
+            .iter()
+            .map(|peer| {
+                let said = self.announced.get(&encode(&peer.key)).and_then(|said| said.computer.as_ref());
+                (peer.key, said.and_then(|facts| facts.version.as_deref()))
+            })
+            .collect()
+    }
+
+    /// Whether this computer leads the setup.
+    pub fn leads(&self) -> bool {
+        self.roster.main.is_some() && self.roster.main == self.roster.here
+    }
+
     /// Each computer in the setup, this one first: its kind, and its system as it said it (none
     /// where it hasn't).
     pub fn systems(&self) -> Vec<(crate::session::ComputerKind, Option<&str>)> {

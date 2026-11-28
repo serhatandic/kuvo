@@ -31,6 +31,7 @@ pub(crate) struct Certificate {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Manifest {
     pub id: String,
+    #[serde(deserialize_with = "crate::model::known_shared")]
     pub shared: Shared,
     pub archives: Vec<String>,
 }

@@ -31,6 +31,8 @@ pub enum SharedKind {
     SetupTimeZone,
     SetupStarredModels,
     SetupUsageDisplay,
+    /// The analytics switch and the setup's own random ID, for all its computers.
+    SetupAnalytics,
 }
 
 impl SharedKind {
@@ -49,6 +51,36 @@ impl SharedKind {
                 | Self::SetupUsageDisplay
         )
     }
+}
+
+/// Shared values as a newer computer may have written them: a kind this one doesn't know is
+/// left out, so a value added later never stops a setup being read.
+pub(crate) fn known_shared<'de, D: serde::Deserializer<'de>>(given: D) -> Result<Shared, D::Error> {
+    let given = BTreeMap::<String, Value>::deserialize(given)?;
+    let mut shared = Shared::new();
+    for (kind, entry) in given {
+        if let Ok(kind) = serde_json::from_value(Value::String(kind)) {
+            shared.insert(kind, serde_json::from_value(entry).map_err(serde::de::Error::custom)?);
+        }
+    }
+    Ok(shared)
+}
+
+/// Outcomes the same way: one for a kind this computer doesn't know is left out.
+pub(crate) fn known_outcomes<'de, D: serde::Deserializer<'de>>(
+    given: D,
+) -> Result<Outcomes, D::Error> {
+    let given = BTreeMap::<String, Value>::deserialize(given)?;
+    let known = |outcome: &Value| {
+        serde_json::from_value::<SharedKind>(outcome.get("kind").cloned().unwrap_or_default()).is_ok()
+    };
+    given
+        .into_iter()
+        .filter(|(_, outcome)| known(outcome))
+        .map(|(operation, outcome)| {
+            Ok((operation, serde_json::from_value(outcome).map_err(serde::de::Error::custom)?))
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -246,9 +278,9 @@ pub(crate) struct Link {
     pub setup: Option<Setup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_setup: Option<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "known_shared")]
     pub shared: Shared,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known_outcomes")]
     pub shared_outcomes: Outcomes,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub leadership: BTreeMap<u64, Envelope>,

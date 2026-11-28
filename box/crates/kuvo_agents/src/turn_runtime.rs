@@ -25,6 +25,7 @@ pub(crate) struct Moments {
     session: String,
     events: broadcast::Sender<InboxEvent>,
     last: Option<&'static str>,
+    facts: Option<crate::turn_facts::TurnFacts>,
 }
 
 impl Moments {
@@ -33,10 +34,14 @@ impl Moments {
             session: session.to_owned(),
             events,
             last: None,
+            facts: None,
         }
     }
 
     fn heard(&mut self, event: &TurnEvent) {
+        if let Some(facts) = &mut self.facts {
+            facts.heard(event);
+        }
         if let Some(call) = crate::session::FinishedTool::of(event) {
             let _ = self.events.send(InboxEvent::ToolDone { session: self.session.clone(), call });
         }
@@ -147,6 +152,8 @@ impl RunningTurn {
         Fut: std::future::Future<Output = ()> + Send + 'static,
     {
         let control = attempt.controls(0, auto.as_ref());
+        let mut moments = moments;
+        moments.facts = Some(crate::turn_facts::TurnFacts::new(&moments.session, &attempt.input));
         let (publish, state) = watch::channel(State::Starting(control.clone()));
         let stop = attempt.input.start_cancel.clone();
         tokio::spawn(run(
@@ -424,8 +431,14 @@ async fn run<F, Fut>(
             break completion;
         }
     };
+    let retried = auto.is_some();
     if let Some(mut auto) = auto {
         auto.complete().await;
+    }
+    if let Some(mut facts) = moments.facts.take() {
+        facts.ran_on(&controls.model);
+        let outcome = completion.as_ref().ok().and_then(Option::as_ref);
+        facts.finish(outcome, stop.is_cancelled(), retried);
     }
     publish.send_replace(State::Done(controls, completion));
 }
@@ -461,6 +474,9 @@ where
                 match reply {
                     Ok(turn) => {
                         started = true;
+                        if let Some(facts) = &mut moments.facts {
+                            facts.agent_started();
+                        }
                         publish.send_replace(State::Active(controls.clone(), turn));
                         if native_steer && controls.number>0 {boundary().await;}
                     }

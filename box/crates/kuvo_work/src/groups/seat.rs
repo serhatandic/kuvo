@@ -310,6 +310,7 @@ impl Seats {
     }
 
     pub async fn prompt(&self, seat: &str, id: &str, text: String) -> io::Result<()> {
+        kuvo_telemetry::origins::mark(seat, kuvo_telemetry::catalog::StartedBy::Bot);
         self.source
             .put_in_line(
                 seat,

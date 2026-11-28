@@ -56,6 +56,8 @@ pub(crate) enum ComputerRequest {
         key: String,
         name: String,
     },
+    /// The analytics switch, or that the first-launch note was shown, for all the setup's computers.
+    Analytics { enabled: Option<bool>, noted: bool },
 }
 
 impl ComputerRequest {
@@ -65,10 +67,19 @@ impl ComputerRequest {
             Self::Offer { .. } => 45,
             Self::Ssh(Action::Page) => 20,
             Self::Ssh(_) | Self::Unlink { .. } | Self::Rename { .. } => 45,
+            Self::Analytics { .. } => 20,
         })
     }
 
     fn outgoing(&self, at: u64, id: String, position: &Position, by: Submitter) -> Outgoing {
+        if let Self::Analytics { enabled, noted } = self {
+            let mut body = json!({"noted": noted});
+            if let Some(enabled) = enabled {
+                body["enabled"] = json!(enabled);
+            }
+            let (area, method, item) = ("analytics".into(), "PUT".into(), "switch".into());
+            return Outgoing { act: Act { id, at, area, method, item, body }, grant: None };
+        }
         // A computer's own change goes as a "computers" act, a paired device's with its grant.
         let change = match self {
             Self::Unlink { key, request } => {
@@ -105,7 +116,7 @@ impl ComputerRequest {
                 })),
             ),
             Self::Ssh(action) => action.wire(),
-            Self::Unlink { .. } | Self::Rename { .. } => unreachable!(),
+            Self::Unlink { .. } | Self::Rename { .. } | Self::Analytics { .. } => unreachable!(),
         };
         let actor = match by {
             Submitter::Computer => None,
@@ -133,6 +144,7 @@ impl ComputerRequest {
         match self {
             Self::Checklist => false,
             Self::Offer { .. } | Self::Unlink { .. } | Self::Rename { .. } => true,
+            Self::Analytics { .. } => false,
             Self::Ssh(action) => action.changes(),
         }
     }
@@ -470,7 +482,9 @@ impl Owner {
                         Err((status, message)) => PreparedRequest::Failed(refused(status, message)),
                     }
                 }
-                ComputerRequest::Unlink { .. } | ComputerRequest::Rename { .. } => {
+                ComputerRequest::Unlink { .. }
+                | ComputerRequest::Rename { .. }
+                | ComputerRequest::Analytics { .. } => {
                     unreachable!("the setup owner commits computer changes")
                 }
             };
@@ -590,10 +604,11 @@ impl Owner {
         let change = |act: &Act| {
             act.area == "computers" && matches!(act.method.as_str(), "DELETE" | "PATCH") && act.valid_id()
         };
+        let own_change = |act: &Act| change(act) || (act.area == "analytics" && act.method == "PUT" && act.valid_id());
         let (id, answer) = match (unscoped, scoped) {
             (Some(value), None) => {
                 let Some(act) = parse_change_act(value).filter(|act| {
-                    change(act) && primary && now.saturating_sub(act.at) <= 50_000 && act.at <= now + 15_000
+                    own_change(act) && primary && now.saturating_sub(act.at) <= 50_000 && act.at <= now + 15_000
                 }) else {
                     return Ok(());
                 };
@@ -698,7 +713,23 @@ impl Owner {
     }
 
     async fn forwarded_change(&mut self, act: Act, by: Submitter) -> Response {
-        let done = if act.method == "PATCH" {
+        let done = if act.area == "analytics" {
+            let enabled = act.body["enabled"].as_bool();
+            let noted = act.body["noted"] == true;
+            if enabled.is_none() && !noted {
+                return refused(400, "Say whether analytics are on, or that the note was shown.");
+            }
+            let local = super::analytics::SetupAnalytics {
+                enabled: enabled.unwrap_or(true),
+                noted,
+                setup_id: random::<16>()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect(),
+            };
+            self.keep_analytics(enabled, noted, local).await
+        } else if act.method == "PATCH" {
             let name = act.body["name"].as_str().unwrap_or_default().to_owned();
             self.rename_computer(act.item, name, by).await
         } else {
