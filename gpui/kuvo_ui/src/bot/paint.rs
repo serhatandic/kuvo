@@ -4,7 +4,7 @@
 use std::f32::consts::{PI, TAU};
 use std::sync::OnceLock;
 
-use gpui::{Background, Bounds, PathBuilder, Pixels, Point, Window, linear_color_stop, linear_gradient, point, px};
+use gpui::{Background, Bounds, Hsla, PathBuilder, Pixels, Point, Window, linear_color_stop, linear_gradient, point, px};
 
 use super::look::{Paints, Shape, paints, radial, soften};
 use super::motion::{Glyph, Pose};
@@ -164,6 +164,34 @@ pub fn paint_profile_bot(bounds: Bounds<Pixels>, shape: Shape, color: &str, pose
         r: scale,
         ..Frame::new(bounds, pose)
     };
+    paint_in_frame(bounds, shape, color, pose, dark, frame, window);
+}
+
+/// Paint a resting profile avatar centered inside `bounds`, optionally painting an expanded
+/// silhouette halo in `cutout` behind the body so overlapping bots separate cleanly in their
+/// exact shape.
+pub fn paint_profile_bot_cutout(bounds: Bounds<Pixels>, shape: Shape, color: &str, pose: &Pose, cutout: Option<(Hsla, f32)>, dark: bool, window: &mut Window) {
+    let (left, top, right, bottom) = shape.outline().iter().copied().fold(
+        (0f32, 0f32, 0f32, 0f32),
+        |(left, top, right, bottom), (x, y)| (left.min(x), top.min(y), right.max(x), bottom.max(y)),
+    );
+    let span = (right - left).max(bottom - top);
+    let scale = f32::from(bounds.size.width) / span;
+    let cx = f32::from(bounds.left()) + f32::from(bounds.size.width) / 2. - (left + right) / 2. * scale;
+    let cy = f32::from(bounds.top()) + f32::from(bounds.size.height) / 2. - (top + bottom) / 2. * scale;
+    let frame = Frame {
+        center: (cx, cy),
+        r: scale,
+        ..Frame::new(bounds, pose)
+    };
+    if let Some((bg, halo)) = cutout
+        && halo > 0.
+        && scale > 0.
+    {
+        let expand = 1. + halo / (scale * (span / 2.).max(0.5));
+        let ring: Vec<Point<Pixels>> = shape.outline().iter().map(|&(x, y)| frame.map((x * expand, y * expand))).collect();
+        fill(window, &ring, bg);
+    }
     paint_in_frame(bounds, shape, color, pose, dark, frame, window);
 }
 

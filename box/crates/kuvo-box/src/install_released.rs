@@ -29,10 +29,36 @@ use crate::install_checks::{check_processes_stopped, installation_busy, regular,
 
 const JOURNAL: &str = "released-machine.json";
 
-pub fn run(source: &OsStr, identity: &OsStr) -> ExitCode {
-    match upgrade(Path::new(source), identity) {
-        Ok(started) => {
+/// `hold`: stop before the new keeper starts and say who this computer is, for its Mac to bring
+/// it into its setup (`member` then starts it).
+pub fn run(source: &OsStr, identity: &OsStr, hold: bool) -> ExitCode {
+    report(upgrade(Path::new(source), identity, hold))
+}
+
+/// The second half of a held update: the membership its Mac sent on stdin (none where it stays as
+/// it is), then the new keeper.
+pub fn member(identity: &OsStr) -> ExitCode {
+    report(join_and_start(identity))
+}
+
+enum Outcome {
+    Started(bool),
+    Held(Option<kuvo_setup::BroughtComputer>),
+    Joined { started: bool, joined: bool, message: Option<String> },
+}
+
+fn report(result: Result<Outcome, Box<dyn std::error::Error>>) -> ExitCode {
+    match result {
+        Ok(Outcome::Started(started)) => {
             println!("{}", json!({"result":"done", "started":started}));
+            ExitCode::SUCCESS
+        }
+        Ok(Outcome::Held(computer)) => {
+            println!("{}", json!({"result":"held", "computer":computer}));
+            ExitCode::SUCCESS
+        }
+        Ok(Outcome::Joined { started, joined, message }) => {
+            println!("{}", json!({"result":"done", "started":started, "joined":joined, "message":message}));
             ExitCode::SUCCESS
         }
         Err(error)
@@ -53,14 +79,12 @@ pub fn run(source: &OsStr, identity: &OsStr) -> ExitCode {
     }
 }
 
-fn upgrade(source: &Path, identity: &OsStr) -> Result<bool, Box<dyn std::error::Error>> {
+/// This account's saved installation, by the identity its Mac saved: its home and profile.
+fn saved_home(identity: &OsStr) -> Result<(String, Home, std::path::PathBuf), Box<dyn std::error::Error>> {
     let identity = identity
         .to_str()
         .filter(|value| value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .ok_or_else(|| io::Error::other("The saved machine identity is invalid."))?;
-    if !source.is_absolute() {
-        return Err(io::Error::other("Send the full path to the release folder.").into());
-    }
     let account = Account::current()?;
     let platform = Platform::current();
     let profile = account
@@ -76,6 +100,17 @@ fn upgrade(source: &Path, identity: &OsStr) -> Result<bool, Box<dyn std::error::
     if !id_info.is_file() || id_info.len() > 64 || fs::read_to_string(id)?.trim() != identity {
         return Err(wrong().into());
     }
+    Ok((identity.to_owned(), home, profile))
+}
+
+fn upgrade(source: &Path, identity: &OsStr, hold: bool) -> Result<Outcome, Box<dyn std::error::Error>> {
+    if !source.is_absolute() {
+        return Err(io::Error::other("Send the full path to the release folder.").into());
+    }
+    let (identity, home, profile) = saved_home(identity)?;
+    let identity = identity.as_str();
+    let platform = Platform::current();
+    let wrong = || io::Error::other("This account does not hold the saved installation.");
     let installer = home.updates().join("install");
     for folder in [
         home.updates(),
@@ -128,7 +163,7 @@ fn upgrade(source: &Path, identity: &OsStr) -> Result<bool, Box<dyn std::error::
     if saved.is_none() {
         let layout = layout::inspect(&home)?;
         if layout == Layout::Current && selected {
-            return Ok(false);
+            return Ok(Outcome::Started(false));
         }
         if !matches!(
             layout,
@@ -158,16 +193,9 @@ fn upgrade(source: &Path, identity: &OsStr) -> Result<bool, Box<dyn std::error::
         if home.run().join("update-trial").exists() {
             return Err(installation_busy().into());
         }
+        // Every released version this takes (0.7.2, beta.1): its own workers, by its records.
         #[cfg(target_os = "linux")]
-        let workers = if installed
-            .as_deref()
-            .is_none_or(|version| version.trim() == "0.7.2")
-        {
-            Some(legacy::Workers::inspect(&home)?)
-        } else {
-            check_processes_stopped(&home)?;
-            None
-        };
+        let workers = Some(legacy::Workers::inspect(&home)?);
         #[cfg(not(target_os = "linux"))]
         check_stopped(&home)?;
         if saved.is_none() {
@@ -189,6 +217,46 @@ fn upgrade(source: &Path, identity: &OsStr) -> Result<bool, Box<dyn std::error::
         staging::select_initial(&home, &selection)?;
     }
     drop(launch);
+    if hold {
+        return Ok(Outcome::Held(kuvo_setup::installer::brought::hold(home.root())?));
+    }
+    start_installed(&home, &profile, &journal, &installer).map(Outcome::Started)
+}
+
+fn join_and_start(identity: &OsStr) -> Result<Outcome, Box<dyn std::error::Error>> {
+    let (_, home, profile) = saved_home(identity)?;
+    let installer = home.updates().join("install");
+    let journal = installer.join(JOURNAL);
+    regular(&journal, false)?;
+    let saved: Value = files::read(&journal)?
+        .map(|bytes| serde_json::from_slice(&bytes))
+        .transpose()?
+        .ok_or_else(|| io::Error::other("No held installation is waiting here."))?;
+    if saved["selection"].as_str().map(Path::new) != fs::read_link(home.bin()).ok().as_deref() {
+        return Err(io::Error::other("The held installation changed.").into());
+    }
+    let mut given = Vec::new();
+    io::Read::read_to_end(&mut io::Read::take(io::stdin(), 1 << 20), &mut given)?;
+    let (joined, message) = match serde_json::from_slice::<kuvo_setup::installer::brought::Brought>(&given) {
+        Ok(kuvo_setup::installer::brought::Brought::Member { doc, relay }) => {
+            match kuvo_setup::installer::brought::adopt(home.root(), doc, &relay) {
+                Ok(()) => (true, None),
+                Err(error) => (false, Some(error.to_string())),
+            }
+        }
+        _ => (false, None),
+    };
+    let started = start_installed(&home, &profile, &journal, &installer)?;
+    Ok(Outcome::Joined { started, joined, message })
+}
+
+/// The new keeper, as the installed release starts it, then the installation's staging cleared.
+fn start_installed(
+    home: &Home,
+    profile: &Path,
+    journal: &Path,
+    installer: &Path,
+) -> Result<bool, Box<dyn std::error::Error>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -209,7 +277,7 @@ fn upgrade(source: &Path, identity: &OsStr) -> Result<bool, Box<dyn std::error::
         let launched = Command::new("/bin/sh")
             .arg(kuvo_keeper::shell_keeper(&home.bin()))
             .arg("box")
-            .env("HOME", &profile)
+            .env("HOME", profile)
             .current_dir(home.root())
             .stdin(Stdio::null())
             .status()?;
@@ -217,9 +285,14 @@ fn upgrade(source: &Path, identity: &OsStr) -> Result<bool, Box<dyn std::error::
             return Err(io::Error::other("The installed keeper couldn’t start.").into());
         }
     }
-    runtime.block_on(wait_for_resident(&home))?;
-    files::remove_file_synced(&journal)?;
-    if let Err(error) = files::remove_empty_dir_synced(&installer)
+    runtime.block_on(wait_for_resident(home))?;
+    // The media its Mac sent, kept while this didn't finish, goes with the journal.
+    let media = installer.join("media");
+    if fs::symlink_metadata(&media).is_ok_and(|entry| entry.is_dir()) {
+        files::remove_tree_synced(&media)?;
+    }
+    files::remove_file_synced(journal)?;
+    if let Err(error) = files::remove_empty_dir_synced(installer)
         && error.kind() != io::ErrorKind::DirectoryNotEmpty
     {
         return Err(error.into());

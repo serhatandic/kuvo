@@ -72,6 +72,7 @@ enum Check {
         oneshot::Sender<Result<retry::Answer, kuvo_server::Refusal>>,
     ),
     PeerRetry(PreparedRelease),
+    JoiningRetry(String, oneshot::Sender<bool>),
 }
 
 enum CheckReply {
@@ -252,6 +253,10 @@ pub fn start(
                     Some(Check::Offered) => {}
                     Some(Check::Retry(given, answer)) => { let _ = answer.send(fleet.retry(given).await); }
                     Some(Check::PeerRetry(release)) => { let _ = fleet.retry_local(&release.version, Some(&release.sha256)); }
+                    Some(Check::JoiningRetry(id, answer)) => {
+                        let home = fleet.home.clone();
+                        let _ = answer.send(fleet.released_machines.retry(&home, &id).unwrap_or(false));
+                    }
                     None => return,
                 }
             }
@@ -339,6 +344,7 @@ pub fn register_check(
         }
     });
     retry::register(routes, checks.clone());
+    retry::register_joining(routes, checks.clone());
     register_offer(routes, status.clone(), checks.clone());
     routes.register_decoded::<update::Spec, _, _, _>(
         Access::Any,

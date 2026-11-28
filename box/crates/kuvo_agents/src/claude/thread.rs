@@ -16,7 +16,6 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use kuvo_os::platform::{Platform, env_value};
 use serde_json::{Value, json};
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -2241,19 +2240,8 @@ fn turn_launch(
     subagents: crate::custom_subagents::ClaudeSettings,
 ) -> io::Result<(Start, crate::program_updates::store::Staged)> {
     let mut env = program.environment(true);
-    let platform = Platform::current();
-    let fence = env_value(platform, &env, "KUVO_FENCE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| program.home.run().join("fence"));
-    if !platform.is_windows_host()
-        && env_value(platform, &env, "KUVO_SANDBOX").and_then(|value| value.to_str()) != Some("off")
-        && (fence.join("on").exists() || fence.is_dir() && !fence.join("decided").exists())
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "Claude Code is waiting for Kuvo's sandbox.",
-        ));
-    }
+    // (No sandbox to wait for: it comes after 0.8. What's in `run/fence` is the TypeScript
+    // beta's, left from its last run.)
     let executable = program
         .executable(&env)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Claude Code isn't installed."))?;

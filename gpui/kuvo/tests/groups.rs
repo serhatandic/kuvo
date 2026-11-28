@@ -333,3 +333,44 @@ fn a_chat_listed_again_opens_its_conversation_and_a_failed_first_read_isnt_gone(
     assert!(view.read_with(cx, |view, _| view.chat("grp_launch").is_some()));
     assert!(shown(cx, "group-chat") && shown(cx, "author-gm_l5-Mira"));
 }
+
+/// Each chat's faces in the sidebar: in its member order, "+N" past three, the same width
+/// whatever the count (so the names line up).
+fn faces_drawn(cx: &mut VisualTestContext, group: &str, members: &[&str]) -> (Bounds<Pixels>, Vec<String>) {
+    let slot = bounds(cx, &format!("group-{group}-faces")).unwrap_or_else(|| panic!("{group}'s faces"));
+    let mut drawn: Vec<(Pixels, String)> = members.iter().filter_map(|bot| bounds(cx, &format!("group-{group}-face-{bot}")).map(|at| (at.left(), bot.to_string()))).collect();
+    drawn.extend((1..10).filter_map(|more| bounds(cx, &format!("group-{group}-more-{more}")).map(|at| (at.left(), format!("+{more}")))));
+    drawn.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    (slot, drawn.into_iter().map(|(_, what)| what).collect())
+}
+
+#[gpui::test]
+fn a_chats_row_shows_its_bots_faces_in_order_and_the_same_width(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let five = ["bot_release", "bot_docs", "bot_mira", "bot_inbox", "bot_wren"];
+    stand_in.set_group_members("grp_planning", &five);
+    let (_workspace, cx) = open(cx, stand_in);
+    click(cx, "rail-bots");
+    let (three, launch) = faces_drawn(cx, "grp_launch", &["bot_mira", "bot_release", "bot_docs"]);
+    let (two, design) = faces_drawn(cx, "grp_design", &["bot_mira", "bot_inbox"]);
+    let (many, planning) = faces_drawn(cx, "grp_planning", &five);
+    assert_eq!(launch, ["bot_mira", "bot_release", "bot_docs"]);
+    assert_eq!(design, ["bot_mira", "bot_inbox"]);
+    // Past three: the first two, then how many more (one of them on another computer).
+    assert_eq!(planning, ["bot_release", "bot_docs", "+3"]);
+    for slot in [three, two, many] {
+        assert_eq!((slot.left(), slot.size.width), (three.left(), kuvo::groups::avatars::WIDTH), "every name starts at the same x");
+    }
+}
+
+#[gpui::test]
+fn a_chat_of_one_bot_keeps_the_same_width(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_group_members("grp_design", &["bot_inbox"]);
+    let (_workspace, cx) = open(cx, stand_in);
+    click(cx, "rail-bots");
+    let (one, design) = faces_drawn(cx, "grp_design", &["bot_inbox"]);
+    let (three, _) = faces_drawn(cx, "grp_launch", &["bot_mira", "bot_release", "bot_docs"]);
+    assert_eq!(design, ["bot_inbox"]);
+    assert_eq!((one.left(), one.size.width), (three.left(), kuvo::groups::avatars::WIDTH));
+}

@@ -7,6 +7,13 @@
 #   scripts/try-desktop-update.sh
 #   OLD, NEW    the two versions (default 9.0.0 and 9.0.1)
 #   PORT        the feed's port (default 8743)
+#   OLD_APP, NEW_APP   copies built already, with the test bundle ID, in place of building OLD or
+#               NEW here: an older release's app built from its tag (OLD_APP: reading this feed,
+#               trusting KEY_DIR's key), or one built with what this build doesn't make (NEW_APP: a
+#               Rust release carried, scripts/build-desktop-app.sh RUST_PROGRAMS). Their versions
+#               are read from them.
+#   KEY_DIR     the throwaway update key, as this script writes it (private, public: base64),
+#               when an OLD_APP was built to trust it; made here and gone with the run otherwise
 #   PROMPT=1    Install and Relaunch, as most people get updates: Sparkle's own window offers the
 #               update (no automatic install); you click Install and Relaunch; the copy quits,
 #               Sparkle installs the new one in its place and opens it; that's checked (found by
@@ -54,6 +61,16 @@ trap 'exit 130' INT TERM HUP
 # The throwaway update key, as Sparkle's tools keep one: the private key's 32-byte seed, and the
 # public key, each in base64. Never the keychain's.
 mkdir "$work/key"
+version_of() { plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist"; }
+id_of() { plutil -extract CFBundleIdentifier raw -o - "$1/Contents/Info.plist"; }
+for given in "${OLD_APP:-}" "${NEW_APP:-}"; do
+    [ -z "$given" ] || [ "$(id_of "$given")" = "$ID" ] || { echo "$given isn't a copy with the test bundle ID ($ID)." >&2; exit 2; }
+done
+[ -z "${OLD_APP:-}" ] || OLD=$(version_of "$OLD_APP")
+[ -z "${NEW_APP:-}" ] || NEW=$(version_of "$NEW_APP")
+if [ -n "${KEY_DIR:-}" ]; then
+    cp "$KEY_DIR/private" "$KEY_DIR/public" "$work/key/"
+else
 "$NODE" -e '
 const crypto = require("node:crypto"), fs = require("node:fs");
 const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
@@ -61,11 +78,20 @@ const b64 = text => Buffer.from(text, "base64url").toString("base64");
 fs.writeFileSync(process.argv[1] + "/private", b64(privateKey.export({ format: "jwk" }).d), { mode: 0o600 });
 fs.writeFileSync(process.argv[1] + "/public", b64(publicKey.export({ format: "jwk" }).x));
 ' "$work/key"
+fi
 PUBLIC=$(cat "$work/key/public")
 FEED="http://127.0.0.1:$PORT/appcast.xml"
 
 for version in "$OLD" "$NEW"; do
-    APP_ID="$ID" VERSION="$version" OUT="$work/build-$version" FEED_URL="$FEED" UPDATE_PUBLIC_KEY="$PUBLIC" ./scripts/build-desktop-app.sh
+    given=""
+    [ "$version" = "$OLD" ] && given=${OLD_APP:-}
+    [ "$version" = "$NEW" ] && [ -n "${NEW_APP:-}" ] && given=$NEW_APP
+    if [ -n "$given" ]; then
+        mkdir -p "$work/build-$version"
+        ditto "$given" "$work/build-$version/Kuvo.app"
+    else
+        APP_ID="$ID" VERSION="$version" OUT="$work/build-$version" FEED_URL="$FEED" UPDATE_PUBLIC_KEY="$PUBLIC" ./scripts/build-desktop-app.sh
+    fi
 done
 
 # The feed, as the release writes it: the new version's disk image, its item signed with the key,
@@ -82,7 +108,6 @@ cat "$work/feed/appcast.xml"
 mkdir "$work/Applications"
 ditto "$work/build-$OLD/Kuvo.app" "$work/Applications/Kuvo.app"
 INSTALLED="$work/Applications/Kuvo.app"
-version_of() { plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist"; }
 [ "$(version_of "$INSTALLED")" = "$OLD" ]
 
 python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$work/feed" >"$work/server.log" 2>&1 &

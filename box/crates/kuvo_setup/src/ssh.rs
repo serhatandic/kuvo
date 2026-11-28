@@ -739,6 +739,13 @@ fn kept_hosts_files(files: &Files) -> Files {
     }
 }
 
+/// The key the phone link knew a saved machine by (`phone-link.json` `machines`), if it did.
+pub(crate) fn saved_host_key(files: &Files, destination: &str) -> Result<Option<String>, crate::Error> {
+    Ok(kept_hosts_files(files)
+        .read::<serde_json::Map<String, Value>>(PHONE_LINK)?
+        .and_then(|whole| whole.get("machines")?.get(destination)?.get("key")?.as_str().map(str::to_owned)))
+}
+
 pub(crate) fn keep_ssh_host(
     files: &Files,
     destination: &str,

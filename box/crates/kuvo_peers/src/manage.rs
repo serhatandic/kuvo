@@ -21,6 +21,9 @@ pub const PRIMARY_UNLINK: &str = "Add another computer to this setup before unli
 pub struct Listing {
     pub wipe_pending: Vec<kuvo_protocol::routes::types::GetKuvoComputersStatus200WipePendingItem>,
     pub manage: ManageFacts,
+    /// Machines this box is bringing in that aren't members yet (a released one waiting to finish
+    /// its update), by the name it saved them under.
+    pub joining: Vec<(String, kuvo_protocol::routes::types::GetKuvoComputersStatus200ComputersItemJoining)>,
 }
 
 /// What the setup knows of who keeps the machines' records, worked out once per list.

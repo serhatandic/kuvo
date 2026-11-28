@@ -8,7 +8,8 @@
 #       as the app; the box's release is whole: boxes.json's signature is its key's, its version
 #       the app's, its pack the one it names (SHA-256), every file in the pack what the pack's
 #       box.json says (as `kuvo-install` and the box check it), and Kuvo Helper in it still signed,
-#       as <ID>.box. Sparkle, the app's updater, is in Contents/Frameworks, signed, for Apple silicon,
+#       as <ID>.box. A Rust release carries every target pack boxes.json names, and the TypeScript
+#       bridge's pack where it names one, beside it. Sparkle, the app's updater, is in Contents/Frameworks, signed, for Apple silicon,
 #       and where Info.plist names a feed, its key too (Kuvo Code's own for run.kuvo.code, never for
 #       a copy).
 #   scripts/check-desktop-app.sh --run <Kuvo.app>
@@ -142,6 +143,19 @@ for (const [bundle, files] of Object.entries(box.bundles ?? {})) {
 }
 for (const name of ["bin/kuvo-link.js", "bin/kuvo-start", "bin/box-version"]) if (!Object.hasOwn(box.files, name)) fail(`its release's box.json names no ${name}.`);
 if (!box.bundles?.["bin/Kuvo Helper.app"]) fail("its release's box.json names no Kuvo Helper.");
+// A Rust release: every target's pack beside boxes.json, by the name its address ends in, as a box
+// given the app's folder looks for it (and the TypeScript bridge's pack, which betas take first).
+const beside = (what, packRef) => {
+  const name = path.posix.basename(new URL(packRef.url).pathname);
+  const file = path.join(release, name);
+  if (!fs.existsSync(file)) fail(`its release names ${what} (${name}) but doesn't carry it.`);
+  if (packRef.sha256 !== sha256(file) || (packRef.size !== undefined && packRef.size !== fs.statSync(file).size)) fail(`its release's ${name} isn't the one boxes.json names for ${what}.`);
+};
+for (const [target, packRef] of Object.entries(manifest.packs ?? {})) beside(`the ${target} pack`, packRef);
+if (manifest.bridge) beside("the TypeScript bridge's pack", JSON.parse(Buffer.from(JSON.parse(manifest.bridge).manifest, "base64")).pack);
+// And the program kuvo-install hands a Mac's making and moving to (it stages the Mac's pack as an
+// update does): without it, kuvo-install refuses.
+if (manifest.launch === "rust" && !fs.lstatSync(path.join(release, "kuvo-install-bin"), { throwIfNoEntry: false })?.isFile()) fail("its release starts Rust, and has no kuvo-install-bin, which installs it on a Mac.");
 if (!manifest.darwin?.aarch64?.url) fail("its release names no engine for a Mac.");
 const trusted = JSON.parse(pinned).map(each => Buffer.from(each, "base64").toString("base64url")).includes(boxes.key);
 console.log(trusted ? "the box releases' key" : "a key no box trusts for an update");
@@ -151,6 +165,12 @@ HELPER="$work/pack/bin/Kuvo Helper.app"
 test -d "$HELPER" || fail "its release's pack has no Kuvo Helper (bin/Kuvo Helper.app)."
 codesign --verify --deep --strict "$HELPER" || fail "Kuvo Helper, as packed, isn't signed as it was."
 [ "$(identifier "$HELPER")" = "$ID.box" ] || fail "Kuvo Helper is signed as $(identifier "$HELPER"), not as $ID.box."
+INSTALLER="$RELEASE/kuvo-install-bin"
+if [ -e "$INSTALLER" ]; then
+    [ -x "$INSTALLER" ] || fail "its release's kuvo-install-bin can't be run."
+    lipo "$INSTALLER" -verify_arch arm64 2>/dev/null || fail "its release's kuvo-install-bin isn't for Apple silicon."
+    codesign --verify --strict "$INSTALLER" || fail "its release's kuvo-install-bin isn't signed."
+fi
 
 echo "Checked $APP: $ID $VERSION, signed $SIGNER; $KEYS_SAY; Sparkle $SPARKLE_VERSION $FEED_SAY; the box's $VERSION release (signed with $KEY_SAYS) with Kuvo Helper."
 [ "$RUN" = 1 ] || exit 0
