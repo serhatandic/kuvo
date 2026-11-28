@@ -118,13 +118,6 @@ fn addresses_frames_and_messages_match_the_link_vectors() {
                 frames::read_relay(&bytes),
                 Some(frames::FromRelay::Unreachable(address()))
             ),
-            ("relay", "pushed") => assert_eq!(
-                frames::read_relay(&bytes),
-                Some(frames::FromRelay::Pushed {
-                    to: address(),
-                    status: case["status"].as_u64().unwrap() as u8
-                })
-            ),
             ("relay", "gone") => assert_eq!(
                 frames::read_relay(&bytes),
                 Some(frames::FromRelay::Gone {
@@ -132,14 +125,11 @@ fn addresses_frames_and_messages_match_the_link_vectors() {
                     replaced: case["reads"] == "replaced"
                 })
             ),
-            ("device", "push") => assert_eq!(
-                frames::relay_push(&bytes[1..17].try_into().unwrap(), &bytes[17..]),
-                bytes
-            ),
-            ("device", "register") => {} // Retired APNs registration.
             _ => panic!("unexpected relay vector {name}"),
         }
     }
+    // The retired phone app's `pushed` answer (0x06) reads as a kind this client doesn't know.
+    assert_eq!(frames::read_relay(&[6; 18]), None);
     for case in link["frames"].as_array().unwrap() {
         let bytes = hex(case["bytes"].as_str().unwrap());
         let (kind, session, body) = frames::read_frame(&bytes).expect("a frame");

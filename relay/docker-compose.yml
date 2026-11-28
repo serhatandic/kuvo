@@ -1,6 +1,5 @@
 # The relay, behind a proxy that ends TLS (wss://) and passes WebSocket upgrades through.
-# The APNs key comes from a file next to this one (git-ignored), and phones' push
-# registrations and setup leases live in the `data` volume.
+# Setup leases live in the `data` volume.
 name: kuvo-link
 
 services:
@@ -10,14 +9,9 @@ services:
     init: true
     read_only: true
     environment:
-      APNS_KEY_ID: ${APNS_KEY_ID:-}
-      APNS_TEAM_ID: ${APNS_TEAM_ID:-}
-      APNS_KEY_FILE: /run/secrets/apns.p8
       # Only the proxy on this host reaches the port, and it says who's connecting.
       TRUST_PROXY: "1"
       LEASE_RELAY_HOST_IPS: ${LEASE_RELAY_HOST_IPS:-}
-    secrets:
-      - apns.p8
     volumes:
       - data:/data
     cap_drop:
@@ -49,10 +43,6 @@ services:
       options:
         max-size: 10m
         max-file: "5"
-
-secrets:
-  apns.p8:
-    file: ./apns.p8
 
 volumes:
   data:

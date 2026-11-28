@@ -46,13 +46,6 @@
       "bytes": "03394990364febb27cad3cc4833214c295"
     },
     {
-      "name": "pushed",
-      "from": "relay",
-      "address": "394990364febb27cad3cc4833214c295",
-      "status": 2,
-      "bytes": "06394990364febb27cad3cc4833214c29502"
-    },
-    {
       "name": "gone",
       "from": "relay",
       "address": "394990364febb27cad3cc4833214c295",
