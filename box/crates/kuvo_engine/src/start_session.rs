@@ -1340,6 +1340,16 @@ impl Engine {
     /// A checkout made for `project` by OpenCode's one server, started for it where it isn't
     /// running (OpenCode keeps its checkouts, where a released Mac looks for them).
     pub async fn create_worktree(&self, project: &Path) -> Result<Value, Refusal> {
+        let made = self.make_worktree(project).await;
+        if made.is_ok() {
+            kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
+                feature: Some(kuvo_telemetry::catalog::Feature::WorktreeCreated),
+            });
+        }
+        made
+    }
+
+    async fn make_worktree(&self, project: &Path) -> Result<Value, Refusal> {
         let lease = self.acquire(crate::lifetime::Demand::Start).await.ok_or_else(|| {
             Refusal::new(StatusCode::SERVICE_UNAVAILABLE, OPENCODE_DOWN)
         })?;

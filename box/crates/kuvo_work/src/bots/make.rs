@@ -193,6 +193,16 @@ impl Bots {
     }
 
     async fn make_once(&self, given: Value, setup: Option<Setup>) -> Made {
+        let made = self.make_new(given, setup).await;
+        if made.is_ok() {
+            kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
+                feature: Some(kuvo_telemetry::catalog::Feature::BotCreated),
+            });
+        }
+        made
+    }
+
+    async fn make_new(&self, given: Value, setup: Option<Setup>) -> Made {
         let no = |status: u16, message: &str| Err((status, message.to_owned()));
         let Some(kit) = self.kit() else {
             return no(409, NO_KIT);

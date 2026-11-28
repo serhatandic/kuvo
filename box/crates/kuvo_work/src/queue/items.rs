@@ -162,14 +162,13 @@ pub(super) fn register(
                     .await?,
                 );
             }
-            typed(
-                here.create(
-                    &call.request.headers,
-                    body,
-                    local_work_queue_app(&call.request.caller),
-                )
-                .await?,
-            )
+            let created = here
+                .create(&call.request.headers, body, local_work_queue_app(&call.request.caller))
+                .await?;
+            kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
+                feature: Some(kuvo_telemetry::catalog::Feature::WorkQueueAdded),
+            });
+            typed(created)
         }
     });
     let here = writer.clone();

@@ -80,7 +80,10 @@ impl Owner {
         tokio::spawn(async move {
             let result = match work {
                 Work::Add(destination, revisions, selection) => {
-                    job.add(destination, revisions, selection).await
+                    let began = std::time::Instant::now();
+                    let added = job.add(destination, revisions, selection).await;
+                    added_computer(began, added.is_ok());
+                    added
                 }
                 Work::Uninstall(target, after) => {
                     if let Some(mut after) = after {
@@ -645,4 +648,16 @@ impl Job {
         let (computer, identity) = remote.enroll(self, account, name, code).await?;
         Ok((computer, identity, invitation))
     }
+}
+
+/// Adding a computer over SSH ended: how, and how long it took.
+fn added_computer(began: std::time::Instant, added: bool) {
+    use kuvo_telemetry::{catalog::{Code, ComputerAdded, ComputerKind, Outcome}, values::Ms};
+    kuvo_telemetry::record(ComputerAdded {
+        kind: Some(ComputerKind::Ssh),
+        outcome: Some(if added { Outcome::Succeeded } else { Outcome::Failed }),
+        code: (!added).then_some(Code::Other),
+        total_ms: Ms::new(began.elapsed().as_millis() as u64),
+        ..Default::default()
+    });
 }

@@ -108,6 +108,7 @@ impl SignIns {
         let mut random = [0; 16];
         getrandom::fill(&mut random).map_err(io::Error::other)?;
         let id = format!("att_{}", hex::encode(random));
+        signed_in(&provider, kuvo_telemetry::catalog::SignInStep::Started, None);
         self.attempts.insert(
             id.clone(),
             Pending {
@@ -132,11 +133,17 @@ impl SignIns {
             .filter(|entry| entry.provider == *provider)?;
         if now >= entry.deadline {
             self.cancel(provider, id);
+            signed_in(provider, kuvo_telemetry::catalog::SignInStep::Failed, None);
             return Some(Status::Expired);
         }
         let status = entry.attempt.status();
         if !matches!(status, Status::Pending { .. }) {
             self.attempts.remove(id);
+            let step = match status {
+                Status::Complete => kuvo_telemetry::catalog::SignInStep::Succeeded,
+                _ => kuvo_telemetry::catalog::SignInStep::Failed,
+            };
+            signed_in(provider, step, None);
         }
         Some(status)
     }
@@ -204,4 +211,21 @@ impl Drop for SignIns {
             entry.attempt.cancel();
         }
     }
+}
+
+/// A step of signing an agent in, as analytics count it: the agent and the step, never the
+/// account.
+pub(crate) fn signed_in(
+    provider: &Provider,
+    step: kuvo_telemetry::catalog::SignInStep,
+    method: Option<kuvo_telemetry::catalog::SignInMethod>,
+) {
+    use kuvo_telemetry::catalog::{AgentSignIn, Plan, SignInMethod};
+    let api_key = method == Some(SignInMethod::ApiKey);
+    kuvo_telemetry::record(AgentSignIn {
+        agent: kuvo_telemetry::classify::agent(provider.kind.name()),
+        step: Some(step),
+        method: method.or(Some(SignInMethod::Browser)),
+        plan: Some(if api_key { Plan::ApiKey } else { Plan::Subscription }),
+    });
 }
