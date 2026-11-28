@@ -109,8 +109,15 @@ pub struct Input {
     /// Kept for a resident that takes this one's place: it goes first there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+    /// How many times it was edited while it waited: an edit names the one it changes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub revision: u32,
     #[serde(flatten)]
     pub other: Map<String, Value>,
+}
+
+fn is_zero(revision: &u32) -> bool {
+    *revision == 0
 }
 
 impl Input {
@@ -132,6 +139,7 @@ impl Input {
             metadata: None,
             synthetic: None,
             held: false,
+            revision: 0,
             other: Map::new(),
         }
     }
@@ -156,10 +164,14 @@ impl Input {
     /// As the inbox lists it to clients.
     pub fn listed(&self, session: &str) -> Value {
         let (kind, payload) = self.item();
-        serde_json::json!({
+        let mut listed = serde_json::json!({
             "id": self.id, "sessionID": session, "type": kind,
             "payload": payload, "delivery": self.delivery.as_str(),
-        })
+        });
+        if self.revision > 0 {
+            listed["revision"] = self.revision.into();
+        }
+        listed
     }
 
     /// The item an enqueue event carries.
@@ -250,6 +262,12 @@ pub enum InboxEvent {
         id: String,
         delivery: Delivery,
     },
+    /// Its words or files changed while it waited, in its place.
+    Edited {
+        session: String,
+        id: String,
+        revision: u32,
+    },
     /// A turn started.
     Started {
         session: String,
@@ -316,6 +334,15 @@ impl InboxEvent {
                 session,
                 "session.inbox.delivery.changed",
                 json!({"sessionID": session, "inboxID": id, "delivery": delivery.as_str()}),
+            ),
+            Self::Edited {
+                session,
+                id,
+                revision,
+            } => (
+                session,
+                "session.inbox.edited",
+                json!({"sessionID": session, "inboxID": id, "revision": revision}),
             ),
             Self::Moment { session, kind } => (session, kind, json!({"sessionID": session})),
             Self::Started { session } => (

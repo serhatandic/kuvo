@@ -338,6 +338,39 @@ async fn compose(
     })
 }
 
+/// A waiting message's new words and files, made as a send makes them (its parts, its files kept
+/// here), for an edit in its place.
+pub(crate) struct Recomposed {
+    pub(crate) text: String,
+    pub(crate) words: String,
+    pub(crate) files: Vec<Value>,
+    pub(crate) metadata: Option<Value>,
+}
+
+pub(crate) async fn recompose(
+    engine: &Engine,
+    list: &crate::LocalSessions,
+    session: &str,
+    id: &str,
+    words: &str,
+    files: Vec<Value>,
+) -> Result<Recomposed, Refusal> {
+    let mut given = Map::new();
+    given.insert("id".into(), json!(id));
+    given.insert("words".into(), json!(words));
+    if !files.is_empty() {
+        given.insert("files".into(), Value::Array(files));
+    }
+    let arrival = Arrival { id: id.to_owned(), given, phone: false, form: Form::Send };
+    let Send { prompt, words: shown, .. } = compose(engine, list, session, arrival).await?;
+    Ok(Recomposed {
+        words: shown.unwrap_or_else(|| words.to_owned()),
+        text: prompt.text,
+        files: prompt.files,
+        metadata: prompt.metadata,
+    })
+}
+
 pub(crate) async fn post(
     engine: &Engine,
     target: queue::Target<'_>,
