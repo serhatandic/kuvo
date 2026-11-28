@@ -303,3 +303,41 @@ async fn a_stream_forwards_changes_and_ends_when_the_client_disconnects() {
     }
     server.stop().await;
 }
+
+/// A POST to the engine's routes with `Content-Length: length` and `body`, and its answer.
+async fn post(port: u16, token: &str, length: usize, body: &str) -> (String, Value) {
+    let mut socket = TcpStream::connect(std::net::SocketAddr::from(([127, 0, 0, 1], port)))
+        .await
+        .unwrap();
+    let request = format!(
+        "POST /api/upload HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Basic {token}\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n{body}"
+    );
+    socket.write_all(request.as_bytes()).await.unwrap();
+    let mut read = BufReader::new(socket);
+    let answered = time::timeout(Duration::from_secs(10), async {
+        (head(&mut read).await, whole(&mut read).await)
+    });
+    answered.await.expect("answered without waiting for more")
+}
+
+#[tokio::test]
+async fn a_body_said_to_be_over_the_cap_is_refused_with_why_before_it_is_sent() {
+    let home = tempfile::tempdir().unwrap();
+    let mut routes = Registry::new();
+    routes.engine(|request, _| async move {
+        Reply::json(StatusCode::OK, json!({ "bytes": request.body.len() }))
+    });
+    let server = Running::start(home.path(), routes.build(LineTiming::default())).await;
+    let token = STANDARD.encode(format!("opencode:{}", server.record.password));
+    let (status, said) = post(server.record.port, &token, 64 * 1024 * 1024 + 1, "").await;
+    assert!(status.starts_with("HTTP/1.1 413"), "{status}");
+    assert_eq!(
+        said,
+        json!({ "message": "That's more than Kuvo takes in one request (64 MB)." })
+    );
+    // Within it, the request goes on as before.
+    let (status, said) = post(server.record.port, &token, 5, "hello").await;
+    assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+    assert_eq!(said, json!({ "bytes": 5 }));
+    server.stop().await;
+}

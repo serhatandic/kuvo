@@ -9,6 +9,7 @@ import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
 import { confirmWaitlistMail, roomOnWaitlistMail } from "./mail.ts";
 import { PLANS, SMALLEST_PLAN_UNITS, type PlanId } from "./plans.ts";
+import { trySpend } from "./rate-limits.ts";
 import { salesState } from "./sales.ts";
 
 /** How far down the list one round of mail looks. */
@@ -22,49 +23,64 @@ export type JoinResult = "joined" | "confirm_sent" | "confirm_pending";
 
 /**
  * Joins (or changes plan, keeping the place). Someone already mailed joins again at the back.
- * `confirmed`: the address is already proven (a signed-in join).
+ * `proven`: the address is already proven (a signed-in join), so it counts at once. An unproven join
+ * changes nothing about an entry already there until the mailed link is opened, and answers the
+ * same whether or not the address was on the list.
  */
-export async function joinWaitlist(deps: Deps, email: string, plan: PlanId, confirmed: boolean): Promise<JoinResult> {
+export async function joinWaitlist(deps: Deps, email: string, plan: PlanId, proven: boolean): Promise<JoinResult> {
   const now = deps.clock.now();
   const entry = deps.db.transaction(() => {
     deps.db.run("DELETE FROM waitlist WHERE email = ?1 AND notified_at IS NOT NULL", email);
-    return deps.db.get<{ position: number; confirmed_at: number | null; confirm_sent_at: number | null }>(
-      `INSERT INTO waitlist (email, plan, created_at, confirmed_at) VALUES (?1, ?2, ?3, ?4)
-       ON CONFLICT (email) DO UPDATE SET plan = excluded.plan, confirmed_at = COALESCE(confirmed_at, excluded.confirmed_at)
-       RETURNING position, confirmed_at, confirm_sent_at`,
+    return deps.db.get<{ position: number; confirm_sent_at: number | null }>(
+      proven
+        ? `INSERT INTO waitlist (email, plan, created_at, confirmed_at) VALUES (?1, ?2, ?3, ?3)
+           ON CONFLICT (email) DO UPDATE SET plan = excluded.plan, pending_plan = NULL, confirmed_at = COALESCE(confirmed_at, ?3)
+           RETURNING position, confirm_sent_at`
+        : `INSERT INTO waitlist (email, plan, created_at) VALUES (?1, ?2, ?3)
+           ON CONFLICT (email) DO UPDATE SET email = email
+           RETURNING position, confirm_sent_at`,
       email,
       plan,
       now,
-      confirmed ? now : null,
     );
   });
   if (!entry) throw new Error("waitlist upsert returned nothing");
 
-  if (entry.confirmed_at !== null) {
+  if (proven) {
     // Joining while there is room (a stale page, say) gets the mail at once.
     await notifyWaitlist(deps);
     return "joined";
   }
   if (entry.confirm_sent_at !== null && now - entry.confirm_sent_at < RESEND_CONFIRM_AFTER_MS) return "confirm_pending";
+  // A few links a day at most, whoever asks, so the form can't fill a stranger's inbox.
+  if (!trySpend(deps, "waitlist_confirm_email", email)) return "confirm_pending";
 
+  // The plan asked for counts once this link is opened; any older link stops working.
   const token = randomToken("wlc");
-  deps.db.run("UPDATE waitlist SET confirm_hash = ?2, confirm_sent_at = ?3 WHERE position = ?1", entry.position, sha256Hex(token), now);
+  deps.db.run(
+    "UPDATE waitlist SET confirm_hash = ?2, confirm_sent_at = ?3, pending_plan = ?4 WHERE position = ?1",
+    entry.position,
+    sha256Hex(token),
+    now,
+    plan,
+  );
   const link = new URL("/v1/waitlist/confirm", deps.config.publicBaseUrl);
   link.searchParams.set("token", token);
   try {
     await deps.mailer.send(confirmWaitlistMail(email, plan, link.toString()));
   } catch (error) {
-    deps.db.run("UPDATE waitlist SET confirm_hash = NULL, confirm_sent_at = NULL WHERE position = ?1", entry.position);
+    deps.db.run("UPDATE waitlist SET confirm_hash = NULL, confirm_sent_at = NULL, pending_plan = NULL WHERE position = ?1", entry.position);
     console.error("waitlist confirmation mail failed", error);
     throw new ApiError("mail_unavailable");
   }
   return "confirm_sent";
 }
 
-/** The link in the confirmation mail was followed. */
+/** The link in the confirmation mail was followed: the entry counts, with the plan that link asked for. */
 export async function confirmWaitlist(deps: Deps, token: string): Promise<void> {
   const changed = deps.db.run(
-    "UPDATE waitlist SET confirmed_at = ?2, confirm_hash = NULL WHERE confirm_hash = ?1 AND confirmed_at IS NULL",
+    `UPDATE waitlist SET confirmed_at = COALESCE(confirmed_at, ?2), plan = COALESCE(pending_plan, plan), pending_plan = NULL, confirm_hash = NULL
+     WHERE confirm_hash = ?1`,
     sha256Hex(token),
     deps.clock.now(),
   );

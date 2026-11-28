@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { SetupLeases } from '../src/leases.ts';
 import { createRelay } from '../src/relay.ts';
-import { Registrations } from '../src/registrations.ts';
 
 const id = () => randomBytes(32).toString('base64url');
 function identity() {
@@ -24,7 +23,7 @@ async function fixture(t: TestContext) {
   let url: string;
   async function start() {
     await relay?.close();
-    relay = createRelay({ registrations: new Registrations(), leases: new SetupLeases(folder, () => now),
+    relay = createRelay({ leases: new SetupLeases(folder, () => now),
       leaseRelayHostIPs: ['127.0.0.1'] });
     const server = relay.server;
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -117,7 +116,7 @@ test('one address starts only so many setups an hour, computers on the relay\'s 
     rmSync(folder, { recursive: true, force: true });
   });
   async function start(relayHost: boolean) {
-    const relay = createRelay({ registrations: new Registrations(), leases: new SetupLeases(folder, Date.now, { max: 3 }),
+    const relay = createRelay({ leases: new SetupLeases(folder, Date.now, { max: 3 }),
       setupsPerHour: 2, leaseRelayHostIPs: relayHost ? ['127.0.0.1'] : [] });
     relays.push(relay);
     await new Promise<void>(resolve => relay.server.listen(0, '127.0.0.1', resolve));

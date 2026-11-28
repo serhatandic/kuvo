@@ -1,22 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { after, before, test, type TestContext } from 'node:test';
 import { WebSocket as Client } from 'ws';
-import { addressOf, createRelay, type PushSender } from '../src/relay.ts';
-import { Registrations, parseRegistration } from '../src/registrations.ts';
+import { addressOf, createRelay } from '../src/relay.ts';
 
-// ---- A relay on a free port, with a push sender that records instead of calling Apple ----
-const pushes: { registration: { token: string }; payload: any }[] = [];
-const fakePush: PushSender = async (registration, payload) => {
-  pushes.push({ registration, payload });
-  return { ok: registration.token !== 'dead'.repeat(16), gone: registration.token === 'dead'.repeat(16) };
-};
-const relay = createRelay({ registrations: new Registrations(), push: fakePush, messagesPerSecond: 50, pingIntervalMs: 60_000 });
+// ---- A relay on a free port ----
+const relay = createRelay({ messagesPerSecond: 50, pingIntervalMs: 60_000 });
 let url = '';
 before(async () => {
   await new Promise<void>(resolve => relay.server.listen(0, '127.0.0.1', resolve));
@@ -208,7 +200,7 @@ test('a device a little over its rate is held back, and loses nothing', async ()
 
 // A relay of its own, with small limits, for the tests that need them.
 async function smallRelay(options: Partial<Parameters<typeof createRelay>[0]>) {
-  const small = createRelay({ registrations: new Registrations(), pingIntervalMs: 60_000, ...options });
+  const small = createRelay({ pingIntervalMs: 60_000, ...options });
   await new Promise<void>(resolve => small.server.listen(0, '127.0.0.1', resolve));
   return { relay: small, url: `ws://127.0.0.1:${(small.server.address() as AddressInfo).port}` };
 }
@@ -269,183 +261,27 @@ test('a device that sends too fast is cut off', async () => {
   assert.equal(await flooder.closed, 4003);
 });
 
-test('pushes reach only registered phones, from their own hosts', async () => {
-  const phone = await device();
-  const mac = await device();
-  const stranger = await device();
-  const mail = bytes([5, 0, 0, 0, 0], randomBytes(80));
-
-  mac.send(bytes([5], phone.address, mail));
-  assert.deepEqual(await mac.next(), bytes([6], phone.address, [1]));
-
-  const token = 'ab'.repeat(32);
-  phone.send(bytes([4], JSON.stringify({ token, environment: 'sandbox', topic: 'run.kuvo.code.ios', senders: [mac.address.toString('base64url')] })));
-  await settled(phone);
-
-  stranger.send(bytes([5], phone.address, mail));
-  assert.deepEqual(await stranger.next(), bytes([6], phone.address, [2]));
-
-  mac.send(bytes([5], phone.address, mail));
-  assert.deepEqual(await mac.next(), bytes([6], phone.address, [0]));
-  const sent = pushes.at(-1)!;
-  assert.equal(sent.registration.token, token);
-  assert.equal(sent.payload.f, mac.address.toString('base64url'));
-  assert.deepEqual(Buffer.from(sent.payload.k, 'base64'), mail);
-  assert.equal(sent.payload.aps['mutable-content'], 1);
-  assert.equal(sent.payload.aps.alert.body, 'New activity');
-
-  for (const d of [phone, mac, stranger]) d.socket.close();
-});
-
-test('a token Apple says is gone is forgotten', async () => {
-  const phone = await device();
-  const mac = await device();
-  phone.send(bytes([4], JSON.stringify({ token: 'dead'.repeat(16), environment: 'production', topic: 't', senders: [mac.address.toString('base64url')] })));
-  await settled(phone);
-  mac.send(bytes([5], phone.address, [5, 0, 0, 0, 0, 1]));
-  assert.deepEqual(await mac.next(), bytes([6], phone.address, [3]));
-  mac.send(bytes([5], phone.address, [5, 0, 0, 0, 0, 1]));
-  assert.deepEqual(await mac.next(), bytes([6], phone.address, [1]));
-  phone.socket.close();
-  mac.socket.close();
-});
-
-test('a token from the other environment goes there, the registration keeps it, and one neither knows is forgotten', async () => {
-  // Apple as a build signed for development sees it: its token is the sandbox's alone.
-  const asked: string[] = [];
-  const sandboxOnly: PushSender = async registration => {
-    asked.push(`${registration.token.slice(0, 4)} ${registration.environment}`);
-    return registration.token.startsWith('cafe') && registration.environment === 'sandbox' ? { ok: true } : { ok: false, wrongEnvironment: true, reason: 'BadDeviceToken' };
-  };
-  const logged: string[] = [];
-  const registrations = new Registrations();
-  const own = createRelay({ registrations, push: sandboxOnly, log: line => logged.push(line), pingIntervalMs: 60_000 });
+test('phone push registrations are closed: one is refused, a push goes nowhere, and the line stays up', { timeout: 10_000 }, async () => {
+  const own = createRelay({ pingIntervalMs: 60_000 });
   await new Promise<void>(resolve => own.server.listen(0, '127.0.0.1', resolve));
   const at = `ws://127.0.0.1:${(own.server.address() as AddressInfo).port}`;
   try {
     const phone = await device(randomBytes(32), at);
     const mac = await device(randomBytes(32), at);
-    const mail = bytes([5, 0, 0, 0, 0], randomBytes(40));
-    // The phone took itself for the App Store's build.
-    phone.send(bytes([4], JSON.stringify({ token: 'cafe'.repeat(16), environment: 'production', topic: 'run.kuvo.code.ios', senders: [mac.address.toString('base64url')] })));
+    // An old phone registers, and an old box pushes to it, as they did for the retired app.
+    phone.send(bytes([4], JSON.stringify({ token: 'ab'.repeat(32), environment: 'sandbox', topic: 'run.kuvo.code.ios', senders: [mac.address.toString('base64url')] })));
+    phone.send(bytes([4], 'not json'));
+    mac.send(bytes([5], phone.address, [5, 0, 0, 0, 0, 1]));
+    // Neither is closed for it, and nothing answers the push: the next thing each hears is the
+    // answer to what it sent after.
     await settled(phone);
-    mac.send(bytes([5], phone.address, mail));
-    assert.deepEqual(await mac.next(), bytes([6], phone.address, [0]), 'it reaches the phone');
-    assert.deepEqual(asked, ['cafe production', 'cafe sandbox']);
-    assert.equal(registrations.get(phone.address.toString('base64url'))?.environment, 'sandbox');
-    // The next goes straight there.
-    mac.send(bytes([5], phone.address, mail));
-    assert.deepEqual(await mac.next(), bytes([6], phone.address, [0]));
-    assert.deepEqual(asked.slice(2), ['cafe sandbox']);
-    assert.ok(logged.some(line => line.includes("sandbox's, not production's")));
-
-    // A token neither environment knows: refused, said once, and forgotten.
-    const other = await device(randomBytes(32), at);
-    other.send(bytes([4], JSON.stringify({ token: 'beef'.repeat(16), environment: 'sandbox', topic: 'run.kuvo.code.ios', senders: [mac.address.toString('base64url')] })));
-    await settled(other);
-    mac.send(bytes([5], other.address, mail));
-    assert.deepEqual(await mac.next(), bytes([6], other.address, [3]));
-    mac.send(bytes([5], other.address, mail));
-    assert.deepEqual(await mac.next(), bytes([6], other.address, [1]));
-    // (Said for the environment that answered last: the other one, tried after the sandbox.)
-    assert.deepEqual(logged.filter(line => line.startsWith('Apple refused')), ['Apple refused a push (production): BadDeviceToken']);
-    // Counted, with no token or address in the log.
-    assert.deepEqual(own.pushCounts(), { sent: 2, noPhone: 1, notAllowed: 0, refused: 1, reasons: { BadDeviceToken: 1 } });
-    assert.deepEqual(own.pushCounts(), { sent: 0, noPhone: 0, notAllowed: 0, refused: 0, reasons: {} });
-    for (const line of logged) assert.ok(!line.includes('cafe') && !line.includes('beef') && !line.includes(phone.address.toString('base64url')));
-    for (const d of [phone, mac, other]) d.socket.close();
+    await settled(mac);
+    mac.send(bytes([2], phone.address, 'still relaying'));
+    assert.deepEqual(await phone.next(), bytes([2], mac.address, 'still relaying'));
+    for (const d of [phone, mac]) d.socket.close();
   } finally {
     await own.close();
   }
-});
-
-test('a phone that registers a new token while Apple turns down its old one keeps the new one', async () => {
-  // Apple answers the old token only once the test lets it, and doesn't know it anywhere.
-  let letAnswer!: () => void;
-  const answered = new Promise<void>(resolve => { letAnswer = resolve; });
-  let reachedApple!: () => void;
-  const asked = new Promise<void>(resolve => { reachedApple = resolve; });
-  const slow: PushSender = async registration => {
-    if (registration.token.startsWith('01d0')) {
-      reachedApple();
-      await answered;
-      return { ok: false, wrongEnvironment: true, reason: 'BadDeviceToken' };
-    }
-    return { ok: true };
-  };
-  const registrations = new Registrations();
-  const own = createRelay({ registrations, push: slow, pingIntervalMs: 60_000 });
-  await new Promise<void>(resolve => own.server.listen(0, '127.0.0.1', resolve));
-  const at = `ws://127.0.0.1:${(own.server.address() as AddressInfo).port}`;
-  try {
-    const phone = await device(randomBytes(32), at);
-    const mac = await device(randomBytes(32), at);
-    const register = (token: string) => phone.send(bytes([4], JSON.stringify({ token, environment: 'production', topic: 't', senders: [mac.address.toString('base64url')] })));
-    register('01d0'.repeat(16));
-    await settled(phone);
-    mac.send(bytes([5], phone.address, [5, 0, 0, 0, 0, 1]));
-    // Reinstalled meanwhile: a new token at the same address.
-    await asked;
-    register('7e57'.repeat(16));
-    await settled(phone);
-    letAnswer();
-    assert.deepEqual(await mac.next(), bytes([6], phone.address, [3]));
-    assert.equal(registrations.get(phone.address.toString('base64url'))?.token, '7e57'.repeat(16), 'the new token stays');
-    assert.equal(registrations.get(phone.address.toString('base64url'))?.environment, 'production');
-    mac.send(bytes([5], phone.address, [5, 0, 0, 0, 0, 1]));
-    assert.deepEqual(await mac.next(), bytes([6], phone.address, [0]));
-    phone.socket.close();
-    mac.socket.close();
-  } finally {
-    await own.close();
-  }
-});
-
-test('registrations are checked and kept across restarts', () => {
-  const sender = randomBytes(16).toString('base64url');
-  assert.equal(parseRegistration({ token: 'zz', environment: 'sandbox', topic: 't', senders: [] }), null);
-  assert.equal(parseRegistration({ token: 'ab'.repeat(16), environment: 'beta', topic: 't', senders: [] }), null);
-  assert.equal(parseRegistration({ token: 'ab'.repeat(16), environment: 'sandbox', topic: 't', senders: ['short'] }), null);
-
-  const folder = mkdtempSync(join(tmpdir(), 'kuvo-relay-test-'));
-  try {
-    const kept = new Registrations(folder);
-    const phone = randomBytes(16).toString('base64url');
-    assert.ok(kept.set(phone, { token: 'ab'.repeat(16), environment: 'sandbox', topic: 't', senders: [sender, sender] }));
-    kept.flush();
-    const reloaded = new Registrations(folder);
-    assert.deepEqual(reloaded.get(phone)?.senders, [sender]);
-
-    // The same token from another address (the app reinstalled) replaces the old entry.
-    const again = randomBytes(16).toString('base64url');
-    reloaded.set(again, { token: 'ab'.repeat(16), environment: 'sandbox', topic: 't', senders: [] });
-    assert.equal(reloaded.get(phone), undefined);
-    reloaded.flush();
-  } finally {
-    rmSync(folder, { recursive: true, force: true });
-  }
-});
-
-test('registrations not sent again in a while go, and so do the oldest past the most kept', () => {
-  let now = 1_000_000;
-  const kept = new Registrations(undefined, { max: 2, lastsMs: 1000, now: () => now });
-  const phones = [0, 1, 2].map(() => randomBytes(16).toString('base64url'));
-  const body = (i: number) => ({ token: `${i}`.repeat(32), environment: 'sandbox', topic: 't', senders: [] });
-
-  kept.set(phones[0], body(0));
-  now += 10;
-  kept.set(phones[1], body(1));
-  now += 10;
-  kept.set(phones[2], body(2));
-  assert.equal(kept.size, 2);
-  assert.equal(kept.get(phones[0]), undefined);
-
-  // Sending it again keeps one going; the other runs out.
-  now += 900;
-  kept.set(phones[2], body(2));
-  now += 200;
-  assert.equal(kept.get(phones[1]), undefined);
-  assert.ok(kept.get(phones[2]));
 });
 
 // ---- What a connection may and mayn't do ----
@@ -470,11 +306,11 @@ test('a connection that never says hello is closed', async () => {
   }
 });
 
-test('text, an unknown kind or a bad registration closes the connection', async () => {
+test('text or an unknown kind closes the connection', async () => {
   for (const send of [
     (socket: WebSocket) => socket.send('hello as text'),
     (socket: WebSocket) => socket.send(bytes([9], 'what is this')),
-    (socket: WebSocket) => socket.send(bytes([4], 'not json')),
+    (socket: WebSocket) => socket.send(bytes([6], 'only the relay ever sent this')),
   ]) {
     const phone = await device();
     send(phone.socket);
