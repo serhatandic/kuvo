@@ -397,6 +397,14 @@ impl Flavour for Grok {
         self.secret(&env).map(|secret| secret.credential())
     }
 
+    fn sign_in_files(&self) -> Vec<PathBuf> {
+        let env = self.environment();
+        grok_home(&env, self.managed.as_deref())
+            .map(|home| home.join("auth.json"))
+            .into_iter()
+            .collect()
+    }
+
     fn custom_subagents(&self, subagents: &crate::custom_subagents::Subagents) -> io::Result<super::flavour::CustomLaunch> {
         let plugin = subagents.grok(self.home.root())?;
         let key = plugin.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();

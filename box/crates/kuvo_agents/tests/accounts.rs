@@ -396,3 +396,134 @@ async fn a_failed_model_refresh_keeps_only_that_accounts_last_catalog_until_sign
         "own-model"
     );
 }
+
+/// A stand-in whose sign-in is `who` in a file of its own, as an agent's sign-in file is.
+#[tokio::test]
+async fn a_sign_in_made_or_ended_outside_kuvo_is_seen_and_a_renewed_one_is_not_news() {
+    use futures_util::future::BoxFuture;
+    use kuvo_agents::{
+        account_check::{AccountStatus, CheckFailure},
+        catalog::Models,
+        hold::{Controller, Record, TurnNote},
+        resident::ResidentAgents,
+        roster::{Agent, Factory},
+        runtime::{AdapterCall, Adoption, Runtime},
+    };
+    use std::{
+        collections::{BTreeMap, HashMap},
+        io,
+        path::PathBuf,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
+
+    struct Stand {
+        file: PathBuf,
+        moved: Arc<AtomicUsize>,
+    }
+    impl Factory for Stand {
+        fn create(&self, _: &kuvo_agents::accounts::Account, _: Option<PathBuf>) -> io::Result<Arc<dyn Agent>> {
+            Ok(Arc::new(Stand { file: self.file.clone(), moved: self.moved.clone() }))
+        }
+    }
+    impl Agent for Stand {
+        fn probe_account(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>> {
+            Box::pin(async {
+                let saved: Option<Value> = std::fs::read(&self.file)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+                let who = saved.and_then(|saved| saved["who"].as_str().map(str::to_owned));
+                Ok(AccountStatus {
+                    signed_in: who.is_some(),
+                    identity: who.clone(),
+                    label: who,
+                    ..known_sign_in("")
+                })
+            })
+        }
+        fn models(&self, _: bool) -> AdapterCall<'_, Models> {
+            Box::pin(async { Ok(Models::default()) })
+        }
+        fn keep_account(&self) -> Duration {
+            Duration::from_secs(30)
+        }
+        fn sign_in_files(&self) -> Vec<PathBuf> {
+            vec![self.file.clone()]
+        }
+        fn sign_in_changed(&self) -> AdapterCall<'_, ()> {
+            Box::pin(async {
+                self.moved.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+        }
+        fn shutdown(&self) -> AdapterCall<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+    impl Adoption for Stand {
+        fn accepts(&self, _: &Record, _: &BTreeMap<String, TurnNote>) -> bool {
+            false
+        }
+        fn attach<'a>(
+            &'a self,
+            _: &'a kuvo_agents::accounts::Account,
+            _: Record,
+            _: BTreeMap<String, TurnNote>,
+            _: Controller,
+        ) -> AdapterCall<'a, ()> {
+            Box::pin(async { unreachable!("no held process") })
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = Home::new(temp.path().join("box")).unwrap();
+    let file = temp.path().join("agent/auth.json");
+    let moved = Arc::new(AtomicUsize::new(0));
+    let factory = Stand { file: file.clone(), moved: moved.clone() };
+    let (agents, _) = ResidentAgents::start(
+        Runtime::for_home(&home),
+        HashMap::from([(AgentKind::Codex, Arc::new(factory) as Arc<dyn Factory>)]),
+    )
+    .await
+    .unwrap();
+    let agents = agents.with_feed(kuvo_agents::feed::Feed::default());
+    let mut told = agents.feed().subscribe();
+    let entry = agents.roster().all()[0].clone();
+    let who = || async { entry.status(false).await.unwrap().identity };
+    // (Kept for half a minute: only a change seen says otherwise.)
+    assert_eq!(who().await, None);
+    agents.follow_sign_ins();
+    let hub = kuvo_os::watch::WatchHub::default();
+    for _ in 0..200 {
+        if hub.watched_folders().await.unwrap() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let news = async |told: &mut tokio::sync::broadcast::Receiver<_>| {
+        tokio::time::timeout(Duration::from_secs(5), told.recv())
+            .await
+            .map(|event: Result<kuvo_agents::feed::FeedEvent, _>| event.unwrap())
+    };
+
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, r#"{"who":"you","token":"one"}"#).unwrap();
+    let event = news(&mut told).await.expect("the outside sign-in was never said");
+    assert_eq!(event.kind, "kuvo.agent.account.changed");
+    assert_eq!(event.data["integrationID"], "codex-cli");
+    assert_eq!(who().await.as_deref(), Some("you"));
+    assert_eq!(moved.load(Ordering::SeqCst), 1);
+
+    // Renewed: the same sign-in, said by nothing.
+    std::fs::write(&file, r#"{"who":"you","token":"two"}"#).unwrap();
+    assert!(news(&mut told).await.is_err(), "a renewed sign-in was taken for a new one");
+    assert_eq!(moved.load(Ordering::SeqCst), 1);
+
+    std::fs::remove_file(&file).unwrap();
+    news(&mut told).await.expect("the outside sign-out was never said");
+    assert_eq!(who().await, None);
+    assert_eq!(moved.load(Ordering::SeqCst), 2);
+}

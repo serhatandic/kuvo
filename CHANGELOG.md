@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Signing a coding agent in or out in a terminal (`codex login`, say) shows in Kuvo within a second or so, with its models and usage, without restarting anything. A turn under way finishes first; the next one uses the new sign-in.
 - Undo snapshots are about twice as fast on a Mac.
 - A coding agent's turn under way, or waiting on your answer, carries on through Kuvo's later updates on every computer, Macs and Linux included.
 - Computers on the last beta update all the way to the new version in the same update, with nothing to press, including one that was off and comes back.

@@ -836,6 +836,14 @@ impl Flavour for Antigravity {
             .map(|secret| local::fingerprint(&secret))
     }
 
+    fn sign_in_files(&self) -> Vec<PathBuf> {
+        vec![
+            self.sign_in_file(),
+            self.token_file(),
+            self.earlier_folder().join(".complete"),
+        ]
+    }
+
     fn custom_subagents(
         &self,
         subagents: &crate::custom_subagents::Subagents,

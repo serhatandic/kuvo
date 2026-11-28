@@ -441,6 +441,10 @@ impl Agent for Claude {
         Duration::from_secs(30)
     }
 
+    fn sign_in_files(&self) -> Vec<PathBuf> {
+        self.program.sign_in_files()
+    }
+
     fn remote_sign_in(&self) -> bool {
         true
     }

@@ -133,6 +133,10 @@ pub(crate) trait Flavour: Send + Sync + 'static {
     fn program(&self) -> Option<Definition>;
     /// What its sign-in is now, never the secret: a process started on another is started again.
     fn credential(&self) -> Option<String>;
+    /// The files `credential` reads.
+    fn sign_in_files(&self) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
 
     // Its process.
 
