@@ -87,6 +87,9 @@ struct State {
     /// It serves the setup's lists (`line.setup-lists`): its own rows and its peers'.
     setup_lists: bool,
     delivery_enabled: bool,
+    /// It edits a waiting message in its place (`queue.edit`): a message steered in while the
+    /// agent works waits for its next step in the queue, as the box lists it.
+    edits_in_place: bool,
     /// The newest page it carried of each conversation on another computer, by computer and
     /// session: answered, as its last copy, while that computer is away (`line.kept-conversation`).
     carried: HashMap<(String, String), Value>,
@@ -1580,6 +1583,24 @@ impl StandIn {
 
     /// `session`'s queue from now on, in the box's order (each as `items` lists it; a `draft` on one
     /// is what its box puts back for Edit, else its words).
+    /// It edits a waiting message in its place (`queue.edit`), and a message steered in while the
+    /// agent works waits in its queue for the agent's next step.
+    pub fn set_edits_in_place(&self, edits: bool) {
+        self.state().edits_in_place = edits;
+    }
+
+    /// The agent took `item` from `session`'s queue: it's in the conversation now, as written.
+    pub fn deliver_waiting(&self, session: &str, item: &str) {
+        let mut state = self.state();
+        let Some(queue) = state.queues.get_mut(session) else { return };
+        let Some(at) = queue.iter().position(|row| row["id"] == json!(item)) else { return };
+        let gone = queue.remove(at);
+        let message = user(item, now_ms(), gone["words"].as_str().unwrap_or_default(), gone["keyword"].as_str());
+        state.messages.entry(session.to_owned()).or_default().push(message);
+        state.emit("session.inbox.delivered", json!({ "sessionID": session, "inboxID": item }));
+        state.told(session, Followed::Queue);
+    }
+
     pub fn set_queue(&self, session: &str, items: Vec<Value>) {
         let mut state = self.state();
         state.queues.insert(session.to_owned(), items);
@@ -2650,6 +2671,7 @@ impl StandIn {
                 // (A machine's box shows its browser live; a Mac's has none of its own.)
                 if state.elsewhere { features.push(kuvo_box::browser_view::FEATURE); }
                 if state.delivery_enabled { features.push(kuvo_box::queue::DELIVERY_FEATURE); }
+                if state.edits_in_place { features.push(kuvo_box::queue::EDIT_FEATURE); }
                 if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS]); }
                 features.push(crate::insights::SUMMARY);
                 features.retain(|name| !state.lacks.iter().any(|lacks| lacks == name));
@@ -3125,6 +3147,35 @@ impl StandIn {
                 state.told(&session, Followed::Queue);
                 answer(200, json!({ "paused": false, "held": [] }))
             }
+            // Edit in place: opened with its words, files and revision; saved only from that one.
+            ("GET", ["kuvo", "sessions", session, "queue", item, "edit"]) if state.edits_in_place => {
+                let waiting = state.queues.get(*session).and_then(|queue| queue.iter().find(|row| row["id"] == json!(item)).cloned());
+                let Some(row) = waiting else {
+                    let delivered = state.messages.get(*session).is_some_and(|rows| rows.iter().any(|row| row["id"] == json!(item)));
+                    return answer(404, json!({ "message": if delivered { "It already went to the agent." } else { "That message isn't waiting any more." }, "delivered": delivered }));
+                };
+                let files: Vec<Value> = state.queued_files.get(*item).cloned().unwrap_or_default();
+                answer(200, json!({ "id": item, "words": row["words"], "draft": row["words"], "files": files, "attached": files, "revision": row["revision"].as_u64().unwrap_or(0) }))
+            }
+            ("POST", ["kuvo", "sessions", session, "queue", item, "edit"]) if state.edits_in_place => {
+                let session = (*session).to_owned();
+                let delivered = state.messages.get(&session).is_some_and(|rows| rows.iter().any(|row| row["id"] == json!(item)));
+                let Some(row) = state.queues.get_mut(&session).and_then(|queue| queue.iter_mut().find(|row| row["id"] == json!(item))) else {
+                    return answer(404, json!({ "message": if delivered { "It already went to the agent." } else { "That message isn't waiting any more." }, "delivered": delivered }));
+                };
+                let revision = row["revision"].as_u64().unwrap_or(0);
+                if body["revision"].as_u64() != Some(revision) {
+                    return answer(409, json!({ "message": "It was changed meanwhile.", "revision": revision }));
+                }
+                let files: Vec<Value> = body["files"].as_array().cloned().unwrap_or_default();
+                row["words"] = body["words"].clone();
+                row["files"] = json!(files.iter().filter_map(|file| file["name"].as_str()).collect::<Vec<_>>());
+                row["revision"] = json!(revision + 1);
+                state.queued_files.insert((*item).to_owned(), files);
+                state.queue_asked.push(format!("edit {item}"));
+                state.told(&session, Followed::Queue);
+                answer(200, json!({ "paused": state.paused.contains(&session), "held": [], "edited": { "id": item, "revision": revision + 1 } }))
+            }
             ("DELETE", ["kuvo", "sessions", session, "queue", item]) => {
                 let Some(queue) = state.queues.get_mut(*session) else { return answer(404, json!({})) };
                 let Some(at) = queue.iter().position(|each| each["id"] == json!(item)) else { return answer(404, json!({})) };
@@ -3166,13 +3217,16 @@ impl StandIn {
                 let words = body["words"].as_str().unwrap_or("").to_owned();
                 let id = body["id"].as_str().map(str::to_owned).unwrap_or_else(|| state.id("msg"));
                 // For after the run, while one runs (or a Stop holds the queue): it waits in the queue.
-                if body["delivery"] == json!("queue") && body["command"].is_null() && (state.running.contains(&session) || state.paused.contains(&session)) {
+                // (Steered in while it runs, on a box that says so, it waits for the agent's next step.)
+                let steered = state.edits_in_place && body["delivery"] == json!("steer") && state.running.contains(&session);
+                if (body["delivery"] == json!("queue") || steered) && body["command"].is_null() && (state.running.contains(&session) || state.paused.contains(&session)) {
                     let on = if state.paused.contains(&session) { "box" } else { "engine" };
+                    let delivery = if steered { "steer" } else { "queue" };
                     let files: Vec<Value> = body["files"].as_array().into_iter().flatten().filter_map(|file| file["name"].as_str().map(|name| json!(name))).collect();
                     if let Some(sent) = body["files"].as_array().filter(|sent| !sent.is_empty()) {
                         state.queued_files.insert(id.clone(), sent.clone());
                     }
-                    state.queues.entry(session.clone()).or_default().push(json!({ "id": id, "words": words, "files": files, "keyword": body["keyword"], "from": null, "on": on, "delivery": "queue", "held": false }));
+                    state.queues.entry(session.clone()).or_default().push(json!({ "id": id, "words": words, "files": files, "keyword": body["keyword"], "from": null, "on": on, "delivery": delivery, "held": false }));
                     state.told(&session, Followed::Queue);
                     return answer(200, if on == "box" { json!({ "waits": true }) } else { json!({}) });
                 }

@@ -33,7 +33,12 @@
 #                   codesign finds it in your keychain: name one by its SHA-1 when there are two)
 #   PORT            the local server's port (default 8790; the dry run's 8791); the tailnet's is 8443
 #   RUST_PROGRAMS, TYPESCRIPT_BRIDGE   for `build`: the Rust release carried in the app, as
-#                   scripts/build-desktop-app.sh takes them; every pack it carries goes in the feed
+#                   scripts/build-desktop-app.sh takes them; every pack it carries goes in the feed.
+#                   Unset, they're the folders built for the version, where both are there:
+#                   ~/.kuvo-code/tmp/rust-release/<VERSION>/programs (rust-program-<target>/…, as
+#                   the release workflow keeps them) and …/bridge (the TypeScript bridge's signed
+#                   boxes.json and its pack). From 0.8 a build carrying no Rust release is refused:
+#                   it would put every computer that takes it back on the TypeScript box.
 #
 # Where it keeps things: ~/Library/Application Support/KuvoPrivateFeed (feed/ is what's served:
 # appcast.xml, boxes.json, the last three disk images and their box packs; feed-url; server.log), the login
@@ -63,8 +68,10 @@ if [ -n "$TEST" ]; then
     APP_ID=run.kuvo.code.privatefeedtest
     IDENTITY="${SIGN_IDENTITY:--}"
     KEEP=1
+    RUST_RELEASES="$TEST/rust-release"
 else
     ROOT="$HOME/Library/Application Support/KuvoPrivateFeed"
+    RUST_RELEASES="$HOME/.kuvo-code/tmp/rust-release"
     KEYCHAIN=""
     AGENT="$HOME/Library/LaunchAgents/$LABEL.plist"
     APP_ID=run.kuvo.code
@@ -77,6 +84,8 @@ die() { printf 'private-feed: %s\n' "$*" >&2; exit 1; }
 
 # The feed's update key: an Ed25519 key's 32-byte seed, in base64, as Sparkle's sign_update reads
 # one. Only in the keychain; its public half is worked out from it when it's needed.
+BOX_KEY_SERVICE="Kuvo Code box signing key"
+box_key() { security find-generic-password -s "$BOX_KEY_SERVICE" -a kuvo-box -w ${KEYCHAIN:+"$KEYCHAIN"} | base64 -d; }
 has_key() { security find-generic-password -s "$KEY_SERVICE" -a "$KEY_ACCOUNT" ${KEYCHAIN:+"$KEYCHAIN"} >/dev/null 2>&1; }
 private_key() { security find-generic-password -s "$KEY_SERVICE" -a "$KEY_ACCOUNT" -w ${KEYCHAIN:+"$KEYCHAIN"}; }
 public_key() {
@@ -229,22 +238,35 @@ process.stdout.write(version);
     if [ -n "$current" ] && ! newer "$VERSION" "$current"; then
         die "$VERSION isn't newer than the feed's $current."
     fi
+    # The Rust release the app carries: as given, or the folders built for this version.
+    if [ -z "${RUST_PROGRAMS:-}" ]; then
+        prepared="$RUST_RELEASES/$VERSION"
+        if [ -d "$prepared/programs" ] && [ -d "$prepared/bridge" ]; then
+            RUST_PROGRAMS="$prepared/programs"
+            TYPESCRIPT_BRIDGE="${TYPESCRIPT_BRIDGE:-$prepared/bridge}"
+            say "The Rust release: the programs in $RUST_PROGRAMS, the TypeScript bridge in $TYPESCRIPT_BRIDGE."
+        elif [ -d "$prepared/programs" ] || [ -d "$prepared/bridge" ]; then
+            die "$prepared has only one of programs/ and bridge/: a Rust release takes both. Nothing was built."
+        fi
+    fi
+    rest=${VERSION#*.}
+    if [ -z "${RUST_PROGRAMS:-}" ] && { [ "${VERSION%%.*}" -gt 0 ] || [ "${rest%%.*}" -ge 8 ]; }; then
+        die "$VERSION carries no Rust release: every computer taking it would go back to the TypeScript box. Put its programs in $RUST_RELEASES/$VERSION/programs (rust-program-<target>/…) and the TypeScript bridge in $RUST_RELEASES/$VERSION/bridge, or give RUST_PROGRAMS and TYPESCRIPT_BRIDGE. Nothing was built."
+    fi
 
     temporary=${TMPDIR:-/tmp}
     work=$(mktemp -d "${temporary%/}/kuvo-private-feed.XXXXXXXX")
     PUBLIC=$(public_key)
     say "Building Kuvo $VERSION ($APP_ID) reading $url."
-    if [ -n "$TEST" ]; then
-        env -u KUVO_BOX_SIGNING_KEY PRIVATE_FEED=1 KUVO_BOX_SPREADS=1 SIGN_IDENTITY="$IDENTITY" APP_ID="$APP_ID" VERSION="$VERSION" OUT="$work/build" FEED_URL="$url" UPDATE_PUBLIC_KEY="$PUBLIC" \
-            BOX_URL="$base/box-$VERSION.tar.gz" ./scripts/build-desktop-app.sh
-    else
-        # The box releases' key, as every signed build reads it (never on a command line): without
-        # it the box on your Mac wouldn't take the release the app carries.
-        BOX_KEY="$(security find-generic-password -s "Kuvo Code box signing key" -a kuvo-box -w | base64 -d)" || BOX_KEY=""
-        case "$BOX_KEY" in *"PRIVATE KEY"*) ;; *) die "the box releases' key (\"Kuvo Code box signing key\") isn't in the keychain, or couldn't be read." ;; esac
-        KUVO_BOX_SIGNING_KEY="$BOX_KEY" PRIVATE_FEED=1 KUVO_BOX_SPREADS=1 SIGN_IDENTITY="$IDENTITY" APP_ID="$APP_ID" VERSION="$VERSION" OUT="$work/build" FEED_URL="$url" \
-            UPDATE_PUBLIC_KEY="$PUBLIC" BOX_URL="$base/box-$VERSION.tar.gz" ./scripts/build-desktop-app.sh
-    fi
+    # The box releases' key, as every signed build reads it (never on a command line): without
+    # it the box on your Mac wouldn't take the release the app carries, nor would the release take
+    # the bridge, which is signed with it. (The dry run's, from its own keychain.)
+    BOX_KEY="$(box_key)" || BOX_KEY=""
+    case "$BOX_KEY" in *"PRIVATE KEY"*) ;; *) die "the box releases' key (\"$BOX_KEY_SERVICE\") isn't in the keychain, or couldn't be read." ;; esac
+    KUVO_BOX_SIGNING_KEY="$BOX_KEY" PRIVATE_FEED=1 KUVO_BOX_SPREADS=1 SIGN_IDENTITY="$IDENTITY" APP_ID="$APP_ID" VERSION="$VERSION" OUT="$work/build" FEED_URL="$url" \
+        UPDATE_PUBLIC_KEY="$PUBLIC" BOX_URL="$base/box-$VERSION.tar.gz" RUST_PROGRAMS="${RUST_PROGRAMS:-}" TYPESCRIPT_BRIDGE="${TYPESCRIPT_BRIDGE:-}" \
+        ./scripts/build-desktop-app.sh
+    BOX_KEY=""
     APP="$work/build/Kuvo.app"
 
     # The disk image, as the release makes it, and its feed item signed with the feed's key. The
@@ -350,6 +372,10 @@ dry_run() {
     [ "$(security list-keychains -d user)" = "$keychains_before" ] || die "the test keychain went on the search list."
     # (No locking after a while idle: the builds take longer than its default.)
     security set-keychain-settings "$test_dir/test.keychain-db"
+    # A box releases' key of its own, there as the real one is in the login keychain.
+    box_pem=$("$NODE" -e 'process.stdout.write(Buffer.from(require("node:crypto").generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" })).toString("base64"))')
+    printf 'add-generic-password -s "%s" -a kuvo-box -w "%s" "%s"\n' "$BOX_KEY_SERVICE" "$box_pem" "$test_dir/test.keychain-db" | security -i
+    box_pem=""
 
     run setup
     grep -q "<string>$test_dir/root/feed</string>" "$test_dir/$LABEL.plist" || die "the login agent doesn't serve the feed's folder."
@@ -360,6 +386,33 @@ dry_run() {
 
     OLD=9.0.0-beta.1
     NEW=9.0.0-beta.2
+    # With no Rust release built for it, a build is refused before anything is made.
+    if run build "$OLD" 2>"$test_dir/refused"; then die "a build carrying no Rust release was taken."; fi
+    grep -q "carries no Rust release" "$test_dir/refused" || { cat "$test_dir/refused" >&2; die "a build with no Rust release wasn't refused as such."; }
+    [ ! -e "$test_dir/root/feed/boxes.json" ] || die "a refused build put a release in the feed."
+    cat "$test_dir/refused"
+    # The folders a build of the five programs leaves, for each version: stand-in programs (the dry
+    # run never starts a box; the Mac's is an Apple silicon program, as the app's check asks), and
+    # the TypeScript bridge, a release signed with the box releases' key and shared.
+    mkdir "$test_dir/stand-in"
+    printf 'int main(void) { return 0; }\n' >"$test_dir/stand-in/main.c"
+    cc -arch arm64 -o "$test_dir/stand-in/kuvo-box" "$test_dir/stand-in/main.c"
+    BRIDGE=9.0.0-beta.0
+    ./scripts/build-built.sh >/dev/null
+    KUVO_BOX_SIGNING_KEY="$(KEYCHAIN="$test_dir/test.keychain-db" box_key)" KUVO_BOX_SPREADS=1 NODE="$NODE" \
+        ./scripts/box-release.sh "$BRIDGE" "http://127.0.0.1:$PORT/box-$BRIDGE.tar.gz" "$test_dir/stand-in/bridge" >/dev/null
+    for version in "$OLD" "$NEW"; do
+        prepared="$test_dir/rust-release/$version"
+        for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnullvm; do
+            mkdir -p "$prepared/programs/rust-program-$target"
+            case "$target" in
+                *-windows-*) for name in kuvo-box.exe kuvo-starter.exe libunwind.dll; do printf 'stand-in %s\n' "$name" >"$prepared/programs/rust-program-$target/$name"; done ;;
+                *) cp "$test_dir/stand-in/kuvo-box" "$prepared/programs/rust-program-$target/kuvo-box" ;;
+            esac
+        done
+        mkdir "$prepared/bridge"
+        cp "$test_dir/stand-in/bridge/boxes.json" "$test_dir/stand-in/bridge/box-$BRIDGE.tar.gz" "$prepared/bridge/"
+    done
     run build "$OLD"
     # (Its server, still up: it took the port, and nothing else answers there.)
     kill -0 "$SERVER" 2>/dev/null || { cat "$test_dir/server.log" >&2; die "the login agent's command didn't keep serving on 127.0.0.1:$PORT."; }
@@ -368,12 +421,12 @@ dry_run() {
         base="http://127.0.0.1:$PORT"
         curl -fsS -o "$test_dir/boxes.json" "$base/boxes.json"
         curl -fsS -o "$test_dir/pack.tgz" "$base/box-$1.tar.gz"
-        "$NODE" --input-type=module - "$test_dir/boxes.json" "$test_dir/pack.tgz" "$1" "$base" <<'EOF'
+        "$NODE" --input-type=module - "$test_dir/boxes.json" "$test_dir/pack.tgz" "$1" "$base" "$BRIDGE" <<'EOF'
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
 
-const [manifestFile, packFile, version, base] = process.argv.slice(2);
+const [manifestFile, packFile, version, base, bridgeVersion] = process.argv.slice(2);
 const envelope = JSON.parse(fs.readFileSync(manifestFile, "utf8"));
 const bytes = Buffer.from(envelope.manifest, "base64");
 const manifest = JSON.parse(bytes.toString("utf8"));
@@ -385,6 +438,18 @@ assert.equal(manifest.version, version);
 assert.equal(manifest.spreads, true);
 assert.equal(manifest.pack.url, `${base}/box-${version}.tar.gz`);
 assert.equal(manifest.pack.sha256, crypto.createHash("sha256").update(fs.readFileSync(packFile)).digest("hex"));
+// The Rust release built from the version's folders: every target's pack and the bridge's, served
+// beside boxes.json as named.
+assert.equal(manifest.launch, "rust");
+assert.deepEqual(Object.keys(manifest.packs).sort(), ["aarch64-apple-darwin", "aarch64-unknown-linux-musl",
+  "x86_64-apple-darwin", "x86_64-pc-windows-gnullvm", "x86_64-unknown-linux-musl"]);
+const bridge = JSON.parse(Buffer.from(JSON.parse(manifest.bridge).manifest, "base64"));
+assert.equal(bridge.version, bridgeVersion);
+for (const pack of [...Object.values(manifest.packs), bridge.pack]) {
+  const served = Buffer.from(await (await fetch(pack.url)).arrayBuffer());
+  assert.equal(crypto.createHash("sha256").update(served).digest("hex"), pack.sha256, pack.url);
+}
+console.log(`The feed's ${version}: a Rust release, ${Object.keys(manifest.packs).length} target packs and the ${bridge.version} bridge, all served.`);
 EOF
     }
     check_box_release "$OLD"

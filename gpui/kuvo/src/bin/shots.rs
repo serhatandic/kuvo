@@ -130,6 +130,41 @@ fn quotes_sent(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
 }
 
 /// The menu beside Send open, as a click opens it.
+const MSGFIX_SENT: &str = "Check the error copy against the tone guide too";
+const MSGFIX_QUEUED: &str = "Then do the same for the password field: keep it, and say what's wrong with it";
+
+fn msgfix_opened(id: &str, words: &str) -> kuvo_box::queue::Opened {
+    kuvo_box::queue::Opened { id: id.into(), draft: words.into(), files: Vec::new(), attached: None, revision: 0 }
+}
+
+fn msgfix_edit(workspace: &mut Workspace, id: &str, words: &str, queued: bool, cx: &mut Context<Workspace>) -> gpui::Entity<kuvo::composer::Composer> {
+    let composer = workspace.conversation().expect("the conversation").read(cx).composer().clone();
+    composer.update(cx, |composer, cx| composer.begin_edit(id.into(), msgfix_opened(id, words), queued, cx));
+    composer
+}
+
+fn msgfix_queued_editing(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    msgfix_edit(workspace, "msg_w1", MSGFIX_QUEUED, true, cx);
+}
+
+fn msgfix_sent_editing(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    msgfix_edit(workspace, "msg_w0", MSGFIX_SENT, false, cx);
+}
+
+fn msgfix_edit_ask(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    let composer = msgfix_edit(workspace, "msg_w1", MSGFIX_QUEUED, true, cx);
+    let field = composer.read(cx).field().clone();
+    field.update(cx, |field, cx| field.set_text("Then do the same for the password field, and the username", cx));
+    msgfix_edit(workspace, "msg_w0", MSGFIX_SENT, false, cx);
+}
+
+fn msgfix_already_went(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    let composer = msgfix_edit(workspace, "msg_w1", MSGFIX_QUEUED, true, cx);
+    let field = composer.read(cx).field().clone();
+    field.update(cx, |field, cx| field.set_text("Then do the same for the password field, and the username", cx));
+    composer.update(cx, |composer, cx| composer.save_edit(cx));
+}
+
 fn send_menu_open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let composer = workspace.conversation().expect("the conversation").read(cx).composer().clone();
     composer.update(cx, |composer, cx| composer.open_send_menu(window, cx));
@@ -290,6 +325,15 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "quotes-answers", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Then run the sign-up tests again"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(quotes_answered) },
     // Then sent: each answer under its quote in the conversation, in the order written.
     Screen { slug: "quotes-sent", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Then run the sign-up tests again"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(quotes_sent) },
+    // #5060, #5107 (`queue.edit`): one sent while it works shows in the conversation with its quiet
+    // line, one queued beside it; the same once the agent has it; each open in the composer to
+    // change in place; Edit on another while one's open; and an edit the agent beat.
+    Screen { slug: "msgfix-sent-waits", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "msgfix-sent-delivered", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "msgfix-queued-editing", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Half a thought, kept for later"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(msgfix_queued_editing) },
+    Screen { slug: "msgfix-sent-editing", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(msgfix_sent_editing) },
+    Screen { slug: "msgfix-edit-ask", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(msgfix_edit_ask) },
+    Screen { slug: "msgfix-already-went", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(msgfix_already_went) },
     Screen { slug: "send-while-working-menu", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Also keep the focus on the email field after the error shows"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(send_menu_open) },
     // What the agent did between its words, grouped: folded to a line (one that failed shows
     // anyway; the one under way on its line), then opened; and messages from other agents as cards.
@@ -3097,6 +3141,18 @@ fn main() -> anyhow::Result<()> {
                     serde_json::json!({ "id": "msg_w1", "words": "Then do the same for the password field: keep it, and say what's wrong with it", "files": [], "keyword": null, "from": null, "on": "engine", "delivery": "queue", "held": false }),
                     serde_json::json!({ "id": "msg_w2", "words": "The design review is at 3: the error copy should match the new tone guide.", "files": ["tone-guide.pdf"], "keyword": null, "from": "Mira", "on": "box", "delivery": "queue", "held": false }),
                 ]);
+            }
+            if screen.slug.starts_with("msgfix-") {
+                stand_in.set_edits_in_place(true);
+                stand_in.set_queue("ses_signup", vec![
+                    serde_json::json!({ "id": "msg_w0", "words": MSGFIX_SENT, "files": [], "keyword": null, "from": null, "on": "engine", "delivery": "steer", "held": false }),
+                    serde_json::json!({ "id": "msg_w1", "words": MSGFIX_QUEUED, "files": [], "keyword": null, "from": null, "on": "engine", "delivery": "queue", "held": false }),
+                ]);
+                match screen.slug {
+                    "msgfix-sent-delivered" => stand_in.deliver_waiting("ses_signup", "msg_w0"),
+                    "msgfix-already-went" => stand_in.deliver_waiting("ses_signup", "msg_w1"),
+                    _ => {}
+                }
             }
             // The rate limits' conversation waits on a permission; another one waits behind it.
             let mut second = kuvo::stand_in::redis_permission();

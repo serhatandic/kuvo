@@ -22,7 +22,12 @@ pub(crate) fn open_staged_home_at(
         let entries = fs::read_dir(home.root()).ok()?;
         for entry in entries {
             let entry = entry.ok()?;
-            if !entry.file_type().ok()?.is_dir() {
+            let kind = entry.file_type().ok()?;
+            // The record of the release the programs came from, which names the first release.
+            if entry.file_name() == "box.json" && kind.is_file() {
+                continue;
+            }
+            if !kind.is_dir() {
                 return None;
             }
             match entry.file_name().to_str()? {

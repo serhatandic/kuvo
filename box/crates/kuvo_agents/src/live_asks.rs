@@ -191,6 +191,10 @@ pub struct TurnAsks {
 }
 
 impl TurnAsks {
+    pub(crate) fn session(&self) -> &str {
+        &self.session
+    }
+
     pub(crate) fn turn(&self) -> &str {
         &self.turn
     }

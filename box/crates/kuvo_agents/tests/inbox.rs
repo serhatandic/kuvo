@@ -16,7 +16,7 @@ use kuvo_agents::{
         ActiveTurn, EventEnvelope, Outcome, Prompt, SessionContext, Steer, SteerReceipt, TextKind,
         Thread, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult, TurnSink,
     },
-    session_runs::{Cancelled, SessionRuns},
+    session_runs::{Cancelled, Edited, LineEdit, SessionRuns},
     session_store::{MessageOrder, SessionStore},
 };
 use serde_json::{Value, json};
@@ -1311,4 +1311,75 @@ async fn deleting_gives_up_on_an_agent_that_wont_stop_and_its_late_finish_writes
     case.release(Outcome::Succeeded);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!case.root.join("agents/sessions").join(&id).exists());
+}
+
+fn edit(text: &str, revision: u32) -> LineEdit {
+    LineEdit { revision, text: text.into(), files: Vec::new(), metadata: None }
+}
+
+// A queued message edited while it waits keeps its id and its place, goes once, as edited; an
+// edit named for an older revision is refused with the revision it has now.
+#[tokio::test]
+async fn a_message_edited_while_it_waits_keeps_its_place_and_goes_once_as_edited() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let id = case.create("ses_edit");
+    case.send(&id, "first", Delivery::Steer).await;
+    until("the first turn", || case.runs().len() == 1).await;
+    let a = case.send(&id, "a", Delivery::Queue).await;
+    let b = case.send(&id, "b", Delivery::Queue).await;
+    let c = case.send(&id, "c", Delivery::Queue).await;
+    let edited = case.runs.edit_input(id.clone(), b.clone(), edit("b, and one more thing", 0)).await.unwrap();
+    assert_eq!(edited, Edited::Changed(1));
+    let line = case.inbox(&id).await;
+    assert_eq!(line.iter().map(|input| input.id.as_str()).collect::<Vec<_>>(), [a.as_str(), b.as_str(), c.as_str()]);
+    assert_eq!((line[1].text.as_str(), line[1].revision, line[1].delivery), ("b, and one more thing", 1, Delivery::Queue));
+    assert_eq!(line[1].listed(&id)["revision"], 1);
+    let stale = case.runs.edit_input(id.clone(), b.clone(), edit("something else", 0)).await.unwrap();
+    assert_eq!(stale, Edited::Stale(1));
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 4).await;
+    assert_eq!(case.runs(), ["first", "a", "b, and one more thing", "c"]);
+    assert_eq!(case.rows(&id).await.iter().filter(|row| row["id"] == b.as_str()).count(), 1);
+}
+
+// Delivered before the edit came: the edit finds it gone, and it went once, as it was.
+#[tokio::test]
+async fn an_edit_after_delivery_changes_nothing_and_it_went_once() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let id = case.create("ses_late_edit");
+    case.send(&id, "first", Delivery::Steer).await;
+    until("the first turn", || case.runs().len() == 1).await;
+    let queued = case.send(&id, "as written", Delivery::Queue).await;
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 2).await;
+    let late = case.runs.edit_input(id.clone(), queued.clone(), edit("too late", 0)).await.unwrap();
+    assert_eq!(late, Edited::Missing);
+    assert_eq!(case.runs(), ["first", "as written"]);
+    assert_eq!(case.rows(&id).await.iter().filter(|row| row["id"] == queued.as_str()).count(), 1);
+}
+
+// Being handed to the agent as the edit comes: it waits (busy), and once the agent took it, it's
+// gone. It's never handed over twice, edited or not.
+#[tokio::test]
+async fn an_edit_while_its_handed_over_waits_and_never_sends_it_twice() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_handing_edit");
+    let (gate, handed) = handing(&mut case, &id, Steering::Takes, "as written").await;
+    let busy = case.runs.edit_input(id.clone(), handed.clone(), edit("changed", 0)).await.unwrap();
+    assert_eq!(busy, Edited::Busy);
+    gate.notify_one();
+    until("the steer", || case.with(|script| script.steered.len()) == 1).await;
+    line_until(&case, &id, "the handoff settled", |line| line.is_empty()).await;
+    let after = case.runs.edit_input(id.clone(), handed.clone(), edit("changed", 0)).await.unwrap();
+    assert_eq!(after, Edited::Missing);
+    assert_eq!(case.with(|script| script.steered.clone()), ["as written"]);
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    assert_eq!(case.runs(), ["first"]);
+    assert_eq!(case.rows(&id).await.iter().filter(|row| row["id"] == handed.as_str()).count(), 1);
 }

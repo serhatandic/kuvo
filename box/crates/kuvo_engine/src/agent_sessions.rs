@@ -56,6 +56,27 @@ pub struct AgentLinePrompt {
     pub metadata: Option<Map<String, Value>>,
 }
 
+/// A waiting message's new words and files, made for the revision it changes.
+#[derive(Debug)]
+pub struct AgentLineEdit {
+    pub revision: u32,
+    pub text: String,
+    pub files: Vec<Value>,
+    pub metadata: Option<Map<String, Value>>,
+}
+
+/// What became of an edit of a message in a coding agent's line.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AgentEdit {
+    /// Changed in its place, now at this revision.
+    Changed(u32),
+    Missing,
+    /// Being handed to the agent, or Kuvo is checking whether it took it.
+    Busy,
+    /// Changed meanwhile: its revision now.
+    Stale(u32),
+}
+
 /// What became of a message taken back from a coding agent's line.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AgentTakeBack {
@@ -224,6 +245,16 @@ pub trait AgentSessionSource: Send + Sync {
 
     /// Take a waiting message back.
     fn take_back<'a>(&'a self, _id: &'a str, _item: &'a str) -> AgentCall<'a, AgentTakeBack> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+    }
+
+    /// Change a waiting message in its place, from the revision the edit was made for.
+    fn edit_waiting<'a>(
+        &'a self,
+        _id: &'a str,
+        _item: &'a str,
+        _edit: AgentLineEdit,
+    ) -> AgentCall<'a, AgentEdit> {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 

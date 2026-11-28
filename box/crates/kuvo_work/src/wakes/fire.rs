@@ -160,6 +160,7 @@ impl<R: Reach> Round<'_, R> {
     /// Each due wake-up sent, root by root; then each root's watches, apart, so a slow check
     /// never holds a wake-up up.
     pub async fn wakes(&self) {
+        let _step = kuvo_telemetry::steps::step("kuvo_work::wakes::fire::wakes");
         // An interrupted restore must finish before its records can fire.
         if self
             .roots
@@ -238,10 +239,23 @@ impl<R: Reach> Round<'_, R> {
             let waits = repeating
                 && (self.reach.waits_in_inbox(&session, &note).await
                     || (stopped && self.reach.waits_on_box(&session, &note).await));
+            if !waits {
+                kuvo_telemetry::origins::mark(&session, kuvo_telemetry::catalog::StartedBy::WakeUp);
+            }
             let went = waits || self.reach.deliver(&session, &note, summary).await.is_ok();
+            let kind = if repeating {
+                kuvo_telemetry::catalog::RoutineKind::Repeating
+            } else {
+                kuvo_telemetry::catalog::RoutineKind::OneOff
+            };
             if !went {
+                kuvo_telemetry::routines::undelivered(kind);
                 failed = true;
                 continue;
+            }
+            if !waits {
+                let late = u64::try_from(self.now.saturating_sub(due)).ok().map(|s| s * 1000);
+                kuvo_telemetry::routines::started(&session, kind, late);
             }
             let next = wake
                 .repeat
@@ -415,6 +429,7 @@ impl<R: Reach> Round<'_, R> {
                     }
                     let summary = text(&watch.join("summary"));
                     let summary = summary.trim_end_matches('\n');
+                    kuvo_telemetry::origins::mark(&session, kuvo_telemetry::catalog::StartedBy::WakeUp);
                     let went = self
                         .reach
                         .deliver(
@@ -424,8 +439,12 @@ impl<R: Reach> Round<'_, R> {
                         )
                         .await
                         .is_ok();
+                    let kind = kuvo_telemetry::catalog::RoutineKind::Watch;
                     if went {
                         delivered(&watch);
+                        kuvo_telemetry::routines::started(&session, kind, None);
+                    } else {
+                        kuvo_telemetry::routines::undelivered(kind);
                     }
                 }
             }
