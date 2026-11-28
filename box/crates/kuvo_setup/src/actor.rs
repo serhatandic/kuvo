@@ -45,6 +45,7 @@ mod model_stars;
 mod predecessor;
 mod removal;
 mod replication;
+pub mod analytics;
 mod work_queue;
 mod startup;
 pub(crate) use startup::*;
@@ -85,6 +86,8 @@ pub struct SetupHandle {
     pub(crate) legacy: Option<kuvo_peers::devices::Devices>,
     /// What this computer hears of the others, to choose who takes over from a main unlinked.
     pub(crate) peers: Option<kuvo_peers::setup_lists::Reader>,
+    /// The same, for the owner itself: set once the peers start, after the setup does.
+    pub(crate) heard: Arc<std::sync::OnceLock<kuvo_peers::setup_lists::Reader>>,
     /// The owner's restarts after a panic: a request whose answer was lost then says to try again.
     pub(crate) restarts: kuvo_server::supervised::Restarts,
 }
@@ -96,6 +99,7 @@ impl SetupHandle {
     }
 
     pub fn with_peers(mut self, peers: kuvo_peers::setup_lists::Reader) -> Self {
+        let _ = self.heard.set(peers.clone());
         self.peers = Some(peers);
         self
     }
@@ -460,6 +464,7 @@ pub(crate) struct View {
     pending_wipes: Vec<kuvo_protocol::routes::types::GetKuvoComputersStatus200WipePendingItem>,
     manage: kuvo_peers::manage::ManageFacts,
     insight_origins: std::collections::BTreeMap<String, String>,
+    analytics: analytics::Shared,
 }
 
 pub(crate) struct Request {
@@ -474,6 +479,10 @@ pub(crate) enum Command {
     MaySwitchFleet,
     Welcome(bool),
     ComputerViaMain(computer_requests::ComputerRequest, edits::Submitter),
+    Analytics {
+        set: Option<bool>,
+        local: analytics::SetupAnalytics,
+    },
     InstallerCode(Option<crate::seed::source::Prepared>, edits::Submitter),
     InstallerCancellation(installer::Cancellation),
     SshAdmission(edits::Submitter),
@@ -777,6 +786,10 @@ impl Owner {
             self.ask_model_star(change, reply).await;
             return;
         }
+        if let Command::Analytics { set, local } = command {
+            self.analytics(set, local, reply).await;
+            return;
+        }
         if let Command::ComputerViaMain(request, by) = command {
             if let Err(error) = self.begin_computer_request(request, by, reply).await {
                 eprintln!("sending installer request: {error}");
@@ -1075,7 +1088,8 @@ impl Owner {
             | Command::DeviceChange(_)
             | Command::QueueLabelsSave(_)
             | Command::ModelStar(_)
-            | Command::ComputerViaMain(..) => {
+            | Command::ComputerViaMain(..)
+            | Command::Analytics { .. } => {
                 unreachable!("this request can wait on relay mail")
             }
         }
