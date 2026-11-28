@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, generateKeyPairSync, sign } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -122,7 +122,7 @@ test("SSH Add trusts the selected host, copies the running Rust release and star
   const main = await computer("Studio", boxBinary(), folder => {
     const fake = path.join(folder, "ssh");
     remote = path.join(folder, "remote");
-    fs.mkdirSync(remote);
+    fs.mkdirSync(remote, { recursive: true });
     const installed = path.join(folder, "box", "bin");
     fs.mkdirSync(installed, { recursive: true });
     fs.copyFileSync(boxBinary().file, path.join(installed, "kuvo-box"));
@@ -498,7 +498,7 @@ exec ${quote(process.execPath)} ${quote(fixture)} "$@"
   };
 }
 
-async function addBench(t, options) {
+async function addBench(t, options, release = () => ({})) {
   const { computer, relay } = await bench(t, options);
   const implementation = boxBinary();
   let fake, remote, account, releaseMarker;
@@ -506,12 +506,12 @@ async function addBench(t, options) {
     fake = path.join(folder, "ssh");
     remote = path.join(folder, "remote");
     account = path.join(folder, "account");
-    fs.mkdirSync(remote);
+    fs.mkdirSync(remote, { recursive: true });
     releaseMarker = addRelease(path.join(folder, "box"), implementation);
     const program = path.join(fake, "ssh");
     write(program, addSshStandIn, { mode: 0o700 });
     write(path.join(fake, "hostkey"), "ssh-ed25519 " + key(8));
-    return { KUVO_TEST_SSH: program, FAKE_SSH: fake, FAKE_SSH_HOME: remote };
+    return { KUVO_TEST_SSH: program, FAKE_SSH: fake, FAKE_SSH_HOME: remote, ...release(path.join(folder, "box")) };
   });
   const ask = main.connect(await main.start().ready());
   const headers = { "x-kuvo-from": "mac" };
@@ -535,6 +535,210 @@ async function selectedSshCredentials({ main, ask, headers }) {
   assert.equal(credentials.length, 2);
   return { selectedKey, credentials };
 }
+
+const ownTarget = {
+  "darwin:arm64": "aarch64-apple-darwin", "darwin:x64": "x86_64-apple-darwin",
+  "linux:arm64": "aarch64-unknown-linux-musl", "linux:x64": "x86_64-unknown-linux-musl",
+}[`${process.platform}:${process.arch}`];
+const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
+const signedEnvelope = (manifest, signer, claimed = signer.key) => {
+  const body = Buffer.from(JSON.stringify(manifest));
+  return JSON.stringify({ key: claimed, manifest: body.toString("base64"),
+    signature: sign(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), body]), signer.privateKey).toString("base64") });
+};
+const releaseSigner = () => {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  return { privateKey, key: publicKey.export({ type: "spki", format: "der" }).subarray(-32).toString("base64") };
+};
+
+// Studio runs a release signed with the test's own key, installed as an update leaves one, whose
+// packs for other systems are at the release's own location: a local server that can go away.
+async function releasedAddBench(t) {
+  const signer = releaseSigner();
+  const work = fs.realpathSync(scratch());
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const pack = (name, files) => {
+    for (const [file, text] of Object.entries(files)) write(path.join(work, name, file), text);
+    const archive = path.join(work, `${name}.tar.gz`);
+    execFileSync("tar", ["-czf", archive, "-C", path.join(work, name), ...fs.readdirSync(path.join(work, name)).sort()]);
+    return fs.readFileSync(archive);
+  };
+  const contents = {
+    // (Linux's box, as its installer: it holds the installation before the keeper starts.)
+    "x86_64-unknown-linux-musl": { "bin/kuvo-box": `#!/bin/sh\nprintf '%s\\n' "$*" >"$HOME/installer-ran"\necho '{"result":"held","verdict":"fresh"}'\n`, "bin/box-version": "0.8.0\n" },
+    "aarch64-unknown-linux-musl": { "bin/kuvo-box": "the Linux ARM64 box\n" },
+    "x86_64-pc-windows-gnullvm": { "bin/kuvo-box.exe": "the Windows box\n", "bin/libunwind.dll": "its runtime\n", "bin/kuvo-starter.exe": "its starter\n", "box.json": "its release record\n" },
+  };
+  const packs = Object.fromEntries(Object.entries(contents).map(([target, files]) => [target, pack(target, files)]));
+  const served = { tamper: false, downloads: [] };
+  const server = http.createServer((req, res) => {
+    const target = req.url.slice(1).replace(/\.tar\.gz$/, "");
+    served.downloads.push(target);
+    if (!packs[target]) return res.writeHead(404).end();
+    res.end(served.tamper ? Buffer.concat([packs[target], Buffer.from("changed on the way")]) : packs[target]);
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const offline = () => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); });
+  t.after(() => server.listening && offline());
+  const at = target => `http://127.0.0.1:${server.address().port}/${target}.tar.gz`;
+  const own = Buffer.from("Studio's own pack");
+  const ownPack = { url: at(ownTarget), sha256: sha256(own) };
+  const manifest = { kuvo: "box/1", version: "0.8.0", engine: "2.2.6", spreads: true, launch: "rust", pack: ownPack,
+    packs: { [ownTarget]: ownPack, ...Object.fromEntries(Object.entries(packs).map(([target, bytes]) => [target, { url: at(target), sha256: sha256(bytes) }])) } };
+  let release;
+  const fixture = await addBench(t, undefined, home => {
+    release = path.join(home, "versions", `0.8.0-${ownPack.sha256.slice(0, 12)}`);
+    fs.mkdirSync(release, { recursive: true });
+    fs.renameSync(path.join(home, "bin"), path.join(release, "bin"));
+    // (Studio runs its box from where the test built it; a debug build is too large to copy.)
+    write(path.join(release, "bin", "kuvo-box"), "Studio's own box\n", { mode: 0o700 });
+    fs.symlinkSync(path.relative(home, path.join(release, "bin")), path.join(home, "bin"));
+    write(path.join(release, "pack"), own);
+    write(path.join(release, "boxes.json"), signedEnvelope(manifest, signer));
+    return { KUVO_TEST_RELEASE_KEY: signer.key };
+  });
+  const { main, ask, remote, fake, headers, page } = fixture;
+  // Each computer is a folder of its own, already trusted, of the system it's said to run, and
+  // keeps its own settings (so the add goes from copying files straight to joining).
+  const destination = (name, system) => {
+    const account = path.join(remote, name);
+    fs.mkdirSync(path.join(account, ".kuvo-code", "box"), { recursive: true });
+    write(path.join(fake, `home-${name}`), account);
+    fs.appendFileSync(path.join(main.home, "ssh", "known_hosts"), `${name} ssh-ed25519 ${key(8)}\n`);
+    if (system) write(path.join(fake, `system-${name}`, "uname"), `#!/bin/sh\ncase "$1" in -s) echo ${system.split(" ")[0]} ;; *) echo "${system}" ;; esac\n`, { mode: 0o700 });
+    // (Linux's account lock, `flock -w <wait> -E 75 9`, on this Mac's own.)
+    if (system?.startsWith("Linux") && process.platform === "darwin") write(path.join(fake, `system-${name}`, "flock"), '#!/bin/sh\nexec /usr/bin/lockf -t "$2" "$5"\n', { mode: 0o700 });
+    return path.join(account, ".kuvo-code", "bin");
+  };
+  fs.mkdirSync(path.join(main.home, "ssh"), { recursive: true });
+  // The Windows PC's PowerShell, as far as an add uses it: its CPU, its folder, publishing what SFTP copied.
+  write(path.join(fake, "powershell"), `#!${process.execPath}
+const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto");
+const script = Buffer.from(process.argv[2].split(" ").pop(), "base64").toString("utf16le");
+const K = path.join(process.env.FAKE_SSH_HOME, /\\$K=Join-Path \\$env:USERPROFILE '([^']+)'/.exec(script)[1]);
+const named = pattern => pattern.exec(script)?.[1];
+if (script.includes("PROCESSOR_ARCHITECTURE")) process.stdout.write("AMD64\\r\\n");
+else if (script.includes("CreateDirectory((Join-Path $K 'bin'))")) fs.mkdirSync(path.join(K, "bin"), { recursive: true });
+else if (script.includes("[IO.File]::Move")) {
+  const temp = path.join(K, "bin", named(/\\$temp = Join-Path \\$bin '([^']+)'/));
+  if (createHash("sha256").update(fs.readFileSync(temp)).digest("hex") !== named(/-ne '([0-9a-f]{64})'/)) process.exit(1);
+  fs.renameSync(temp, path.join(K, "bin", named(/\\$target = Join-Path \\$bin '([^']+)'/)));
+} else if (script.includes("ssh-enroll")) { process.stderr.write("This stand-in PC can't run Kuvo Code."); process.exit(1); }
+`, { mode: 0o700 });
+  // Every add stops once Kuvo Code would start there: these programs are stand-ins.
+  write(path.join(fake, "fail"), 'kuvo-box" ssh-');
+  const add = async (name, body = {}) => {
+    const began = await ask("POST", "kuvo/computers/add", { destination: name, credentials: [], ...body }, headers);
+    assert.equal(began.status, 202, began.text);
+    let attempt;
+    return until(async () => {
+      attempt = (await page()).tries.find(item => item.id === began.json.try.id);
+      return attempt?.state === "failed" && attempt;
+    }, () => `Adding ${name} didn't finish: ${JSON.stringify(attempt)}\n${main.log?.() ?? ""}`, 60000);
+  };
+  const filesStep = attempt => attempt.steps.find(step => step.id === "files").state + (attempt.steps.find(step => step.id === "files").state === "done" ? "" : `: ${attempt.failure?.message}`);
+  const kept = target => path.join(release, `relay-pack-${manifest.packs[target].sha256}`);
+  const unpacked = () => fs.readdirSync(path.join(main.home, "run")).filter(name => name.startsWith(".ssh-add-"));
+  // A Linux computer gets the whole pack, with its manifest, and its installer holds there.
+  const installing = (bin, target) => {
+    const media = path.join(path.dirname(bin), "updates", "install", "media");
+    assert.deepEqual(fs.readFileSync(path.join(media, `${target}.tar.gz`)), packs[target]);
+    assert.equal(fs.readFileSync(path.join(media, "boxes.json"), "utf8"), fs.readFileSync(path.join(release, "boxes.json"), "utf8"));
+    assert.equal(fs.readFileSync(path.join(path.dirname(path.dirname(bin)), "installer-ran"), "utf8"),
+      `install-linux hold ${media} .kuvo-code\n`);
+    assert.equal(fs.existsSync(bin), false, "nothing is copied loose");
+  };
+  return { ...fixture, signer, manifest, release, packs, contents, served, offline, destination, add, filesStep, kept, unpacked, installing };
+}
+
+test("SSH Add gives a computer of another system that system's files from the signed release", {
+  skip: boxBinary().typescript || !["darwin", "linux"].includes(process.platform) || !ownTarget, timeout: 150_000,
+}, async t => {
+  const { main, fake, packs, contents, served, offline, destination, add, filesStep, kept, unpacked, installing } = await releasedAddBench(t);
+
+  // A Linux x86-64 computer gets that pack, downloaded once, checked and kept beside the release.
+  const linux = destination("lab", "Linux x86_64");
+  const added = await add("lab");
+  assert.equal(filesStep(added), "done", JSON.stringify(added));
+  installing(linux, "x86_64-unknown-linux-musl");
+  assert.deepEqual(served.downloads, ["x86_64-unknown-linux-musl"]);
+  assert.deepEqual(fs.readFileSync(kept("x86_64-unknown-linux-musl")), packs["x86_64-unknown-linux-musl"]);
+
+  // A Windows x64 PC gets the Windows box with its runtime and starter, under the names it runs them by.
+  const windows = destination("pc");
+  write(path.join(fake, "windows-pc"), "");
+  const pc = await add("pc", { windows: "native" });
+  assert.equal(filesStep(pc), "done", JSON.stringify(pc));
+  assert.match(pc.failure.message, /couldn’t join your computers/);
+  const programs = contents["x86_64-pc-windows-gnullvm"];
+  assert.deepEqual(Object.fromEntries(fs.readdirSync(windows).sort().map(name => [name, fs.readFileSync(path.join(windows, name), "utf8")])), {
+    "Kuvo.exe": programs["bin/kuvo-starter.exe"], "kuvo-box.exe": programs["bin/kuvo-box.exe"], "libunwind.dll": programs["bin/libunwind.dll"],
+  });
+  // With the record of the release they came from, beside bin as in the pack.
+  assert.equal(fs.readFileSync(path.join(windows, "..", "box.json"), "utf8"), programs["box.json"]);
+  assert.deepEqual(served.downloads, ["x86_64-unknown-linux-musl", "x86_64-pc-windows-gnullvm"]);
+
+  // A computer of Studio's own system gets Studio's own box, with nothing downloaded.
+  const same = destination("studio-two");
+  assert.equal(filesStep(await add("studio-two")), "done");
+  // (On Linux that's its pack, the one kept here for lab, as every Linux computer is given.)
+  if (process.platform === "linux") installing(same, ownTarget);
+  else assert.deepEqual(fs.readFileSync(path.join(same, "kuvo-box")), fs.readFileSync(path.join(main.home, "bin", "kuvo-box")));
+  assert.equal(served.downloads.length, 2);
+
+  // A system the release doesn't come for is named, and nothing is fetched or copied.
+  const intel = destination("intel-mac", "Darwin x86_64");
+  const unshipped = await add("intel-mac");
+  if (ownTarget !== "x86_64-apple-darwin") {
+    assert.equal(unshipped.failure.message, "intel-mac runs macOS on x86-64, and this version of Kuvo Code doesn’t come for it yet. Update Kuvo Code here when a newer version is out, then try again.");
+    assert.equal(fs.existsSync(intel), false);
+  }
+
+  // Offline, a kept pack still serves; one never downloaded asks for the internet.
+  await offline();
+  const again = destination("lab-two", "Linux x86_64");
+  assert.equal(filesStep(await add("lab-two")), "done");
+  installing(again, "x86_64-unknown-linux-musl");
+  const arm = destination("arm", "Linux aarch64");
+  const away = await add("arm");
+  assert.equal(away.failure.message, "Kuvo Code needs to download its files for arm (Linux on ARM64) and couldn’t. Connect to the internet and try again.");
+  assert.equal(away.failure.again, true);
+  assert.equal(fs.existsSync(arm), false);
+  assert.equal(served.downloads.length, 2);
+  assert.deepEqual(unpacked(), [], "the unpacked programs go once they're copied");
+});
+
+test("SSH Add refuses a pack or a release that doesn't pass its check and copies nothing", {
+  skip: boxBinary().typescript || !["darwin", "linux"].includes(process.platform) || !ownTarget, timeout: 90_000,
+}, async t => {
+  const { signer, manifest, release, packs, served, destination, add, kept, unpacked, installing } = await releasedAddBench(t);
+  const refused = name => `Kuvo Code’s files for ${name} didn’t pass their check, so nothing was copied. Try again, and if it happens again, update Kuvo Code here.`;
+
+  // A pack changed on its way here.
+  served.tamper = true;
+  const changed = destination("lab", "Linux x86_64");
+  assert.equal((await add("lab")).failure.message, refused("lab"));
+  assert.equal(fs.existsSync(changed), false);
+  assert.equal(fs.existsSync(kept("x86_64-unknown-linux-musl")), false);
+
+  // A kept copy that changed is fetched again.
+  served.tamper = false;
+  write(kept("x86_64-unknown-linux-musl"), "a kept copy that changed");
+  const fetched = destination("lab-two", "Linux x86_64");
+  await add("lab-two");
+  installing(fetched, "x86_64-unknown-linux-musl");
+  assert.deepEqual(fs.readFileSync(kept("x86_64-unknown-linux-musl")), packs["x86_64-unknown-linux-musl"]);
+  assert.equal(served.downloads.length, 2);
+
+  // A release whose signature isn't the trusted key's.
+  const forged = { ...manifest, packs: { ...manifest.packs, "aarch64-unknown-linux-musl": { ...manifest.packs["x86_64-unknown-linux-musl"] } } };
+  write(path.join(release, "boxes.json"), signedEnvelope(forged, releaseSigner(), signer.key));
+  const unsigned = destination("arm", "Linux aarch64");
+  assert.equal((await add("arm")).failure.message, refused("arm"));
+  assert.equal(fs.existsSync(unsigned), false);
+  assert.equal(served.downloads.length, 2);
+  assert.deepEqual(unpacked(), []);
+});
 
 test("SSH Add stops sending sign-ins when its paired device is revoked during engine startup", {
   skip: process.platform === "win32" || boxBinary().typescript || !fs.existsSync(wireFixture), timeout: 65_000,

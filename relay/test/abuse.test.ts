@@ -1,19 +1,14 @@
-// What one sender, or many, may hold of the relay: connections, memory, slow requests and what's
-// kept on disk. Every relay here is a local one on loopback.
+// What one sender, or many, may hold of the relay: connections, memory and slow requests. Every relay here is a local one on loopback.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
 import { connect, type AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'node:test';
 import { WebSocket as Client } from 'ws';
 import { addressGroup } from '../src/limits.ts';
 import { addressOf, createRelay } from '../src/relay.ts';
-import { Registrations } from '../src/registrations.ts';
 
 async function smallRelay(options: Partial<Parameters<typeof createRelay>[0]>) {
-  const relay = createRelay({ registrations: new Registrations(), pingIntervalMs: 60_000, ...options });
+  const relay = createRelay({ pingIntervalMs: 60_000, ...options });
   await new Promise<void>(resolve => relay.server.listen(0, '127.0.0.1', resolve));
   return { relay, url: `ws://127.0.0.1:${(relay.server.address() as AddressInfo).port}` };
 }
@@ -129,57 +124,6 @@ test('one IPv6 network counts as one address', async () => {
     otherNetwork.close();
   } finally {
     await relay.close();
-  }
-});
-
-test('one address registers only so many new phones an hour; a phone registering again is not counted', async () => {
-  const registrations = new Registrations();
-  const { relay, url } = await smallRelay({ registrations, registrationsPerHour: 2 });
-  try {
-    const register = async (socket: Client, secret: Buffer, token: string) => {
-      socket.send(bytes([4], JSON.stringify({ token, environment: 'sandbox', topic: 't', senders: [] })));
-      // Answered in order: once this comes back, the registration was dealt with.
-      const nobody = addressOf(randomBytes(32));
-      const answer = new Promise(resolve => socket.once('message', resolve));
-      socket.send(bytes([2], nobody));
-      assert.deepEqual(await answer, bytes([3], nobody));
-      return addressOf(secret).toString('base64url');
-    };
-    const phones = await Promise.all([0, 1, 2].map(async () => {
-      const secret = randomBytes(32);
-      const socket = new Client(url);
-      await hello(socket, secret);
-      return { socket, secret };
-    }));
-    const first = await register(phones[0].socket, phones[0].secret, 'a1'.repeat(16));
-    await register(phones[1].socket, phones[1].secret, 'b2'.repeat(16));
-    const third = await register(phones[2].socket, phones[2].secret, 'c3'.repeat(16));
-    assert.equal(registrations.size, 2);
-    assert.equal(registrations.get(third), undefined);
-    // The first phone again, with a new token: kept.
-    await register(phones[0].socket, phones[0].secret, 'd4'.repeat(16));
-    assert.equal(registrations.get(first)?.token, 'd4'.repeat(16));
-    for (const { socket } of phones) socket.close();
-  } finally {
-    await relay.close();
-  }
-});
-
-test('push registrations that can\'t be saved are kept for a later save, and nothing throws', () => {
-  const folder = mkdtempSync(join(tmpdir(), 'kuvo-relay-test-'));
-  try {
-    const kept = new Registrations(folder);
-    const phone = randomBytes(16).toString('base64url');
-    assert.ok(kept.set(phone, { token: 'ab'.repeat(16), environment: 'sandbox', topic: 't', senders: [] }));
-    // The disk refuses (full, or not writable): the relay carries on.
-    chmodSync(folder, 0o500);
-    assert.doesNotThrow(() => kept.flush());
-    chmodSync(folder, 0o700);
-    kept.flush();
-    assert.ok(new Registrations(folder).get(phone));
-  } finally {
-    chmodSync(folder, 0o700);
-    rmSync(folder, { recursive: true, force: true });
   }
 });
 

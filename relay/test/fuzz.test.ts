@@ -10,7 +10,6 @@ import { test } from 'node:test';
 import { WebSocket as Client } from 'ws';
 import { SetupLeases } from '../src/leases.ts';
 import { addressOf, createRelay } from '../src/relay.ts';
-import { Registrations } from '../src/registrations.ts';
 
 function generator(seed: number) {
   let state = seed >>> 0;
@@ -41,7 +40,7 @@ const KNOWN_CLOSES = new Set([4000, 4001, 4003, 1009, 1005, 1006]);
 
 test('random and malformed frames get a known close or answer, and the relay keeps working', { timeout: 60_000 }, async () => {
   const random = generator(0x6b75766f);
-  const relay = createRelay({ registrations: new Registrations(), push: async () => ({ ok: true }), pingIntervalMs: 60_000, helloTimeoutMs: 200 });
+  const relay = createRelay({ pingIntervalMs: 60_000, helloTimeoutMs: 200 });
   await new Promise<void>(resolve => relay.server.listen(0, '127.0.0.1', resolve));
   const url = `ws://127.0.0.1:${(relay.server.address() as AddressInfo).port}`;
   try {
@@ -111,7 +110,7 @@ test('random and malformed frames get a known close or answer, and the relay kee
 test('random and malformed setup-lease requests get a 4xx, never a failure, and leases keep working', { timeout: 60_000 }, async () => {
   const random = generator(0x6c656173);
   const folder = mkdtempSync(join(tmpdir(), 'kuvo-lease-fuzz-'));
-  const relay = createRelay({ registrations: new Registrations(), leases: new SetupLeases(folder), pingIntervalMs: 60_000, setupsPerHour: 1000 });
+  const relay = createRelay({ leases: new SetupLeases(folder), pingIntervalMs: 60_000, setupsPerHour: 1000 });
   await new Promise<void>(resolve => relay.server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${(relay.server.address() as AddressInfo).port}/setup-lease`;
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');

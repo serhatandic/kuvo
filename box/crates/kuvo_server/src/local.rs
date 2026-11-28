@@ -10,7 +10,7 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use http::{Request, Response, StatusCode, Version, header};
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::{
     body::{Bytes, Frame, Incoming, SizeHint},
     server::conn::http1,
@@ -30,7 +30,14 @@ use tokio_tungstenite::{
 };
 use tokio_util::sync::{CancellationToken, DropGuard};
 
-use crate::{Body, Caller, DispatchRequest, Dispatcher, LocalOrigin, Reply, Transport, path};
+use crate::{
+    Body, Caller, DispatchRequest, Dispatcher, LocalOrigin, Refusal, Reply, Transport, path,
+};
+
+/// The most one request may carry. Above what any client sends (an agent's tool call with its
+/// files inline is held to 32 MB, another computer's request to 16 MB), so only a client gone
+/// wrong meets it, and the box never holds more than this for one request.
+pub(crate) const MAX_BODY: usize = 64 * 1024 * 1024;
 
 pub(crate) async fn serve(
     socket: TcpStream,
@@ -106,6 +113,53 @@ fn empty(status: StatusCode) -> Response<ResponseBody> {
     response
 }
 
+/// Why a request's body wasn't taken.
+#[derive(Debug, PartialEq, Eq)]
+enum Unread {
+    TooLarge,
+    Broken,
+}
+
+/// The whole body, if it's at most `limit` bytes: one that goes on past it stops being read there.
+async fn take_body<B>(body: B, limit: usize) -> Result<Bytes, Unread>
+where
+    B: hyper::body::Body,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    match Limited::new(body, limit).collect().await {
+        Ok(body) => Ok(body.to_bytes()),
+        Err(error) if error.is::<LengthLimitError>() => Err(Unread::TooLarge),
+        Err(_) => Err(Unread::Broken),
+    }
+}
+
+/// Refused before it's read in full: the answer says why, and the connection closes after it.
+fn too_large() -> Response<ResponseBody> {
+    let Reply {
+        status,
+        mut headers,
+        body,
+    } = Refusal::new(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        format!(
+            "That's more than Kuvo takes in one request ({} MB).",
+            MAX_BODY >> 20
+        ),
+    )
+    .reply();
+    headers.insert(
+        header::CONNECTION,
+        "close".parse().expect("connection header"),
+    );
+    let mut response = Response::new(ResponseBody {
+        inner: body,
+        _cancel: None,
+    });
+    *response.status_mut() = status;
+    *response.headers_mut() = headers;
+    response
+}
+
 async fn answer(
     mut request: Request<Incoming>,
     authorization: &str,
@@ -133,8 +187,17 @@ async fn answer(
     else {
         return empty(StatusCode::FORBIDDEN);
     };
-    let Ok(body) = body.collect().await else {
-        return empty(StatusCode::BAD_REQUEST);
+    let declared = head
+        .headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|length| length.to_str().ok()?.parse::<u64>().ok());
+    if declared.is_some_and(|length| length > MAX_BODY as u64) {
+        return too_large();
+    }
+    let body = match take_body(body, MAX_BODY).await {
+        Ok(body) => body,
+        Err(Unread::TooLarge) => return too_large(),
+        Err(Unread::Broken) => return empty(StatusCode::BAD_REQUEST),
     };
     let origin = match head
         .headers
@@ -153,7 +216,7 @@ async fn answer(
         method: head.method,
         path,
         headers: head.headers,
-        body: body.to_bytes(),
+        body,
         caller: Caller::Local(Transport::Http { origin, internal }),
     };
     if let Some(upgrade) = upgrade {
@@ -358,5 +421,30 @@ impl AsyncWrite for Socket {
     // owner closes both directions. Keep Hyper's final writes ahead of this poll.
     fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Poll::Ready(Ok(()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::stream;
+    use http_body_util::StreamBody;
+
+    fn chunks(
+        count: usize,
+        size: usize,
+    ) -> impl hyper::body::Body<Data = Bytes, Error = io::Error> {
+        StreamBody::new(stream::iter((0..count).map(move |_| {
+            Ok::<_, io::Error>(Frame::data(Bytes::from(vec![b'x'; size])))
+        })))
+    }
+
+    #[tokio::test]
+    async fn a_body_sent_without_its_length_is_read_only_up_to_the_cap() {
+        assert_eq!(take_body(chunks(4, 1024), 4096).await.unwrap().len(), 4096);
+        assert_eq!(
+            take_body(chunks(5, 1024), 4096).await,
+            Err(Unread::TooLarge)
+        );
     }
 }
