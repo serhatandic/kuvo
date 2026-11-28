@@ -197,7 +197,7 @@ fn a_link_opens_on_a_click_but_not_at_the_end_of_a_drag(cx: &mut TestAppContext)
     assert_eq!(cx.opened_url(), None, "a drag ending on a link selects; it doesn't open it");
     assert_eq!(copied(cx), "the ");
     cx.simulate_click(link, Modifiers::default());
-    assert_eq!(cx.opened_url().as_deref(), Some("https://kuvo.run/code/docs/"));
+    assert_eq!(cx.opened_url().as_deref(), Some("https://kuvo.run/code/docs/?utm_source=kuvo&utm_medium=app&utm_content=conversation"));
 }
 
 #[gpui::test]
@@ -271,7 +271,7 @@ fn a_link_opens_though_the_pointer_wobbles_a_little_while_its_clicked(cx: &mut T
     cx.simulate_mouse_down(link, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(wobbled, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(wobbled, MouseButton::Left, Modifiers::default());
-    assert_eq!(cx.opened_url().as_deref(), Some("https://kuvo.run/code/docs/"));
+    assert_eq!(cx.opened_url().as_deref(), Some("https://kuvo.run/code/docs/?utm_source=kuvo&utm_medium=app&utm_content=conversation"));
 }
 
 #[gpui::test]
