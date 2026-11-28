@@ -146,12 +146,50 @@ pub(super) fn updates(home: &Path, analytics: &Analytics) {
 }
 
 /// The day's inventory: how many computers there are.
-pub(super) fn inventory(analytics: &Analytics, setup: &SetupHandle) {
-    let rosters = setup.rosters();
+/// The day's inventory: your computers, bots, wake-ups waiting and agent accounts, and which of
+/// Kuvo's own settings you've changed (each one's file is written only when you change it).
+pub(super) fn inventory(
+    analytics: &Analytics,
+    setup: &SetupHandle,
+    home: &Path,
+    agents: Option<kuvo_agents::resident::ResidentAgents>,
+) {
+    use kuvo_telemetry::{catalog::Setting, values::List};
+    let (rosters, setup, home) = (setup.rosters(), setup.clone(), home.to_owned());
     analytics.inventory(Arc::new(move || {
         let computers = rosters.borrow().as_ref().map_or(1, |roster| roster.members.len() as u64 + 1);
+        let accounts = agents.as_ref().map(|agents| agents.roster().all().len() as u64);
+        let roots = kuvo_work::wakes::Roots::of(&home);
+        let (mut bots, mut wake_ups) = (0, 0);
+        for (kind, folder) in roots.folders() {
+            bots += u64::from(kind == kuvo_work::wakes::folder::Kind::Bot);
+            wake_ups += kuvo_work::wakes::folder::names(&folder.join("wakes")).len() as u64;
+        }
+        let set = |path: &str| home.join(path).exists();
+        let mut changed: Vec<Setting> = [
+            ("box/agents-update-themselves.json", Setting::AgentsUpdate),
+            ("box/conversation-compaction.json", Setting::Compaction),
+            ("browser/settings.json", Setting::Browser),
+            ("box/sandbox.json", Setting::Sandbox),
+            ("box/git.json", Setting::Git),
+            ("agents/usage/settings.json", Setting::UsageDisplay),
+        ]
+        .into_iter()
+        .filter(|(path, _)| set(path))
+        .map(|(_, setting)| setting)
+        .collect();
+        if setup.time_zone().is_some() {
+            changed.push(Setting::TimeZone);
+        }
         Box::pin(async move {
-            DailyInventory { computers: Count::new(computers), ..Default::default() }.into()
+            DailyInventory {
+                computers: Count::new(computers),
+                bots: Count::new(bots),
+                wake_ups: Count::new(wake_ups),
+                agent_accounts: accounts.and_then(Count::new),
+                changed_settings: Some(List(changed)),
+            }
+            .into()
         })
     }));
 }
@@ -198,7 +236,7 @@ pub(super) fn register(analytics: Analytics, setup: SetupHandle, routes: &mut Re
     routes.register::<put_kuvo_analytics::Spec, _, _>(Access::Any, move |call| {
         let (analytics, setup) = (setting.clone(), setup.clone());
         async move {
-            let (enabled, noted) = (call.body.enabled, call.body.noted == Some(true));
+            let (enabled, noted) = (call.body.enabled, call.body.noted.is_some());
             if enabled.is_none() && !noted {
                 return Err(Refusal::new(StatusCode::BAD_REQUEST, "Say whether analytics are on, or that the note was shown."));
             }
@@ -257,4 +295,73 @@ pub(super) fn watch_stalls(mut running: tokio::sync::watch::Receiver<Arc<std::co
             }
         }
     });
+}
+
+/// Your computers as this one hears them: each the first time it's heard this run
+/// (`computer_connected`, always through the relay); and, on the main computer, when all of them
+/// run the same version, how long that took from the first one on it (`setup_current`).
+pub(super) fn follow_computers(analytics: Analytics, mut peers: kuvo_peers::setup_lists::Reader) {
+    use kuvo_telemetry::catalog::{ComputerConnected, SetupCurrent};
+    let began = Instant::now();
+    tokio::spawn(async move {
+        let mut heard = std::collections::BTreeSet::new();
+        loop {
+            let view = peers.view();
+            if analytics.status().sending {
+                for (key, _) in view.member_versions() {
+                    if view.has_announcement(&key) && heard.insert(key) {
+                        analytics.record(ComputerConnected {
+                            connect_ms: Ms::new(began.elapsed().as_millis() as u64),
+                        });
+                    }
+                }
+                if view.leads() {
+                    let versions: Vec<Option<String>> = std::iter::once(view.running_version().map(str::to_owned))
+                        .chain(view.member_versions().into_iter().map(|(_, version)| version.map(str::to_owned)))
+                        .collect();
+                    if let Some((spread, computers)) = current(analytics.store().folder(), &versions) {
+                        analytics.record(SetupCurrent { spread_ms: Ms::new(spread), computers: Count::new(computers) });
+                    }
+                }
+            }
+            if peers.changed().await.is_err() {
+                return;
+            }
+        }
+    });
+}
+
+/// When each version was first seen in the setup, and the last one all its computers reached:
+/// `Some((spread, computers))` the first time they all run one new version.
+fn current(folder: &Path, versions: &[Option<String>]) -> Option<(u64, u64)> {
+    #[derive(Default, serde::Serialize, serde::Deserialize)]
+    struct Seen {
+        first: std::collections::BTreeMap<String, u64>,
+        current: Option<String>,
+    }
+    let path = folder.join("versions.json");
+    let mut seen: Seen = kuvo_store::files::read(&path).ok().flatten().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let now = now_ms();
+    let mut changed = false;
+    for version in versions.iter().flatten() {
+        if !seen.first.contains_key(version) {
+            seen.first.insert(version.clone(), now);
+            changed = true;
+        }
+    }
+    let all: Option<Vec<&String>> = versions.iter().map(Option::as_ref).collect();
+    let one = all.as_ref().and_then(|all| all.first().filter(|first| all.iter().all(|v| v == *first)).copied());
+    let mut answer = None;
+    if let Some(version) = one.filter(|version| seen.current.as_ref() != Some(*version)) {
+        if seen.current.is_some() && versions.len() > 1 {
+            answer = Some((now.saturating_sub(seen.first[version]), versions.len() as u64));
+        }
+        seen.current = Some(version.clone());
+        changed = true;
+    }
+    seen.first.retain(|version, _| versions.iter().flatten().any(|v| v == version) || seen.current.as_ref() == Some(version));
+    if changed {
+        let _ = serde_json::to_vec(&seen).map(|bytes| kuvo_store::files::write_atomic_unflushed(&path, &bytes));
+    }
+    answer
 }

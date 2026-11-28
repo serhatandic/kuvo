@@ -1340,11 +1340,20 @@ impl Engine {
     /// A checkout made for `project` by OpenCode's one server, started for it where it isn't
     /// running (OpenCode keeps its checkouts, where a released Mac looks for them).
     pub async fn create_worktree(&self, project: &Path) -> Result<Value, Refusal> {
+        use kuvo_telemetry::catalog::{Code, Feature, FeatureUsed, Operation};
         let made = self.make_worktree(project).await;
-        if made.is_ok() {
-            kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
-                feature: Some(kuvo_telemetry::catalog::Feature::WorktreeCreated),
-            });
+        match &made {
+            Ok(_) => kuvo_telemetry::record(FeatureUsed { feature: Some(Feature::WorktreeCreated) }),
+            Err(refusal) => {
+                let code = match refusal.status().as_u16() {
+                    404 => Code::NotFound,
+                    409 => Code::Conflict,
+                    400 | 422 => Code::Invalid,
+                    503 => Code::Unavailable,
+                    _ => Code::Other,
+                };
+                kuvo_telemetry::classify::failed(Operation::WorktreeCreate, code);
+            }
         }
         made
     }

@@ -157,6 +157,9 @@ impl Notices {
         let bytes = serde_json::to_vec(&kept[from..]).ok()?;
         let written = kuvo_store::files::write_secret(&self.folder.join("told.json"), &bytes);
         sent(&entry.notice.category, written.is_ok());
+        if let Err(error) = &written {
+            kuvo_telemetry::classify::failed(kuvo_telemetry::catalog::Operation::Notification, kuvo_telemetry::classify::code(error));
+        }
         written.ok()?;
         if let Some(told) = self.told.get() {
             told();

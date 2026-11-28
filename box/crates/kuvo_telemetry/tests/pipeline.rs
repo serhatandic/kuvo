@@ -142,7 +142,7 @@ async fn an_unreadable_switch_and_the_opt_outs_send_nothing() {
     let status = analytics.status();
     assert!(!status.enabled && !status.sending);
     assert_eq!(status.why, Some(Why::Unreadable));
-    analytics.record(FeatureUsed { feature: Some(Feature::GoalSet) });
+    analytics.record(FeatureUsed { feature: Some(Feature::AskAside) });
     analytics.flush().await;
 
     // The setup's value, unreadable, is off too.
@@ -176,7 +176,7 @@ async fn turning_it_off_sends_one_last_event_then_nothing_and_clears_the_queue()
     let home = tempfile::tempdir().unwrap();
     let folder = home.path().join("analytics");
     let analytics = noted(folder.clone(), config(&url, 600_000)).await;
-    analytics.record(SystemOperationFailed { operation: Some(Operation::Backup), code: Some(Code::DiskFull) });
+    analytics.record(SystemOperationFailed { operation: Some(Operation::SetupPublish), code: Some(Code::DiskFull) });
     analytics.record(FeatureUsed { feature: Some(Feature::AskAside) });
     analytics.change(Some(false), false).await.unwrap();
     let sent = names(&capture.events());
@@ -321,12 +321,14 @@ async fn an_event_for_each_dashboard_arrives_checked() {
     let analytics = noted(home.path().join("analytics"), config(&url, 0)).await;
     let events: Vec<Event> = vec![
         TurnFinished { agent: Some(Agent::OpenCode), end: Some(TurnEnd::Completed), started_by: Some(StartedBy::User), ..Default::default() }.into(),
-        ComputerAdded { kind: Some(ComputerKind::Ssh), outcome: Some(Outcome::Succeeded), ..Default::default() }.into(),
-        UpdateStep { step: Some(UpdateStage::Switched), from_version: Version::new("0.8.0"), to_version: Version::new("0.8.1"), duration_ms: None }.into(),
+        ComputerAdded { outcome: Some(Outcome::Succeeded), ..Default::default() }.into(),
+        UpdateStep { step: Some(UpdateStage::Switched), from_version: Version::new("0.8.0"), to_version: Version::new("0.8.1") }.into(),
         SystemCrashed { commit: None }.into(),
         AgentSignIn { agent: Some(Agent::Grok), step: Some(SignInStep::Succeeded), method: Some(SignInMethod::Browser), plan: Some(Plan::Subscription) }.into(),
         ProviderChanged { provider: Some(Provider::Xai), change: Some(ProviderChange::Connected) }.into(),
         DailyInventory { computers: Count::new(3), ..Default::default() }.into(),
+        ComputerConnected { connect_ms: Ms::new(900) }.into(),
+        SetupCurrent { spread_ms: Ms::new(60_000), computers: Count::new(3) }.into(),
         FeatureUsed { feature: Some(Feature::WorktreeCreated) }.into(),
         RoutineFinished { kind: Some(RoutineKind::Watch), status: Some(RoutineStatus::Completed), duration_ms: Ms::new(10) }.into(),
         BoxStarted { start_ms: Ms::new(300), ..Default::default() }.into(),

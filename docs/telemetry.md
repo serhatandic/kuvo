@@ -24,7 +24,8 @@ random ID so we can count setups rather than computers. These are the only IDs K
 
 ## The switch
 
-Analytics are on unless you turn them off, in Settings. There's one switch for all your
+Nothing is recorded, kept or sent until the app has shown you a note about analytics, once for
+all your computers. After that, analytics are on unless you turn them off, in Settings. There's one switch for all your
 computers: turning it off on one turns it off on all of them. Turning it off sends one last
 `analytics_preference_changed` and then nothing; anything waiting to be sent is deleted.
 
@@ -105,8 +106,8 @@ When one of Kuvo's own actions fails.
 
 | Property | Values |
 |---|---|
-| `operation` | one of `engine_start`, `agent_start`, `agent_install`, `update_prepare`, `update_switch`, `relay_connect`, `peer_send`, `setup_save`, `session_move`, `worktree_create`, `marketplace_install`, `backup`, `routine_start`, `notification`, `other` |
-| `code` | one of `network`, `timeout`, `refused`, `not_found`, `permission`, `disk_full`, `conflict`, `invalid`, `unavailable`, `auth_failed`, `exited`, `other` |
+| `operation` | one of `agent_start`, `setup_publish`, `session_move`, `worktree_create`, `routine_start`, `notification` |
+| `code` | one of `network`, `timeout`, `not_found`, `permission`, `disk_full`, `conflict`, `invalid`, `unavailable`, `other` |
 
 ### `system_stalled`
 
@@ -140,22 +141,15 @@ Once a day: memory and processor use, pauses and counts.
 
 ### `daily_inventory`
 
-Once a day: how much of each thing there is, and which settings differ from the defaults.
+Once a day: how many computers, bots, wake-ups and agent accounts, and which of Kuvo's settings you've changed.
 
 | Property | Values |
 |---|---|
 | `computers` | a count, 0 to 10000000 |
-| `ssh_machines` | a count, 0 to 10000000 |
-| `agents_signed_in` | some of `claude`, `codex`, `cursor`, `grok`, `antigravity`, `opencode`, joined with commas |
-| `providers_connected` | a count, 0 to 10000000 |
 | `bots` | a count, 0 to 10000000 |
 | `wake_ups` | a count, 0 to 10000000 |
-| `projects` | a count, 0 to 10000000 |
-| `worktrees` | a count, 0 to 10000000 |
-| `queue_items` | a count, 0 to 10000000 |
-| `mcp_servers` | a count, 0 to 10000000 |
-| `skills` | a count, 0 to 10000000 |
-| `changed_settings` | some of `theme`, `time_zone`, `default_agent`, `send_key`, `notifications`, `sandbox`, `worktrees`, `auto_compact`, `permissions`, `usage_units`, `release_choice`, joined with commas |
+| `agent_accounts` | a count, 0 to 10000000 |
+| `changed_settings` | some of `agents_update_themselves`, `compaction`, `browser`, `sandbox`, `git`, `time_zone`, `usage_display`, joined with commas |
 
 ### `turn_finished`
 
@@ -166,8 +160,8 @@ When an agent's turn ends, on the computer it ran on.
 | `agent` | one of `claude`, `codex`, `cursor`, `grok`, `antigravity`, `opencode` |
 | `provider` | one of `anthropic`, `openai`, `google`, `xai`, `cursor`, `opencode`, `deepseek`, `openrouter`, `mistral`, `groq`, `amazon_bedrock`, `azure`, `github_copilot`, `moonshot`, `zai`, `alibaba`, `ollama`, `lmstudio`, `custom`, `other` |
 | `model` | a model on Kuvo's public price list, or `other` |
-| `started_by` | one of `user`, `bot`, `agent`, `continuation` |
-| `end` | one of `completed`, `failed`, `cancelled`, `interrupted`, `stalled` |
+| `started_by` | one of `user`, `bot`, `wake_up`, `agent`, `continuation` |
+| `end` | one of `completed`, `failed`, `cancelled`, `interrupted` |
 | `cause` | one of `signed_out`, `auth_expired`, `auth_refused`, `permission_denied`, `model_not_found`, `model_unavailable`, `rate_limited`, `plan_limit`, `out_of_credit`, `context_too_long`, `overloaded`, `provider_error`, `bad_request`, `content_filtered`, `network`, `timeout`, `tool_failed`, `agent_exited`, `agent_missing`, `agent_start_failed`, `engine_failed`, `folder_missing`, `disk_full`, `protocol`, `other` |
 | `retries_exhausted` | `true` or `false` |
 | `duration_ms` | milliseconds, 0 to 604800000 |
@@ -218,8 +212,8 @@ When an agent's question or request for permission is settled.
 | Property | Values |
 |---|---|
 | `agent` | one of `claude`, `codex`, `cursor`, `grok`, `antigravity`, `opencode` |
-| `kind` | one of `question`, `permission`, `plan` |
-| `outcome` | one of `answered`, `dismissed`, `expired`, `cancelled` |
+| `kind` | one of `question`, `permission` |
+| `outcome` | one of `answered`, `cancelled` |
 | `wait_ms` | milliseconds, 0 to 604800000 |
 
 ### `approval_decided`
@@ -240,7 +234,7 @@ Each step of signing an agent in or out.
 |---|---|
 | `agent` | one of `claude`, `codex`, `cursor`, `grok`, `antigravity`, `opencode` |
 | `step` | one of `started`, `succeeded`, `failed`, `signed_out` |
-| `method` | one of `browser`, `device_code`, `api_key`, `cli`, `outside_kuvo` |
+| `method` | one of `browser`, `device_code`, `api_key` |
 | `plan` | one of `subscription`, `api_key` |
 
 ### `limit_hit`
@@ -324,10 +318,8 @@ When an MCP server or integration connects, fails or drops.
 
 | Property | Values |
 |---|---|
-| `kind` | one of `mcp`, `integration` |
 | `name` | one of `github`, `gitlab`, `linear`, `notion`, `slack`, `jira`, `google_drive`, `gmail`, `google_calendar`, `figma`, `sentry`, `stripe`, `supabase`, `vercel`, `playwright`, `context7`, `kuvo`, `custom` |
 | `state` | one of `connected`, `failed`, `dropped` |
-| `code` | one of `network`, `timeout`, `refused`, `not_found`, `permission`, `disk_full`, `conflict`, `invalid`, `unavailable`, `auth_failed`, `exited`, `other` |
 
 ### `feature_used`
 
@@ -335,7 +327,7 @@ When you use one of Kuvo's features.
 
 | Property | Values |
 |---|---|
-| `feature` | one of `bot_created`, `wake_up_scheduled`, `watch_scheduled`, `work_queue_added`, `work_queue_handed`, `worktree_created`, `message_queued`, `message_steered`, `marketplace_installed`, `ask_aside`, `goal_set` |
+| `feature` | one of `bot_created`, `wake_up_scheduled`, `watch_scheduled`, `work_queue_added`, `worktree_created`, `message_queued`, `message_steered`, `marketplace_installed`, `ask_aside` |
 
 ### `routine_started`
 
@@ -358,26 +350,23 @@ When it ends.
 
 ### `computer_added`
 
-When adding a computer ends, with how long each step took.
+When adding a computer over SSH ends: how long reaching it, installing and joining took.
 
 | Property | Values |
 |---|---|
-| `kind` | one of `mac`, `linux`, `wsl`, `windows`, `ssh` |
 | `outcome` | one of `succeeded`, `failed` |
-| `code` | one of `network`, `timeout`, `refused`, `not_found`, `permission`, `disk_full`, `conflict`, `invalid`, `unavailable`, `auth_failed`, `exited`, `other` |
+| `code` | one of `network`, `timeout`, `not_found`, `permission`, `disk_full`, `conflict`, `invalid`, `unavailable`, `other` |
 | `total_ms` | milliseconds, 0 to 604800000 |
-| `invite_ms` | milliseconds, 0 to 604800000 |
 | `reach_ms` | milliseconds, 0 to 604800000 |
 | `install_ms` | milliseconds, 0 to 604800000 |
 | `join_ms` | milliseconds, 0 to 604800000 |
 
 ### `computer_connected`
 
-The first time each run that two computers connect.
+The first time each run another of your computers is heard, and how long after Kuvo started.
 
 | Property | Values |
 |---|---|
-| `path` | one of `direct`, `relay` |
 | `connect_ms` | milliseconds, 0 to 604800000 |
 
 ### `update_step`
@@ -389,11 +378,10 @@ Each step of an update on a computer.
 | `step` | one of `prepared`, `switched`, `health_failed`, `rolled_back` |
 | `from_version` | a Kuvo version |
 | `to_version` | a Kuvo version |
-| `duration_ms` | milliseconds, 0 to 604800000 |
 
 ### `setup_current`
 
-Sent by the main computer when all your computers run the same version.
+Sent by the main computer when all your computers run a new version, with how long since the first did.
 
 | Property | Values |
 |---|---|
@@ -406,7 +394,7 @@ When Kuvo shows a notification, or fails to.
 
 | Property | Values |
 |---|---|
-| `kind` | one of `turn_done`, `needs_you`, `ask`, `limit`, `update`, `bot`, `routine`, `computer`, `other` |
+| `kind` | one of `turn_done`, `needs_you`, `ask`, `limit`, `bot`, `other` |
 | `result` | one of `shown`, `failed` |
 
 ### `analytics_preference_changed`
@@ -429,5 +417,5 @@ When you click a notification.
 
 | Property | Values |
 |---|---|
-| `kind` | one of `turn_done`, `needs_you`, `ask`, `limit`, `update`, `bot`, `routine`, `computer`, `other` |
+| `kind` | one of `turn_done`, `needs_you`, `ask`, `limit`, `bot`, `other` |
 <!-- events:end -->

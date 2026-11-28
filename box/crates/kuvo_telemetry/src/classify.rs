@@ -130,6 +130,11 @@ pub fn cause(kind: &str, status: Option<u16>, message: &str) -> Cause {
     }
 }
 
+/// One of Kuvo's own actions failed, by a fixed code.
+pub fn failed(operation: crate::catalog::Operation, code: crate::catalog::Code) {
+    crate::record(crate::catalog::SystemOperationFailed { operation: Some(operation), code: Some(code) });
+}
+
 /// A failure's code from an I/O error's kind: never its text.
 pub fn code(error: &std::io::Error) -> crate::catalog::Code {
     use crate::catalog::Code;
@@ -154,7 +159,7 @@ pub fn code(error: &std::io::Error) -> crate::catalog::Code {
 static LAST_SEEN: std::sync::Mutex<std::collections::BTreeMap<String, bool>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
-pub fn integration_seen(kind: crate::catalog::IntegrationKind, name: &str, connected: bool, failed: bool) {
+pub fn integration_seen(name: &str, connected: bool, failed: bool) {
     use crate::catalog::{IntegrationState, IntegrationStatus};
     let Ok(mut seen) = LAST_SEEN.lock() else { return };
     let before = seen.get(name).copied();
@@ -166,10 +171,5 @@ pub fn integration_seen(kind: crate::catalog::IntegrationKind, name: &str, conne
         _ => return,
     };
     seen.insert(name.to_owned(), connected);
-    crate::record(IntegrationStatus {
-        kind: Some(kind),
-        name: Some(integration(name)),
-        state: Some(state),
-        code: failed.then_some(crate::catalog::Code::Unavailable),
-    });
+    crate::record(IntegrationStatus { name: Some(integration(name)), state: Some(state) });
 }

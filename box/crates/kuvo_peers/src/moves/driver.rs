@@ -278,6 +278,7 @@ impl Driver {
                                 if let Some(movement) = envelope.0.get("move") {
                                     if let Err(error) = self.receive(&view, *key, movement).await {
                                         eprintln!("Keeping the move: {error}");
+                                        moving_failed();
                                         true
                                     } else if matches!(movement["op"].as_str(), Some("part" | "got")) {
                                         // The existing receive path advances the window immediately.
@@ -334,6 +335,7 @@ impl Driver {
             Ok(next) => next,
             Err(error) => {
                 eprintln!("Keeping the move: {error}");
+                moving_failed();
                 Some(Instant::now() + Duration::from_secs(1))
             }
         }
@@ -4040,4 +4042,10 @@ async fn subject(
         group_members: None,
         folder_refusal,
     })
+}
+
+/// Keeping a conversation's move failed: counted by its fixed code only.
+fn moving_failed() {
+    use kuvo_telemetry::catalog::{Code, Operation};
+    kuvo_telemetry::classify::failed(Operation::SessionMove, Code::Other);
 }

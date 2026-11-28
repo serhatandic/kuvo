@@ -54,7 +54,17 @@ limits. That costs us some noise in the totals, never anyone's data. The server 
   crashes, compaction and asks are gathered in `kuvo_agents` for every agent alike
   (`turn_facts.rs`, fed from the turn runtime); the app's own events come through
   `POST kuvo/analytics/events`, which takes only the app's events on the list.
-- **The switch** is the setup's (`setupAnalytics`: on or off, and the setup's random ID), kept
+- **The note comes first:** nothing is recorded before the app has shown the first-launch note
+  (`PUT kuvo/analytics` with `noted`), once per setup. Before it the sender keeps nothing and
+  writes nothing: the computer's IDs, the queue, the log and the markers are made when sending
+  first starts.
+- **Who started a turn** is said where its message is handed over (a wake-up, a bot's group, an
+  agent's letter, a start another computer's agent asked for, a turn taken up again): the
+  hand-over marks the conversation and the turn takes the mark (`kuvo_telemetry::origins`);
+  else it's yours.
+- **Stalls** name Kuvo's own steps under way (`kuvo_telemetry::steps`): handling a route,
+  starting a turn, taking its snapshot, the setup's owner, a round of wake-ups.
+- **The switch** is the setup's (`setupAnalytics`: on or off, the note shown, and the setup's random ID), kept
   the way the time zone is. Any computer can change it: a member passes the change to the main
   computer as a forwarded act. A computer whose release doesn't read the kind (it doesn't
   advertise `analytics`) is sent the replica without it, since a released one drops a whole
