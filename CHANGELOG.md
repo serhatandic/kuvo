@@ -21,6 +21,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Pictures shown in a conversation are drawn at their own shape and as large as the conversation allows, with no box or thin line around them; several in a row share its width, and stack when they'd get too small.
 - The last message in a conversation or group chat no longer hides under the message field until something else redraws the window.
 - Double-clicking a step's row near the end of a conversation no longer selects text in what it opens.
+- Starting a session in a folder that isn't one of your projects no longer adds that folder to Projects: the session shows in Chats, still working in that folder, and the side panel shows its files and changes. A session in a git worktree shows under the project of its repository. Projects that sessions added on their own for folders that are now gone are cleared once; their sessions move to Chats as they are. A bot can add a folder that's already there as a project, after you allow it.
 - Antigravity's plan limits are no longer read or shown: its usage circle and card are gone, and Kuvo no longer asks Google for them, since Google doesn't allow other programs to use an Antigravity sign-in that way. Antigravity conversations and its history in Insights stay.
 
 - Quieter marks: a small grey dot shows something new you haven't opened, a blue dot shows something waiting on you, with no counts. The open area's icon is filled in, Bots has a new icon, and the usage circles no longer carry dots.

@@ -151,6 +151,29 @@ fn a_session_started_with_the_panel_open_shows_its_folder_once_the_box_lists_it(
     assert_eq!(place(&workspace, cx).as_deref(), Some("/Users/sam/Projects/api"));
 }
 
+fn panel_folder(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+    workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).place().map(|place| place.directory.clone()))
+}
+
+#[gpui::test]
+fn a_chat_in_the_chats_folder_has_no_folder_in_the_panel(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW), "ses_recipes");
+    workspace.update(cx, |workspace, cx| workspace.toggle_panel(cx));
+    cx.run_until_parked();
+    assert_eq!(panel_folder(&workspace, cx), None);
+}
+
+#[gpui::test]
+fn a_chat_in_a_folder_of_its_own_shows_that_folder_in_the_panel(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    // (A session started in a folder no project holds: a chat there, as its box lists it.)
+    stand_in.set_facts("ses_recipes", |facts| facts["directory"] = json!("/Users/sam/scratch/landing"));
+    let (workspace, cx) = open(cx, stand_in, "ses_recipes");
+    workspace.update(cx, |workspace, cx| workspace.toggle_panel(cx));
+    cx.run_until_parked();
+    assert_eq!(panel_folder(&workspace, cx).as_deref(), Some("/Users/sam/scratch/landing"));
+}
+
 #[gpui::test]
 fn each_file_shows_its_diff_under_its_header_as_the_box_sends_it(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
