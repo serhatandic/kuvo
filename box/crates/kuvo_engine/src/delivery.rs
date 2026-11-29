@@ -42,6 +42,8 @@ use crate::{
     typed::{self, Draft},
 };
 
+mod owner_queue;
+
 const MAX_PENDING: usize = 200;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -249,6 +251,8 @@ struct Target {
     setup: String,
     owner: String,
     name: Option<String>,
+    /// Its computer isn't answering now (what waits here for it says so).
+    away: bool,
     submitter: Submitter,
 }
 
@@ -280,6 +284,7 @@ impl Target {
                 setup,
                 owner: "here".into(),
                 name: None,
+                away: false,
                 submitter,
             });
         }
@@ -310,6 +315,7 @@ impl Target {
         Ok(Self {
             setup,
             owner: computer,
+            away: !owner.reachable,
             name: Some(owner.name),
             submitter,
         })
@@ -834,6 +840,7 @@ impl Delivery {
             owner,
             name,
             submitter,
+            ..
         } = target;
         let id = body["id"].as_str().ok_or_else(gone)?;
         let (key, digest, submission) = match kind {
@@ -1153,6 +1160,7 @@ impl Delivery {
             .iter()
             .filter_map(|row| row["id"].as_str().map(str::to_owned))
             .collect::<std::collections::BTreeSet<_>>();
+        let mut waiting_here = false;
         for (saved, op) in pending(&self.store)
             .await
             .map_err(store_error)?
@@ -1182,8 +1190,15 @@ impl Delivery {
                 item["revision"] = json!(saved.revision);
             }
             items.push(item);
+            waiting_here = true;
         }
         shown["items"] = json!(items);
+        if waiting_here
+            && target.away
+            && let Some(name) = &target.name
+        {
+            shown["deliveryLine"] = json!(format!("{name} isn’t answering · your messages will go when it’s back"));
+        }
         Ok(shown)
     }
 }
@@ -1408,6 +1423,7 @@ impl Delivery {
             setup,
             owner: origin.into(),
             name: Some(owner.name.clone()),
+            away: !owner.reachable,
             submitter,
         };
         if !body["id"].as_str().is_some_and(crate::send::valid_id)
@@ -1622,7 +1638,11 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
             let run = here.home.join("run");
             queue_files.set_targets(vec![run.join("queues.json"), run.join("fleet-engine-hold.json"),
                 here.home.join("wakes/timezone"), here.home.join("box/time-zone.json")], vec![(run.join("waiting"), false)]);
+            // Another computer's conversation: its own queue too, while this follow lasts.
+            let following = call.cancel.child_token();
+            let mut owner = (target.owner != "here").then(|| owner_queue::follow(call.dispatcher(), call.request.caller.clone(), &target.owner, &session, following.clone()));
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
+                let _following = following.drop_guard();
                 let mut fresh = store.queue(None, &session, &target).await.map_err(|error| io::Error::other(error.reply().status.to_string()))?;
                 let mut last = Value::Null;
                 // The first line remains the durable queue, then the current local engine queue.
@@ -1645,11 +1665,18 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                                 None => std::future::pending().await,
                             } } => {},
                             _ = timer_fires::sleep(Timer::DeliveryFollow, Duration::from_secs(2)), if retry => {},
+                            changed = async { match owner.as_mut() {
+                                Some(owner) => owner.changed().await,
+                                None => std::future::pending().await,
+                            } } => if changed.is_err() { owner = None; },
                             () = call.cancel.cancelled() => break,
                         }
                     }
                     match store.queue(Some(&here), &session, &target).await {
-                        Ok(queue) => { fresh = queue; retry = false; },
+                        Ok(queue) => {
+                            fresh = owner_queue::merged(queue, owner.as_ref().and_then(|owner| owner.borrow().clone()).as_ref());
+                            retry = false;
+                        },
                         Err(_) => { retry = true; },
                     }
                 }

@@ -1,0 +1,99 @@
+//! The queue of a conversation on another computer, as that computer says it, for a client here
+//! following what it sent there (`kuvo/sessions/:id/delivery/events?computer=…`): followed through
+//! this box's own peer route only while the client follows, so a message waiting there for the
+//! run shows with those still waiting here, until the agent has it.
+
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use http::Method;
+use http_body_util::BodyExt;
+use kuvo_os::timer_fires::{self, Timer};
+use kuvo_server::{Caller, DispatchRequest, Dispatcher};
+use serde_json::{Value, json};
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+
+/// How long before a follow that ended or wasn't had is asked again, at first and at most.
+const AGAIN: Duration = Duration::from_secs(2);
+const AGAIN_MOST: Duration = Duration::from_secs(30);
+
+/// `owner`'s queue for `session` as it last said it (none until it has), kept current until `stop`.
+/// A follow that ends is opened again; what it said last stands meanwhile, so nothing waiting
+/// there drops out of sight while it's away.
+pub(super) fn follow(dispatcher: Dispatcher, caller: Caller, owner: &str, session: &str, stop: CancellationToken) -> watch::Receiver<Option<Value>> {
+    let (tell, told) = watch::channel(None);
+    let path = format!("kuvo/peer-session/{owner}/{session}/queue/events");
+    tokio::spawn(async move {
+        let mut again = AGAIN;
+        loop {
+            let request = DispatchRequest { method: Method::GET, path: path.clone(), headers: Default::default(), body: Default::default(), caller: caller.clone() };
+            let reply = tokio::select! {
+                () = stop.cancelled() => return,
+                reply = dispatcher.dispatch(request, stop.clone()) => reply,
+            };
+            if reply.status.is_success() {
+                let mut body = reply.body.into_data_stream();
+                let mut pending = Vec::new();
+                loop {
+                    let piece = tokio::select! {
+                        () = stop.cancelled() => return,
+                        piece = body.next() => piece,
+                    };
+                    let Some(Ok(bytes)) = piece else { break };
+                    pending.extend_from_slice(&bytes);
+                    while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
+                        let line: Vec<u8> = pending.drain(..=end).collect();
+                        if let Ok(queue) = serde_json::from_slice::<Value>(&line)
+                            && queue.is_object()
+                        {
+                            again = AGAIN;
+                            tell.send_replace(Some(queue));
+                        }
+                    }
+                }
+            }
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = timer_fires::sleep(Timer::DeliveryFollow, again) => {}
+            }
+            again = (again * 2).min(AGAIN_MOST);
+        }
+    });
+    told
+}
+
+/// What a client here is shown of the conversation's queue: the owner's, then what still waits
+/// here for it (one the owner lists isn't listed twice).
+pub(super) fn merged(mut here: Value, owner: Option<&Value>) -> Value {
+    let Some(owner) = owner else { return here };
+    let waiting = here["items"].as_array_mut().map(std::mem::take).unwrap_or_default();
+    let mut shown = owner.clone();
+    let listed = shown["items"].as_array().cloned().unwrap_or_default();
+    let mut items = listed.clone();
+    items.extend(waiting.into_iter().filter(|item| !listed.iter().any(|there| there["id"] == item["id"])));
+    shown["items"] = json!(items);
+    for (key, default) in [("paused", json!(false)), ("held", json!([]))] {
+        if shown.get(key).is_none() {
+            shown[key] = default;
+        }
+    }
+    if let Some(line) = here.get("deliveryLine").filter(|line| line.is_string()) {
+        shown["deliveryLine"] = line.clone();
+    }
+    shown
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_owners_queue_comes_first_and_what_waits_here_after_it_once() {
+        let here = json!({ "paused": false, "held": [], "items": [{ "id": "msg_b" }, { "id": "msg_c" }] });
+        let owner = json!({ "paused": true, "held": ["msg_a"], "items": [{ "id": "msg_a", "delivery": "queue" }, { "id": "msg_b", "delivery": "queue" }] });
+        assert_eq!(merged(here.clone(), Some(&owner)), json!({ "paused": true, "held": ["msg_a"],
+            "items": [{ "id": "msg_a", "delivery": "queue" }, { "id": "msg_b", "delivery": "queue" }, { "id": "msg_c" }] }));
+        assert_eq!(merged(here.clone(), None), here);
+    }
+}
