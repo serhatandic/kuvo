@@ -2100,9 +2100,14 @@ impl Workspace {
         let panel: crate::work_bars::PanelOpener = std::rc::Rc::new(move |arrival: panel::Arrival, _: &mut Window, cx: &mut App| {
             workspace.update(cx, |workspace, cx| workspace.arrive(arrival, cx)).ok();
         });
+        let workspace = cx.entity().downgrade();
+        let toggle: crate::work_bars::ActivityToggle = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
+            workspace.update(cx, |workspace, cx| workspace.toggle_activity(cx)).ok();
+        });
         view.read(cx).bars().clone().update(cx, |bars, cx| {
             bars.set_opener(opener);
             bars.set_panel_opener(panel);
+            bars.set_activity_toggle(toggle);
             bars.set_bot_look(bot_look);
             bars.set_bot(bot, cx);
         });
@@ -2533,6 +2538,23 @@ impl Workspace {
         }
     }
 
+    /// The conversation's Activity column, from its header's button: opened beside the
+    /// conversation (a tab of the side panel, which narrows the chat to make room), or closed where
+    /// it shows; with nothing else open in the panel, the panel closes with it.
+    pub fn toggle_activity(&mut self, cx: &mut Context<Self>) {
+        self.place_panel(cx);
+        let showing = self.panel.read(cx).active().filter(|tab| self.panel_open && tab.kind == Kind::Activity).map(|tab| tab.id);
+        match showing {
+            Some(id) => {
+                self.panel.update(cx, |panel, cx| panel.close(id, cx));
+                if self.panel.read(cx).strip().is_some_and(panel::Strip::is_fresh) {
+                    self.toggle_panel(cx);
+                }
+            }
+            None => self.show_panel(Kind::Activity, cx),
+        }
+    }
+
     /// Opens the side panel on what the conversation sent you to (from its Outputs).
     pub fn arrive(&mut self, arrival: panel::Arrival, cx: &mut Context<Self>) {
         self.place_panel(cx);
@@ -2564,11 +2586,14 @@ impl Workspace {
             },
         };
         // (Another computer's session: its files, terminals, browser and Changes are that one's.)
-        let elsewhere = self.bot_chat().map(|(_, view)| view).or_else(|| self.conversation())
+        let view = self.bot_chat().map(|(_, view)| view).or_else(|| self.conversation());
+        let elsewhere = view
             .map(|view| view.read(cx).client())
             .filter(|client| !client.same_connection(&self.client))
             .cloned();
-        self.panel.update(cx, |panel, cx| panel.set_conversation_on(key, place, elsewhere, cx));
+        // (Its Activity, for the panel's Activity tab: none for a session not started yet.)
+        let bars = view.filter(|_| key.is_some()).map(|view| view.read(cx).bars().clone());
+        self.panel.update(cx, |panel, cx| panel.set_conversation_on(key, place, elsewhere, bars, cx));
     }
 
     /// A drag of the panel's edge started at `x`.

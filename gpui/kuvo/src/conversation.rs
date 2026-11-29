@@ -173,6 +173,9 @@ pub struct ConversationView {
     /// Each row's pictures, found as it changed (its revision, and which of its steps were open),
     /// not at each drawing: finding them copies what a message carries.
     row_pictures: HashMap<String, (u64, Vec<(String, usize)>, Vec<Picture>)>,
+    /// The pictures it shows in its flow, in order, whichever steps are opened: what its Activity
+    /// lists.
+    flow_pictures: Vec<Picture>,
     /// The pictures of yours sent from here whose copy came without them, by message: drawn from
     /// here until it has them.
     sent_pictures: HashMap<String, Vec<Picture>>,
@@ -266,6 +269,7 @@ impl ConversationView {
             pictures: HashMap::new(),
             read_from: HashMap::new(),
             row_pictures: HashMap::new(),
+            flow_pictures: Vec::new(),
             sent_pictures: HashMap::new(),
             viewing: None,
             computer_key: None,
@@ -330,6 +334,9 @@ impl ConversationView {
                 }
             }));
         }
+        // (Its Activity lists the pictures it shows, read from here while its column is there.)
+        let me = cx.entity().downgrade();
+        view.bars.update(cx, |bars, _| bars.set_conversation(me));
         view
     }
 
@@ -399,11 +406,6 @@ impl ConversationView {
 
     pub(crate) fn tick_wakes(&self, cx: &mut Context<Self>) {
         self.bars.update(cx, |bars, cx| bars.tick_wakes(cx));
-    }
-
-    #[cfg(feature = "stand-in")]
-    pub fn open_wake_schedule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.bars.update(cx, |bars, cx| bars.open_activity_with_wakes(true, window, cx));
     }
 
     pub fn composer(&self) -> &Entity<Composer> {
@@ -1456,6 +1458,11 @@ impl ConversationView {
             let row = kept.unwrap_or_else(|| (*revision, opened, Self::pictures_of(entry, &self.open, &self.sent_pictures)));
             found.insert(key, row);
         }
+        // (A row with a step opened shows what that step brought back for itself too: not in the flow.)
+        self.flow_pictures = self.entries.iter().filter_map(|entry| {
+            let (_, opened, pictures) = found.get(entry.key())?;
+            Some(if opened.is_empty() { pictures.clone() } else { Self::pictures_of(entry, &HashSet::new(), &self.sent_pictures) })
+        }).flatten().collect();
         self.row_pictures = found;
     }
 
@@ -1466,6 +1473,19 @@ impl ConversationView {
                 self.list.changed(ix);
             }
         }
+    }
+
+    /// The pictures it shows in its flow, each with its small copy once read: what its Activity
+    /// lists (read only while its column is there).
+    pub(crate) fn activity_pictures(&self) -> Vec<crate::work_bars::Shown> {
+        self.flow_pictures.iter().cloned().map(|picture| crate::work_bars::Shown {
+            thumb: match self.pictures.get(&picture.id) {
+                Some(Read::Shown { thumb, .. }) => Some(thumb.clone()),
+                _ => None,
+            },
+            id: picture.id,
+            name: picture.name,
+        }).collect()
     }
 
     /// Reads the pictures shown that aren't read yet, each once, off the UI thread: from the
