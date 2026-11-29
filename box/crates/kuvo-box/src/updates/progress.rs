@@ -43,7 +43,12 @@ pub(super) fn row(
         .as_deref()
         .and_then(|target| release.pack_digest(target));
     let current = facts.kuvo.as_deref();
-    let up_to_date = current.is_some() && !release.newer_than(current);
+    // (By the build each runs: a TypeScript box on the compatibility step names this version too.)
+    let up_to_date = release.runs_on(
+        current,
+        facts.release_target.as_deref(),
+        facts.installed_sha256.as_deref(),
+    );
     let matches = |prepared: &PreparedRelease| {
         prepared.version == version && Some(prepared.sha256.as_str()) == digest
     };

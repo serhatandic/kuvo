@@ -52,11 +52,13 @@ impl Work {
             return Some(name.to_owned());
         }
         let projects = kuvo_services::git::read_projects(&self.home).unwrap_or_default();
+        // (A project can be kept without a name, as one moved from 0.7.2: its folder names it.)
         let named = projects
             .iter()
-            .find(|each| each["directory"] == filed.as_str());
+            .find(|each| each.get("directory").and_then(Value::as_str) == Some(filed.as_str()));
         let named = named
-            .and_then(|each| each["name"].as_str())
+            .and_then(|each| each.get("name"))
+            .and_then(Value::as_str)
             .filter(|name| !name.is_empty());
         let base = Path::new(&filed)
             .file_name()

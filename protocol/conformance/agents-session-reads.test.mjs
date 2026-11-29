@@ -87,6 +87,20 @@ test("a conversation's model: from its next turn, said once in its conversation,
     assert.equal(missing.status, 404, missing.text);
   }));
 
+test("a conversation on its agent's own model: the box says its model, name and level, and a new pick once it's made", { skip, timeout: 60000 }, () =>
+  withCodex((codex) => codex.seed("ses_own"), async (codex, ask) => {
+    const said = async (wanted) => until(async () => {
+      const answer = await ask("GET", "kuvo/sessions/models?sessions=ses_own");
+      assert.equal(answer.status, 200, answer.text);
+      const state = answer.json.sessions.ses_own;
+      return state?.model?.variant === wanted && state;
+    }, () => `Its model was never said (wanted level ${wanted}).`, 20000, 200);
+    assert.deepEqual(await said(undefined), { model: { providerID: provider, id: "gpt-test" }, name: "GPT Test", runs: true });
+    const picked = { providerID: provider, id: "gpt-test", variant: "high" };
+    assert.equal((await ask("POST", "kuvo/agents/api/session/ses_own/model", { model: picked })).status, 200);
+    assert.deepEqual(await said("high"), { model: picked, name: "GPT Test", runs: true });
+  }));
+
 test("a conversation's changes reach a client following the agents' feed on the line: its model, its mode, and an approval asked and answered", { skip, timeout: 60000 }, () =>
   withCodex((codex) => {
     codex.seed("ses_told", { permissions: askFirst });

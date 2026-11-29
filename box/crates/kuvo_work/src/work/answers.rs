@@ -57,7 +57,8 @@ impl Work {
         let here = |bot: &str| BotHere::read(&self.bots, bot).is_some();
         asks.retain(|each| match &each["answered"] {
             Value::Object(answered) => {
-                let (since, untold) = (since(&answered["at"]), each["toldLate"] != true);
+                let at = answered.get("at").unwrap_or(&Value::Null);
+                let (since, untold) = (since(at), each["toldLate"] != true);
                 since < 15 * MINUTE || (each["late"] == true && untold && since < week)
             }
             _ => each["bot"].as_str().is_none_or(here) && since(&each["at"]) < week,

@@ -139,3 +139,32 @@ test("list_sessions counts an imported conversation once", { timeout: 60000 }, a
   }, "The imported conversation did not appear in its lead's list.", 25000);
   assert.deepEqual(response.json, { isError: false, text: "Your sessions, the latest first:\n- Build (address ses_build), in api: idle" + (native ? " · grok-cli/acp-test" : "") });
 });
+
+// A project kept without a name, as one moved from 0.7.2 can be (only its folder, its folders and
+// who made it): its sessions are named by the project's folder.
+test("list_sessions names a session in a project kept without a name by the project's folder", { timeout: 60000 }, async t => {
+  const native = !boxBinary().typescript;
+  const { computer } = await bench(t, { agents: native });
+  const lab = await computer("Moved");
+  const directory = path.join(lab.home, "..", "api");
+  fs.mkdirSync(directory, { recursive: true });
+  fs.mkdirSync(path.join(lab.home, "box"), { recursive: true });
+  fs.writeFileSync(path.join(lab.home, "box", "projects.json"), JSON.stringify({
+    projects: [{ directory, folders: [], madeBy: { bot: "bot_moved1", name: "Foreman", at: 1760000000000 } }],
+  }));
+  const metadata = { kuvo: { startedBy: "ses_lead" } };
+  lab.engine.sessions.push(sessionOf({ id: "ses_lead", title: "Lead", directory }),
+    { ...sessionOf({ id: "ses_build", title: "Build", directory }), metadata });
+  if (native) {
+    lab.agents.seed("ses_lead", { title: "Lead", directory });
+    lab.agents.seed("ses_build", { title: "Build", directory, metadata });
+  }
+  const ask = lab.connect(await lab.start().ready());
+  let last;
+  const response = await until(async () => {
+    last = await ask("POST", "kuvo/agent-tools", { name: "list_sessions", arguments: {}, session: "ses_lead" });
+    return last.status === 200 && last.json.text.includes(native ? "grok-cli/acp-test" : "ses_build") && last;
+  }, () => `The lead's list never came: ${last?.status} ${last?.text}`, 25000);
+  assert.deepEqual(response.json, { isError: false, text: "Your sessions, the latest first:\n- Build (address ses_build), in api: idle" + (native ? " · grok-cli/acp-test" : "") });
+  assert.equal((await ask("GET", "kuvo/info")).status, 200, "the computer is still up");
+});

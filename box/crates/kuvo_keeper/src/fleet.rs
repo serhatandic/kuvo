@@ -96,6 +96,30 @@ impl Candidate {
         version_order(self.version()) > version.and_then(version_order)
     }
 
+    /// Whether a computer runs this release, judged by the build it runs and not its version's
+    /// name: on a later version it does; on this one only from this release's pack for it (the
+    /// compatibility step a TypeScript box takes first carries the same version).
+    pub fn runs_on(
+        &self,
+        version: Option<&str>,
+        target: Option<&str>,
+        installed: Option<&str>,
+    ) -> bool {
+        let (Some(running), Some(chosen)) = (
+            version.and_then(version_order),
+            version_order(self.version()),
+        ) else {
+            return false;
+        };
+        running > chosen
+            || running == chosen
+                && installed.is_some_and(|installed| {
+                    self.signed
+                        .pack_running(target)
+                        .is_some_and(|pack| pack.sha256 == installed)
+                })
+    }
+
     pub fn matches_pack(&self, target: &str, digest: &str) -> bool {
         self.pack_digest(target) == Some(digest)
     }
@@ -999,6 +1023,39 @@ mod tests {
 
     fn pack(name: &str) -> Value {
         json!({"url": format!("http://127.0.0.1:9/{name}.tar.gz"), "sha256": "ab".repeat(32)})
+    }
+
+    #[test]
+    fn a_computer_runs_a_release_by_its_build_not_its_version_name() {
+        let signer = SigningKey::from_bytes(&[7; 32]);
+        let key = STANDARD.encode(signer.verifying_key().as_bytes());
+        let digest = |byte: &str| byte.repeat(32);
+        let pack = |name: &str, byte: &str| json!({"url": format!("http://127.0.0.1:9/{name}.tar.gz"), "sha256": digest(byte)});
+        let linux = "x86_64-unknown-linux-musl";
+        let rust = json!({"kuvo": "box/1", "version": "0.8.0-beta.53", "engine": "2.2.6", "spreads": true,
+            "launch": "rust", "pack": pack("box", "c0"), "packs": {linux: pack(linux, "a1")}});
+        let rust = Candidate::verify(signed(&signer, &rust), &key).unwrap();
+        let same = Some("0.8.0-beta.53");
+        // The TypeScript box on the compatibility step names the same version: not there yet.
+        assert!(!rust.runs_on(same, None, Some(&digest("c0"))));
+        assert!(rust.runs_on(same, Some(linux), Some(&digest("a1"))));
+        // Another build under the same name, or one that doesn't say what it runs.
+        assert!(!rust.runs_on(same, Some(linux), Some(&digest("0f"))));
+        assert!(!rust.runs_on(same, Some(linux), None));
+        assert!(!rust.runs_on(
+            same,
+            Some("aarch64-unknown-linux-musl"),
+            Some(&digest("a1"))
+        ));
+        assert!(rust.runs_on(Some("0.8.0-beta.54"), None, None));
+        assert!(!rust.runs_on(Some("0.8.0-beta.52"), Some(linux), Some(&digest("a1"))));
+        assert!(!rust.runs_on(None, Some(linux), Some(&digest("a1"))));
+        // An earlier release has one pack, whatever runs it.
+        let typescript = json!({"kuvo": "box/1", "version": "0.8.0-beta.49", "engine": "2.2.6",
+            "spreads": true, "pack": pack("box", "c0")});
+        let typescript = Candidate::verify(signed(&signer, &typescript), &key).unwrap();
+        assert!(typescript.runs_on(Some("0.8.0-beta.49"), None, Some(&digest("c0"))));
+        assert!(!typescript.runs_on(Some("0.8.0-beta.49"), None, Some(&digest("a1"))));
     }
 
     #[test]

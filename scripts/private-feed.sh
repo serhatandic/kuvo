@@ -17,6 +17,8 @@
 #                                      the feed. VERSION like 0.8.0-beta.4; by default the next
 #                                      beta after the feed's newest. A heavy build.
 #   scripts/private-feed.sh status     what's in the feed, and whether it's served
+#   scripts/private-feed.sh prune      what `build` does last: only the newest builds stay, and every
+#                                      pack one of them names (a bridge is an earlier version's)
 #   scripts/private-feed.sh uninstall [--key]
 #                                      the login agent and the folder go (and it prints the
 #                                      command that stops `tailscale serve`); the feed's key only
@@ -41,7 +43,8 @@
 #                   it would put every computer that takes it back on the TypeScript box.
 #
 # Where it keeps things: ~/Library/Application Support/KuvoPrivateFeed (feed/ is what's served:
-# appcast.xml, boxes.json, the last three disk images and their box packs; feed-url; server.log), the login
+# appcast.xml, boxes.json, the last three disk images and the box packs they name; builds/, each kept
+# build's boxes.json; feed-url; server.log), the login
 # agent ~/Library/LaunchAgents/run.kuvo.private-feed.plist, and the keychain item "Kuvo private
 # update feed key". Keys never go on a command line or in a file: each is read from the keychain
 # inside this script.
@@ -67,7 +70,7 @@ if [ -n "$TEST" ]; then
     AGENT="$TEST/$LABEL.plist"
     APP_ID=run.kuvo.code.privatefeedtest
     IDENTITY="${SIGN_IDENTITY:--}"
-    KEEP=1
+    KEEP="${PRIVATE_FEED_KEEP:-1}"
     RUST_RELEASES="$TEST/rust-release"
 else
     ROOT="$HOME/Library/Application Support/KuvoPrivateFeed"
@@ -202,6 +205,50 @@ print("\n".join(versions[int(sys.argv[2]):]))
 ' "$PWD/scripts/merge-appcast.py" "$KEEP"
 }
 
+# The packs the builds kept in the feed name, one a line: every pack each one's boxes.json names
+# (its compatibility pack, its targets', its TypeScript bridge's, which is an earlier version's),
+# and the served boxes.json's. Each build's manifest is the one `build` recorded in builds/, or the
+# served one where it's that build's. Exits 3 when a kept build's manifest isn't known (a build put
+# in the feed before they were recorded): then no pack can be shown unnamed.
+kept_names() {
+    ls "$FEED_DIR" | sed -n 's/^Kuvo-\(.*\)\.dmg$/\1/p' | "$NODE" -e '
+const fs = require("node:fs"), path = require("node:path");
+const [feed, builds] = process.argv.slice(1);
+const read = file => { try { return JSON.parse(Buffer.from(JSON.parse(fs.readFileSync(file, "utf8")).manifest, "base64")); } catch { return undefined; } };
+const name = url => new URL(url).pathname.split("/").pop();
+const names = manifest => [manifest.pack, ...Object.values(manifest.packs ?? {}),
+  ...(manifest.bridge ? [JSON.parse(Buffer.from(JSON.parse(manifest.bridge).manifest, "base64")).pack] : [])].map(pack => name(pack.url));
+const served = read(path.join(feed, "boxes.json"));
+const kept = served ? new Set(names(served)) : new Set();
+for (const version of fs.readFileSync(0, "utf8").split("\n").filter(Boolean)) {
+  const manifest = read(path.join(builds, `${version}.json`)) ?? (served?.version === version ? served : undefined);
+  if (!manifest) process.exit(3);
+  for (const pack of names(manifest)) kept.add(pack);
+}
+process.stdout.write([...kept].join("\n"));
+' "$FEED_DIR" "$ROOT/builds"
+}
+
+# Only the newest few builds stay (a copy downloading the last one when this lands still finds it),
+# and a pack stays while any build kept names it.
+prune() {
+    for old in $(past_keep); do
+        rm -f "$FEED_DIR/Kuvo-$old.dmg" "$ROOT/builds/$old.json"
+        say "Removed $old from the feed's folder."
+    done
+    rc=0
+    names=$(kept_names) || rc=$?
+    case $rc in
+        0) ;;
+        3) say "A build kept in the feed was put there before its manifest was recorded: kept every pack."; return 0 ;;
+        *) say "The kept builds' manifests couldn't be read: kept every pack."; return 0 ;;
+    esac
+    for pack in "$FEED_DIR"/box-*.tar.gz; do
+        [ -e "$pack" ] || continue
+        printf '%s\n' "$names" | grep -qxF "$(basename "$pack")" || rm -f "$pack"
+    done
+}
+
 build() {
     [ -d "$FEED_DIR" ] && has_key || die "no private feed here yet: scripts/private-feed.sh setup first."
     lock="$ROOT/build.lock"
@@ -299,13 +346,12 @@ process.stdout.write(version);
         cp "$pack" "$FEED_DIR/$name.partial" && mv "$FEED_DIR/$name.partial" "$FEED_DIR/$name"
     done
     mv "$FEED_DIR/boxes.json.new" "$FEED_DIR/boxes.json"
+    # (Its manifest, kept beside the feed while the build is in it: every pack it names stays.)
+    mkdir -p "$ROOT/builds"
+    cp "$release/boxes.json" "$ROOT/builds/$VERSION.json"
     mv "$work/appcast.xml" "$FEED_DIR/appcast.xml.new" && mv "$FEED_DIR/appcast.xml.new" "$FEED_DIR/appcast.xml"
 
-    # Only the newest few builds stay (a copy downloading the last one when this lands still finds it).
-    for old in $(past_keep); do
-        rm -f "$FEED_DIR/Kuvo-$old.dmg" "$FEED_DIR/box-$old.tar.gz" "$FEED_DIR/box-$old"-*.tar.gz
-        say "Removed $old from the feed's folder."
-    done
+    prune
     # (The server's log, kept small.)
     if [ -f "$ROOT/server.log" ] && [ "$(wc -c <"$ROOT/server.log")" -gt 1000000 ]; then : >"$ROOT/server.log"; fi
 
@@ -538,6 +584,7 @@ case "${1:-}" in
     setup) setup ;;
     build) shift; [ $# -le 1 ] || die "build takes one version at most."; build "$@" ;;
     status) status ;;
+    prune) [ -d "$FEED_DIR" ] || die "no private feed here yet: scripts/private-feed.sh setup first."; prune ;;
     uninstall) shift; [ $# -eq 0 ] || [ "$1" = --key ] || die "uninstall takes --key at most."; uninstall "$@" ;;
     dry-run)
         [ -z "$TEST" ] || die "dry-run runs on its own."

@@ -187,10 +187,6 @@ impl Outgoing {
         self.for_queue
     }
 
-    pub fn has_owner_receipt(&self) -> bool {
-        self.owner_receipt.is_some()
-    }
-
     pub fn interruption(&self) -> Option<&str> {
         match &self.owner_receipt {
             Some(OwnerReceipt::Interrupted(message)) => Some(message),
