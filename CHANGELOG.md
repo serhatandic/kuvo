@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A conversation on another of your computers says that computer isn't answering as soon as it stops, and stops saying so once it's back, while you have it open.
 - Giving an agent an item from the vault after the item was deleted, or with the vault locked, says so, instead of "Answer reject."
 - Settings › Browser › Offer Again works on a computer updated to the new Kuvo: the site stayed listed with an error.
 - Adding, renaming or removing a coding agent's account, or signing out of one, shows in every window and on your other computers at once, on a computer updated to the new Kuvo: they kept the old accounts and models until they looked again.
