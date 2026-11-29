@@ -388,6 +388,26 @@ fn what_a_computer_tells_shows_once_and_none_from_before_the_app(cx: &mut TestAp
     assert_eq!(desk.borrow().posts.len(), 2);
 }
 
+/// Your computers switching to a new release: the app follows the setup through another
+/// computer for a while, whose copy of this Mac's news is older, then through this Mac again.
+/// What was shown already isn't shown again (#5149).
+#[gpui::test]
+fn news_told_already_isnt_shown_again_when_an_older_copy_comes_between(cx: &mut TestAppContext) {
+    let (notifier, desk) = notifier(cx);
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &[]), cx));
+    let all = [("ntc_1", "finished", None), ("ntc_2", "finished", None), ("ntc_3", "finished", None)];
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &all), cx));
+    assert_eq!(desk.borrow().posts.len(), 3);
+    // Through the other computer: its copy has only the first.
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &all[..1]), cx));
+    // Back through this Mac, with one new.
+    let mut now = all.to_vec();
+    now.push(("ntc_4", "finished", None));
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &now), cx));
+    let shown = desk.borrow().posts.iter().map(|post| post.tag.split('|').next().unwrap_or_default().to_owned()).collect::<Vec<_>>();
+    assert_eq!(shown, ["ntc_1", "ntc_2", "ntc_3", "ntc_4"]);
+}
+
 #[gpui::test]
 fn your_notification_settings_decide_what_this_device_shows(cx: &mut TestAppContext) {
     let (notifier, desk) = notifier(cx);
