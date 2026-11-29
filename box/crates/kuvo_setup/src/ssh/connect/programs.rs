@@ -84,12 +84,16 @@ pub(super) fn own(home: &Path, target: Target) -> Option<Programs> {
         }
     }
     // (A Windows computer's signed record, as its running release keeps it, in a private folder
-    // of its own while it's copied.)
-    // (Without one, the computer is given its programs all the same.)
+    // of its own while it's copied: only where it's the release of the programs given, which stay
+    // those it was installed with as it updates. Without one, it's given its programs all the same.)
+    let given = files::read(&home.join(RECORD)).ok().flatten()
+        .and_then(|record| serde_json::from_slice::<serde_json::Value>(&record).ok())
+        .and_then(|record| record["version"].as_str().map(str::to_owned));
     let mut unpacked = None;
     if target.os == "windows"
         && let Ok(home) = Home::new(home.to_owned())
         && let Some(signed) = fleet::installed(&home).ok().and_then(|(_, selected)| fleet::installed_envelope(&home, &selected?))
+        && given.is_some() && manifest::claimed_version(signed.as_bytes()) == given
         && let Ok(folder) = files::create_private_dirs(&home.run()).and_then(|()| tempfile::Builder::new().prefix(".ssh-add-").tempdir_in(home.run()))
         && files::write_secret(&folder.path().join(SIGNED), signed.as_bytes()).is_ok()
     {

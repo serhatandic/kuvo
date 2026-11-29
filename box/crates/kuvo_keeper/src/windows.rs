@@ -213,9 +213,12 @@ pub fn stage_local_release(home: &Path, executable: &Path) -> io::Result<()> {
             && record.try_exists()?
         {
             files::write_secret(&home.join("box.json"), &fs::read(&record)?)?;
+            // (None with it: one left from an earlier install goes, never kept for this one.)
             let signed = record.with_file_name(crate::staging::SIGNED);
             if signed.try_exists()? {
                 files::write_secret(&home.join(crate::staging::SIGNED), &fs::read(signed)?)?;
+            } else {
+                files::remove_file_synced(&home.join(crate::staging::SIGNED))?;
             }
         }
     }
