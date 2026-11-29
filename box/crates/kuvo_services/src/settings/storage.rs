@@ -2,10 +2,50 @@
 use super::pages::{computer_title, said};
 use super::*;
 use crate::artifacts::budget::{budget_confirmation, file_size, file_size_unit};
+use kuvo_store::files;
+
+fn encoded(id: &str) -> String {
+    percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC).to_string()
+}
 
 fn unit(bytes: u64) -> Value {
     let unit = file_size_unit(bytes);
     json!({"name":unit.name,"factor":unit.factor,"decimals":unit.decimals,"rounding":unit.rounding})
+}
+
+/// Where the age Clean Up Old Sessions goes by is kept, and the ages it offers, in days.
+const CLEAN_UP: &str = "box/clean-up.json";
+const AGES: [(u64, &str); 3] = [(30, "30 days"), (90, "90 days"), (365, "A year")];
+const DAY_MS: u64 = 86_400_000;
+
+fn age(ctx: &Context) -> u64 {
+    files::text_of(&ctx.settings.home.join(CLEAN_UP))
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|kept| kept["days"].as_u64())
+        .filter(|days| AGES.iter().any(|(each, _)| each == days))
+        .unwrap_or(90)
+}
+
+/// The sessions here not used in `days`, as they were read (`id`, `was`): never a pinned one, a
+/// bot's, a subagent (it goes with its session) or one at work.
+async fn old_sessions(ctx: &Context, days: u64) -> Result<Vec<Value>, Refusal> {
+    let list = ctx.ask(Method::GET, "kuvo/sessions/list", None).await?;
+    let before = kuvo_store::now_ms().max(0) as u64 - days * DAY_MS;
+    let mut old = Vec::new();
+    for (id, facts) in list["sessions"].as_object().into_iter().flatten() {
+        let updated = facts["updated"].as_u64().unwrap_or(u64::MAX);
+        let keeps = ["pinned", "running", "bot", "parent"].iter().any(|kept| facts.get(*kept).is_some_and(|value| !value.is_null() && value != &json!(false)));
+        if keeps || updated >= before {
+            continue;
+        }
+        old.push(json!({"id": id, "was": {"updated": facts["updated"], "archived": facts["archived"] == true}}));
+    }
+    old.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    Ok(old)
+}
+
+fn sessions_words(n: usize) -> String {
+    if n == 1 { "1 session".into() } else { format!("{n} sessions") }
 }
 
 pub async fn read(ctx: &Context) -> Value {
@@ -81,6 +121,32 @@ pub async fn read(ctx: &Context) -> Value {
         }
         Err(e) => notes.push(json!({"words":format!("What agents made couldn’t be read: {}",said(e,"it didn’t answer.").await),"tone":"warning"})),
     }
+    // Clean up: old sessions, by age; Kuvo's logs.
+    let days = age(ctx);
+    let since = AGES.iter().find(|(each, _)| *each == days).map_or("90 days", |(_, words)| words).to_lowercase();
+    let mut clean = vec![json!({"id":"older-than","title":"Sessions not used for","kind":"choice","value":days.to_string(),"can":true,
+        "choices":AGES.iter().map(|(days, words)| json!({"id":days.to_string(),"title":words})).collect::<Vec<_>>()})];
+    match old_sessions(ctx, days).await {
+        Ok(old) => {
+            let words = sessions_words(old.len());
+            let mut row = json!({"id":"old-sessions","title":if old.is_empty() { format!("No sessions older than {since}") } else { format!("{words} not used in {since}") },
+                "line":"Pinned sessions, bots’ sessions and ones at work always stay.","kind":"actions","value":old,
+                "actions":[{"id":"clean-up","title":"Clean Up Old Sessions…","style":"destructive","can":true,
+                    "confirm":{"title":format!("Delete {words} not used in {since}?"),"body":format!("Their conversations, wake-ups and watches go from {where_}, for good. Pinned sessions, bots’ sessions, ones at work and the files in your projects stay."),"button":"Delete"}}]});
+            if old.is_empty() {
+                row["actions"][0]["can"] = json!({"why":format!("None older than {since}.")});
+            }
+            clean.push(row);
+        }
+        Err(e) => notes.push(json!({"words":format!("The sessions here couldn’t be read: {}",said(e,"they didn’t answer.").await),"tone":"warning"})),
+    }
+    let logs: u64 = super::sizes::log_files(&ctx.settings.home).iter().map(|(_, bytes)| bytes).sum();
+    clean.push(json!({"id":"logs","title":"Logs","line":if logs == 0 { "None now.".to_owned() } else { format!("{} now. What Kuvo and its engine write down as they run, to find what went wrong.", file_size(logs)) },"kind":"actions","value":logs,
+        "actions":[{"id":"delete","title":"Delete Logs…","style":"destructive","can":if logs > 0 {json!(true)} else {json!({"why":"None now."})},
+            "confirm":{"title":format!("Delete Kuvo’s logs on {where_}?"),"body":"Logs being written start again from nothing. Your sessions, settings and files stay.","button":"Delete Logs"}}]}));
+    let mut cleaning = group("clean-up", clean);
+    cleaning["title"] = json!("Clean Up");
+    groups.push(cleaning);
     groups.push(group("manage",vec![
         json!({"id":"manage-worktrees","title":"Worktrees","line":"Sessions’ own copies of a project, and where they go.","kind":"open","section":"worktrees"}),
         json!({"id":"manage-archived","title":"Archived Sessions","line":"Bring sessions back, or delete them for good.","kind":"open","section":"archived"}),
@@ -93,6 +159,11 @@ pub async fn read(ctx: &Context) -> Value {
 }
 
 pub async fn change(ctx: &Context, at: &Value, given: &Value) -> Result<(), Refusal> {
+    if at["id"] == "older-than" {
+        let days = given["value"].as_str().and_then(|days| days.parse::<u64>().ok()).filter(|days| AGES.iter().any(|(each, _)| each == days)).ok_or_else(|| bad("Pick one of its choices."))?;
+        return files::write_secret(&ctx.settings.home.join(CLEAN_UP), json!({"days": days}).to_string().as_bytes())
+            .map_err(|e| refused(StatusCode::INTERNAL_SERVER_ERROR, format!("It couldn't be saved: {e}")));
+    }
     if at["id"] != "older-budget" {
         return Err(bad("That isn't something to change."));
     }
@@ -106,6 +177,29 @@ pub async fn change(ctx: &Context, at: &Value, given: &Value) -> Result<(), Refu
 }
 pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusal> {
     if at["id"] == "used" && action["id"] == "refresh" {
+        ctx.settings.measurement.read(&ctx.settings.home, true);
+        return Ok(());
+    }
+    if at["id"] == "logs" && action["id"] == "delete" {
+        super::sizes::delete_logs(&ctx.settings.home).map_err(|e| refused(StatusCode::INTERNAL_SERVER_ERROR, format!("They couldn't all be deleted: {e}")))?;
+        ctx.settings.measurement.read(&ctx.settings.home, true);
+        return Ok(());
+    }
+    if at["id"] == "old-sessions" && action["id"] == "clean-up" {
+        // (As read: one used since, or changed meanwhile, is left.)
+        for each in at["value"].as_array().into_iter().flatten() {
+            let id = each["id"].as_str().ok_or_else(no_action)?;
+            let menu = ctx.ask(Method::GET, &format!("kuvo/sessions/{}/actions", encoded(id)), None).await?;
+            let mut was = each["was"].clone();
+            if let Some(confirm) = menu["actions"].as_array().into_iter().flatten().find(|action| action["id"] == "delete").and_then(|action| action.get("confirm")) {
+                was["confirm"] = confirm.clone();
+            }
+            match ctx.ask(Method::DELETE, &format!("kuvo/sessions/{}", encoded(id)), Some(json!({"was": was}))).await {
+                Ok(_) => {}
+                Err(refusal) if refusal.status() == StatusCode::CONFLICT => {}
+                Err(refusal) => return Err(refusal),
+            }
+        }
         ctx.settings.measurement.read(&ctx.settings.home, true);
         return Ok(());
     }

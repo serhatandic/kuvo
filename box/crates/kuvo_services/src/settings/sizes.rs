@@ -112,6 +112,42 @@ fn part(id: &str, title: &str, bytes: u64, folders: Vec<Folder>) -> Part {
         folders,
     }
 }
+/// Where the engine writes its logs, under Kuvo's home.
+const ENGINE_LOGS: &str = "data/opencode/log";
+
+/// Kuvo's logs and the engine's, with their sizes: what Delete Logs empties. (Never what's been
+/// sent as anonymous usage: that's the record of it.)
+pub fn log_files(root: &Path) -> Vec<(PathBuf, u64)> {
+    let in_folder = |folder: PathBuf, logs: fn(&str) -> bool| {
+        std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .filter(|entry| entry.file_name().to_str().is_some_and(logs))
+            .map(|entry| (entry.path(), entry.metadata().map_or(0, |meta| meta.len())))
+            .collect::<Vec<_>>()
+    };
+    let mut files = in_folder(root.join("run"), |name| name.ends_with(".log") || name.ends_with(".log.previous"));
+    files.extend(in_folder(root.join(ENGINE_LOGS), |name| name.ends_with(".log")));
+    files
+}
+
+/// Empties each of Kuvo's logs: one being written starts again from nothing, an older one goes.
+pub fn delete_logs(root: &Path) -> io::Result<u64> {
+    let mut freed = 0;
+    for (path, bytes) in log_files(root) {
+        let previous = path.to_str().is_some_and(|path| path.ends_with(".previous"));
+        if previous {
+            std::fs::remove_file(&path)?;
+        } else {
+            std::fs::OpenOptions::new().write(true).open(&path)?.set_len(0)?;
+        }
+        freed += bytes;
+    }
+    Ok(freed)
+}
+
 async fn measure_sizes(home: &Path) -> io::Result<Sizes> {
     let root = real(home);
     let sizes = kuvo_os::disk_usage::measure(vec![root.clone()], 3).await?;
@@ -162,8 +198,13 @@ async fn measure_sizes(home: &Path) -> io::Result<Sizes> {
     }
     let outside = by_folder.into_values().collect::<Vec<_>>();
     let outside_bytes = outside.iter().map(|p| p.bytes).sum::<u64>();
+    // Logs: Kuvo's own as it runs, and the engine's.
+    let logs = log_files(&root);
+    let logs_bytes = logs.iter().map(|(_, bytes)| bytes).sum::<u64>();
+    let engine_logs = real(&root.join(ENGINE_LOGS));
     let sessions = [
         root.join("data/opencode"),
+        root.join("agents/sessions"),
         root.join("chats"),
         root.join("attachments"),
     ]
@@ -176,17 +217,20 @@ async fn measure_sizes(home: &Path) -> io::Result<Sizes> {
             .iter()
             .filter(|p| sessions.iter().any(|s| p.starts_with(s)))
             .map(|p| sized(p))
-            .sum::<u64>(),
+            .sum::<u64>()
+            + of(&engine_logs),
     );
     let trees = inside.iter().map(|p| sized(p)).sum::<u64>();
     let made = of(&root.join("artifacts"));
     let browser = of(&root.join("browser"));
-    let other = home_bytes.saturating_sub(sessions_bytes + trees + made + browser);
+    let other = home_bytes.saturating_sub(sessions_bytes + trees + made + browser + logs_bytes);
     let counted = sessions
         .into_iter()
         .chain(inside)
         .chain([root.join("artifacts"), root.join("browser")])
         .collect::<Vec<_>>();
+    // (Kuvo's own logs are in its running state's folder: that folder's size here is without them.)
+    let run_logs = logs.iter().filter(|(path, _)| path.starts_with(root.join("run"))).map(|(_, bytes)| bytes).sum::<u64>();
     let mut folders = std::fs::read_dir(&root)
         .into_iter()
         .flatten()
@@ -194,10 +238,12 @@ async fn measure_sizes(home: &Path) -> io::Result<Sizes> {
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
             let path = entry.path();
-            if name.starts_with('.') || counted.iter().any(|p| p.starts_with(&path)) {
+            if name.starts_with('.') || counted.iter().any(|p| path.starts_with(p)) {
                 return None;
             }
-            let bytes = of(&path);
+            // (A folder holding one of the parts counted above is here without it.)
+            let within = counted.iter().filter(|p| p.starts_with(&path)).map(|p| sized(p)).sum::<u64>();
+            let bytes = of(&path).saturating_sub(within + if name == "run" { run_logs } else { 0 });
             if bytes == 0 {
                 return None;
             }
@@ -245,6 +291,7 @@ async fn measure_sizes(home: &Path) -> io::Result<Sizes> {
         part("worktrees", "Worktrees", trees + outside_bytes, vec![]),
         part("made", "What agents made", made, vec![]),
         part("browser", "Browser", browser, vec![]),
+        part("logs", "Logs", logs_bytes, vec![]),
         part("other", "Other", other, folders),
     ];
     Ok(Sizes {
