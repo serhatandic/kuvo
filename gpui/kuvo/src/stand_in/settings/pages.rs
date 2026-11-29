@@ -181,7 +181,11 @@ impl Settings {
         // (As a Mac's box keeps its Mac awake while agents work.)
         if here {
             let line = if at.working { "Awake now: agents are at work. The display can still sleep." } else { "Only while agents work. The display can still sleep." };
-            groups.push(json!({ "id": "awake", "title": "While Agents Work", "rows": [row(json!({ "id": "keep-awake", "title": format!("Keep {place} awake while agents work"), "line": line, "kind": "switch", "value": at.keeps_awake, "can": true }))] }));
+            let mut battery = json!({ "id": "awake-on-battery", "title": "Also on battery", "line": "Off: only while it’s plugged in.", "kind": "switch", "value": true, "can": true });
+            if !at.keeps_awake {
+                battery["can"] = json!({ "why": "Keep it awake while agents work first." });
+            }
+            groups.push(json!({ "id": "awake", "title": "While Agents Work", "rows": [row(json!({ "id": "keep-awake", "title": format!("Keep {place} awake while agents work"), "line": line, "kind": "switch", "value": at.keeps_awake, "can": true })), row(battery)] }));
         }
         let permissions = &at.permissions;
         if permissions.applies {

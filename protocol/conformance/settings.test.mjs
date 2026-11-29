@@ -867,18 +867,28 @@ test("Permissions changes serialize per row, keep unrelated rows and follow the 
 test("This Computer keeps a Mac awake while agents work, as you set it there", {skip:boxBinary().typescript || process.platform !== "darwin"}, async t => {
   const {computer}=await bench(t);
   const box=await computer("Awake");
+  // (A Mac's home, as Kuvo Code makes it.)
+  write(path.join(box.home,"box","kind"),"mac\n");
   const ask=box.connect(await box.start().ready());
   const page=async()=>{const r=await ask("GET","kuvo/settings/computer");assert.equal(r.status,200,r.text);return r.json;};
   const awake=row(await page(),"keep-awake");
-  if ((await ask("GET","kuvo/work/settings")).json.keepsAwake === undefined) {
-    assert.equal(awake,undefined,"only a Mac's box keeps its Mac awake");
-    return;
-  }
   assert.deepEqual([awake.kind,awake.value],["switch",true]);
-  const off=await ask("PATCH","kuvo/settings/computer",{row:awake.id,was:awake.revision,value:false});
+  // A laptop's: on battery too, unless you say only while it's plugged in.
+  const laptop=execFileSync("/usr/bin/pmset",["-g","batt"],{encoding:"utf8"}).includes("InternalBattery");
+  const battery=row(await page(),"awake-on-battery");
+  assert.equal(Boolean(battery),laptop,"Also on battery is for a Mac with a battery");
+  if (battery) {
+    assert.deepEqual([battery.kind,battery.value],["switch",true]);
+    const plugged=await ask("PATCH","kuvo/settings/computer",{row:battery.id,was:battery.revision,value:false});
+    assert.equal(plugged.status,200,plugged.text);
+    assert.equal((await ask("GET","kuvo/work/settings")).json.awakeOnBattery,false);
+    assert.equal(row(plugged.json,"keep-awake").value,true);
+  }
+  const off=await ask("PATCH","kuvo/settings/computer",{row:awake.id,was:row(await page(),"keep-awake").revision,value:false});
   assert.equal(off.status,200,off.text);
   assert.equal(row(off.json,"keep-awake").value,false);
   assert.equal((await ask("GET","kuvo/work/settings")).json.keepsAwake,false);
+  if (battery) assert.match(row(off.json,"awake-on-battery").can.why,/first\.$/);
   assert.equal((await ask("PATCH","kuvo/settings/computer",{row:awake.id,was:row(off.json,"keep-awake").revision,value:"yes"})).status,400);
 });
 
