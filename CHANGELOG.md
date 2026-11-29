@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- On a Mac, a session started on that Mac by name starts there after the update, and its messages say the Mac's name instead of "a machine".
 - A notification already shown isn't shown again while your computers switch to a new release.
 - A main computer that ran the earlier Kuvo goes on to switch your computers to an update, instead of stopping at the wait for the others.
 - Coding agents can use Kuvo's tools again (the Work Queue, sessions, wake-ups) on a computer updated to the new Kuvo: every call had failed with "Kuvo Code on this machine didn't answer".

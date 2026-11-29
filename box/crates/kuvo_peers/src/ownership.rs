@@ -334,6 +334,19 @@ impl Handle {
         resolved_replacements(&self.reader.view(), &(self.accepted)())
     }
 
+    /// This computer as its setup knows it: on a Mac its key and name come from Kuvo Helper,
+    /// never from a file.
+    pub fn here(&self) -> PeerOwner {
+        let view = self.reader.view();
+        PeerOwner {
+            key: view.roster.here,
+            name: view.roster.name.clone(),
+            local: true,
+            reachable: true,
+            features: view.features().into_iter().map(str::to_owned).collect(),
+        }
+    }
+
     /// Known remote members in setup order, including computers that are offline.
     pub fn members(&self) -> Vec<PeerOwner> {
         if (self.accepted)().id.is_none() {

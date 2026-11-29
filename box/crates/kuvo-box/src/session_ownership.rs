@@ -55,6 +55,10 @@ impl SessionOwnership for OwnerPort {
         self.0.members().into_iter().map(owner).collect()
     }
 
+    fn here(&self) -> Option<SessionOwner> {
+        Some(owner(self.0.here()))
+    }
+
     fn receipt_issuers(&self) -> BTreeMap<ComputerKey, ComputerKey> {
         self.0.receipt_issuers()
     }
