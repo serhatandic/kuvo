@@ -276,10 +276,12 @@ impl Target {
                 .and_then(|scope| scope.here)
                 .is_some_and(|key| encode(&key) == computer)
         {
+            // (This computer by the name its setup has: a Mac's link file holds none.)
+            let name = engine.ownership.as_ref().and_then(|ownership| ownership.here());
             return Ok(Self {
                 setup,
                 owner: "here".into(),
-                name: None,
+                name: name.map(|here| here.name).filter(|name| !name.is_empty()),
                 submitter,
             });
         }

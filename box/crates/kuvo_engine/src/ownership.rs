@@ -154,6 +154,10 @@ pub trait SessionOwnership: Send + Sync {
     fn members(&self) -> Vec<SessionOwner> {
         Vec::new()
     }
+    /// This computer as its setup knows it (on a Mac, its key and name are never in a file).
+    fn here(&self) -> Option<SessionOwner> {
+        None
+    }
     fn receipt_issuers(&self) -> BTreeMap<ComputerKey, ComputerKey> {
         BTreeMap::new()
     }
