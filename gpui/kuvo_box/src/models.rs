@@ -297,6 +297,12 @@ impl Offered {
             self.models.splice(0..0, kept);
             self.known.engine = true;
         }
+        // (Kept, not taken as said: it's asked again. A model of an account signed out of
+        // meanwhile is turned away by its computer when a turn starts on it, saying so.)
+        if !self.known.agents && before.known.agents {
+            self.models.extend(before.models.iter().filter(on(Side::Agents)).cloned());
+            self.listing.clone_from(&before.listing);
+        }
         for each in &self.unavailable {
             let same_account = self.generations.get(&each.id).is_some_and(|generation| before.generations.get(&each.id) == Some(generation));
             if same_account && !self.models.iter().any(|model| model.side == Side::Agents && model.provider_id == each.id) {
@@ -597,7 +603,9 @@ mod tests {
         let before = offered(json!({ "models": [engine, agents], "known": { "engine": true, "agents": true }, "listing": ["codex"] }));
         // The bridge started again: its side isn't said now; what it said before stays.
         let now = offered(json!({ "models": [engine], "known": { "engine": true, "agents": false } })).keeping(Some(&before));
-        assert_eq!(now.models.iter().map(|model| model.provider_id.as_str()).collect::<Vec<_>>(), ["anthropic"]);
+        assert_eq!(now.models.iter().map(|model| model.provider_id.as_str()).collect::<Vec<_>>(), ["anthropic", "claude-code"]);
+        assert_eq!(now.listing, ["codex"]);
+        // (Not whole: it's asked again.)
         assert!(!now.is_whole());
         assert_eq!(now.models[0].efforts, ["low", "high"]);
         // The engine's, the same, ahead.
