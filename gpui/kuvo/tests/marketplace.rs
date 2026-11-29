@@ -166,13 +166,11 @@ fn a_skill_from_a_github_link_shows_its_files_then_installs(cx: &mut TestAppCont
 fn settings_no_longer_has_integrations_or_skills(cx: &mut TestAppContext) {
     let (_, _, cx) = open(cx, Sample::Fresh);
     click(cx, "rail-settings");
-    click(cx, "settings-foot");
-    if shown(cx, "settings-later") {
-        click(cx, "settings-later");
+    click(cx, "settings-computer-here");
+    // Integrations and skills are the Marketplace's.
+    for gone in ["integrations", "skills"] {
+        assert!(!shown(cx, &format!("settings-tab-{gone}")) && !shown(cx, &format!("setting-{gone}")), "{gone}");
     }
-    // What's still to come is listed, but Integrations and Skills are the Marketplace's now.
-    assert!(shown(cx, "setting-mcp"));
-    assert!(!shown(cx, "setting-integrations") && !shown(cx, "setting-skills"));
 }
 
 #[gpui::test]

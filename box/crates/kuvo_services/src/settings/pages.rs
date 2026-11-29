@@ -77,8 +77,9 @@ fn description(
                 "version",
                 "update",
                 "devices",
-                "phone",
                 "connect",
+                "sleep",
+                "awake",
                 "login items",
                 "kuvo helper",
                 "screen recording",
@@ -551,6 +552,9 @@ pub async fn act(
     }
     if section == Section::Skills {
         return skills::act(ctx, row, action, _values).await;
+    }
+    if section == Section::Permissions {
+        return permissions::act(ctx, row, action).await;
     }
     Err(no_action())
 }

@@ -90,7 +90,33 @@ pub struct UsageSettings {
     pub unavailable: Vec<NoticeAvailability>,
 }
 
+/// The anonymous usage switch as a computer has it (`kuvo/analytics`): as you set it for all your
+/// computers, and whether this one sends now (where not, `why`).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Analytics {
+    pub enabled: bool,
+    #[serde(default)]
+    pub sending: bool,
+    #[serde(default)]
+    pub why: Option<String>,
+    /// False while the switch is this computer's alone (outside a setup, or before the setup's
+    /// value reaches it).
+    #[serde(default)]
+    pub setup_wide: bool,
+}
+
 impl BoxClient {
+    /// The anonymous usage switch.
+    pub fn analytics(&self) -> Result<Analytics> {
+        self.get("kuvo/analytics")
+    }
+
+    /// Turns anonymous usage on or off for all your computers: answered as it stands then.
+    pub fn set_analytics(&self, enabled: bool) -> Result<Analytics> {
+        self.value(&with_method("PUT", "kuvo/analytics", json!({ "enabled": enabled })))
+    }
+
     /// The engine's settings document.
     pub fn config(&self) -> Result<Config> {
         self.get::<Value>("kuvo/config").map(Config)

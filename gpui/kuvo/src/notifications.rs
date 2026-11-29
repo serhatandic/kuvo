@@ -211,13 +211,14 @@ impl Notifier {
 
     fn show(&mut self, computer: &str, told: ToldNotice, cx: &mut Context<Self>) {
         let settings = yours::now(cx).notifications;
-        // Your accounts' limits are set on each computer's Usage page; the rest are sessions'.
-        if !told.notice.is_usage() && !settings.sessions {
-            return;
-        }
-        // In front, the window shows it already (its sidebar, its rail).
-        if (self.effects.in_front)(cx) {
-            return;
+        // Your accounts' limits are set on each computer's Accounts tab, shown while Kuvo isn't in
+        // front; the rest as you set their kind. In front, the window shows it already (its
+        // sidebar, its rail), unless you want it always.
+        let when = if told.notice.is_usage() { yours::When::Background } else { settings.when(told.notice.kind()) };
+        match when {
+            yours::When::Never => return,
+            yours::When::Background if (self.effects.in_front)(cx) => return,
+            _ => {}
         }
         let notice = &told.notice;
         let title = notice.title.clone().unwrap_or_else(|| "Kuvo".to_owned());

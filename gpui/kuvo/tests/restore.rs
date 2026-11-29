@@ -395,14 +395,14 @@ fn settings_opens_again_where_it_was(cx: &mut TestAppContext) {
     }
     let (home, cx) = open(cx, &path);
     let here = workspace(&home, cx);
-    assert_eq!(here.read_with(cx, |workspace, _| workspace.area()), Area::Computers);
+    assert_eq!(here.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
     let place = |area: Area, cx: &mut VisualTestContext| here.read_with(cx, |workspace, cx| workspace.area_view(area).and_then(|view| view.read(cx).selected().map(str::to_owned)));
-    assert_eq!(place(Area::Computers, cx).as_deref(), Some("box//browser"), "the computer's settings, at Browser");
-    assert_eq!(place(Area::Settings, cx).as_deref(), Some("yours/shortcuts"), "your own, at Keyboard Shortcuts");
+    assert_eq!(place(Area::Settings, cx).as_deref(), Some("box//browser"), "the computer's settings, at Browser");
     here.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Sessions, window, cx));
     here.update_in(cx, |workspace, window, cx| workspace.open_settings(window, cx));
     cx.run_until_parked();
-    assert_eq!(here.read_with(cx, |workspace, _| workspace.area()), Area::Computers, "the Settings button opens them again");
+    assert_eq!(here.read_with(cx, |workspace, _| workspace.area()), Area::Settings, "the Settings button opens them again");
+    assert_eq!(place(Area::Settings, cx).as_deref(), Some("box//browser"));
 }
 
 #[gpui::test]

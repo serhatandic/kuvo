@@ -249,9 +249,11 @@ test("Permissions keeps a rule without rewriting an unrelated rule, and refuses 
   const shown = await ask("GET","kuvo/settings/permissions");
   assert.equal(shown.status,200,shown.text);
   const full = row(shown.json,"full-access");
-  assert.equal(full.value,false);
+  // (The user's pick, 2026-11-29: Rust shows Full Access as how it stands, with Turn Off.)
+  if (rust) assert.deepEqual([full.kind,full.value],["status","Off"]);
+  else assert.equal(full.value,false);
   const denied = await ask("PATCH","kuvo/settings/permissions",{row:full.id,was:full.revision,value:true});
-  assert.equal(denied.status,403,denied.text);
+  assert.ok([400,403].includes(denied.status),denied.text);
   const edit = row(shown.json,"when-edit");
   const saved = await ask("PATCH","kuvo/settings/permissions",{row:edit.id,was:edit.revision,value:"deny"});
   assert.equal(saved.status,200,saved.text);
@@ -702,6 +704,25 @@ test("Permissions changes serialize per row, keep unrelated rows and follow the 
     assert.equal((await ask("PATCH","kuvo/approval",{otherComputers:true})).status,200);
     assert.equal(row((await iter.next()).value,other.id).value,true);
   } finally {stream.close();}
+});
+
+// The user's pick, 2026-11-29: keep a Mac awake while agents work, on This Computer's page.
+test("This Computer keeps a Mac awake while agents work, as you set it there", {skip:boxBinary().typescript || process.platform !== "darwin"}, async t => {
+  const {computer}=await bench(t);
+  const box=await computer("Awake");
+  const ask=box.connect(await box.start().ready());
+  const page=async()=>{const r=await ask("GET","kuvo/settings/computer");assert.equal(r.status,200,r.text);return r.json;};
+  const awake=row(await page(),"keep-awake");
+  if ((await ask("GET","kuvo/work/settings")).json.keepsAwake === undefined) {
+    assert.equal(awake,undefined,"only a Mac's box keeps its Mac awake");
+    return;
+  }
+  assert.deepEqual([awake.kind,awake.value],["switch",true]);
+  const off=await ask("PATCH","kuvo/settings/computer",{row:awake.id,was:awake.revision,value:false});
+  assert.equal(off.status,200,off.text);
+  assert.equal(row(off.json,"keep-awake").value,false);
+  assert.equal((await ask("GET","kuvo/work/settings")).json.keepsAwake,false);
+  assert.equal((await ask("PATCH","kuvo/settings/computer",{row:awake.id,was:row(off.json,"keep-awake").revision,value:"yes"})).status,400);
 });
 
 test("This Computer uses the added computer's update and device state", async t => {
@@ -1668,19 +1689,32 @@ const permissionsBox=async(t,name)=>{
 test("Permissions Full Access can't be turned on here and says why, but turns off as kuvo/approval does; other computers keep the old route's file", async t => {
   const {ask,page,change,kept,approval}=await permissionsBox(t,"Full Access");
   const off=row(await page(),"full-access");
-  assert.deepEqual([off.kind,off.value],["switch",false]);
-  assert.match(off.can.why,/pick Full Access in its mode menu/);
-  const refused=await change(off,true);
-  assert.equal(refused.status,403);
-  assert.equal(refused.json.message,off.can.why);
+  // (The user's pick, 2026-11-29: Rust shows Full Access as how it stands, with Turn Off.)
+  if (rust) {
+    assert.deepEqual([off.kind,off.value],["status","Off"]);
+    assert.match(off.line,/mode menu/);
+    assert.ok([400,403].includes((await change(off,true)).status));
+  } else {
+    assert.deepEqual([off.kind,off.value],["switch",false]);
+    assert.match(off.can.why,/pick Full Access in its mode menu/);
+    const refused=await change(off,true);
+    assert.equal(refused.status,403);
+    assert.equal(refused.json.message,off.can.why);
+  }
   assert.equal((await ask("GET","kuvo/approval")).json.fullAccess,false);
   await ask("PATCH","kuvo/approval",{fullAccess:true});
   await ask("PATCH","kuvo/approval",{fullAccess:false});
   const byRoute=kept();
   await ask("PATCH","kuvo/approval",{fullAccess:true});
   const on=row(await page(),"full-access");
-  assert.deepEqual([on.value,on.can,on.confirm.button],[true,true,"Turn Off"]);
-  assert.equal((await change(on,false)).status,200);
+  if (rust) {
+    assert.deepEqual([on.kind,on.value,on.actions[0].id,on.actions[0].confirm.button],["actions","On","turn-off","Turn Off"]);
+    const turned=await ask("POST",`kuvo/settings/permissions/${on.id}/turn-off`,{was:on.revision});
+    assert.equal(turned.status,200,turned.text);
+  } else {
+    assert.deepEqual([on.value,on.can,on.confirm.button],[true,true,"Turn Off"]);
+    assert.equal((await change(on,false)).status,200);
+  }
   assert.equal(kept(),byRoute);
   rmSync(approval,{force:true});
   await ask("PATCH","kuvo/approval",{otherComputers:false});

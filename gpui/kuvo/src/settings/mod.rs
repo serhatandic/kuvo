@@ -1,8 +1,8 @@
-//! Settings, in two parts with a sidebar each (the user's pick, 2026-11-15): **your settings**,
-//! this app's own on this device, and **a computer's settings**, kept on that computer by its box.
-//! A row at the sidebar's foot goes from one to the other; a computer's sidebar is titled with its
-//! picker (your computers, as the window's box lists them), which changes only Settings, never the
-//! window. A search finds on the side it's on, and lists what it finds on the other.
+//! Settings (the user's pick, 2026-11-29): one sidebar with the search on top, this app's own
+//! topics, then your computers by name, each with how it's reached. A computer's page has tabs
+//! (`layout`), each drawn from its box's sections; one that's the same on all your computers is
+//! drawn on a topic instead, marked so. The search finds on every topic and the computer shown's
+//! tabs.
 //!
 //! A computer's sections are its box's (`kuvo/settings`): each page is drawn from the box's
 //! description alone (`described.rs`), every change goes to the box from the row's revision, and
@@ -15,6 +15,7 @@
 
 mod described;
 pub mod form;
+pub mod layout;
 pub(crate) mod page;
 mod rows;
 pub mod shortcuts;
@@ -56,11 +57,6 @@ use sign_in::SignIn;
 /// The widest a page's cards grow.
 const PAGE_WIDTH: f32 = 720.;
 
-/// The sections a computer's sidebar lists under headings, in this order; any other heading a
-/// box names comes after, in its order.
-const GROUPS: &[&str] = &["General", "Models", "Agents & Tools", "Projects", "System"];
-/// The heading over what isn't in the desktop app yet.
-pub(crate) const LATER: &str = "Not in the desktop app yet";
 
 /// A place picked in Settings (`record`: by a click, so back and forward go to it), or by the
 /// search finding nothing on the page open. `place`: its key ([`yours_key`], [`box_key`]).
@@ -69,7 +65,7 @@ pub struct Pick {
     pub record: bool,
 }
 
-/// Add a Machine… was picked in the computer picker: the window goes to the Computers area's.
+/// Add a Machine… was picked under your computers: the window goes to the Computers area's.
 pub struct AddMachine;
 
 /// The key of one of your own settings' sections.
@@ -101,8 +97,8 @@ pub(crate) enum Drawn {
     Described,
     /// A computer's, by this app still, from routes it knows.
     Own,
-    /// A page saying it isn't here yet.
-    Later,
+    /// A computer's tab: drawn from its sections (`Entry::sections`).
+    Tab,
 }
 
 /// A section as a sidebar lists it.
@@ -115,25 +111,19 @@ pub(crate) struct Entry {
     /// What search finds it by: its line and keywords, lowercase.
     words: String,
     pub drawn: Drawn,
+    /// A tab's sections, or the shared sections drawn on a topic (`layout`), each as it's drawn.
+    pub sections: Vec<Entry>,
 }
 
 impl Entry {
     fn of(listed: &rows::Listed, drawn: Drawn) -> Entry {
-        Entry { id: listed.id.into(), title: listed.title.into(), icon: listed.icon, group: if drawn == Drawn::Later { LATER.into() } else { listed.group.into() }, words: listed.keywords.into(), drawn }
+        Entry { id: listed.id.into(), title: listed.title.into(), icon: listed.icon, group: listed.group.into(), words: listed.keywords.into(), drawn, sections: Vec::new() }
     }
 
     /// Whether `query` (lowercase) is in its name, line or keywords.
     fn named(&self, query: &str) -> bool {
         self.title.to_lowercase().contains(query) || self.words.contains(query)
     }
-}
-
-/// Something the search found on the other side: where it is, and how it's listed there.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Hit {
-    pub place: String,
-    pub title: String,
-    pub icon: IconName,
 }
 
 /// How the computer whose settings are shown stands with this app.
@@ -157,7 +147,6 @@ struct Confirm {
 pub struct SettingsView {
     /// A computer's settings, under Computers › that computer (the user's pick, 2026-11-23: each
     /// computer's settings live with it). Settings itself has your own alone.
-    of_computers: bool,
     /// The window's box: your computers are its list, and other boxes are reached from it.
     home: BoxClient,
     live: bool,
@@ -186,14 +175,13 @@ pub struct SettingsView {
     search: Entity<TextField>,
     query: String,
     /// The sections that aren't in the desktop app yet are listed (their one row is open).
-    later_open: bool,
-    /// The computer picker's menu, opened from its title.
-    picker: kuvo_ui::menu::PopoverMenuHandle,
     accounts: Reading<Accounts>,
     accounts_visible: bool,
     account_events: Vec<Follow<()>>,
     update_progress_unavailable: bool,
     config: Reading<Config>,
+    /// The anonymous usage switch, as the window's computer has it for all yours.
+    analytics: Reading<kuvo_box::settings::Analytics>,
     offered: Reading<Offered>,
     usage: Reading<UsageSettings>,
     /// The coding agents' state, where the last read of the limits, or of the usage notices, was
@@ -243,6 +231,8 @@ pub struct SettingsView {
     now: Option<f64>,
     /// The page as drawn: its blocks, flattened into the list's items.
     items: Vec<Item>,
+    /// A computer's page head, where one is shown.
+    head: Option<Head>,
     list: ListState,
     focus: FocusHandle,
     tasks: HashMap<String, Task<()>>,
@@ -293,12 +283,23 @@ struct FolderPicker {
     problem: Option<String>,
 }
 
+/// A computer's page head, over its page (it doesn't scroll with it): its name, what it is, and
+/// its tabs (each's id and name) with the one open.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Head {
+    pub name: String,
+    pub kind: String,
+    pub tabs: Vec<(String, String)>,
+    pub open: String,
+}
+
 /// One of the page list's items.
 #[derive(Clone, Debug, PartialEq)]
 enum Item {
     Title(String),
     Insights,
-    Group { label: String, words: String },
+    /// `shared`: the same on all your computers.
+    Group { label: String, words: String, shared: bool },
     Row { row: Box<Row>, first: bool, last: bool },
     Note { key: String, words: String, busy: bool, warning: bool },
     /// A section that isn't here yet, or a computer that isn't reached: its name, and why.
@@ -331,11 +332,10 @@ impl Focusable for SettingsView {
     }
 }
 
-const LATER_WORDS: &str = "Coming to the desktop app.";
 
 impl SettingsView {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> SettingsView {
-        let search = cx.new(|cx| TextField::new(cx).bare().placeholder("Search your settings…"));
+        let search = cx.new(|cx| TextField::new(cx).bare().placeholder("Search all settings…"));
         let subscription = cx.subscribe(&search, |this: &mut SettingsView, field, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Changed => {
                 let query = field.read(cx).text().trim().to_lowercase();
@@ -345,13 +345,12 @@ impl SettingsView {
             TextFieldEvent::Submit(_) => {}
         });
         let mut view = SettingsView {
-            of_computers: false,
             client: Some(client.clone()),
             home: client,
             live,
             side: Side::Yours,
             yours: "general".into(),
-            section: "clock".into(),
+            section: layout::FIRST_TAB.into(),
             computer: None,
             computers: Reading::NotYet,
             standing: Standing::Reached,
@@ -363,13 +362,12 @@ impl SettingsView {
             follow: None,
             search,
             query: String::new(),
-            picker: Default::default(),
-            later_open: false,
             accounts: Reading::NotYet,
             accounts_visible: false,
             account_events: Vec::new(),
             update_progress_unavailable: false,
             config: Reading::NotYet,
+            analytics: Reading::NotYet,
             offered: Reading::NotYet,
             usage: Reading::NotYet,
             agents_usage: None,
@@ -400,6 +398,7 @@ impl SettingsView {
             this_box: "This Mac".into(),
             now: None,
             items: Vec::new(),
+            head: None,
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             focus: cx.focus_handle(),
             tasks: HashMap::new(),
@@ -431,28 +430,6 @@ impl SettingsView {
         view
     }
 
-    /// A computer's settings, as Computers › that computer shows them: its own sidebar, and at
-    /// its foot the way back to the computer's page.
-    pub fn for_computers(client: BoxClient, live: bool, cx: &mut Context<Self>) -> SettingsView {
-        let mut view = SettingsView::new(client, live, cx);
-        view.of_computers = true;
-        view.side = Side::Computer;
-        view.section = "computer".into();
-        view.search.update(cx, |field, _| field.set_placeholder("Search its settings…"));
-        view.rebuild(cx);
-        view
-    }
-
-    /// Whether it's a computer's settings, under Computers.
-    pub fn of_computers(&self) -> bool {
-        self.of_computers
-    }
-
-    /// The computer's page in Computers, by the area's key for it: `this` or `computer:<key>`.
-    pub fn computer_page(&self) -> String {
-        self.computer.as_ref().map_or_else(|| "this".to_owned(), |key| format!("computer:{key}"))
-    }
-
     // MARK: Where it is
 
     /// The key of the place shown: the side, the computer and the section.
@@ -482,8 +459,16 @@ impl SettingsView {
         {
             return self.computer_name().into();
         }
+        if self.is_searching() {
+            return "Search".into();
+        }
         let id = self.section();
-        self.entries(self.side).into_iter().find(|entry| entry.id == id).map_or_else(|| "Settings".into(), |entry| entry.title.into())
+        let title = self.entries(self.side).into_iter().find(|entry| entry.id == id).map(|entry| entry.title);
+        match (self.side, title) {
+            (Side::Computer, Some(title)) => format!("{} · {title}", self.computer_name()).into(),
+            (Side::Computer, None) => self.computer_name().into(),
+            (Side::Yours, title) => title.map_or_else(|| "Settings".into(), Into::into),
+        }
     }
 
     pub fn search_field(&self) -> &Entity<TextField> {
@@ -686,10 +671,13 @@ impl SettingsView {
 
     /// The section last open in `computer`'s settings (none: the window's), or its first.
     fn last_section(&self, computer: Option<&str>) -> String {
-        if computer == self.computer.as_deref() && self.side == Side::Computer {
+        if computer == self.computer.as_deref() {
             return self.section.clone();
         }
-        self.left.get(computer.unwrap_or_default()).map_or_else(|| "computer".to_owned(), |left| left.section.clone())
+        // (One not shown before: the tab open on the computer shown, to compare them; else its
+        // first.)
+        let open = if self.side == Side::Computer { self.section.clone() } else { layout::FIRST_TAB.to_owned() };
+        self.left.get(computer.unwrap_or_default()).map_or(open, |left| left.section.clone())
     }
 
     /// Shows the place `key` names: one of your own sections, or a computer's. A section's name
@@ -709,6 +697,14 @@ impl SettingsView {
             let computer = computer.filter(|key| !matches!(&self.computers, Reading::Ready(computers) if computers.iter().any(|computer| computer.here && computer.key == *key)));
             // (No section named: the one last open in that computer's settings.)
             let id = if id.is_empty() { self.last_section(computer.as_deref()) } else { id };
+            // A section that's the same on all your computers is on its topic; any other, on the
+            // tab that draws it.
+            if let Some((topic, _)) = layout::SHARED.iter().find(|(_, shared)| *shared == id) {
+                self.side = Side::Yours;
+                self.yours = (*topic).to_owned();
+                return self.placed(before, cx);
+            }
+            let id = layout::tab_of(&id).id.to_owned();
             self.side = Side::Computer;
             if computer != self.computer {
                 self.keep_left();
@@ -720,6 +716,11 @@ impl SettingsView {
             }
             self.section = id;
         }
+        self.placed(before, cx);
+    }
+
+    /// What follows a move to another place, from `before`.
+    fn placed(&mut self, before: String, cx: &mut Context<Self>) {
         if self.place() != before {
             self.problem = None;
             self.confirm = None;
@@ -732,7 +733,7 @@ impl SettingsView {
             // (Each page opens where it was scrolled to as it was left, once it's drawn again.)
             self.list.scroll_to(gpui::ListOffset::default());
             self.scroll_back = self.scrolled.get(&self.place()).copied().filter(|offset| offset.item_ix > 0 || offset.offset_in_item > px(0.));
-            if self.follow.as_ref().is_some_and(|(of, _)| self.side != Side::Computer || *of != self.section) {
+            if self.follow.as_ref().is_some_and(|(of, _)| self.followed().as_deref() != Some(of.as_str())) {
                 self.follow = None;
                 self.tasks.remove("follow");
             }
@@ -752,19 +753,6 @@ impl SettingsView {
     /// The page's item at its top.
     pub fn page_scrolled_to(&self) -> usize {
         self.list.logical_scroll_top().item_ix
-    }
-
-    /// Your settings' "Computer settings" row: it names, and opens, the computer's settings as
-    /// Computers has them now (`box/<key>/<section>`). Your settings stay shown.
-    pub fn follow_computer_place(&mut self, place: &str, cx: &mut Context<Self>) {
-        let Some((computer, id)) = place.strip_prefix("box/").and_then(|rest| rest.rsplit_once('/')) else { return };
-        let computer = Some(computer.to_owned()).filter(|key| !key.is_empty())
-            .filter(|key| !matches!(&self.computers, Reading::Ready(computers) if computers.iter().any(|computer| computer.here && computer.key == *key)));
-        self.computer = computer;
-        if !id.is_empty() {
-            self.section = id.to_owned();
-        }
-        self.rebuild(cx);
     }
 
     /// The area came on screen: the page open is read again, and the editors on this Mac.
@@ -792,55 +780,55 @@ impl SettingsView {
         self.rebuild(cx);
     }
 
-    /// The foot row: to the other side, at the section last open there.
-    pub(crate) fn switch_side(&mut self, cx: &mut Context<Self>) {
-        self.search.update(cx, |field, cx| field.set_text("", cx));
-        // (A computer's, under Computers: back to its page.)
-        if self.of_computers {
-            cx.emit(Pick { place: self.computer_page(), record: true });
-            return;
-        }
-        let place = match self.side {
-            Side::Yours => box_key(self.computer.as_deref().unwrap_or_default(), &self.section),
-            Side::Computer => yours_key(&self.yours),
-        };
-        cx.emit(Pick { place, record: true });
-    }
-
-    /// The picker: another computer's settings, at the section open (its Clock where it has
-    /// no such section, once its box says what it has). Only Settings changes, never the window.
-    pub(crate) fn pick_computer(&mut self, key: Option<String>, cx: &mut Context<Self>) {
-        cx.emit(Pick { place: box_key(key.as_deref().unwrap_or_default(), &self.section), record: true });
-    }
-
     // MARK: What it lists
 
-    /// A side's sections, in its sidebar's order.
+    /// A side's pages, in order: this app's topics (each with the shared sections drawn on it),
+    /// or the computer shown's tabs (each with the sections it's drawn from).
     pub(crate) fn entries(&self, side: Side) -> Vec<Entry> {
+        let described = |section: &kuvo_box::settings_pages::Section| Entry {
+            id: section.id.clone(),
+            title: section.title.clone(),
+            icon: rows::icon_named(&section.icon),
+            group: section.group.clone(),
+            words: format!("{} {}", section.line, section.keywords.join(" ")).to_lowercase(),
+            drawn: Drawn::Described,
+            sections: Vec::new(),
+        };
+        let sections: &[kuvo_box::settings_pages::Section] = match &self.sections {
+            Reading::Ready(sections) => sections,
+            _ => &[],
+        };
         if side == Side::Yours {
-            return rows::YOURS.iter().map(|listed| Entry::of(listed, Drawn::Yours)).chain(rows::YOURS_LATER.iter().map(|listed| Entry::of(listed, Drawn::Later))).collect();
+            return rows::YOURS
+                .iter()
+                .map(|listed| Entry {
+                    sections: layout::shared_on(listed.id).filter_map(|id| sections.iter().find(|section| section.id == id)).map(described).collect(),
+                    ..Entry::of(listed, Drawn::Yours)
+                })
+                .collect();
         }
         if self.standing != Standing::Reached {
             return Vec::new();
         }
-        let mut entries: Vec<Entry> = Vec::new();
-        if let Reading::Ready(sections) = &self.sections {
-            // (One this app still draws itself stays its own until its page moves to the box.)
-            entries.extend(sections.iter().filter(|section| !rows::OWN.iter().any(|own| own.id == section.id)).map(|section| Entry {
-                id: section.id.clone(),
-                title: section.title.clone(),
-                icon: rows::icon_named(&section.icon),
-                group: section.group.clone(),
-                words: format!("{} {}", section.line, section.keywords.join(" ")).to_lowercase(),
-                drawn: Drawn::Described,
-            }));
-        }
-        entries.extend(rows::OWN.iter().map(|listed| Entry::of(listed, Drawn::Own)));
-        let later: Vec<Entry> = rows::LATER.iter().filter(|listed| !entries.iter().any(|entry| entry.id == listed.id || entry.title.eq_ignore_ascii_case(listed.title))).map(|listed| Entry::of(listed, Drawn::Later)).collect();
-        entries.extend(later);
-        let order = |entry: &Entry| if entry.drawn == Drawn::Later { usize::MAX } else { GROUPS.iter().position(|group| *group == entry.group).unwrap_or(GROUPS.len()) };
-        entries.sort_by_key(order);
-        entries
+        // (What this app still draws itself stays its own until its page moves to the box.)
+        let own = rows::OWN.iter().map(|listed| Entry::of(listed, Drawn::Own));
+        let drawn: Vec<Entry> = sections.iter().filter(|section| !rows::OWN.iter().any(|own| own.id == section.id) && !layout::off_tabs(&section.id)).map(described).chain(own).collect();
+        layout::TABS
+            .iter()
+            .filter_map(|tab| {
+                let mut members: Vec<Entry> = drawn.iter().filter(|entry| layout::tab_of(&entry.id).id == tab.id).cloned().collect();
+                members.sort_by_key(|entry| tab.sections.iter().position(|id| *id == entry.id).unwrap_or(usize::MAX));
+                (!members.is_empty()).then(|| Entry {
+                    id: tab.id.into(),
+                    title: tab.title.into(),
+                    icon: tab.icon,
+                    group: String::new(),
+                    words: std::iter::once(tab.keywords.to_owned()).chain(members.iter().map(|member| format!("{} {}", member.title.to_lowercase(), member.words))).collect::<Vec<_>>().join(" "),
+                    drawn: Drawn::Tab,
+                    sections: members,
+                })
+            })
+            .collect()
     }
 
     fn facts(&self) -> rows::Facts<'_> {
@@ -857,61 +845,67 @@ impl SettingsView {
         }
     }
 
-    /// A section's page, as blocks.
+    /// A page's own blocks: a topic's, or each of a tab's sections' in turn.
     fn blocks(&self, entry: &Entry) -> Vec<Block> {
         match entry.drawn {
             Drawn::Yours => {
                 let (yours, problem) = &self.yours_now;
                 // (Kuvo on this computer, where the window's box is this computer's.)
                 let here = self.home.here().then_some(self.this_box.as_str());
-                rows::yours(&entry.id, &rows::YoursFacts { yours, editors: &self.editors, shortcuts: &self.shortcuts, shortcut_filter: self.list_filters.get("row-shortcut-search").map(String::as_str).unwrap_or(""), problem: problem.as_deref(), notification_settings: &self.notification_settings, updates: self.updates.as_ref().map(|(_, facts)| facts), here, computers_check: &self.computers_check, now: self.now.unwrap_or_else(crate::time::now_ms) })
+                rows::yours(&entry.id, &rows::YoursFacts { yours, analytics: &self.analytics, editors: &self.editors, shortcuts: &self.shortcuts, shortcut_filter: self.list_filters.get("row-shortcut-search").map(String::as_str).unwrap_or(""), problem: problem.as_deref(), notification_settings: &self.notification_settings, updates: self.updates.as_ref().map(|(_, facts)| facts), here, computers_check: &self.computers_check, now: self.now.unwrap_or_else(crate::time::now_ms) })
             }
             Drawn::Own => rows::page(&entry.id, &self.facts()),
             Drawn::Described => match self.pages.get(&entry.id) {
                 Some(Reading::Ready(page)) => described::blocks(page, &described::Drawing { section: &entry.id, busy: &self.busy, replacing: &self.replacing, here: self.client.as_ref().is_some_and(BoxClient::here), filters: &self.list_filters, expanded: &self.expanded, confirms: self.confirm_you.is_some() }),
-                Some(Reading::Failed(why)) => vec![Block::Note { key: "note-page".into(), words: format!("{} couldn’t be read: {why}", entry.title), busy: false, warning: true }],
-                _ => vec![rows::note("note-page", format!("Reading {}…", entry.title), true)],
+                Some(Reading::Failed(why)) => vec![Block::Note { key: format!("note-page-{}", entry.id), words: format!("{} couldn’t be read: {why}", entry.title), busy: false, warning: true }],
+                _ => vec![rows::note(&format!("note-page-{}", entry.id), format!("Reading {}…", entry.title), true)],
             },
-            Drawn::Later => Vec::new(),
+            Drawn::Tab => {
+                let many = entry.sections.len() > 1;
+                let (mut said_down, mut said_restarting) = (false, false);
+                entry.sections.iter().flat_map(|section| {
+                    let mut blocks = self.blocks(section);
+                    // (Several sections on one tab: each's first group is named for it.)
+                    if many && let Some(Block::Group(label, _, _)) = blocks.first_mut() && label.is_empty() {
+                        *label = section.title.clone();
+                    }
+                    // (The coding agents down or restarting is said once on a tab, not by each of
+                    // its sections.)
+                    blocks.retain(|block| match block {
+                        Block::Group(_, _, rows) if rows.iter().any(|row| row.key == rows::AGENTS_DOWN) => !std::mem::replace(&mut said_down, true),
+                        Block::Note { key, .. } if key == "note-agents-restarting" => !std::mem::replace(&mut said_restarting, true),
+                        _ => true,
+                    });
+                    blocks
+                }).collect()
+            }
         }
+    }
+
+    /// The blocks of the sections drawn on a topic that are the same on all your computers.
+    fn shared_blocks(&self, entry: &Entry) -> Vec<Block> {
+        if entry.drawn != Drawn::Yours {
+            return Vec::new();
+        }
+        entry.sections.iter().flat_map(|section| {
+            let mut blocks = self.blocks(section);
+            if let Some(Block::Group(label, _, _)) = blocks.first_mut() && label.is_empty() {
+                *label = section.title.clone();
+            }
+            blocks
+        }).collect()
+    }
+
+    /// All of a page's blocks: its own, then its shared ones.
+    fn all_blocks(&self, entry: &Entry) -> Vec<Block> {
+        let mut blocks = self.blocks(entry);
+        blocks.extend(self.shared_blocks(entry));
+        blocks
     }
 
     /// The sections of `side` the search finds something on (all of them without one).
     pub(crate) fn sections_found(&self, side: Side) -> Vec<Entry> {
-        self.entries(side).into_iter().filter(|entry| self.query.is_empty() || entry.named(&self.query) || !rows::found(false, self.blocks(entry), &self.query).is_empty()).collect()
-    }
-
-    /// What the search finds on the other side: each section it names, else the rows it finds there.
-    pub(crate) fn hits(&self) -> Vec<Hit> {
-        if self.query.is_empty() {
-            return Vec::new();
-        }
-        let other = if self.side == Side::Yours { Side::Computer } else { Side::Yours };
-        let mut hits = Vec::new();
-        for entry in self.entries(other) {
-            let place = if other == Side::Yours { yours_key(&entry.id) } else { box_key(self.computer.as_deref().unwrap_or_default(), &entry.id) };
-            if entry.named(&self.query) {
-                hits.push(Hit { place, title: entry.title.clone(), icon: entry.icon });
-                continue;
-            }
-            let rows = rows::found(false, self.blocks(&entry), &self.query).into_iter().flat_map(|block| match block {
-                Block::Group(_, _, rows) => rows,
-                Block::Note { .. } => Vec::new(),
-            });
-            hits.extend(rows.filter(|row| !row.title.is_empty()).take(2).map(|row| Hit { place: place.clone(), title: format!("{} › {}", entry.title, row.title), icon: entry.icon }));
-        }
-        hits.truncate(8);
-        hits
-    }
-
-    pub(crate) fn later_open(&self) -> bool {
-        self.later_open
-    }
-
-    /// The one row over what isn't in the desktop app yet: opens its short list, or folds it.
-    pub(crate) fn toggle_later(&mut self, cx: &mut Context<Self>) {
-        self.later_open = !self.later_open;
-        cx.notify();
+        self.entries(side).into_iter().filter(|entry| self.query.is_empty() || entry.named(&self.query) || !rows::found(false, self.all_blocks(entry), &self.query).is_empty()).collect()
     }
 
     pub(crate) fn is_searching(&self) -> bool {
@@ -947,12 +941,14 @@ impl SettingsView {
         if self.query.is_empty() {
             return;
         }
-        let found = self.sections_found(self.side);
         let open = self.section().to_owned();
-        if !found.iter().any(|entry| entry.id == open)
-            && let Some(first) = found.first()
-        {
-            let place = if self.side == Side::Yours { yours_key(&first.id) } else { box_key(self.computer.as_deref().unwrap_or_default(), &first.id) };
+        if self.sections_found(self.side).iter().any(|entry| entry.id == open) {
+            return;
+        }
+        // (The first topic that has something, else the first of the computer's tabs.)
+        let computer = self.computer.as_deref().unwrap_or_default().to_owned();
+        let first = self.sections_found(Side::Yours).first().map(|entry| yours_key(&entry.id)).or_else(|| self.sections_found(Side::Computer).first().map(|entry| box_key(&computer, &entry.id)));
+        if let Some(place) = first {
             cx.emit(Pick { place, record: false });
         }
     }
@@ -967,7 +963,7 @@ impl SettingsView {
         if entries.iter().any(|entry| entry.id == self.section) {
             return;
         }
-        if let Some(to) = entries.iter().find(|entry| entry.id == "clock").or(entries.first()) {
+        if let Some(to) = entries.iter().find(|entry| entry.id == layout::FIRST_TAB).or(entries.first()) {
             cx.emit(Pick { place: box_key(self.computer.as_deref().unwrap_or_default(), &to.id), record: false });
         }
     }
@@ -1046,21 +1042,29 @@ impl SettingsView {
         self.dark = cx.theme().appearance.is_dark();
         self.yours_now = cx.try_global::<crate::yours::Store>().map(|store| (store.now().clone(), store.problem())).unwrap_or_default();
         let name = self.computer_name();
-        let placeholder = if self.side == Side::Yours { "Search your settings…".to_owned() } else { format!("Search {name}’s settings…") };
-        self.search.update(cx, |field, _| field.set_placeholder(placeholder));
         let mut items = Vec::new();
         let open = self.section().to_owned();
         let entry = self.entries(self.side).into_iter().find(|entry| entry.id == open);
+        let head = (self.side == Side::Computer && self.standing == Standing::Reached).then(|| Head {
+            name: name.clone(),
+            kind: self.computer_kind().to_owned(),
+            tabs: self.entries(Side::Computer).into_iter().map(|entry| (entry.id, entry.title)).collect(),
+            open: open.clone(),
+        });
+        if head != self.head {
+            self.head = head;
+        }
         match (&self.standing, entry) {
             (Standing::Not { title, words }, _) if self.side == Side::Computer => items.push(Item::Aside { key: "settings-away", icon: IconName::Computer, title: title.clone(), words: words.clone() }),
-            (_, Some(entry)) if entry.drawn == Drawn::Later => items.push(Item::Aside { key: "placeholder", icon: entry.icon, title: entry.title.clone(), words: LATER_WORDS.into() }),
             (_, Some(entry)) => {
-                let usage = self.side == Side::Computer && entry.id == "usage";
-                items.push(Item::Title(entry.title.clone()));
-                if usage {
+                if self.side == Side::Yours {
+                    items.push(Item::Title(entry.title.clone()));
+                }
+                if entry.sections.iter().any(|section| section.id == "usage") {
                     items.push(Item::Insights);
                 }
-                if let Some(Reading::Ready(page)) = self.pages.get(&entry.id).filter(|_| entry.drawn == Drawn::Described)
+                if let [section] = entry.sections.as_slice()
+                    && let Some(Reading::Ready(page)) = self.pages.get(&section.id).filter(|_| section.drawn == Drawn::Described)
                     && let Some(line) = page.line.clone().filter(|line| !line.is_empty())
                 {
                     items.push(Item::Note { key: "page-line".into(), words: line, busy: false, warning: false });
@@ -1068,29 +1072,34 @@ impl SettingsView {
                 // The rows found; the whole page where its name was what's found, or its words
                 // (the box's keywords) with no row to show for them.
                 let titled = entry.title.to_lowercase().contains(&self.query);
-                let mut blocks = rows::found(titled, self.blocks(&entry), &self.query);
-                if blocks.is_empty() && entry.named(&self.query) {
-                    blocks = self.blocks(&entry);
+                let mut parts = [(false, rows::found(titled, self.blocks(&entry), &self.query)), (true, rows::found(titled, self.shared_blocks(&entry), &self.query))];
+                if parts.iter().all(|(_, blocks)| blocks.is_empty()) && entry.named(&self.query) {
+                    parts = [(false, self.blocks(&entry)), (true, self.shared_blocks(&entry))];
                 }
-                if blocks.is_empty() && !self.query.is_empty() {
+                if parts.iter().all(|(_, blocks)| blocks.is_empty()) && !self.query.is_empty() {
                     items.push(Item::Nothing(self.query.clone()));
                 }
-                for block in blocks {
-                    match block {
-                        Block::Group(label, words, rows) => {
-                            items.push(Item::Group { label, words });
-                            let count = rows.len();
-                            items.extend(rows.into_iter().enumerate().map(|(ix, row)| Item::Row { row: Box::new(row), first: ix == 0, last: ix + 1 == count }));
+                for (shared, blocks) in parts {
+                    for block in blocks {
+                        match block {
+                            Block::Group(label, words, rows) => {
+                                items.push(Item::Group { label, words, shared });
+                                let count = rows.len();
+                                items.extend(rows.into_iter().enumerate().map(|(ix, row)| Item::Row { row: Box::new(row), first: ix == 0, last: ix + 1 == count }));
+                            }
+                            Block::Note { key, words, busy, warning } => items.push(Item::Note { key, words, busy, warning }),
                         }
-                        Block::Note { key, words, busy, warning } => items.push(Item::Note { key, words, busy, warning }),
                     }
                 }
             }
-            // A computer's section before its box has said what it has.
-            (_, None) => match &self.sections {
-                Reading::Failed(why) => items.push(Item::Note { key: "note-sections".into(), words: format!("{name}’s settings couldn’t be read: {why}"), busy: false, warning: true }),
-                _ => items.push(Item::Note { key: "note-sections".into(), words: format!("Reading {name}’s settings…"), busy: true, warning: false }),
-            },
+            // A computer's section before its box has said what it has (its tabs for what this
+            // app draws itself still over it).
+            (_, None) => {
+                items.push(match &self.sections {
+                    Reading::Failed(why) => Item::Note { key: "note-sections".into(), words: format!("{name}’s settings couldn’t be read: {why}"), busy: false, warning: true },
+                    _ => Item::Note { key: "note-sections".into(), words: format!("Reading {name}’s settings…"), busy: true, warning: false },
+                });
+            }
         }
         items.push(Item::End);
         self.sync_fields(&items, cx);
@@ -1288,6 +1297,18 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         let Some(client) = self.client.clone() else { return };
+        self.run_on(client, name, work, then, cx);
+    }
+
+    /// As `run`, asking `client` (the window's computer's, for what's the same on all yours).
+    fn run_on<T: Send + 'static>(
+        &mut self,
+        client: BoxClient,
+        name: impl Into<String>,
+        work: impl FnOnce(&BoxClient) -> T + Send + 'static,
+        then: impl FnOnce(&mut SettingsView, T, &mut Context<SettingsView>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         if !self.live {
             let done = work(&client);
             then(self, done, cx);
@@ -1329,10 +1350,7 @@ impl SettingsView {
                 };
                 this.settle(cx);
                 // (What this app draws itself is read even where the box's sections couldn't be.)
-                if this.side == Side::Computer {
-                    let section = this.section.clone();
-                    this.read_section(&section, cx);
-                }
+                this.read_shown(cx);
                 if !this.query.is_empty() {
                     this.read_pages(cx);
                 }
@@ -1345,10 +1363,16 @@ impl SettingsView {
         self.client.as_ref().is_none_or(|client| client.gate().is_held())
     }
 
-    /// Reads what the page open is drawn from (your own pages read nothing). Sections that
-    /// aren't read yet, or couldn't be the last time, are asked for first.
+    /// Reads what the page open is drawn from: a computer's tab's sections, or the shared ones on
+    /// a topic (the rest of a topic reads nothing). Its box's sections are asked for first, where
+    /// they aren't read yet or couldn't be the last time.
     fn read_open(&mut self, cx: &mut Context<Self>) {
-        if self.side != Side::Computer || self.held() {
+        if self.side == Side::Yours && self.yours == "privacy" {
+            let home = self.home.clone();
+            self.run_on(home, "read-analytics", |client| client.analytics(), |this, read, _| this.analytics = reading(read, &this.analytics), cx);
+        }
+        let shares = self.side == Side::Yours && layout::shared_on(&self.yours).next().is_some();
+        if (self.side != Side::Computer && !shares) || self.held() {
             self.rebuild(cx);
             return;
         }
@@ -1358,8 +1382,24 @@ impl SettingsView {
             }
             return;
         }
-        let section = self.section.clone();
-        self.read_section(&section, cx);
+        self.read_shown(cx);
+    }
+
+    /// Reads the sections of the page open.
+    fn read_shown(&mut self, cx: &mut Context<Self>) {
+        let open = self.section().to_owned();
+        if let Some(entry) = self.entries(self.side).into_iter().find(|entry| entry.id == open) {
+            for section in entry.sections {
+                self.read_entry(&section, cx);
+            }
+        }
+    }
+
+    /// The section of the page open its box is followed for, as it changes: its first described.
+    fn followed(&self) -> Option<String> {
+        let open = self.section();
+        let entry = self.entries(self.side).into_iter().find(|entry| entry.id == open)?;
+        entry.sections.into_iter().find(|section| section.drawn == Drawn::Described).map(|section| section.id)
     }
 
     /// Reads every page of the computer shown (for a search).
@@ -1377,27 +1417,36 @@ impl SettingsView {
     }
 
     fn read_pages(&mut self, cx: &mut Context<Self>) {
-        for entry in self.entries(Side::Computer) {
-            let unread = match entry.drawn {
-                Drawn::Described => !matches!(self.pages.get(&entry.id), Some(Reading::Ready(_))),
+        let followed = self.followed();
+        let sections: Vec<Entry> = self.entries(Side::Computer).into_iter().chain(self.entries(Side::Yours)).flat_map(|entry| entry.sections).collect();
+        for section in sections {
+            let unread = match section.drawn {
+                Drawn::Described => !matches!(self.pages.get(&section.id), Some(Reading::Ready(_))),
                 Drawn::Own => true,
                 _ => false,
             };
-            if unread && !(self.side == Side::Computer && entry.id == self.section) {
-                self.read_section(&entry.id, cx);
+            if unread && followed.as_deref() != Some(section.id.as_str()) {
+                self.read_entry(&section, cx);
             }
         }
     }
 
-    fn read_section(&mut self, section: &str, cx: &mut Context<Self>) {
-        let drawn = self.entries(Side::Computer).into_iter().find(|entry| entry.id == section).map(|entry| entry.drawn);
-        match (drawn, section) {
-            (Some(Drawn::Described), _) => self.read_page(section, cx),
-            (Some(Drawn::Own), "accounts") => {
+    /// Reads the section `id` of the computer shown (one it hasn't, nothing).
+    fn read_section(&mut self, id: &str, cx: &mut Context<Self>) {
+        let section = self.entries(Side::Computer).into_iter().chain(self.entries(Side::Yours)).flat_map(|entry| entry.sections).find(|section| section.id == id);
+        if let Some(section) = section {
+            self.read_entry(&section, cx);
+        }
+    }
+
+    fn read_entry(&mut self, section: &Entry, cx: &mut Context<Self>) {
+        match (section.drawn, section.id.as_str()) {
+            (Drawn::Described, id) => self.read_page(id, cx),
+            (Drawn::Own, "accounts") => {
                 self.follow_account_changes(cx);
                 self.run("read-accounts", |client| client.sign_in_accounts(), |this, read, cx| this.take_accounts(read, cx), cx);
             }
-            (Some(Drawn::Own), "usage") => {
+            (Drawn::Own, "usage") => {
                 self.run("read-usage", |client| client.usage_settings(), |this, read, cx| {
                     this.agents_usage = agents_state(&read);
                     this.usage = reading(read, &this.usage);
@@ -1405,7 +1454,7 @@ impl SettingsView {
                     this.read_again("usage", restarting, AGENTS_AGAIN, cx);
                 }, cx);
             }
-            (Some(Drawn::Own), "models") => {
+            (Drawn::Own, "models") => {
                 self.run("read-config", |client| client.config(), |this, read, _| this.config = reading(read, &this.config), cx);
                 self.run("read-offered", |client| client.models_for_defaults(false), |this, read, _| this.offered = reading(read, &this.offered), cx);
             }
@@ -1475,7 +1524,7 @@ impl SettingsView {
     fn read_page(&mut self, section: &str, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
         let id = section.to_owned();
-        if self.live && client.streams() && self.side == Side::Computer && self.section == section {
+        if self.live && client.streams() && self.followed().as_deref() == Some(section) {
             if self.follow.as_ref().is_some_and(|(of, _)| of == section) {
                 return;
             }
@@ -1714,6 +1763,17 @@ impl SettingsView {
                     self.expanded.push(key);
                 }
             }
+            Act::Analytics(enabled) => {
+                let home = self.home.clone();
+                self.set_busy("row-share-usage", if enabled { "Turning on…" } else { "Turning off…" });
+                self.run_on(home, "analytics", move |client| client.set_analytics(enabled), |this, done, _| {
+                    this.done("row-share-usage");
+                    match done {
+                        Ok(analytics) => this.analytics = Reading::Ready(analytics),
+                        Err(error) => this.problem = Some(said(&error)),
+                    }
+                }, cx);
+            }
             Act::Section(id) => cx.emit(Pick { place: box_key(self.computer.as_deref().unwrap_or_default(), &id), record: true }),
             Act::Go(place) => {
                 self.search.update(cx, |field, cx| field.set_text("", cx));
@@ -1861,7 +1921,6 @@ impl SettingsView {
             Act::TakeAction(action) => {
                 let key = rows::AGENTS_DOWN.to_owned();
                 self.set_busy(&key, "Starting…");
-                let section = self.section().to_owned();
                 self.run(
                     key.clone(),
                     move |client| client.take_action(&action),
@@ -1873,7 +1932,7 @@ impl SettingsView {
                         {
                             this.problem = Some(said(error));
                         }
-                        this.read_section(&section, cx);
+                        this.read_shown(cx);
                     },
                     cx,
                 );

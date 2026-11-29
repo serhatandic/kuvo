@@ -72,6 +72,34 @@ fn sent(stand_in: &StandIn, session: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Send with ⌘Return (General, #5111): Return adds a line, ⌘Return sends as Return would; set
+/// back, Return sends again. The composer open follows the change as it's made.
+#[gpui::test]
+fn with_send_with_cmd_return_return_adds_a_line_and_cmd_return_sends(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (_, composer) = open_session(&workspace, "ses_signup", cx);
+    cx.update(|_, cx| kuvo::yours::change(kuvo::yours::Change::SendWith(kuvo::yours::SendWith::CommandReturn), cx));
+    cx.run_until_parked();
+    cx.simulate_input("First line");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("second line");
+    cx.run_until_parked();
+    assert!(sent(&stand_in, "ses_signup").is_empty(), "Return added a line");
+    let written = composer.read_with(cx, |composer, cx| composer.field().read(cx).text().to_owned());
+    assert_eq!(written, "First line\nsecond line");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(sent(&stand_in, "ses_signup"), vec![("First line\nsecond line".into(), "steer".into())]);
+    // Back to Return.
+    cx.update(|_, cx| kuvo::yours::change(kuvo::yours::Change::SendWith(kuvo::yours::SendWith::Return), cx));
+    cx.run_until_parked();
+    cx.simulate_input("Again");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(sent(&stand_in, "ses_signup").len(), 2);
+}
+
 #[gpui::test]
 fn while_it_works_return_steers_and_cmd_return_queues_for_after_the_run(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

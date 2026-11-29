@@ -92,7 +92,7 @@ fn editors() -> Vec<Editor> {
 }
 
 #[gpui::test]
-fn general_and_notifications_open_with_their_rows_and_the_rest_say_theyre_coming(cx: &mut TestAppContext) {
+fn the_topics_open_with_their_rows_and_nothing_says_its_coming(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     let (workspace, cx) = open(cx, &path);
     click(cx, "rail-settings");
@@ -101,19 +101,15 @@ fn general_and_notifications_open_with_their_rows_and_the_rest_say_theyre_coming
     assert_eq!(title(&workspace, cx).as_deref(), Some("General"));
     assert!(shown(cx, "row-editor"));
     click(cx, "setting-notifications");
-    for row in ["row-notify-sessions", "row-notify-sound", "row-notify-dock", "row-notify-system"] {
+    for row in ["row-notify-finished", "row-notify-needs-you", "row-notify-bots", "row-notify-sound", "row-notify-dock", "row-notify-system"] {
         assert!(shown(cx, row), "{row}");
     }
     click(cx, "setting-appearance");
     assert!(shown(cx, "row-theme"));
     click(cx, "setting-updates");
     assert!(shown(cx, "row-version"));
-    // The others aren't in the desktop app yet, and say so.
-    click(cx, "settings-later");
-    for later in ["voice"] {
-        click(cx, &format!("setting-{later}"));
-        assert!(shown(cx, "placeholder"), "{later}");
-    }
+    // Nothing says it isn't in the app yet.
+    assert!(!shown(cx, "settings-later") && !shown(cx, "setting-voice"));
 }
 
 #[gpui::test]
@@ -178,19 +174,22 @@ fn another_computers_file_has_no_open_button(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn notification_switches_are_kept_and_system_settings_opens(cx: &mut TestAppContext) {
+fn notifications_by_kind_are_kept_and_system_settings_opens(cx: &mut TestAppContext) {
+    use kuvo_box::notices::NoticeKind;
     let (_folder, path) = kept();
     let (_workspace, cx) = open(cx, &path);
     click(cx, "rail-settings");
     click(cx, "setting-notifications");
-    click(cx, "row-notify-sessions-switch");
+    click(cx, "row-notify-needs-you-menu");
+    click(cx, "menu-item-Always");
+    click(cx, "row-notify-bots-menu");
+    click(cx, "menu-item-Never");
     click(cx, "row-notify-sound-switch");
     let kept = next_run(&path).notifications;
-    assert!(!kept.sessions && !kept.sound && kept.dock);
+    assert_eq!((kept.when(NoticeKind::NeedsYou), kept.when(NoticeKind::Bots), kept.when(NoticeKind::Finished)), (yours::When::Always, yours::When::Never, yours::When::Background));
+    assert!(!kept.sound && kept.dock);
     click(cx, "row-notify-dock-switch");
-    click(cx, "row-notify-sessions-switch");
-    let kept = next_run(&path).notifications;
-    assert!(kept.sessions && !kept.sound && !kept.dock);
+    assert!(!next_run(&path).notifications.dock);
     click(cx, "row-notify-system-open");
     assert!(cx.opened_url().is_some_and(|url| url.starts_with("x-apple.systempreferences:com.apple.Notifications-Settings.extension")));
 }
@@ -312,7 +311,7 @@ fn a_settings_file_that_cant_be_read_opens_with_the_defaults(cx: &mut TestAppCon
     let (_workspace, cx) = open(cx, &path);
     click(cx, "rail-settings");
     click(cx, "setting-notifications");
-    assert!(shown(cx, "row-notify-sessions"));
+    assert!(shown(cx, "row-notify-finished"));
     click(cx, "row-notify-sound-switch");
     assert!(!next_run(&path).notifications.sound, "a change writes a good file");
 }
@@ -420,6 +419,66 @@ fn nothing_shows_while_kuvo_is_in_front(cx: &mut TestAppContext) {
     assert_eq!(desk.borrow().posts.len(), 1);
 }
 
+/// Notifications by kind (the user's pick, 2026-11-29): a session finishing, a session needing
+/// you, and bots' and group chats' news each show always, only in the background, or never.
+#[gpui::test]
+fn each_kind_of_news_shows_as_you_set_it(cx: &mut TestAppContext) {
+    use kuvo_box::notices::NoticeKind;
+    let (notifier, desk) = notifier(cx);
+    let window = cx.add_window(|_, _| Blank);
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &[]), cx));
+    cx.update(|_, cx| {
+        yours::change(yours::Change::Notify(NoticeKind::NeedsYou, yours::When::Always), cx);
+        yours::change(yours::Change::Notify(NoticeKind::Bots, yours::When::Never), cx);
+    });
+    // In front: what needs you shows (always); a finish doesn't (in the background only); a
+    // group chat's news never does.
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &[("ntc_1", "question", None), ("ntc_2", "finished", None), ("ntc_3", "message", None)]), cx));
+    let tags: Vec<String> = desk.borrow().posts.iter().map(|post| post.tag.clone()).collect();
+    assert_eq!(tags.len(), 1);
+    assert!(tags[0].starts_with("ntc_1|"));
+    // In the background: the finish shows too, the group chat's still never.
+    cx.deactivate_window();
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &[("ntc_1", "question", None), ("ntc_2", "finished", None), ("ntc_3", "message", None), ("ntc_4", "finished", None), ("ntc_5", "report", None)]), cx));
+    let tags: Vec<String> = desk.borrow().posts.iter().map(|post| post.tag.clone()).collect();
+    assert_eq!(tags.len(), 2);
+    assert!(tags[1].starts_with("ntc_4|"));
+}
+
+/// An older app's one switch, off, still means none of a session's news, for each kind not set
+/// since; set, a kind follows its own setting.
+#[test]
+fn the_older_one_switch_reads_as_each_kind_until_one_is_set() {
+    use kuvo_box::notices::NoticeKind;
+    let older: yours::Notifications = serde_json::from_value(json!({ "sessions": false, "sound": true, "dock": true })).unwrap();
+    for kind in [NoticeKind::Finished, NoticeKind::NeedsYou, NoticeKind::Bots] {
+        assert_eq!(older.when(kind), yours::When::Never);
+    }
+    let set: yours::Notifications = serde_json::from_value(json!({ "sessions": false, "needsYou": "always" })).unwrap();
+    assert_eq!(set.when(NoticeKind::NeedsYou), yours::When::Always);
+    assert_eq!(serde_json::from_value::<yours::Notifications>(json!({})).unwrap().when(NoticeKind::Bots), yours::When::Background);
+    // A kind a newer app writes that this one can't read is as the one switch says.
+    let newer: yours::Notifications = serde_json::from_value(json!({ "finished": "sometimes" })).unwrap();
+    assert_eq!(newer.when(NoticeKind::Finished), yours::When::Background);
+}
+
+/// Appearance's Dotted background and General's Send with are kept, and read back.
+#[test]
+fn the_dotted_background_and_the_send_key_are_kept() {
+    let (_folder, path) = kept();
+    let mut store = yours::Store::read(Some(path.clone()));
+    assert!(!store.now().appearance.plain_background, "dots unless turned off");
+    assert_eq!(store.now().general.send_with, yours::SendWith::Return);
+    store.change(yours::Change::DottedBackground(false));
+    store.change(yours::Change::SendWith(yours::SendWith::CommandReturn));
+    let again = yours::Store::read(Some(path));
+    assert!(again.now().appearance.plain_background);
+    assert_eq!(again.now().general.send_with, yours::SendWith::CommandReturn);
+}
+
 #[gpui::test]
 fn a_computer_back_after_a_drop_shows_what_it_told_meanwhile(cx: &mut TestAppContext) {
     let (notifier, desk) = notifier(cx);
@@ -486,25 +545,23 @@ fn clicking_a_notification_opens_its_computer_at_its_session(cx: &mut TestAppCon
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)).as_deref(), Some("ses_signup"));
 }
 
+/// Share anonymous usage is the window's computer's switch for all your computers
+/// (`kuvo/analytics`), not this app's own.
 #[gpui::test]
-fn privacy_rows_and_usage_preference_persist(cx: &mut TestAppContext) {
+fn privacy_shares_anonymous_usage_through_the_windows_computer(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.show_vault();
-    let (workspace, cx) = open_with(cx, &path, stand_in);
+    let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
     click(cx, "rail-settings");
     click(cx, "setting-privacy");
-    for row in ["row-share-usage", "row-privacy-policy", "row-privacy-storage", "row-privacy-browser", "row-privacy-vault"] {
-        assert!(shown(cx, row), "{row}");
-    }
-    assert!(next_run(&path).privacy.share_anonymous_usage);
+    assert!(shown(cx, "row-share-usage") && shown(cx, "row-privacy-policy"));
+    assert!(!shown(cx, "row-privacy-vault"), "no links to a computer's pages");
+    assert_eq!(stand_in.seen_at("GET", "kuvo/analytics").len(), 1);
     click(cx, "row-share-usage-switch");
-    assert!(!next_run(&path).privacy.share_anonymous_usage);
-    click(cx, "row-privacy-vault");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("Vault"));
-    // A computer's settings live under Computers › that computer now.
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Computers);
-    assert_eq!(settings(&workspace, cx).read_with(cx, |view, _| view.side()), Side::Computer);
+    assert_eq!(stand_in.seen_at("PUT", "kuvo/analytics").into_iter().filter_map(|seen| seen.body).collect::<Vec<_>>(), vec![json!({ "enabled": false })]);
+    // Turned off, it says so as the box answers; on again the same way.
+    click(cx, "row-share-usage-switch");
+    assert_eq!(stand_in.seen_at("PUT", "kuvo/analytics").last().and_then(|seen| seen.body.clone()), Some(json!({ "enabled": true })));
 }
 
 #[gpui::test]
@@ -512,7 +569,7 @@ fn panel_start_is_kept_and_used_when_the_workspace_panel_opens(cx: &mut TestAppC
     let (_folder, path) = kept();
     let (workspace, cx) = open(cx, &path);
     click(cx, "rail-settings");
-    click(cx, "setting-panel");
+    click(cx, "setting-general");
     click(cx, "row-panel-start-menu");
     click(cx, "menu-item-Files");
     assert_eq!(next_run(&path).panel.starts_with, yours::PanelStart::Files);

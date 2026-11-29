@@ -361,6 +361,8 @@ pub struct Composer {
     tasks: Vec<Task<()>>,
     _field: Subscription,
     _pasting: Subscription,
+    /// The key that sends, followed as it's changed in Settings.
+    _send_with: Subscription,
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
@@ -405,10 +407,14 @@ impl Composer {
         // (A group chat's messages carry no files.)
         let takes_files = !matches!(target, Target::Group { .. });
         let field = cx.new(|cx| {
-            let field = TextField::new(cx).multi_line(item.map_or(1, |(lines, _)| lines), if item_editor { 12 } else { 10 }).bare().submits_on_enter(!item_editor).placeholder(item.map_or_else(|| placeholder.clone(), |(_, words)| words.into()));
+            let field = TextField::new(cx).multi_line(item.map_or(1, |(lines, _)| lines), if item_editor { 12 } else { 10 }).bare().submits_on_enter(!item_editor && crate::yours::now(cx).general.send_with == crate::yours::SendWith::Return).placeholder(item.map_or_else(|| placeholder.clone(), |(_, words)| words.into()));
             if takes_files && !item_editor { field.takes_files() } else { field }
         });
         let pasting = cx.subscribe(&field, |this: &mut Composer, _, pasted: &Pasted, cx| this.paste(pasted.clone(), cx));
+        let send_with = cx.observe_global::<crate::yours::Store>(|this: &mut Composer, cx| {
+            let submits = !this.item_editor && crate::yours::now(cx).general.send_with == crate::yours::SendWith::Return;
+            this.field.update(cx, |field, _| field.set_submits_on_enter(submits));
+        });
         let subscription = cx.subscribe(&field, |this: &mut Composer, _, event: &TextFieldEvent, cx| {
             if this.item_editor {
                 cx.notify();
@@ -503,6 +509,7 @@ impl Composer {
             tasks: Vec::new(),
             _field: subscription,
             _pasting: pasting,
+            _send_with: send_with,
         };
         // A group chat has no model of its own to pick: its bots each have theirs.
         if read && !matches!(composer.target, Target::Group { .. }) {
@@ -2951,7 +2958,10 @@ impl Render for Composer {
         div()
             .id("composer")
             .key_context(context.as_str())
-            .on_action(cx.listener(|this, _: &SendQueued, _, cx| this.send_as(SendAs::Queue, cx)))
+            .on_action(cx.listener(|this, _: &SendQueued, _, cx| {
+                // (Where ⌘Return is how you send, it sends as Return would.)
+                if crate::yours::now(cx).general.send_with == crate::yours::SendWith::CommandReturn { this.send(cx) } else { this.send_as(SendAs::Queue, cx) }
+            }))
             .on_action(cx.listener(|this, _: &ChooseModel, window, cx| {
                 this.open_model_picker(window, cx);
             }))
