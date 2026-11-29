@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - A notification already shown isn't shown again while your computers switch to a new release.
+- A main computer that ran the earlier Kuvo goes on to switch your computers to an update, instead of stopping at the wait for the others.
 - Coding agents can use Kuvo's tools again (the Work Queue, sessions, wake-ups) on a computer updated to the new Kuvo: every call had failed with "Kuvo Code on this machine didn't answer".
 - On a Mac, Bots lists your other computers' bots again after the update to the new Kuvo, instead of only that Mac's own.
 - Claude Code has Kuvo's tools again (the Work Queue, sessions, wake-ups, the browser) and your MCP servers, on a computer updated to the new Kuvo: they were missing from its sessions after the switch.
