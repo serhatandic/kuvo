@@ -191,6 +191,16 @@ describe("a bot and the sessions it starts", { skip }, () => {
     await claude.idles(session, 1);
   });
 
+  test("a session it starts is made with its lead and its mode, and is listed as the bot's", async () => {
+    const session = await start("Made with its lead", [say("Ok."), result(["$UUID"])]);
+    const record = JSON.parse(fs.readFileSync(path.join(claude.home, "agents", "sessions", session, "session.json"), "utf8"));
+    assert.equal(record.metadata.kuvo.startedBy, bot.session);
+    assert.deepEqual(record.metadata.kuvo.by, { bot: bot.id, name: "Foreman" });
+    assert.ok(["askFirst", "auto", "allow"].includes(record.metadata.kuvo.approval), JSON.stringify(record.metadata.kuvo));
+    const listed = await tool("list_sessions", {});
+    assert.match(listed.text, new RegExp(session));
+  });
+
   test("its message to the bot isn't delivered: it's told its turn's end reaches it; to another agent it goes, and it's told so in its own instructions", async () => {
     const session = await start("Report by message", [say("Ready."), result(["$UUID"])]);
     await claude.idles(session, 1);
