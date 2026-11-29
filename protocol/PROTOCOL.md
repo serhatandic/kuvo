@@ -211,8 +211,9 @@ one box's line (`kuvo/setup/…/events`). Each topic sends a whole snapshot.
 - **Its last copy** (`line.kept-conversation`). The nearest box keeps the newest `messages` page it
   carried of each such conversation (64 for each computer, 2 MiB each, inline attachments cut).
   While that computer isn't answering, the same read answers `200` at once with that copy and
-  `away: {computer, lastSeen?, updating?}`. Show it, readable, with one quiet line, keep the
-  composer, and read again until the page comes without `away`.
+  `away: {computer, lastSeen?, updating?, backAt?}`. Show it, readable, with one quiet line, keep
+  the composer, and read again until the page comes without `away`. `backAt` (ms), while it's
+  updating, is when it should be back, as long as its last switch took as this box heard it.
 - **Composer delivery** (`typed.delivery`). A client posts a draft, with its own id, to its nearest
   box (`…/delivery?computer=<id>`), which records it before it answers `202` and delivers each
   conversation's oldest draft first, with no client connected, retrying while the owner can't

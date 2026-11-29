@@ -1295,6 +1295,23 @@ async fn kept_activity_and_notices_keep_their_origin_and_dock_deduplicates_a_bot
 
 #[tokio::test]
 async fn a_restarting_release_keeps_its_session_actions_and_cannot_be_chosen_for_a_start() {
+    // (As a TypeScript computer says it: its setup update's state.)
+    a_restarting_peer(json!({"fleetUpdate":{"state":"ready"}}), true).await;
+}
+
+#[tokio::test]
+async fn a_rust_computer_switching_to_its_prepared_release_is_updating_not_away() {
+    // As a Rust computer says it: the release it prepared (`staged`), never a setup update state.
+    // Its conversation says "updating" while it switches, not "isn't answering".
+    let prepared = json!({"version":"0.8.0-beta.54","sha256":"a".repeat(64)});
+    a_restarting_peer(json!({"kuvo":"0.8.0-beta.53","staged":prepared}), false).await;
+    // And once it runs the new one on trial (`switching`), until it confirms it.
+    a_restarting_peer(json!({"kuvo":"0.8.0-beta.54","switching":prepared}), false).await;
+}
+
+/// A computer six restarting into a new release, as `computer` says its update; with `locations`,
+/// where its conversations are read from meanwhile.
+async fn a_restarting_peer(computer: Value, locations: bool) {
     time::timeout(Duration::from_secs(10), async {
         let home = tempfile::tempdir().unwrap();
         fixture(home.path(), "", 5, Some(6));
@@ -1317,9 +1334,11 @@ async fn a_restarting_release_keeps_its_session_actions_and_cannot_be_chosen_for
             "sessions":[{"id":SESSION,"facts":{"kind":"chat","created":1,"updated":2,"directory":"/scratch"},"actions":["open","manage"]}],
         }));
         write(home.path(), "run/peer-reach.json", json!({(&key): seen}));
+        // Its last switch took 40 s, as heard here: the next says when it should be back.
+        write(home.path(), "run/peer-switches.json", json!({(&key): 40_000}));
         write(home.path(), "run/peer-agents.json", json!({
             (&key): {"at":seen,"heard":seen,"list":[],"features":["line.setup-lists","line.peer-conversation"],
-                "computer":{"fleetUpdate":{"state":"ready"}},
+                "computer":computer,
                 "owns":format!("{}{}", kuvo_peers::directory::owned_digest("ses_onlyAnnouncement"),
                     kuvo_peers::directory::owned_digest("ses_here"))},
         }));
@@ -1350,6 +1369,14 @@ async fn a_restarting_release_keeps_its_session_actions_and_cannot_be_chosen_for
         assert_eq!(first["computers"][1]["updating"], true);
         assert_eq!(first["computers"][1]["agents"], catalog["agents"]);
 
+        let path = format!("kuvo/peer-session/{key}/{SESSION}/messages");
+        assert_eq!(request(&record, "GET", &path, None, true).await, (200, json!({
+            "data":messages,"away":{"computer":{"id":key,"name":"Computer 6"},"updating":true,"backAt":seen + 40_000},
+        })));
+
+        if !locations {
+            return;
+        }
         let location = |id| format!("kuvo/sessions/{id}/location");
         let (status, announced) = request(&record, "GET", &location("ses_onlyAnnouncement"), None, false).await;
         assert_eq!(status, 200);
@@ -1364,10 +1391,6 @@ async fn a_restarting_release_keeps_its_session_actions_and_cannot_be_chosen_for
         let (status, moved) = request(&record, "GET", &location("ses_switched"), None, false).await;
         assert_eq!(status, 200);
         assert_eq!(moved["on"]["id"], key);
-        let path = format!("kuvo/peer-session/{key}/{SESSION}/messages");
-        assert_eq!(request(&record, "GET", &path, None, true).await, (200, json!({
-            "data":messages,"away":{"computer":{"id":key,"name":"Computer 6"},"updating":true},
-        })));
     }).await.expect("the kept catalog and conversation page are usable while the peer updates");
 }
 
