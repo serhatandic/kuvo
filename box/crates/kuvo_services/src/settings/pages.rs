@@ -27,6 +27,13 @@ fn description(
                 "travel",
             ],
         ),
+        Section::Instructions => (
+            "Instructions for Every Session",
+            "General",
+            "message",
+            "What every coding agent is told as a session starts, on all your computers.",
+            &["instructions", "rules", "agents.md", "claude.md", "prompt", "every session"],
+        ),
         Section::Conversations => (
             "Conversations",
             "Agents & Tools",
@@ -414,6 +421,7 @@ async fn browser(ctx: &Context) -> Value {
 pub async fn read(ctx: &Context, section: Section) -> Value {
     match section {
         Section::Clock => ctx.settings.setup.clock_page(),
+        Section::Instructions => ctx.settings.setup.instructions_page(),
         Section::Conversations => conversations(ctx),
         Section::Git => git(ctx).await,
         Section::Browser => browser(ctx).await,
@@ -438,6 +446,19 @@ pub async fn change(
 ) -> Result<Option<Value>, Refusal> {
     let value = &given["value"];
     match section {
+        Section::Instructions => {
+            return ctx
+                .settings
+                .setup
+                .change_instructions(
+                    value
+                        .as_str()
+                        .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Give them as text."))?,
+                    given["was"].as_str().unwrap_or_default(),
+                )
+                .await
+                .map(Some);
+        }
         Section::Clock => {
             return ctx
                 .settings

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { boxBinary, boxCommand, isolatedEnv, localRelay, privateHome, request, scratch, until, write } from "./adapter.mjs";
+import { boxBinary, boxCommand, isolatedEnv, localRelay, privateHome, request, scratch, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
 import { answerSessionAsk, askFirst, assertCommandCard, assertMatch, headers, idles, sessionAsks, texts, toolCalls, keptListener, stopFixtureHolders, stopPids, transcript, twoReleases } from "./claude.mjs";
 import { providers, scriptedAcp, standInAcp, seedAgyAuth, seedAcpSession } from "./acp.mjs";
 
@@ -221,6 +221,18 @@ describe("Antigravity's turns", { skip }, () => {
     await acp.prompt(session.id, `go ${session.id}`);
     return session;
   }
+
+  test("your instructions for every session go with a new conversation's first message", { timeout: 60000, skip: typescript && "The Rust box keeps them." }, async () => {
+    const remove = yourInstructions(acp.home, "Answer in Turkish, always.");
+    try {
+      const id = (await begin([words("Done.")])).id;
+      await acp.idles(id);
+      const told = acp.sent("session/prompt").map((message) => message.params.prompt.filter((part) => part.type === "text").map((part) => part.text).join("\n")).find((text) => text.includes(`go ${id}`));
+      assert.ok(told?.includes(`${toldHeader}\nAnswer in Turkish, always.`), told);
+    } finally {
+      remove();
+    }
+  });
 
   test("Approve All puts it in its yolo mode, and its words show", { timeout: 60000 }, async () => {
     const { id } = await begin([words("Hello from Antigravity.")]);

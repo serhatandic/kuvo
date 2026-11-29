@@ -57,6 +57,8 @@ pub struct Settings {
     usage_version: u32,
     /// Your time zone, once picked (`kuvo/settings/clock`).
     zone: Option<String>,
+    /// Your instructions for every session, as the setup keeps them.
+    instructions: String,
     /// Your own rule for what the agent does without asking, by kind (`when-<kind>`).
     when: BTreeMap<String, String>,
     /// Sections a test added to `kuvo/settings`: each one's line there, and its page.
@@ -290,6 +292,7 @@ impl Default for Settings {
             usage: json!({ "underTenPercent": true, "healthyToClose": false, "closeToRunningOut": true }),
             usage_version: 3,
             zone: None,
+            instructions: String::new(),
             when: BTreeMap::new(),
             more_sections: Vec::new(),
             activity_card: BTreeMap::new(),

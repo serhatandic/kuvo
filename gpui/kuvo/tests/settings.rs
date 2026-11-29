@@ -2335,6 +2335,34 @@ fn custom_auto_descriptions_draw_ordered_lists_and_new_list_form(cx: &mut TestAp
     assert!(shown(cx, "settings-form-name-field"));
 }
 
+/// Your instructions for every session are on the Agents topic, marked as the same on all your
+/// computers: written full width, and saved to the box as they're left.
+#[gpui::test]
+fn instructions_for_every_session_are_on_agents_for_all_your_computers(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-settings");
+    click(cx, "setting-agents");
+    assert_eq!(title(&workspace, cx).as_deref(), Some("Agents"));
+    assert!(shown(cx, "row-instructions-field") && shown(cx, "settings-shared"));
+    // Not again on a computer's tabs.
+    click(cx, "settings-computer-here");
+    click(cx, "settings-tab-agents");
+    assert!(!shown(cx, "row-instructions-field"));
+    click(cx, "setting-agents");
+    click(cx, "row-instructions-field");
+    cx.simulate_input("Answer in Turkish.");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("Use pnpm, never npm.");
+    assert!(bodies(&stand_in, "PATCH", "kuvo/settings/instructions").is_empty());
+    click(cx, "settings-title");
+    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/instructions");
+    assert_eq!(sent.len(), 1);
+    assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("instructions"), json!("Answer in Turkish.\nUse pnpm, never npm.")));
+    assert!(sent[0]["was"].as_str().is_some_and(|was| !was.is_empty()));
+    assert!(!shown(cx, "settings-problem"));
+}
+
 /// Git as the box describes it: no Save buttons; a field is saved as it's left (or on Return),
 /// with its row's revision, and leaving one unchanged sends nothing. The instructions are written
 /// full width under their group's heading, not titled again.

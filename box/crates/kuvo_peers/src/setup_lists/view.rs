@@ -1,6 +1,12 @@
 //! What this computer shows of the others' lists, merged.
 use super::*;
 
+/// What a computer says it reads of the setup's values: the analytics switch, and your
+/// instructions for every session.
+pub const SETUP_ANALYTICS: &str = "analytics";
+pub const SETUP_INSTRUCTIONS: &str = "instructions";
+const SETUP_VALUES: [&str; 2] = [SETUP_ANALYTICS, SETUP_INSTRUCTIONS];
+
 #[derive(Clone)]
 pub struct View {
     pub roster: Arc<Roster>,
@@ -211,6 +217,15 @@ impl View {
             .is_some_and(|features| features.iter().any(|name| name == feature))
     }
 
+    /// Whether a computer was heard saying what it answers, and `feature` wasn't in it.
+    pub fn lacks(&self, key: &ComputerKey, feature: &str) -> bool {
+        self.announced
+            .get(&encode(key))
+            .filter(|announcement| !announcement.features_cut)
+            .and_then(|announcement| announcement.features.as_ref())
+            .is_some_and(|features| !features.iter().any(|name| name == feature))
+    }
+
     pub fn announcing(&self, scope: RecordScope, id: &str) -> Vec<ComputerKey> {
         self.roster
             .members
@@ -330,6 +345,8 @@ impl View {
 
     pub(crate) fn features(&self) -> Vec<&'static str> {
         let mut features = crate::routes::FEATURES.to_vec();
+        // (The setup's values this release reads, so a computer keeps them from one that doesn't.)
+        features.extend(SETUP_VALUES);
         features.push("box.atWork");
         // (Edits held for a bot here are taken, its effort and its job's two fields too.)
         features.extend(["bots.held", "bots.effort", "bots.job-fields", "groups.seats"]);

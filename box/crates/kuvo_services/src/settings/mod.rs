@@ -41,6 +41,7 @@ pub const FEATURES: &[&str] = &["settings", "settings.vault", "auto.lists", "cla
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
     Clock,
+    Instructions,
     Conversations,
     Git,
     Worktrees,
@@ -57,8 +58,9 @@ enum Section {
 }
 
 impl Section {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::Clock,
+        Self::Instructions,
         Self::Conversations,
         Self::Permissions,
         Self::Browser,
@@ -77,6 +79,7 @@ impl Section {
     fn id(self) -> &'static str {
         match self {
             Self::Clock => "clock",
+            Self::Instructions => "instructions",
             Self::Conversations => "conversations",
             Self::Git => "git",
             Self::Worktrees => "worktrees",
@@ -128,6 +131,7 @@ impl Settings {
     fn watch_files(&self, section: Section, set: &mut FileSet) {
         let paths = match section {
             Section::Clock => vec![],
+            Section::Instructions => vec![kuvo_store::your_instructions::FILE],
             Section::Conversations => vec!["box/conversation-compaction.json"],
             Section::Git => vec![],
             Section::Permissions => vec!["box/approval.json", "box/sandbox.json"],
@@ -646,7 +650,7 @@ pub fn register(
             let mut changed = ctx.settings.changed.subscribe();
             let mut files = FileSet::new(ctx.settings.watches.clone());
             let mut peer = matches!(section, Section::Archived | Section::Computer | Section::CustomAuto | Section::Vault).then(|| ctx.settings.peers.clone());
-            let mut setup = matches!(section, Section::Clock | Section::Conversations | Section::Archived | Section::Computer | Section::Mcp).then(|| ctx.settings.setup.clone());
+            let mut setup = matches!(section, Section::Clock | Section::Instructions | Section::Conversations | Section::Archived | Section::Computer | Section::Mcp).then(|| ctx.settings.setup.clone());
             let mut sessions = matches!(section, Section::Archived | Section::Worktrees).then(|| ctx.settings.sessions.clone());
             let mut engine = matches!(section, Section::Agents | Section::Computer | Section::Worktrees | Section::Mcp | Section::CustomAuto).then(|| ctx.settings.engine.states());
             let mut agent = matches!(section, Section::CustomAuto | Section::Agents).then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();
