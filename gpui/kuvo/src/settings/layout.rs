@@ -1,0 +1,62 @@
+//! Where Settings draws each section (the user's pick, 2026-11-29): one sidebar of topics, this
+//! app's own, then your computers by name. A computer's page has tabs, each drawn from one or more
+//! of its box's sections (or what this app still draws itself for it). A box section that's the
+//! same on all your computers is drawn on a topic instead, marked so.
+
+use kuvo_ui::IconName;
+
+/// One of a computer's tabs: its id, its name, and the sections it's drawn from, in order.
+pub struct Tab {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub icon: IconName,
+    pub sections: &'static [&'static str],
+    /// What search finds it by besides its name and its sections'.
+    pub keywords: &'static str,
+}
+
+const fn tab(id: &'static str, title: &'static str, icon: IconName, sections: &'static [&'static str], keywords: &'static str) -> Tab {
+    Tab { id, title, icon, sections, keywords }
+}
+
+/// A computer's tabs, in order. A section a newer box describes that no tab names is drawn on
+/// Advanced, so nothing it says is lost.
+pub const TABS: &[Tab] = &[
+    tab("overview", "Overview", IconName::Computer, &["computer"], "running restart version devices connect macos allows helper"),
+    tab("accounts", "Accounts", IconName::User, &["accounts", "usage"], "sign in plan provider api key coding agents limits notices"),
+    tab("agents", "Agents", IconName::Bot, &["models", "conversations", "custom-auto", "agents", "mcp"], "default model subagents titles summarize mcp servers tools"),
+    tab("permissions", "Permissions", IconName::Shield, &["permissions"], "full access sandbox ask allow"),
+    tab("projects", "Projects", IconName::Folder, &["git", "worktrees"], "branch commit pull request worktree folder"),
+    tab("browser", "Browser", IconName::Globe, &["browser"], "search engine tabs sign-ins"),
+    tab("vault", "Vault", IconName::Hand, &["vault"], "keys passwords secrets"),
+    tab("storage", "Storage", IconName::Drive, &["storage"], "disk space copies budget"),
+    tab("advanced", "Advanced", IconName::Sliders, &[], ""),
+];
+
+/// The tab a computer opens on.
+pub const FIRST_TAB: &str = "overview";
+
+/// A computer's box sections drawn on one of the topics instead: the same on all your
+/// computers (the topic, then the section).
+pub const SHARED: &[(&str, &str)] = &[("general", "clock"), ("agents", "instructions")];
+
+/// A computer's box sections drawn elsewhere in the app, not in Settings: archived sessions are
+/// the sessions list's filter; skills are in Marketplace.
+pub const ELSEWHERE: &[&str] = &["archived", "skills"];
+
+/// The tab that draws `section` (a tab's own id is its own).
+pub fn tab_of(section: &str) -> &'static Tab {
+    TABS.iter()
+        .find(|tab| tab.id == section || tab.sections.contains(&section))
+        .unwrap_or(&TABS[TABS.len() - 1])
+}
+
+/// Whether `section` is drawn on one of the topics or elsewhere, rather than on a tab.
+pub fn off_tabs(section: &str) -> bool {
+    ELSEWHERE.contains(&section) || SHARED.iter().any(|(_, shared)| *shared == section)
+}
+
+/// The shared sections drawn on `topic`.
+pub fn shared_on(topic: &str) -> impl Iterator<Item = &'static str> + '_ {
+    SHARED.iter().filter(move |(on, _)| *on == topic).map(|(_, section)| *section)
+}

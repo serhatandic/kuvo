@@ -30,21 +30,17 @@ const fn listed(id: &'static str, title: &'static str, icon: IconName, group: &'
     Listed { id, title, icon, group, keywords }
 }
 
-/// Your settings: this app's own, on this device, kept (`crate::yours`) and drawn by the app.
-/// Adding one: `docs/your-settings-pages.md`.
+/// Settings' topics: this app's own, on this device, kept (`crate::yours`) and drawn by the app,
+/// with what's the same on all your computers drawn among them (`layout::SHARED`). Adding one:
+/// `docs/your-settings-pages.md`.
 pub const YOURS: &[Listed] = &[
-    listed("general", "General", IconName::Settings, "", "open files editor code text"),
+    listed("general", "General", IconName::Settings, "", "open files editor code text side panel start browser history terminal time zone clock wake-ups"),
     listed("appearance", "Appearance", IconName::Sun, "", "theme light dark system auto colours colors text size font bigger smaller larger zoom"),
     listed("notifications", "Notifications", IconName::Bell, "", "sound badge dock finished waits asks alerts"),
-    listed("shortcuts", "Keyboard Shortcuts", IconName::Return, "", "keys"),
-    listed("panel", "Side Panel", IconName::PanelRight, "", "browser history terminal files"),
-    listed("privacy", "Privacy", IconName::Info, "", "crash reports"),
-    listed("updates", "Updates", IconName::ArrowDown, "", "version beta check new release automatic download install sparkle"),
-];
-
-/// Yours that the desktop app hasn't yet: each opens a page saying so.
-pub const YOURS_LATER: &[Listed] = &[
-    listed("voice", "Voice", IconName::Mic, "", "microphone dictation speech"),
+    listed("shortcuts", "Keyboard", IconName::Grid, "", "keys shortcuts"),
+    listed("privacy", "Privacy", IconName::Eye, "", "crash reports anonymous usage analytics"),
+    listed("updates", "Updates", IconName::Refresh, "", "version beta check new release automatic download install sparkle"),
+    listed("agents", "Agents", IconName::Bot, "", "instructions every session rules"),
 ];
 
 /// A computer's sections the desktop app still draws itself, from routes it knows one by one.
@@ -54,19 +50,6 @@ pub const OWN: &[Listed] = &[
     listed("accounts", "Accounts", IconName::User, "Models", "sign in plan provider api key coding agents"),
     listed("models", "Models", IconName::Sparkle, "Models", "default model subagents titles"),
     listed("usage", "Usage", IconName::Clock, "Models", "limits notices almost out notifications"),
-];
-
-/// A computer's sections that are in neither its box's description nor this app yet: each opens
-/// a page saying so. One the box describes (by the same name) is drawn from the box instead.
-// BOX-NEEDED: move onto kuvo/settings (#741): each of these.
-pub const LATER: &[Listed] = &[
-    listed("mcp", "MCP Servers", IconName::Sliders, "Agents & Tools", ""),
-    listed("git", "Git", IconName::Branch, "Projects", ""),
-    listed("worktrees", "Worktrees", IconName::Folder, "Projects", ""),
-    listed("archived", "Archived Sessions", IconName::Archive, "System", ""),
-    listed("engine", "Engine", IconName::Computer, "System", ""),
-    listed("storage", "Storage", IconName::Drive, "System", ""),
-    listed("phone", "Phone", IconName::Message, "System", "pair iphone"),
 ];
 
 /// The icon a box names for a section (PROTOCOL.md: a set every client has); one this app
@@ -99,6 +82,8 @@ pub fn icon_named(name: &str) -> IconName {
 /// What a change asks of the box (or, for the theme, of this window).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
+    /// Anonymous usage on or off, for all your computers.
+    Analytics(bool),
     SignIn { side: Side, account: String, name: String, sheet_title: String },
     AddAgent { account: String, name: String, sheet_title: String },
     Install { account: String, name: String },
@@ -438,6 +423,8 @@ fn capitalized(words: &str) -> String {
 /// What your own settings' pages are drawn from: your settings now, and what this device has.
 pub struct YoursFacts<'a> {
     pub yours: &'a crate::yours::Yours,
+    /// The anonymous usage switch, as the window's computer has it.
+    pub analytics: &'a Reading<kuvo_box::settings::Analytics>,
     /// The editors on this Mac General offers.
     pub editors: &'a [crate::yours::editors::Editor],
     pub shortcuts: &'a [super::shortcuts::Shortcut],
@@ -471,7 +458,22 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
             let mut choices = vec![(default.to_owned(), None, Some(Act::Yours(Change::Editor(None))), picked.is_none())];
             choices.extend(facts.editors.iter().map(|editor| (editor.name.clone(), None, Some(Act::Yours(Change::Editor(Some(editor.id.clone())))), picked == Some(editor))));
             let editor = Row::new("row-editor", "Open code and text in", "From Files, for a file on this Mac.", Control::Menu { shown: Some(picked.map_or(default, |editor| &editor.name).to_owned()), choices });
-            vec![Block::Group("Files".into(), String::new(), vec![editor])]
+            use crate::yours::PanelStart;
+            let start = facts.yours.panel.starts_with;
+            let panel = Row::new(
+                "row-panel-start", "Side panel starts with", "When the side panel opens.",
+                Control::Menu {
+                    shown: Some(start.title().into()),
+                    choices: PanelStart::ALL.iter().map(|each| (each.title().into(), None, Some(Act::Yours(Change::PanelStart(*each))), *each == start)).collect(),
+                },
+            );
+            use crate::yours::SendWith;
+            let key = facts.yours.general.send_with;
+            let send = Row::new(
+                "row-send-with", "Send with", "The other one adds a line. ⇧Return adds one too.",
+                Control::Menu { shown: Some(key.title().into()), choices: SendWith::ALL.iter().map(|each| (each.title().into(), None, Some(Act::Yours(Change::SendWith(*each))), *each == key)).collect() },
+            );
+            vec![Block::Group("Writing".into(), String::new(), vec![send]), Block::Group("Opening".into(), String::new(), vec![editor, panel])]
         }
         "appearance" => {
             use crate::yours::{TextSize, Theme};
@@ -496,40 +498,57 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
                     choices: TextSize::ALL.iter().map(|size| (size.ui().label().to_owned(), None, Some(Act::Yours(Change::TextSize(*size))), *size == now.text_size)).collect(),
                 },
             );
-            vec![Block::Group(String::new(), String::new(), vec![theme, size])]
-        }
-        "panel" => {
-            use crate::yours::PanelStart;
-            let picked = facts.yours.panel.starts_with;
-            vec![Block::Group(String::new(), String::new(), vec![Row::new(
-                "row-panel-start", "Start each panel with", "When the side panel opens.",
-                Control::Menu {
-                    shown: Some(picked.title().into()),
-                    choices: PanelStart::ALL.iter().map(|start| (start.title().into(), None, Some(Act::Yours(Change::PanelStart(*start))), *start == picked)).collect(),
-                },
-            )])]
+            let dots = Row::new("row-dotted-background", "Dotted background", "The dotted sky behind a new session.", yours_switch(!now.plain_background, Change::DottedBackground));
+            vec![Block::Group(String::new(), String::new(), vec![theme, size, dots])]
         }
         "shortcuts" => shortcuts(facts),
+        // (Instructions for every session are drawn after, from your computers' setup.)
+        "agents" => vec![Block::Group("On each computer".into(), String::new(), vec![Row::new(
+            "row-agents-each", "Agent, model and thinking for new sessions", "Each computer has its own sign-ins, so each keeps its own: on its Agents tab.",
+            Control::Opens(Act::Section("agents".into())),
+        )])],
         "updates" => updates(facts),
         "privacy" => {
-            let mut rows = vec![
-                Row::new("row-share-usage", "Share anonymous usage", "Nothing is sent yet. This choice will apply when Kuvo adds anonymous usage reporting.", yours_switch(facts.yours.privacy.share_anonymous_usage, Change::ShareAnonymousUsage)),
+            let line = "Which parts of Kuvo are used and how often, from all your computers. Never what you write, your files or your names.";
+            let usage = match facts.analytics {
+                Reading::Ready(analytics) => {
+                    let why = match analytics.why.as_deref() {
+                        _ if analytics.sending || !analytics.enabled => None,
+                        Some("notShown") => Some("Nothing is sent until Kuvo has told you about it."),
+                        Some("doNotTrack") => Some("Nothing is sent: Do Not Track is set where Kuvo runs."),
+                        Some("ci") | Some("development") => Some("Nothing is sent from this build of Kuvo."),
+                        _ => None,
+                    };
+                    Row::new("row-share-usage", "Share anonymous usage", line, Control::Switch { on: analytics.enabled, act: Some(Act::Analytics(!analytics.enabled)) }).why(why.map(str::to_owned))
+                }
+                Reading::Failed(why) => Row::new("row-share-usage", "Share anonymous usage", line, Control::Switch { on: false, act: None }).why(Some(format!("It couldn’t be read: {why}"))),
+                _ => Row::new("row-share-usage", "Share anonymous usage", line, Control::Busy("Reading…".into())),
+            };
+            let rows = vec![
+                usage,
                 Row::new("row-privacy-policy", "Privacy", "What Kuvo keeps and shares.", Control::Buttons(vec![Push::new("Read", Act::Open("https://www.kuvo.run/code/docs/privacy/".into()))])),
             ];
-            for (id, title) in [("storage", "Storage"), ("browser", "Browser"), ("vault", "Vault")] {
-                rows.push(Row::new(format!("row-privacy-{id}"), title, "On the computer selected in Settings.", Control::Opens(Act::Section(id.into()))));
-            }
             vec![Block::Group(String::new(), String::new(), rows)]
         }
         "notifications" => {
+            use crate::yours::When;
+            use kuvo_box::notices::NoticeKind;
             let now = &facts.yours.notifications;
-            let rows = vec![
-                Row::new("row-notify-sessions", "Sessions", "When one finishes or asks you something, and bots’ and group chats’ news. Only while Kuvo isn’t in front.", yours_switch(now.sessions, Change::Sessions)),
+            let kind = |key: &str, title: &str, detail: &str, kind: NoticeKind| {
+                let picked = now.when(kind);
+                Row::new(key, title, detail, Control::Menu { shown: Some(picked.title().into()), choices: When::ALL.iter().map(|when| (when.title().into(), None, Some(Act::Yours(Change::Notify(kind, *when))), *when == picked)).collect() })
+            };
+            let kinds = vec![
+                kind("row-notify-finished", "A session finishes", "Or stops on an error.", NoticeKind::Finished),
+                kind("row-notify-needs-you", "A session needs you", "A question, or a permission to give.", NoticeKind::NeedsYou),
+                kind("row-notify-bots", "Bots and group chats", "A bot’s report, or news in a group chat.", NoticeKind::Bots),
+            ];
+            let how = vec![
                 Row::new("row-notify-sound", "Play a sound", "", yours_switch(now.sound, Change::Sound)),
                 Row::new("row-notify-dock", "Count on the Dock icon", "What waits for you, on all your computers.", yours_switch(now.dock, Change::Dock)),
                 Row::new("row-notify-system", "System notification settings", "How they look, or to allow them again.", Control::Buttons(vec![Push::new("Open", Act::Open(facts.notification_settings.to_owned()))])),
             ];
-            vec![Block::Group(String::new(), String::new(), rows)]
+            vec![Block::Group("Tell me when".into(), String::new(), kinds), Block::Group("How".into(), String::new(), how)]
         }
         _ => Vec::new(),
     };

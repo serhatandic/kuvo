@@ -20,92 +20,76 @@ use kuvo_ui::{
 
 use super::rows::{Act, Control, FlowDrawn, Layout, Leading, Meter, Part, Push, Row, Tone};
 use kuvo_box::settings_pages::{BadgeTone, FlowState};
-use super::{AddMachine, Drawn, Item, PAGE_WIDTH, Pick, SettingsView, Side, Standing, box_key, yours_key};
-use crate::areas::{Reading, computer_line};
+use super::{AddMachine, Item, PAGE_WIDTH, Pick, SettingsView, Side, box_key, yours_key};
+use crate::areas::Reading;
 use crate::time;
 
-/// How wide the computer picker and its menu are: the sidebar's, inside its padding.
-const PICKER_WIDTH: f32 = crate::sidebar::WIDTH - 24.;
 
 impl SettingsView {
-    /// The sidebar of the side shown: whose settings these are (a computer's is its picker), the
-    /// search, the sections it finds, what it finds on the other side, and the row to the other.
+    /// The sidebar: the search, this app's topics, then your computers by name, each with how
+    /// it's reached; under them, Add a Machine…. While searching, only what it finds, and the
+    /// computer shown's tabs that have something.
     pub fn sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(draft) = self.draft.clone() {
-            return self.draft_sidebar(draft, cx);
-        }
         let c = cx.theme().colors.clone();
-        let side = self.side();
-        let found = self.sections_found(side);
-        let open = self.section().to_owned();
-        let away = side == Side::Computer && self.standing != Standing::Reached;
+        let searching = self.is_searching();
+        let open = (self.side() == Side::Yours).then(|| self.section().to_owned());
         let mut rows: Vec<AnyElement> = Vec::new();
-        let mut group = String::new();
-        // What isn't in the desktop app yet is one row, which opens its short list (open too
-        // while one of them is shown, or a search finds one).
-        let later = found.iter().filter(|entry| entry.drawn == Drawn::Later).count();
-        let listed = self.later_open() || self.is_searching() || found.iter().any(|entry| entry.drawn == Drawn::Later && entry.id == open);
-        for entry in &found {
-            if entry.drawn == Drawn::Later && entry.group != group {
-                group = entry.group.clone();
-                let fold = NavRow::new("settings-later-row", super::LATER)
-                    .muted(true)
-                    .trailing(div().flex().items_center().gap(space::S2).child(div().text_role(TextRole::Meta).text_color(c.text_faint).child(later.to_string())).child(Icon::new(if listed { IconName::ChevronDown } else { IconName::ChevronRight }).color(c.icon)))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_later(cx)));
-                rows.push(div().debug_selector(|| "settings-later".into()).pt(space::S3).pb(space::S0_5).child(fold).into_any_element());
-            }
-            if entry.drawn == Drawn::Later && !listed {
-                continue;
-            }
-            // A computer's sections under their headings (General, first, has none of its own).
-            if entry.group != group {
-                group = entry.group.clone();
-                if !group.is_empty() && group != "General" {
-                    rows.push(SectionHeader::new(SharedString::from(format!("settings-group-{group}")), group.clone()).into_any_element());
-                }
-            }
+        let nav = |selector: String, row: NavRow, open: bool| -> AnyElement {
+            // The open one under the theme's own selected wash (not a raised card, #723).
+            div().debug_selector(move || selector).pb(space::S0_5).child(div().rounded(radius::NAV).when(open, |d| d.bg(c.selected)).child(row)).into_any_element()
+        };
+        for entry in self.sections_found(Side::Yours) {
             let selector = format!("setting-{}", entry.id);
-            let place = if side == Side::Yours { yours_key(&entry.id) } else { box_key(self.computer_key().unwrap_or_default(), &entry.id) };
-            let row = NavRow::new(SharedString::from(selector.clone()), entry.title.clone()).icon(entry.icon).muted(entry.drawn == Drawn::Later && entry.id != open).on_click(cx.listener(move |_, _, _, cx| {
+            let place = yours_key(&entry.id);
+            let row = NavRow::new(SharedString::from(selector.clone()), entry.title.clone()).icon(entry.icon).on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(Pick { place: place.clone(), record: true });
             }));
-            // The open section under the theme's own selected wash (not a raised card, #723).
-            let washed = div().rounded(radius::NAV).when(entry.id == open, |d| d.bg(c.selected)).child(row);
-            rows.push(div().debug_selector(move || selector).pb(space::S0_5).child(washed).into_any_element());
+            rows.push(nav(selector, row, open.as_deref() == Some(entry.id.as_str())));
         }
-        // What the search finds on the other side, so typing in the wrong one still gets there.
-        let hits = self.hits();
-        let name = self.computer_name();
-        if !hits.is_empty() {
-            let heading = if side == Side::Yours { format!("Computer · {name}") } else { "Your settings".to_owned() };
-            rows.push(SectionHeader::new("settings-other-side", heading).into_any_element());
-            for (ix, hit) in hits.into_iter().enumerate() {
-                let selector = format!("settings-hit-{ix}");
-                let place = hit.place.clone();
-                let row = NavRow::new(SharedString::from(selector.clone()), hit.title).icon(hit.icon).trailing(Icon::new(IconName::ArrowRight).color(c.icon)).on_click(cx.listener(move |this, _, _, cx| this.act(Act::Go(place.clone()), cx)));
-                rows.push(div().debug_selector(move || selector).pb(space::S0_5).child(row).into_any_element());
+        // Your computers, each once; while searching, the last one shown, with the tabs the search
+        // finds on it.
+        let last = self.computer_key().map(str::to_owned);
+        let shown = (self.side() == Side::Computer).then(|| last.clone());
+        let found_tabs = if searching { self.sections_found(Side::Computer) } else { Vec::new() };
+        let is_last = |computer: &kuvo_box::areas::Computer| if computer.here { last.is_none() } else { last.as_deref() == Some(computer.key.as_str()) };
+        let computers: Vec<_> = self.listed_computers().into_iter().filter(|computer| !searching || is_last(computer) && !found_tabs.is_empty()).collect();
+        if !computers.is_empty() {
+            rows.push(div().pt(space::S2).child(SectionHeader::new("settings-computers", "Computers")).into_any_element());
+        }
+        let here = self.this_box().to_owned();
+        for computer in computers {
+            let key = (!computer.here).then(|| computer.key.clone());
+            let is_shown = shown.as_ref() == Some(&key);
+            let reached = computer.here || computer.reach == "connected" && !computer.is_older();
+            let name = if computer.here { here.clone() } else { computer.name.clone() };
+            let selector = format!("settings-computer-{}", if computer.here { "here" } else { computer.key.as_str() });
+            let place = box_key(key.as_deref().unwrap_or_default(), "");
+            let dot = div().debug_selector({ let selector = selector.clone(); move || format!("{selector}-dot") }).size(px(7.)).rounded(radius::PILL).bg(if reached { c.success } else { c.text_faint });
+            let row = NavRow::new(SharedString::from(selector.clone()), name)
+                .icon(if computer.is_mac() { IconName::Computer } else { IconName::Terminal })
+                .muted(!reached)
+                .trailing(div().flex().items_center().gap(space::S2).when(!reached, |d| d.child(div().text_role(TextRole::Meta).text_color(c.text_faint).child("away"))).child(dot))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(Pick { place: place.clone(), record: true })));
+            rows.push(nav(selector, row, is_shown && !searching));
+            for tab in found_tabs.iter().filter(|_| searching && is_last(&computer)) {
+                let selector = format!("settings-found-{}", tab.id);
+                let place = box_key(key.as_deref().unwrap_or_default(), &tab.id);
+                let row = NavRow::new(SharedString::from(selector.clone()), tab.title.clone()).icon(tab.icon).on_click(cx.listener(move |_, _, _, cx| cx.emit(Pick { place: place.clone(), record: true })));
+                rows.push(div().pl(space::S4).child(nav(selector, row, is_shown && self.section() == tab.id)).into_any_element());
             }
         }
+        if !searching {
+            let add = NavRow::new("settings-add-machine", "Add a Machine…").icon(IconName::Plus).muted(true).on_click(cx.listener(|_, _, _, cx| cx.emit(AddMachine)));
+            rows.push(div().debug_selector(|| "settings-add-machine".into()).child(add).into_any_element());
+        }
         let quiet = |words: String| div().px(space::S2).pt(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child(words).into_any_element();
-        if rows.is_empty() && self.is_searching() {
+        if searching && rows.is_empty() {
             rows.push(quiet("No settings match.".into()));
         }
         if let Some(why) = self.sections_problem() {
-            rows.push(div().debug_selector(|| "settings-sections-problem".into()).child(quiet(format!("{name}’s other settings couldn’t be read: {why}"))).into_any_element());
+            let name = self.computer_name();
+            rows.push(div().debug_selector(|| "settings-sections-problem".into()).child(quiet(format!("{name}’s settings couldn’t be read: {why}"))).into_any_element());
         }
-        let title: AnyElement = match side {
-            Side::Yours => div().debug_selector(|| "settings-yours-title".into()).pl(space::S1).h(px(36.)).flex().items_center().text_role(TextRole::PaneTitle).text_color(c.text).child("Your settings").into_any_element(),
-            Side::Computer => self.picker(cx),
-        };
-        let foot = match side {
-            Side::Yours => NavRow::new("settings-foot-row", "Computer settings").icon(IconName::Computer).trailing(
-                div().flex().items_center().gap(space::S2).child(div().max_w(px(88.)).truncate().text_role(TextRole::Meta).text_color(c.text_faint).child(name.clone())).child(Icon::new(IconName::ChevronRight).color(c.icon)),
-            ),
-            // (Under Computers, back to the computer's page.)
-            Side::Computer if self.of_computers() => NavRow::new("settings-foot-row", name.clone()).icon(IconName::ChevronLeft),
-            Side::Computer => NavRow::new("settings-foot-row", "Your settings").icon(IconName::User).trailing(Icon::new(IconName::ChevronRight).color(c.icon)),
-        }
-        .on_click(cx.listener(|this, _, _, cx| this.switch_side(cx)));
         div()
             .id("settings-sidebar")
             .relative()
@@ -113,8 +97,9 @@ impl SettingsView {
             .flex()
             .flex_col()
             .child(
-                div().flex_none().px(space::S3).pt(space::S3).pb(space::S3).flex().flex_col().gap(space::S2).child(title).when(!away, |d| {
-                    d.child(
+                div().flex_none().px(space::S3).pt(space::S3).pb(space::S3).flex().flex_col().gap(space::S2)
+                    .child(div().debug_selector(|| "settings-yours-title".into()).pl(space::S1).h(px(36.)).flex().items_center().text_role(TextRole::PaneTitle).text_color(c.text).child("Settings"))
+                    .child(
                         div()
                             .debug_selector(|| "settings-search".into())
                             .flex()
@@ -129,75 +114,12 @@ impl SettingsView {
                             .border_color(c.border)
                             .child(Icon::new(IconName::Search).color(c.icon))
                             .child(div().flex_1().min_w_0().child(self.search.clone())),
-                    )
-                }),
+                    ),
             )
             .child(div().id("settings-sections").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.sections_scroll).px(space::S2).pb(space::S4).children(rows))
-            .child(div().flex_none().border_t_1().border_color(c.border).px(space::S2).py(space::S2).child(div().debug_selector(|| "settings-foot".into()).child(foot)))
             // A sign-in or a confirm open: the sidebar waits under the same dimming as the page.
             .when(self.sign_in.is_some() || self.confirm.is_some() || self.folder_picker.is_some() || self.rename_account.is_some(), |d| d.child(div().id("settings-sidebar-dim").debug_selector(|| "settings-sidebar-dim".into()).absolute().inset_0().bg(dim(cx)).occlude()))
             .into_any_element()
-    }
-
-    /// A computer's sidebar is titled with its picker: the computer whose settings these are,
-    /// which opens your computers (one that isn't reached quieter, still picked) and Add a Machine….
-    fn picker(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let (name, kind) = (self.computer_name(), self.computer_kind());
-        let trigger = div()
-            .id("settings-computer")
-            .debug_selector(|| "settings-computer".into())
-            .w_full()
-            .h(px(36.))
-            .px(space::S2)
-            .flex()
-            .items_center()
-            .gap(space::S2)
-            .rounded(radius::NAV)
-            .cursor_pointer()
-            .hover(|d| d.bg(c.hover))
-            .child(Icon::new(IconName::Computer).color(c.icon))
-            .child(div().flex_1().min_w_0().truncate().text_role(TextRole::PaneTitle).text_color(c.text).child(name))
-            .when(!kind.is_empty(), |d| d.child(div().debug_selector(|| "settings-computer-kind".into()).flex_none().text_ui(TypeSize::Small).text_color(c.text_faint).child(kind)))
-            .child(Icon::new(IconName::ChevronDown).color(c.icon))
-            .into_any_element();
-        let build = self.picker_menu(cx);
-        PopoverMenu::new("settings-computer-menu", trigger, move |_, cx| build(cx)).fill().with_handle(self.picker.clone()).into_any_element()
-    }
-
-    /// What makes the picker's menu, from your computers as they're listed now.
-    fn picker_menu(&self, cx: &mut Context<Self>) -> impl Fn(&mut App) -> gpui::Entity<Menu> + 'static {
-        let computers = self.listed_computers();
-        let shown = self.computer_key().map(str::to_owned);
-        let here = self.this_box().to_owned();
-        let this = cx.entity().downgrade();
-        move |cx| {
-            let (computers, shown, this, here) = (computers.clone(), shown.clone(), this.clone(), here.clone());
-            cx.new(|cx| {
-                let mut menu = Menu::new(cx).width(px(PICKER_WIDTH)).header("Settings Of");
-                for computer in computers {
-                    let checked = if computer.here { shown.is_none() } else { shown.as_deref() == Some(computer.key.as_str()) };
-                    let key = (!computer.here).then(|| computer.key.clone());
-                    let this = this.clone();
-                    let reached = computer.here || computer.reach == "connected" && !computer.is_older();
-                    // (The window's own by the name the title bar gives it.)
-                    let (name, line) = if computer.here { (here.clone(), "This window’s".to_owned()) } else { (computer.name.clone(), computer_line(&computer)) };
-                    menu = menu.entry(MenuEntry::new(name).icon(if computer.is_mac() { IconName::Computer } else { IconName::Terminal }).detail(line).checked(checked).muted(!reached).on_select(move |_, cx| {
-                        this.update(cx, |this, cx| this.pick_computer(key.clone(), cx)).ok();
-                    }));
-                }
-                let this = this.clone();
-                menu.separator().entry(MenuEntry::new("Add a Machine…").icon(IconName::Plus).on_select(move |_, cx| {
-                    this.update(cx, |_, cx| cx.emit(AddMachine)).ok();
-                }))
-            })
-        }
-    }
-
-    /// Opens the picker (for the shots, which press nothing).
-    pub fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let menu = self.picker_menu(cx)(cx);
-        self.picker.open(menu, window, cx);
     }
 
     /// The timestamp or manual refresh status shown beside the refresh button.
@@ -210,13 +132,13 @@ impl SettingsView {
                 .child(Button::new("open-insights", "Open Insights").icon(IconName::Chart).ghost()
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::area::ShowUsage), cx)))
                 .into_any_element(),
-            Item::Group { label, words } => div()
+            Item::Group { label, words, shared } => div()
                 .pt(space::S6)
                 .pb(space::S2)
                 .flex()
                 .flex_col()
                 .gap(space::S1)
-                .when(!label.is_empty(), |d| d.child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(label)))
+                .when(!label.is_empty() || shared, |d| d.child(div().flex().items_center().justify_between().gap(space::S3).child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(label)).when(shared, |d| d.child(shared_mark(cx)))))
                 .when(!words.is_empty(), |d| d.child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words)))
                 .into_any_element(),
             Item::Row { row, first, last } => self.row(*row, first, last, cx),
@@ -751,7 +673,7 @@ impl SettingsView {
 }
 
 /// The colours a whole's parts are drawn in, in order: the last a neutral grey, for what's left.
-pub(super) fn part_color(ix: usize, count: usize, cx: &App) -> Hsla {
+fn part_color(ix: usize, count: usize, cx: &App) -> Hsla {
     let c = &cx.theme().colors;
     let dark = cx.theme().appearance.is_dark();
     if ix + 1 == count && count > 1 {
@@ -898,9 +820,6 @@ fn windows(key: &str, meters: &[Meter], now: f64, cx: &App) -> AnyElement {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(draft) = self.draft.clone() {
-            return div().id("settings-draft").size_full().child(self.draft_page(draft, cx));
-        }
         let c = cx.theme().colors.clone();
         // The window's own box held for its update: its settings wait under the window's notice.
         if self.side() == Side::Computer && self.computer_key().is_none() && self.home.gate().is_held() {
@@ -915,6 +834,10 @@ impl Render for SettingsView {
         self.hear_blurs(window, cx);
         let loading = self.items.iter().all(|item| matches!(item, Item::Title(_) | Item::End | Item::Note { busy: true, .. }))
             .then(|| self.items.iter().find_map(|item| match item { Item::Note { words, busy: true, .. } => Some(words.clone()), _ => None })).flatten();
+        let head = self.head.clone().map(|head| {
+            let computer = self.computer_key().map(str::to_owned);
+            div().flex_none().flex().justify_center().px(space::S8).child(div().w_full().max_w(px(PAGE_WIDTH)).child(computer_head(head, computer, cx)))
+        });
         let page = match loading {
             Some(words) => div().size_full().flex().items_center().justify_center().child(kuvo_ui::small::LoadingLabel::new("page-loading", words)).into_any_element(),
             None => list(self.list.clone(), cx.processor(move |this, ix, _, cx| this.item(ix, cx))).size_full().into_any_element(),
@@ -1115,7 +1038,7 @@ impl Render for SettingsView {
             .relative()
             .size_full()
             .bg(c.sidebar)
-            .child(div().size_full().flex().flex_col().children(problem).child(div().flex_1().min_h_0().child(page)))
+            .child(div().size_full().flex().flex_col().children(problem).children(head).child(div().flex_1().min_h_0().child(page)))
             .children(confirm)
             .children(rename)
             .children(sign_in)
@@ -1188,5 +1111,64 @@ fn sheet_keyed(content: AnyElement, id: impl Into<gpui::ElementId>, cx: &App) ->
         .bg(dim)
         .occlude()
         .child(div().id((id.into(), "settings-sheet-content")).child(content).animate_in(Direction::FromTop, true))
+        .into_any_element()
+}
+
+/// A computer's page head: its name and what it is, then its tabs along the top.
+fn computer_head(head: super::Head, computer: Option<String>, cx: &mut Context<SettingsView>) -> AnyElement {
+    let c = cx.theme().colors.clone();
+    let super::Head { name, kind, tabs, open } = head;
+    let tabs = tabs.into_iter().map(|(id, title)| {
+        let chosen = id == open;
+        let selector = format!("settings-tab-{id}");
+        let place = box_key(computer.as_deref().unwrap_or_default(), &id);
+        div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .px(space::S2)
+            .pb(space::S2)
+            .mb(px(-1.))
+            .cursor_pointer()
+            .text_ui(TypeSize::Small)
+            .border_b_2()
+            .when(chosen, |d| d.border_color(c.text).text_color(c.text).medium())
+            .when(!chosen, |d| d.border_color(gpui::transparent_black()).text_color(c.text_muted).hover(|d| d.text_color(c.text)))
+            .child(title)
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(Pick { place: place.clone(), record: true })))
+    });
+    div()
+        .debug_selector(|| "settings-title".into())
+        .pt(space::S8)
+        .flex()
+        .flex_col()
+        .gap(space::S4)
+        .child(
+            div().flex().items_baseline().gap(space::S2)
+                .child(div().text_ui(TypeSize::Title).medium().text_color(c.text).child(name))
+                .when(!kind.is_empty(), |d| d.child(div().debug_selector(|| "settings-computer-kind".into()).text_ui(TypeSize::Body).text_color(c.text_faint).child(format!("· {kind}")))),
+        )
+        .child(div().debug_selector(|| "settings-tabs".into()).flex().flex_wrap().gap(space::S1).border_b_1().border_color(c.border).children(tabs))
+        .into_any_element()
+}
+
+/// The mark on what's the same on all your computers.
+fn shared_mark(cx: &App) -> AnyElement {
+    let c = &cx.theme().colors;
+    div()
+        .debug_selector(|| "settings-shared".into())
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(space::S1_5)
+        .h(px(24.))
+        .px(px(10.))
+        .rounded(radius::PILL)
+        .border_1()
+        .border_color(c.border)
+        .bg(c.card)
+        .text_ui(TypeSize::Caption)
+        .text_color(c.text_muted)
+        .child(Icon::new(IconName::Globe).size(IconSize::Indicator).color(c.icon))
+        .child("All your computers")
         .into_any_element()
 }
