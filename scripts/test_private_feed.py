@@ -1,0 +1,125 @@
+"""scripts/private-feed.sh prune: the feed keeps its newest builds, and never deletes a pack a build
+it keeps still names. A Rust release names the TypeScript bridge's pack, an earlier version's
+(box-0.8.0-beta.49.tar.gz in beta.52): when beta.49's own build fell off the feed, its pack went
+with it, and every computer taking beta.52 found its bridge gone.
+
+Each test has a feed folder of its own (PRIVATE_FEED_TEST), and builds put in it as `build` leaves
+them: the disk image, every pack the build's boxes.json names, and that manifest kept beside the
+feed (root/builds/<version>.json). A test feed keeps one build unless PRIVATE_FEED_KEEP says."""
+import base64
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+FEED = str(Path(__file__).with_name("private-feed.sh"))
+NODE = os.environ.get("NODE") or shutil.which("node") or sys.exit("test_private_feed.py needs Node: on the PATH, or NODE.")
+BASE = "http://127.0.0.1:8791"
+TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-musl",
+           "aarch64-unknown-linux-musl", "x86_64-pc-windows-gnullvm"]
+
+
+def envelope(manifest):
+    # (prune only reads the names; the signature is never checked there.)
+    return {"manifest": base64.b64encode(json.dumps(manifest).encode()).decode(), "signature": "", "key": ""}
+
+
+def pack(name):
+    return {"url": f"{BASE}/{name}", "sha256": "0" * 64}
+
+
+class Feed:
+    def __init__(self, test):
+        self.folder = Path(tempfile.mkdtemp(prefix="kuvo-private-feed-prune."))
+        test.addCleanup(subprocess.run, ["rm", "-rf", str(self.folder)], check=True)
+        self.feed = self.folder / "root/feed"
+        self.feed.mkdir(parents=True)
+        self.builds = self.folder / "root/builds"
+
+    def put(self, name, text="pack"):
+        (self.feed / name).write_text(text)
+
+    def build(self, version, manifest, recorded=True):
+        """A build as `build` leaves it: its image, its packs, boxes.json naming them."""
+        self.put(f"Kuvo-{version}.dmg", "image")
+        names = [manifest["pack"]["url"]] + [p["url"] for p in manifest.get("packs", {}).values()]
+        if "bridge" in manifest:
+            bridge = json.loads(base64.b64decode(json.loads(manifest["bridge"])["manifest"]))
+            names.append(bridge["pack"]["url"])
+        for url in names:
+            self.put(url.rsplit("/", 1)[1])
+        text = json.dumps(envelope(manifest))
+        (self.feed / "boxes.json").write_text(text)
+        if recorded:
+            self.builds.mkdir(exist_ok=True)
+            (self.builds / f"{version}.json").write_text(text)
+
+    def prune(self, keep=1):
+        environment = {k: v for k, v in os.environ.items() if not k.startswith("PRIVATE_FEED")}
+        environment.update(PRIVATE_FEED_TEST=str(self.folder), PRIVATE_FEED_KEEP=str(keep), NODE=NODE)
+        return subprocess.run([FEED, "prune"], env=environment, capture_output=True, text=True, check=True).stdout
+
+    def files(self):
+        return sorted(path.name for path in self.feed.iterdir())
+
+
+def typescript(version):
+    return {"version": version, "pack": pack(f"box-{version}.tar.gz")}
+
+
+def rust(version, bridge):
+    return {
+        "version": version, "launch": "rust", "pack": pack(f"box-{version}.tar.gz"),
+        "packs": {target: pack(f"box-{version}-{target}.tar.gz") for target in TARGETS},
+        "bridge": json.dumps(envelope(typescript(bridge))),
+    }
+
+
+def rust_files(version, bridge):
+    return [f"Kuvo-{version}.dmg", f"box-{bridge}.tar.gz", f"box-{version}.tar.gz"] + \
+        [f"box-{version}-{target}.tar.gz" for target in TARGETS]
+
+
+class Prune(unittest.TestCase):
+    def test_a_bridge_named_by_a_kept_build_stays_when_its_own_build_goes(self):
+        feed = Feed(self)
+        feed.build("0.8.0-beta.49", typescript("0.8.0-beta.49"))
+        feed.build("0.8.0-beta.52", rust("0.8.0-beta.52", "0.8.0-beta.49"))
+        said = feed.prune()
+        self.assertIn("Removed 0.8.0-beta.49", said)
+        self.assertEqual(feed.files(), sorted(["boxes.json"] + rust_files("0.8.0-beta.52", "0.8.0-beta.49")))
+        # (The build gone, its manifest goes with it.)
+        self.assertEqual(sorted(p.name for p in feed.builds.iterdir()), ["0.8.0-beta.52.json"])
+
+    def test_a_pack_no_kept_build_names_goes(self):
+        feed = Feed(self)
+        feed.build("0.8.0-beta.49", typescript("0.8.0-beta.49"))
+        feed.build("0.8.0-beta.52", rust("0.8.0-beta.52", "0.8.0-beta.49"))
+        feed.build("0.8.0-beta.53", rust("0.8.0-beta.53", "0.8.0-beta.50"))
+        feed.prune()
+        self.assertEqual(feed.files(), sorted(["boxes.json"] + rust_files("0.8.0-beta.53", "0.8.0-beta.50")))
+
+    def test_the_newest_build_is_known_by_the_feeds_own_manifest(self):
+        feed = Feed(self)
+        feed.build("0.8.0-beta.52", rust("0.8.0-beta.52", "0.8.0-beta.49"), recorded=False)
+        feed.build("0.8.0-beta.53", rust("0.8.0-beta.53", "0.8.0-beta.49"), recorded=False)
+        feed.prune()
+        self.assertEqual(feed.files(), sorted(["boxes.json"] + rust_files("0.8.0-beta.53", "0.8.0-beta.49")))
+
+    def test_a_kept_build_whose_manifest_is_unknown_keeps_every_pack(self):
+        # The user's feed when this came: beta.51 to beta.53 put there before builds were recorded.
+        feed = Feed(self)
+        for version in ["0.8.0-beta.51", "0.8.0-beta.52", "0.8.0-beta.53"]:
+            feed.build(version, rust(version, "0.8.0-beta.49"), recorded=False)
+        before = feed.files()
+        said = feed.prune(keep=2)
+        self.assertEqual(feed.files(), [name for name in before if name != "Kuvo-0.8.0-beta.51.dmg"])
+        self.assertIn("kept every pack", said)
+
+
+if __name__ == "__main__":
+    unittest.main()
