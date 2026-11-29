@@ -233,6 +233,40 @@ describe("Kuvo Code's tools for Claude Code", { skip: boxBinary().typescript ? "
   });
 });
 
+// A released box's launcher exports the engine's tools setting (`kuvo-link.js engine-config tools`),
+// which starts Kuvo Code's browser program through `sh -c`: the resident still serves Kuvo Code's
+// tools itself, and Claude Code reaches them.
+const releasedTools = JSON.stringify({ mcp: { servers: { "kuvo-browser": { codemode: false, command: ["sh", "-c",
+  'K="$HOME/.kuvo-code"; E="$K/engine/2.2.6/opencode"; KUVO_HOME="$K" BUN_BE_BUN=1 exec "$E" --config=/dev/null --no-env-file "$HOME/.kuvo-code/bin/kuvo-browser.js" mcp'] } } } });
+
+describe("Kuvo Code's tools for Claude Code, as a released box starts", { skip: boxBinary().typescript ? "The reference bridge runs without its link's tools relay here." : skip }, () => {
+  const box = resident({ env: { OPENCODE_CONFIG_CONTENT: releasedTools } });
+
+  test("with the released engine settings, Claude Code's Kuvo Code tools answer", async () => {
+    const { id } = await box.begin([...streams("$UUID", [{ type: "text", text: "Hi." }]), result(["$UUID"])]);
+    await box.claude.idles(id);
+    const told = box.claude.heard().filter(line => line.type === "control_request" && line.request?.subtype === "mcp_set_servers");
+    assert.equal(told.length, 1, "Never told its servers.");
+    const tools = told[0].request.servers["kuvo-browser"];
+    assert.ok(tools?.env?.KUVO_TOOL_RELAY && tools.env.KUVO_TOOL_RELAY_KEY,
+      `Not the relay's: ${JSON.stringify({ command: tools?.command, args: tools?.args })}`);
+    const call = async (body, session) => {
+      const answer = await fetch(tools.env.KUVO_TOOL_RELAY, { method: "POST", body: JSON.stringify(body), headers: {
+        "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: tools.env.KUVO_TOOL_RELAY_KEY,
+        ...(session ? { "Mcp-Session-Id": session } : {}),
+      } });
+      const text = await answer.text();
+      assert.equal(answer.status, 200, text);
+      const json = JSON.parse(text.startsWith("{") ? text : text.split("\n").find(line => line.startsWith("data:")).slice(5));
+      return { json, session: answer.headers.get("mcp-session-id") ?? session };
+    };
+    const opened = await call({ jsonrpc: "2.0", id: 1, method: "initialize",
+      params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "conformance", version: "1" } } });
+    const listed = await call({ jsonrpc: "2.0", id: 2, method: "tools/list" }, opened.session);
+    assert.ok((listed.json.result?.tools ?? []).some(tool => tool.name === "start_session"), JSON.stringify(listed.json).slice(0, 400));
+  });
+});
+
 describe("summarizing on its own, as the conversation fills up", { skip }, () => {
   const box = resident();
   // What Claude Code 2.1.319 sends as it summarizes by itself partway through a turn.
