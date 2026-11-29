@@ -54,6 +54,18 @@ pub fn removing(number: usize, text: &str) -> String {
     text
 }
 
+/// `text` with a picture come in at `number`: its names from `number` on a number up, as they are
+/// once it's among them.
+pub fn inserting(number: usize, text: &str) -> String {
+    let mut text = text.to_owned();
+    for (range, found) in find(&text).into_iter().rev() {
+        if found >= number {
+            text.replace_range(range, &name(found + 1));
+        }
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -65,6 +77,7 @@ mod tests {
         assert_eq!(removing(2, text), "Compare [Image 1] with and [Image 2]");
         assert_eq!(removing(3, text), "Compare [Image 1] with [Image 2] and");
         assert!(find("[Image 0] [Image x] [Image 12").is_empty());
+        assert_eq!(inserting(2, text), "Compare [Image 1] with [Image 3] and [Image 4]");
         assert_eq!(shown(1).len(), name(1).len());
         assert_eq!(shown(12).len(), name(12).len());
     }

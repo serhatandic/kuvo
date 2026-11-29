@@ -524,15 +524,21 @@ impl TextField {
         cx.notify();
     }
 
-    /// Replaces the text by its owner's hand (names renumbered), as one undo step, the caret kept
-    /// where it was (as near as the new text allows).
+    /// Replaces the text by its owner's hand (pictures' names renumbered as one goes), the caret
+    /// kept where it was among the words around it, never inside a chip. Like `set_text`, it
+    /// isn't undone (undo would bring back a name for a picture that's gone).
     pub fn rewrite(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         let text = self.normalize(&text.into());
         if text == self.content {
             return;
         }
-        self.push_undo();
-        self.redo.clear();
+        // What's the same at the start and the end: a caret in either keeps its place in it.
+        let prefix = self.content.bytes().zip(text.bytes()).take_while(|(a, b)| a == b).count();
+        let room = self.content.len().min(text.len()) - prefix;
+        let suffix = self.content.bytes().rev().zip(text.bytes().rev()).take(room).take_while(|(a, b)| a == b).count();
+        let (old, new) = (self.content.len(), text.len());
+        let place = |at: usize| if at <= prefix { at } else if at >= old - suffix { at + new - old } else { prefix };
+        let (start, end) = (place(self.selection.start), place(self.selection.end));
         self.content = text;
         let clamp = |mut ix: usize, content: &str| {
             ix = ix.min(content.len());
@@ -541,8 +547,13 @@ impl TextField {
             }
             ix
         };
-        self.selection = clamp(self.selection.start, &self.content)..clamp(self.selection.end, &self.content);
+        self.selection = clamp(start, &self.content)..clamp(end, &self.content);
+        if let Some(atom) = self.atoms().into_iter().find(|atom| self.selection.start > atom.range.start && self.selection.start < atom.range.end) {
+            self.selection = atom.range.start..atom.range.start;
+        }
         self.marked = None;
+        self.undo.clear();
+        self.redo.clear();
         self.last_edit = EditKind::Other;
         cx.emit(TextFieldEvent::Changed);
         cx.notify();
@@ -891,6 +902,9 @@ impl TextField {
         self.reveal_caret = true;
         cx.emit(TextFieldEvent::Changed);
         if !removed.is_empty() {
+            // (What a chip stood for goes with it: undo would bring back a name for nothing.)
+            self.undo.clear();
+            self.redo.clear();
             cx.emit(AtomsRemoved(removed));
         }
         cx.notify();

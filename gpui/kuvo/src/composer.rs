@@ -200,6 +200,8 @@ impl Outgoing {
 /// it joins the message as a quote (`commit_reply`). Pictures pasted or dropped in it go with the
 /// message, named in the reply as the composer's own are.
 struct Reply {
+    /// Which reply it is: a picture still being kept for one that's gone goes with the message.
+    id: u64,
     text: String,
     field: Entity<TextField>,
     /// Its pictures and files, after the composer's own (`attached`) in the pictures' numbering.
@@ -324,8 +326,9 @@ pub struct Composer {
     /// What you're replying to (a message, or a part of one), ahead of your words as it's sent,
     /// each with your reply to it, shown as a chip over the field.
     quotes: Vec<Quote>,
-    /// A reply being written in its box beside what it quotes.
+    /// A reply being written in its box beside what it quotes, and how many were opened.
     reply: Option<Reply>,
+    replies: u64,
     /// How many pictures are named in the words: their names are drawn as chips up to it.
     named_pictures: Rc<std::cell::Cell<usize>>,
     /// The keyboard to come back to the field as it's next drawn (a reply added from its box).
@@ -501,6 +504,7 @@ impl Composer {
             attached: Vec::new(),
             quotes: Vec::new(),
             reply: None,
+            replies: 0,
             named_pictures,
             focus_field: false,
             mentions: Vec::new(),
@@ -1908,7 +1912,12 @@ impl Composer {
     }
 
     fn name_attached(&mut self, into: Writing, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        if into == Writing::Reply {
+        // (One kept for a reply that's gone meanwhile, added or let go: the message's.)
+        let into = match into {
+            Writing::Reply(id) if self.reply.as_ref().is_none_or(|reply| reply.id != id) => Writing::Message,
+            into => into,
+        };
+        if let Writing::Reply(_) = into {
             let before = self.pictures();
             let Some(reply) = self.reply.as_mut() else { return };
             let mut names = Vec::new();
@@ -1959,7 +1968,13 @@ impl Composer {
             }
             self.attached.push(path.clone());
             if is_picture(&path) {
-                names.push(image_names::name(self.attached.iter().filter(|each| is_picture(each)).count()));
+                let number = self.message_pictures();
+                // (A reply being written names its pictures after the message's: a number up.)
+                if let Some(field) = self.reply.as_ref().map(|reply| reply.field.clone()) {
+                    let words = image_names::inserting(number, field.read(cx).text());
+                    field.update(cx, |field, cx| field.rewrite(words, cx));
+                }
+                names.push(image_names::name(number));
             }
         }
         // (Not into a "!" command, which is the shell's.)
@@ -2044,9 +2059,11 @@ impl Composer {
             TextFieldEvent::Cancel => this.cancel_reply(cx),
             TextFieldEvent::Changed => cx.notify(),
         });
-        let pasted = cx.subscribe(&field, |this: &mut Composer, _, pasted: &Pasted, cx| this.paste_into(Writing::Reply, pasted.clone(), cx));
         let removed = cx.subscribe(&field, |this: &mut Composer, _, removed: &AtomsRemoved, cx| this.forget_pictures(&removed.0, cx));
-        self.reply = Some(Reply { text, field, attached: Vec::new(), _events: [events, pasted, removed] });
+        self.replies += 1;
+        let id = self.replies;
+        let pasted = cx.subscribe(&field, move |this: &mut Composer, _, pasted: &Pasted, cx| this.paste_into(Writing::Reply(id), pasted.clone(), cx));
+        self.reply = Some(Reply { id, text, field, attached: Vec::new(), _events: [events, pasted, removed] });
         cx.notify();
     }
 
@@ -2258,10 +2275,8 @@ impl Composer {
     /// Files and pictures put in the reply being written (pasted, dropped): each picture named
     /// where you're writing in it, after the message's own.
     pub fn attach_to_reply(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        if self.reply.is_none() || matches!(self.target, Target::Group { .. }) {
-            return;
-        }
-        self.attach_named_into(Writing::Reply, paths, cx);
+        let Some(id) = self.reply.as_ref().map(|reply| reply.id).filter(|_| !matches!(self.target, Target::Group { .. })) else { return };
+        self.attach_named_into(Writing::Reply(id), paths, cx);
     }
 
     /// Takes a file off the message, and a picture's name with it (the later ones a number down).
@@ -2723,7 +2738,8 @@ fn there(project: &str) -> &str {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Writing {
     Message,
-    Reply,
+    /// The reply being written, by its `Reply::id`.
+    Reply(u64),
 }
 
 /// The pictures' names in a field (`[Image 1]`), drawn as "Image 1" chips while they name one of

@@ -137,6 +137,18 @@ fn a_quote_chip_comes_off_with_its_x_and_its_replys_pictures_with_it(cx: &mut Te
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(!shows(cx, "quote-reply-card") && !shows(cx, "quote-0"));
+    // A click outside lets an empty one go; one with words stays, so they aren't lost.
+    select(&view, "When the server", "(the email is taken)", cx);
+    click(cx, "selection-quote");
+    cx.simulate_input("Keep");
+    click(cx, "composer-card");
+    assert!(shows(cx, "quote-reply-card"), "written in: kept");
+    composer.update(cx, |composer, cx| composer.cancel_reply(cx));
+    cx.run_until_parked();
+    select(&view, "When the server", "(the email is taken)", cx);
+    click(cx, "selection-quote");
+    click(cx, "composer-card");
+    assert!(!shows(cx, "quote-reply-card"), "empty: let go");
 }
 
 #[gpui::test]
@@ -156,4 +168,27 @@ fn ask_in_side_chat_opens_a_new_side_chat_with_the_words_quoted(cx: &mut TestApp
     let asked = stand_in.seen_at("POST", "kuvo/agents/api/kuvo/btw/ses_signup").last().and_then(|seen| seen.body.clone());
     let asked = asked.map(|body| body.to_string()).unwrap_or_default();
     assert!(asked.contains("> When the server answers 409 (the email is taken)\\n\\nWhich status code is right?"), "{asked}");
+}
+
+#[gpui::test]
+fn a_picture_added_to_the_message_while_a_reply_is_written_keeps_each_name_on_its_own_picture(cx: &mut TestAppContext) {
+    let (_, view, cx) = open(cx, StandIn::at(Replies::Never, NOW));
+    let folder = tempfile::tempdir().unwrap();
+    let (form, page) = (folder.path().join("form.png"), folder.path().join("page.png"));
+    std::fs::write(&form, b"png").unwrap();
+    std::fs::write(&page, b"png").unwrap();
+    select(&view, "When the server", "(the email is taken)", cx);
+    click(cx, "selection-quote");
+    let composer = view.read_with(cx, |view, _| view.composer().clone());
+    composer.update(cx, |composer, cx| composer.attach_to_reply(vec![form.clone()], cx));
+    cx.run_until_parked();
+    // A picture dropped on the composer meanwhile is the message's first: the reply's moves up.
+    composer.update(cx, |composer, cx| composer.attach_named([page.clone()], cx));
+    cx.run_until_parked();
+    let (field, reply) = composer.read_with(cx, |composer, cx| (composer.field().read(cx).text().to_owned(), composer.reply_field().map(|field| field.read(cx).text().to_owned())));
+    assert_eq!((field.as_str(), reply.as_deref()), ("[Image 1] ", Some("[Image 2] ")));
+    composer.update(cx, |composer, cx| composer.commit_reply(cx));
+    cx.run_until_parked();
+    assert_eq!(composer.read_with(cx, |composer, _| composer.attached().to_vec()), [page, form], "each picture where its name says");
+    assert_eq!(composer.read_with(cx, |composer, cx| composer.quotes(cx)[0].response.clone()), "[Image 2]");
 }
