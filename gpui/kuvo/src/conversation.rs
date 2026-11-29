@@ -352,7 +352,12 @@ impl ConversationView {
         let away = self.away.as_ref()?;
         let name = &away.computer.name;
         Some(if away.updating {
-            format!("{name} is updating")
+            // (When it should be back, as its box reckons from its last switch; past that, said so.)
+            match away.back_at {
+                Some(back) if back > self.now() => format!("{name} is updating · back in about {}", crate::time::until(back, self.now())),
+                Some(_) => format!("{name} is updating · taking longer than last time"),
+                None => format!("{name} is updating"),
+            }
         } else {
             match away.last_seen {
                 Some(seen) => format!("{name} isn’t answering · seen {}", crate::time::ago(seen, self.now())),
