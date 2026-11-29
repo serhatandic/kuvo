@@ -191,6 +191,11 @@ impl Readers {
             plan: name.map(|s| title(&json!(s)).unwrap_or_else(|| s.into())),
             ..Default::default()
         };
+        // On Cursor's free plan there is no subscription to draw: no window, so no circle,
+        // rather than an allowance that reads as a plan with all of it left.
+        if cursor_free(facts.plan.as_deref()) {
+            return Ok((vec![], facts, who));
+        }
         let p = &usage["planUsage"];
         let limit = number(&p["limit"]);
         let total = number(&p["totalPercentUsed"]);
@@ -247,21 +252,11 @@ impl Readers {
                     reset,
                     at,
                 ));
-            } else {
-                windows.push(percent(
-                    "total",
-                    "Total usage",
-                    total.unwrap_or_else(|| {
-                        if limit.is_some_and(|n| n > 0.0) {
-                            spent / limit.unwrap_or(1.0) * 100.0
-                        } else {
-                            0.0
-                        }
-                    }),
-                    minutes,
-                    reset,
-                    at,
-                ));
+            } else if let Some(used) =
+                total.or_else(|| limit.filter(|n| *n > 0.0).map(|cap| spent / cap * 100.0))
+            {
+                // (Only what Cursor said: with no total and no allowance, none is made up.)
+                windows.push(percent("total", "Total usage", used, minutes, reset, at));
             }
             for (id, label, value) in [
                 ("auto", "Cursor Models", auto),
@@ -348,6 +343,16 @@ impl Readers {
                 });
             }
         }
+        if cursor_free(facts.plan.as_deref()) {
+            return Ok((
+                vec![],
+                Facts {
+                    plan: facts.plan,
+                    ..Default::default()
+                },
+                who,
+            ));
+        }
         let bot = self
             .cursor_optional(&mut state, "GetSandUsageStatus", &access, at)
             .await?;
@@ -374,6 +379,11 @@ impl Readers {
     }
 }
 
+/// Cursor's free plan (Hobby), by the name Cursor gives it.
+pub(super) fn cursor_free(plan: Option<&str>) -> bool {
+    plan.map(|s| s.trim().to_ascii_lowercase())
+        .is_some_and(|s| matches!(s.as_str(), "free" | "hobby" | "free plan" | "hobby plan"))
+}
 pub(super) fn cursor_request_words(name: Option<&str>, missing: bool) -> &'static str {
     match name.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
         Some("enterprise") if missing => "Enterprise usage data unavailable. Try again later.",
