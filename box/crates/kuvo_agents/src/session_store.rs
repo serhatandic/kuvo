@@ -109,6 +109,11 @@ impl SessionStore {
         }
     }
 
+    /// Keeps the projects' files kept for Undo packed, and gone with their projects.
+    pub fn keep_snapshots_small(&self) -> tokio::task::JoinHandle<()> {
+        self.snapshots.keep_small()
+    }
+
     /// Turns agents begin on their own go to `own_turns` (the resident's).
     pub fn with_own_turns(mut self, own_turns: crate::session::OwnTurns) -> Self {
         self.own_turns = own_turns;
