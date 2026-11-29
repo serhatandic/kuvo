@@ -2363,6 +2363,30 @@ fn instructions_for_every_session_are_on_agents_for_all_your_computers(cx: &mut 
     assert!(!shown(cx, "settings-problem"));
 }
 
+/// A computer's own defaults for new sessions (agent, thinking, mode) are on its Agents tab, reached
+/// from the Agents topic, and each is sent to its box as picked.
+#[gpui::test]
+fn new_sessions_defaults_are_each_computers_own_on_its_agents_tab(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-settings");
+    click(cx, "setting-agents");
+    click(cx, "row-agents-each");
+    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Agents"));
+    assert!(shown(cx, "row-agent") && shown(cx, "row-thinking") && shown(cx, "row-mode"));
+    let last = |stand_in: &StandIn| bodies(stand_in, "PATCH", "kuvo/settings/new-sessions").last().map(|sent| (sent["row"].clone(), sent["value"].clone()));
+    for (row, item, value) in [("agent", "Codex", "codex-cli"), ("thinking", "High", "high")] {
+        click(cx, &format!("row-{row}-menu"));
+        click(cx, &format!("menu-item-{item}"));
+        assert_eq!(last(&stand_in), Some((json!(row), json!(value))));
+    }
+    // The mode, of the two it can start in here (Full Access isn't offered until it's confirmed).
+    assert!(shown(cx, "row-mode-segment-1") && !shown(cx, "row-mode-segment-2"));
+    click(cx, "row-mode-segment-1");
+    assert_eq!(last(&stand_in), Some((json!("mode"), json!("acceptEdits"))));
+    assert!(!shown(cx, "settings-problem"));
+}
+
 /// Git as the box describes it: no Save buttons; a field is saved as it's left (or on Return),
 /// with its row's revision, and leaving one unchanged sends nothing. The instructions are written
 /// full width under their group's heading, not titled again.

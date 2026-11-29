@@ -854,6 +854,13 @@ async fn offer(
             id,
             variant: query("variant"),
         });
+    // A new conversation with no model named starts on this computer's choices for new sessions:
+    // its agent, then how hard its model thinks.
+    let chosen = (wanted.is_none() && place.is_none()).then(|| kuvo_store::new_sessions::read(&engine.home));
+    let wanted = wanted.or_else(|| {
+        let agent = chosen.as_ref()?.agent.as_deref().filter(|agent| *agent != kuvo_store::new_sessions::OPENCODE)?;
+        agents.as_ref()?.first_of(agent)
+    });
     let (wanted, agent_choice) = match wanted {
         Some(model) if agent_provider(&model.provider) => {
             let choice = match &agents {
@@ -870,6 +877,18 @@ async fn offer(
             .starting(wanted, &engine_models)
             .map(|model| model.or_else(|| agents.as_ref().and_then(crate::AgentCatalog::first)))
     });
+    let mut starting = starting;
+    if let (Some(Some(model)), Some(level)) = (starting.as_mut(), chosen.as_ref().and_then(|chosen| chosen.thinking.as_deref()))
+        && model.variant.is_none()
+    {
+        let efforts: Vec<String> = models
+            .iter()
+            .find(|row| row["providerID"] == model.provider.as_str() && row["id"] == model.id.as_str())
+            .and_then(|row| row["efforts"].as_array())
+            .map(|efforts| efforts.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .unwrap_or_default();
+        model.variant = kuvo_store::new_sessions::thinking_for(level, &efforts);
+    }
     let defaults = query("for").as_deref() == Some("defaults");
     if defaults {
         models.retain(|model| {

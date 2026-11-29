@@ -504,8 +504,8 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
         "shortcuts" => shortcuts(facts),
         // (Instructions for every session are drawn after, from your computers' setup.)
         "agents" => vec![Block::Group("On each computer".into(), String::new(), vec![Row::new(
-            "row-agents-each", "Agent, model and thinking for new sessions", "Each computer has its own sign-ins, so each keeps its own: on its Agents tab.",
-            Control::Opens(Act::Section("agents".into())),
+            "row-agents-each", "Agent, model, thinking and mode for new sessions", "Each computer has its own sign-ins, so each keeps its own: on its Agents tab.",
+            Control::Opens(Act::Section("new-sessions".into())),
         )])],
         "updates" => updates(facts),
         "privacy" => {

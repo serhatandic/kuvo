@@ -947,6 +947,16 @@ impl std::fmt::Display for Made {
 const OPENCODE_DOWN: &str = "OpenCode couldn't be started on this computer to make its checkout. Try again in a moment.";
 
 pub(crate) async fn starting_model(engine: &Engine) -> Option<Value> {
+    // (This computer's agent for new sessions first, at its thinking level.)
+    let chosen = kuvo_store::new_sessions::read(&engine.home);
+    if let Some(agent) = chosen.agent.as_deref().filter(|agent| *agent != kuvo_store::new_sessions::OPENCODE)
+        && let Some(agent_models) = engine.agent_models.as_ref()
+        && let Some(catalog) = agent_models.catalog(false).await.ok()
+        && let Some(mut model) = catalog.first_of(agent)
+    {
+        model.variant = chosen.thinking.as_deref().and_then(|level| kuvo_store::new_sessions::thinking_for(level, catalog.efforts_of(&model)));
+        return serde_json::to_value(model).ok();
+    }
     if let Some(Some(model)) = crate::models::starting_here(engine, None, "").await {
         return Some(model);
     }

@@ -123,6 +123,7 @@ impl Settings {
         let mut sections = vec![
             json!({ "id": "clock", "title": "Clock", "group": "General", "icon": "clock", "line": "Your time zone, which bots’ wake-ups and times of day go by on all your computers.", "keywords": ["time zone", "timezone", "clock", "wake-ups", "schedule", "travel"] }),
             json!({ "id": "instructions", "title": "Instructions for Every Session", "group": "General", "icon": "message", "line": "Given to every coding agent as a session starts, on all your computers.", "keywords": ["instructions", "system prompt", "rules", "every session", "agents.md", "claude.md"] }),
+            json!({ "id": "new-sessions", "title": "New Sessions", "group": "Agents & Tools", "icon": "sparkle", "line": "The agent, thinking and mode a new session starts with on this computer.", "keywords": ["new sessions", "default", "agent", "thinking", "effort", "reasoning", "mode"] }),
             json!({ "id": "permissions", "title": "Permissions", "group": "Agents & Tools", "icon": "shield", "line": "What agents may do without asking, and the sandbox their commands run in.", "keywords": ["approval", "full access", "auto", "ask first", "allow", "don't allow", "sandbox", "also allowed", "other computers", "rules"] }),
             json!({ "id": "browser", "title": "Browser", "group": "System", "icon": "globe", "line": "The browser’s search engine, and offering to save sign-ins.", "keywords": ["search engine", "google", "duckduckgo", "sign-ins", "passwords", "tabs", "never offered"] }),
         ];
@@ -209,6 +210,7 @@ impl Settings {
         match section {
             "clock" => Some(self.clock(name)),
             "instructions" => Some(self.instructions_page()),
+            "new-sessions" => Some(self.new_sessions_page()),
             "permissions" => Some(self.permissions(name, here)),
             "browser" => Some(self.browser_page()),
             "computer" => Some(self.computer_page(name, here)),
@@ -238,6 +240,28 @@ impl Settings {
     fn instructions_page(&self) -> Value {
         json!({ "id": "instructions", "title": "Instructions for Every Session", "groups": [{ "id": "instructions", "title": "Instructions for Every Session", "note": "Given to every coding agent as a session starts, on all your computers.",
             "rows": [row(json!({ "id": "instructions", "title": "", "kind": "text", "value": self.instructions, "lines": { "min": 4, "max": 16 }, "placeholder": "Answer in Turkish. Use pnpm, never npm.", "can": true }))] }] })
+    }
+
+    /// As a box describes it (`kuvo_services`' New Sessions): agent, thinking and mode.
+    fn new_sessions_page(&self) -> Value {
+        let full = self.approval["fullAccess"] == json!(true);
+        let mode = match self.approval["default"].as_str() {
+            Some("acceptEdits") => "acceptEdits",
+            Some("fullAccess") if full => "fullAccess",
+            _ => "askFirst",
+        };
+        let mut modes = vec![json!({ "id": "askFirst", "title": "Ask First" }), json!({ "id": "acceptEdits", "title": "Accept Edits" })];
+        if full {
+            modes.push(json!({ "id": "fullAccess", "title": "Full Access" }));
+        }
+        let agents = [("automatic", "Automatic"), ("opencode", "OpenCode"), ("claude-code", "Claude Code"), ("codex-cli", "Codex"), ("cursor", "Cursor"), ("grok-cli", "Grok"), ("antigravity", "Antigravity")];
+        let thinking = [("automatic", "The Model’s Own"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("highest", "The Most It Offers")];
+        let choices = |all: &[(&str, &str)]| all.iter().map(|(id, title)| json!({ "id": id, "title": title })).collect::<Vec<_>>();
+        json!({ "id": "new-sessions", "title": "New Sessions", "groups": [{ "id": "new-sessions", "title": "New Sessions", "note": "For a session started on this computer with nothing else picked. Its model is the one in Models.", "rows": [
+            row(json!({ "id": "agent", "title": "Agent", "line": "The coding agent a new session starts on, with its first model.", "kind": "choice", "value": self.new_agent, "choices": choices(&agents), "can": true })),
+            row(json!({ "id": "thinking", "title": "Thinking", "line": "How hard its model thinks, where the model offers that level.", "kind": "choice", "value": self.new_thinking, "choices": choices(&thinking), "can": true })),
+            row(json!({ "id": "mode", "title": "Mode", "line": "Picking another in a conversation’s mode menu changes it too.", "kind": "choice", "value": mode, "choices": modes, "can": true })),
+        ] }] })
     }
 
     fn clock(&self, name: &str) -> Value {
@@ -368,6 +392,17 @@ impl Settings {
                 }
                 if value != &json!(OWN_CLOCK) {
                     self.zone = value.as_str().map(str::to_owned);
+                }
+            }
+            ("new-sessions", which) if matches!(which, "agent" | "thinking" | "mode") => {
+                if !fits_choice() {
+                    return Some(refused(400, "Pick one of its choices."));
+                }
+                let picked = value.as_str().unwrap_or_default().to_owned();
+                match which {
+                    "agent" => self.new_agent = picked,
+                    "thinking" => self.new_thinking = picked,
+                    _ => self.approval["default"] = json!(picked),
                 }
             }
             ("instructions", "instructions") => match value.as_str() {
