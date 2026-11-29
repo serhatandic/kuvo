@@ -61,10 +61,16 @@ pub async fn read(ctx: &Context) -> Value {
             let mode = approval["default"].as_str().unwrap_or("undefined");
             let mode_name = match mode { "askFirst"|"auto"=>"Ask First", "acceptEdits"=>"Accept Edits","fullAccess"=>"Full Access",_=>mode };
             let full = approval["fullAccess"] == true;
-            let mut access = json!({"id":"full-access","title":"Full Access","kind":"switch","value":full,
-                "line":if full {"Conversations set to Full Access work here without asking."} else {"Asked the first time you pick it in a conversation on this computer."},
-                "can":if full {json!(true)} else {json!({"why":"Turn it on in a conversation: pick Full Access in its mode menu, and confirm it there."})}});
-            if full { access["confirm"] = json!({"title":"Turn Off Full Access?","body":format!("Conversations on {name} in Full Access go on in Auto. You're asked again the next time you pick it."),"button":"Turn Off"}); }
+            // How Full Access stands: on, with Turn Off; off, a status (it's turned on in a
+            // conversation, where it's confirmed).
+            let access = if full {
+                json!({"id":"full-access","title":"Full Access","kind":"actions","value":"On","tone":"warning",
+                    "line":"Conversations set to Full Access work here without asking.",
+                    "actions":[{"id":"turn-off","title":"Turn Off…","confirm":{"title":"Turn Off Full Access?","body":format!("Conversations on {name} in Full Access go on in Auto. You're asked again the next time you pick it."),"button":"Turn Off"}}]})
+            } else {
+                json!({"id":"full-access","title":"Full Access","kind":"status","value":"Off",
+                    "line":"Asked the first time you pick it in a conversation's mode menu on this computer."})
+            };
             let mut rows = vec![json!({"id":"default-mode","title":"New sessions start in","line":"The mode you picked last on this computer. Change it in a conversation's mode menu.","kind":"status","value":mode_name}),access];
             if let Some(value) = approval["otherComputers"].as_bool() {
                 rows.push(json!({"id":"other-computers","title":"Let your other computers start work here","line":format!("Their bots and agents can start sessions on {name}."),"kind":"switch","value":value,"can":true}));
@@ -105,6 +111,18 @@ pub async fn read(ctx: &Context) -> Value {
     }
     notes.push(json!({"words":"Rules for particular commands or files, approvals saved with Always, and blocks aren't on this page yet.","tone":"quiet"}));
     json!({"id":"permissions","title":"Permissions","groups":groups,"notes":notes})
+}
+
+/// Full Access's Turn Off.
+pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusal> {
+    match (at["id"].as_str(), action["id"].as_str()) {
+        (Some("full-access"), Some("turn-off")) => {
+            ctx.ask(Method::PATCH, "kuvo/approval", Some(json!({"fullAccess":false})))
+                .await?;
+            Ok(())
+        }
+        _ => Err(no_action()),
+    }
 }
 
 pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refusal> {
