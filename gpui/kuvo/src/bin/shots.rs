@@ -3315,6 +3315,17 @@ fn main() -> anyhow::Result<()> {
                     stand_in.add_settings_section(section, page);
                 }
             }
+            if screen.slug.starts_with("settings1129-") {
+                // Every tab filled: Git, Worktrees and Storage as the box describes them, Custom
+                // Auto, MCP servers, agents and the vault.
+                for (section, page) in kuvo::stand_in::settings::described_pages(false) {
+                    stand_in.add_settings_section(section, page);
+                }
+                stand_in.add_settings_section(kuvo::stand_in::settings::custom_auto::section(), kuvo::stand_in::settings::custom_auto::page());
+                stand_in.show_mcp();
+                stand_in.show_agents();
+                stand_in.show_vault();
+            }
             if screen.slug == "settings-a-kinds" {
                 let (section, page) = kuvo::stand_in::settings::every_kind();
                 stand_in.add_settings_section(section, page);

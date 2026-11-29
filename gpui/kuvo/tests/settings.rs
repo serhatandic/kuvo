@@ -1769,6 +1769,25 @@ fn matching_list_heading_puts_search_first_without_a_duplicate_heading_row(cx: &
 
 /// Settings › This Mac is the box's page of how Kuvo stands on this computer: drawn from its
 /// description, each row's title saying how it stands, with no word of a box anywhere.
+/// "sleep" from any topic finds Keep this Mac awake on This Mac › Overview and lands on it; its
+/// switch goes to the box (#5111).
+#[gpui::test]
+fn sleep_finds_keep_awake_on_this_macs_overview_and_its_switch_goes_to_the_box(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    side(&workspace, cx, Side::Yours);
+    click(cx, "settings-search");
+    cx.simulate_input("sleep");
+    cx.run_until_parked();
+    assert!(shown(cx, "settings-found-overview"));
+    assert_eq!(settings(&workspace, cx).read_with(cx, |view, _| view.place()), "box//overview", "landed on the tab that has it");
+    assert!(shown(cx, "row-keep-awake-switch") && !shown(cx, "row-version"), "only what was found");
+    click(cx, "row-keep-awake-switch");
+    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/computer");
+    assert_eq!(sent.len(), 1);
+    assert_eq!((sent[0]["row"].as_str(), sent[0]["value"].as_bool()), (Some("keep-awake"), Some(false)));
+}
+
 #[gpui::test]
 fn this_mac_says_how_kuvo_stands_here_and_what_macos_allows_its_helper(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
