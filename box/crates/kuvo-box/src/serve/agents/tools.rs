@@ -44,15 +44,9 @@ pub(in crate::serve) async fn relay(
     places.set_program_settings(std::env::var("OPENCODE_CONFIG_CONTENT").ok().as_deref());
     // An explicitly named different program remains supported (including the
     // agent runtime fixtures). The released browser program is replaced here.
-    let native = places.tools("engine").is_none_or(|program| {
-        std::iter::once(program.command.as_os_str())
-            .chain(program.args.iter().map(|arg| arg.as_os_str()))
-            .any(|part| {
-                Path::new(part)
-                    .file_name()
-                    .is_some_and(|name| name == "kuvo-browser.js")
-            })
-    });
+    let native = places
+        .tools("engine")
+        .is_none_or(|program| released_browser(&program.command, &program.args));
     let host = Arc::new(SettingsServers::new(
         home.to_owned(),
         Arc::new(EnginePort(engine.clone())),
@@ -76,6 +70,22 @@ pub(in crate::serve) async fn relay(
     Ok((relay, native))
 }
 
+/// Whether the engine's settings start Kuvo Code's released browser program: named as an
+/// argument, or inside the `sh -c` script the released settings start it with
+/// (`engine-config tools`). Only another, explicitly named program is kept as it is.
+fn released_browser(command: &Path, args: &[std::ffi::OsString]) -> bool {
+    std::iter::once(command.as_os_str())
+        .chain(args.iter().map(|arg| arg.as_os_str()))
+        .any(|part| {
+            Path::new(part)
+                .file_name()
+                .is_some_and(|name| name == "kuvo-browser.js")
+                || part
+                    .to_string_lossy()
+                    .contains("/kuvo-browser.js\"")
+        })
+}
+
 /// As the resident starts: the relay at once where it was,
 /// with only the keys of the conversations whose agents it took up, so
 /// they reach their tools as before.
@@ -87,5 +97,32 @@ pub(in crate::serve) async fn take_up(relay: &ToolRelay, runtime: &Runtime) {
     match relay.port().await {
         Ok(_) => relay.keep_keys(&held),
         Err(error) => eprintln!("Kuvo's tools relay could not listen: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{ffi::OsString, path::Path};
+
+    use super::released_browser;
+
+    #[test]
+    fn the_released_settings_start_kuvos_browser_program_through_sh() {
+        // What `kuvo-link.js engine-config tools` writes, as a released box's launcher exports it.
+        let script = r#"K="$HOME/.kuvo-code"; E="$K/engine/2.2.6/opencode"; KUVO_HOME="$K" BUN_BE_BUN=1 exec "$E" --config=/dev/null --no-env-file "$HOME/.kuvo-code/bin/kuvo-browser.js" mcp"#;
+        let args = [OsString::from("-c"), OsString::from(script)];
+        assert!(released_browser(Path::new("sh"), &args));
+    }
+
+    #[test]
+    fn kuvos_browser_program_named_as_an_argument_is_the_released_one() {
+        let args = [OsString::from("/home/k/.kuvo-code/bin/kuvo-browser.js"), OsString::from("mcp")];
+        assert!(released_browser(Path::new("/home/k/.kuvo-code/engine/2.2.6/opencode"), &args));
+    }
+
+    #[test]
+    fn another_program_named_in_the_settings_is_kept() {
+        let args = [OsString::from("/fixtures/tools.js"), OsString::from("mcp")];
+        assert!(!released_browser(Path::new("/usr/bin/node"), &args));
     }
 }
