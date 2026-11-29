@@ -4,6 +4,7 @@ mod definitions;
 mod mutate;
 mod read;
 mod receipt;
+mod relate;
 
 pub(super) use mutate::{deleted, keep_reply};
 pub(super) use read::item_name;
@@ -91,10 +92,54 @@ impl Writer {
             )));
         }
         match name {
-            "queue_add" if args.get("issue").is_some() => {
-                self.add_issue(args, caller, operation).await
+            "queue_add" => {
+                let links = self.resolve_links(relate::Links::of(&args, true)?).await?;
+                let who = actor(&caller);
+                let (answer, id) = if args.get("issue").is_some() {
+                    self.add_issue(args, caller, operation).await?
+                } else {
+                    self.add_ordinary(args, caller, operation).await?
+                };
+                let linked = self.apply_links(id, links, who).await?;
+                Ok(with_links(answer, &linked))
             }
-            "queue_add" => self.add_ordinary(args, caller, operation).await,
+            "queue_update" => {
+                let links = relate::Links::of(&args, false)?;
+                if links.is_empty() {
+                    return self.update_words(args, caller, operation).await;
+                }
+                let target = self
+                    .reads
+                    .item_for_tool(self.tool_item_reference(&args["item"])?)
+                    .await?;
+                let target = &target["item"];
+                let name = read::item_name(target);
+                if let Some(computer) = target["computer"]["name"].as_str() {
+                    return Err(bad(format!(
+                        "{name} is kept on {computer}: set its links there, from a session on {computer}."
+                    )));
+                }
+                let id = target["id"].as_str().unwrap_or_default().to_owned();
+                let links = self.resolve_links(links).await?;
+                let who = actor(&caller);
+                if relate::Links::only(&args) {
+                    let linked = self.apply_links(id, links, who).await?;
+                    return Ok(said(if linked.is_empty() {
+                        format!("{name} is linked so already.")
+                    } else {
+                        format!("{name} is {linked} now.")
+                    }));
+                }
+                let mut fields = args;
+                if let Some(fields) = fields.as_object_mut() {
+                    for key in ["parent", "relate", "unrelate"] {
+                        fields.remove(key);
+                    }
+                }
+                let answer = self.update_words(fields, caller, operation).await?;
+                let linked = self.apply_links(id, links, who).await?;
+                Ok(with_links(answer, &linked))
+            }
             "queue_list" => {
                 let owner = self.tool_owner(&caller, false)?;
                 self.list_words(args, owner).await
@@ -103,7 +148,6 @@ impl Writer {
                 self.show_words(&args["item"], self.tool_owner(&caller, false)?)
                     .await
             }
-            "queue_update" => self.update_words(args, caller, operation).await,
             "queue_remove" => self.remove_words(args, caller, operation).await,
             "queue_hand" => {
                 self.hand_words(args, caller, operation, engine, false)
@@ -344,12 +388,13 @@ impl Writer {
         }
     }
 
+    /// Adds a GitHub issue or pull request as an item, and says so; and its id.
     async fn add_issue(
         &self,
         args: Value,
         caller: ActiveTool,
         operation: Option<String>,
-    ) -> Result<Value, Refusal> {
+    ) -> Result<(Value, String), Refusal> {
         let owner = self.tool_owner(&caller, true)?;
         self.admit_async(&owner).await?;
         let issue = self.issue_for(&args["issue"], &owner, None).await?;
@@ -370,9 +415,9 @@ impl Writer {
             let _guard = guard;
             let now = Timestamp::now().as_millisecond();
             let (all, compaction) = writer.changes(now)?;
-            if let Some(answer) = operation.as_deref().and_then(|operation| receipt::kept_answer(&all, operation)) {
+            if let Some(kept) = operation.as_deref().and_then(|operation| receipt::kept(&all, operation)) {
                 compaction.finish(&writer, now)?;
-                return Ok(answer);
+                return Ok(kept);
             }
             writer.admit(&owner)?;
             writer.refuse_issue(&all, &issue.source_key, issue.source["id"].as_str(), &owner, None)?;
@@ -438,7 +483,7 @@ impl Writer {
                 document.save(&writer.store).map_err(storage_refusal)?;
             }
             compaction.finish(&writer, now)?;
-            Ok(answer)
+            Ok((answer, id))
         }).await.map_err(internal)?
     }
 
@@ -691,4 +736,14 @@ fn refused(text: impl Into<String>) -> Value {
 
 pub(super) fn said(text: impl Into<String>) -> Value {
     json!({"text":text.into(),"isError":false})
+}
+
+/// A tool's answer, saying what links it set too.
+fn with_links(mut answer: Value, linked: &str) -> Value {
+    if !linked.is_empty()
+        && let Some(text) = answer["text"].as_str()
+    {
+        answer["text"] = format!("{text} It's {linked} now.").into();
+    }
+    answer
 }

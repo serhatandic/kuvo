@@ -83,9 +83,15 @@ impl Operation {
 }
 
 pub(in crate::queue::items) fn kept_answer(items: &[Item], operation: &str) -> Option<Value> {
-    items
-        .iter()
-        .find_map(|item| item.saved.get("toolReplies")?.get(operation).cloned())
+    kept(items, operation).map(|(answer, _)| answer)
+}
+
+/// What a call already made said, and the item it was made on.
+pub(super) fn kept(items: &[Item], operation: &str) -> Option<(Value, String)> {
+    items.iter().find_map(|item| {
+        let answer = item.saved.get("toolReplies")?.get(operation)?.clone();
+        Some((answer, item.id.clone()))
+    })
 }
 
 fn data(store: &Store) -> PathBuf {
