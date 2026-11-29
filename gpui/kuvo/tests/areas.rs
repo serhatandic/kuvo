@@ -604,7 +604,7 @@ fn with_no_account_an_empty_ring_goes_to_sign_in(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::empty(Replies::Never));
     assert!(bounds(cx, "ring-0").is_none());
     click(cx, "no-accounts");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("Accounts"));
+    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Accounts"));
 }
 
 #[gpui::test]

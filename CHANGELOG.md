@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Settings has one sidebar: your topics (General, Appearance, Notifications, Keyboard, Privacy, Updates, Agents), then each of your computers by name. A computer's settings open in tabs (Overview, Accounts, Agents, Permissions, Projects, Browser, Vault, Storage). What's the same on all your computers, like the time zone, says so. Pages that said "not in the app yet" are gone, MCP servers are in Marketplace, and archived sessions are the sessions list's filter.
+- New in Settings: notifications by kind (a session finishing, a session needing you, bots and group chats: always, in the background, or never), Send with Return or ⌘Return, a Dotted background switch, Keep this Mac awake while agents work, Full Access shown as on or off with Turn Off, and the anonymous usage switch for all your computers.
 - Kuvo can be installed on a Linux desktop for your own account, opens its links from the app menu, and keeps its device key in your desktop keyring where one is available.
 
 - Kuvo now sends a short, published list of anonymous usage events, so we can see whether agents' turns, updates and features work. It's on by default; one switch turns it off for all your computers, and `DO_NOT_TRACK=1` turns it off too. Nothing you write, no file or project names and no paths are ever sent.

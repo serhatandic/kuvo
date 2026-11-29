@@ -63,6 +63,8 @@ pub struct Settings {
     more_sections: Vec<(Value, Value)>,
     /// The activity card's switches chosen (Conversations, "Activity Card"), by section id.
     pub activity_card: BTreeMap<String, bool>,
+    /// The anonymous usage switch, for all your computers (`kuvo/analytics`): on unless turned off.
+    pub analytics_off: bool,
     /// Its sections can't be read now (`503`).
     pub pages_down: bool,
     /// How this computer stands (`kuvo/settings/computer`).
@@ -289,6 +291,7 @@ impl Default for Settings {
             when: BTreeMap::new(),
             more_sections: Vec::new(),
             activity_card: BTreeMap::new(),
+            analytics_off: false,
             pages_down: false,
             computer: Computer::default(),
             mcp: mcp::Mcp::default(),
@@ -303,6 +306,11 @@ fn path_part(part: &str) -> String {
 }
 
 impl Settings {
+    /// The anonymous usage switch as `kuvo/analytics` answers it (sending, its note shown).
+    fn analytics(&self) -> Value {
+        json!({ "enabled": !self.analytics_off, "noted": true, "sending": !self.analytics_off, "setupWide": true, "log": "/tmp/kuvo-stand-in/analytics.jsonl" })
+    }
+
     /// A new computer: no coding agent's program is installed and nothing is signed in.
     pub fn nothing_installed(&mut self) {
         for agent in &mut self.agents {
@@ -610,6 +618,14 @@ impl Settings {
                 }
             }
             ("GET", ["kuvo", "config"]) => (200, self.config.clone()),
+            ("GET", ["kuvo", "analytics"]) => (200, self.analytics()),
+            ("PUT", ["kuvo", "analytics"]) => match body["enabled"].as_bool() {
+                Some(enabled) => {
+                    self.analytics_off = !enabled;
+                    (200, self.analytics())
+                }
+                None => (400, json!({ "message": "Say enabled: true or false." })),
+            },
             ("PATCH", ["kuvo", "config"]) => {
                 for change in body["changes"].as_array().cloned().unwrap_or_default() {
                     let path: Vec<String> = change["path"].as_array().map(|parts| parts.iter().filter_map(|part| part.as_str().map(str::to_owned)).collect()).unwrap_or_default();

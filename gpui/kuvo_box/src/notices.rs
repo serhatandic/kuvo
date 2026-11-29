@@ -61,6 +61,19 @@ pub struct ToldNotice {
     pub by: Option<String>,
 }
 
+/// The kinds of news a box tells, as your notification settings split them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeKind {
+    /// A session finished (or stopped).
+    Finished,
+    /// A session asks you something, or for a permission.
+    NeedsYou,
+    /// A bot's report, or news in a group chat.
+    Bots,
+    /// Your accounts' limits (set on each computer's Accounts tab).
+    Usage,
+}
+
 /// A notice as the box words it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Notice {
@@ -90,6 +103,17 @@ impl Notice {
     /// About your accounts' limits (sent by the box's Usage notices), not a session.
     pub fn is_usage(&self) -> bool {
         self.category == "usage"
+    }
+
+    /// Which kind of news it is, for which of your notification settings it follows. One a
+    /// newer box sends that this app doesn't know is a session's news.
+    pub fn kind(&self) -> NoticeKind {
+        match self.category.as_str() {
+            "permission" | "question" => NoticeKind::NeedsYou,
+            "report" | "message" => NoticeKind::Bots,
+            "usage" => NoticeKind::Usage,
+            _ => NoticeKind::Finished,
+        }
     }
 
     /// The session it opens, where it's one's.

@@ -568,14 +568,24 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "computers-removed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_removed) },
     // Settings (`kuvo/src/settings`): each section, the search, a section not in this app yet, and
     // each step of signing in.
-    // The draft of the new Settings (#5111).
-    Screen { slug: "setdrafts2-general", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(setdrafts2_general) },
-    Screen { slug: "setdrafts2-agents", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(setdrafts2_agents) },
-    Screen { slug: "setdrafts2-computers", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(setdrafts2_computers) },
-    Screen { slug: "setdrafts2-this-mac-overview", width: 1280., height: 1380., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(setdrafts2_this_mac_overview) },
-    Screen { slug: "setdrafts2-this-mac-storage", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(setdrafts2_this_mac_storage) },
-    Screen { slug: "setdrafts2-lokum-accounts", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(setdrafts2_lokum_accounts) },
-    Screen { slug: "setdrafts2-search-sleep", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(setdrafts2_search_sleep) },
+    // Settings (#5111): each topic and tab.
+    Screen { slug: "settings1129-general", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_general) },
+    Screen { slug: "settings1129-appearance", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_appearance) },
+    Screen { slug: "settings1129-notifications", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_notifications) },
+    Screen { slug: "settings1129-keyboard", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_keyboard) },
+    Screen { slug: "settings1129-privacy", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_privacy) },
+    Screen { slug: "settings1129-updates", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_updates) },
+    Screen { slug: "settings1129-agents", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_agents) },
+    Screen { slug: "settings1129-this-mac-overview", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_overview) },
+    Screen { slug: "settings1129-this-mac-accounts", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_accounts) },
+    Screen { slug: "settings1129-this-mac-agents", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
+    Screen { slug: "settings1129-this-mac-permissions", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_permissions) },
+    Screen { slug: "settings1129-this-mac-projects", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_projects) },
+    Screen { slug: "settings1129-this-mac-browser", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_browser) },
+    Screen { slug: "settings1129-this-mac-vault", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_vault) },
+    Screen { slug: "settings1129-this-mac-storage", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
+    Screen { slug: "settings1129-devbox-overview", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_devbox_overview) },
+    Screen { slug: "settings1129-search-sleep", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_search_sleep) },
     Screen { slug: "settings-row-storage", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage) },
     Screen { slug: "settings-row-storage-confirm", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage_confirm) },
     Screen { slug: "settings-row-worktrees", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_worktrees) },
@@ -714,7 +724,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-this-mac-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(this_mac) },
     Screen { slug: "settings-a-later", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(elsewhere) },
     Screen { slug: "settings-a-machine", width: 1280., height: 1640., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(machine) },
-    Screen { slug: "settings-a-picker", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(picker) },
     Screen { slug: "settings-a-away", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(away) },
     Screen { slug: "settings-a-older", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(older) },
     Screen { slug: "settings-a-unreached", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(machine) },
@@ -1416,23 +1425,35 @@ fn yours_later(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
     settings(w, "yours/voice", window, cx);
 }
 
-/// The draft of the new Settings (#5111) at one page, or searching.
-macro_rules! draft_shot {
-    ($name:ident, $at:expr, $query:literal) => {
+
+/// Settings (#5111): each topic and each of a computer's tabs, or a search.
+macro_rules! settings_shot {
+    ($name:ident, $place:literal, $query:literal) => {
         fn $name(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-            use kuvo::settings::draft::At;
-            let view = settings(w, "yours/general", window, cx);
-            view.update(cx, |view, cx| view.show_draft($at, $query, cx));
+            let view = settings(w, $place, window, cx);
+            if !$query.is_empty() {
+                view.update(cx, |view, cx| view.search_field().clone().update(cx, |field, cx| field.set_text($query, cx)));
+            }
         }
     };
 }
-draft_shot!(setdrafts2_general, At::Topic("general"), "");
-draft_shot!(setdrafts2_agents, At::Topic("agents"), "");
-draft_shot!(setdrafts2_computers, At::Computer(0, "overview"), "");
-draft_shot!(setdrafts2_this_mac_overview, At::Computer(0, "overview"), "");
-draft_shot!(setdrafts2_this_mac_storage, At::Computer(0, "storage"), "");
-draft_shot!(setdrafts2_lokum_accounts, At::Computer(1, "accounts"), "");
-draft_shot!(setdrafts2_search_sleep, At::Topic("general"), "sleep");
+settings_shot!(settings1129_general, "yours/general", "");
+settings_shot!(settings1129_appearance, "yours/appearance", "");
+settings_shot!(settings1129_notifications, "yours/notifications", "");
+settings_shot!(settings1129_keyboard, "yours/shortcuts", "");
+settings_shot!(settings1129_privacy, "yours/privacy", "");
+settings_shot!(settings1129_updates, "yours/updates", "");
+settings_shot!(settings1129_agents, "yours/agents", "");
+settings_shot!(settings1129_this_mac_overview, "box//overview", "");
+settings_shot!(settings1129_this_mac_accounts, "box//accounts", "");
+settings_shot!(settings1129_this_mac_agents, "box//agents", "");
+settings_shot!(settings1129_this_mac_permissions, "box//permissions", "");
+settings_shot!(settings1129_this_mac_projects, "box//projects", "");
+settings_shot!(settings1129_this_mac_browser, "box//browser", "");
+settings_shot!(settings1129_this_mac_vault, "box//vault", "");
+settings_shot!(settings1129_this_mac_storage, "box//storage", "");
+settings_shot!(settings1129_devbox_overview, "box/key_devbox/overview", "");
+settings_shot!(settings1129_search_sleep, "box//overview", "sleep");
 
 fn row_storage(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "storage", window, cx); }
 fn row_worktrees(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "worktrees", window, cx); }
@@ -1591,11 +1612,6 @@ fn elsewhere(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
 /// A machine's settings, the window still on this Mac.
 fn machine(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     settings(w, "box/key_devbox/permissions", window, cx);
-}
-/// The computer picker, open.
-fn picker(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let view = settings(w, "box/key_devbox/permissions", window, cx);
-    view.update(cx, |view, cx| view.open_picker(window, cx));
 }
 /// A computer that's away, and one on an older Kuvo.
 fn away(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {

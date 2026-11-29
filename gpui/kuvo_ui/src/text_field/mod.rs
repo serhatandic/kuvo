@@ -396,6 +396,11 @@ impl TextField {
         self
     }
 
+    /// Changes whether Return submits or adds a line.
+    pub fn set_submits_on_enter(&mut self, submits: bool) {
+        self.submits = submits;
+    }
+
     /// ⌘V of files or a picture is handed to its owner as [`Pasted`] (to attach), not pasted.
     pub fn takes_files(mut self) -> Self {
         self.takes_files = true;
