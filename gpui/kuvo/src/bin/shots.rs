@@ -578,12 +578,13 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings1129-agents", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_agents) },
     Screen { slug: "settings1129-this-mac-overview", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_overview) },
     Screen { slug: "settings1129-this-mac-accounts", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_accounts) },
-    Screen { slug: "settings1129-this-mac-agents", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
+    Screen { slug: "settings1129-this-mac-agents", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
     Screen { slug: "settings1129-this-mac-permissions", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_permissions) },
     Screen { slug: "settings1129-this-mac-projects", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_projects) },
     Screen { slug: "settings1129-this-mac-browser", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_browser) },
     Screen { slug: "settings1129-this-mac-vault", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_vault) },
-    Screen { slug: "settings1129-this-mac-storage", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
+    Screen { slug: "settings1129-this-mac-storage", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_storage) },
+    Screen { slug: "settings1129-this-mac-advanced", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_advanced) },
     Screen { slug: "settings1129-devbox-overview", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_devbox_overview) },
     Screen { slug: "settings1129-search-sleep", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_search_sleep) },
     Screen { slug: "settings-row-storage", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage) },
@@ -1452,6 +1453,7 @@ settings_shot!(settings1129_this_mac_projects, "box//projects", "");
 settings_shot!(settings1129_this_mac_browser, "box//browser", "");
 settings_shot!(settings1129_this_mac_vault, "box//vault", "");
 settings_shot!(settings1129_this_mac_storage, "box//storage", "");
+settings_shot!(settings1129_this_mac_advanced, "box//advanced", "");
 settings_shot!(settings1129_devbox_overview, "box/key_devbox/overview", "");
 settings_shot!(settings1129_search_sleep, "box//overview", "sleep");
 
