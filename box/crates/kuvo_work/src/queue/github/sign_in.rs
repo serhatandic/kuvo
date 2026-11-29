@@ -245,11 +245,14 @@ impl SignIn {
             async move {
                 let body: Value = serde_json::from_slice(&call.request.body).unwrap_or_default();
                 // (One of OpenCode's providers, on its server, started for it; or a coding agent's.)
+                if !body.is_object() {
+                    return Err(Refusal::new(StatusCode::BAD_REQUEST, "Name the account and what to do."));
+                }
                 if let Some(provider) = provider(&call.request.path) {
-                    let side = service.side(&call.request, call.dispatcher())?;
                     let action = Action::parse(&body).ok_or_else(|| {
                         Refusal::new(StatusCode::BAD_REQUEST, "Name the sign-in action and what it needs.")
                     })?;
+                    let side = service.side(&call.request, call.dispatcher())?;
                     let (method, path, body) = action.request(&provider);
                     // (A coding agent's may download its program first.)
                     let wait = Duration::from_secs(if side.agents() { 120 } else { 60 });
@@ -832,7 +835,7 @@ impl Action {
 
     /// Its request to the account's own sign-in routes (OpenCode's, or the coding agents').
     fn request(self, provider: &str) -> (http::Method, String, Option<Value>) {
-        let base = format!("api/integration/{}/connect", segment(provider));
+        let base = format!("api/integration/{}/connect", super::providers::segment(provider));
         let with = |mut body: Value, answer: Option<Value>| {
             if let Some(answer) = answer {
                 body["answer"] = answer;
@@ -840,21 +843,14 @@ impl Action {
             Some(body)
         };
         match self {
-            Self::Cancel { attempt } => (http::Method::DELETE, format!("{base}/oauth/{}", segment(&attempt)), None),
-            Self::Complete { attempt, code } => (http::Method::POST, format!("{base}/oauth/{}/complete", segment(&attempt)), Some(json!({"code": code}))),
+            Self::Cancel { attempt } => (http::Method::DELETE, format!("{base}/oauth/{}", super::providers::segment(&attempt)), None),
+            Self::Complete { attempt, code } => (http::Method::POST, format!("{base}/oauth/{}/complete", super::providers::segment(&attempt)), Some(json!({"code": code}))),
             Self::AddKey { key, answer } => (http::Method::POST, format!("{base}/key"), with(json!({"key": key}), answer)),
             Self::External { method, answer } => (http::Method::POST, format!("{base}/external"), with(json!({"methodID": method}), answer)),
         }
     }
 }
 
-/// `text` as one path segment: its unreserved characters as they are (an attempt's `att_…`
-/// reaches the coding agents' routes, which match it as written).
-fn segment(text: &str) -> String {
-    const SEGMENT: &percent_encoding::AsciiSet =
-        &percent_encoding::NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
-    percent_encoding::utf8_percent_encode(text, SEGMENT).to_string()
-}
 
 fn require_integration(path: &str) -> Result<(), Refusal> {
     match query(path, "integration").as_deref() {
