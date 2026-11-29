@@ -75,6 +75,90 @@ export function isolatedEnv(root) {
   };
 }
 
+/**
+ * The environment a released box's resident runs in, as a computer's start gives it (`kuvo-start`'s
+ * `environment()`, its `run/launch.env`) with its engine's settings (`engine-config tools`, as
+ * `kuvo-launch` exports them: Kuvo's browser program started through `sh -c`), for `home`, the
+ * box's folder. 11-29: tools tests passed on a box started without it while installs failed.
+ */
+export function releasedStart(home, env) {
+  const K = home;
+  const own = (name) => env[name] ?? "";
+  for (const folder of ["data", "config", "state", "cache", "workspace", "integrations", "tmp", "bin"]) fs.mkdirSync(path.join(K, folder), { recursive: true });
+  // (Its programs, as a release puts them in its folder: the wake-ups' runner.)
+  if (process.platform !== "win32") {
+    fs.copyFileSync(new URL("../../box/src/keeper/kuvo-wake", import.meta.url), path.join(K, "bin", "kuvo-wake"));
+    fs.chmodSync(path.join(K, "bin", "kuvo-wake"), 0o755);
+  }
+  const script = 'K="$HOME/.kuvo-code"; E="$K/engine/2.2.5/opencode"; [ -x "$E" ] || E="$K/engine/$(for d in "$K"/engine/*/; do [ -x "${d}opencode" ] && basename "$d"; done | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)/opencode"; XDG_DATA_HOME="$K/data" XDG_CONFIG_HOME="$K/config" XDG_STATE_HOME="$K/state" XDG_CACHE_HOME="$K/cache" BUN_INSTALL="$K/cache/bun" KUVO_HOME="$K" KUVO_LANG="en" BUN_BE_BUN=1 exec "$E" --config=/dev/null --no-env-file "$HOME/.kuvo-code/bin/kuvo-browser.js" mcp';
+  const tools = { mcp: { servers: { "kuvo-browser": {
+    type: "local", codemode: false, timeout: { execution: 960000 }, command: ["sh", "-c", script],
+    environment: { KUVO_INTEGRATION_SITES: "", KUVO_PAPER: "", KUVO_SEARCH: "" },
+  } } } };
+  return {
+    ...env, OPENCODE_CLIENT: "desktop", BUN_BE_BUN: "1", OPENCODE_CONFIG_CONTENT: JSON.stringify(tools),
+    KUVO_OWN_XDG_DATA_HOME: own("XDG_DATA_HOME"), KUVO_OWN_XDG_CONFIG_HOME: own("XDG_CONFIG_HOME"),
+    KUVO_OWN_XDG_STATE_HOME: own("XDG_STATE_HOME"), KUVO_OWN_XDG_CACHE_HOME: own("XDG_CACHE_HOME"),
+    KUVO_OWN_npm_config_cache: own("npm_config_cache"), KUVO_OWN_BUN_INSTALL: own("BUN_INSTALL"),
+    XDG_DATA_HOME: path.join(K, "data"), XDG_CONFIG_HOME: path.join(K, "config"), XDG_STATE_HOME: path.join(K, "state"),
+    XDG_CACHE_HOME: path.join(K, "cache"), npm_config_cache: path.join(K, "cache", "npm"), BUN_INSTALL: path.join(K, "cache", "bun"),
+    KUVO_INTEGRATIONS: path.join(K, "integrations"), TMPDIR: path.join(K, "tmp"),
+    PATH: [path.join(K, "bin"), env.PATH].join(path.delimiter), KUVO_BOTS: path.join(K, "bots"), KUVO_WAKES: path.join(K, "wakes"),
+  };
+}
+
+/**
+ * Calls Kuvo's tool `name` the way an agent given `server` does (MCP over HTTP, or the program it
+ * names on its pipes): its answer's text, and whether it said it failed.
+ */
+export async function callKuvoTool(server, name, args = {}) {
+  const messages = [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "conformance", version: "1" } } },
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } },
+  ];
+  const result = (said) => ({ text: (said.result?.content ?? []).map((part) => part.text ?? "").join(""), isError: Boolean(said.result?.isError ?? said.error), said });
+  if (server.url) {
+    let session;
+    let last;
+    for (const message of messages) {
+      const answer = await fetch(server.url, { method: "POST", body: JSON.stringify(message), headers: {
+        "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...server.headers,
+        ...(session ? { "Mcp-Session-Id": session } : {}),
+      } });
+      const text = await answer.text();
+      assert.ok(answer.status < 300, `${answer.status} ${text}`);
+      session = answer.headers.get("mcp-session-id") ?? session;
+      if (message.id !== undefined) last = JSON.parse(text.startsWith("{") ? text : text.split("\n").find((line) => line.startsWith("data:")).slice(5));
+    }
+    return result(last);
+  }
+  const child = spawn(server.command, server.args ?? [], { env: server.env, stdio: ["pipe", "pipe", "pipe"] });
+  let out = "", err = "";
+  child.stderr.on("data", (chunk) => { err = (err + chunk).slice(-4000); });
+  try {
+    const said = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`Kuvo's tools didn't answer on their pipes: ${err}`)), 20000);
+      child.on("exit", (code) => { clearTimeout(timer); reject(new Error(`Kuvo's tools program ended (${code}): ${err}`)); });
+      child.stdout.on("data", (chunk) => {
+        out += chunk;
+        for (let at = out.indexOf("\n"); at >= 0; at = out.indexOf("\n")) {
+          const line = out.slice(0, at);
+          out = out.slice(at + 1);
+          const message = line.trim() ? JSON.parse(line) : {};
+          if (message.id === 1) for (const next of messages.slice(1)) child.stdin.write(JSON.stringify(next) + "\n");
+          if (message.id === 2) { clearTimeout(timer); resolve(message); }
+        }
+      });
+      child.stdin.write(JSON.stringify(messages[0]) + "\n");
+    });
+    return result(said);
+  } finally {
+    child.stdin.end();
+    if (child.exitCode === null) child.kill();
+  }
+}
+
 // Only the child we started is ever signalled. Keep its exit promise even if it exits early.
 export function launch(command, args, env, cwd, stdout = "ignore") {
   const child = spawn(command, args, { env, cwd, stdio: ["pipe", stdout, "pipe"] });

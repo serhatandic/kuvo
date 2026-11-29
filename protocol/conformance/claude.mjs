@@ -8,7 +8,7 @@ import { standInClaude } from "../../box/bridge-tests/claude-stand-in.js";
 import assert from "node:assert/strict";
 import {
   boxBinary, boxCommand, isolatedEnv, launch, localRelay, privateHome, readJSON, request, scratch,
-  startBox, typescriptRuntime, until, write,
+  releasedStart, startBox, typescriptRuntime, until, write,
 } from "./adapter.mjs";
 
 export const headers = { "x-kuvo-from": "app" };
@@ -195,9 +195,11 @@ export async function scriptedClaude(fixture = {}) {
   const home = path.join(root, "box");
   const relay = await localRelay();
   privateHome(home);
-  const { env: given = {}, ...standIn } = fixture;
-  // (`env`: what the resident is started with besides, as a released launcher sets it.)
-  const env = { ...claudeEnvironment(binary, home, isolatedEnv(root), { turns: true, ...standIn }), KUVO_SANDBOX: "off", ...given };
+  const { env: given = {}, released = false, ...standIn } = fixture;
+  // (`env`: what the resident is started with besides, as a released launcher sets it;
+  // `released`: as a released box's start runs it, whole.)
+  const plain = { ...claudeEnvironment(binary, home, isolatedEnv(root), { turns: true, ...standIn }), KUVO_SANDBOX: "off", ...given };
+  const env = released ? releasedStart(home, plain) : plain;
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, "box", "opencode.json"), "{}\n");
   const engine = binary.typescript ? await settingsEngine(home) : undefined;
