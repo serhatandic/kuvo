@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  boxBinary, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, until, write,
+  boxBinary, isolatedEnv, localRelay, privateHome, readJSON, releasedStart, request, scratch, startBox, until, write,
 } from "./adapter.mjs";
 import { headers, settingsEngine, startClaudeBridge, stopFixtureHolders, transcript } from "./claude.mjs";
 
@@ -224,6 +224,7 @@ export const Agent = {
       sandbox: options?.local?.sandboxOptions?.enabled,
       cwd: options?.local?.cwd,
       agents: options?.agents,
+      mcpServers: options?.mcpServers,
     });
     return makeAgent(agentId, options);
   },
@@ -235,6 +236,7 @@ export const Agent = {
       mode: options?.mode,
       autoReview: options?.local?.autoReview,
       sandbox: options?.local?.sandboxOptions?.enabled,
+      mcpServers: options?.mcpServers,
     });
     return makeAgent(id, options);
   },
@@ -275,7 +277,7 @@ export function seedCursorSession(home, id, { directory = home, model = "compose
 }
 
 /** One resident (and, for the TS reference, its bridge) running against the stand-in Cursor SDK. */
-export async function scriptedCursor({ signedIn = true, installSdk = true, extraEnv = {} } = {}) {
+export async function scriptedCursor({ signedIn = true, installSdk = true, extraEnv = {}, released = false } = {}) {
   const binary = boxBinary();
   const root = scratch();
   const home = path.join(root, "box");
@@ -300,6 +302,8 @@ export async function scriptedCursor({ signedIn = true, installSdk = true, extra
     PATH: system,
     ...extraEnv,
   };
+  // (`released`: as a released box's start runs it.)
+  if (released) Object.assign(env, releasedStart(home, env));
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, "box", "opencode.json"), "{}\n");
   const engine = binary.typescript ? await settingsEngine(home) : undefined;

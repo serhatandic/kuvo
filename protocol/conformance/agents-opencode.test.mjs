@@ -8,7 +8,7 @@ import net from "node:net";
 import path from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { startClaudeBridge, stopFixtureHolders } from "./claude.mjs";
-import { boxBinary, isolatedEnv, launch, localRelay, privateHome, request, scratch, startBox, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
+import { boxBinary, isolatedEnv, launch, localRelay, privateHome, releasedStart, request, scratch, startBox, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
 import { STAND_IN, standInModel, standInSettings, opencodePid, opencodeExitDump, keptOpenCode, assertOpenCodeStopped } from "./opencode-model.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
@@ -42,7 +42,9 @@ describe("OpenCode conversations", { skip }, () => {
       fs.copyFileSync(new URL("../../box/src/keeper/kuvo-wake", import.meta.url), path.join(home, "bin", "kuvo-wake"));
       fs.chmodSync(path.join(home, "bin", "kuvo-wake"), 0o755);
     }
-    const env = { ...isolatedEnv(root), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1" };
+    const plain = { ...isolatedEnv(root), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1" };
+    // The Rust box as a released one starts (the reference's engine, as its own start gives it).
+    const env = binary.typescript || process.platform === "win32" ? plain : releasedStart(home, plain);
     relay = await localRelay();
     if (binary.typescript) {
       // The reference's engine, as its box runs it: the same program, settings and data.
@@ -191,6 +193,20 @@ describe("OpenCode conversations", { skip }, () => {
     assert.equal(accounts.status, 200, accounts.text);
     assert.ok(accounts.json.data.some(account => account.id === "standin"), accounts.text);
     assert.ok(!engineStarted(), "Listing started OpenCode's server.");
+  });
+
+  // 11-29: Kuvo's tools failed for every agent on installs, while boxes started without a released
+  // start's environment passed.
+  test("its model's call to Kuvo's tools is answered, on a box started as a released one is", {
+    timeout: 90000, skip: (binary.typescript || process.platform === "win32") && "The Rust box, as a Unix release starts it.",
+  }, async () => {
+    script.push({ tools: [{ name: "kuvo-browser_list_wake_ups", args: {} }] }, { text: "Listed them." });
+    const id = await begin();
+    await send(id, "List my wake-ups.");
+    const rows = await answered(id, "Listed them.");
+    const listed = tools(rows).find(part => part.name === "kuvo-browser_list_wake_ups");
+    const offered = (lastTurn()?.tools ?? []).map(tool => tool.function?.name ?? tool.name);
+    assert.equal(listed?.state?.status, "completed", JSON.stringify({ offered, tools: tools(rows) }).slice(0, 2500));
   });
 
   test("a command it asks to run waits on the app's asks; Allow Once runs it", { timeout: 90000 }, async () => {
