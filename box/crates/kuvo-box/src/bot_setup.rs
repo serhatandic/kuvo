@@ -17,4 +17,8 @@ impl kuvo_work::bots::setup::Setup for BotSetup {
     fn link_id(&self) -> Option<String> {
         self.0.link_id()
     }
+
+    fn own_secret(&self) -> Option<[u8; 32]> {
+        self.0.own_secret()
+    }
 }

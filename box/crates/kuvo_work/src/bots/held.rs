@@ -140,6 +140,24 @@ struct Link {
     setup: Option<(String, bool)>,
 }
 
+/// What `link` (`run/link.json`) says, with this computer's secret: a Mac's box keeps it in your
+/// Keychain, never in a file there, so on a Mac it's the one its setup holds.
+fn link_of(link: &Value, is_mac: bool, setup: &dyn super::setup::Setup) -> Link {
+    let secret = if is_mac {
+        setup.own_secret()
+    } else {
+        link["secret"]
+            .as_str()
+            .and_then(kuvo_wire::keys::decode_exact)
+    };
+    let setup = &link["setup"];
+    let setup = (setup["id"].is_string() && setup["aside"] != true).then(|| {
+        let id = setup["id"].as_str().unwrap_or_default().to_owned();
+        (id, setup["managed"] == true)
+    });
+    Link { secret, setup }
+}
+
 fn now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
@@ -254,20 +272,7 @@ impl Bots {
 
     fn link(&self) -> Link {
         let link = read_json(&self.inner.run.join("link.json")).unwrap_or_default();
-        // (This Mac's box keeps its secret in your Keychain, never in a file there.)
-        let secret = (!self.inner.is_mac)
-            .then(|| {
-                link["secret"]
-                    .as_str()
-                    .and_then(kuvo_wire::keys::decode_exact)
-            })
-            .flatten();
-        let setup = &link["setup"];
-        let setup = (setup["id"].is_string() && setup["aside"] != true).then(|| {
-            let id = setup["id"].as_str().unwrap_or_default().to_owned();
-            (id, setup["managed"] == true)
-        });
-        Link { secret, setup }
+        link_of(&link, self.inner.is_mac, self.inner.setup.as_ref())
     }
 
     /// The edits lock (`run/.bots-held.lock`), as the TypeScript box takes it.
@@ -1538,4 +1543,47 @@ pub(super) fn elsewhere_said(
         all.push(said);
     }
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::link_of;
+    use crate::bots::setup::Setup;
+
+    /// A setup holding this computer's secret, as a Mac's does from your Keychain.
+    struct Holding([u8; 32]);
+
+    impl Setup for Holding {
+        fn personalities(&self) -> Vec<Value> {
+            Vec::new()
+        }
+        fn time_zone(&self) -> Option<(String, Option<Vec<u8>>)> {
+            None
+        }
+        fn link_id(&self) -> Option<String> {
+            None
+        }
+        fn own_secret(&self) -> Option<[u8; 32]> {
+            Some(self.0)
+        }
+    }
+
+    #[test]
+    fn a_macs_bots_take_its_secret_from_its_setup_as_its_link_file_has_none() {
+        // (A Mac's link file never holds its secret: without one, its other computers' bots go unlisted.)
+        let link = json!({ "setup": { "id": "set_one" } });
+        let read = link_of(&link, true, &Holding([7; 32]));
+        assert_eq!(read.secret, Some([7; 32]));
+        assert_eq!(read.setup, Some(("set_one".to_owned(), false)));
+    }
+
+    #[test]
+    fn a_machines_bots_take_the_secret_its_link_file_keeps() {
+        let link = json!({ "secret": kuvo_wire::keys::encode(&[9; 32]), "setup": { "id": "set_one", "managed": true } });
+        let read = link_of(&link, false, &Holding([7; 32]));
+        assert_eq!(read.secret, Some([9; 32]));
+        assert_eq!(read.setup, Some(("set_one".to_owned(), true)));
+    }
 }
