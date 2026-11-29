@@ -171,6 +171,33 @@ test("the box's notes in a conversation come with their cards: a lead's sessions
     assert.equal(kuvo.msg_plain?.news, undefined);
   }));
 
+test("archiving a bot's work session, and bringing it back, changes the bot's work for its clients", { skip, timeout: 60000 }, () =>
+  withCodex((codex) => {
+    codex.seed("ses_botWork", { metadata: { kuvo: { by: { bot: "bot_scout", name: "Scout" } } } });
+  }, async (codex, ask) => {
+    const work = await openLine(codex.listener, "", "kuvo/work/events", headers, 50000);
+    try {
+      const frames = work.frames();
+      const changedAt = async () => {
+        for (;;) {
+          const { value, done } = await frames.next();
+          assert.equal(done, false, "The work feed ended.");
+          if (value?.changed && "bot_scout" in value.changed) return value.changed.bot_scout;
+        }
+      };
+      // (The feed says where it stands at once; never changed yet, none.)
+      let last = (await frames.next()).value?.changed?.bot_scout ?? 0;
+      for (const archived of [true, false]) {
+        const done = await ask("POST", "kuvo/sessions/ses_botWork/archive", { archived });
+        assert.equal(done.status, 200, done.text);
+        const before = last;
+        last = await until(async () => { const at = await changedAt(); return at > before && at; }, `Its work never changed (archived: ${archived}).`, 20000, 0);
+      }
+    } finally {
+      work.close();
+    }
+  }));
+
 test("a conversation's changes reach a client following the agents' feed on the line: its model, its mode, and an approval asked and answered", { skip, timeout: 60000 }, () =>
   withCodex((codex) => {
     codex.seed("ses_told", { permissions: askFirst });
