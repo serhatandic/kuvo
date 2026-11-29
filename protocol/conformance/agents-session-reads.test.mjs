@@ -125,6 +125,26 @@ test("a coding agent's subagent runs on what its agent gives it: the model it ra
     });
   }));
 
+test("a coding agent's subagent runs with the approval of the conversation that started it: said as that one's, and changed there", { skip, timeout: 60000 }, () =>
+  withCodex((codex) => {
+    codex.seed("ses_lead");
+    codex.seed("ses_helper");
+    const file = path.join(codex.home, "agents/sessions/ses_helper/session.json");
+    write(file, JSON.stringify({ ...readJSON(file), parentID: "ses_lead" }));
+  }, async (_codex, ask) => {
+    const set = await ask("PUT", "kuvo/sessions/ses_lead/approval", { approval: "acceptEdits" });
+    assert.equal(set.status, 200, set.text);
+    const lead = await ask("GET", "kuvo/sessions/ses_lead/approval");
+    assert.equal(lead.json.parent, undefined);
+    const helper = await ask("GET", "kuvo/sessions/ses_helper/approval");
+    assert.equal(helper.status, 200, helper.text);
+    assert.deepEqual(helper.json, { ...lead.json, parent: "ses_lead" });
+    assert.equal(helper.json.approval, "acceptEdits");
+    const refused = await ask("PUT", "kuvo/sessions/ses_helper/approval", { approval: "askFirst" });
+    assert.deepEqual([refused.status, refused.json?.message], [400, "A subagent runs with the approval of the conversation that started it: change it there."]);
+    assert.equal((await ask("GET", "kuvo/sessions/ses_lead/approval")).json.approval, "acceptEdits");
+  }));
+
 test("a conversation's changes reach a client following the agents' feed on the line: its model, its mode, and an approval asked and answered", { skip, timeout: 60000 }, () =>
   withCodex((codex) => {
     codex.seed("ses_told", { permissions: askFirst });
