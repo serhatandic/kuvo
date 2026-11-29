@@ -141,6 +141,34 @@ fn an_away_computers_conversation_shows_its_last_messages_and_a_quiet_line(cx: &
     });
 }
 
+/// A computer switching to a new release: its conversation's line says it's updating and when it
+/// should be back, as its box reckons from its last switch; never "isn't answering" (#5143).
+#[gpui::test]
+fn a_switching_computers_conversation_says_its_updating_and_when_its_back(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    read_again(&workspace, "ses_releases", cx);
+    devbox.set_down(true);
+    let note = |cx: &mut VisualTestContext| {
+        let view = read_again(&workspace, "ses_releases", cx);
+        view.read_with(cx, |view, cx| view.composer().read(cx).note().map(|note| note.text.to_string()))
+    };
+
+    // Its box has seen no switch of it yet: only that it's updating.
+    stand_in.setup_away("key_devbox", NOW - MINUTE, true);
+    assert_eq!(note(cx).as_deref(), Some("devbox is updating"));
+
+    // Its last switch took three minutes, a minute of it gone.
+    stand_in.setup_back_at("key_devbox", NOW + 2.0 * MINUTE);
+    assert_eq!(note(cx).as_deref(), Some("devbox is updating · back in about 2 min"));
+
+    // Past that: said so, still updating.
+    stand_in.setup_back_at("key_devbox", NOW - MINUTE);
+    assert_eq!(note(cx).as_deref(), Some("devbox is updating · taking longer than last time"));
+}
+
 #[gpui::test]
 fn an_away_computers_rows_say_when_it_was_last_seen(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
