@@ -19,14 +19,17 @@ const words = new URL("../../box/src/shared/bot-words.json", import.meta.url);
 
 const session = (id) => `ses_${id.replace(/_/g, "")}`;
 
-function bot({ home, engine }, id, name) {
+function bot({ home, engine, agents }, id, name) {
   const folder = path.join(home, "bots", id);
   const at = "2026-10-01T09:00:00Z";
   write(path.join(home, "bin", "bot-words.json"), fs.readFileSync(words));
   write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id, name, look: { color: "sky", shape: "gem", face: "wink" }, created: at, updated: at }));
   write(path.join(folder, "session"), session(id));
   write(path.join(folder, "MEMORY.md"), `# ${name}'s memory\n`);
-  engine.sessions.push(sessionOf({ id: session(id), title: name, directory: folder }));
+  // (Its conversation where that computer keeps conversations: the Rust box's coding agents, the
+  // reference's engine.)
+  if (agents) agents.seed(session(id), { title: name, directory: folder });
+  else engine.sessions.push(sessionOf({ id: session(id), title: name, directory: folder }));
 }
 
 const listed = async (ask) => {
@@ -39,7 +42,7 @@ const asApp = (connect) => (method, route, body) => connect(method, route, body,
 const nameOf = (home, id) => readJSON(path.join(home, "bots", id, "bot.json")).name;
 
 test("an edit to a bot whose computer is away is held, listed, and taken there once it's back; what it refuses is said", { timeout: 300000, skip }, async t => {
-  const { computer, leases } = await bench(t);
+  const { computer, leases } = await bench(t, { agents: true });
   const studio = await computer("Studio", other);
   const lab = await computer("Lab");
   bot(studio, "bot_far1", "Far");
