@@ -196,6 +196,17 @@ impl SignedRelease {
         }
     }
 
+    /// The pack a computer runs this release from: a Rust release's for its target, an earlier
+    /// release's only one. A computer that names no target runs the TypeScript box, which is in
+    /// none of a Rust release's packs (its compatibility pack, under the same version, is the step
+    /// before it).
+    pub fn pack_running(&self, target: Option<&str>) -> Option<&Pack> {
+        match target {
+            Some(target) => self.pack_for(target).ok(),
+            None => (!self.launches_rust()).then_some(&self.manifest.pack),
+        }
+    }
+
     /// Whether a computer of `target` runs this release: a Rust release has its pack, an earlier
     /// one has its engine for that system.
     pub fn runs_on(&self, target: &str) -> bool {
