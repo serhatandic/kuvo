@@ -89,7 +89,7 @@ fn section(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, name: &str
         return view;
     }
     let view = side(workspace, cx, Side::Computer);
-    click(cx, &format!("settings-tab-{}", kuvo::settings::layout::tab_of(&id).id));
+    click(cx, &format!("settings-tab-{}", kuvo::settings::layout::tab_of(&id, None).id));
     view
 }
 
@@ -2401,6 +2401,30 @@ fn stop_kuvo_here_says_what_stops_and_what_stays_first(cx: &mut TestAppContext) 
     assert!(stand_in.seen_at("POST", "kuvo/settings/computer/state/stop").is_empty());
     click(cx, "confirm-go");
     assert_eq!(stand_in.seen_at("POST", "kuvo/settings/computer/state/stop").len(), 1);
+}
+
+/// A computer's Advanced tab, as its box describes it: Copy Diagnostics puts the box's words on
+/// the clipboard and sends nothing; Reset to Defaults asks first. A section is drawn on the tab
+/// its box names, over this app's own table; one naming a tab this app hasn't, on Advanced.
+#[gpui::test]
+fn advanced_copies_diagnostics_and_a_section_goes_on_the_tab_its_box_names(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let page = |id: &str, row: &str| json!({ "id": id, "title": id, "groups": [{ "id": "g", "rows": [{ "id": row, "title": row, "kind": "status", "value": "Kept" }] }] });
+    stand_in.add_settings_section(json!({ "id": "conversations", "title": "Conversations", "group": "Agents & Tools", "icon": "message", "line": "", "keywords": [], "tab": "storage" }), page("conversations", "moved-here"));
+    stand_in.add_settings_section(json!({ "id": "tomorrow", "title": "Tomorrow", "group": "System", "icon": "sparkle", "line": "", "keywords": [], "tab": "tomorrow" }), page("tomorrow", "from-tomorrow"));
+    let (_workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-settings");
+    click(cx, "settings-computer-here");
+    click(cx, "settings-tab-storage");
+    assert!(shown(cx, "row-moved-here"), "on the tab its box names");
+    click(cx, "settings-tab-agents");
+    assert!(!shown(cx, "row-moved-here"), "not where this app's table had it");
+    click(cx, "settings-tab-advanced");
+    assert!(shown(cx, "row-from-tomorrow") && shown(cx, "row-settings-file") && shown(cx, "row-reset"));
+    click(cx, "row-diagnostics-copy-diagnostics");
+    let copied = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+    assert!(copied.starts_with("Kuvo Code 1.4.0\n"), "{copied}");
+    assert!(stand_in.seen_at("POST", "kuvo/settings/advanced/diagnostics/copy").is_empty());
 }
 
 /// Git as the box describes it: no Save buttons; a field is saved as it's left (or on Return),

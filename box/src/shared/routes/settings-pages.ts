@@ -68,10 +68,11 @@ export const SETTING_FORM = object({ title: string, submit: string, fields: list
  * box's own computer is only ever given to a client there). One with `form` asks for its values
  * first. `verified` (an action, or a form's field): it lets something use what's yours from now on
  * (a vault's grant), so a client makes sure it's you first (Touch ID); one that can't draws it,
- * unavailable, and says where it can be done. */
+ * unavailable, and says where it can be done. One with `copies` sends nothing: the client puts
+ * that text on the clipboard. */
 export const SETTING_ACTION = object({
   id: string, title: string, "style?": words("default", "destructive"), "confirm?": SETTING_CONFIRM,
-  "opens?": string, "can?": SETTING_CAN, "form?": SETTING_FORM, "verified?": bool,
+  "opens?": string, "can?": SETTING_CAN, "form?": SETTING_FORM, "verified?": bool, "copies?": string,
 });
 
 /** How a thing in a list stands, beside its title: a dot of its tone and the box's words. */
@@ -163,8 +164,11 @@ export const SETTING_NOTE = object({ words: string, tone: words("quiet", "warnin
 export const SETTINGS_PAGE = object({ ...PENDING_COMPUTERS, id: string, title: string, "line?": string, groups: list(SETTING_GROUP), "notes?": list(SETTING_NOTE), "configChanges?": list(string) });
 
 /** One of a box's sections, for a sidebar and search: its id, title, the heading it's under, its
- * icon (by name: `shield`, `globe`…, a set every client has), its line, and words it's found by. */
-export const SETTINGS_SECTION = object({ id: string, title: string, group: string, icon: string, line: string, keywords: list(string) });
+ * icon (by name: `shield`, `globe`…, a set every client has), its line, and words it's found by.
+ * `tab`: the computer's tab it's drawn on (`overview`, `accounts`, `agents`, `permissions`,
+ * `projects`, `browser`, `vault`, `storage`, `advanced`); a client with no such tab draws it on
+ * Advanced. */
+export const SETTINGS_SECTION = object({ id: string, title: string, group: string, icon: string, line: string, keywords: list(string), "tab?": string });
 
 /** A box's sections, in order. */
 export const SETTINGS_SECTIONS = object({ sections: list(SETTINGS_SECTION) });

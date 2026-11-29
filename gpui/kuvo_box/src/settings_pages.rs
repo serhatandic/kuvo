@@ -28,6 +28,9 @@ pub struct Section {
     /// What search finds it by besides its title and line.
     #[serde(default)]
     pub keywords: Vec<String>,
+    /// The computer's tab it's drawn on, as its box says (an older box says none).
+    #[serde(default)]
+    pub tab: Option<String>,
 }
 
 /// A section's page.
@@ -151,6 +154,9 @@ pub struct Action {
     /// It lets something use what's yours from now on: a client makes sure it's you first.
     #[serde(default)]
     pub verified: bool,
+    /// Text this client puts on the clipboard, sending nothing.
+    #[serde(default)]
+    pub copies: Option<String>,
 }
 
 /// A form an action asks to be filled in first: its sheet's title, its button's words, its fields

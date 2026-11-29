@@ -158,6 +158,39 @@ test("new sessions: the agent and thinking level kept here, and the mode they st
   assert.ok(!existsSync(path.join(box.home, "box", "new-sessions.json")), "Nothing chosen, nothing kept.");
 });
 
+test("Advanced: the settings file and logs opened on the computer itself, diagnostics to copy, and Reset to Defaults for this computer's own", { skip: !rust && "The Rust box has it." }, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Advanced");
+  const ask = box.connect(await box.start().ready());
+  const app = { "x-kuvo-from": "app" };
+  const read = async headers => {
+    const page = await ask("GET", "kuvo/settings/advanced", undefined, headers);
+    assert.equal(page.status, 200, page.text);
+    return page.json;
+  };
+  const far = await read({});
+  assert.match(row(far, "settings-file").actions[0].can.why, /itself\.$/);
+  assert.equal(row(far, "settings-file").actions[0].opens, undefined);
+  const near = await read(app);
+  assert.match(row(near, "settings-file").actions[0].opens, /^file:\/\/.*opencode\.json$/);
+  assert.match(row(near, "logs-folder").actions[0].opens, /^file:\/\/.*\/run\/?$/);
+  const diagnostics = row(near, "diagnostics").actions[0].copies;
+  assert.match(diagnostics, /^Kuvo Code .*\nMachine · /);
+  assert.ok(!diagnostics.includes(path.basename(path.dirname(box.home))), "No names in what's copied.");
+  // Reset: this computer's own choices go; what you confirmed stays.
+  write(path.join(box.home, "box", "new-sessions.json"), JSON.stringify({ thinking: "high" }));
+  write(path.join(box.home, "box", "conversation-compaction.json"), '"600000"');
+  assert.equal((await ask("PATCH", "kuvo/approval", { fullAccess: true })).status, 200);
+  write(path.join(box.home, "box", "approval.json"), JSON.stringify({ ...JSON.parse(readFileSync(path.join(box.home, "box", "approval.json"), "utf8")), last: "acceptEdits" }));
+  const reset = row(near, "reset");
+  assert.equal(reset.actions[0].confirm.button, "Reset");
+  const done = await ask("POST", `kuvo/settings/advanced/${reset.id}/reset`, { was: reset.revision }, app);
+  assert.equal(done.status, 200, done.text);
+  assert.deepEqual(["new-sessions.json", "conversation-compaction.json"].map(file => existsSync(path.join(box.home, "box", file))), [false, false]);
+  const approval = JSON.parse(readFileSync(path.join(box.home, "box", "approval.json"), "utf8"));
+  assert.deepEqual([approval.last, approval.fullAccess], [undefined, true]);
+});
+
 test("settings lists sections and keeps the conversation threshold with its own revision", async t => {
   const { computer } = await bench(t);
   const box = await computer("Settings");
@@ -167,7 +200,11 @@ test("settings lists sections and keeps the conversation threshold with its own 
   for (const feature of ["settings","settings.vault","auto.lists"]) assert.ok(features.includes(feature));
   const index = await ask("GET","kuvo/settings");
   assert.equal(index.status,200,index.text);
-  assert.deepEqual(index.json.sections.map(s => s.id),["clock",...(rust?["instructions"]:[]),"conversations","permissions","browser","computer","git","worktrees","storage","archived",...(rust?["new-sessions"]:[]),"agents","vault","mcp","custom-auto"]);
+  assert.deepEqual(index.json.sections.map(s => s.id),["clock",...(rust?["instructions"]:[]),"conversations","permissions","browser","computer","git","worktrees","storage","archived",...(rust?["new-sessions"]:[]),"agents","vault","mcp","custom-auto",...(rust?["advanced"]:[])]);
+  if (rust) {
+    // Each says the computer's tab it's drawn on; none for the setup's or what's drawn elsewhere.
+    assert.deepEqual(Object.fromEntries(index.json.sections.map(s=>[s.id,s.tab??null])),{clock:null,instructions:null,conversations:"agents",permissions:"permissions",browser:"browser",computer:"overview",git:"projects",worktrees:"projects",storage:"storage",archived:null,"new-sessions":"agents",agents:"agents",vault:"vault",mcp:"agents","custom-auto":"agents",advanced:"advanced"});
+  }
   const shown = await ask("GET","kuvo/settings/conversations");
   assert.equal(shown.status,200,shown.text);
   const at = row(shown.json,"compaction");

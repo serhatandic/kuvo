@@ -78,6 +78,17 @@ pub fn keep_approvals(home: &Path, change: Map<String, Value>) -> io::Result<()>
     super::files::write_secret(&home.join(APPROVALS), text.as_bytes())
 }
 
+/// The mode new sessions start in, back to how it starts (Ask First): the approvals forget the
+/// last one picked, and keep the rest.
+pub fn forget_mode(home: &Path) -> io::Result<()> {
+    let mut kept = approvals(home);
+    if kept.remove("last").is_none() {
+        return Ok(());
+    }
+    let text = serde_json::to_string_pretty(&Value::Object(kept)).map_err(io::Error::other)?;
+    super::files::write_secret(&home.join(APPROVALS), text.as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

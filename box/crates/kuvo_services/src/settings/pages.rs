@@ -34,6 +34,13 @@ fn description(
             "What every coding agent is told as a session starts, on all your computers.",
             &["instructions", "rules", "agents.md", "claude.md", "prompt", "every session"],
         ),
+        Section::Advanced => (
+            "Advanced",
+            "System",
+            "sliders",
+            "This computer's settings file and logs, diagnostics to copy, and Reset to Defaults.",
+            &["advanced", "settings file", "logs", "diagnostics", "reset", "defaults", "troubleshoot"],
+        ),
         Section::NewSessions => (
             "New Sessions",
             "Agents & Tools",
@@ -227,7 +234,11 @@ pub async fn sections(ctx: &Context) -> Value {
     let computer = computer_title(ctx).await;
     json!({"sections":Section::ALL.into_iter().filter(|s| *s != Section::Skills).map(|s| {
         let (title, group, icon, line, keywords) = description(s);
-        json!({"id":s.id(),"title":if s == Section::Computer { &computer } else { title },"group":group,"icon":icon,"line":line,"keywords":keywords})
+        let mut section = json!({"id":s.id(),"title":if s == Section::Computer { &computer } else { title },"group":group,"icon":icon,"line":line,"keywords":keywords});
+        if let Some(tab) = s.tab() {
+            section["tab"] = json!(tab);
+        }
+        section
     }).collect::<Vec<_>>()})
 }
 
@@ -439,6 +450,7 @@ pub async fn read(ctx: &Context, section: Section) -> Value {
         Section::Skills => skills::read(ctx).await,
         Section::Agents => agents::read(ctx).await,
         Section::NewSessions => new_sessions::read(ctx).await,
+        Section::Advanced => advanced::read(ctx).await,
         Section::Vault => vault::read(ctx).await,
         Section::CustomAuto => custom_auto::read(ctx).await,
         Section::Mcp => mcp::read(ctx).await,
@@ -585,6 +597,9 @@ pub async fn act(
     }
     if section == Section::Permissions {
         return permissions::act(ctx, row, action).await;
+    }
+    if section == Section::Advanced {
+        return advanced::act(ctx, row, action).await;
     }
     Err(no_action())
 }

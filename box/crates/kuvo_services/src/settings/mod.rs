@@ -1,6 +1,7 @@
 //! Settings pages are projections of the computer's own routes. Changes to a
 //! section run in order, against the revision of the affected row or form.
 mod activity;
+mod advanced;
 mod agents;
 mod archived;
 mod claude;
@@ -57,10 +58,11 @@ enum Section {
     Mcp,
     CustomAuto,
     Skills,
+    Advanced,
 }
 
 impl Section {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 17] = [
         Self::Clock,
         Self::Instructions,
         Self::Conversations,
@@ -77,6 +79,7 @@ impl Section {
         Self::Mcp,
         Self::CustomAuto,
         Self::Skills,
+        Self::Advanced,
     ];
 
     fn id(self) -> &'static str {
@@ -97,7 +100,24 @@ impl Section {
             Self::Mcp => "mcp",
             Self::CustomAuto => "custom-auto",
             Self::Skills => "skills",
+            Self::Advanced => "advanced",
         }
+    }
+
+    /// The computer's tab a client draws it on; none for what's the setup's (drawn on a topic) or
+    /// what a client draws elsewhere (archived sessions, skills).
+    fn tab(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Computer => "overview",
+            Self::NewSessions | Self::Conversations | Self::CustomAuto | Self::Agents | Self::Mcp => "agents",
+            Self::Permissions => "permissions",
+            Self::Git | Self::Worktrees => "projects",
+            Self::Browser => "browser",
+            Self::Vault => "vault",
+            Self::Storage => "storage",
+            Self::Advanced => "advanced",
+            Self::Clock | Self::Instructions | Self::Archived | Self::Skills => return None,
+        })
     }
 
     fn parse(id: &str) -> Result<Self, Refusal> {
@@ -139,6 +159,7 @@ impl Settings {
             Section::Conversations => vec!["box/conversation-compaction.json"],
             Section::Git => vec![],
             Section::Permissions => vec!["box/approval.json", "box/sandbox.json"],
+            Section::Advanced => vec![],
             Section::NewSessions => vec![kuvo_store::new_sessions::FILE, kuvo_store::new_sessions::APPROVALS, "run/engine.json"],
             Section::Agents => vec!["run/engine.json"],
             Section::Browser => vec!["browser/settings.json", "browser/keeps-agent-tabs"],
