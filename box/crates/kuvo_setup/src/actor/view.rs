@@ -30,6 +30,7 @@ impl Owner {
                     && old.manage == view.manage
                     && old.local_wipe == view.local_wipe
                     && old.model_stars == view.model_stars
+                    && old.secret == view.secret
                     && old.analytics == view.analytics
                     && old.ownership.id == view.ownership.id
                     && old.ownership.replacements == view.ownership.replacements
@@ -177,6 +178,7 @@ pub(super) fn make_view(
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
             .map(str::to_owned),
+        secret: own.map(|own| own.secret),
         work_queue: work_queue::accepted(link),
         marketplace: marketplace::accepted(link),
         usage: UsageSetup::accepted(link),

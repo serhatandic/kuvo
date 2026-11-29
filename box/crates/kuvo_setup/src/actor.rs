@@ -275,6 +275,11 @@ impl SetupHandle {
         self.views.borrow().link_id.clone()
     }
 
+    /// This computer's own secret, where it has one.
+    pub fn own_secret(&self) -> Option<[u8; 32]> {
+        self.views.borrow().secret
+    }
+
     pub fn ownership_state(&self) -> kuvo_peers::ownership::SetupState {
         self.views.borrow().ownership.clone()
     }
@@ -455,6 +460,8 @@ pub(crate) struct View {
     pub clock: Value,
     zone: Option<(String, Option<Vec<u8>>)>,
     link_id: Option<String>,
+    /// This computer's own secret (a Mac's comes from your Keychain, never a file).
+    secret: Option<[u8; 32]>,
     work_queue: Option<QueueSetup>,
     marketplace: Option<MarketplaceSetup>,
     usage: Option<UsageSetup>,
