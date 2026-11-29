@@ -186,6 +186,16 @@ impl Candidate {
         offer::receive(home, source, key)
     }
 
+    /// Fetched from the feed by a computer that isn't the main: kept as an offer, with its pack,
+    /// for the main to take (and pull from here) when it can't reach the feed itself.
+    pub async fn offer_fetched(&self, home: &Home, key: &str, fetcher: &Fetcher) -> io::Result<()> {
+        let pack = self.download(fetcher).await?;
+        let (home, key, candidate) = (home.clone(), key.to_owned(), self.clone());
+        tokio::task::spawn_blocking(move || offer::take(&home, &key, &candidate, |_| Ok(pack)))
+            .await
+            .map_err(io::Error::other)?
+    }
+
     pub fn offered(home: &Home, key: &str) -> Option<Self> {
         offer::latest(home, key)
     }
