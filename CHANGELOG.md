@@ -6,6 +6,35 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+### Highlights
+
+#### Your computers
+
+- **One window for all your computers**: Sessions, bots and projects from every computer show together, each row naming its computer. <!-- icon: computer -->
+- **Updates move together**: Every computer gets ready, then all switch at once, and one that was off catches up by itself.
+- **Add a computer over SSH**: A Linux machine, an Intel Mac or a Windows PC joins from this one, even when it runs another system.
+
+#### Conversations
+
+- **Messages while the agent works**: What you send shows at once with a quiet line until the agent has it, and editing a waiting one never sends it twice. <!-- icon: message -->
+- **Pictures at their own shape**: Pictures shown in a conversation are drawn as large as it allows, with nothing around them.
+
+#### Work Queue
+
+- **Items like an issue tracker's**: Edit the title and description in place, with sub-items, links between items and an Activity timeline with comments.
+
+#### Settings and agents
+
+- **One Settings sidebar**: Your topics first, then each of your computers by name, with instructions and defaults for every coding agent.
+- **Quieter marks**: A small blue dot for something new and an amber one for what waits on you, cleared as soon as you open it.
+
+### All Changes
+
+- A conversation's Activity no longer closes when you click in the chat: the chat narrows to make room for it, and it stays open as you read, type and go to another conversation, until you close it from its button or its tab.
+- Activity lists the pictures shown in a conversation (each opens in the image viewer) and a conversation's own wake-ups and watches, not only a bot's; a section with nothing in it isn't shown.
+- Work Queue rows: the highlight under the pointer sits inset, as far from the row above as from the one below, and each item's number sits right by its status.
+- What's New after an update shows short titled highlights in groups.
+- A Windows PC counts as updated once it runs the release it was installed with, instead of showing as still to switch until the next release.
 - Computers and Settings no longer say every computer needs an update, or that a computer's Kuvo is older than this app, after the update to the new Kuvo, when they're up to date.
 - Kuvo no longer stops as it starts on a computer with a project kept without a name, as projects brought over from Kuvo 0.7.2 can be.
 - OpenCode sessions have Kuvo's tools (the Work Queue, sessions, wake-ups) on a computer updated to the new Kuvo: they were missing from them.
@@ -52,7 +81,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A bot hears each session it started in full: the session's whole report when its turn ends, every part of a question it asks (answered part by part), and, when the session's turn ends with something still running, that it's still working. Sessions no longer report to their bot by message.
 - Back returns exactly where you were: after opening a Work Queue item from a bot's conversation (also one on another of your computers), a session or a group chat, Back takes you to that conversation, scrolled as you left it, and Forward to the item again.
 - Web pages Kuvo Code opens in your browser say they came from the app (`utm_source=kuvo`), so the site can tell. Sign-in pages, signed links and links to this computer open exactly as given.
-- A conversation's Activity is one card that floats over the chat from its toolbar button, so the chat keeps its full width. Pin, Summary and Full are gone. **Customize** in the card picks its sections (Context, Wake-ups, Outputs, Sessions, Subagents, Side chats, Processes). Your choice follows you to all your computers, and it also appears in Settings › Conversations.
+- A conversation's Activity is one column beside the chat, opened from its toolbar button. Pin, Summary and Full are gone. **Customize** in it picks its sections (Context, Wake-ups, Outputs, Pictures, Sessions, Subagents, Side chats, Processes). Your choice follows you to all your computers, and it also appears in Settings › Conversations.
 - A section you fold in the Activity card, or a sessions list you open with Show all, stays that way as sessions start and end.
 - A file reached two ways (through a link to its project, for example) shows once in Outputs.
 - Outputs now show what Claude Code, Codex, OpenCode and the other coding agents make in a conversation: images they make, look at or show you, and files they write.
