@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- While your computers update, one counts as updated only once it runs the new Kuvo, not while it's still on the step before it under the same version: the update no longer says "All 4 on beta.53" too soon.
 - Coding agents can use Kuvo's tools again (the Work Queue, sessions, wake-ups) on a computer updated to the new Kuvo: every call had failed with "Kuvo Code on this machine didn't answer".
 - On a Mac, Bots lists your other computers' bots again after the update to the new Kuvo, instead of only that Mac's own.
 - Claude Code has Kuvo's tools again (the Work Queue, sessions, wake-ups, the browser) and your MCP servers, on a computer updated to the new Kuvo: they were missing from its sessions after the switch.
