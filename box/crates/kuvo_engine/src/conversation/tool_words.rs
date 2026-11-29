@@ -1,6 +1,7 @@
-//! Add the resident's tool-step words at the message API boundary.
+//! Add the resident's tool-step words, and its notes' cards, at the message API boundary.
 
 mod catalog;
+mod notes;
 
 use std::{borrow::Cow, collections::BTreeMap};
 
@@ -17,6 +18,7 @@ pub(crate) struct ToolWords {
     error_prefix: Regex,
     reasons: RegexSet,
     exit: Regex,
+    notes: notes::Notes,
 }
 
 #[derive(Serialize)]
@@ -41,6 +43,7 @@ impl ToolWords {
                 r"does not exist|doesn['’]t exist|no such file|(?-u:\bnot found\b)|enoent",
             ])?,
             exit: Regex::new(r"^exit code ([0-9]+)")?,
+            notes: notes::Notes::new()?,
         })
     }
 
@@ -52,6 +55,10 @@ impl ToolWords {
             Value::Array(rows) => rows.as_mut_slice(),
             one => std::slice::from_mut(one),
         };
+        // (The box's own notes, drawn as cards: a lead's sessions' news, a wake-up.)
+        for row in messages.iter_mut().filter(|row| row["type"] == "user") {
+            self.notes.fill(row);
+        }
         if !messages.iter().any(|row| row["type"] == "assistant") {
             return;
         }
