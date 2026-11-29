@@ -9,6 +9,12 @@ pub fn name(number: usize) -> String {
     format!("[Image {number}]")
 }
 
+/// What's drawn for the `number`th picture's name where it's written, a chip's words: as many
+/// bytes as its name, a gap first (" Image 1", its space unbroken).
+pub fn shown(number: usize) -> String {
+    format!(" Image\u{a0}{number}")
+}
+
 /// Each picture named in `text`: where, and its number.
 pub fn find(text: &str) -> Vec<(std::ops::Range<usize>, usize)> {
     let mut found = Vec::new();
@@ -59,5 +65,7 @@ mod tests {
         assert_eq!(removing(2, text), "Compare [Image 1] with and [Image 2]");
         assert_eq!(removing(3, text), "Compare [Image 1] with [Image 2] and");
         assert!(find("[Image 0] [Image x] [Image 12").is_empty());
+        assert_eq!(shown(1).len(), name(1).len());
+        assert_eq!(shown(12).len(), name(12).len());
     }
 }
