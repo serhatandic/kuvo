@@ -871,6 +871,11 @@ impl Resident {
                     return Ok(Received::default());
                 }
                 let id = encode(&key);
+                // (Back from a switch to a new release: how long it took says when the next is.)
+                if self.view.announced.get(&id).and_then(Announcement::release).is_some() {
+                    let seen = self.view.lists.get(&key).map(|copy| copy.seen);
+                    Arc::make_mut(&mut self.view.reach).switched(&self.run, &id, seen, now)?;
+                }
                 let back = Arc::make_mut(&mut self.view.reach).heard(&self.run, &id)?;
                 let before = self.view.announced.get(&id);
                 let was_quiet = before

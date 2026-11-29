@@ -375,6 +375,10 @@ pub struct Away {
     /// It's only switching to a new release.
     #[serde(default)]
     pub updating: bool,
+    /// While it switches: when it should be back (ms), as long as its last switch took, where its
+    /// box has seen one.
+    #[serde(default, rename = "backAt")]
+    pub back_at: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
