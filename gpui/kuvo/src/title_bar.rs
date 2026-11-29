@@ -4,11 +4,11 @@
 
 use kuvo_ui::motion::{MotionExt as _};
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px,
+    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextRole, TypeSize,
-    menu::PopoverMenu,
+    menu::{OwnTrigger, PopoverMenu},
     small::{Chip, spinner, status_dot},
     theme::{radius, space},
 };
@@ -177,6 +177,7 @@ fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElem
         .tooltip("Notifications")
         .on_click(cx.listener(|this, _, _, cx| this.toggle_notifications(cx)));
     let dot = (count > 0).then(|| div().debug_selector(|| "notifications-dot".into()).absolute().top(px(4.)).right(px(4.)).child(status_dot(c.accent)));
+    let trigger = OwnTrigger::new();
     let card = open.then(|| {
         let rows = crate::moves::MovesView::listed(&moves, cx);
         let empty = rows.is_empty().then(|| div().px(space::S2).py(px(7.)).text_ui(TypeSize::Small).text_color(c.text_muted).child("Nothing needs you."));
@@ -185,13 +186,7 @@ fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElem
             .debug_selector(|| "notifications-card".into())
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_notifications(cx)))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    this.close_notifications(cx);
-                }
-            }))
+            .on_mouse_down_out(trigger.outside(cx.listener(|this, _, _, cx| this.close_notifications(cx))))
             .w(px(396.))
             .max_h(px(420.))
             .overflow_y_scroll()
@@ -221,7 +216,7 @@ fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElem
             .children(rows);
         title_anchored_popover(card.into_any_element())
     });
-    div().relative().flex_none().child(buttons(bell)).children(dot).children(card).into_any_element()
+    div().relative().flex_none().child(trigger.around(buttons(bell))).children(dot).children(card).into_any_element()
 }
 
 fn session_more_menu(workspace: &Workspace, session: &str, cx: &Context<Workspace>) -> AnyElement {
@@ -314,13 +309,14 @@ fn update_chip(workspace: &Workspace, cx: &Context<Workspace>) -> Option<AnyElem
         .child(leading)
         .child(div().debug_selector(|| "update-chip-label".into()).child(div().id("update-chip-label").child(label).map(|d| if held.updating { d.pulsing().into_any_element() } else { d.into_any_element() })))
         .on_click(cx.listener(|this, _, _, cx| this.toggle_update_card(cx)));
-    let card = open.then(|| crate::session_menu::title_anchored_popover(update_card(workspace, &held, cx)));
-    Some(div().relative().flex_none().child(buttons(chip)).children(card).into_any_element())
+    let trigger = OwnTrigger::new();
+    let card = open.then(|| crate::session_menu::title_anchored_popover(update_card(workspace, &held, &trigger, cx)));
+    Some(div().relative().flex_none().child(trigger.around(buttons(chip))).children(card).into_any_element())
 }
 
 /// The update chip's card: the box's words, then Update Now where it's offered (its confirm asked
 /// in its place first), or why it can't be done now.
-fn update_card(workspace: &Workspace, held: &crate::workspace::HeldUpdate, cx: &Context<Workspace>) -> AnyElement {
+fn update_card(workspace: &Workspace, held: &crate::workspace::HeldUpdate, trigger: &OwnTrigger, cx: &Context<Workspace>) -> AnyElement {
     let theme = cx.theme().clone();
     let c = &theme.colors;
     let confirm = workspace.update_card_confirming().then(|| held.action.as_ref().and_then(|action| action.confirm.clone())).flatten();
@@ -356,13 +352,7 @@ fn update_card(workspace: &Workspace, held: &crate::workspace::HeldUpdate, cx: &
         .debug_selector(|| "update-card".into())
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_update_card(cx)))
-        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-            if event.keystroke.key == "escape" {
-                cx.stop_propagation();
-                this.close_update_card(cx);
-            }
-        }))
+        .on_mouse_down_out(trigger.outside(cx.listener(|this, _, _, cx| this.close_update_card(cx))))
         .w(px(300.))
         .flex()
         .flex_col()
@@ -435,12 +425,13 @@ fn fleet_chip(workspace: &Workspace, cx: &Context<Workspace>) -> Option<AnyEleme
         .child(leading)
         .child(div().debug_selector(|| "fleet-chip-label".into()).medium().child(crate::fleet::summary_words(&summary)))
         .on_click(cx.listener(|this, _, _, cx| this.toggle_fleet_card(cx)));
-    let card = open.then(|| crate::session_menu::title_anchored_popover(fleet_card(workspace, &summary, cx)));
-    Some(div().relative().flex_none().child(buttons(chip)).children(card).into_any_element())
+    let trigger = OwnTrigger::new();
+    let card = open.then(|| crate::session_menu::title_anchored_popover(fleet_card(workspace, &summary, &trigger, cx)));
+    Some(div().relative().flex_none().child(trigger.around(buttons(chip))).children(card).into_any_element())
 }
 
 /// Each computer’s update progress, with Try Again only where the box says it can be fixed.
-fn fleet_card(workspace: &Workspace, summary: &kuvo_box::areas::FleetUpdateSummary, cx: &Context<Workspace>) -> AnyElement {
+fn fleet_card(workspace: &Workspace, summary: &kuvo_box::areas::FleetUpdateSummary, trigger: &OwnTrigger, cx: &Context<Workspace>) -> AnyElement {
     let theme = cx.theme().clone();
     let c = &theme.colors;
     let rows = workspace.fleet_rows();
@@ -497,13 +488,7 @@ fn fleet_card(workspace: &Workspace, summary: &kuvo_box::areas::FleetUpdateSumma
         .debug_selector(|| "fleet-card".into())
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_fleet_card(cx)))
-        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-            if event.keystroke.key == "escape" {
-                cx.stop_propagation();
-                this.close_fleet_card(cx);
-            }
-        }))
+        .on_mouse_down_out(trigger.outside(cx.listener(|this, _, _, cx| this.close_fleet_card(cx))))
         .w(px(420.))
         .flex()
         .flex_col()
