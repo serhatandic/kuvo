@@ -90,7 +90,7 @@ pub async fn read(ctx: &Context) -> Value {
             json!([])
         };
     }
-    let reach = format!("Your phone and other computers reach {where_}, end to end encrypted.");
+    let reach = format!("Your other computers reach {where_}, end to end encrypted.");
     let devices = if mac {
         json!({"id":"devices","title":"Let my devices connect","line":reach,"kind":"switch","value":false,"can":{"why":"This copy of Kuvo has no relay for your devices to connect through."}})
     } else {
@@ -103,7 +103,26 @@ pub async fn read(ctx: &Context) -> Value {
         ],
     );
     agents["title"] = json!("Coding Agents");
-    let mut groups = vec![group("computer", vec![state, version_row, devices]), agents];
+    let mut groups = vec![group("computer", vec![state, version_row, devices])];
+    // A Mac's box keeps its Mac awake while agents work, unless you turn it off.
+    let work = ctx
+        .ask(Method::GET, "kuvo/work/settings", None)
+        .await
+        .unwrap_or_default();
+    if let Some(on) = work["keepsAwake"].as_bool() {
+        let line = if work["awakeNow"] == true {
+            "Awake now: agents are at work. The display can still sleep."
+        } else {
+            "Only while agents work. The display can still sleep."
+        };
+        let mut awake = group(
+            "awake",
+            vec![json!({"id":"keep-awake","title":format!("Keep {where_} awake while agents work"),"line":line,"kind":"switch","value":on,"can":true})],
+        );
+        awake["title"] = json!("While Agents Work");
+        groups.push(awake);
+    }
+    groups.push(agents);
     if let Ok(permissions) = ctx.ask(Method::GET, "kuvo/box/permissions", None).await
         && permissions["applies"] == true
     {
@@ -160,6 +179,18 @@ pub async fn read(ctx: &Context) -> Value {
 }
 
 pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refusal> {
+    if at["id"] == "keep-awake" {
+        let Some(on) = value.as_bool() else {
+            return Err(bad("Say true or false."));
+        };
+        ctx.ask(
+            Method::PATCH,
+            "kuvo/work/settings",
+            Some(json!({ "keepsAwake": on })),
+        )
+        .await?;
+        return Ok(());
+    }
     if at["id"] != "agents-update" {
         return Err(bad("That isn't something to change."));
     }

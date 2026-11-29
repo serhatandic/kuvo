@@ -188,13 +188,13 @@ fn check_for_updates_on_the_main_says_it_is_checking(cx: &mut TestAppContext) {
 fn the_search_finds_updates_from_the_computers_side(cx: &mut TestAppContext) {
     let (updater, _tell, changes) = updater("0.8.0");
     let mut opened = open(cx, Some((updater, changes)));
-    // On the computer's side, "beta" lists Updates' row on yours, and goes there.
-    click(opened.cx, "settings-foot");
+    // On a computer's page, "beta" finds Updates' row among the topics, and goes there.
+    click(opened.cx, "settings-computer-here");
     click(opened.cx, "settings-search");
     opened.cx.simulate_input("beta");
     opened.cx.run_until_parked();
-    assert!(shown(opened.cx, "settings-hit-0"));
-    click(opened.cx, "settings-hit-0");
+    assert!(shown(opened.cx, "setting-updates"));
+    click(opened.cx, "setting-updates");
     let view = settings(&mut opened);
     assert_eq!(view.read_with(opened.cx, |view, _| view.place()), "yours/updates");
     assert!(shown(opened.cx, "row-update-betas"));

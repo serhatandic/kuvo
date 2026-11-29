@@ -3226,12 +3226,11 @@ impl Workspace {
 
     /// Settings, on a place there (its key; a section's name alone is the computer shown's).
     pub fn show_setting(&mut self, section: &str, window: &mut Window, cx: &mut Context<Self>) {
-        // A computer's settings are under Computers › that computer (a section named alone is this
-        // computer's); your own, in Settings.
-        let (area, place) = match section {
-            yours if yours.starts_with("yours/") => (Area::Settings, yours.to_owned()),
-            place if place.starts_with("box/") => (Area::Computers, place.to_owned()),
-            named => (Area::Computers, crate::settings::box_key("", &named.to_lowercase().replace(' ', "-"))),
+        // (A section named alone is this computer's.)
+        let area = Area::Settings;
+        let place = match section {
+            place if place.starts_with("yours/") || place.starts_with("box/") => place.to_owned(),
+            named => crate::settings::box_key("", &named.to_lowercase().replace(' ', "-")),
         };
         if let Some(view) = self.area_view(area).cloned() {
             view.update(cx, |view, cx| view.select(Some(place), cx));
@@ -3240,37 +3239,21 @@ impl Workspace {
         self.note_settings_place(cx);
     }
 
-    /// The Settings button and ⌘,: the settings place last shown (a computer's, under Computers,
-    /// at its section), or your own. Already on that computer's settings, your own.
+    /// The Settings button and ⌘,: Settings, where it was left.
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.last_settings_place.clone().filter(|place| place.starts_with("box/")) {
-            Some(place) if self.settings_place_shown(cx).as_deref() != Some(place.as_str()) => self.show_setting(&place, window, cx),
-            _ => self.show_area(Area::Settings, window, cx),
-        }
+        self.show_area(Area::Settings, window, cx);
     }
 
-    /// The settings place on screen now, where one is: your own in Settings, or a computer's
-    /// under Computers.
+    /// The settings place on screen now, where Settings is.
     fn settings_place_shown(&self, cx: &App) -> Option<String> {
-        let selected = |area: Area| self.area_view(area).and_then(|view| view.read(cx).selected().map(str::to_owned));
-        match self.area {
-            Area::Settings => selected(Area::Settings),
-            Area::Computers => selected(Area::Computers).filter(|key| key.starts_with("box/")),
-            _ => None,
-        }
+        (self.area == Area::Settings).then(|| self.area_view(Area::Settings).and_then(|view| view.read(cx).selected().map(str::to_owned))).flatten()
     }
 
-    /// Notes the settings place on screen as the last shown, and has Settings' "Computer
-    /// settings" row name and open the computer's settings as Computers has them now.
+    /// Notes the settings place on screen as the last shown.
     fn note_settings_place(&mut self, cx: &mut Context<Self>) {
         let Some(place) = self.settings_place_shown(cx) else { return };
         if self.last_settings_place.as_deref() == Some(place.as_str()) {
             return;
-        }
-        if place.starts_with("box/")
-            && let Some(settings) = self.area_view(Area::Settings).and_then(|view| view.read(cx).settings()).cloned()
-        {
-            settings.update(cx, |settings, cx| settings.follow_computer_place(&place, cx));
         }
         self.last_settings_place = Some(place);
         self.keep_place(cx);
@@ -3437,11 +3420,6 @@ impl Workspace {
             self.restoring.picks.push((area, picked.clone()));
         }
         self.last_settings_place = spot.settings.clone();
-        if let Some(place) = spot.settings.as_deref().filter(|place| place.starts_with("box/"))
-            && let Some(settings) = self.area_view(Area::Settings).and_then(|view| view.read(cx).settings()).cloned()
-        {
-            settings.update(cx, |settings, cx| settings.follow_computer_place(place, cx));
-        }
         self.restoring.session = spot.session;
         self.restoring.bot = spot.bot;
         self.restoring.reading = spot.reading;
@@ -4575,13 +4553,6 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.area != Area::Settings
             && let Some(settings) = self.area_view(Area::Settings).and_then(|view| view.read(cx).settings()).cloned()
-        {
-            settings.update(cx, |settings, _| settings.hidden());
-        }
-        // (And a computer's, under Computers, off screen.)
-        if let Some(view) = self.area_view(Area::Computers)
-            && let Some(settings) = view.read(cx).computer_settings().cloned()
-            && (self.area != Area::Computers || view.read(cx).settings().is_none())
         {
             settings.update(cx, |settings, _| settings.hidden());
         }

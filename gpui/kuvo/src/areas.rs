@@ -156,9 +156,6 @@ pub struct AreaView {
     /// Settings' own view: its sidebar drawn here, its pages as the main view.
     settings: Option<gpui::Entity<SettingsView>>,
     _settings_picks: Option<gpui::Subscription>,
-    /// A computer's settings, under Computers › that computer (`box/<key>/<section>` picked).
-    computer_settings: Option<gpui::Entity<SettingsView>>,
-    _computer_settings: Vec<gpui::Subscription>,
     _settings_adds: Option<gpui::Subscription>,
     _settings_opens: Option<gpui::Subscription>,
     /// Settings' sidebar is drawn here: redrawn as Settings changes (a search, a reading, a sheet).
@@ -210,10 +207,7 @@ impl AreaView {
         // A section picked in Settings' own sidebar is picked here, as any area's row is.
         let picks = settings.as_ref().map(|settings| {
             cx.subscribe(settings, |this: &mut AreaView, _, pick: &Pick, cx| {
-                // (A computer's settings are under Computers.)
-                if pick.place.starts_with("box/") {
-                    cx.emit(Go::Setting(pick.place.clone()));
-                } else if pick.record {
+                if pick.record {
                     this.pick(pick.place.clone(), cx);
                 } else {
                     this.select(Some(pick.place.clone()), cx);
@@ -290,33 +284,14 @@ impl AreaView {
                 ]
             })
             .unwrap_or_default();
-        let computer_settings = (area == Area::Computers).then(|| cx.new(|cx| SettingsView::for_computers(client.clone(), live, cx)));
-        let computer_settings_subscriptions = computer_settings
-            .as_ref()
-            .map(|settings| {
-                vec![
-                    cx.subscribe(settings, |this: &mut AreaView, _, pick: &Pick, cx| {
-                        // (Your own settings are Settings'.)
-                        if pick.place.starts_with("yours/") {
-                            cx.emit(Go::Setting(pick.place.clone()));
-                        } else if pick.record {
-                            this.pick(pick.place.clone(), cx);
-                        } else {
-                            this.select(Some(pick.place.clone()), cx);
-                        }
-                    }),
-                    cx.subscribe(settings, |_: &mut AreaView, _, _: &AddMachine, cx| cx.emit(Go::AddMachine)),
-                    cx.subscribe(settings, |_: &mut AreaView, _, opened: &Opened, cx| cx.emit(Go::Opened(opened.address.clone()))),
-                    cx.observe(settings, |_, _, cx| cx.notify()),
-                ]
-            })
-            .unwrap_or_default();
         let this_mac = client.here();
         let computers_page = (area == Area::Computers).then(|| cx.new(|cx| ComputersView::new(client.clone(), live, this_mac, cx)));
         let computers_subscriptions = computers_page
             .as_ref()
             .map(|page| {
                 vec![cx.subscribe(page, |this: &mut AreaView, _, event: &ComputersEvent, cx| match event {
+                    // (A computer's settings are Settings'.)
+                    ComputersEvent::Select(Some(key)) if key.starts_with("box/") => cx.emit(Go::Setting(key.clone())),
                     ComputersEvent::Select(Some(key)) => this.pick(key.clone(), cx),
                     ComputersEvent::Select(None) => {
                         this.select(None, cx);
@@ -355,21 +330,13 @@ impl AreaView {
             });
             (follow, task)
         });
-        AreaView { moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, queue: Reading::NotYet, computers: Reading::NotYet, this_box: "This Mac".into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_adds: adds, _settings_opens: opens, _settings_changes: changes, computer_settings, _computer_settings: computer_settings_subscriptions, list_scroll: gpui::ScrollHandle::new(), strip_scroll: gpui::ScrollHandle::new() }
+        AreaView { moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, queue: Reading::NotYet, computers: Reading::NotYet, this_box: "This Mac".into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_adds: adds, _settings_opens: opens, _settings_changes: changes, list_scroll: gpui::ScrollHandle::new(), strip_scroll: gpui::ScrollHandle::new() }
     }
 
     /// Settings' view, in the Settings area; a computer's settings, in Computers while they're
     /// picked (`box/<key>/<section>`).
     pub fn settings(&self) -> Option<&gpui::Entity<SettingsView>> {
-        if self.selected.as_deref().is_some_and(|key| key.starts_with("box/")) && self.computer_settings.is_some() {
-            return self.computer_settings.as_ref();
-        }
         self.settings.as_ref()
-    }
-
-    /// A computer's settings, under Computers, whether or not they're picked now.
-    pub fn computer_settings(&self) -> Option<&gpui::Entity<SettingsView>> {
-        self.computer_settings.as_ref()
     }
 
     /// Bots' main view, in the Bots area.
@@ -600,7 +567,7 @@ impl AreaView {
 
     pub fn set_now(&mut self, now: f64, cx: &mut Context<Self>) {
         self.now = Some(now);
-        for settings in self.settings.iter().chain(&self.computer_settings) {
+        for settings in self.settings.iter() {
             settings.update(cx, |settings, _| settings.set_now(now));
         }
         if let Some(page) = &self.page {
@@ -626,7 +593,7 @@ impl AreaView {
             cx.notify();
         }
         if self.this_box != name {
-            for settings in self.settings.iter().chain(&self.computer_settings) {
+            for settings in self.settings.iter() {
                 settings.update(cx, |settings, cx| settings.set_this_box(&name, cx));
             }
             if let Some(page) = &self.page {
@@ -662,7 +629,7 @@ impl AreaView {
                 let computers = computers.clone();
                 page.update(cx, |page, cx| page.set_computers(computers, cx));
             }
-            for settings in self.settings.iter().chain(&self.computer_settings) {
+            for settings in self.settings.iter() {
                 let computers = computers.clone();
                 settings.update(cx, |settings, cx| settings.set_computers(computers, cx));
             }
@@ -880,21 +847,11 @@ impl AreaView {
     /// Settings shows the section picked (its first, Clock, for none); Bots, what's picked.
     fn show_section(&mut self, cx: &mut Context<Self>) {
         if let (Some(settings), Some(place)) = (&self.settings, self.selected.clone()) {
-            if place.starts_with("yours/") {
-                settings.update(cx, |settings, cx| settings.set_place(&place, cx));
-            } else {
-                // (A computer's, under Computers › that computer: Settings stays on your own.)
-                let place = if place.starts_with("box/") { place } else { crate::settings::box_key("", &place.to_lowercase().replace(' ', "-")) };
-                cx.emit(Go::Setting(place));
-            }
+            // (A section named alone, "Accounts", is the window's computer's.)
+            let place = if place.starts_with("yours/") || place.starts_with("box/") { place } else { crate::settings::box_key("", &place.to_lowercase().replace(' ', "-")) };
+            settings.update(cx, |settings, cx| settings.set_place(&place, cx));
             // (A section named alone, "Accounts", is kept as the place it came to.)
             self.selected = Some(settings.read(cx).place());
-        }
-        // A computer's settings, under Computers.
-        if let (Some(settings), Some(place)) = (&self.computer_settings, self.selected.clone().filter(|key| key.starts_with("box/"))) {
-            settings.update(cx, |settings, cx| settings.set_place(&place, cx));
-            self.selected = Some(settings.read(cx).place());
-            return;
         }
         if let Some(page) = &self.page {
             let key = self.selected.clone().filter(|key| !is_group_key(key));

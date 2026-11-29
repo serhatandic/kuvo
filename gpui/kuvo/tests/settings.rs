@@ -55,49 +55,51 @@ fn shown(cx: &mut VisualTestContext, selector: &str) -> bool {
 
 /// The settings on screen: your own in Settings, or a computer's under Computers › that computer.
 fn settings(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<SettingsView> {
-    workspace.read_with(cx, |workspace, cx| {
-        let area = if workspace.area() == Area::Computers { Area::Computers } else { Area::Settings };
-        workspace.area_view(area).and_then(|view| view.read(cx).settings().cloned())
-    }).expect("Settings")
+    workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Settings).and_then(|view| view.read(cx).settings().cloned())).expect("Settings")
 }
 
-/// Your settings (in Settings), or a computer's (under Computers › that computer, over the row at
-/// Settings' foot that goes there).
+/// Settings, on your own topics, or on this computer (its row under Computers).
 fn side(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, side: Side) -> Entity<SettingsView> {
-    let area = workspace.read_with(cx, |workspace, _| workspace.area());
-    let showing = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Computers).is_some_and(|view| view.read(cx).settings().is_some()));
+    if workspace.read_with(cx, |workspace, _| workspace.area()) != Area::Settings {
+        your_settings(workspace, cx);
+    }
+    let view = settings(workspace, cx);
     match side {
-        Side::Yours if area != Area::Settings => your_settings(workspace, cx),
-        Side::Computer if !(area == Area::Computers && showing) => {
-            if area != Area::Settings {
-                your_settings(workspace, cx);
-            }
-            click(cx, "settings-foot");
-        }
+        Side::Yours if view.read_with(cx, |view, _| view.side()) != Side::Yours => click(cx, "setting-general"),
+        Side::Computer if view.read_with(cx, |view, _| view.side()) != Side::Computer => click(cx, "settings-computer-here"),
         _ => {}
     }
-    settings(workspace, cx)
+    view
 }
 
-/// Your settings: the Settings button opens the settings last shown (a computer's, under
-/// Computers), and pressed there, your own.
+/// Settings, where it was left.
 fn your_settings(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
-    click(cx, "rail-settings");
     if workspace.read_with(cx, |workspace, _| workspace.area()) != Area::Settings {
         click(cx, "rail-settings");
     }
 }
 
-/// The settings of the computer shown, on `name`, picked in its sidebar.
+/// The computer shown's settings, on the tab that draws the section `name` (one that's the same
+/// on all your computers, on its topic).
 fn section(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, name: &str) -> Entity<SettingsView> {
-    let view = side(workspace, cx, Side::Computer);
-    let row = format!("setting-{}", name.to_lowercase());
-    // (One that isn't in the desktop app yet is under their one row.)
-    if !shown(cx, &row) {
-        click(cx, "settings-later");
+    let id = name.to_lowercase().replace(' ', "-");
+    if let Some((topic, _)) = kuvo::settings::layout::SHARED.iter().find(|(_, shared)| *shared == id) {
+        let view = side(workspace, cx, Side::Yours);
+        click(cx, &format!("setting-{topic}"));
+        return view;
     }
-    click(cx, &row);
+    let view = side(workspace, cx, Side::Computer);
+    click(cx, &format!("settings-tab-{}", kuvo::settings::layout::tab_of(&id).id));
     view
+}
+
+/// A computer's settings, by its row under Computers (named as your computers list it).
+fn pick(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, name: &str) {
+    let key = workspace.read_with(cx, |workspace, _| match workspace.computers() {
+        kuvo::areas::Reading::Ready(computers) => computers.iter().find(|computer| computer.name == name || computer.here && name == "This Mac").map(|computer| if computer.here { "here".to_owned() } else { computer.key.clone() }),
+        _ => None,
+    });
+    click(cx, &format!("settings-computer-{}", key.expect(name)));
 }
 
 fn title(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
@@ -118,57 +120,45 @@ fn bodies(stand_in: &StandIn, method: &str, route: &str) -> Vec<serde_json::Valu
     stand_in.seen_at(method, route).into_iter().filter_map(|seen| seen.body).collect()
 }
 
+/// The user's pick (2026-11-29): one sidebar, this app's topics then your computers by name, each
+/// once; a computer's page has tabs, each drawn from its box's sections; what's the same on all
+/// your computers is on a topic, marked so; nothing says "not in the app yet".
 #[gpui::test]
-fn settings_opens_on_your_own_and_the_foot_row_goes_to_the_computers(cx: &mut TestAppContext) {
+fn settings_lists_topics_then_computers_and_a_computers_page_has_tabs(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-settings");
-    // Your settings first: this app's own, which ask no box anything.
-    assert!(shown(cx, "settings-yours-title") && shown(cx, "settings-search"));
-    assert!(shown(cx, "row-editor"), "General first");
-    assert!(shown(cx, "settings-title") && !shown(cx, "settings-whose"));
+    assert!(shown(cx, "settings-search") && shown(cx, "row-editor"), "General first");
     assert_eq!(title(&workspace, cx).as_deref(), Some("General"));
-    assert!(stand_in.seen_at("GET", "kuvo/settings").is_empty());
-    // One of your own that isn't in the desktop app yet says so.
-    // What isn't in the desktop app yet is one row, opening its short list; each says so.
-    assert!(!shown(cx, "setting-voice"));
-    click(cx, "settings-later");
-    click(cx, "setting-voice");
-    assert!(shown(cx, "placeholder"));
-    // Folded again, the one shown stays listed.
-    click(cx, "settings-later");
-    assert!(shown(cx, "setting-voice"));
-    // The foot row goes to the computer's, under Computers › This Mac: its picker as the title,
-    // its sections as its box says them.
-    click(cx, "settings-foot");
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Computers);
-    assert!(shown(cx, "settings-computer") && !shown(cx, "settings-yours-title"));
-    assert_eq!(stand_in.seen_at("GET", "kuvo/settings").len(), 1);
-    assert!(shown(cx, "row-time-zone"), "its Clock");
-    // Only the page on screen asks the box anything.
-    assert!(stand_in.seen_at("GET", "kuvo/settings/browser").is_empty());
-    for (name, row) in [("Accounts", "account-claude-code"), ("Usage", "open-insights"), ("Models", "model-0"), ("Permissions", "row-sandbox"), ("Browser", "row-search-engine")] {
-        section(&workspace, cx, name);
-        assert!(shown(cx, row), "{name} shows {row}");
-        assert_eq!(title(&workspace, cx).as_deref(), Some(name));
+    // The time zone is on General, marked as the same on all your computers.
+    assert!(shown(cx, "row-time-zone") && shown(cx, "settings-shared"));
+    for gone in ["setting-voice", "setting-panel", "settings-later", "settings-foot", "settings-computer"] {
+        assert!(!shown(cx, gone), "{gone} is gone");
     }
-    // A section neither the box describes nor this app has yet says so.
-    section(&workspace, cx, "Git");
-    assert!(shown(cx, "placeholder"));
-    // Back goes to the section before; the foot row to the computer's page; and Settings is your
-    // own, where you were.
+    // Your computers, by name, each once.
+    assert!(shown(cx, "settings-computer-here") && shown(cx, "settings-computer-key_devbox"));
+    click(cx, "settings-computer-here");
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings, "a computer's settings are Settings'");
+    assert!(shown(cx, "settings-tabs") && shown(cx, "row-state"), "its Overview");
+    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Overview"));
+    // Only the tab on screen asks the box anything.
+    assert!(stand_in.seen_at("GET", "kuvo/settings/browser").is_empty());
+    for (tab, row) in [("accounts", "account-claude-code"), ("accounts", "open-insights"), ("agents", "model-0"), ("permissions", "row-sandbox"), ("browser", "row-search-engine")] {
+        click(cx, &format!("settings-tab-{tab}"));
+        assert!(shown(cx, row), "{tab} shows {row}");
+    }
+    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Browser"));
+    // Archived sessions are the sessions list's filter, skills Marketplace's.
+    for gone in ["archived", "skills", "clock"] {
+        assert!(!shown(cx, &format!("settings-tab-{gone}")), "no {gone} tab");
+    }
+    // Back goes to the tab before; the Settings button keeps where it was.
     cx.simulate_keystrokes("cmd-[");
     cx.run_until_parked();
-    assert!(shown(cx, "row-search-engine"));
-    click(cx, "settings-foot");
-    assert!(shown(cx, "computer-settings") && !shown(cx, "settings-computer"), "This Mac's page, with its Settings row");
-    // The Settings button opens the settings last shown: This Mac's Browser, under Computers.
+    assert!(shown(cx, "row-sandbox"));
+    click(cx, "rail-sessions");
     click(cx, "rail-settings");
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Computers);
-    assert!(shown(cx, "row-search-engine"), "This Mac's Browser, as it was left");
-    // Pressed there, your own, where you were.
-    click(cx, "rail-settings");
-    assert!(shown(cx, "settings-yours-title") && shown(cx, "placeholder"), "Keyboard Shortcuts, as it was left");
+    assert!(shown(cx, "row-sandbox"), "Permissions, as it was left");
 }
 
 /// The user's (#997): "the settings view is reset when I switch to another tab and get back."
@@ -180,26 +170,22 @@ fn settings_opens_on_your_own_and_the_foot_row_goes_to_the_computers(cx: &mut Te
 fn settings_comes_back_as_it_was_left_after_another_area(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    // A computer's settings, at Browser; then Sessions; then the Settings button.
+    // A computer's settings, at Browser; then Sessions; then the Settings button: where it was.
     section(&workspace, cx, "Browser");
     click(cx, "rail-sessions");
     click(cx, "rail-settings");
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Computers, "the rail lights Computers");
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
     assert!(shown(cx, "row-search-engine"), "its Browser, as it was left");
-    // Pressed again: your own; ⌘, from elsewhere comes back to them.
-    click(cx, "rail-settings");
-    assert!(shown(cx, "settings-yours-title"));
-    // Your settings' Computer settings row: the computer's settings as Computers has them.
-    click(cx, "settings-foot");
-    assert!(shown(cx, "row-search-engine"), "Browser, not Clock");
-    // Back to the computer's page, and its Settings row: the section last open there.
-    click(cx, "settings-foot");
-    assert!(shown(cx, "computer-settings"));
-    click(cx, "computer-settings");
-    assert!(shown(cx, "row-search-engine"), "its last section, not its first");
-    // The rail's Computers, pressed in a computer's settings, folds the sidebar and nothing else.
+    // A topic, then the computer again: the tab last open there, not its first.
+    click(cx, "setting-appearance");
+    click(cx, "settings-computer-here");
+    assert!(shown(cx, "row-search-engine"), "its last tab");
+    // Another computer's page in Computers opens its settings, at the tab open here.
     click(cx, "rail-computers");
-    assert!(shown(cx, "row-search-engine"));
+    click(cx, "computer-key_devbox");
+    click(cx, "computer-settings");
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
+    assert_eq!(title(&workspace, cx).as_deref(), Some("devbox · Browser"));
 }
 
 /// A computer's settings are its own (#997): a flaky connection to it doesn't reset its page
@@ -211,8 +197,8 @@ fn a_computers_settings_stay_through_a_flaky_connection_and_another_computers(cx
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     let (workspace, cx) = open(cx, stand_in.clone());
     section(&workspace, cx, "Permissions");
-    click(cx, "settings-computer");
-    click(cx, "menu-item-devbox");
+    pick(&workspace, cx, "devbox");
+    click(cx, "settings-tab-permissions");
     assert!(shown(cx, "row-allowed-alw_srv"));
     let view = settings(&workspace, cx);
     let sections_read = devbox.seen_at("GET", "kuvo/settings").len();
@@ -229,11 +215,9 @@ fn a_computers_settings_stay_through_a_flaky_connection_and_another_computers(cx
     assert!(shown(cx, "row-allowed-alw_srv"), "devbox's page, as it was");
     assert_eq!(devbox.seen_at("GET", "kuvo/settings").len(), sections_read, "its sections kept, not read all over again");
     // This Mac's settings, then devbox's again: devbox's sections as they were left.
-    click(cx, "settings-computer");
-    click(cx, "menu-item-This Mac");
+    pick(&workspace, cx, "This Mac");
     assert!(shown(cx, "row-allowed-alw_1"));
-    click(cx, "settings-computer");
-    click(cx, "menu-item-devbox");
+    pick(&workspace, cx, "devbox");
     assert!(shown(cx, "row-allowed-alw_srv"));
     assert_eq!(devbox.seen_at("GET", "kuvo/settings").len(), sections_read, "kept while This Mac's were shown");
 }
@@ -261,8 +245,7 @@ fn the_picker_shows_another_computers_settings_and_leaves_the_window(cx: &mut Te
     let (workspace, cx) = open(cx, stand_in.clone());
     section(&workspace, cx, "Permissions");
     assert!(shown(cx, "row-allowed-alw_1"));
-    click(cx, "settings-computer");
-    click(cx, "menu-item-devbox");
+    pick(&workspace, cx, "devbox");
     // The same section, read from the machine's own box: its folders, its name in its words.
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     assert_eq!(devbox.seen_at("GET", "kuvo/settings/permissions").len(), 1);
@@ -282,8 +265,7 @@ fn the_picker_shows_another_computers_settings_and_leaves_the_window(cx: &mut Te
     assert!(devbox.seen_at("GET", "kuvo/sign-in/accounts").is_empty());
     // Back goes to this Mac's settings again.
     section(&workspace, cx, "Permissions");
-    click(cx, "settings-computer");
-    click(cx, "menu-item-This Mac");
+    pick(&workspace, cx, "This Mac");
     assert!(shown(cx, "row-allowed-alw_1"));
 }
 
@@ -292,8 +274,7 @@ fn a_computer_thats_away_or_not_reached_says_so_and_is_asked_nothing(cx: &mut Te
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     section(&workspace, cx, "Browser");
-    click(cx, "settings-computer");
-    click(cx, "menu-item-studio-mini");
+    pick(&workspace, cx, "studio-mini");
     assert!(shown(cx, "settings-away") && !shown(cx, "row-search-engine"));
     assert_eq!(title(&workspace, cx).as_deref(), Some("studio-mini"));
     // In the box's words about its settings, not the Computers area's about what it runs.
@@ -302,21 +283,18 @@ fn a_computer_thats_away_or_not_reached_says_so_and_is_asked_nothing(cx: &mut Te
         view.read_with(cx, |view, _| view.away_words()),
         Some(("studio-mini can’t be reached".to_owned(), "Its settings are kept on studio-mini, so they can’t be read or changed until Studio hears from it again. They show here by themselves once it’s back.".to_owned()))
     );
-    assert!(!shown(cx, "setting-browser") && !shown(cx, "settings-search"), "none of its sections are listed");
+    assert!(!shown(cx, "settings-tabs") && !shown(cx, "row-search-engine"), "none of its tabs are listed");
     // One on an older Kuvo says what brings it up to date.
-    click(cx, "settings-computer");
-    click(cx, "menu-item-old-mini");
+    pick(&workspace, cx, "old-mini");
     assert!(shown(cx, "settings-away"));
     // One this app can't reach from here yet says that plainly, and nothing is read through this Mac.
     stand_in.forget_peers();
     let before = stand_in.seen().len();
-    click(cx, "settings-computer");
-    click(cx, "menu-item-devbox");
+    pick(&workspace, cx, "devbox");
     assert!(shown(cx, "settings-away"));
     assert_eq!(stand_in.seen().len(), before);
     // Add a Machine… goes to the Computers area's.
-    click(cx, "settings-computer");
-    click(cx, "menu-item-Add a Machine…");
+    click(cx, "settings-add-machine");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Computers);
     assert!(shown(cx, "add-machine-page"));
 }
@@ -326,8 +304,7 @@ fn the_rails_accounts_and_usage_are_the_windows_computers_whichever_settings_sho
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     section(&workspace, cx, "Browser");
-    click(cx, "settings-computer");
-    click(cx, "menu-item-studio-mini");
+    pick(&workspace, cx, "studio-mini");
     assert!(shown(cx, "settings-away"));
     click(cx, "rail-sessions");
     // Accounts, from anywhere in the window, is this window's computer's.
@@ -342,8 +319,7 @@ fn a_computer_removed_while_its_settings_show_gives_way_to_the_windows(cx: &mut 
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     section(&workspace, cx, "Permissions");
-    click(cx, "settings-computer");
-    click(cx, "menu-item-devbox");
+    pick(&workspace, cx, "devbox");
     assert!(shown(cx, "row-allowed-alw_srv"));
     // Removed (from another of your computers, say): the list comes back without it.
     stand_in.computers_alone();
@@ -370,27 +346,26 @@ fn sections_that_couldnt_be_read_say_so_and_are_asked_for_again(cx: &mut TestApp
     side(&workspace, cx, Side::Computer);
     assert!(shown(cx, "note-sections") && shown(cx, "settings-sections-problem"));
     // What the desktop app draws itself still opens.
-    click(cx, "setting-accounts");
+    click(cx, "settings-tab-accounts");
     assert!(shown(cx, "account-claude-code"));
     // The box answers again: coming back to its settings reads them.
     stand_in.settings_readable(true);
-    click(cx, "rail-sessions");
-    click(cx, "rail-computers");
-    assert!(shown(cx, "setting-permissions") && !shown(cx, "settings-sections-problem"));
+    click(cx, "setting-general");
+    click(cx, "settings-computer-here");
+    assert!(shown(cx, "settings-tab-permissions") && !shown(cx, "settings-sections-problem"));
 }
 
 #[gpui::test]
-fn a_computer_without_the_open_section_shows_its_clock(cx: &mut TestAppContext) {
+fn a_computer_without_the_open_section_shows_its_overview(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (added, page) = kuvo::stand_in::settings::every_kind();
     stand_in.add_settings_section(added, page);
     let (workspace, cx) = open(cx, stand_in.clone());
     section(&workspace, cx, "samples");
-    click(cx, "settings-computer");
-    click(cx, "menu-item-devbox");
-    // devbox's box has no such section: its Clock, and no page that never comes.
-    assert_eq!(title(&workspace, cx).as_deref(), Some("Clock"));
-    assert!(shown(cx, "row-time-zone"));
+    pick(&workspace, cx, "devbox");
+    // devbox's box has no such section: its Overview, and no page that never comes.
+    assert_eq!(title(&workspace, cx).as_deref(), Some("devbox · Overview"));
+    assert!(shown(cx, "row-state"));
 }
 
 #[gpui::test]
@@ -494,63 +469,60 @@ fn every_kind_of_row_is_drawn_from_the_boxs_description(cx: &mut TestAppContext)
     click(cx, "row-docs");
     assert_eq!(cx.opened_url().as_deref(), Some("https://www.kuvo.run/code/docs/settings/?utm_source=kuvo&utm_medium=app&utm_content=settings"));
     click(cx, "row-rules");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("Permissions"));
+    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Permissions"));
 }
 
 
+/// One search for everything (#5111): the topics, and the tabs of the computer last shown, with
+/// what it finds on each; a box's words for a section find it whole.
 #[gpui::test]
-fn the_search_finds_sections_and_rows(cx: &mut TestAppContext) {
+fn the_search_finds_topics_tabs_and_rows(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     section(&workspace, cx, "Models");
     click(cx, "settings-search");
     cx.simulate_input("search engine");
     cx.run_until_parked();
-    assert!(shown(cx, "setting-browser"));
-    assert!(!shown(cx, "setting-models") && !shown(cx, "setting-accounts"), "sections with nothing found leave");
+    assert!(shown(cx, "settings-found-browser"));
+    assert!(!shown(cx, "settings-found-accounts") && !shown(cx, "setting-appearance"), "what has nothing found leaves");
     // The page open had nothing: the first that has is shown, with only what was found.
-    assert!(shown(cx, "row-search-engine"));
-    assert!(!shown(cx, "row-tidies"));
+    assert!(shown(cx, "row-search-engine") && !shown(cx, "row-tidies"));
     // An account's name finds it too.
     cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("copilot");
     cx.run_until_parked();
-    assert!(shown(cx, "setting-accounts"));
+    assert!(shown(cx, "settings-found-accounts"));
     assert!(shown(cx, "account-github-copilot") && !shown(cx, "account-openrouter"));
     // A word the box gave for a section (not on its page) finds it whole.
     cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("passwords");
     cx.run_until_parked();
-    assert!(shown(cx, "setting-browser") && shown(cx, "row-tidies"));
-    // Escape clears it: every section again.
+    assert!(shown(cx, "settings-found-browser") && shown(cx, "row-tidies"));
+    // Escape clears it: everything again.
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    assert!(shown(cx, "setting-models") && shown(cx, "settings-later"));
+    assert!(shown(cx, "setting-appearance") && shown(cx, "settings-computer-key_devbox"));
 }
 
 #[gpui::test]
-fn a_search_lists_what_it_finds_on_the_other_side_and_goes_there(cx: &mut TestAppContext) {
+fn a_search_from_a_topic_finds_a_computers_rows_and_goes_there(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    // In your settings, something that's the computer's: listed under it, with where.
     side(&workspace, cx, Side::Yours);
     click(cx, "settings-search");
     cx.simulate_input("sandbox");
     cx.run_until_parked();
     assert!(!shown(cx, "setting-appearance"), "nothing of your own matches");
-    assert!(shown(cx, "settings-hit-0"));
-    click(cx, "settings-hit-0");
-    // (This computer's, under Computers › This Mac.)
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Computers);
-    let view = settings(&workspace, cx);
-    assert_eq!(view.read_with(cx, |view, _| view.side()), Side::Computer);
-    assert_eq!(title(&workspace, cx).as_deref(), Some("Permissions"));
-    assert!(shown(cx, "row-sandbox") && shown(cx, "row-default-mode"), "the whole page: the search was left behind");
-    // In the computer's, something that's yours.
+    assert!(shown(cx, "settings-computer-here") && shown(cx, "settings-found-permissions"));
+    click(cx, "settings-found-permissions");
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
+    assert_eq!(settings(&workspace, cx).read_with(cx, |view, _| view.side()), Side::Computer);
+    assert!(shown(cx, "row-sandbox"), "landed on the row");
+    // From a computer's tab, one of your own.
     click(cx, "settings-search");
+    cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("dark");
     cx.run_until_parked();
-    click(cx, "settings-hit-0");
-    // (Your own, in Settings.)
+    click(cx, "setting-appearance");
     assert_eq!(settings(&workspace, cx).read_with(cx, |view, _| view.side()), Side::Yours);
     assert!(shown(cx, "row-theme"));
 }
@@ -633,7 +605,7 @@ fn accounts_read_again_while_the_agents_restart_and_list_them_once_back(cx: &mut
     cx.run_until_parked();
     side(&workspace, cx, Side::Computer);
     cx.run_until_parked();
-    click(cx, "setting-accounts");
+    click(cx, "settings-tab-accounts");
     cx.run_until_parked();
     assert!(shown(cx, "note-agents-restarting") && !shown(cx, "account-claude-code"));
     // Back: read again a moment on, by itself.
@@ -1116,6 +1088,9 @@ fn the_sandbox_is_drawn_in_the_boxs_words(cx: &mut TestAppContext) {
 fn usage_notices_change_as_one_part_from_the_version_read(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
+    // (A tall window: Usage is under Accounts on its tab.)
+    cx.simulate_resize(size(px(1280.), px(2400.)));
+    cx.run_until_parked();
     section(&workspace, cx, "Usage");
     assert!(shown(cx, "note-unavailable-0"), "a provider that can't send them, in the box's words");
     click(cx, "notice-close-switch");
@@ -1243,7 +1218,7 @@ fn escape_closes_the_sign_in_and_the_confirm(cx: &mut TestAppContext) {
     // The sidebar waits under the dimming (drawn as the sheet opens, by the area's own view): a
     // section clicked there isn't opened.
     assert!(shown(cx, "settings-sidebar-dim"));
-    click(cx, "setting-clock");
+    click(cx, "setting-appearance");
     assert!(shown(cx, "sign-in") && !shown(cx, "row-theme"));
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
@@ -1404,7 +1379,6 @@ mod live {
         click(cx, "settings-search");
         cx.simulate_input("copilot");
         cx.run_until_parked();
-        assert!(shown(cx, "setting-accounts"));
         assert!(shown(cx, "account-github-copilot"), "the page with it, once Accounts is read");
         let _ = host;
     }
@@ -1649,15 +1623,15 @@ fn lowering_a_budget_asks_before_sending_and_cancel_sends_nothing(cx: &mut TestA
 #[gpui::test]
 fn a_described_list_search_filters_items_without_sending_a_change(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.add_settings_section(json!({"id":"archived","title":"Archived Sessions","group":"System","icon":"archive"}), json!({
-        "id":"archived","title":"Archived Sessions","groups":[{"id":"sessions","title":"Kuvo Code","rows":[{
+    stand_in.add_settings_section(json!({"id":"listed","title":"Listed","group":"System","icon":"archive"}), json!({
+        "id":"listed","title":"Listed","groups":[{"id":"sessions","title":"Kuvo Code","rows":[{
             "id":"sessions","title":"Archived Sessions","kind":"list",
             "search":{"placeholder":"Search sessions…","empty":"No sessions match {query}."},
             "items":[{"id":"alpha","title":"Alpha","line":"First project","kind":"status","value":3}, {"id":"beta","title":"Beta","line":"Second project","kind":"status","value":4}]
         }]}]
     }));
     let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace,cx,"archived");
+    section(&workspace,cx,"listed");
     assert!(shown(cx,"row-alpha") && shown(cx,"row-beta"));
     click(cx,"row-sessions-field");
     cx.simulate_input("Second");
@@ -1671,7 +1645,7 @@ fn a_described_list_search_filters_items_without_sending_a_change(cx: &mut TestA
     cx.simulate_input("missing");
     cx.run_until_parked();
     assert!(!shown(cx,"row-alpha") && !shown(cx,"row-beta") && shown(cx,"row-sessions-empty"));
-    assert!(bodies(&stand_in,"PATCH","kuvo/settings/archived").is_empty());
+    assert!(bodies(&stand_in,"PATCH","kuvo/settings/listed").is_empty());
 }
 
 #[gpui::test]
@@ -1718,8 +1692,7 @@ fn a_folder_picker_browses_the_selected_computers_box_and_cancel_sends_nothing(c
     }));
     let (workspace,cx)=open(cx,stand_in.clone());
     section(&workspace,cx,"Permissions");
-    click(cx,"settings-computer");
-    click(cx,"menu-item-devbox");
+    pick(&workspace, cx, "devbox");
     section(&workspace,cx,"worktrees");
     click(cx,"row-place-browse");
     assert!(shown(cx,"settings-folder-picker"));
@@ -1780,15 +1753,15 @@ fn single_line_text_trims_whitespace_and_refreshes_canonical_value(cx: &mut Test
 #[gpui::test]
 fn matching_list_heading_puts_search_first_without_a_duplicate_heading_row(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.add_settings_section(json!({"id":"archived","title":"Archived Sessions","group":"System","icon":"archive"}), json!({
-        "id":"archived","title":"Archived Sessions","groups":[{"id":"project-kuvo","title":"Kuvo Code","rows":[{
+    stand_in.add_settings_section(json!({"id":"listed","title":"Listed","group":"System","icon":"archive"}), json!({
+        "id":"listed","title":"Listed","groups":[{"id":"project-kuvo","title":"Kuvo Code","rows":[{
             "id":"sessions","title":"Kuvo Code","kind":"list",
             "search":{"placeholder":"Search archived sessions","empty":"No archived session matches “{query}”."},
             "items":[{"id":"alpha","title":"Alpha","line":"Kuvo Code","kind":"status","value":3}]
         }]}]
     }));
     let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "archived");
+    section(&workspace, cx, "listed");
     assert!(!shown(cx, "row-sessions-heading"));
     assert!(shown(cx, "row-sessions-field"));
     assert!(shown(cx, "row-alpha"));
@@ -1796,6 +1769,25 @@ fn matching_list_heading_puts_search_first_without_a_duplicate_heading_row(cx: &
 
 /// Settings › This Mac is the box's page of how Kuvo stands on this computer: drawn from its
 /// description, each row's title saying how it stands, with no word of a box anywhere.
+/// "sleep" from any topic finds Keep this Mac awake on This Mac › Overview and lands on it; its
+/// switch goes to the box (#5111).
+#[gpui::test]
+fn sleep_finds_keep_awake_on_this_macs_overview_and_its_switch_goes_to_the_box(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    side(&workspace, cx, Side::Yours);
+    click(cx, "settings-search");
+    cx.simulate_input("sleep");
+    cx.run_until_parked();
+    assert!(shown(cx, "settings-found-overview"));
+    assert_eq!(settings(&workspace, cx).read_with(cx, |view, _| view.place()), "box//overview", "landed on the tab that has it");
+    assert!(shown(cx, "row-keep-awake-switch") && !shown(cx, "row-version"), "only what was found");
+    click(cx, "row-keep-awake-switch");
+    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/computer");
+    assert_eq!(sent.len(), 1);
+    assert_eq!((sent[0]["row"].as_str(), sent[0]["value"].as_bool()), (Some("keep-awake"), Some(false)));
+}
+
 #[gpui::test]
 fn this_mac_says_how_kuvo_stands_here_and_what_macos_allows_its_helper(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -1803,7 +1795,7 @@ fn this_mac_says_how_kuvo_stands_here_and_what_macos_allows_its_helper(cx: &mut 
     stand_in.set_computer(|computer| computer.at_login = false);
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "Computer");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac"));
+    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Overview"));
     assert!(shown(cx, "row-state") && shown(cx, "row-version") && shown(cx, "row-devices-switch"));
     assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-state")).as_deref(), Some("Kuvo Helper keeps it running."));
     // What needs you is there to look up, each with its way to it, though "Not Now" put the
@@ -1883,7 +1875,7 @@ fn a_flow_sections_things_show_how_each_stands_in_the_boxs_words(cx: &mut TestAp
     stand_in.show_mcp();
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "mcp");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("MCP Servers"));
+    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Agents"));
     for (row, badge) in [("row-server-files", true), ("row-server-linear", true), ("row-server-postgres", true), ("row-server-sentry", true)] {
         assert!(shown(cx, row) && shown(cx, &format!("{row}-badge")) == badge, "{row}");
     }
@@ -1975,8 +1967,7 @@ fn another_computers_sign_in_takes_the_address_its_page_ended_on(cx: &mut TestAp
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     devbox.show_mcp();
     side(&workspace, cx, Side::Computer);
-    click(cx, "settings-computer");
-    click(cx, "menu-item-devbox");
+    pick(&workspace, cx, "devbox");
     section(&workspace, cx, "mcp");
     click(cx, "row-server-linear-sign-in");
     assert!(shown(cx, "row-server-linear-flow-code-go"));
@@ -2015,7 +2006,7 @@ fn agents_are_listed_as_the_box_says_and_edited_in_its_form(cx: &mut TestAppCont
     stand_in.show_agents();
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "agents");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("Agents"));
+    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Agents"));
     // The built-in ones, then yours; a built-in one you changed says so beside its name.
     for row in ["row-agent-build", "row-agent-plan", "row-agent-general", "row-agent-explore", "row-agent-reviewer", "row-agent-docs-writer"] {
         assert!(shown(cx, row), "{row}");
@@ -2135,7 +2126,7 @@ fn a_computers_vault_lists_what_waits_its_items_and_activity_in_the_boxs_words(c
     stand_in.show_vault();
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "vault");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("Vault"));
+    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Vault"));
     // What an agent waits for, its answers as buttons. Always Allow lets it use the item from now
     // on, which asks Touch ID or the computer's password first: where this app can't (as in this
     // test, with no way to ask), it's there, can't be pressed, and says why.
@@ -2331,20 +2322,6 @@ fn a_locked_vault_says_so_and_lists_nothing(cx: &mut TestAppContext) {
     assert!(view.read_with(cx, |view, _| view.page_rows()).is_empty());
 }
 
-#[gpui::test]
-fn skills_fixed_page_opens_the_generic_add_form(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.add_settings_section(kuvo::stand_in::settings::skills::section(), kuvo::stand_in::settings::skills::page());
-    let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "skills");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("Skills"));
-    assert!(shown(cx, "row-skill-release-notes-switch"));
-    click(cx, "row-skills-new-skill");
-    assert!(shown(cx, "settings-form"));
-    assert!(shown(cx, "settings-form-name-field"));
-    assert!(shown(cx, "settings-form-description-field"));
-    assert!(shown(cx, "settings-form-instructions-field"));
-}
 
 #[gpui::test]
 fn custom_auto_descriptions_draw_ordered_lists_and_new_list_form(cx: &mut TestAppContext) {
@@ -2352,7 +2329,7 @@ fn custom_auto_descriptions_draw_ordered_lists_and_new_list_form(cx: &mut TestAp
     stand_in.add_settings_section(kuvo::stand_in::settings::custom_auto::section(), kuvo::stand_in::settings::custom_auto::page());
     let (workspace, cx) = open(cx, stand_in);
     section(&workspace, cx, "custom-auto");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("Custom Auto"));
+    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Agents"));
     click(cx, "row-lists-new-list");
     assert!(shown(cx, "settings-form"));
     assert!(shown(cx, "settings-form-name-field"));
@@ -2431,7 +2408,7 @@ fn storage_shows_its_parts_a_breakdown_and_opens_the_pages_that_clear_the_rest(c
     assert!(shown(cx, "row-older-budget-picks-menu"));
     // A row that opens a page is pressed whole.
     click(cx, "row-manage-worktrees");
-    assert_eq!(settings(&workspace, cx).read_with(cx, |view, _| view.section().to_owned()), "worktrees");
+    assert_eq!(settings(&workspace, cx).read_with(cx, |view, _| view.section().to_owned()), "projects", "Worktrees, on the Projects tab");
 }
 
 #[gpui::test]
@@ -2475,8 +2452,7 @@ fn a_mac_added_as_a_machine_shows_macos_in_settings(cx: &mut TestAppContext) {
     stand_in.set_computer_system("key_devbox", Some("macOS 15.1"));
     let (workspace, cx) = open(cx, stand_in.clone());
     section(&workspace, cx, "Permissions");
-    click(cx, "settings-computer");
-    click(cx, "menu-item-devbox");
+    pick(&workspace, cx, "devbox");
     let view = settings(&workspace, cx);
     assert_eq!(view.read_with(cx, |view, _| view.computer_kind()), "macOS");
     assert!(shown(cx, "settings-computer-kind"));
@@ -2486,8 +2462,7 @@ fn a_mac_added_as_a_machine_shows_macos_in_settings(cx: &mut TestAppContext) {
     stand_in.set_computer_system("key_devbox", None);
     let (workspace, cx) = open(cx, stand_in);
     section(&workspace, cx, "Permissions");
-    click(cx, "settings-computer");
-    click(cx, "menu-item-devbox");
+    pick(&workspace, cx, "devbox");
     let view = settings(&workspace, cx);
     assert_eq!(view.read_with(cx, |view, _| view.computer_kind()), "");
     assert!(!shown(cx, "settings-computer-kind"));

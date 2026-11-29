@@ -80,6 +80,9 @@ pub struct Appearance {
     pub theme: Option<Theme>,
     #[serde(rename = "textSize", deserialize_with = "or_default")]
     pub text_size: TextSize,
+    /// The dotted sky behind a new session turned off (it's on unless you turn it off).
+    #[serde(rename = "plainBackground", deserialize_with = "or_default", skip_serializing_if = "std::ops::Not::not")]
+    pub plain_background: bool,
 }
 
 /// A field read on its own: one this app can't read (a newer app's choice) is its default, and
@@ -102,6 +105,58 @@ pub struct General {
     /// The app code and text open in from Files, by its bundle identifier (none: the Mac's
     /// default text editor).
     pub editor: Option<String>,
+    /// The key that sends what's written; the other adds a line.
+    #[serde(rename = "sendWith", deserialize_with = "or_default", skip_serializing_if = "SendWith::is_return")]
+    pub send_with: SendWith,
+}
+
+/// The key that sends what's written in a conversation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SendWith {
+    /// Return sends, ⇧Return adds a line (⌘Return sends for after the run).
+    #[default]
+    Return,
+    /// ⌘Return sends, Return adds a line.
+    CommandReturn,
+}
+
+impl SendWith {
+    pub const ALL: [SendWith; 2] = [SendWith::Return, SendWith::CommandReturn];
+
+    fn is_return(&self) -> bool {
+        *self == SendWith::Return
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            SendWith::Return => "Return",
+            SendWith::CommandReturn => "⌘Return",
+        }
+    }
+}
+
+/// When one kind of news shows as a notification on this device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum When {
+    /// Even while Kuvo is in front.
+    Always,
+    /// Only while Kuvo isn't in front (the window shows it otherwise).
+    Background,
+    Never,
+}
+
+impl When {
+    pub const ALL: [When; 3] = [When::Always, When::Background, When::Never];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            When::Always => "Always",
+            When::Background => "When Kuvo is in the background",
+            When::Never => "Never",
+        }
+    }
 }
 
 /// Notifications: whether this device shows what your computers tell (each computer decides
@@ -109,8 +164,18 @@ pub struct General {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Notifications {
-    /// A session finished, or asks you something, while Kuvo isn't in front.
+    /// The one switch an older app had for every kind: off, each kind not set since is never
+    /// shown; on, each shows while Kuvo isn't in front.
     pub sessions: bool,
+    /// When a session finishing shows (none: as `sessions` says).
+    #[serde(deserialize_with = "or_default", skip_serializing_if = "Option::is_none")]
+    pub finished: Option<When>,
+    /// When a session asking you something shows.
+    #[serde(rename = "needsYou", deserialize_with = "or_default", skip_serializing_if = "Option::is_none")]
+    pub needs_you: Option<When>,
+    /// When a bot's report or a group chat's news shows.
+    #[serde(deserialize_with = "or_default", skip_serializing_if = "Option::is_none")]
+    pub bots: Option<When>,
     pub sound: bool,
     /// What waits for you, counted on the Dock icon.
     pub dock: bool,
@@ -118,7 +183,20 @@ pub struct Notifications {
 
 impl Default for Notifications {
     fn default() -> Notifications {
-        Notifications { sessions: true, sound: true, dock: true }
+        Notifications { sessions: true, finished: None, needs_you: None, bots: None, sound: true, dock: true }
+    }
+}
+
+impl Notifications {
+    /// When news of `kind` shows (your accounts' limits: as a session's finishing does).
+    pub fn when(&self, kind: kuvo_box::notices::NoticeKind) -> When {
+        use kuvo_box::notices::NoticeKind;
+        let set = match kind {
+            NoticeKind::Finished | NoticeKind::Usage => self.finished,
+            NoticeKind::NeedsYou => self.needs_you,
+            NoticeKind::Bots => self.bots,
+        };
+        set.unwrap_or(if self.sessions { When::Background } else { When::Never })
     }
 }
 
@@ -256,6 +334,9 @@ pub enum Change {
     Sound(bool),
     Dock(bool),
     ShareAnonymousUsage(bool),
+    DottedBackground(bool),
+    SendWith(SendWith),
+    Notify(kuvo_box::notices::NoticeKind, When),
     QuitNoteSeen,
     Welcomed,
     QueueOpened(String, f64, usize),
@@ -282,6 +363,17 @@ impl Change {
             Change::Sound(on) => yours.notifications.sound = on,
             Change::Dock(on) => yours.notifications.dock = on,
             Change::ShareAnonymousUsage(on) => yours.privacy.share_anonymous_usage = on,
+            Change::DottedBackground(on) => yours.appearance.plain_background = !on,
+            Change::SendWith(key) => yours.general.send_with = key,
+            Change::Notify(kind, when) => {
+                use kuvo_box::notices::NoticeKind;
+                let notifications = &mut yours.notifications;
+                match kind {
+                    NoticeKind::Finished | NoticeKind::Usage => notifications.finished = Some(when),
+                    NoticeKind::NeedsYou => notifications.needs_you = Some(when),
+                    NoticeKind::Bots => notifications.bots = Some(when),
+                }
+            }
             Change::QueueOpened(computer, at, count) => { yours.queue_opened_count.insert(computer.clone(), count); yours.queue_last_opened.insert(computer, at); }
             Change::Welcomed => yours.welcomed = true,
             Change::QuitNoteSeen => yours.quit_note_seen = true,

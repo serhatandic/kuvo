@@ -81,10 +81,8 @@ fn wait(cx: &mut VisualTestContext, how_long: Duration) {
 /// Settings › This Mac, open.
 fn this_mac(cx: &mut VisualTestContext) {
     click(cx, "rail-settings");
-    if !shown(cx, "setting-computer") {
-        click(cx, "settings-foot");
-    }
-    click(cx, "setting-computer");
+    click(cx, "settings-computer-here");
+    click(cx, "settings-tab-overview");
 }
 
 #[gpui::test]
