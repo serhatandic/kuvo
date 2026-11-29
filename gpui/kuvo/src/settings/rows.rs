@@ -117,6 +117,8 @@ pub enum Act {
     /// Opens the address the box named: a web page, or (from its own computer's box alone) what
     /// only an app on that computer can open.
     Open(String),
+    /// Text a box gave to put on the clipboard (`copies`).
+    Copy(String),
     /// Opens the page of a flow the box leads (a sign-in) as the box named it, unmarked.
     OpenSignIn(String),
     /// Opens another section of the computer shown.
@@ -504,8 +506,8 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
         "shortcuts" => shortcuts(facts),
         // (Instructions for every session are drawn after, from your computers' setup.)
         "agents" => vec![Block::Group("On each computer".into(), String::new(), vec![Row::new(
-            "row-agents-each", "Agent, model and thinking for new sessions", "Each computer has its own sign-ins, so each keeps its own: on its Agents tab.",
-            Control::Opens(Act::Section("agents".into())),
+            "row-agents-each", "Agent, model, thinking and mode for new sessions", "Each computer has its own sign-ins, so each keeps its own: on its Agents tab.",
+            Control::Opens(Act::Section("new-sessions".into())),
         )])],
         "updates" => updates(facts),
         "privacy" => {

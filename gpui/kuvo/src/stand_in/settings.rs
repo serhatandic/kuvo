@@ -57,6 +57,11 @@ pub struct Settings {
     usage_version: u32,
     /// Your time zone, once picked (`kuvo/settings/clock`).
     zone: Option<String>,
+    /// Your instructions for every session, as the setup keeps them.
+    instructions: String,
+    /// New sessions' agent and thinking here ("automatic": none chosen).
+    new_agent: String,
+    new_thinking: String,
     /// Your own rule for what the agent does without asking, by kind (`when-<kind>`).
     when: BTreeMap<String, String>,
     /// Sections a test added to `kuvo/settings`: each one's line there, and its page.
@@ -123,6 +128,7 @@ pub fn described_pages(measuring: bool) -> Vec<(Value, Value)> {
             { "id": "projects-folder", "title": "New projects folder", "line": "Where projects your bots make go. A bot asks you first, and Kuvo never deletes them.", "kind": "folder", "value": "/Users/sam/Projects", "placeholder": "None", "folder": folder_words("None", "Choose where new projects go. Each one is a folder in it."), "can": true },
         ] },
         { "id": "session-worktrees", "title": "Sessions’ Worktrees", "note": "Removing one deletes its folder and anything in it that isn’t committed. Its branch stays if it isn’t merged yet.", "rows": [
+            { "id": "unused-worktrees", "title": "1 unused worktree", "line": "Unused: Git sees nothing in it that isn’t committed, and its sessions are archived.", "kind": "actions", "value": [], "actions": [{ "id": "remove-unused", "title": "Remove Unused Worktrees…", "style": "destructive", "can": true, "confirm": { "title": "Remove 1 unused worktree?", "body": "Their folders are deleted. Git sees nothing in them that isn’t committed. Their branches and archived sessions stay.", "button": "Remove" } }] },
             { "id": "worktrees", "title": "Sessions’ Worktrees", "kind": "list", "empty": "None yet. Choose Worktree in a new session’s composer to give it one.", "items": [tree("kuvo/settings-look", "kuvo-ai", 2), tree("kuvo/fix-sync", "api", 1), tree("kuvo/onboarding", "kuvo-web", 1)] },
         ] },
     ] });
@@ -137,7 +143,7 @@ pub fn described_pages(measuring: bool) -> Vec<(Value, Value)> {
         json!({ "id": "used", "title": "Measuring what Kuvo keeps…", "kind": "meter", "busy": "Measuring…", "actions": [{ "id": "refresh", "title": "Refresh" }] })
     } else {
         json!({ "id": "used", "title": "9.4 GB used by Kuvo", "kind": "meter", "actions": [{ "id": "refresh", "title": "Refresh" }], "parts": [
-            part("sessions", "Sessions", 1_210_000_000, "1.2 GB"), part("worktrees", "Worktrees", 5_630_000_000, "5.6 GB"), part("made", "What agents made", 420_000_000, "420 MB"), part("browser", "Browser", 300_000_000, "300 MB"), other,
+            part("sessions", "Sessions", 1_210_000_000, "1.2 GB"), part("worktrees", "Worktrees", 5_630_000_000, "5.6 GB"), part("made", "What agents made", 420_000_000, "420 MB"), part("browser", "Browser", 300_000_000, "300 MB"), part("logs", "Logs", 47_000_000, "47 MB"), other,
         ] })
     };
     let suggestions: Vec<Value> = [0.25, 0.5, 1.0, 2.0, 5.0, 10.0].iter().map(|gb: &f64| json!({ "value": (gb * 1e9) as u64, "title": format!("{gb} GB") })).collect();
@@ -152,6 +158,11 @@ pub fn described_pages(measuring: bool) -> Vec<(Value, Value)> {
               "suggestions": suggestions,
               "confirmBelow": { "value": 805_306_368_u64, "confirm": { "title": "Keep less of older versions?", "body": "Older versions take 805.3 MB now, so the oldest of their copies go until they fit. The newest version of each file, memory, skills and what’s kept stay.", "button": "Keep up to" } } },
             { "id": "older-copies", "title": "Older versions", "line": "805.3 MB now.", "kind": "actions", "value": 805_306_368_u64, "actions": [{ "id": "clear", "title": "Clear…", "style": "destructive", "confirm": { "title": "Clear older versions?", "body": "Their copies go; each stays listed, without one. The newest version of each file, memory, skills and what’s kept stay.", "button": "Clear" } }] },
+        ] },
+        { "id": "clean-up", "title": "Clean Up", "rows": [
+            { "id": "older-than", "title": "Sessions not used for", "kind": "choice", "value": "90", "can": true, "choices": [{ "id": "30", "title": "30 days" }, { "id": "90", "title": "90 days" }, { "id": "365", "title": "A year" }] },
+            { "id": "old-sessions", "title": "12 sessions not used in 90 days", "line": "Pinned sessions, bots’ sessions and ones at work always stay.", "kind": "actions", "value": [], "actions": [{ "id": "clean-up", "title": "Clean Up Old Sessions…", "style": "destructive", "can": true, "confirm": { "title": "Delete 12 sessions not used in 90 days?", "body": "Their conversations, wake-ups and watches go from this Mac, for good. Pinned sessions, bots’ sessions, ones at work and the files in your projects stay.", "button": "Delete" } }] },
+            { "id": "logs", "title": "Logs", "line": "47 MB now. What Kuvo and its engine write down as they run, to find what went wrong.", "kind": "actions", "value": 47_000_000_u64, "actions": [{ "id": "delete", "title": "Delete Logs…", "style": "destructive", "can": true, "confirm": { "title": "Delete Kuvo’s logs on this Mac?", "body": "Logs being written start again from nothing. Your sessions, settings and files stay.", "button": "Delete Logs" } }] },
         ] },
         { "id": "manage", "rows": [
             { "id": "manage-worktrees", "title": "Worktrees", "line": "Sessions’ own copies of a project, and where they go.", "kind": "open", "section": "worktrees" },
@@ -290,6 +301,9 @@ impl Default for Settings {
             usage: json!({ "underTenPercent": true, "healthyToClose": false, "closeToRunningOut": true }),
             usage_version: 3,
             zone: None,
+            instructions: String::new(),
+            new_agent: "automatic".into(),
+            new_thinking: "automatic".into(),
             when: BTreeMap::new(),
             more_sections: Vec::new(),
             activity_card: BTreeMap::new(),

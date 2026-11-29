@@ -194,7 +194,7 @@ pub struct Kept {
 /// Settings › Permissions.
 #[derive(Clone)]
 pub struct Approvals {
-    file: PathBuf,
+    home: PathBuf,
     settings: PathBuf,
     /// On a machine, its settings are its own only once their file is there.
     owns_settings_by_file: bool,
@@ -204,7 +204,7 @@ pub struct Approvals {
 impl Approvals {
     pub fn new(home: &Path, is_mac: bool) -> Self {
         Self {
-            file: home.join("box/approval.json"),
+            home: home.to_owned(),
             settings: if is_mac {
                 home.join("config/opencode/opencode.json")
             } else {
@@ -216,20 +216,11 @@ impl Approvals {
     }
 
     fn kept(&self) -> Map<String, Value> {
-        kuvo_store::files::text_of(&self.file)
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-            .and_then(|value| match value {
-                Value::Object(kept) => Some(kept),
-                _ => None,
-            })
-            .unwrap_or_default()
+        kuvo_store::new_sessions::approvals(&self.home)
     }
 
     fn keep(&self, change: Map<String, Value>) {
-        let mut kept = self.kept();
-        kept.extend(change);
-        let text = serde_json::to_string_pretty(&Value::Object(kept)).expect("JSON");
-        let _ = kuvo_store::files::write_secret(&self.file, text.as_bytes());
+        let _ = kuvo_store::new_sessions::keep_approvals(&self.home, change);
     }
 
     /// Full Access switched on or off here; off, a new conversation's default stops being it.

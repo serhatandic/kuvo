@@ -6,7 +6,15 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
-- Settings has one sidebar: your topics (General, Appearance, Notifications, Keyboard, Privacy, Updates, Agents), then each of your computers by name. A computer's settings open in tabs (Overview, Accounts, Agents, Permissions, Projects, Browser, Vault, Storage). What's the same on all your computers, like the time zone, says so. Pages that said "not in the app yet" are gone, MCP servers are in Marketplace, and archived sessions are the sessions list's filter.
+- Settings has one sidebar: your topics (General, Appearance, Notifications, Keyboard, Privacy, Updates, Agents), then each of your computers by name. A computer's settings open in tabs (Overview, Accounts, Agents, Permissions, Projects, Browser, Vault, Storage). What's the same on all your computers, like the time zone, says so. Pages that said "not in the app yet" are gone, and archived sessions are the sessions list's filter.
+- Instructions for every session, in Settings › Agents: what you write there is given to every coding agent (Claude Code, Codex, Antigravity, Grok, Cursor and OpenCode) as a session starts, on all your computers.
+- Each computer's defaults for new sessions, on its Agents tab in Settings: the coding agent they start on, how hard its model thinks, and the mode they start in.
+- Stop Kuvo Here… on a Mac's Overview in Settings stops Kuvo on that Mac until Kuvo Helper starts it again at your next login, saying first what stops and what stays.
+- Storage in Settings shows logs as their own part and counts coding agents' sessions under Sessions, and has Clean Up: Clean Up Old Sessions… deletes sessions not used for 30 days, 90 days or a year (never pinned sessions, bots' sessions or ones at work), and Delete Logs… empties Kuvo's logs.
+- Remove Unused Worktrees… in Settings › Projects removes the worktrees with nothing uncommitted whose sessions are archived, which are now listed first.
+- Advanced in a computer's Settings: Open Settings File, Show Logs, Copy Diagnostics (versions and what runs, never your names, files or sessions) and Reset to Defaults… for that computer's own choices.
+- On a Mac laptop, Keep this Mac awake while agents work has Also on battery: turn it off to stay awake for agents only while it's plugged in.
+- Turning anonymous usage off on a computer that isn't your main one now turns it off on all your computers, as the switch says.
 - New in Settings: notifications by kind (a session finishing, a session needing you, bots and group chats: always, in the background, or never), Send with Return or ⌘Return, a Dotted background switch, Keep this Mac awake while agents work, Full Access shown as on or off with Turn Off, and the anonymous usage switch for all your computers.
 - A plan's usage comes back after it resets even when it was hardly used before, instead of staying at its old reading; a "will run out" notice and the usage card always tell the same forecast; and a short pause in heavy use no longer brings the same warning again.
 - Starting a coding agent's sign-in that can't begin says why, such as Antigravity's agy not being installed yet, instead of "The sign-in couldn't be started".

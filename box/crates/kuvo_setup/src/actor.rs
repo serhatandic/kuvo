@@ -46,6 +46,7 @@ mod predecessor;
 mod removal;
 mod replication;
 pub mod analytics;
+pub mod instructions;
 mod work_queue;
 mod startup;
 pub(crate) use startup::*;
@@ -484,6 +485,10 @@ pub(crate) enum Command {
         noted: bool,
         local: analytics::SetupAnalytics,
     },
+    /// Your instructions for every session, for all the setup's computers.
+    Instructions {
+        text: String,
+    },
     InstallerCode(Option<crate::seed::source::Prepared>, edits::Submitter),
     InstallerCancellation(installer::Cancellation),
     SshAdmission(edits::Submitter),
@@ -694,6 +699,7 @@ impl Owner {
                 .shared
                 .get(&SharedKind::SetupTimeZone)
                 .map(|entry| &entry.value);
+        let instructions_changed = self.link.value(SharedKind::SetupInstructions) != next.value(SharedKind::SetupInstructions);
         let kind = self.kind;
         let last_device_gone = membership_changed
             && self
@@ -712,6 +718,9 @@ impl Owner {
                 })
             {
                 eprintln!("applying accepted time zone: {error}");
+            }
+            if instructions_changed {
+                instructions::mirror(&files, &next);
             }
             Ok::<_, Error>(next)
         })
@@ -790,6 +799,10 @@ impl Owner {
         }
         if let Command::Analytics { set, noted, local } = command {
             self.analytics(set, noted, local, reply).await;
+            return;
+        }
+        if let Command::Instructions { text } = command {
+            self.instructions(text, reply).await;
             return;
         }
         if let Command::ComputerViaMain(request, by) = command {
@@ -1091,7 +1104,8 @@ impl Owner {
             | Command::QueueLabelsSave(_)
             | Command::ModelStar(_)
             | Command::ComputerViaMain(..)
-            | Command::Analytics { .. } => {
+            | Command::Analytics { .. }
+            | Command::Instructions { .. } => {
                 unreachable!("this request can wait on relay mail")
             }
         }

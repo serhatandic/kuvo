@@ -37,6 +37,15 @@ export function write(file, data, options) {
   fs.writeFileSync(file, data, options);
 }
 
+/** Your instructions for every session, as a computer in the box's home keeps them; a function to
+ * take them out again. What an agent is told begins with `toldHeader`. */
+export function yourInstructions(home, text) {
+  const file = path.join(home, "box", "instructions.json");
+  write(file, JSON.stringify({ text }));
+  return () => fs.rmSync(file, { force: true });
+}
+export const toldHeader = "The user's instructions for every session:";
+
 export function readJSON(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }

@@ -11,7 +11,7 @@ import {
   answerSessionAsk, askFirst, assertCommandCard, assertMatch, canUse, sessionAsks, hook, idles, result, scriptedClaude, steps, streams, texts,
   toolCalls, toolResult,
 } from "./claude.mjs";
-import { boxBinary, until, write } from "./adapter.mjs";
+import { boxBinary, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
 
 const skip = boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
 
@@ -839,6 +839,19 @@ describe("Claude Code, instructions that changed as its conversation goes on", {
     await box.claude.prompt(id, `${text} ${id}`);
     return box.claude.idles(id, turns);
   }
+
+  test("your instructions for every session are what a new conversation starts with", { skip: boxBinary().typescript && "The Rust box keeps them." }, async () => {
+    const { id } = box.next();
+    const remove = yourInstructions(box.claude.home, "Answer in Turkish, always.");
+    try {
+      await answered(id, "first", 1);
+      const told = JSON.stringify(started(id));
+      assert.ok(told.includes(toldHeader) && told.includes("Answer in Turkish, always."), told.slice(0, 2000));
+      assert.equal(lastSent(id), `first ${id}`);
+    } finally {
+      remove();
+    }
+  });
 
   test("moved to another folder, the conversation it goes on with is told what changed, once; unchanged, nothing extra", async () => {
     const { id } = box.next();

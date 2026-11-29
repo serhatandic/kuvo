@@ -322,6 +322,7 @@ fn push(described: &Described, action: &Action, drawing: &Drawing) -> Push {
         _ if action.verified && !drawing.confirms => None,
         (_, Some(_)) => None,
         (Some(address), None) => opens(address, drawing.here).then(|| Act::Open(address.clone())),
+        (None, None) if action.copies.is_some() => action.copies.clone().map(Act::Copy),
         (None, None) => Some(match &action.form {
             Some(form) => Act::Form { at: At::of(drawing.section, described), action: action.id.clone(), form: Box::new(form.clone()) },
             None => Act::Do { at: At::of(drawing.section, described), action: action.id.clone(), confirm: action.confirm.clone(), asked: false },

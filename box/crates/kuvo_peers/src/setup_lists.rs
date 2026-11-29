@@ -43,6 +43,7 @@ use crate::{
     relay_routes, remote_work,
 };
 mod view;
+pub use view::{SETUP_ANALYTICS, SETUP_INSTRUCTIONS};
 pub use view::*;
 mod publish;
 use publish::*;

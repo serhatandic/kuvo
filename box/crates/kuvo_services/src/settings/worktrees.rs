@@ -99,7 +99,28 @@ async fn read_inner(ctx: &Context) -> Result<Value, Refusal> {
         .ok()
         .and_then(|v| serde_json::from_slice::<Value>(&v).ok())
         .is_some_and(|v| v["port"].as_u64().is_some_and(|p| p > 0));
-    let items=listed["worktrees"].as_array().into_iter().flatten().map(|tree|{
+    // Unused: nothing in it that isn't committed, and its sessions archived (or none left): these first.
+    let unused = |tree: &Value| tree["working"] != true && tree["uncommitted"] == false && tree["sessions"].as_u64() == tree["archived"].as_u64().or(Some(0));
+    let mut trees: Vec<&Value> = listed["worktrees"].as_array().into_iter().flatten().collect();
+    trees.sort_by_key(|tree| !unused(tree));
+    let gone: Vec<Value> = trees.iter().filter(|tree| unused(tree)).map(|tree| {
+        let mut value = json!({"uncommitted": false});
+        if let Some(record) = records["worktrees"].as_array().into_iter().flatten().find(|r| r["root"] == tree["path"]) { value["record"] = record.clone(); }
+        if let Some(ahead) = tree.get("ahead") { value["ahead"] = ahead.clone(); }
+        json!({"path": tree["path"], "was": value})
+    }).collect();
+    let n = gone.len();
+    let them = if n == 1 { "1 unused worktree".to_owned() } else { format!("{n} unused worktrees") };
+    let mut unused_row = json!({"id":"unused-worktrees","title":if n == 0 { "No unused worktrees".to_owned() } else { them.clone() },
+        "line":"Unused: Git sees nothing in it that isn’t committed, and its sessions are archived.","kind":"actions","value":gone,
+        "actions":[{"id":"remove-unused","title":"Remove Unused Worktrees…","style":"destructive","can":true,
+            "confirm":{"title":format!("Remove {them}?"),"body":"Their folders are deleted. Git sees nothing in them that isn’t committed. Their branches and archived sessions stay.","button":"Remove"}}]});
+    if n == 0 {
+        unused_row["actions"][0]["can"] = json!({"why":"None now."});
+    } else if !running {
+        unused_row["actions"][0]["can"] = json!({"why":"The engine isn't running, so worktrees stay. Try again once it's started."});
+    }
+    let items=trees.into_iter().map(|tree|{
         let branch=tree["branch"].as_str().unwrap_or_default();
         let path=tree["path"].as_str().unwrap_or_default();
         let name=tree["projectName"].as_str().unwrap_or_default();
@@ -117,6 +138,7 @@ async fn read_inner(ctx: &Context) -> Result<Value, Refusal> {
     let mut card = group(
         "session-worktrees",
         vec![
+            unused_row,
             json!({"id":"worktrees","title":"Sessions’ Worktrees","kind":"list","empty":"None yet. Choose Worktree in a new session’s composer to give it one.","items":items}),
         ],
     );
@@ -188,6 +210,17 @@ pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refu
     Ok(())
 }
 pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusal> {
+    if at["id"] == "unused-worktrees" && action["id"] == "remove-unused" {
+        // (As read: one changed since is left as it is.)
+        for tree in at["value"].as_array().into_iter().flatten() {
+            match ctx.ask(Method::POST, "kuvo/worktrees/remove", Some(json!({"path": tree["path"], "was": tree["was"]}))).await {
+                Ok(_) => {}
+                Err(refusal) if refusal.status() == StatusCode::CONFLICT => {}
+                Err(refusal) => return Err(refusal),
+            }
+        }
+        return Ok(());
+    }
     if action["id"] != "remove" {
         return Err(no_action());
     }

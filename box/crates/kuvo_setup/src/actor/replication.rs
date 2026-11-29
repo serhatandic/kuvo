@@ -405,7 +405,9 @@ impl Owner {
                 }
                 let act = envelope.0.get("act");
                 let scoped = envelope.0.get("scopedAct");
-                if scoped.is_some() || act.is_some_and(|act| act["area"] == "computers") {
+                // (A computer's own change: to the computers, or to the setup's values.)
+                let own = |act: &&Value| matches!(act["area"].as_str(), Some("computers" | "analytics" | "instructions"));
+                if scoped.is_some() || act.is_some_and(|act| own(&act)) {
                     self.receive_forwarded_change(&from, act, scoped).await?;
                 }
                 if let Some(answer) = envelope.0.get("acted") {
@@ -547,7 +549,8 @@ impl Owner {
                 .chain(document::cached(&self.link, Kind::SetupShared))
                 .filter(|doc| document::missing(given, doc))
                 .filter(|doc| {
-                    doc.body["replica"].get("setupAnalytics").is_none() || self.knows_analytics(&peer.key)
+                    (doc.body["replica"].get("setupAnalytics").is_none() || self.knows_analytics(&peer.key))
+                        && (doc.body["replica"].get("setupInstructions").is_none() || self.knows_feature(&peer.key, super::instructions::FEATURE))
                 })
             {
                 self.send_doc(&peer, doc.envelope).await;
@@ -755,6 +758,7 @@ impl Owner {
                 .iter()
                 .filter(|(kind, _)| kind.published())
                 .filter(|(kind, _)| **kind != SharedKind::SetupAnalytics || self.knows_analytics(&peer.key))
+                .filter(|(kind, _)| **kind != SharedKind::SetupInstructions || self.knows_feature(&peer.key, super::instructions::FEATURE))
                 .map(|(kind, value)| (*kind, value.clone()))
                 .collect();
             let mut outcomes: Vec<_> = self.link.shared_outcomes.iter().collect();
@@ -808,10 +812,25 @@ impl Owner {
     /// Whether a computer runs a release that reads the analytics switch: a released one drops
     /// a whole replica holding a kind it doesn't know, so it's sent one without it.
     pub(super) fn knows_analytics(&self, key: &[u8; 32]) -> bool {
+        self.knows_feature(key, crate::ANALYTICS_FEATURE)
+    }
+
+    /// Whether a computer runs a release that answers `feature` (one that reads a newer shared
+    /// kind: a released one drops a whole replica holding a kind it doesn't know).
+    pub(super) fn knows_feature(&self, key: &[u8; 32], feature: &str) -> bool {
         self.handle
             .heard
             .get()
-            .is_some_and(|peers| peers.view().advertises(key, crate::ANALYTICS_FEATURE))
+            .is_some_and(|peers| peers.view().advertises(key, feature))
+    }
+
+    /// Whether a computer was heard running a release that doesn't answer `feature` (one not
+    /// heard from yet isn't counted as older).
+    pub(super) fn lacks_feature(&self, key: &[u8; 32], feature: &str) -> bool {
+        self.handle
+            .heard
+            .get()
+            .is_some_and(|peers| peers.view().lacks(key, feature))
     }
 
     pub(super) fn host(&self, key: &str) -> Option<Host> {

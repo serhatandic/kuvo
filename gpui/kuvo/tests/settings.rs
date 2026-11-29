@@ -89,7 +89,7 @@ fn section(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, name: &str
         return view;
     }
     let view = side(workspace, cx, Side::Computer);
-    click(cx, &format!("settings-tab-{}", kuvo::settings::layout::tab_of(&id).id));
+    click(cx, &format!("settings-tab-{}", kuvo::settings::layout::tab_of(&id, None).id));
     view
 }
 
@@ -356,16 +356,18 @@ fn sections_that_couldnt_be_read_say_so_and_are_asked_for_again(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn a_computer_without_the_open_section_shows_its_overview(cx: &mut TestAppContext) {
+fn a_computer_without_the_open_section_shows_its_own_page_on_that_tab(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (added, page) = kuvo::stand_in::settings::every_kind();
     stand_in.add_settings_section(added, page);
     let (workspace, cx) = open(cx, stand_in.clone());
     section(&workspace, cx, "samples");
+    assert!(shown(cx, "row-proxy"));
     pick(&workspace, cx, "devbox");
-    // devbox's box has no such section: its Overview, and no page that never comes.
-    assert_eq!(title(&workspace, cx).as_deref(), Some("devbox · Overview"));
-    assert!(shown(cx, "row-state"));
+    // devbox's box has no such section, but has the tab it was on (Advanced): its own page
+    // there, and no page that never comes.
+    assert_eq!(title(&workspace, cx).as_deref(), Some("devbox · Advanced"));
+    assert!(shown(cx, "row-settings-file") && !shown(cx, "row-proxy"));
 }
 
 #[gpui::test]
@@ -2333,6 +2335,98 @@ fn custom_auto_descriptions_draw_ordered_lists_and_new_list_form(cx: &mut TestAp
     click(cx, "row-lists-new-list");
     assert!(shown(cx, "settings-form"));
     assert!(shown(cx, "settings-form-name-field"));
+}
+
+/// Your instructions for every session are on the Agents topic, marked as the same on all your
+/// computers: written full width, and saved to the box as they're left.
+#[gpui::test]
+fn instructions_for_every_session_are_on_agents_for_all_your_computers(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-settings");
+    click(cx, "setting-agents");
+    assert_eq!(title(&workspace, cx).as_deref(), Some("Agents"));
+    assert!(shown(cx, "row-instructions-field") && shown(cx, "settings-shared"));
+    // Not again on a computer's tabs.
+    click(cx, "settings-computer-here");
+    click(cx, "settings-tab-agents");
+    assert!(!shown(cx, "row-instructions-field"));
+    click(cx, "setting-agents");
+    click(cx, "row-instructions-field");
+    cx.simulate_input("Answer in Turkish.");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("Use pnpm, never npm.");
+    assert!(bodies(&stand_in, "PATCH", "kuvo/settings/instructions").is_empty());
+    click(cx, "settings-title");
+    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/instructions");
+    assert_eq!(sent.len(), 1);
+    assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("instructions"), json!("Answer in Turkish.\nUse pnpm, never npm.")));
+    assert!(sent[0]["was"].as_str().is_some_and(|was| !was.is_empty()));
+    assert!(!shown(cx, "settings-problem"));
+}
+
+/// A computer's own defaults for new sessions (agent, thinking, mode) are on its Agents tab, reached
+/// from the Agents topic, and each is sent to its box as picked.
+#[gpui::test]
+fn new_sessions_defaults_are_each_computers_own_on_its_agents_tab(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-settings");
+    click(cx, "setting-agents");
+    click(cx, "row-agents-each");
+    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Agents"));
+    assert!(shown(cx, "row-agent") && shown(cx, "row-thinking") && shown(cx, "row-mode"));
+    let last = |stand_in: &StandIn| bodies(stand_in, "PATCH", "kuvo/settings/new-sessions").last().map(|sent| (sent["row"].clone(), sent["value"].clone()));
+    for (row, item, value) in [("agent", "Codex", "codex-cli"), ("thinking", "High", "high")] {
+        click(cx, &format!("row-{row}-menu"));
+        click(cx, &format!("menu-item-{item}"));
+        assert_eq!(last(&stand_in), Some((json!(row), json!(value))));
+    }
+    // The mode, of the two it can start in here (Full Access isn't offered until it's confirmed).
+    assert!(shown(cx, "row-mode-segment-1") && !shown(cx, "row-mode-segment-2"));
+    click(cx, "row-mode-segment-1");
+    assert_eq!(last(&stand_in), Some((json!("mode"), json!("acceptEdits"))));
+    assert!(!shown(cx, "settings-problem"));
+}
+
+/// Stop Kuvo Here… on This Mac's Overview says what stops and what stays before it's done, in the
+/// box's words, and asks the box only once confirmed.
+#[gpui::test]
+fn stop_kuvo_here_says_what_stops_and_what_stays_first(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "computer");
+    click(cx, "row-state-stop-kuvo-here");
+    let (title, body, button) = view.read_with(cx, |view, _| view.confirm_words()).expect("asked first");
+    assert_eq!((title.as_str(), button.as_str()), ("Stop Kuvo on this Mac?", "Stop Kuvo"));
+    assert!(body.ends_with("Your sessions, settings and files stay."), "{body}");
+    assert!(stand_in.seen_at("POST", "kuvo/settings/computer/state/stop").is_empty());
+    click(cx, "confirm-go");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/settings/computer/state/stop").len(), 1);
+}
+
+/// A computer's Advanced tab, as its box describes it: Copy Diagnostics puts the box's words on
+/// the clipboard and sends nothing; Reset to Defaults asks first. A section is drawn on the tab
+/// its box names, over this app's own table; one naming a tab this app hasn't, on Advanced.
+#[gpui::test]
+fn advanced_copies_diagnostics_and_a_section_goes_on_the_tab_its_box_names(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let page = |id: &str, row: &str| json!({ "id": id, "title": id, "groups": [{ "id": "g", "rows": [{ "id": row, "title": row, "kind": "status", "value": "Kept" }] }] });
+    stand_in.add_settings_section(json!({ "id": "conversations", "title": "Conversations", "group": "Agents & Tools", "icon": "message", "line": "", "keywords": [], "tab": "storage" }), page("conversations", "moved-here"));
+    stand_in.add_settings_section(json!({ "id": "tomorrow", "title": "Tomorrow", "group": "System", "icon": "sparkle", "line": "", "keywords": [], "tab": "tomorrow" }), page("tomorrow", "from-tomorrow"));
+    let (_workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-settings");
+    click(cx, "settings-computer-here");
+    click(cx, "settings-tab-storage");
+    assert!(shown(cx, "row-moved-here"), "on the tab its box names");
+    click(cx, "settings-tab-agents");
+    assert!(!shown(cx, "row-moved-here"), "not where this app's table had it");
+    click(cx, "settings-tab-advanced");
+    assert!(shown(cx, "row-from-tomorrow") && shown(cx, "row-settings-file") && shown(cx, "row-reset"));
+    click(cx, "row-diagnostics-copy-diagnostics");
+    let copied = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+    assert!(copied.starts_with("Kuvo Code 1.4.0\n"), "{copied}");
+    assert!(stand_in.seen_at("POST", "kuvo/settings/advanced/diagnostics/copy").is_empty());
 }
 
 /// Git as the box describes it: no Save buttons; a field is saved as it's left (or on Return),

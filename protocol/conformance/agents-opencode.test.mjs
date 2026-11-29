@@ -8,7 +8,7 @@ import net from "node:net";
 import path from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { startClaudeBridge, stopFixtureHolders } from "./claude.mjs";
-import { boxBinary, isolatedEnv, launch, localRelay, privateHome, request, scratch, startBox, until, write } from "./adapter.mjs";
+import { boxBinary, isolatedEnv, launch, localRelay, privateHome, request, scratch, startBox, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
 import { STAND_IN, standInModel, standInSettings, opencodePid, opencodeExitDump, keptOpenCode, assertOpenCodeStopped } from "./opencode-model.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
@@ -163,6 +163,20 @@ describe("OpenCode conversations", { skip }, () => {
     const rows = await answered(id, "Hello from the stand-in.");
     const user = rows.find(row => role(row) === "user");
     assert.ok(user, "Its message isn't there.");
+  });
+
+  test("your instructions for every session are in what its model is asked", { timeout: 90000, skip: binary.typescript && "The Rust box keeps them." }, async () => {
+    const remove = yourInstructions(home, "Answer in Turkish, always.");
+    try {
+      script.push({ text: "Tamam." });
+      const id = await begin();
+      await send(id, "Say hello in your language.");
+      await answered(id, "Tamam.");
+      const asked = JSON.stringify(model.requests.filter(request => request.tools?.length).at(-1)?.messages ?? []);
+      assert.ok(asked.includes(toldHeader) && asked.includes("Answer in Turkish, always."), asked.slice(0, 2000));
+    } finally {
+      remove();
+    }
   });
 
   test("once a conversation ran, the picker and its accounts list what OpenCode offered it, and still don't start it", {

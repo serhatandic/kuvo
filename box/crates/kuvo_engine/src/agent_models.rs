@@ -159,6 +159,22 @@ impl AgentCatalog {
         }))
     }
 
+    /// The first model `provider` runs here now (none: it doesn't run here).
+    pub(crate) fn first_of(&self, provider: &str) -> Option<ModelRef> {
+        self.models
+            .iter()
+            .find(|model| model.provider == provider && !model.retiring && !model.hidden && self.runs(&model.provider))
+            .map(|model| ModelRef { provider: model.provider.clone(), id: model.id.clone(), variant: None })
+    }
+
+    /// The thinking levels `model` offers, least first.
+    pub(crate) fn efforts_of(&self, model: &ModelRef) -> &[String] {
+        self.models
+            .iter()
+            .find(|entry| entry.provider == model.provider && (entry.id == model.id || entry.aliases.contains(&model.id)))
+            .map_or(&[], |entry| entry.efforts.as_slice())
+    }
+
     pub(crate) fn first(&self) -> Option<ModelRef> {
         self.models
             .iter()

@@ -704,7 +704,7 @@ impl SettingsView {
                 self.yours = (*topic).to_owned();
                 return self.placed(before, cx);
             }
-            let id = layout::tab_of(&id).id.to_owned();
+            let id = layout::tab_of(&id, self.tab_named(&id)).id.to_owned();
             self.side = Side::Computer;
             if computer != self.computer {
                 self.keep_left();
@@ -782,6 +782,12 @@ impl SettingsView {
 
     // MARK: What it lists
 
+    /// The tab the computer shown's box names for `section`, where it names one.
+    fn tab_named(&self, section: &str) -> Option<&str> {
+        let Reading::Ready(sections) = &self.sections else { return None };
+        sections.iter().find(|each| each.id == section)?.tab.as_deref()
+    }
+
     /// A side's pages, in order: this app's topics (each with the shared sections drawn on it),
     /// or the computer shown's tabs (each with the sections it's drawn from).
     pub(crate) fn entries(&self, side: Side) -> Vec<Entry> {
@@ -816,7 +822,7 @@ impl SettingsView {
         layout::TABS
             .iter()
             .filter_map(|tab| {
-                let mut members: Vec<Entry> = drawn.iter().filter(|entry| layout::tab_of(&entry.id).id == tab.id).cloned().collect();
+                let mut members: Vec<Entry> = drawn.iter().filter(|entry| layout::tab_of(&entry.id, self.tab_named(&entry.id)).id == tab.id).cloned().collect();
                 members.sort_by_key(|entry| tab.sections.iter().position(|id| *id == entry.id).unwrap_or(usize::MAX));
                 (!members.is_empty()).then(|| Entry {
                     id: tab.id.into(),
@@ -1877,6 +1883,9 @@ impl SettingsView {
                 kuvo_ui::links::open(&url, kuvo_ui::links::Place::Settings, cx);
                 // (Said to the window, which helps a permission along where that's what it is.)
                 cx.emit(Opened { address: url });
+            }
+            Act::Copy(text) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             }
             Act::OpenSignIn(url) => {
                 kuvo_ui::links::open(&url, kuvo_ui::links::Place::SignIn, cx);
