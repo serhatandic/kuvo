@@ -2,7 +2,7 @@ use kuvo_os::files as platform;
 use std::{
     fs::{self, Metadata},
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 pub(crate) const DRAFT_PREFIX: &str = ".kuvo-write-";
 
@@ -253,8 +253,43 @@ pub fn sync_parent(file: &Path) -> io::Result<()> {
 pub fn sync_tree(root: &Path, through: &Path) -> io::Result<()> {
     let folder = parent(root)?;
     check_ancestor(folder, through)?;
-    sync_entry(root, fs::symlink_metadata(root)?)?;
+    let mut entries = Vec::new();
+    gather(root, fs::symlink_metadata(root)?, &mut entries)?;
+    sync_entries(&entries, folder)?;
     sync_directories(folder, through)
+}
+
+/// Each entry (a path, and whether it's a folder) on the disk `disk` is on: several handed to
+/// the disk at once when there are many, as each waits on it, then waited for together.
+pub fn sync_entries(entries: &[(PathBuf, bool)], disk: &Path) -> io::Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let one = |(path, folder): &(PathBuf, bool)| {
+        platform::write_out(path, *folder).map_err(|error| at("syncing", path, error))
+    };
+    let threads = std::thread::available_parallelism().map_or(4, |count| count.get().min(16));
+    if entries.len() < 64 || threads < 2 {
+        entries.iter().try_for_each(one)?;
+    } else {
+        let next = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..threads)
+                .map(|_| {
+                    scope.spawn(|| {
+                        while let Some(entry) = entries.get(next.fetch_add(1, Ordering::Relaxed)) {
+                            one(entry)?;
+                        }
+                        Ok(())
+                    })
+                })
+                .collect();
+            workers.into_iter().try_for_each(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|_| Err(io::Error::other("a flush stopped")))
+            })
+        })?;
+    }
+    platform::settle_disk(disk).map_err(|error| at("syncing", disk, error))
 }
 
 /// `sync_tree` for a large tree: the whole file system flushed in one call where it can be, as
@@ -268,15 +303,18 @@ pub fn sync_large_tree(root: &Path, through: &Path) -> io::Result<()> {
     sync_directories(folder, through)
 }
 
-fn sync_entry(path: &Path, meta: Metadata) -> io::Result<()> {
+/// Every file and folder of a tree, its links left as they are.
+pub fn gather(path: &Path, meta: Metadata, entries: &mut Vec<(PathBuf, bool)>) -> io::Result<()> {
     if meta.is_dir() {
         for entry in fs::read_dir(path)? {
             let entry = entry?;
-            sync_entry(&entry.path(), fs::symlink_metadata(entry.path())?)?;
+            gather(&entry.path(), fs::symlink_metadata(entry.path())?, entries)?;
         }
-        platform::sync_dir(path)
+        entries.push((path.to_owned(), true));
+        Ok(())
     } else if meta.is_file() {
-        sync_file(path)
+        entries.push((path.to_owned(), false));
+        Ok(())
     } else if meta.file_type().is_symlink() {
         Ok(())
     } else {
