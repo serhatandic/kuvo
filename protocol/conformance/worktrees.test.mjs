@@ -541,3 +541,51 @@ test("Settings shows worktree locations and refuses a stale removal confirmation
   assert.equal(fs.existsSync(root),false);
   assert.deepEqual(row(reference?await page():removed.json,"worktrees").items,[]);
 });
+
+test("Remove Unused Worktrees… removes the ones with nothing uncommitted and no session in use, listed first, and leaves the rest", {timeout:90000, skip:noOpenCode || (boxBinary().typescript && "The Rust box finds them.")}, async t=>{
+  const {computer}=await bench(t);
+  const here=await computer("worktree-unused");
+  installOpenCode(here.home);
+  const env=isolatedEnv(path.dirname(here.home));
+  const project=path.join(here.home,"project");
+  write(path.join(project,"file"),"Initial\n");
+  git(env,project,"init","-q","-b","main");
+  git(env,project,"add","-A");
+  git(env,project,"commit","-qm","First");
+  write(path.join(here.home,"box","opencode.json"),"{}\n");
+  write(path.join(here.home,"box","projects.json"),JSON.stringify({projects:[{directory:project}]}));
+  const ask=here.connect(await here.start().ready());
+  const page=async()=>{
+    const result=await ask("GET","kuvo/settings/worktrees");
+    assert.equal(result.status,200,result.text);
+    return result.json;
+  };
+  const row=(shown,id)=>shown.groups.flatMap(g=>g.rows.flatMap(r=>[r,...(r.items??[])])).find(r=>r.id===id);
+  const make=async()=>{
+    const made=await ask("POST","kuvo/worktrees",{project},undefined,45000);
+    assert.equal(made.status,200,made.text);
+    return made.json.root;
+  };
+  const busy=await make();
+  const clean=await make();
+  fs.writeFileSync(path.join(busy,"draft"),"Not committed\n");
+  const unused=await until(async()=>{
+    const shown=await page();
+    const items=row(shown,"worktrees").items;
+    const known=items.every(item=>typeof item.value?.uncommitted==="boolean");
+    return items.length===2&&known&&shown;
+  },"both worktrees' status to be shown",20000);
+  const listed=row(unused,"unused-worktrees");
+  assert.deepEqual(listed.value.map(tree=>tree.path),[clean]);
+  assert.equal(listed.title,"1 unused worktree");
+  assert.equal(listed.actions[0].confirm.button,"Remove");
+  // The unused one first in the list.
+  assert.equal(row(unused,"worktrees").items[0].value.record.root,clean);
+  const removed=await ask("POST","kuvo/settings/worktrees/unused-worktrees/remove-unused",{was:listed.revision},undefined,45000);
+  assert.equal(removed.status,200,removed.text);
+  assert.deepEqual([fs.existsSync(clean),fs.existsSync(busy)],[false,true]);
+  assert.equal(fs.readFileSync(path.join(busy,"draft"),"utf8"),"Not committed\n");
+  const after=row(await page(),"unused-worktrees");
+  assert.equal(after.title,"No unused worktrees");
+  assert.equal(after.actions[0].can.why,"None now.");
+});
