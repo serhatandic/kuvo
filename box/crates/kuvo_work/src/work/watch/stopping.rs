@@ -258,4 +258,8 @@ impl WorkStops for Stops {
     fn stop<'a>(&'a self, session: &'a str, items: Vec<String>) -> WorkStopped<'a> {
         Box::pin(self.0.stop_conversation(session, items))
     }
+
+    fn note_changed(&self, bot: &str) {
+        self.0.records.note_changed(bot);
+    }
 }
