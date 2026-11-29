@@ -585,3 +585,63 @@ async fn legacy_header_is_stamped_on_write_and_future_header_is_not_replaced_or_
     assert!(store.delete("ses_legacy_format").await.is_err());
     assert_eq!(std::fs::read(&file).unwrap(), future);
 }
+
+/// Listing the conversations again reads only those that changed. A computer that has worked a
+/// while keeps thousands, most without an activity stamp of their own; every listing worked each
+/// one's out from its transcript again, all the time (#5165).
+#[cfg(unix)]
+#[tokio::test]
+async fn listing_again_reads_only_the_conversations_that_changed() {
+    use kuvo_agents::session_store::SessionStore;
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let transcript = |id: &str, completed: u64| {
+        let row = json!([{"type":"assistant","id":format!("msg_{id}"),"time":{"created":completed,"completed":completed}}]);
+        std::fs::write(temp.path().join(id).join("messages.json"), row.to_string()).unwrap();
+    };
+    for index in 0..3u64 {
+        let id = format!("ses_{index}");
+        std::fs::create_dir(temp.path().join(&id)).unwrap();
+        let header = json!({"id":id,"title":format!("Conversation {index}"),"time":{"created":index}});
+        std::fs::write(temp.path().join(&id).join("session.json"), header.to_string()).unwrap();
+        transcript(&id, 1000 + index);
+    }
+    let store = SessionStore::new(temp.path().to_path_buf());
+    let activity = |headers: Vec<kuvo_agents::session_store::SessionHeader>| {
+        headers
+            .into_iter()
+            .map(|header| {
+                let fields = header.into_fields();
+                (fields["title"].clone(), fields["time"]["activity"].clone())
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = activity(store.headers().await.unwrap());
+    assert_eq!(first[1], (json!("Conversation 1"), json!(1001)));
+
+    // Every transcript unreadable, each file as it was: a listing that read them again couldn't
+    // tell their activity.
+    let hide = |id: &str, mode: u32| {
+        let file = temp.path().join(id).join("messages.json");
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for index in 0..3 {
+        hide(&format!("ses_{index}"), 0o000);
+    }
+    assert_eq!(activity(store.headers().await.unwrap()), first);
+
+    // What changes is read again: a new turn in one, a new title in another.
+    hide("ses_1", 0o600);
+    transcript("ses_1", 2001);
+    let header = json!({"id":"ses_2","title":"Renamed","time":{"created":2}});
+    std::fs::write(temp.path().join("ses_2/session.json"), header.to_string()).unwrap();
+    let again = activity(store.headers().await.unwrap());
+    assert_eq!(again[0], first[0]);
+    assert_eq!(again[1], (json!("Conversation 1"), json!(2001)));
+    assert_eq!(again[2].0, json!("Renamed"));
+    for index in 0..3 {
+        hide(&format!("ses_{index}"), 0o600);
+    }
+}

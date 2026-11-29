@@ -15,6 +15,7 @@ mod branch;
 pub mod carry;
 mod handover;
 mod line;
+mod listed;
 mod metadata;
 mod pictures;
 mod projection;
@@ -43,6 +44,7 @@ pub struct MessagePage {
     pub more: bool,
 }
 
+#[derive(Clone)]
 pub struct SessionHeader {
     id: String,
     fields: Map<String, Value>,
@@ -89,6 +91,8 @@ pub struct SessionStore {
             std::collections::BTreeMap<String, std::sync::Arc<tokio::sync::OnceCell<()>>>,
         >,
     >,
+    /// The headers as last listed: a listing reads again only those whose files moved.
+    listed: listed::Listed,
 }
 
 impl SessionStore {
@@ -106,6 +110,7 @@ impl SessionStore {
             background: crate::background::Background::default(),
             own_turns: Default::default(),
             unrepaired: Default::default(),
+            listed: Default::default(),
         }
     }
 
@@ -197,18 +202,15 @@ impl SessionStore {
                 Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
                 Err(error) => return Err(error),
             };
-            let mut headers = Vec::new();
+            let mut ids = Vec::new();
             for entry in entries {
-                let entry = entry?;
-                let Ok(id) = entry.file_name().into_string() else {
-                    continue;
-                };
-                if valid_id(&id)
-                    && let Ok(Some(header)) = read_header(&entry.path(), &id)
+                if let Ok(id) = entry?.file_name().into_string()
+                    && valid_id(&id)
                 {
-                    headers.push(activity::fill(&entry.path(), header));
+                    ids.push(id);
                 }
             }
+            let mut headers = store.listed.headers(&store.root, ids);
             headers.sort_by(|left, right| left.id().cmp(right.id()));
             Ok(headers)
         })
