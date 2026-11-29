@@ -207,11 +207,16 @@ pub fn stage_local_release(home: &Path, executable: &Path) -> io::Result<()> {
     let target = bin.join("kuvo-box.exe");
     if !target.try_exists()? {
         stage_file(executable, &target)?;
-        // The release record that names it, beside bin as in its pack.
+        // The release record that names it, beside bin as in its pack; and its signed record,
+        // where the release has one, which its first release keeps.
         if let Some(record) = release_record(executable)
             && record.try_exists()?
         {
-            files::write_secret(&home.join("box.json"), &fs::read(record)?)?;
+            files::write_secret(&home.join("box.json"), &fs::read(&record)?)?;
+            let signed = record.with_file_name(crate::staging::SIGNED);
+            if signed.try_exists()? {
+                files::write_secret(&home.join(crate::staging::SIGNED), &fs::read(signed)?)?;
+            }
         }
     }
     Ok(())
