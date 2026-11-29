@@ -1467,6 +1467,16 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Closes the title bar's card that's open (notifications, the update's, the setup's): whether
+    /// one was.
+    fn close_title_card(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.notifications_open || self.update_card.open || self.fleet_card.open;
+        self.close_notifications(cx);
+        self.close_update_card(cx);
+        self.close_fleet_card(cx);
+        open
+    }
+
     /// Closes the notifications: what was only news has now been seen, and goes.
     pub fn close_notifications(&mut self, cx: &mut Context<Self>) {
         if !self.notifications_open {
@@ -2079,12 +2089,18 @@ impl Workspace {
                 }
             }).ok();
         });
+        // Ask in Side Chat, over what's selected: a new side chat in the panel, the words quoted.
+        let workspace = cx.entity().downgrade();
+        let ask_aside = std::rc::Rc::new(move |quote: String, _: &mut Window, cx: &mut App| {
+            workspace.update(cx, |workspace, cx| workspace.arrive(panel::Arrival::NewSideChat(quote), cx)).ok();
+        });
         let now = self.now;
         view.update(cx, |view, cx| {
             view.set_computer_key(computer_key, cx);
             view.set_preview_file(preview);
             view.set_show_changes(show_changes);
             view.set_show_in_panel(show_in_panel);
+            view.set_ask_aside(ask_aside);
             if let Some(now) = now {
                 view.set_now(now);
             }
@@ -4849,6 +4865,13 @@ impl Render for Workspace {
             .on_action(cx.listener(|_, _: &ToggleAppearance, _, cx| {
                 let next = cx.theme().appearance.toggled();
                 crate::yours::set_theme(next, cx);
+            }))
+            // Escape closes the title bar's card that's open (it never holds the keyboard), before
+            // the field that does (the composer's Escape would stop a run) hears it.
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && this.close_title_card(cx) {
+                    cx.stop_propagation();
+                }
             }))
             .flex()
             .flex_col()

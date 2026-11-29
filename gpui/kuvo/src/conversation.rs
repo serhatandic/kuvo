@@ -20,7 +20,6 @@ use kuvo_box::BoxClient;
 use kuvo_box::error::Offered;
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, Notice, StyledType, Tone, TypeSize,
-    anchor::{Placement, Popover},
     chat_list::{ChatListState, chat_list},
     menu::{ContextMenuArea, Menu, MenuEntry, PopoverMenu},
     selection::{self, SelectionArea, SelectionState},
@@ -187,6 +186,10 @@ pub struct ConversationView {
     /// Opens what an agent showed in the side panel (`show_in_panel`, #5162), and the calls
     /// already opened or passed over (none before the first read).
     show_in_panel: Option<Rc<dyn Fn(&kuvo_box::shown_files::PanelShow, &mut App)>>,
+    /// Asks about what's selected in a new side chat (Ask in Side Chat), where the window offers it.
+    ask_aside: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    /// Quote over a selection, and its reply box.
+    quoting: crate::quote_reply::Quoting,
     panel_shows: Option<HashSet<String>>,
     /// Each row's extracted `kuvo-browser_show_file` calls, cached by row revision.
     row_shown_files: HashMap<String, (u64, Vec<kuvo_box::shown_files::ShownFile>)>,
@@ -276,6 +279,8 @@ impl ConversationView {
             preview_file: None,
             show_changes: None,
             show_in_panel: None,
+            ask_aside: None,
+            quoting: Default::default(),
             panel_shows: None,
             row_shown_files: HashMap::new(),
             shown_info: HashMap::new(),
@@ -397,6 +402,11 @@ impl ConversationView {
 
     pub fn set_preview_file(&mut self, preview: Rc<dyn Fn(&str, &mut Window, &mut App)>) {
         self.preview_file = Some(preview);
+    }
+
+    /// How Ask in Side Chat reaches the window's side panel.
+    pub fn set_ask_aside(&mut self, ask: Rc<dyn Fn(String, &mut Window, &mut App)>) {
+        self.ask_aside = Some(ask);
     }
 
     pub fn set_show_in_panel(&mut self, show: Rc<dyn Fn(&kuvo_box::shown_files::PanelShow, &mut App)>) {
@@ -609,42 +619,29 @@ impl ConversationView {
         self.quote(&text, window, cx);
     }
 
-    /// Adds what's selected to the composer as a quote (the menu's Add to Chat), and lets go of the
-    /// selection.
-    fn add_selection_to_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Quote, over what's selected: a reply box opens under it, the keyboard in it; what's written
+    /// there joins the message with the quote (the composer's `commit_reply`).
+    pub fn quote_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.selected_text();
-        if text.is_empty() {
-            return;
-        }
-        self.quote(&text, window, cx);
-        self.selection.clear();
+        self.quoting.open(&self.selection, &self.composer, &text, window, cx);
         cx.notify();
     }
 
-    /// The "Add to Chat" card over the end of a selection just finished (the button came up on it):
-    /// above it, flipping at the window's edges by the app's one rule. It takes no keyboard, so
-    /// ⌘C still copies; it goes with the selection, a press elsewhere, Escape, or its use.
+    /// Ask in Side Chat, over what's selected: a new side chat asks about it, quoted.
+    pub fn ask_selection_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.selected_text();
+        let Some(ask) = self.ask_aside.clone().filter(|_| !text.is_empty()) else { return };
+        self.selection.clear();
+        // (After this view's update: the window reads it as it opens the side chat.)
+        window.defer(cx, move |window, cx| ask(text, window, cx));
+        cx.notify();
+    }
+
+    /// The bar over a selection just finished (Ask in side chat, where the window has side chats,
+    /// and Quote).
     fn selection_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let area = self.selection.card_anchor()?;
-        let theme = cx.theme().clone();
-        let c = &theme.colors;
-        let card = div()
-            .id("add-to-chat-card")
-            .debug_selector(|| "add-to-chat-card".into())
-            .occlude()
-            .p(space::S1)
-            .rounded(radius::NAV)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(theme.elevated_shadow())
-            // (A press here is the card's: it neither starts a selection nor takes the keyboard.)
-            .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-            })
-            .child(Button::new("add-to-chat", "Add to Chat").icon(IconName::Quote).ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, window, cx| this.add_selection_to_chat(window, cx))));
-        Some(Popover::from_area("add-to-chat-motion", area, Placement::above(), card).into_any_element())
+        let aside: Option<crate::quote_reply::OnBar<Self>> = self.ask_aside.is_some().then(|| Rc::new(|this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.ask_selection_aside(window, cx)) as crate::quote_reply::OnBar<Self>);
+        self.quoting.bar(&self.selection, &self.composer, aside, Rc::new(|this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.quote_selection(window, cx)), cx)
     }
 
     fn copy(&mut self, _: &selection::Copy, _: &mut Window, cx: &mut Context<Self>) {
@@ -668,24 +665,30 @@ impl ConversationView {
         // (Nothing selected: the message under the pointer is what's quoted.)
         let under = if has_selection { None } else { view.read(cx).message_at(window.mouse_position()) };
         let quotes = has_selection || under.is_some();
-        let (copy_view, all_view, quote_view) = (view.clone(), view.clone(), view.clone());
+        let asks_aside = view.read(cx).ask_aside.is_some();
+        let (copy_view, all_view, quote_view, aside_view) = (view.clone(), view.clone(), view.clone(), view.clone());
         cx.new(|cx| {
             let mut menu = Menu::new(cx);
             if let Some(link) = link {
                 menu = menu.entry(MenuEntry::new("Copy Link").on_select(move |_, cx| selection::copy_to_clipboard(link.clone(), cx))).separator();
             }
-            menu.entry(MenuEntry::new("Copy").shortcut(selection::COPY_KEYS).disabled(!has_selection).on_select(move |_, cx| {
+            let menu = menu.entry(MenuEntry::new("Copy").shortcut(selection::COPY_KEYS).disabled(!has_selection).on_select(move |_, cx| {
                 let text = copy_view.read(cx).selected_text();
                 selection::copy_to_clipboard(text, cx);
             }))
-            .entry(MenuEntry::new(if has_selection { "Add to Chat" } else { "Reply" }).disabled(!quotes).on_select(move |window, cx| {
-                let text = match under {
-                    Some(ix) => quote_view.read(cx).message_text(ix),
-                    None => quote_view.read(cx).selected_text(),
-                };
-                quote_view.update(cx, |this, cx| this.quote(&text, window, cx));
-            }))
-            .entry(MenuEntry::new("Select All").shortcut(selection::SELECT_ALL_KEYS).on_select(move |window, cx| {
+            .entry(MenuEntry::new(if has_selection { "Quote" } else { "Reply" }).disabled(!quotes).on_select(move |window, cx| match under {
+                Some(ix) => {
+                    let text = quote_view.read(cx).message_text(ix);
+                    quote_view.update(cx, |this, cx| this.quote(&text, window, cx));
+                }
+                None => quote_view.update(cx, |this, cx| this.quote_selection(window, cx)),
+            }));
+            let menu = if has_selection && asks_aside {
+                menu.entry(MenuEntry::new("Ask in Side Chat").on_select(move |window, cx| aside_view.update(cx, |this, cx| this.ask_selection_aside(window, cx))))
+            } else {
+                menu
+            };
+            menu.entry(MenuEntry::new("Select All").shortcut(selection::SELECT_ALL_KEYS).on_select(move |window, cx| {
                 all_view.update(cx, |this, cx| this.select_all(&selection::SelectAll, window, cx));
             }))
         })
@@ -694,9 +697,7 @@ impl ConversationView {
     /// Replies to `text`: it goes into the composer as a quote, the keyboard there to answer it.
     pub fn quote(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.composer.update(cx, |composer, cx| composer.quote(text, cx));
-        // (Into its answer, under it, as 0.7's.)
-        let composer = self.composer.read(cx);
-        let focus = composer.answer_focus(cx).unwrap_or_else(|| composer.focus_handle(cx));
+        let focus = self.composer.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
     }
 
@@ -865,7 +866,7 @@ impl ConversationView {
             .map(|outgoing| Item {
                 id: outgoing.id.clone(), words: outgoing.words.clone(),
                 files: outgoing.files.iter().filter_map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned())).collect(),
-                keyword: None, from: None, on: "sending".into(), delivery: "queue".into(), held: false, revision: 0,
+                keyword: None, from: None, on: "sending".into(), delivery: "queue".into(), held: false, revision: 0, attached: Vec::new(),
             })
             .collect()
     }
@@ -900,8 +901,15 @@ impl ConversationView {
         // For its next step from elsewhere (another device, a Steer from the queue): here too.
         drawn.extend(self.queued().iter()
             .filter(|item| self.for_next_step(item) && !present.contains(item.id.as_str()) && !mine.iter().any(|outgoing| outgoing.id == item.id))
-            .map(|item| (Entry::Outgoing {
-                id: item.id.clone(), words: item.words.clone(), files: item.files.clone(), pictures: Vec::new(),
+            .map(|item| {
+                // (Its pictures as pictures, where its box says where they are; the rest by name.)
+                let pictures = kuvo_box::pictures::of_queued(&item.id, &item.attached);
+                let shown: HashSet<&str> = pictures.iter().filter_map(|picture| picture.name.as_deref()).collect();
+                let files = item.files.iter().filter(|name| !shown.contains(name.as_str())).cloned().collect();
+                (item, files, pictures)
+            })
+            .map(|(item, files, pictures)| (Entry::Outgoing {
+                id: item.id.clone(), words: item.words.clone(), files, pictures,
                 failed: None, interruption: None, waits: running, held: false, editing: false,
             }, if running { u64::MAX - 2 } else { u64::MAX })));
         // (The one the composer holds to change says so where it's drawn.)
@@ -2338,6 +2346,7 @@ impl Render for ConversationView {
         // (Words in the list's place sit centred above the composer.)
         let (listed, inset) = (self.read && !self.entries.is_empty(), self.list.bottom_inset());
         div()
+            .debug_selector(|| "conversation-page".into())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && this.queue_dragging.is_some() && cx.has_active_drag() {
@@ -2364,7 +2373,10 @@ impl Render for ConversationView {
                     .px(space::S6)
                     .pb(space::S5)
                     .child(self.list.floating())
-                    .child(div().id("conversation-composer-stack").block_mouse_except_scroll().w_full().max_w(px(COLUMN)).flex().flex_col().items_center()
+                    .child(kuvo_ui::chat_list::composer_floor(space::S5, cx))
+                    // A wheel over the composer is its own (its text, its queue), never the
+                    // conversation's behind it.
+                    .child(div().id("conversation-composer-stack").occlude().w_full().max_w(px(COLUMN)).flex().flex_col().items_center()
                     // What's wrong with it, said once over the composer as the one notice; it goes as
                     // soon as it's read again.
                     .children(banner.map(|(why, tone)| {
@@ -2396,6 +2408,7 @@ impl Render for ConversationView {
                     })),
             ))
             .children(self.selection_card(cx))
+            .children(self.quoting.reply_box(&self.selection, &self.composer, cx))
     }
 }
 
