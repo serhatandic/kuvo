@@ -97,25 +97,12 @@ pub fn prepare(
     let version_dir = program_dir.join(&key);
     let staged_exe = version_dir.join(&plan.relative_entry);
     let lease = Lease::acquire(&program_dir, &key)?;
-    if !version_dir.join(READY_MARKER).is_file() || !staged_exe.is_file() {
-        let _install = lock_exclusive(&program_dir.join(INSTALL_LOCK))?;
-        if !version_dir.join(READY_MARKER).is_file() || !staged_exe.is_file() {
-            let staging = tempfile::Builder::new()
-                .prefix(STAGING_PREFIX)
-                .tempdir_in(&program_dir)?;
-            plan.copy_into(staging.path())?;
-            fs::write(staging.path().join(READY_MARKER), b"")?;
-            if version_dir.exists()
-                && let Ok(aside) = tempfile::Builder::new()
-                    .prefix(RETIRED_PREFIX)
-                    .tempdir_in(&program_dir)
-            {
-                let aside = aside.keep();
-                let _ = fs::rename(&version_dir, aside.join("incomplete"));
-                remove_tree(&aside);
-            }
-            fs::rename(staging.keep(), &version_dir)?;
-        }
+    if let Err(error) = stage(&program_dir, &version_dir, &plan.relative_entry, |dir| {
+        plan.copy_into(dir)
+    }) {
+        // The version already serving goes on serving.
+        drop(lease);
+        return serving(&program_dir).ok_or(error);
     }
     let published = {
         let _leases = lock_exclusive(&program_dir.join(LEASES_LOCK))?;
@@ -136,6 +123,71 @@ pub fn prepare(
     }
     Ok(Staged {
         executable: staged_exe,
+        version_dir: Some(version_dir),
+        _lease: Some(lease),
+    })
+}
+
+/// Puts the program (`entry` in it) into `version_dir` by `populate`, unless a complete copy is
+/// there already.
+fn stage(
+    program_dir: &Path,
+    version_dir: &Path,
+    entry: &Path,
+    populate: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let ready = || version_dir.join(READY_MARKER).is_file() && version_dir.join(entry).is_file();
+    if ready() {
+        return Ok(());
+    }
+    let _install = lock_exclusive(&program_dir.join(INSTALL_LOCK))?;
+    if ready() {
+        return Ok(());
+    }
+    let staging = tempfile::Builder::new()
+        .prefix(STAGING_PREFIX)
+        .tempdir_in(program_dir)?;
+    populate(staging.path())?;
+    if !staging.path().join(entry).is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("The copy has no {}.", entry.display()),
+        ));
+    }
+    // (It names the program in it, for when a newer one can't be staged.)
+    fs::write(
+        staging.path().join(READY_MARKER),
+        entry.as_os_str().as_encoded_bytes(),
+    )?;
+    if version_dir.exists()
+        && let Ok(aside) = tempfile::Builder::new()
+            .prefix(RETIRED_PREFIX)
+            .tempdir_in(program_dir)
+    {
+        let aside = aside.keep();
+        let _ = fs::rename(version_dir, aside.join("incomplete"));
+        remove_tree(&aside);
+    }
+    fs::rename(staging.keep(), version_dir)?;
+    Ok(())
+}
+
+/// The version serving now, leased: one staged whole, whose marker names its program.
+fn serving(program_dir: &Path) -> Option<Staged> {
+    let key = read_current(program_dir)?;
+    let version_dir = program_dir.join(&key);
+    let entry = fs::read_to_string(version_dir.join(READY_MARKER)).ok()?;
+    let executable = version_dir.join(entry.trim());
+    if entry.trim().is_empty() || !executable.is_file() {
+        return None;
+    }
+    let lease = Lease::acquire(program_dir, &key).ok()?;
+    eprintln!(
+        "Kuvo couldn't copy the newer program, and runs {} on.",
+        executable.display()
+    );
+    Some(Staged {
+        executable,
         version_dir: Some(version_dir),
         _lease: Some(lease),
     })
@@ -175,32 +227,7 @@ pub fn install_version(
     let version_dir = program_dir.join(&key);
     let staged_exe = version_dir.join(relative_entry);
     let lease = Lease::acquire(&program_dir, &key)?;
-    if !version_dir.join(READY_MARKER).is_file() || !staged_exe.is_file() {
-        let _install = lock_exclusive(&program_dir.join(INSTALL_LOCK))?;
-        if !version_dir.join(READY_MARKER).is_file() || !staged_exe.is_file() {
-            let staging = tempfile::Builder::new()
-                .prefix(STAGING_PREFIX)
-                .tempdir_in(&program_dir)?;
-            populate(staging.path())?;
-            if !staging.path().join(relative_entry).is_file() {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("Staged {program} is missing {}.", relative_entry.display()),
-                ));
-            }
-            fs::write(staging.path().join(READY_MARKER), b"")?;
-            if version_dir.exists()
-                && let Ok(aside) = tempfile::Builder::new()
-                    .prefix(RETIRED_PREFIX)
-                    .tempdir_in(&program_dir)
-            {
-                let aside = aside.keep();
-                let _ = fs::rename(&version_dir, aside.join("incomplete"));
-                remove_tree(&aside);
-            }
-            fs::rename(staging.keep(), &version_dir)?;
-        }
-    }
+    stage(&program_dir, &version_dir, relative_entry, populate)?;
     let published = {
         let _leases = lock_exclusive(&program_dir.join(LEASES_LOCK))?;
         if read_current(&program_dir).as_deref() != Some(key.as_str()) {
@@ -421,10 +448,40 @@ fn remove_tree(path: &Path) {
     });
 }
 
+/// A release folder's manifest naming the program in it (`entrypoint`), as Codex's own installer
+/// lays a release out: `bin/codex` beside the programs it runs (`codex-code-mode-host`,
+/// `codex-exec-server`), its `codex-path` and `codex-resources`.
+const RELEASE_MANIFEST: &str = "codex-package.json";
+/// How far above its program a release folder's manifest is looked for.
+const RELEASE_DEPTH: usize = 3;
+
 struct StagePlan {
     relative_entry: PathBuf,
     files: Vec<(PathBuf, PathBuf)>,
-    package_dir: Option<(PathBuf, PathBuf)>,
+    package: Option<Package>,
+}
+
+/// A folder the program needs whole, copied to `dest` in its version.
+struct Package {
+    source: PathBuf,
+    dest: PathBuf,
+    /// The file in it that says which version it is.
+    manifest: &'static str,
+}
+
+/// The release folder `real` is the named program of, and where it is in it.
+fn release_of(real: &Path) -> Option<(PathBuf, PathBuf)> {
+    real.ancestors()
+        .skip(1)
+        .take(RELEASE_DEPTH)
+        .find_map(|root| {
+            let manifest: serde_json::Value =
+                serde_json::from_slice(&fs::read(root.join(RELEASE_MANIFEST)).ok()?).ok()?;
+            let entry = PathBuf::from(manifest["entrypoint"].as_str()?);
+            let names_it = entry.is_relative()
+                && fs::canonicalize(root.join(&entry)).is_ok_and(|named| named == real);
+            names_it.then(|| (root.to_owned(), entry))
+        })
 }
 
 impl StagePlan {
@@ -451,21 +508,39 @@ impl StagePlan {
                 return Ok(Some(Self {
                     relative_entry: rel_pkg.join(rel_entry),
                     files: Vec::new(),
-                    package_dir: Some((pkg_root, rel_pkg)),
+                    package: Some(Package {
+                        source: pkg_root,
+                        dest: rel_pkg,
+                        manifest: "package.json",
+                    }),
                 }));
             }
+        }
+        if let Some((root, entry)) = release_of(&real) {
+            return Ok(Some(Self {
+                relative_entry: entry,
+                files: Vec::new(),
+                package: Some(Package {
+                    source: root,
+                    dest: PathBuf::new(),
+                    manifest: RELEASE_MANIFEST,
+                }),
+            }));
         }
         let is_shim = real
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
         if is_shim && let Some(parent) = real.parent() {
             let mut copy_files = vec![(real.clone(), PathBuf::from(&file_name))];
-            let package_dir = npm_package.and_then(|pkg| {
+            let package = npm_package.and_then(|pkg| {
                 let dir = parent.join("node_modules").join(pkg);
-                dir.is_dir()
-                    .then(|| (dir, PathBuf::from("node_modules").join(pkg)))
+                dir.is_dir().then(|| Package {
+                    source: dir,
+                    dest: PathBuf::from("node_modules").join(pkg),
+                    manifest: "package.json",
+                })
             });
-            if package_dir.is_none()
+            if package.is_none()
                 && let Some(stem) = real.file_stem().and_then(OsStr::to_str)
             {
                 for ext in ["cjs", "js", "mjs", "exe", "ps1"] {
@@ -478,13 +553,13 @@ impl StagePlan {
             return Ok(Some(Self {
                 relative_entry: PathBuf::from(&file_name),
                 files: copy_files,
-                package_dir,
+                package,
             }));
         }
         Ok(Some(Self {
             relative_entry: PathBuf::from(&file_name),
             files: vec![(real, PathBuf::from(&file_name))],
-            package_dir: None,
+            package: None,
         }))
     }
 
@@ -497,14 +572,14 @@ impl StagePlan {
             hasher.update(b"\0");
             hash_file(&mut hasher, source)?;
         }
-        if let Some((pkg_dir, rel_dest)) = &self.package_dir {
-            hasher.update(rel_dest.as_os_str().as_encoded_bytes());
+        if let Some(package) = &self.package {
+            hasher.update(package.dest.as_os_str().as_encoded_bytes());
             hasher.update(b"\0");
-            hash_file(&mut hasher, &pkg_dir.join("package.json"))?;
-            if let Ok(rel) = self.relative_entry.strip_prefix(rel_dest)
-                && pkg_dir.join(rel).is_file()
+            hash_file(&mut hasher, &package.source.join(package.manifest))?;
+            if let Ok(rel) = self.relative_entry.strip_prefix(&package.dest)
+                && package.source.join(rel).is_file()
             {
-                hash_file(&mut hasher, &pkg_dir.join(rel))?;
+                hash_file(&mut hasher, &package.source.join(rel))?;
             }
         }
         Ok(format!(
@@ -513,9 +588,12 @@ impl StagePlan {
         ))
     }
 
+    /// Copies everything the program needs into `staging_dir`, and checks the copy has it all.
     fn copy_into(&self, staging_dir: &Path) -> io::Result<()> {
-        if let Some((source_dir, rel_dest)) = &self.package_dir {
-            copy_dir_recursive(source_dir, &staging_dir.join(rel_dest))?;
+        if let Some(package) = &self.package {
+            let target = staging_dir.join(&package.dest);
+            copy_dir_recursive(&package.source, &target)?;
+            same_files(&package.source, &target)?;
         }
         for (source, rel_dest) in &self.files {
             let target = staging_dir.join(rel_dest);
@@ -526,6 +604,32 @@ impl StagePlan {
         }
         Ok(())
     }
+}
+
+/// Every file in `source` is in `copy`, the same size: an update replacing files as they were
+/// copied leaves a copy that isn't the program.
+fn same_files(source: &Path, copy: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let (from, to) = (entry.path(), copy.join(entry.file_name()));
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            same_files(&from, &to)?;
+            continue;
+        }
+        let missing = if kind.is_symlink() {
+            fs::symlink_metadata(&to).is_err()
+        } else {
+            fs::metadata(&to).map(|meta| meta.len()).ok() != Some(entry.metadata()?.len())
+        };
+        if missing {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("The copy of {} is incomplete.", from.display()),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn inside_app_bundle(path: &Path) -> bool {
