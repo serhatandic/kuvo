@@ -1,6 +1,6 @@
 //! Where this app keeps its device key (what your computers know it by, and its relay secret): the
 //! system's keychain on a Mac, the app's alone; Credential Manager on Windows, your account's;
-//! elsewhere a file only you can read in Kuvo Code's own folder, until there's a keyring to use.
+//! Secret Service on Linux, or a private file where there is no keyring.
 //! Never logged, never in the kept list of computers.
 
 use std::path::PathBuf;
@@ -107,6 +107,76 @@ impl Keeper for CredentialManager {
         use windows_sys::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CredDeleteW};
         // SAFETY: the target is a terminated UTF-16 string.
         unsafe { CredDeleteW(self.target.as_ptr(), CRED_TYPE_GENERIC, 0) };
+    }
+}
+
+/// Linux: keep the device identity in Secret Service when available. Once a backend has
+/// stored a key, don't silently switch to another one when the keyring is unavailable.
+#[cfg(target_os = "linux")]
+pub struct LinuxKeeper {
+    service: String,
+    file: PrivateFile,
+    marker: PrivateFile,
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxKeeper {
+    pub fn new(service: String, folder: &std::path::Path) -> Self {
+        Self { service, file: PrivateFile::new(folder.join("identity")), marker: PrivateFile::new(folder.join("identity-keyring")) }
+    }
+
+    fn attributes(&self) -> [(&str, &str); 2] {
+        [("application", self.service.as_str()), ("account", "link-identity")]
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Keeper for LinuxKeeper {
+    fn read(&self) -> Kept {
+        let private = self.file.read();
+        if private != Kept::Nothing { return private; }
+        smol::block_on(async {
+            let service = match oo7::dbus::Service::new().await {
+                Ok(service) => service,
+                Err(_) if self.marker.read() == Kept::Nothing => return Kept::Nothing,
+                Err(_) => return Kept::Unreadable,
+            };
+            let Ok(collection) = service.default_collection().await else { return Kept::Unreadable };
+            let Ok(items) = collection.search_items(&self.attributes()).await else { return Kept::Unreadable };
+            let Some(item) = items.first() else { return Kept::Nothing };
+            if item.unlock(None).await.is_err() || !self.marker.write("secret-service") { return Kept::Unreadable; }
+            match item.secret().await {
+                Ok(secret) => String::from_utf8(secret.as_bytes().to_vec()).map_or(Kept::Unreadable, Kept::Found),
+                Err(_) => Kept::Unreadable,
+            }
+        })
+    }
+
+    fn write(&self, kept: &str) -> bool {
+        if self.file.read() != Kept::Nothing { return self.file.write(kept); }
+        smol::block_on(async {
+            let service = match oo7::dbus::Service::new().await {
+                Ok(service) => service,
+                Err(_) if self.marker.read() == Kept::Nothing => return self.file.write(kept),
+                Err(_) => return false,
+            };
+            let Ok(collection) = service.default_collection().await else { return false };
+            if collection.unlock(None).await.is_err() || !self.marker.write("secret-service") { return false; }
+            collection.create_item("Kuvo device identity", &self.attributes(), oo7::Secret::text(kept), true, None).await.is_ok()
+        })
+    }
+
+    fn forget(&self) {
+        self.file.forget();
+        smol::block_on(async {
+            let Ok(service) = oo7::dbus::Service::new().await else { return };
+            let Ok(collection) = service.default_collection().await else { return };
+            let Ok(items) = collection.search_items(&self.attributes()).await else { return };
+            for item in items {
+                if item.unlock(None).await.is_err() || item.delete(None).await.is_err() { return; }
+            }
+            self.marker.forget();
+        });
     }
 }
 

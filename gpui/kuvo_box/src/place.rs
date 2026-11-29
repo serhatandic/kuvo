@@ -40,7 +40,7 @@ pub fn this_mac(home: &Path) -> Option<HomeFolder> {
 
 /// The same for a copy of the app (a demo's, a test's), which keeps its box in a root of its own
 /// (`root`: a folder's name in the home folder) and its old data under its own bundle ID.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 pub fn this_mac_of(home: &Path, root: &str, app_id: &str) -> Option<HomeFolder> {
     let own = home.join(root);
     if recorded_kind(&own).as_deref() == Some("mac") {
@@ -50,10 +50,10 @@ pub fn this_mac_of(home: &Path, root: &str, app_id: &str) -> Option<HomeFolder> 
     app.is_dir().then_some(HomeFolder { folder: app, speaker: Speaker::App })
 }
 
-/// On Windows the app's box is always this computer's own, in its root, whatever set it up (the
+/// On Windows and Linux the app's box is always this computer's own, in its root, whatever set it up (the
 /// app, or a Mac adding this computer): one is there once its stable programs are (`bin`). The
 /// app's own folder (`desktop`) beside it alone isn't one.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub fn this_mac_of(home: &Path, root: &str, _app_id: &str) -> Option<HomeFolder> {
     let own = home.join(root);
     own.join("bin").is_dir().then_some(HomeFolder { folder: own, speaker: Speaker::App })

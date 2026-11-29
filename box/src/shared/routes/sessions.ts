@@ -64,7 +64,7 @@ const REFUSED = object({ message: string });
 
 /** A message waiting on the box while its conversation is paused: who it's from (none for yours),
  * what it says as shown, its files' names, and when it began to wait (ms). */
-export const WAITING = object({ id: string, "from?": string, text: string, "files?": list(string), at: number });
+export const WAITING = object({ id: string, "from?": string, text: string, "files?": list(string), at: number, "revision?": number });
 
 /** A session's queue: whether it waits for Resume, what Stop held, in the order it goes, and what
  * waits on the box (left out when nothing does). */
@@ -83,11 +83,21 @@ export type SessionQueue = Infer<typeof QUEUE>;
 /** One message waiting, as clients show it in the queue (`queue.items`): what you wrote (without
  * what the box added for the agent), its files' names, who it's from
  * (null for yours), where it waits (the engine's or the coding agents' bridge's inbox, or the box),
- * how it goes, and whether Stop held it. */
+ * how it goes, and whether Stop held it. `revision`: how many times it was edited in its place
+ * (left out until it is; an edit names the one it changes, `queue.edit`). */
 export const QUEUE_ITEM = object({
   id: string, words: string, files: list(string), from: nullable(string),
-  on: words("engine", "box"), delivery: words("steer", "queue"), held: bool,
+  on: words("engine", "box"), delivery: words("steer", "queue"), held: bool, "revision?": number,
 });
+
+/** A waiting message as Edit opens it (`queue.edit`): what goes back in the composer (`draft`),
+ * every file it went with, and the revision a save names. */
+const EDITING = object({ id: string, words: string, draft: string, "files?": list(any), "attached?": list(object({ uri: string, "name?": string })), revision: number });
+/** An edit saved in its place: the queue, and the message's revision now. */
+const EDITED = object({ paused: bool, held: list(string), "waiting?": list(WAITING), "line?": string, edited: object({ id: string, revision: number }) });
+/** Why an edit wasn't saved: it went to the agent already (`delivered`), it was changed meanwhile
+ * (`revision`: its revision now), or it's being handed over (`busy`: ask again in a moment). */
+const NOT_EDITED = object({ message: string, "delivered?": bool, "revision?": number, "busy?": bool });
 
 /** A session's queue with every message waiting, in the order clients show them (`items`: null
  * while the place it runs can't be read). */
@@ -528,6 +538,10 @@ export const SESSION_ROUTES: RouteShape[] = [
   { route: "POST kuvo/sessions/:id/delivery/:message/steer", feature: "typed.delivery", answers: { 200: any, 403: REFUSED, 404: REFUSED, 409: REFUSED } },
   // Clear a removed draft's recovery copy once the client restored it (`receipt`).
   { route: "POST kuvo/sessions/:id/delivery/:message/ack", feature: "typed.delivery", answers: { 200: any, 403: REFUSED, 404: REFUSED } },
+  // Edit a draft still waiting here in its place (`queue.edit`, as the queue's own edit): 404 once
+  // it reached its conversation's queue (edited there) or went to the agent (`delivered`).
+  { route: "GET kuvo/sessions/:id/delivery/:message/edit", feature: "queue.edit", answers: { 200: EDITING, 403: REFUSED, 404: NOT_EDITED, 409: NOT_EDITED } },
+  { route: "POST kuvo/sessions/:id/delivery/:message/edit", feature: "queue.edit", answers: { 200: object({ edited: object({ id: string, revision: number }) }), 400: REFUSED, 403: REFUSED, 404: NOT_EDITED, 409: NOT_EDITED } },
   // Have a draft still waiting here go to its owner as Send Now.
   { route: "POST kuvo/sessions/:id/delivery/:message/now", feature: "typed.delivery", answers: { 200: any, 403: REFUSED, 404: REFUSED, 409: REFUSED } },
   // The session list merged across your computers, in `kuvo/sessions/list`'s shape.
@@ -580,6 +594,11 @@ export const SESSION_ROUTES: RouteShape[] = [
   { route: "POST kuvo/sessions/:id/queue/:item/steer", feature: "queue.steer", answers: { 200: QUEUE, 404: REFUSED, 502: REFUSED, 503: REFUSED } },
   // Add a message to the queue (Undo puts one back with `before`); it waits on the box while paused.
   { route: "POST kuvo/sessions/:id/queue/add", feature: "queue.items", answers: { 200: ADDED, 400: REFUSED, 404: REFUSED, 502: REFUSED, 503: REFUSED } },
+  // Edit a waiting message in its place: opened with its words and files and the revision a save
+  // names; saved with `words` (and `files`) only while it's still at that revision. Its place, id
+  // and way stay; one handed to the agent meanwhile is never sent again (404 `delivered`).
+  { route: "GET kuvo/sessions/:id/queue/:item/edit", feature: "queue.edit", answers: { 200: EDITING, 404: NOT_EDITED, 409: NOT_EDITED, 502: REFUSED, 503: REFUSED } },
+  { route: "POST kuvo/sessions/:id/queue/:item/edit", feature: "queue.edit", answers: { 200: EDITED, 400: REFUSED, 404: NOT_EDITED, 409: NOT_EDITED, 502: REFUSED, 503: REFUSED } },
   // Clear a removal's recovery copy (`receipt`) once the client has used it.
   { route: "POST kuvo/sessions/:id/queue/:item/ack", feature: "queue.items", answers: { 200: QUEUE, 400: REFUSED, 502: REFUSED } },
   // (The coding agents' bridge's, passed on by the box's link as it came.)

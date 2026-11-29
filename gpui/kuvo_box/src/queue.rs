@@ -39,6 +39,9 @@ pub struct Item {
     pub on: String,
     pub delivery: String,
     pub held: bool,
+    /// How many times it was edited in its place (`queue.edit`): a save names the one it changes.
+    #[serde(default)]
+    pub revision: u32,
 }
 
 impl Item {
@@ -66,6 +69,71 @@ impl Item {
     pub fn is_for_next_step(&self) -> bool {
         !self.is_queued() && !self.is_on_box() && !self.held
     }
+}
+
+/// A box that edits a waiting message in its place (`queue.edit`): a message sent while the agent
+/// works is drawn in the conversation until the agent has it, and Edit changes one where it waits.
+pub const EDIT_FEATURE: &str = "queue.edit";
+
+/// A waiting message as Edit opens it: what goes back in the composer (`draft`), every file it went
+/// with, and the revision a save names.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Opened {
+    pub id: String,
+    #[serde(default)]
+    pub draft: String,
+    #[serde(default)]
+    pub files: Vec<File>,
+    #[serde(default)]
+    pub attached: Option<Vec<File>>,
+    pub revision: u32,
+}
+
+impl Opened {
+    /// Every file it went with, as Edit puts them back.
+    pub fn every_file(&self) -> &[File] {
+        self.attached.as_deref().unwrap_or(&self.files)
+    }
+}
+
+/// Why an edit wasn't made, as its box says.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NotEdited {
+    /// It went to the agent first: the change can go as a new message.
+    Delivered,
+    /// It isn't waiting any more (taken back elsewhere).
+    Gone,
+    /// Being handed to the agent: asked again in a moment, it's settled.
+    Busy,
+    /// Changed meanwhile, now at this revision.
+    Stale(u32),
+    /// Its box couldn't be asked, or said no for another reason.
+    Failed(Error),
+}
+
+impl NotEdited {
+    /// The box's answer read: `404 {delivered}`, `409 {busy}` or `409 {revision}`.
+    fn read(status: u16, body: &[u8]) -> NotEdited {
+        let said: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+        match status {
+            404 if said["delivered"] == true => NotEdited::Delivered,
+            404 if said["message"].is_string() => NotEdited::Gone,
+            409 if said["busy"] == true => NotEdited::Busy,
+            409 if said["revision"].is_u64() => NotEdited::Stale(said["revision"].as_u64().unwrap_or_default() as u32),
+            _ => NotEdited::Failed(Error::Refused(Refusal::from_answer(status, body))),
+        }
+    }
+
+    /// Not this one's to decide: the client asks the conversation's own queue (the outbox here
+    /// doesn't have it, or it reached its conversation).
+    pub fn elsewhere(&self) -> bool {
+        matches!(self, NotEdited::Gone)
+    }
+}
+
+/// The words and files an edit saves, for the revision it was opened at.
+fn edit_body(words: &str, files: &[File], revision: u32) -> serde_json::Value {
+    serde_json::json!({ "words": words, "files": files, "revision": revision })
 }
 
 /// A removed message with the draft and attachments the box returns for editing.
@@ -157,10 +225,37 @@ impl BoxClient {
         Ok(answer.removed)
     }
 
+    /// Opens `item` for Edit (`queue.edit`): its words, files and revision.
+    pub fn open_queued(&self, session: &str, item: &str) -> std::result::Result<Opened, NotEdited> {
+        opened(self, &format!("{}/{}/edit", route(session), paths::segment(item)))
+    }
+
+    /// Saves `item`'s words and files in its place, if it's still at `revision`: its new revision.
+    pub fn save_queued(&self, session: &str, item: &str, words: &str, files: &[File], revision: u32) -> std::result::Result<u32, NotEdited> {
+        saved(self, &format!("{}/{}/edit", route(session), paths::segment(item)), edit_body(words, files, revision))
+    }
+
     /// Release a durable removal receipt once the client has used its draft or discarded it.
     pub fn acknowledge_queued_removal(&self, session: &str, item: &str, receipt: &str) -> Result<()> {
         self.done(&Request::post(format!("{}/{}/ack", route(session), paths::segment(item)), serde_json::json!({ "receipt": receipt })))
     }
+}
+
+fn opened(client: &BoxClient, path: &str) -> std::result::Result<Opened, NotEdited> {
+    let response = client.send(&Request::get(path.to_owned())).map_err(NotEdited::Failed)?;
+    if !response.is_success() {
+        return Err(NotEdited::read(response.status, &response.body));
+    }
+    serde_json::from_slice(&response.body).map_err(|error| NotEdited::Failed(Error::BadAnswer(error.to_string())))
+}
+
+fn saved(client: &BoxClient, path: &str, body: serde_json::Value) -> std::result::Result<u32, NotEdited> {
+    let response = client.send(&Request::post(path.to_owned(), body)).map_err(NotEdited::Failed)?;
+    if !response.is_success() {
+        return Err(NotEdited::read(response.status, &response.body));
+    }
+    let answer: serde_json::Value = serde_json::from_slice(&response.body).map_err(|error| NotEdited::Failed(Error::BadAnswer(error.to_string())))?;
+    answer["edited"]["revision"].as_u64().map(|revision| revision as u32).ok_or_else(|| NotEdited::Failed(Error::BadAnswer("The edit's revision wasn't said.".into())))
 }
 
 pub fn removal_retryable(error: &Error) -> bool {
@@ -220,6 +315,16 @@ impl DeliveryBox {
     pub fn acknowledge_removal(&self, session: &str, item: &str, token: &str) -> Result<()> {
         let path = self.path(session, &format!("/{}/ack", paths::segment(item)));
         self.client.done(&Request::post(format!("{path}&receipt={}", paths::query_value(token)), serde_json::json!({})))
+    }
+
+    /// Opens a draft still waiting here for Edit; `Gone` when its conversation's queue has it.
+    pub fn open(&self, session: &str, item: &str) -> std::result::Result<Opened, NotEdited> {
+        opened(&self.client, &self.path(session, &format!("/{}/edit", paths::segment(item))))
+    }
+
+    /// Saves a draft still waiting here in its place; `Gone` when its conversation's queue has it.
+    pub fn save_edit(&self, session: &str, item: &str, words: &str, files: &[File], revision: u32) -> std::result::Result<u32, NotEdited> {
+        saved(&self.client, &self.path(session, &format!("/{}/edit", paths::segment(item))), edit_body(words, files, revision))
     }
 
     pub fn change(&self, session: &str, item: &str, now: bool) -> Result<()> {

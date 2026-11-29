@@ -1,7 +1,7 @@
 //! The line of messages waiting for a conversation's agent: when each goes,
 //! into the turn under way or as a turn of its own.
 
-use super::{Cancelled, Command, Compacting, Doing, Live, Reply, Service, State};
+use super::{Cancelled, Command, Compacting, Doing, Edited, LineEdit, Live, Reply, Service, State};
 use crate::{
     inbox::{Delivery, InboxEvent, Input, SavedReceipt, next_in_line},
     session::{Steer, TurnKind},
@@ -44,6 +44,12 @@ pub(super) enum Request {
         id: String,
         defer: bool,
         reply: Reply<Cancelled>,
+    },
+    Edit {
+        session: String,
+        id: String,
+        edit: LineEdit,
+        reply: Reply<Edited>,
     },
     Confirm {
         session: String,
@@ -149,6 +155,14 @@ impl Service {
             } => {
                 let answer = self.cancel(state, &session, &id, defer).await;
                 let _ = reply.send(answer);
+            }
+            Request::Edit {
+                session,
+                id,
+                edit,
+                reply,
+            } => {
+                let _ = reply.send(self.edit(state, &session, &id, edit).await);
             }
             Request::Confirm { session, id, reply } => {
                 let _ = reply.send(self.confirm(&session, &id).await);
@@ -1266,6 +1280,53 @@ impl Service {
         Ok(outcome)
     }
 
+    /// A waiting message changed in its place. Never while it's being handed to the agent, and
+    /// only from the revision the edit was made for: one delivered meanwhile is missing.
+    async fn edit(
+        &self,
+        state: &mut State,
+        session: &str,
+        id: &str,
+        edit: LineEdit,
+    ) -> io::Result<Edited> {
+        let conversation = state.conversation(session);
+        if matches!(&conversation.doing, Doing::Starting { id: starting, .. } if starting == id)
+            || conversation.handing.contains_key(id)
+        {
+            return Ok(Edited::Busy);
+        }
+        let wanted = id.to_owned();
+        let outcome = self
+            .store
+            .edit_line(session, move |line| match line.find_mut(&wanted) {
+                Some(input) if input.synthetic.is_some() || input.is_compaction() => {
+                    (Edited::Missing, false)
+                }
+                None => (Edited::Missing, false),
+                Some(input) if input.steer_receipt.is_some() => (Edited::Busy, false),
+                Some(input) if input.revision != edit.revision => {
+                    (Edited::Stale(input.revision), false)
+                }
+                Some(input) => {
+                    input.text = edit.text;
+                    input.files = edit.files;
+                    input.metadata = edit.metadata;
+                    input.revision += 1;
+                    (Edited::Changed(input.revision), true)
+                }
+            })
+            .await?
+            .unwrap_or(Edited::Missing);
+        if let Edited::Changed(revision) = outcome {
+            let _ = self.events.send(InboxEvent::Edited {
+                session: session.to_owned(),
+                id: id.to_owned(),
+                revision,
+            });
+        }
+        Ok(outcome)
+    }
+
     async fn confirm(&self, session: &str, id: &str) -> io::Result<bool> {
         let wanted = id.to_owned();
         let waiting = self
@@ -1673,6 +1734,10 @@ impl Service {
             Ok(setup) => setup,
             Err(error) => {
                 eprintln!("Kuvo could not start coding-agent session {session}: {error}");
+                kuvo_telemetry::record(kuvo_telemetry::catalog::SystemOperationFailed {
+                    operation: Some(kuvo_telemetry::catalog::Operation::AgentStart),
+                    code: Some(kuvo_telemetry::classify::code(&error)),
+                });
                 return;
             }
         };

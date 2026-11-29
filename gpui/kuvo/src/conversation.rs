@@ -749,7 +749,59 @@ impl ConversationView {
     /// What the queue over the composer draws of its box's: every message waiting but those
     /// handed to the agent for its next step (the conversation draws those).
     fn queue_items(&self) -> Vec<&Item> {
-        self.queued().iter().filter(|item| !item.is_for_next_step()).collect()
+        self.queued().iter().filter(|item| !self.for_next_step(item)).collect()
+    }
+
+    /// Its box edits a waiting message in place (`queue.edit`): one sent while the agent works is
+    /// drawn in the conversation until the agent has it, wherever it waits, and Edit changes it there.
+    fn edits_in_place(&self) -> bool {
+        self.client.advertises(kuvo_box::queue::EDIT_FEATURE)
+    }
+
+    /// For the agent's next step: drawn in the conversation, not in the queue over the composer.
+    /// (A box from before draws only those in the agent's own line there.)
+    fn for_next_step(&self, item: &Item) -> bool {
+        if self.edits_in_place() { !item.is_queued() && !item.held } else { item.is_for_next_step() }
+    }
+
+    /// Edit on a waiting message (`queued`: one in the queue over the composer): its words and
+    /// files in the composer, to save back in its place. A box from before takes it out to send
+    /// again, as Edit did.
+    pub fn edit_waiting(&mut self, item: String, queued: bool, cx: &mut Context<Self>) {
+        if !self.edits_in_place() {
+            return self.unqueue(item, true, cx);
+        }
+        let (client, session) = (self.client.clone(), self.session.clone());
+        let delivery = self.composer.read(cx).delivery_box().cloned().filter(|delivery| delivery.client.advertises(kuvo_box::queue::EDIT_FEATURE));
+        let id = item.clone();
+        let open = move || {
+            if let Some(delivery) = delivery {
+                match delivery.open(&session, &id) {
+                    Err(not) if not.elsewhere() => {}
+                    opened => return opened,
+                }
+            }
+            client.open_queued(&session, &id)
+        };
+        let opened = move |this: &mut ConversationView, opened: Result<kuvo_box::queue::Opened, kuvo_box::queue::NotEdited>, cx: &mut Context<ConversationView>| {
+            use kuvo_box::queue::NotEdited;
+            match opened {
+                Ok(opened) => {
+                    this.queue_failed = None;
+                    this.composer.update(cx, |composer, cx| composer.begin_edit(item, opened, queued, cx));
+                }
+                Err(NotEdited::Delivered) => this.queue_failed = Some("It already went to the agent.".into()),
+                Err(NotEdited::Gone) => this.queue_failed = Some("It isn’t waiting any more.".into()),
+                Err(NotEdited::Busy) => this.queue_failed = Some("It’s being handed to the agent.".into()),
+                Err(NotEdited::Stale(_)) => this.queue_failed = None,
+                Err(NotEdited::Failed(error)) => this.queue_failed = Some(format!("It couldn’t be opened to edit: {}", kuvo_box::accounts::said(&error))),
+            }
+            cx.notify();
+        };
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let answer = cx.background_executor().spawn(async move { open() }).await;
+            this.update(cx, |this, cx| opened(this, answer, cx)).ok();
+        }));
     }
 
     /// Yours sent from here for after the run that its box's queue doesn't list yet: drawn in the
@@ -761,7 +813,7 @@ impl ConversationView {
             .map(|outgoing| Item {
                 id: outgoing.id.clone(), words: outgoing.words.clone(),
                 files: outgoing.files.iter().filter_map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned())).collect(),
-                keyword: None, from: None, on: "sending".into(), delivery: "queue".into(), held: false,
+                keyword: None, from: None, on: "sending".into(), delivery: "queue".into(), held: false, revision: 0,
             })
             .collect()
     }
@@ -785,7 +837,7 @@ impl ConversationView {
         let mut drawn: Vec<(Entry, u64)> = mine.iter()
             .filter(|outgoing| !outgoing.arrived && !present.contains(outgoing.id.as_str()))
             .filter_map(|outgoing| match listed.get(outgoing.id.as_str()) {
-                Some(item) if item.is_for_next_step() => Some(Entry::outgoing(outgoing, running)),
+                Some(item) if self.for_next_step(item) => Some(Entry::outgoing(outgoing, running)),
                 Some(_) => None,
                 None if outgoing.is_queued() && outgoing.failed.is_none() && !outgoing.has_owner_receipt() => None,
                 // (Its box said it took it, for the agent's next step: it says so at once.)
@@ -794,11 +846,20 @@ impl ConversationView {
             .collect();
         // For its next step from elsewhere (another device, a Steer from the queue): here too.
         drawn.extend(self.queued().iter()
-            .filter(|item| item.is_for_next_step() && !present.contains(item.id.as_str()) && !mine.iter().any(|outgoing| outgoing.id == item.id))
+            .filter(|item| self.for_next_step(item) && !present.contains(item.id.as_str()) && !mine.iter().any(|outgoing| outgoing.id == item.id))
             .map(|item| (Entry::Outgoing {
                 id: item.id.clone(), words: item.words.clone(), files: item.files.clone(), pictures: Vec::new(),
-                failed: None, interruption: None, waits: running, held: false,
+                failed: None, interruption: None, waits: running, held: false, editing: false,
             }, if running { u64::MAX - 2 } else { u64::MAX })));
+        // (The one the composer holds to change says so where it's drawn.)
+        if let Some(editing) = self.composer.read(cx).editing_id() {
+            for (entry, revision) in &mut drawn {
+                if let Entry::Outgoing { id, editing: shown, .. } = entry && id == editing {
+                    *shown = true;
+                    *revision = revision.wrapping_add(1);
+                }
+            }
+        }
         let (outgoing, outgoing_revisions): (Vec<Entry>, Vec<u64>) = drawn.into_iter().unzip();
         rows.splice(at..at, outgoing);
         revisions.splice(at..at, outgoing_revisions);
@@ -1746,8 +1807,12 @@ impl ConversationView {
                 .on_click(move |_, _, cx| {
                     now.update(cx, |this, cx| this.send_queued_now(now_id.clone(), cx));
                 })))
-            .child(div().debug_selector(move || edit_selector).child(Button::new(SharedString::from(format!("edit-waiting-{id}")), "Edit").ghost().size(ButtonSize::Small).on_click(move |_, _, cx| {
-                edit.update(cx, |this, cx| this.unqueue(edit_id.clone(), true, cx));
+            .child(div().debug_selector(move || edit_selector).child(Button::new(SharedString::from(format!("edit-waiting-{id}")), "Edit").ghost().size(ButtonSize::Small).on_click(move |_, window, cx| {
+                edit.update(cx, |this, cx| {
+                    this.edit_waiting(edit_id.clone(), false, cx);
+                    let focus = this.composer.read(cx).focus_handle(cx);
+                    window.focus(&focus, cx);
+                });
             })))
             .child(div().debug_selector(move || remove_selector).child(Button::new(SharedString::from(format!("remove-waiting-{id}")), "Remove").ghost().size(ButtonSize::Small).on_click(move |_, _, cx| {
                 remove.update(cx, |this, cx| this.unqueue(remove_id.clone(), false, cx));
@@ -1858,7 +1923,9 @@ impl ConversationView {
                 }
             }
         }
+        let editing = self.composer.read(cx).editing_id().map(str::to_owned);
         let rows = items.iter().enumerate().map(|(index, item)| {
+            let editing_here = editing.as_deref() == Some(item.id.as_str());
             // Yours on its way to the queue: drawn as its row will be, with what's done with one
             // once its box lists it.
             let pending = sending.contains(&item.id);
@@ -1909,7 +1976,13 @@ impl ConversationView {
                     }
                     menu = menu.entry(MenuEntry::new("Send Now").on_select(move |_, cx| now.update(cx, |this, cx| this.send_queued_now(b.clone(), cx))));
                     if yours {
-                        menu = menu.entry(MenuEntry::new("Edit").on_select(move |_, cx| edit.update(cx, |this, cx| this.unqueue(e.clone(), true, cx))));
+                        menu = menu.entry(MenuEntry::new("Edit").on_select(move |window, cx| {
+                            edit.update(cx, |this, cx| {
+                                this.edit_waiting(e.clone(), true, cx);
+                                let focus = this.composer.read(cx).focus_handle(cx);
+                                window.focus(&focus, cx);
+                            })
+                        }));
                     }
                     menu.separator().entry(MenuEntry::new("Remove").destructive().on_select(move |_, cx| remove.update(cx, |this, cx| this.unqueue(r.clone(), false, cx))))
                 })
@@ -1961,6 +2034,12 @@ impl ConversationView {
                     let files = if item.files.len() == 1 { item.files[0].clone() } else { format!("{} files", item.files.len()) };
                     div().flex().flex_none().items_center().gap(space::S1).text_ui(TypeSize::Caption).text_color(c.text_muted).child(Icon::new(IconName::Paperclip).size(IconSize::Nav).color(c.text_faint)).child(div().max_w(px(90.)).truncate().child(files))
                 }))
+                // In the composer to change in place: it says so, and nothing else is done with it meanwhile.
+                .children(editing_here.then(|| {
+                    let selector = format!("editing-{}", item.id);
+                    div().debug_selector(move || selector).flex_none().pr(space::S2).text_ui(TypeSize::Caption).text_color(c.text_faint).child("Editing…")
+                }))
+                .when(!editing_here, |row| row
                 .children(next_step)
                 // (Yours on its way too: what's done with one acts by its id, and its box settles it.)
                 .child(go)
@@ -1979,7 +2058,7 @@ impl ConversationView {
                     PopoverMenu::button(SharedString::from(more.clone()), Button::icon_only(SharedString::from(format!("open-{more}")), IconName::More, "More actions")
                             .ghost().quiet().size(ButtonSize::Small).icon_size(IconSize::Nav), menu.clone())
                         .above().align_right(),
-                ));
+                )));
             let row = match previous_slots.get(&item.id) {
                 Some(previous) if !dragging_here && *previous != index => {
                     let distance = (*previous as f32 - index as f32) * QUEUE_ROW_HEIGHT;

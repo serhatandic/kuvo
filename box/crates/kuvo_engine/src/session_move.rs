@@ -487,6 +487,7 @@ impl Engine {
     ) -> Result<LetterDelivery, Refusal> {
         let _turn = self.turn(session).await;
         let _admitted = admit(self, session, None).await?;
+        kuvo_telemetry::origins::mark(session, kuvo_telemetry::catalog::StartedBy::Agent);
         let place = queue::command_target(self, session).await?;
         let target = place.target();
         let queue = self.queues.get(session).await.map_err(fence_failure)?;
