@@ -501,3 +501,180 @@ mod programs {
         assert_eq!(account.told.load(Ordering::SeqCst), 1);
     }
 }
+
+/// Writes `text` at `root/relative`, a program where `run`.
+fn put(root: &Path, relative: &str, text: &str) -> PathBuf {
+    let path = root.join(relative);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, text).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    path
+}
+
+/// What a staged version holds, as paths in it (its marker left out).
+fn staged_files(dir: &Path) -> Vec<String> {
+    fn walk(root: &Path, dir: &Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                walk(root, &path, found);
+            } else if entry.file_name() != ".ready" {
+                let relative = path.strip_prefix(root).unwrap();
+                found.push(relative.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(dir, dir, &mut found);
+    found.sort();
+    found
+}
+
+/// 11-29: Codex from its own installer ran from a copy of `bin/codex` alone, and every command
+/// failed for want of the `codex-code-mode-host` beside it.
+#[cfg(unix)]
+#[test]
+fn codex_from_its_own_installer_is_staged_with_every_program_its_release_has() {
+    let home = tempfile::tempdir().unwrap();
+    let you = home.path().join("you");
+    let standalone = you.join(".codex/packages/standalone");
+    let release = standalone.join("releases/0.172.0-aarch64-apple-darwin");
+    put(&release, "bin/codex", "codex 0.172.0");
+    put(&release, "bin/codex-code-mode-host", "host");
+    put(&release, "bin/codex-exec-server", "exec server");
+    put(&release, "codex-path/rg", "rg");
+    put(&release, "codex-resources/voice/manifest.json", "{}");
+    put(
+        &release,
+        "codex-package.json",
+        r#"{"layoutVersion":1,"version":"0.172.0","entrypoint":"bin/codex","execServer":"bin/codex-exec-server","resourcesDir":"codex-resources","pathDir":"codex-path"}"#,
+    );
+    std::os::unix::fs::symlink("bin/codex", release.join("codex")).unwrap();
+    std::os::unix::fs::symlink(&release, standalone.join("current")).unwrap();
+    let link = you.join(".local/bin/codex");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(standalone.join("current/bin/codex"), &link).unwrap();
+
+    let staged = store::prepare(home.path(), "codex", &link, Some("@openai/codex")).unwrap();
+    let dir = staged.version_dir.clone().unwrap();
+    assert_eq!(staged.executable, dir.join("bin/codex"));
+    assert_eq!(
+        staged_files(&dir),
+        [
+            "bin/codex",
+            "bin/codex-code-mode-host",
+            "bin/codex-exec-server",
+            "codex",
+            "codex-package.json",
+            "codex-path/rg",
+            "codex-resources/voice/manifest.json",
+        ]
+    );
+    assert_eq!(
+        std::fs::read_link(dir.join("codex")).unwrap(),
+        Path::new("bin/codex")
+    );
+    // Its next release is staged beside it, whole.
+    let next = standalone.join("releases/0.173.0-aarch64-apple-darwin");
+    std::fs::rename(&release, &next).unwrap();
+    std::fs::write(next.join("bin/codex"), "codex 0.173.0").unwrap();
+    std::fs::remove_file(standalone.join("current")).unwrap();
+    std::os::unix::fs::symlink(&next, standalone.join("current")).unwrap();
+    let newer = store::prepare(home.path(), "codex", &link, Some("@openai/codex")).unwrap();
+    assert_ne!(newer.version_dir, staged.version_dir);
+    assert!(newer.executable.with_file_name("codex-code-mode-host").is_file());
+}
+
+/// Claude Code's, Grok's and Antigravity's own installers put each version in one file, beside
+/// older ones: only the one it runs is staged.
+#[cfg(unix)]
+#[test]
+fn a_program_in_one_file_is_staged_alone_without_the_versions_beside_it() {
+    for (program, current, beside) in [
+        (
+            "claude",
+            "you/.local/share/claude/versions/2.1.332",
+            "you/.local/share/claude/versions/2.1.330",
+        ),
+        (
+            "grok",
+            "you/.grok/downloads/grok-1.0.92-macos-aarch64",
+            "you/.grok/downloads/grok-1.0.89-macos-aarch64",
+        ),
+        (
+            "antigravity",
+            "you/.local/bin/agy",
+            "you/.local/bin/agy.1795937560548314000.old",
+        ),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let source = put(home.path(), current, program);
+        put(home.path(), beside, "older");
+        let staged = store::prepare(home.path(), program, &source, None).unwrap();
+        let dir = staged.version_dir.clone().unwrap();
+        let name = source.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(staged_files(&dir), [name.clone()], "{program}");
+        assert_eq!(staged.executable, dir.join(name), "{program}");
+    }
+}
+
+/// One installed by npm is its whole package.
+#[test]
+fn an_npm_program_is_staged_with_its_whole_package() {
+    let home = tempfile::tempdir().unwrap();
+    let package = home.path().join("prefix/lib/node_modules/@openai/codex");
+    put(&package, "package.json", r#"{"version":"0.172.0"}"#);
+    let entry = put(&package, "bin/codex.js", "require('../vendor/codex')");
+    put(&package, "vendor/aarch64-apple-darwin/codex/codex", "codex");
+    put(&package, "vendor/aarch64-apple-darwin/path/rg", "rg");
+    let staged = store::prepare(home.path(), "codex", &entry, Some("@openai/codex")).unwrap();
+    let dir = staged.version_dir.clone().unwrap();
+    assert_eq!(
+        staged_files(&dir),
+        [
+            "node_modules/@openai/codex/bin/codex.js",
+            "node_modules/@openai/codex/package.json",
+            "node_modules/@openai/codex/vendor/aarch64-apple-darwin/codex/codex",
+            "node_modules/@openai/codex/vendor/aarch64-apple-darwin/path/rg",
+        ]
+    );
+}
+
+/// A newer version that can't be staged leaves the one serving to serve on.
+#[cfg(unix)]
+#[test]
+fn a_newer_program_that_cant_be_staged_leaves_the_one_serving() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let release = home.path().join("you/.codex/packages/standalone/releases/1");
+    let entry = put(&release, "bin/codex", "codex 1");
+    put(&release, "bin/codex-code-mode-host", "host 1");
+    put(&release, "codex-package.json", r#"{"entrypoint":"bin/codex"}"#);
+    let first = store::prepare(home.path(), "codex", &entry, None).unwrap();
+    let serving = first.executable.clone();
+    drop(first);
+
+    // Version 2 has a companion that can't be read: no copy of it is whole.
+    std::fs::write(&entry, "codex 2").unwrap();
+    let host = put(&release, "bin/codex-code-mode-host", "host 2");
+    std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let unreadable = std::fs::read(&host).is_err();
+    let second = store::prepare(home.path(), "codex", &entry, None);
+    std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if !unreadable {
+        return; // (Run as root: every file reads.)
+    }
+    let second = second.unwrap();
+    assert_eq!(second.executable, serving);
+    assert_eq!(std::fs::read_to_string(&second.executable).unwrap(), "codex 1");
+    assert!(second.executable.with_file_name("codex-code-mode-host").is_file());
+    drop(second);
+    // Readable again, version 2 is staged whole and serves.
+    let third = store::prepare(home.path(), "codex", &entry, None).unwrap();
+    assert_ne!(third.executable, serving);
+    assert_eq!(std::fs::read_to_string(&third.executable).unwrap(), "codex 2");
+}
