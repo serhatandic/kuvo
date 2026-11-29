@@ -1,0 +1,119 @@
+// Every coding agent reaches Kuvo's tools on a box started as a released one is (`releasedStart`:
+// its start's environment and its engine's tools setting): what each agent is given of Kuvo's
+// tools answers a call, the way that agent makes it, and still does after the box restarts.
+// 11-29: two releases' tools failed on every install while these passed on boxes started without it.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, test } from "node:test";
+import { boxBinary, callKuvoTool } from "./adapter.mjs";
+import { providers, scriptedAcp } from "./acp.mjs";
+import { result, scriptedClaude, streams } from "./claude.mjs";
+import { scriptedCodex } from "./codex.mjs";
+import { scriptedCursor } from "./cursor.mjs";
+
+const skip = boxBinary().typescript ? "The reference bridge runs without its link's tools relay here."
+  : process.platform === "win32" ? "A released start's environment is Unix's here." : false;
+
+/** What an agent was given of Kuvo's tools, as `callKuvoTool` takes it. */
+const fromEnv = (env) => Array.isArray(env) ? Object.fromEntries(env.map(({ name, value }) => [name, value])) : env ?? {};
+const fromHeaders = (headers) => Array.isArray(headers) ? Object.fromEntries(headers.map(({ name, value }) => [name, value])) : headers ?? {};
+function server(given, why) {
+  assert.ok(given, why);
+  if (given.url) return { url: given.url, headers: fromHeaders(given.headers ?? given.http_headers) };
+  return { command: given.command, args: given.args ?? [], env: { ...process.env, ...fromEnv(given.env) } };
+}
+
+/** Its wake-ups, through Kuvo's tools as the agent was given them: answered, not failed. */
+async function reaches(given, why) {
+  const answer = await callKuvoTool(server(given, why), "list_wake_ups");
+  assert.equal(answer.isError, false, JSON.stringify(answer.said).slice(0, 600));
+  assert.ok(answer.text.trim(), JSON.stringify(answer.said).slice(0, 600));
+}
+
+/** One harness: a conversation's turn, then Kuvo's tools as given, again after a restart. */
+async function released(open, turn, given) {
+  const agent = await open();
+  try {
+    await agent.start();
+    await turn(agent, 1);
+    await reaches(given(agent), "It was never given Kuvo's tools.\n" + agent.log());
+    await agent.stop();
+    await agent.start();
+    await turn(agent, 2);
+    await reaches(given(agent), "After a restart it wasn't given Kuvo's tools.\n" + agent.log());
+  } catch (error) {
+    throw new Error([error.message, agent.log()].join("\n"), { cause: error });
+  } finally {
+    await agent.close();
+  }
+}
+
+const folder = (home, id) => {
+  const directory = path.join(home, "projects", id);
+  fs.mkdirSync(directory, { recursive: true });
+  return directory;
+};
+
+describe("Kuvo's tools for every agent, on a box started as a released one is", { skip }, () => {
+  test("Claude Code", { timeout: 90000 }, async () => {
+    const id = "ses_releasedClaude";
+    await released(async () => {
+      const claude = await scriptedClaude({ released: true });
+      claude.seed(id, { directory: folder(claude.home, id), model: "default" });
+      return claude;
+    }, async (claude, count) => {
+      claude.script(`go ${count}`, [...streams("$UUID", [{ type: "text", text: "Hi." }]), result(["$UUID"])]);
+      await claude.prompt(id, `go ${count}`);
+      await claude.idles(id, count);
+    }, (claude) => claude.heard().filter((line) => line.request?.subtype === "mcp_set_servers").at(-1)?.request.servers["kuvo-browser"]);
+  });
+
+  test("Codex", { timeout: 90000 }, async () => {
+    const id = "ses_releasedCodex";
+    await released(async () => {
+      const codex = await scriptedCodex({ released: true });
+      codex.seed(id, { directory: folder(codex.home, id) });
+      return codex;
+    }, async (codex, count) => {
+      codex.script(`go ${count}`, [["item/completed", { item: { type: "agentMessage", id: `m${count}`, text: "Hi." } }]]);
+      await codex.prompt(id, `go ${count}`);
+      await codex.idles(id, count);
+    }, (codex) => {
+      const started = [...codex.sent("thread/start"), ...codex.sent("thread/resume")].at(-1);
+      return started?.params.config?.["mcp_servers.kuvo-browser"];
+    });
+  });
+
+  for (const [name, kind] of [["Grok", "grok"], ["Antigravity", "agy"]]) {
+    test(name, { timeout: 90000 }, async () => {
+      const id = `ses_released${kind}`;
+      await released(async () => {
+        const acp = await scriptedAcp({ names: [kind], grok: kind === "grok", agy: kind === "agy", released: true });
+        acp.seed(id, providers[kind], { directory: folder(acp.home, id) });
+        return acp;
+      }, async (acp, count) => {
+        acp.script(`go ${count}`, [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hi." } } }]);
+        await acp.prompt(id, `go ${count}`);
+        await acp.idles(id, count);
+      }, (acp) => {
+        const opened = [...acp.sent("session/new"), ...acp.sent("session/load"), ...acp.sent("session/resume")].at(-1);
+        return opened?.params.mcpServers?.find((each) => each.name === "kuvo-browser");
+      });
+    });
+  }
+
+  test("Cursor", { timeout: 90000 }, async () => {
+    const id = "ses_releasedCursor";
+    await released(async () => {
+      const cursor = await scriptedCursor({ released: true });
+      cursor.seed(id, { directory: folder(cursor.home, id) });
+      return cursor;
+    }, async (cursor, count) => {
+      cursor.script(`go ${count}`, { steps: [{ type: "text-delta", text: "Hi." }], result: { status: "finished" } });
+      await cursor.prompt(id, `go ${count}`);
+      await cursor.idles(id, count);
+    }, (cursor) => cursor.heard().filter((line) => line.op === "create" || line.op === "resume").at(-1)?.mcpServers?.["kuvo-browser"]);
+  });
+});
+

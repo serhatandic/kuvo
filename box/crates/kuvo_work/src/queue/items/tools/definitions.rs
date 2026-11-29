@@ -32,6 +32,14 @@ pub(super) fn offered() -> Value {
     );
     let links = array("Web links (a PR, a doc).");
     let files = array("Full paths of files to keep with it (in the body: ![](name)).");
+    let parent = field(
+        json!(["string", "integer", "null"]),
+        "The item it's a sub-item of, like #243 (null: none).",
+    );
+    let relate = json!({"type":"array","description":"Links to other items, each replacing any it has with that item.","items":{
+        "type":"object","properties":{"item":item.clone(),"kind":{"type":"string","enum":super::relate::KINDS}},
+        "required":["item","kind"],"additionalProperties":false}});
+    let unrelate = json!({"type":"array","description":"Items to take its links to away.","items":{"type":["string","integer"]}});
     let string = json!({"type":"string"});
     let boolean = json!({"type":"boolean"});
 
@@ -58,20 +66,21 @@ pub(super) fn offered() -> Value {
     let add = tool(
         "queue_add",
         "Add to the Work Queue",
-        "Add an item to your Work Queue (Todo and Normal unless you say); you get its number. With issue, it's that GitHub issue or PR (no title).",
+        "Add an item to your Work Queue (Todo and Normal unless you say); you get its number. With issue, it's that GitHub issue or PR (no title). With parent, it's a sub-item.",
         json!({
             "title":field(json!("string"),"One short line."),
             "issue":field(json!("string"),"gh:owner/repo#12 or its URL."),
             "body":field(json!("string"),"Markdown: what, why, what's decided."),
             "status":status,"priority":priority,"labels":labels,"assignee":assignee,"due":due,
             "top":top,"progress":progress,"progress_note":progress_note,"links":links,"files":files,"working":working,
+            "parent":parent,"relate":relate,
         }),
         &[],
     );
     let update = tool(
         "queue_update",
         "Update a Work Queue item",
-        "Change supplied fields. note appends a note; issue sets the GitHub issue or PR.",
+        "Change supplied fields. note appends a note; issue sets the GitHub issue or PR; parent, relate and unrelate link it to other items.",
         json!({
             "item":item,"issue":string,"title":string,"body":field(json!("string"),"Replaces the description."),
             "status":status,"priority":priority,"labels":labels,"assignee":assignee,"due":due,"top":top,
@@ -80,6 +89,7 @@ pub(super) fn offered() -> Value {
             "progress":progress,"progress_note":progress_note,"note":string,"reply_to":field(json!("integer"),"The note's number in queue_read: note answers it."),"links":links,"files":files,
             "remove":array("Links or files to take away."),"working":working,"sessions":array("Sessions to link, by address."),
             "unlink":json!({"type":"array","items":{"type":"string"}}),
+            "parent":parent,"relate":relate,"unrelate":unrelate,
         }),
         &["item"],
     );

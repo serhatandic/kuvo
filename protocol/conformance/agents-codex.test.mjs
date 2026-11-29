@@ -301,6 +301,34 @@ function resident(fixture = {}) {
 const item = (method, value) => [method, { item: value }];
 const id_of = (words) => words.replace(/\W+/g, "-");
 
+describe("Codex as its own installer lays it out", { skip: skip || (process.platform === "win32" && "Its installer's links are Unix's.") }, () => {
+  // 11-29: Kuvo ran a copy of `bin/codex` alone, and every command failed for want of the
+  // `codex-code-mode-host` beside it.
+  test("a message gets its answer, run with every program its package has beside it, and again after a restart", { timeout: 90000 }, async () => {
+    const id = "ses_codex_packaged_001";
+    await withCodex({ packaged: true }, async (codex) => {
+      for (const [count, words] of [[1, "First."], [2, "Again."]]) {
+        const text = `go ${id} ${count}`;
+        codex.script(text, [["item/completed", { item: { type: "agentMessage", id: `m${count}`, text: words } }]]);
+        await codex.prompt(id, text);
+        const rows = await codex.idles(id, count);
+        assert.equal(idles(rows).at(-1).outcome, "succeeded", JSON.stringify(rows.slice(-3)));
+        assert.equal(texts(rows).at(-1), words);
+        if (count === 1) {
+          await codex.stop();
+          await codex.start();
+        }
+      }
+      const hosts = codex.heard().filter((line) => "hostFound" in line);
+      assert.ok(hosts.length >= 2 && hosts.every((line) => line.hostFound), JSON.stringify(hosts));
+    }, (codex) => {
+      const folder = path.join(codex.root, "projects", id);
+      write(path.join(folder, ".keep"), "");
+      codex.seed(id, { directory: folder });
+    });
+  });
+});
+
 describe("Codex's turns", { skip }, () => {
   const box = resident();
 
