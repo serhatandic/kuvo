@@ -56,6 +56,35 @@ test("two computers agree on membership and a rename travels through the relay",
   }
 });
 
+// Two up-to-date computers: each lists itself and the other as up to date, as their `kuvo/info`
+// says (Computers and Settings draw a computer from this row), not as needing an update.
+test("up-to-date computers list themselves and each other as up to date", { timeout: 90000 }, async t => {
+  const { computer, leases } = await bench(t);
+  const main = await computer("Studio");
+  const other = await computer("Lab");
+  const primary = main.connect(await main.start().ready());
+  const setup = (await primary("GET", "kuvo/setup")).json;
+  const invite = await primary("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.setup), "The main computer did not claim a relay lease.");
+  const joined = await other.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const member = other.connect(await other.start().ready());
+  for (const [ask, here, there] of [[primary, "Studio", "Lab"], [member, "Lab", "Studio"]]) {
+    const info = await ask("GET", "kuvo/info");
+    assert.deepEqual(info.json.compatibility, { state: "open" }, `${here}'s kuvo/info`);
+    let rows;
+    // (Until it has started its search across your computers, a computer that just started doesn't
+    // say it offers it: it's listed as it is once it has.)
+    await until(async () => {
+      const listed = await ask("GET", "kuvo/computers");
+      assert.equal(listed.status, 200, listed.text);
+      rows = Object.fromEntries(listed.json.computers.map(row => [row.name, row]));
+      assert.deepEqual(rows[here].compatibility, { state: "open" }, `${here} lists itself`);
+      return rows[there]?.reach === "connected" && rows[there].compatibility?.state === "open";
+    }, () => `${here} never listed ${there} as up to date: ${JSON.stringify(rows?.[there]?.compatibility)}`, 30000);
+  }
+});
 
 test("solo numbers stay unique when another computer joins", { timeout: 90000 }, async t => {
   const { computer, leases } = await bench(t);

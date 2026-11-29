@@ -31,6 +31,8 @@ pub struct View {
     pub(super) submission_recovery: bool,
     pub(super) conversation_search: bool,
     pub(super) backup_receiver: bool,
+    /// What this computer's `kuvo/info` serves (none for a peer resident started on its own).
+    pub(super) served: Arc<[&'static str]>,
     pub(crate) endpoint: Option<Arc<relay::Endpoint>>,
     pub(crate) system: Option<Arc<str>>,
     pub(crate) versions: LocalVersions,
@@ -343,8 +345,41 @@ impl View {
         self.announced.get(key)
     }
 
+    /// What this computer offers, as its other computers and its own Computers row judge it:
+    /// everything its `kuvo/info` serves, with the peer capabilities only once they're ready.
     pub(crate) fn features(&self) -> Vec<&'static str> {
-        let mut features = crate::routes::FEATURES.to_vec();
+        let bots_kept = self
+            .local_lists
+            .as_ref()
+            .is_some_and(|lists| lists.bots.is_some());
+        let gated: [(&[&'static str], bool); 7] = [
+            (&["box.backups.relay"], self.backup_receiver),
+            (&[crate::calls::FEATURE, "work.elsewhere.start"], self.work_calls),
+            (
+                &[
+                    "moves",
+                    "moves.check",
+                    "moves.two-computers",
+                    "letters-read",
+                    "data.session-notes",
+                    "data.forward-evidence",
+                ],
+                self.transfers,
+            ),
+            (&["moves.agents"], self.agent_moves),
+            (&["typed.submission-recovery"], self.submission_recovery),
+            (
+                &[
+                    crate::memory_read::FEATURE,
+                    crate::memory_read::SEARCH_FEATURE,
+                    crate::owner_read::FEATURE,
+                ],
+                self.conversation_search,
+            ),
+            (&[lists::BOT_FEATURE], bots_kept),
+        ];
+        let mut features = self.served.to_vec();
+        features.extend(crate::routes::FEATURES);
         // (The setup's values this release reads, so a computer keeps them from one that doesn't.)
         features.extend(SETUP_VALUES);
         features.push("box.atWork");
@@ -361,40 +396,14 @@ impl View {
             "line.merged-outputs",
             "data.library-change-copy",
         ]);
-        if self.backup_receiver {
-            features.push("box.backups.relay");
+        features.retain(|name| !gated.iter().any(|(names, _)| names.contains(name)));
+        for (names, ready) in gated {
+            if ready {
+                features.extend(names);
+            }
         }
-        if self.work_calls {
-            features.extend([crate::calls::FEATURE, "work.elsewhere.start"]);
-        }
-        if self.transfers {
-            features.extend([
-                "moves",
-                "moves.check",
-                "moves.two-computers",
-                "letters-read",
-                "data.session-notes",
-                "data.forward-evidence",
-            ]);
-        }
-        if self.agent_moves { features.push("moves.agents"); }
-        if self.submission_recovery {
-            features.push("typed.submission-recovery");
-        }
-        if self.conversation_search {
-            features.extend([
-                crate::memory_read::FEATURE,
-                crate::memory_read::SEARCH_FEATURE,
-                crate::owner_read::FEATURE,
-            ]);
-        }
-        if self
-            .local_lists
-            .as_ref()
-            .is_some_and(|lists| lists.bots.is_some())
-        {
-            features.push(lists::BOT_FEATURE);
-        }
+        features.sort_unstable();
+        features.dedup();
         features
     }
 
