@@ -74,6 +74,10 @@ describe("Antigravity's account", { skip }, () => {
       const started = await request(acp.listener, "POST", oauth, { methodID: "oauth-personal" }, headers, 20000);
       assert.ok(started.status >= 400, started.text);
       assert.match(started.json?.message ?? started.text, /install/i);
+      // The same from the sign-in the app starts: its reason, not "couldn't be started".
+      const app = await request(acp.listener, "POST", `kuvo/sign-in/start?integration=${encodeURIComponent(provider)}&agents=1`, { methodID: "oauth-personal" }, headers, 20000);
+      assert.ok(app.status >= 400, app.text);
+      assert.equal(app.json?.message, started.json?.message, app.text);
     });
   });
 
