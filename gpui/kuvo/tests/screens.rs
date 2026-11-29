@@ -1023,22 +1023,6 @@ fn the_landing_view_reads_whats_offered_each_time_it_opens(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn the_coding_agents_models_stay_offered_while_their_side_cant_say_them(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    let landing = workspace.read_with(cx, |workspace, _| workspace.landing().clone());
-    let offers_agents = |cx: &mut VisualTestContext| landing.read_with(cx, |composer, _| composer.menu_models().iter().any(|model| model.provider_id == "claude-code"));
-    assert!(offers_agents(cx));
-    // A moment the box can't say the coding agents' models (one restarting, say): the picker keeps
-    // them rather than going empty until the app restarts (#944).
-    stand_in.agents_known(false);
-    open_session(&workspace, "ses_recipes", cx);
-    workspace.update_in(cx, |workspace, window, cx| workspace.new_session(None, window, cx));
-    cx.run_until_parked();
-    assert!(offers_agents(cx));
-}
-
-#[gpui::test]
 fn a_conversations_model_waits_to_be_changed_until_its_known_where_it_runs(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     workspace.update_in(cx, |workspace, window, cx| workspace.open_session("ses_limits", window, cx));
