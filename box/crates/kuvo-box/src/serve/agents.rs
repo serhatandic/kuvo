@@ -114,8 +114,11 @@ pub(super) async fn factories(
         CursorFactory::new(home.clone(), binary.clone(), Some(relay.clone()))
             .with_feed(feed.clone()),
     );
-    let claude: Arc<dyn Factory> =
-        Arc::new(ClaudeFactory::new(home, binary).with_feed(feed.clone()));
+    let claude: Arc<dyn Factory> = Arc::new(
+        ClaudeFactory::new(home, binary)
+            .with_feed(feed.clone())
+            .with_relay(relay.clone()),
+    );
     HashMap::from([
         (AgentKind::Claude, claude),
         (AgentKind::Codex, codex),
