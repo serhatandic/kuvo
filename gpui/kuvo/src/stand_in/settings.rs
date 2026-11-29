@@ -82,6 +82,8 @@ pub struct Settings {
 pub struct Computer {
     /// "Let my devices connect".
     pub devices: bool,
+    /// Keep this Mac awake while agents work.
+    pub keeps_awake: bool,
     /// Whether Kuvo Helper is on in Login Items.
     pub at_login: bool,
     pub version: String,
@@ -99,7 +101,7 @@ pub struct Computer {
 
 impl Default for Computer {
     fn default() -> Computer {
-        Computer { devices: true, at_login: true, version: "1.0.0".into(), ready: None, updating: false, working: false, restarted: 0, asked_to_update: 0, permissions: super::permissions::Permissions::default() }
+        Computer { devices: true, keeps_awake: true, at_login: true, version: "1.0.0".into(), ready: None, updating: false, working: false, restarted: 0, asked_to_update: 0, permissions: super::permissions::Permissions::default() }
     }
 }
 

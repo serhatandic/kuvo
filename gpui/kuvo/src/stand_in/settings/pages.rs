@@ -140,7 +140,7 @@ impl Settings {
 
     /// This computer's own section, titled for who asks: "This Mac" to the app beside it.
     fn computer_section(name: &str, here: bool) -> Value {
-        json!({ "id": "computer", "title": if here { "This Mac" } else { name }, "group": "System", "icon": "computer", "line": "Whether Kuvo runs here, its version and updates, and what may connect.", "keywords": ["running", "restart", "version", "update", "devices", "phone", "connect", "login items", "kuvo helper", "screen recording", "accessibility", "macos"] })
+        json!({ "id": "computer", "title": if here { "This Mac" } else { name }, "group": "System", "icon": "computer", "line": "Whether Kuvo runs here, its version and updates, and what may connect.", "keywords": ["running", "restart", "version", "update", "devices", "connect", "sleep", "awake", "login items", "kuvo helper", "screen recording", "accessibility", "macos"] })
     }
 
     /// This computer's page, as a Mac's own box describes it (PROTOCOL.md, "A box's settings",
@@ -165,14 +165,19 @@ impl Settings {
             (_, Some(ready)) => row(json!({ "id": "version", "title": format!("Kuvo Code {ready} is ready"), "line": "It installs when nothing’s at work, or now.", "kind": "actions", "value": ready, "actions": [update] })),
             _ => row(json!({ "id": "version", "title": format!("Kuvo Code {}", at.version), "line": "Up to date. It updates itself when nothing’s at work.", "kind": "actions", "value": at.version, "actions": [update] })),
         });
-        let mut devices = json!({ "id": "devices", "title": "Let my devices connect", "line": format!("Your phone and other computers reach {place}, end to end encrypted."), "kind": "switch", "value": at.devices, "can": true });
+        let mut devices = json!({ "id": "devices", "title": "Let my devices connect", "line": format!("Your other computers reach {place}, end to end encrypted."), "kind": "switch", "value": at.devices, "can": true });
         if !here {
             devices["can"] = json!({ "why": format!("Change it in Kuvo Code on {name} itself.") });
         } else if at.devices {
-            devices["confirm"] = json!({ "title": "Stop letting your devices connect?", "body": format!("Your phone, and Kuvo Code on your other computers, can’t reach {place} until you turn this on again."), "button": "Turn Off" });
+            devices["confirm"] = json!({ "title": "Stop letting your devices connect?", "body": format!("Kuvo Code on your other computers can’t reach {place} until you turn this on again."), "button": "Turn Off" });
         }
         rows.push(row(devices));
         let mut groups = vec![json!({ "id": "computer", "rows": rows })];
+        // (As a Mac's box keeps its Mac awake while agents work.)
+        if here {
+            let line = if at.working { "Awake now: agents are at work. The display can still sleep." } else { "Only while agents work. The display can still sleep." };
+            groups.push(json!({ "id": "awake", "title": "While Agents Work", "rows": [row(json!({ "id": "keep-awake", "title": format!("Keep {place} awake while agents work"), "line": line, "kind": "switch", "value": at.keeps_awake, "can": true }))] }));
+        }
         let permissions = &at.permissions;
         if permissions.applies {
             let mut allows = vec![if at.at_login {
@@ -383,6 +388,10 @@ impl Settings {
                 }
                 self.browser["searchEngine"] = value.clone();
             }
+            ("computer", "keep-awake") => match value.as_bool() {
+                Some(on) => self.computer.keeps_awake = on,
+                None => return Some(refused(400, "Say true or false.")),
+            },
             ("computer", "devices") => match value.as_bool() {
                 Some(on) => self.computer.devices = on,
                 None => return Some(refused(400, "A switch is on or off.")),
