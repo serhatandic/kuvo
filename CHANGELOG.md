@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The model picker keeps the coding agents' models while a computer can't list them for a moment, instead of going empty until the app restarts.
 - A plan's usage comes back after it resets even when it was hardly used before, instead of staying at its old reading; a "will run out" notice and the usage card always tell the same forecast; and a short pause in heavy use no longer brings the same warning again.
 - Starting a coding agent's sign-in that can't begin says why, such as Antigravity's agy not being installed yet, instead of "The sign-in couldn't be started".
 - A session whose folder was deleted says so ("This session's folder … no longer exists") instead of failing with an error about Kuvo's own files.
