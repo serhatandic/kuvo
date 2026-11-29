@@ -20,8 +20,10 @@ use serde_json::json;
 const NOTES: &str = include_str!(concat!(env!("OUT_DIR"), "/release-notes.md"));
 const DOCS: &str = "https://www.kuvo.run/code/docs/";
 const REPOSITORY: &str = "https://github.com/serhatandic/kuvo";
-/// As many highlights as the sheet has room for.
-const MOST_HIGHLIGHTS: usize = 4;
+/// As many titled highlights as the sheet has room for (it scrolls past the first few).
+const MOST_HIGHLIGHTS: usize = 8;
+/// As many of a section's first lines, where it lists no highlights: they're long.
+const MOST_LINES: usize = 4;
 /// The version What's New was last shown for, in the box's own settings.
 const SEEN: &str = "whats-new.json";
 
@@ -33,20 +35,38 @@ struct Highlight {
     body: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     icon: Option<String>,
+    /// The heading it's listed under (`#### Computers`), where the release groups them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group: Option<String>,
 }
 
 /// A section's highlights: its `### Highlights` list (`- **Title**: one line. <!-- icon: name -->`),
-/// or, for a release that has none yet, its first lines as they are.
+/// each under the `#### Group` it's listed in; or, for a release that has none yet, its first lines
+/// as they are.
 fn highlights(section: &str) -> Vec<Highlight> {
-    let items = |lines: &mut dyn Iterator<Item = &str>| -> Vec<Highlight> {
-        lines.filter_map(|line| line.strip_prefix("- ")).filter_map(highlight).take(MOST_HIGHLIGHTS).collect()
-    };
-    let mut chosen = section.lines().skip_while(|line| line.trim() != "### Highlights").skip(1).take_while(|line| !line.starts_with('#'));
-    let chosen = items(&mut chosen);
-    if !chosen.is_empty() {
-        return chosen;
+    let listed = section
+        .lines()
+        .skip_while(|line| line.trim() != "### Highlights")
+        .skip(1)
+        .take_while(|line| !line.starts_with("# ") && !line.starts_with("## ") && !line.starts_with("### "));
+    let mut group = None;
+    let mut chosen = Vec::new();
+    for line in listed {
+        if let Some(heading) = line.strip_prefix("#### ") {
+            // (An empty heading names no group: what follows stays under the one before.)
+            let heading = plain(heading);
+            if !heading.is_empty() {
+                group = Some(heading);
+            }
+        } else if let Some(item) = line.strip_prefix("- ").and_then(highlight) {
+            chosen.push(Highlight { group: group.clone(), ..item });
+        }
     }
-    items(&mut section.lines().skip(1))
+    if chosen.is_empty() {
+        return section.lines().skip(1).filter_map(|line| line.strip_prefix("- ")).filter_map(highlight).take(MOST_LINES).collect();
+    }
+    chosen.truncate(MOST_HIGHLIGHTS);
+    chosen
 }
 
 fn highlight(item: &str) -> Option<Highlight> {
@@ -63,7 +83,7 @@ fn highlight(item: &str) -> Option<Highlight> {
         Some((title, body)) if body.starts_with(':') => (Some(plain(title)), plain(&body[1..])),
         _ => (None, plain(words)),
     };
-    (!body.is_empty()).then_some(Highlight { title, body, icon })
+    (!body.is_empty()).then_some(Highlight { title, body, icon, group: None })
 }
 
 /// Words as people read them: without Markdown's marks.
@@ -254,8 +274,8 @@ mod tests {
         assert_eq!(
             highlights(section),
             vec![
-                Highlight { title: Some("All your computers".into()), body: "one window for them.".into(), icon: Some("computer".into()) },
-                Highlight { title: Some("Quiet".into()), body: "less work.".into(), icon: None },
+                Highlight { title: Some("All your computers".into()), body: "one window for them.".into(), icon: Some("computer".into()), group: None },
+                Highlight { title: Some("Quiet".into()), body: "less work.".into(), icon: None, group: None },
             ]
         );
         assert_eq!(section_version(section), Some("0.8.0"));
@@ -265,8 +285,8 @@ mod tests {
     fn a_section_without_highlights_shows_its_first_lines_as_they_are() {
         let section = "## Unreleased\n\n- **Bold** words stay words.\n- Two.\n\n- Three.\n- Four.\n- Five.\n";
         let shown = highlights(section);
-        assert_eq!(shown.len(), MOST_HIGHLIGHTS);
-        assert_eq!(shown[0], Highlight { title: None, body: "Bold words stay words.".into(), icon: None });
+        assert_eq!(shown.len(), MOST_LINES);
+        assert_eq!(shown[0], Highlight { title: None, body: "Bold words stay words.".into(), icon: None, group: None });
         assert_eq!(shown[3].body, "Four.");
         assert_eq!(section_version(section), None);
     }
@@ -275,6 +295,27 @@ mod tests {
     fn the_built_notes_are_the_changelog_s_newest_section() {
         assert!(NOTES.starts_with("## "), "{NOTES:.80}");
         assert!(!highlights(NOTES).is_empty());
+    }
+
+    #[test]
+    fn highlights_keep_the_group_they_are_listed_under() {
+        let section = "## 0.8.0\n\n### Highlights\n\n#### Computers\n\n- **One window**: all of them. <!-- icon: computer -->\n- **Updates**: together.\n\n#### Work Queue\n\n- **Sub-items**: and links.\n\n### All Changes\n\n- Something else.\n";
+        let shown = highlights(section);
+        let groups: Vec<(Option<&str>, Option<&str>)> = shown.iter().map(|each| (each.group.as_deref(), each.title.as_deref())).collect();
+        assert_eq!(groups, vec![(Some("Computers"), Some("One window")), (Some("Computers"), Some("Updates")), (Some("Work Queue"), Some("Sub-items"))]);
+    }
+
+    /// What's New after an update: short titled entries in groups, never the changelog's first raw
+    /// lines (#5150).
+    #[test]
+    fn the_built_notes_have_titled_grouped_highlights_of_one_sentence() {
+        let shown = highlights(NOTES);
+        assert!(shown.len() >= 4, "{shown:?}");
+        for each in &shown {
+            assert!(each.title.is_some() && each.group.is_some(), "{each:?}");
+            let sentences = each.body.trim_end_matches('.').matches(". ").count();
+            assert!(sentences == 0 && each.body.len() <= 140, "one short sentence: {each:?}");
+        }
     }
 
     #[test]
