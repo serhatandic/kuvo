@@ -44,11 +44,17 @@ pub const SHARED: &[(&str, &str)] = &[("general", "clock"), ("agents", "instruct
 /// the sessions list's filter; skills are in Marketplace.
 pub const ELSEWHERE: &[&str] = &["archived", "skills"];
 
-/// The tab that draws `section` (a tab's own id is its own).
-pub fn tab_of(section: &str) -> &'static Tab {
+/// The tab that draws `section` (a tab's own id is its own): the one its box names (`given`), else
+/// this table's, for an older box or a section this app draws itself; Advanced for one it can't
+/// place.
+pub fn tab_of(section: &str, given: Option<&str>) -> &'static Tab {
+    let advanced = &TABS[TABS.len() - 1];
+    if let Some(given) = given {
+        return TABS.iter().find(|tab| tab.id == given).unwrap_or(advanced);
+    }
     TABS.iter()
         .find(|tab| tab.id == section || tab.sections.contains(&section))
-        .unwrap_or(&TABS[TABS.len() - 1])
+        .unwrap_or(advanced)
 }
 
 /// Whether `section` is drawn on one of the topics or elsewhere, rather than on a tab.

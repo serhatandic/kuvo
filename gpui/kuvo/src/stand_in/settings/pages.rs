@@ -136,6 +136,7 @@ impl Settings {
         if self.mcp.on {
             sections.push(super::mcp::Mcp::section());
         }
+        sections.push(json!({ "id": "advanced", "title": "Advanced", "group": "System", "icon": "sliders", "line": "This computer’s settings file and logs, diagnostics to copy, and Reset to Defaults.", "keywords": ["advanced", "settings file", "logs", "diagnostics", "reset", "defaults"], "tab": "advanced" }));
         sections.extend(self.more_sections.iter().map(|(section, _)| section.clone()));
         Value::Array(sections)
     }
@@ -213,6 +214,7 @@ impl Settings {
             "clock" => Some(self.clock(name)),
             "instructions" => Some(self.instructions_page()),
             "new-sessions" => Some(self.new_sessions_page()),
+            "advanced" => Some(Self::advanced_page(name, here)),
             "permissions" => Some(self.permissions(name, here)),
             "browser" => Some(self.browser_page()),
             "computer" => Some(self.computer_page(name, here)),
@@ -242,6 +244,21 @@ impl Settings {
     fn instructions_page(&self) -> Value {
         json!({ "id": "instructions", "title": "Instructions for Every Session", "groups": [{ "id": "instructions", "title": "Instructions for Every Session", "note": "Given to every coding agent as a session starts, on all your computers.",
             "rows": [row(json!({ "id": "instructions", "title": "", "kind": "text", "value": self.instructions, "lines": { "min": 4, "max": 16 }, "placeholder": "Answer in Turkish. Use pnpm, never npm.", "can": true }))] }] })
+    }
+
+    /// As a box describes it (`kuvo_services`' Advanced): files opened here, diagnostics, reset.
+    fn advanced_page(name: &str, here: bool) -> Value {
+        let opens = |id: &str, title: &str, address: &str| if here { json!({ "id": id, "title": title, "opens": address }) } else { json!({ "id": id, "title": title, "can": { "why": format!("Open it on {name} itself.") } }) };
+        json!({ "id": "advanced", "title": "Advanced", "groups": [
+            { "id": "files", "rows": [
+                row(json!({ "id": "settings-file", "title": "Settings file", "line": "~/.kuvo-code/config/opencode/opencode.json", "kind": "actions", "actions": [opens("open", "Open Settings File", "file:///Users/sam/.kuvo-code/config/opencode/opencode.json")] })),
+                row(json!({ "id": "logs-folder", "title": "Logs", "line": "~/.kuvo-code/run", "kind": "actions", "actions": [opens("show", "Show Logs", "file:///Users/sam/.kuvo-code/run/")] })),
+            ] },
+            { "id": "diagnostics", "title": "When Something’s Wrong", "rows": [row(json!({ "id": "diagnostics", "title": "Diagnostics", "line": "Versions and what runs here, to send with a problem you report. Never your names, files or sessions.", "kind": "actions",
+                "actions": [{ "id": "copy", "title": "Copy Diagnostics", "copies": "Kuvo Code 1.4.0\nMac · macos aarch64\nBox: Rust, 212 features\nEngine: running\nSetup: the main computer of 3" }] }))] },
+            { "id": "reset", "title": "Reset", "rows": [row(json!({ "id": "reset", "title": "Reset to defaults", "line": "What these pages keep for this Mac alone goes back to how it starts.", "kind": "actions",
+                "actions": [{ "id": "reset", "title": "Reset to Defaults…", "style": "destructive", "confirm": { "title": "Reset this Mac’s settings to their defaults?", "body": "New sessions’ agent, thinking and mode, when conversations are summarized, Clean Up’s age and whether coding agents update themselves go back to how they start. Your sessions, sign-ins, keys, projects, worktrees and what’s the same on all your computers stay.", "button": "Reset" } }] }))] },
+        ] })
     }
 
     /// As a box describes it (`kuvo_services`' New Sessions): agent, thinking and mode.

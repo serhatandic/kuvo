@@ -117,6 +117,8 @@ pub enum Act {
     /// Opens the address the box named: a web page, or (from its own computer's box alone) what
     /// only an app on that computer can open.
     Open(String),
+    /// Text a box gave to put on the clipboard (`copies`).
+    Copy(String),
     /// Opens the page of a flow the box leads (a sign-in) as the box named it, unmarked.
     OpenSignIn(String),
     /// Opens another section of the computer shown.
