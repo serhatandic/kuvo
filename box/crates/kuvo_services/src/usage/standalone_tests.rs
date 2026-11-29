@@ -126,4 +126,30 @@ mod parity_corpus {
             [("Gemini · 5-hour", 1.0), ("Claude and GPT · 5-hour", 0.5)]
         );
     }
+    /// Grok's billing for an account with no SuperGrok (xAI's free allowance, nothing used, which
+    /// Grok leaves out) is no plan: no window, so no circle with all of it left. A subscription is
+    /// drawn with its name, and a Grok that doesn't say keeps its window.
+    #[test]
+    pub(super) fn grok_without_a_subscription_has_no_window() {
+        let config =
+            json!({"currentPeriod":{"start":"2026-11-26T06:51:16Z","end":"2026-12-03T06:51:16Z"}});
+        for tier in [Value::Null, json!(""), json!("free")] {
+            let body = json!({"config":config,"on_demand_enabled":false,"subscription_tier":tier});
+            let (windows, facts, _) = grok(&body, 0).unwrap();
+            assert!(windows.is_empty(), "{tier}: {windows:?}");
+            assert_eq!(facts.plan, None);
+        }
+        let mut paid = config.clone();
+        paid["creditUsagePercent"] = json!(30);
+        let (windows, facts, _) = grok(
+            &json!({"config":paid,"subscription_tier":"supergrok_heavy"}),
+            0,
+        )
+        .unwrap();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].used, 0.3);
+        assert_eq!(facts.plan.as_deref(), Some("SuperGrok Heavy"));
+        let (windows, _, _) = grok(&json!({"config":config}), 0).unwrap();
+        assert_eq!(windows.len(), 1);
+    }
 }

@@ -249,32 +249,33 @@ impl Trail {
         match (old.resets_at, next.resets_at) {
             (Some(before), Some(after)) if after < before => return None,
             (Some(before), Some(after)) if after > before.saturating_add(JITTER) => {
-                // Once the old window has reset, its next starts wherever it's first read; only a
-                // refill before then has to show a drop.
-                let drop = next.read >= before || next.used < old.used - DROP;
-                let plausible_start = next.minutes.is_some_and(|minutes| {
-                    let start = after.saturating_sub(u64::from(minutes) * MINUTE);
-                    start <= next.read && start.saturating_add(JITTER) >= old.read
-                });
-                if !drop || !plausible_start {
-                    self.candidate = None;
-                    return None;
-                }
-                let corroborated = self.candidate.as_ref().is_some_and(|candidate| {
-                    candidate.resets_at == Some(after)
-                        && next.read >= candidate.read.saturating_add(MINUTE)
-                        && next.used >= candidate.used
-                        && next.used < old.used - DROP
-                });
-                if next.read < before && !corroborated {
-                    if self
-                        .candidate
-                        .as_ref()
-                        .is_none_or(|c| c.resets_at != Some(after) || next.used < c.used)
-                    {
-                        self.candidate = Some(next);
+                // Once the old window has reset, its next is taken as first read, whenever the
+                // maker says it began. Before then, a later window needs a drop and a second
+                // matching reading: an early refill, or the accepted window was never the current
+                // one (another sign-in's reading of an older window, before a reset was used).
+                // Refusing it for good would keep that older reading until it resets.
+                if next.read < before {
+                    let same_window =
+                        |c: &Window| c.resets_at.is_some_and(|at| at.abs_diff(after) <= JITTER);
+                    if next.used >= old.used - DROP {
+                        self.candidate = None;
+                        return None;
                     }
-                    return None;
+                    let corroborated = self.candidate.as_ref().is_some_and(|candidate| {
+                        same_window(candidate)
+                            && next.read >= candidate.read.saturating_add(MINUTE)
+                            && next.used >= candidate.used
+                    });
+                    if !corroborated {
+                        if self
+                            .candidate
+                            .as_ref()
+                            .is_none_or(|c| !same_window(c) || next.used < c.used)
+                        {
+                            self.candidate = Some(next);
+                        }
+                        return None;
+                    }
                 }
                 restarted = true;
             }

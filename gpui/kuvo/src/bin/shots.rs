@@ -828,6 +828,8 @@ const SCREENS: &[Screen] = &[
     // A bot on another computer: its conversation while that computer is off (its last transcript
     // with one quiet line, the composer still there), and once it answers again.
     Screen { slug: "bot-chat-computer-away", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remote_bot_chat) },
+    // The same while devbox only switches to a new Kuvo: updating, and about when it's back.
+    Screen { slug: "bot-chat-computer-updating", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remote_bot_chat) },
     Screen { slug: "bot-chat-computer-back", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remote_bot_chat) },
     Screen { slug: "bots-compact-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "outputs-popover-media", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
@@ -3525,7 +3527,7 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "insights-loading" {
                 stand_in.set_insights(kuvo::stand_in::insights::Sample::Reading);
             }
-            if matches!(screen.slug, "bot-chat-computer-away" | "bot-chat-computer-back") {
+            if matches!(screen.slug, "bot-chat-computer-away" | "bot-chat-computer-updating" | "bot-chat-computer-back") {
                 stand_in.share_setup_lists();
                 stand_in.enable_delivery();
                 stand_in.move_bot("bot_release", "devbox");
@@ -3536,6 +3538,14 @@ fn main() -> anyhow::Result<()> {
                     stand_in.peer_box("key_devbox").expect("devbox").set_down(true);
                     stand_in.setup_away("key_devbox", NOW - 5.0 * 60_000.0, false);
                     stand_in.bot_computer_away("bot_release", Some(NOW - 5.0 * 60_000.0));
+                }
+                if screen.slug == "bot-chat-computer-updating" {
+                    // (Quiet for a minute; its last switch took two and a half.)
+                    stand_in.carry("key_devbox", "ses_releases");
+                    stand_in.peer_box("key_devbox").expect("devbox").set_down(true);
+                    stand_in.setup_away("key_devbox", NOW - 60_000.0, true);
+                    stand_in.setup_back_at("key_devbox", NOW + 90_000.0);
+                    stand_in.bot_computer_updating("bot_release", true);
                 }
             }
             if screen.slug == "bots-computer-away" {

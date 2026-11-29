@@ -98,6 +98,8 @@ struct State {
     /// How each peer stands in the setup's lists, by key (none: answering): away since when, and
     /// whether only to switch to a new release.
     setup_standing: HashMap<String, (f64, bool)>,
+    /// When a computer switching to a new release should be back, as its box reckons it.
+    setup_back_at: HashMap<String, f64>,
     /// Rows of computers it keeps a last copy of but reaches no box of, as the setup's list says
     /// them (`kuvo/setup/sessions/events` sessions).
     setup_kept: Vec<Value>,
@@ -350,6 +352,11 @@ impl StandIn {
     /// to switch to a new release where `updating`.
     pub fn setup_away(&self, key: &str, since: f64, updating: bool) {
         self.state().setup_standing.insert(key.to_owned(), (since, updating));
+    }
+
+    /// A computer switching to a new release should be back at `at`, as its box reckons it.
+    pub fn setup_back_at(&self, key: &str, at: f64) {
+        self.state().setup_back_at.insert(key.to_owned(), at);
     }
 
     /// A computer it reaches no box of, as its last copy in the setup's lists has it: these sessions.
@@ -2722,7 +2729,12 @@ impl StandIn {
                 let kept = self.state().carried.get(&(computer.clone(), session.clone())).map(|page| page["data"].clone());
                 let mut away = json!({ "computer": { "id": computer, "name": name } });
                 match standing {
-                    Some((_, true)) => away["updating"] = json!(true),
+                    Some((_, true)) => {
+                        away["updating"] = json!(true);
+                        if let Some(at) = self.state().setup_back_at.get(&computer) {
+                            away["backAt"] = json!(at);
+                        }
+                    }
                     Some((since, false)) => away["lastSeen"] = json!(since),
                     None => {}
                 }
