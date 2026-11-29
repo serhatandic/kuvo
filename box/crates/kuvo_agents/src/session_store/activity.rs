@@ -9,12 +9,21 @@ use std::{
     path::Path,
 };
 
-pub(super) fn fill(folder: &Path, mut header: SessionHeader) -> SessionHeader {
-    if let Some(time) = header
+/// Whether only its transcript can tell when the conversation was last active.
+pub(super) fn lacks(header: &SessionHeader) -> bool {
+    header
         .fields
-        .get_mut("time")
-        .and_then(serde_json::Value::as_object_mut)
-        && !time.contains_key("activity")
+        .get("time")
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|time| !time.contains_key("activity"))
+}
+
+pub(super) fn fill(folder: &Path, mut header: SessionHeader) -> SessionHeader {
+    if lacks(&header)
+        && let Some(time) = header
+            .fields
+            .get_mut("time")
+            .and_then(serde_json::Value::as_object_mut)
     {
         let fallback = match saved(folder) {
             Ok(Some(at)) => Some(at),
