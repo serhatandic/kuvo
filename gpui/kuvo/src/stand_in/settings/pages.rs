@@ -156,7 +156,9 @@ impl Settings {
         let mut rows = vec![row(json!({
             "id": "state", "title": "Running", "kind": "actions",
             "line": if at.at_login { "Kuvo Helper keeps it running, and starts it at login." } else { "Kuvo Helper keeps it running." },
-            "actions": [{ "id": "restart", "title": "Restart…", "confirm": { "title": format!("Restart Kuvo on {place}?"), "body": format!("{stops} Kuvo is back in a moment."), "button": "Restart" } }],
+            "actions": [{ "id": "restart", "title": "Restart…", "confirm": { "title": format!("Restart Kuvo on {place}?"), "body": format!("{stops} Kuvo is back in a moment."), "button": "Restart" } },
+                if here { json!({ "id": "stop", "title": "Stop Kuvo Here…", "style": "destructive", "confirm": { "title": format!("Stop Kuvo on {place}?"), "body": format!("{stops} Your other computers and devices can’t reach {place} until Kuvo Helper starts it again, at your next login. Your sessions, settings and files stay."), "button": "Stop Kuvo" } }) }
+                else { json!({ "id": "stop", "title": "Stop Kuvo Here…", "can": { "why": format!("Stop it on {name} itself.") } }) }],
         }))];
         let mut update = json!({ "id": "update", "title": if at.ready.is_some() { "Update Now" } else { "Check Now" } });
         if at.working {
