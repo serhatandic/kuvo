@@ -157,6 +157,12 @@ pub(super) fn equivalent_trail(
         .find(|(_, trail)| trail.current.limit_key() == key)
         .map(|(id, _)| id.clone())
 }
+/// Where an accepted window is headed at its recent pace: what notices and the card both say.
+enum Projection {
+    Unknown,
+    Lasts { close: bool },
+    RunsOut { at: f64 },
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardPrediction {
     UsedUp,
@@ -187,33 +193,20 @@ impl Trail {
         if now.saturating_sub(w.read) > 30 * MINUTE {
             return None;
         }
-        let reset = w.resets_at?;
-        let latest = self.samples.last()?;
-        if latest.at != w.read {
+        if self.samples.last()?.at != w.read {
             return None;
         }
-        let stretch = self.lookback();
-        let recent = self
-            .samples
-            .iter()
-            .filter(|s| s.at >= latest.at.saturating_sub(stretch))
-            .collect::<Vec<_>>();
-        let first = recent.first()?;
-        if recent.len() < 3 || latest.at.saturating_sub(first.at) < (15 * MINUTE).max(stretch / 4) {
-            return None;
+        // The notices' own verdict: a card never says it lasts while a notice says it runs out.
+        match self.projection() {
+            Projection::Unknown => None,
+            Projection::Lasts { .. } => Some(CardPrediction::Lasts),
+            Projection::RunsOut { at } => {
+                let rounded = (at / (5 * MINUTE) as f64).round() as u64 * (5 * MINUTE);
+                Some(CardPrediction::RunsOut {
+                    at: rounded.max(now),
+                })
+            }
         }
-        let rate = (latest.used - first.used) / (latest.at - first.at) as f64;
-        if rate.is_nan() || rate <= 0. {
-            return Some(CardPrediction::Lasts);
-        }
-        let out = latest.at as f64 + (1. - latest.used) / rate;
-        if out >= reset.saturating_sub(MINUTE) as f64 {
-            return Some(CardPrediction::Lasts);
-        }
-        let rounded = (out / (5 * MINUTE) as f64).round() as u64 * (5 * MINUTE);
-        Some(CardPrediction::RunsOut {
-            at: rounded.max(now),
-        })
     }
     pub fn new(mut first: Window) -> Option<Self> {
         if !first.valid() {
@@ -256,7 +249,9 @@ impl Trail {
         match (old.resets_at, next.resets_at) {
             (Some(before), Some(after)) if after < before => return None,
             (Some(before), Some(after)) if after > before.saturating_add(JITTER) => {
-                let drop = next.used < old.used - DROP;
+                // Once the old window has reset, its next starts wherever it's first read; only a
+                // refill before then has to show a drop.
+                let drop = next.read >= before || next.used < old.used - DROP;
                 let plausible_start = next.minutes.is_some_and(|minutes| {
                     let start = after.saturating_sub(u64::from(minutes) * MINUTE);
                     start <= next.read && start.saturating_add(JITTER) >= old.read
@@ -339,6 +334,9 @@ impl Trail {
             }
             return Some(vec![]);
         }
+        // A pace warning comes again only after the pace has stayed better for as long as the pace
+        // is judged over: a pause in steady use is no new state.
+        let settled = self.lookback();
         for (milestone, recovered) in [
             (Milestone::HealthyToClose, self.pace == Pace::Healthy),
             (
@@ -348,7 +346,7 @@ impl Trail {
         ] {
             if recovered && self.fired.contains(&milestone) {
                 let since = *self.recovering.entry(milestone).or_insert(now);
-                if now.saturating_sub(since) >= 5 * MINUTE {
+                if now.saturating_sub(since) >= settled {
                     self.rearm(milestone, now);
                 }
             } else {
@@ -451,22 +449,32 @@ impl Trail {
         self.pace = self.project();
     }
     fn project(&self) -> Pace {
+        match self.projection() {
+            Projection::Unknown => Pace::Unknown,
+            Projection::Lasts { close: false } => Pace::Healthy,
+            Projection::Lasts { close: true } => Pace::Close,
+            Projection::RunsOut { .. } => Pace::RunsOut,
+        }
+    }
+    fn projection(&self) -> Projection {
         let window = &self.current;
         let Some(reset) = window.resets_at else {
-            return Pace::Unknown;
+            return Projection::Unknown;
         };
         let Some(period) = window
             .minutes
             .map(|m| u64::from(m) * MINUTE)
             .filter(|p| *p > 0)
         else {
-            return Pace::Unknown;
+            return Projection::Unknown;
         };
         if window.expired(window.read) {
-            return Pace::Unknown;
+            return Projection::Unknown;
         }
         if window.used >= 0.995 {
-            return Pace::RunsOut;
+            return Projection::RunsOut {
+                at: window.read as f64,
+            };
         }
         // Estimate only from real samples of this accepted window, never previous windows
         // nor fictitious usage at the beginning of a time period.
@@ -476,19 +484,21 @@ impl Trail {
             s.at >= start && s.at >= window.read.saturating_sub(stretch) && s.at <= window.read
         });
         let Some(first) = recent.next() else {
-            return Pace::Unknown;
+            return Projection::Unknown;
         };
         if recent.count() < 2 || window.read - first.at < (15 * MINUTE).max(stretch / 4) {
-            return Pace::Unknown;
+            return Projection::Unknown;
         }
         let slope = (window.used - first.used) / (window.read - first.at) as f64;
         let projected = window.used + slope * reset.saturating_sub(window.read) as f64;
         if projected >= 1.0 {
-            Pace::RunsOut
-        } else if projected > 0.9 {
-            Pace::Close
+            Projection::RunsOut {
+                at: window.read as f64 + (1. - window.used) / slope,
+            }
         } else {
-            Pace::Healthy
+            Projection::Lasts {
+                close: projected > 0.9,
+            }
         }
     }
     /// Wake only for a known reset or an estimate of the 90% crossing.
