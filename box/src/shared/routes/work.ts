@@ -87,8 +87,8 @@ export const WORK_ASK_ANSWERED = object({ answer: words("allow", "always", "deny
 
 /** Where new projects go here (null until you pick a folder), and a folder to offer without one; on a
  * Mac's box that keeps its Mac awake itself (one in a home of its own), whether it does while agents
- * work, and whether it is now. */
-export const WORK_SETTINGS = object({ projectsFolder: nullable(string), "suggested?": string, "keepsAwake?": bool, "awakeNow?": bool });
+ * work, and whether it is now; on one with a battery, whether on battery too (`awakeOnBattery`). */
+export const WORK_SETTINGS = object({ projectsFolder: nullable(string), "suggested?": string, "keepsAwake?": bool, "awakeNow?": bool, "awakeOnBattery?": bool });
 
 /** A model, or an account's models, that can't answer now (`GET kuvo/work/unanswering`), as the
  * box holds them back from its bots: the provider, the model (left out for all of the account's,
@@ -218,7 +218,7 @@ export const WORK_ROUTES: RouteShape[] = [
   { route: "POST kuvo/work/asks/:id", feature: "work.projects", answers: { 200: WORK_ASK_ANSWERED, 400: REFUSED, 404: REFUSED } },
   // Where bots make new projects here (`projectsFolder`), and on a Mac whether it keeps awake.
   { route: "GET kuvo/work/settings", feature: "work.projects", answers: { 200: WORK_SETTINGS } },
-  // Pick the projects folder (a full path, or null), or on a Mac `keepsAwake`.
+  // Pick the projects folder (a full path, or null), or on a Mac `keepsAwake` and `awakeOnBattery`.
   { route: "PATCH kuvo/work/settings", feature: "work.projects", answers: { 200: WORK_SETTINGS, 400: REFUSED, 409: REFUSED } },
   // Models held back after failing at an account's or model's limit, until reset or answered.
   { route: "GET kuvo/work/unanswering", feature: "work.unanswering", answers: { 200: UNANSWERING_LIST } },

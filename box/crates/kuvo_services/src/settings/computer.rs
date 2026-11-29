@@ -126,10 +126,16 @@ pub async fn read(ctx: &Context) -> Value {
         } else {
             "Only while agents work. The display can still sleep."
         };
-        let mut awake = group(
-            "awake",
-            vec![json!({"id":"keep-awake","title":format!("Keep {where_} awake while agents work"),"line":line,"kind":"switch","value":on,"can":true})],
-        );
+        let mut rows = vec![json!({"id":"keep-awake","title":format!("Keep {where_} awake while agents work"),"line":line,"kind":"switch","value":on,"can":true})];
+        // (A laptop's: on battery too, or only while it's plugged in.)
+        if let Some(battery) = work["awakeOnBattery"].as_bool() {
+            let mut also = json!({"id":"awake-on-battery","title":"Also on battery","line":"Off: only while it’s plugged in.","kind":"switch","value":battery,"can":true});
+            if !on {
+                also["can"] = json!({"why":"Keep it awake while agents work first."});
+            }
+            rows.push(also);
+        }
+        let mut awake = group("awake", rows);
         awake["title"] = json!("While Agents Work");
         groups.push(awake);
     }
@@ -195,6 +201,13 @@ fn from_here(ctx: &Context) -> bool {
 }
 
 pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refusal> {
+    if at["id"] == "awake-on-battery" {
+        let Some(on) = value.as_bool() else {
+            return Err(bad("Say true or false."));
+        };
+        ctx.ask(Method::PATCH, "kuvo/work/settings", Some(json!({ "awakeOnBattery": on }))).await?;
+        return Ok(());
+    }
     if at["id"] == "keep-awake" {
         let Some(on) = value.as_bool() else {
             return Err(bad("Say true or false."));
