@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import fs from "node:fs";
 import path from "node:path";
-import { boxBinary, openLine, request, until, write } from "./adapter.mjs";
+import { boxBinary, openLine, request, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
 import { answerSessionAsk, askFirst, assertCommandCard, assertMatch, headers, idles, sessionAsks, texts, toolCalls } from "./claude.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
 
@@ -47,6 +47,18 @@ describe("Grok", { skip }, () => {
     await acp.prompt(id, `go ${id}`);
     return id;
   }
+
+  test("your instructions for every session go with a new conversation's first message", { timeout: 60000, skip: typescript && "The Rust box keeps them." }, async () => {
+    const remove = yourInstructions(acp.home, "Answer in Turkish, always.");
+    try {
+      const id = await begin([words("Done.")]);
+      await acp.idles(id);
+      const told = acp.sent("session/prompt").map((message) => message.params.prompt.filter((part) => part.type === "text").map((part) => part.text).join("\n")).find((text) => text.includes(`go ${id}`));
+      assert.ok(told?.includes(`${toldHeader}\nAnswer in Turkish, always.`), told);
+    } finally {
+      remove();
+    }
+  });
 
   test("opening the app reads Grok's account and models without starting Grok", { timeout: 60000, skip: typescript && "The reference asks `grok models`." }, async () => {
     const accounts = await request(acp.listener, "GET", "kuvo/agents/api/integration", undefined, headers);

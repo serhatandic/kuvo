@@ -52,6 +52,145 @@ const kept = (box, id) => JSON.parse(readFileSync(path.join(box.home,"agents","s
 const keptAll = box => { const root=path.join(box.home,"agents","sessions"); return existsSync(root) ? readdirSync(root).filter(id=>existsSync(path.join(root,id,"session.json"))).map(id=>kept(box,id)) : []; };
 const rev = fields => createHash("sha256").update(JSON.stringify(fields)).digest("base64url").slice(0,16);
 
+test("your instructions for every session: kept as given, refused when stale or too long, and taken out when emptied", { skip: !rust && "The Rust box keeps them." }, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Instructions");
+  const ask = box.connect(await box.start().ready());
+  const file = path.join(box.home, "box", "instructions.json");
+  const shown = await ask("GET", "kuvo/settings/instructions");
+  assert.equal(shown.status, 200, shown.text);
+  const at = row(shown.json, "instructions");
+  assert.equal(at.kind, "text");
+  assert.equal(at.value, "");
+  assert.match(shown.json.groups[0].note, /on this computer\.$/);
+  const saved = await ask("PATCH", "kuvo/settings/instructions", { row: at.id, was: at.revision, value: "  Answer in Turkish.\n" });
+  assert.equal(saved.status, 200, saved.text);
+  assert.equal(row(saved.json, at.id).value, "Answer in Turkish.");
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { text: "Answer in Turkish." });
+  const stale = await ask("PATCH", "kuvo/settings/instructions", { row: at.id, was: at.revision, value: "Use pnpm." });
+  assert.equal(stale.status, 409, stale.text);
+  assert.deepEqual(stale.json, { message: "It changed since you read it.", page: saved.json });
+  const was = row(saved.json, at.id).revision;
+  const long = await ask("PATCH", "kuvo/settings/instructions", { row: at.id, was, value: "a".repeat(20001) });
+  assert.equal(long.status, 400, long.text);
+  const notText = await ask("PATCH", "kuvo/settings/instructions", { row: at.id, was, value: 7 });
+  assert.equal(notText.status, 400, notText.text);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { text: "Answer in Turkish." });
+  const emptied = await ask("PATCH", "kuvo/settings/instructions", { row: at.id, was, value: "" });
+  assert.equal(emptied.status, 200, emptied.text);
+  assert.ok(!existsSync(file), "Emptied, they're still kept.");
+});
+
+test("your instructions changed on a member are the setup's: the main computer keeps them and both computers' agents have them", { timeout: 90000, skip: !rust && "The Rust box keeps them." }, async t => {
+  const { computer, leases } = await bench(t);
+  const studio = await computer("Studio");
+  const lab = await computer("Lab");
+  const main = studio.connect(await studio.start().ready());
+  const setup = await main("GET", "kuvo/setup");
+  assert.equal(setup.status, 200, setup.text);
+  const invite = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
+  const joined = await lab.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const member = lab.connect(await lab.start().ready());
+  const shown = await until(async () => {
+    const page = await member("GET", "kuvo/settings/instructions");
+    return page.status === 200 && /all your computers/.test(page.json.groups[0].note) && page.json;
+  }, "The member doesn't say they're for all your computers.", 30000);
+  const at = row(shown, "instructions");
+  const saved = await member("PATCH", "kuvo/settings/instructions", { row: at.id, was: at.revision, value: "Use pnpm, never npm." });
+  assert.equal(saved.status, 200, saved.text);
+  const kept = home => { const file = path.join(home, "box", "instructions.json"); return existsSync(file) && JSON.parse(readFileSync(file, "utf8")).text; };
+  assert.equal(kept(lab.home), "Use pnpm, never npm.");
+  await until(() => kept(studio.home) === "Use pnpm, never npm.", "The main computer didn't keep them.", 30000);
+  const there = await main("GET", "kuvo/settings/instructions");
+  assert.equal(row(there.json, "instructions").value, "Use pnpm, never npm.");
+});
+
+test("the analytics switch turned off on a member is off for the setup: the main computer keeps it", { timeout: 90000, skip: !rust && "The Rust box keeps it for the setup." }, async t => {
+  const { computer, leases } = await bench(t);
+  const studio = await computer("Studio");
+  const lab = await computer("Lab");
+  const main = studio.connect(await studio.start().ready());
+  const setup = await main("GET", "kuvo/setup");
+  const invite = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
+  const joined = await lab.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const member = lab.connect(await lab.start().ready());
+  const before = await main("GET", "kuvo/analytics");
+  assert.equal(before.status, 200, before.text);
+  assert.equal(before.json.enabled, true, before.text);
+  // (Until the member has heard the main computer, the switch holds on the member alone.)
+  await until(async () => {
+    const off = await member("PUT", "kuvo/analytics", { enabled: false });
+    assert.equal(off.status, 200, off.text);
+    const there = await main("GET", "kuvo/analytics");
+    return off.json.setupWide && there.json.enabled === false;
+  }, "The main computer didn't keep the switch turned off on the member.", 30000, 1000);
+  assert.equal((await main("GET", "kuvo/analytics")).json.setupWide, true);
+});
+
+test("new sessions: the agent and thinking level kept here, and the mode they start in kept with the approvals", { skip: !rust && "The Rust box keeps them." }, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("NewSessions");
+  const ask = box.connect(await box.start().ready());
+  const shown = await ask("GET", "kuvo/settings/new-sessions");
+  assert.equal(shown.status, 200, shown.text);
+  assert.deepEqual(["agent", "thinking", "mode"].map(id => row(shown.json, id).value), ["automatic", "automatic", "askFirst"]);
+  assert.ok(!row(shown.json, "mode").choices.some(choice => choice.id === "fullAccess"), "Full Access isn't offered before it's confirmed here.");
+  const pick = async (id, value) => {
+    const page = await ask("GET", "kuvo/settings/new-sessions");
+    return ask("PATCH", "kuvo/settings/new-sessions", { row: id, was: row(page.json, id).revision, value });
+  };
+  const high = await pick("thinking", "high");
+  assert.equal(high.status, 200, high.text);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(box.home, "box", "new-sessions.json"), "utf8")), { thinking: "high" });
+  const mode = await pick("mode", "acceptEdits");
+  assert.equal(mode.status, 200, mode.text);
+  assert.equal(row(mode.json, "mode").value, "acceptEdits");
+  assert.equal((await ask("GET", "kuvo/approval")).json.default, "acceptEdits");
+  assert.equal((await pick("mode", "fullAccess")).status, 400);
+  assert.equal((await pick("agent", "not-an-agent")).status, 400);
+  assert.equal((await pick("thinking", "automatic")).status, 200);
+  assert.ok(!existsSync(path.join(box.home, "box", "new-sessions.json")), "Nothing chosen, nothing kept.");
+});
+
+test("Advanced: the settings file and logs opened on the computer itself, diagnostics to copy, and Reset to Defaults for this computer's own", { skip: !rust && "The Rust box has it." }, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Advanced");
+  const ask = box.connect(await box.start().ready());
+  const app = { "x-kuvo-from": "app" };
+  const read = async headers => {
+    const page = await ask("GET", "kuvo/settings/advanced", undefined, headers);
+    assert.equal(page.status, 200, page.text);
+    return page.json;
+  };
+  const far = await read({});
+  assert.match(row(far, "settings-file").actions[0].can.why, /itself\.$/);
+  assert.equal(row(far, "settings-file").actions[0].opens, undefined);
+  const near = await read(app);
+  assert.match(row(near, "settings-file").actions[0].opens, /^file:\/\/.*opencode\.json$/);
+  assert.match(row(near, "logs-folder").actions[0].opens, /^file:\/\/.*\/run\/?$/);
+  const diagnostics = row(near, "diagnostics").actions[0].copies;
+  assert.match(diagnostics, /^Kuvo Code .*\nMachine · /);
+  assert.ok(!diagnostics.includes(path.basename(path.dirname(box.home))), "No names in what's copied.");
+  // Reset: this computer's own choices go; what you confirmed stays.
+  write(path.join(box.home, "box", "new-sessions.json"), JSON.stringify({ thinking: "high" }));
+  write(path.join(box.home, "box", "conversation-compaction.json"), '"600000"');
+  assert.equal((await ask("PATCH", "kuvo/approval", { fullAccess: true })).status, 200);
+  write(path.join(box.home, "box", "approval.json"), JSON.stringify({ ...JSON.parse(readFileSync(path.join(box.home, "box", "approval.json"), "utf8")), last: "acceptEdits" }));
+  const reset = row(near, "reset");
+  assert.equal(reset.actions[0].confirm.button, "Reset");
+  const done = await ask("POST", `kuvo/settings/advanced/${reset.id}/reset`, { was: reset.revision }, app);
+  assert.equal(done.status, 200, done.text);
+  assert.deepEqual(["new-sessions.json", "conversation-compaction.json"].map(file => existsSync(path.join(box.home, "box", file))), [false, false]);
+  const approval = JSON.parse(readFileSync(path.join(box.home, "box", "approval.json"), "utf8"));
+  assert.deepEqual([approval.last, approval.fullAccess], [undefined, true]);
+});
+
 test("settings lists sections and keeps the conversation threshold with its own revision", async t => {
   const { computer } = await bench(t);
   const box = await computer("Settings");
@@ -61,7 +200,11 @@ test("settings lists sections and keeps the conversation threshold with its own 
   for (const feature of ["settings","settings.vault","auto.lists"]) assert.ok(features.includes(feature));
   const index = await ask("GET","kuvo/settings");
   assert.equal(index.status,200,index.text);
-  assert.deepEqual(index.json.sections.map(s => s.id),["clock","conversations","permissions","browser","computer","git","worktrees","storage","archived","agents","vault","mcp","custom-auto"]);
+  assert.deepEqual(index.json.sections.map(s => s.id),["clock",...(rust?["instructions"]:[]),"conversations","permissions","browser","computer","git","worktrees","storage","archived",...(rust?["new-sessions"]:[]),"agents","vault","mcp","custom-auto",...(rust?["advanced"]:[])]);
+  if (rust) {
+    // Each says the computer's tab it's drawn on; none for the setup's or what's drawn elsewhere.
+    assert.deepEqual(Object.fromEntries(index.json.sections.map(s=>[s.id,s.tab??null])),{clock:null,instructions:null,conversations:"agents",permissions:"permissions",browser:"browser",computer:"overview",git:"projects",worktrees:"projects",storage:"storage",archived:null,"new-sessions":"agents",agents:"agents",vault:"vault",mcp:"agents","custom-auto":"agents",advanced:"advanced"});
+  }
   const shown = await ask("GET","kuvo/settings/conversations");
   assert.equal(shown.status,200,shown.text);
   const at = row(shown.json,"compaction");
@@ -338,6 +481,12 @@ test("Storage measures files by category and only the recorded outside worktree"
   write(path.join(tree,"work"),Buffer.alloc(120000,9));
   write(path.join(outside,"mine","unrelated"),Buffer.alloc(3000000,3));
   write(path.join(box.home,"box","worktrees.json"),JSON.stringify({worktrees:[{root:tree,project:outside,branch:"topic"}]}));
+  if (rust) {
+    // (A coding agent's session as the Rust box keeps it, and logs: Kuvo's and the engine's.)
+    write(path.join(box.home,"agents","sessions","ses_sized","messages.json"),Buffer.alloc(200000,5));
+    write(path.join(box.home,"run","sized.log"),Buffer.alloc(90000,4));
+    write(path.join(box.home,"data","opencode","log","engine.log"),Buffer.alloc(80000,6));
+  }
   const ask=box.connect(await box.start().ready());
   const page=await until(async()=>{
     const reply=await ask("GET","kuvo/settings/storage");
@@ -345,7 +494,15 @@ test("Storage measures files by category and only the recorded outside worktree"
     return row(reply.json,"used")?.parts && reply.json;
   },"Storage did not measure its files.");
   const used=row(page,"used");
-  assert.deepEqual(used.parts.map(p=>p.id),["sessions","worktrees","made","browser","other"]);
+  assert.deepEqual(used.parts.map(p=>p.id),["sessions","worktrees","made","browser",...(rust?["logs"]:[]),"other"]);
+  if (rust) {
+    const logs=used.parts.find(p=>p.id==="logs").value;
+    assert.ok(logs>=170000 && logs<400000,`logs: ${logs}`);
+    assert.ok(used.parts.find(p=>p.id==="sessions").value>=200000);
+    // Each counted once: the parts make the whole.
+    const outsideBytes=page.groups.flatMap(g=>g.rows).filter(r=>r.id.startsWith("worktree-folder-")).reduce((sum,r)=>sum+r.value,0);
+    assert.equal(used.parts.reduce((sum,p)=>sum+p.value,0),row(page,"home-folder").value+outsideBytes);
+  }
   assert.ok(used.parts.find(p=>p.id==="browser").value>=150000);
   assert.ok(used.parts.find(p=>p.id==="worktrees").value>=120000);
   const folder=row(page,"worktree-folder-0");
@@ -710,19 +867,60 @@ test("Permissions changes serialize per row, keep unrelated rows and follow the 
 test("This Computer keeps a Mac awake while agents work, as you set it there", {skip:boxBinary().typescript || process.platform !== "darwin"}, async t => {
   const {computer}=await bench(t);
   const box=await computer("Awake");
+  // (A Mac's home, as Kuvo Code makes it.)
+  write(path.join(box.home,"box","kind"),"mac\n");
   const ask=box.connect(await box.start().ready());
   const page=async()=>{const r=await ask("GET","kuvo/settings/computer");assert.equal(r.status,200,r.text);return r.json;};
   const awake=row(await page(),"keep-awake");
-  if ((await ask("GET","kuvo/work/settings")).json.keepsAwake === undefined) {
-    assert.equal(awake,undefined,"only a Mac's box keeps its Mac awake");
-    return;
-  }
   assert.deepEqual([awake.kind,awake.value],["switch",true]);
-  const off=await ask("PATCH","kuvo/settings/computer",{row:awake.id,was:awake.revision,value:false});
+  // A laptop's: on battery too, unless you say only while it's plugged in.
+  const laptop=execFileSync("/usr/bin/pmset",["-g","batt"],{encoding:"utf8"}).includes("InternalBattery");
+  const battery=row(await page(),"awake-on-battery");
+  assert.equal(Boolean(battery),laptop,"Also on battery is for a Mac with a battery");
+  if (battery) {
+    assert.deepEqual([battery.kind,battery.value],["switch",true]);
+    const plugged=await ask("PATCH","kuvo/settings/computer",{row:battery.id,was:battery.revision,value:false});
+    assert.equal(plugged.status,200,plugged.text);
+    assert.equal((await ask("GET","kuvo/work/settings")).json.awakeOnBattery,false);
+    assert.equal(row(plugged.json,"keep-awake").value,true);
+  }
+  const off=await ask("PATCH","kuvo/settings/computer",{row:awake.id,was:row(await page(),"keep-awake").revision,value:false});
   assert.equal(off.status,200,off.text);
   assert.equal(row(off.json,"keep-awake").value,false);
   assert.equal((await ask("GET","kuvo/work/settings")).json.keepsAwake,false);
+  if (battery) assert.match(row(off.json,"awake-on-battery").can.why,/first\.$/);
   assert.equal((await ask("PATCH","kuvo/settings/computer",{row:awake.id,was:row(off.json,"keep-awake").revision,value:"yes"})).status,400);
+});
+
+// The user's pick, 2026-11-29: Stop Kuvo Here… on a computer's Overview, as Kuvo Helper stops it.
+test("This Computer offers to stop Kuvo on a Mac, saying what stops and what stays, through Kuvo Helper's stop", {skip:boxBinary().typescript || process.platform !== "darwin"}, async t => {
+  const {computer}=await bench(t);
+  const box=await computer("Stops");
+  // (A Mac's home, as Kuvo Code makes it.)
+  write(path.join(box.home,"box","kind"),"mac\n");
+  const ask=box.connect(await box.start().ready());
+  const app={"x-kuvo-from":"app"};
+  assert.equal((await ask("GET","kuvo/info")).json.kind,"mac");
+  const stopOf=async headers=>{
+    const page=await ask("GET","kuvo/settings/computer",undefined,headers);
+    assert.equal(page.status,200,page.text);
+    const state=row(page.json,"state");
+    return [state,state.actions.find(action=>action.id==="stop")];
+  };
+  // Asked from elsewhere: it's stopped on the Mac itself.
+  const [elsewhere,far]=await stopOf({});
+  assert.match(far.can.why,/itself\.$/);
+  assert.equal((await ask("POST",`kuvo/settings/computer/${elsewhere.id}/stop`,{was:elsewhere.revision})).status,403);
+  // From the app on the Mac: what stops and what stays, said before it's done.
+  const [state,stop]=await stopOf(app);
+  assert.equal(stop.can,undefined);
+  assert.equal(stop.confirm.button,"Stop Kuvo");
+  assert.match(stop.confirm.body,/until Kuvo Helper starts it again, at your next login\. Your sessions, settings and files stay\.$/);
+  // (This test's home has no keeper to stop: the box says so, and nothing else stops.)
+  const stopped=await ask("POST",`kuvo/settings/computer/${state.id}/stop`,{was:state.revision},app);
+  assert.equal(stopped.status,500,stopped.text);
+  assert.match(stopped.json.message,/couldn't be stopped: its keeper is missing/);
+  assert.equal((await ask("GET","kuvo/info")).status,200);
 });
 
 test("This Computer uses the added computer's update and device state", async t => {

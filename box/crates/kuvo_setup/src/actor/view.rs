@@ -30,6 +30,7 @@ impl Owner {
                     && old.manage == view.manage
                     && old.local_wipe == view.local_wipe
                     && old.model_stars == view.model_stars
+                    && old.analytics == view.analytics
                     && old.ownership.id == view.ownership.id
                     && old.ownership.replacements == view.ownership.replacements
                     && old.ownership.grants_current == view.ownership.grants_current

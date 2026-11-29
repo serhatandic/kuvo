@@ -143,6 +143,7 @@ export const FEATURES = [
   "groups.task-title",
   "help",
   "info",
+  "instructions",
   "integrations",
   "keys",
   "letters-read",

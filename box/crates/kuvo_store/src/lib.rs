@@ -13,6 +13,8 @@ pub mod locks;
 pub mod release_version;
 pub mod sqlite;
 pub mod time_labels;
+pub mod new_sessions;
+pub mod your_instructions;
 
 /// Milliseconds since 1970 on this computer's clock.
 pub fn now_ms() -> i64 {

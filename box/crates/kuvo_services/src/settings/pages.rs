@@ -27,6 +27,27 @@ fn description(
                 "travel",
             ],
         ),
+        Section::Instructions => (
+            "Instructions for Every Session",
+            "General",
+            "message",
+            "What every coding agent is told as a session starts, on all your computers.",
+            &["instructions", "rules", "agents.md", "claude.md", "prompt", "every session"],
+        ),
+        Section::Advanced => (
+            "Advanced",
+            "System",
+            "sliders",
+            "This computer's settings file and logs, diagnostics to copy, and Reset to Defaults.",
+            &["advanced", "settings file", "logs", "diagnostics", "reset", "defaults", "troubleshoot"],
+        ),
+        Section::NewSessions => (
+            "New Sessions",
+            "Agents & Tools",
+            "sparkle",
+            "The agent, thinking and mode a new session starts with on this computer.",
+            &["new sessions", "default", "agent", "thinking", "effort", "reasoning", "mode", "ask first", "accept edits"],
+        ),
         Section::Conversations => (
             "Conversations",
             "Agents & Tools",
@@ -213,7 +234,11 @@ pub async fn sections(ctx: &Context) -> Value {
     let computer = computer_title(ctx).await;
     json!({"sections":Section::ALL.into_iter().filter(|s| *s != Section::Skills).map(|s| {
         let (title, group, icon, line, keywords) = description(s);
-        json!({"id":s.id(),"title":if s == Section::Computer { &computer } else { title },"group":group,"icon":icon,"line":line,"keywords":keywords})
+        let mut section = json!({"id":s.id(),"title":if s == Section::Computer { &computer } else { title },"group":group,"icon":icon,"line":line,"keywords":keywords});
+        if let Some(tab) = s.tab() {
+            section["tab"] = json!(tab);
+        }
+        section
     }).collect::<Vec<_>>()})
 }
 
@@ -414,6 +439,7 @@ async fn browser(ctx: &Context) -> Value {
 pub async fn read(ctx: &Context, section: Section) -> Value {
     match section {
         Section::Clock => ctx.settings.setup.clock_page(),
+        Section::Instructions => ctx.settings.setup.instructions_page(),
         Section::Conversations => conversations(ctx),
         Section::Git => git(ctx).await,
         Section::Browser => browser(ctx).await,
@@ -423,6 +449,8 @@ pub async fn read(ctx: &Context, section: Section) -> Value {
         Section::Archived => archived::read(ctx).await,
         Section::Skills => skills::read(ctx).await,
         Section::Agents => agents::read(ctx).await,
+        Section::NewSessions => new_sessions::read(ctx).await,
+        Section::Advanced => advanced::read(ctx).await,
         Section::Vault => vault::read(ctx).await,
         Section::CustomAuto => custom_auto::read(ctx).await,
         Section::Mcp => mcp::read(ctx).await,
@@ -438,6 +466,19 @@ pub async fn change(
 ) -> Result<Option<Value>, Refusal> {
     let value = &given["value"];
     match section {
+        Section::Instructions => {
+            return ctx
+                .settings
+                .setup
+                .change_instructions(
+                    value
+                        .as_str()
+                        .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Give them as text."))?,
+                    given["was"].as_str().unwrap_or_default(),
+                )
+                .await
+                .map(Some);
+        }
         Section::Clock => {
             return ctx
                 .settings
@@ -497,6 +538,7 @@ pub async fn change(
         Section::Worktrees => worktrees::change(ctx, at, value).await?,
         Section::Skills => skills::change(ctx, at, value).await?,
         Section::Agents => agents::change(ctx, at, value).await?,
+        Section::NewSessions => new_sessions::change(ctx, at, value).await?,
         Section::Vault => vault::change(ctx, at, value).await?,
         Section::Mcp => mcp::change(ctx, at, value).await?,
         Section::Computer => computer::change(ctx, at, value).await?,
@@ -555,6 +597,9 @@ pub async fn act(
     }
     if section == Section::Permissions {
         return permissions::act(ctx, row, action).await;
+    }
+    if section == Section::Advanced {
+        return advanced::act(ctx, row, action).await;
     }
     Err(no_action())
 }

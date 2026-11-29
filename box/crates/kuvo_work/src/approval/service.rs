@@ -384,7 +384,7 @@ impl ApprovalService {
             let mut settings_made: Option<String> = None;
             let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
             files.set_files(vec![
-                service.approvals.file.clone(),
+                service.approvals.home.join(kuvo_store::new_sessions::APPROVALS),
                 service.approvals.settings.clone(),
             ]);
             loop {

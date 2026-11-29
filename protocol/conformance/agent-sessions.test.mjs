@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { request, scratch, until, write } from "./adapter.mjs";
+import { boxBinary, request, scratch, until, write } from "./adapter.mjs";
 import { generateCurrent } from "./compat/generate.mjs";
 import { withAgentFixture } from "./agent-fixture.mjs";
 
@@ -116,6 +116,61 @@ test("a saved agent conversation's menu, rename, pin, archive and delete",
       assert.equal(kept.title, "Renamed");
       assert.equal(existsSync(folderOf(home)), false);
       if (trace) write(trace, JSON.stringify(log) + "\n", { flag: "wx" });
+    });
+  });
+
+test("Storage's Clean Up deletes sessions not used for its age but never a pinned one, and empties the logs",
+  { timeout: 60000, skip: boxBinary().typescript && "The Rust box cleans up." }, t => {
+    const now = Date.now();
+    const seed = (home, id, updated, metadata = {}) => {
+      const folder = path.join(home, "agents", "sessions", id);
+      mkdirSync(folder, { recursive: true });
+      write(path.join(folder, "session.json"), JSON.stringify({
+        id, projectID: "golden", agent: "build", model: { providerID: "codex-cli", id: "stand-in" },
+        location: { directory: home }, time: { created: updated, updated, activity: updated, idle: updated },
+        outcome: "succeeded", title: id, cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        metadata: { kuvoAgent: "codex", kuvo: { messages: "kept", approval: "askFirst" }, ...metadata },
+      }));
+      write(path.join(folder, "messages.json"), "[]");
+    };
+    const old = now - 200 * 86_400_000;
+    return withAgentFixture(t, home => {
+      seed(home, "ses_cleanOld", old);
+      seed(home, "ses_cleanPinned", old, { "kuvo.pinned": true });
+      seed(home, "ses_cleanRecent", now - 86_400_000);
+      write(path.join(home, "run", "test-clean.log"), "a line\n".repeat(100));
+      write(path.join(home, "run", "test-clean.log.previous"), "an older line\n");
+    }, async (listener, home) => {
+      const app = { "x-kuvo-from": "app" };
+      const ask = (method, route, body) => request(listener, method, route, body, app, 30000);
+      const row = (page, id) => page.groups.flatMap(group => group.rows).find(row => row.id === id);
+      const page = async () => {
+        const answer = await ask("GET", "kuvo/settings/storage");
+        assert.equal(answer.status, 200, answer.text);
+        return answer.json;
+      };
+      const cleaning = await until(async () => {
+        const old = row(await page(), "old-sessions");
+        return old?.value?.length && old;
+      }, "Storage didn't list the old session.");
+      assert.deepEqual(cleaning.value.map(each => each.id), ["ses_cleanOld"]);
+      assert.equal(cleaning.actions[0].confirm.button, "Delete");
+      assert.match(cleaning.actions[0].confirm.body, /Pinned sessions, bots’ sessions, ones at work and the files in your projects stay\.$/);
+      const cleaned = await ask("POST", `kuvo/settings/storage/${cleaning.id}/clean-up`, { was: cleaning.revision });
+      assert.equal(cleaned.status, 200, cleaned.text);
+      const kept = id => existsSync(path.join(home, "agents", "sessions", id));
+      assert.deepEqual(["ses_cleanOld", "ses_cleanPinned", "ses_cleanRecent"].map(kept), [false, true, true]);
+      // A longer age: nothing's that old.
+      const age = row(await page(), "older-than");
+      assert.equal((await ask("PATCH", "kuvo/settings/storage", { row: age.id, was: age.revision, value: "365" })).status, 200);
+      assert.match(row(await page(), "old-sessions").title, /^No sessions older than a year$/);
+      // Logs: emptied where they're written, an older one gone.
+      const logs = row(await page(), "logs");
+      assert.ok(logs.value > 0, JSON.stringify(logs));
+      const deleted = await ask("POST", `kuvo/settings/storage/${logs.id}/delete`, { was: logs.revision });
+      assert.equal(deleted.status, 200, deleted.text);
+      assert.equal(readFileSync(path.join(home, "run", "test-clean.log"), "utf8"), "");
+      assert.equal(existsSync(path.join(home, "run", "test-clean.log.previous")), false);
     });
   });
 

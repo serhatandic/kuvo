@@ -58,6 +58,8 @@ pub(crate) enum ComputerRequest {
     },
     /// The analytics switch, or that the first-launch note was shown, for all the setup's computers.
     Analytics { enabled: Option<bool>, noted: bool },
+    /// Your instructions for every session, for all the setup's computers.
+    Instructions { text: String },
 }
 
 impl ComputerRequest {
@@ -67,11 +69,15 @@ impl ComputerRequest {
             Self::Offer { .. } => 45,
             Self::Ssh(Action::Page) => 20,
             Self::Ssh(_) | Self::Unlink { .. } | Self::Rename { .. } => 45,
-            Self::Analytics { .. } => 20,
+            Self::Analytics { .. } | Self::Instructions { .. } => 20,
         })
     }
 
     fn outgoing(&self, at: u64, id: String, position: &Position, by: Submitter) -> Outgoing {
+        if let Self::Instructions { text } = self {
+            let (area, method, item) = ("instructions".into(), "PUT".into(), "text".into());
+            return Outgoing { act: Act { id, at, area, method, item, body: json!({"text": text}) }, grant: None };
+        }
         if let Self::Analytics { enabled, noted } = self {
             let mut body = json!({"noted": noted});
             if let Some(enabled) = enabled {
@@ -116,7 +122,7 @@ impl ComputerRequest {
                 })),
             ),
             Self::Ssh(action) => action.wire(),
-            Self::Unlink { .. } | Self::Rename { .. } | Self::Analytics { .. } => unreachable!(),
+            Self::Unlink { .. } | Self::Rename { .. } | Self::Analytics { .. } | Self::Instructions { .. } => unreachable!(),
         };
         let actor = match by {
             Submitter::Computer => None,
@@ -144,7 +150,7 @@ impl ComputerRequest {
         match self {
             Self::Checklist => false,
             Self::Offer { .. } | Self::Unlink { .. } | Self::Rename { .. } => true,
-            Self::Analytics { .. } => false,
+            Self::Analytics { .. } | Self::Instructions { .. } => false,
             Self::Ssh(action) => action.changes(),
         }
     }
@@ -484,7 +490,8 @@ impl Owner {
                 }
                 ComputerRequest::Unlink { .. }
                 | ComputerRequest::Rename { .. }
-                | ComputerRequest::Analytics { .. } => {
+                | ComputerRequest::Analytics { .. }
+                | ComputerRequest::Instructions { .. } => {
                     unreachable!("the setup owner commits computer changes")
                 }
             };
@@ -604,7 +611,7 @@ impl Owner {
         let change = |act: &Act| {
             act.area == "computers" && matches!(act.method.as_str(), "DELETE" | "PATCH") && act.valid_id()
         };
-        let own_change = |act: &Act| change(act) || (act.area == "analytics" && act.method == "PUT" && act.valid_id());
+        let own_change = |act: &Act| change(act) || (matches!(act.area.as_str(), "analytics" | "instructions") && act.method == "PUT" && act.valid_id());
         let (id, answer) = match (unscoped, scoped) {
             (Some(value), None) => {
                 let Some(act) = parse_change_act(value).filter(|act| {
@@ -713,7 +720,12 @@ impl Owner {
     }
 
     async fn forwarded_change(&mut self, act: Act, by: Submitter) -> Response {
-        let done = if act.area == "analytics" {
+        let done = if act.area == "instructions" {
+            let Some(text) = act.body["text"].as_str() else {
+                return refused(400, "Send the instructions' text.");
+            };
+            self.keep_instructions(text.to_owned()).await
+        } else if act.area == "analytics" {
             let enabled = act.body["enabled"].as_bool();
             let noted = act.body["noted"] == true;
             if enabled.is_none() && !noted {

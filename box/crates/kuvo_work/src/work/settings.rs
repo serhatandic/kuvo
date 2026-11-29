@@ -121,6 +121,11 @@ impl WorkSettings {
         self.kept().get("keepsAwake") != Some(&Value::Bool(false))
     }
 
+    /// Whether it stays awake for agents on battery too (a laptop's): on unless you turned it off.
+    pub fn awake_on_battery(&self) -> bool {
+        self.kept().get("awakeOnBattery") != Some(&Value::Bool(false))
+    }
+
     /// One change at a time, from any of this box's processes; `was`, only while the fields named
     /// are still as they were read.
     fn write(
@@ -137,6 +142,7 @@ impl WorkSettings {
                     self.projects_folder()
                         .map(|folder| folder.display().to_string())
                 ),
+                "awakeOnBattery" => json!(self.awake_on_battery()),
                 _ => json!(self.keeps_awake()),
             };
             if change.keys().any(|key| was.get(key) != Some(&now(key))) {
@@ -163,6 +169,10 @@ impl WorkSettings {
         if self.keeps_mac_awake {
             shown["keepsAwake"] = json!(self.keeps_awake());
             shown["awakeNow"] = json!(self.awake_now());
+            // (Said only for a Mac with a battery.)
+            if power::source().is_some_and(|source| source.battery) {
+                shown["awakeOnBattery"] = json!(self.awake_on_battery());
+            }
         }
         shown
     }
@@ -170,8 +180,9 @@ impl WorkSettings {
     /// `PATCH kuvo/work/settings`: both checked before either is kept.
     pub fn change(&self, given: &Value) -> Result<Value, (u16, String)> {
         let given = given.as_object().cloned().unwrap_or_default();
+        let battery = self.keeps_mac_awake && given.contains_key("awakeOnBattery");
         let awake = self.keeps_mac_awake && given.contains_key("keepsAwake");
-        if !given.contains_key("projectsFolder") && !awake {
+        if !given.contains_key("projectsFolder") && !awake && !battery {
             return Err((
                 400,
                 if self.keeps_mac_awake {
@@ -188,6 +199,12 @@ impl WorkSettings {
                 return Err((400, KEEPS_AWAKE_REFUSED.into()));
             };
             change.insert("keepsAwake".into(), json!(on));
+        }
+        if battery {
+            let Some(on) = given["awakeOnBattery"].as_bool() else {
+                return Err((400, "Say whether to stay awake on battery too: awakeOnBattery, true or false.".into()));
+            };
+            change.insert("awakeOnBattery".into(), json!(on));
         }
         if let Some(folder) = given.get("projectsFolder") {
             let folder = match folder {
@@ -245,7 +262,11 @@ impl WorkSettings {
                 {
                     held = None;
                 }
-                let wanted = settings.keeps_awake() && !sessions.activity().is_empty();
+                let working = !sessions.activity().is_empty();
+                // (On battery, only where it's to stay awake on battery too: looked at again each minute.)
+                let plugged_only = working && settings.keeps_awake() && !settings.awake_on_battery();
+                let on_battery = if plugged_only { power::source().map(|source| source.on_battery) } else { None };
+                let wanted = awake_wanted(settings.keeps_awake(), working, settings.awake_on_battery(), on_battery);
                 if wanted && held.is_none() {
                     held = tokio::process::Command::new("/usr/bin/caffeinate")
                         .args(["-i", "-w", &std::process::id().to_string()])
@@ -265,6 +286,7 @@ impl WorkSettings {
                     noted = now;
                 }
                 let retry = wanted && held.is_none();
+                let pause = if retry { Duration::from_secs(10) } else { Duration::from_secs(60) };
                 tokio::select! {
                     changed = sessions.changed() => if !changed { return; },
                     _ = files.changed() => {},
@@ -272,10 +294,38 @@ impl WorkSettings {
                         Some(child) => { let _ = child.wait().await; },
                         None => std::future::pending().await,
                     } } => { held = None; },
-                    _ = timer_fires::sleep(Timer::WorkKeepAwake, Duration::from_secs(10)), if retry => {},
+                    _ = timer_fires::sleep(Timer::WorkKeepAwake, pause), if retry || plugged_only => {},
                 }
             }
         }))
+    }
+}
+
+/// Whether the Mac is held awake: the setting on and agents at work, and, on battery, only where
+/// it's to stay awake on battery too (a power source not known counts as plugged in).
+fn awake_wanted(keeps_awake: bool, working: bool, on_battery_too: bool, on_battery: Option<bool>) -> bool {
+    keeps_awake && working && (on_battery_too || on_battery != Some(true))
+}
+
+/// The Mac's power, as `pmset` says it.
+mod power {
+    pub struct Source {
+        /// It has a battery (a laptop).
+        pub battery: bool,
+        /// It runs on that battery now.
+        pub on_battery: bool,
+    }
+
+    pub fn source() -> Option<Source> {
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
+        let output = std::process::Command::new("/usr/bin/pmset").args(["-g", "batt"]).output().ok()?;
+        output.status.success().then(|| read(&String::from_utf8_lossy(&output.stdout)))
+    }
+
+    pub(super) fn read(said: &str) -> Source {
+        Source { battery: said.contains("InternalBattery"), on_battery: said.contains("'Battery Power'") }
     }
 }
 
@@ -292,4 +342,30 @@ pub(super) fn normalized(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod awake_tests {
+    use super::*;
+
+    #[test]
+    fn on_battery_it_stays_awake_only_where_its_to_on_battery_too() {
+        assert!(awake_wanted(true, true, true, Some(true)));
+        assert!(!awake_wanted(true, true, false, Some(true)));
+        assert!(awake_wanted(true, true, false, Some(false)));
+        // (A power source not known counts as plugged in.)
+        assert!(awake_wanted(true, true, false, None));
+        assert!(!awake_wanted(false, true, true, Some(false)));
+        assert!(!awake_wanted(true, false, true, Some(false)));
+    }
+
+    #[test]
+    fn pmset_says_whether_theres_a_battery_and_whether_it_runs_on_it() {
+        let laptop = power::read("Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t81%; discharging; 5:12 remaining present: true\n");
+        assert!(laptop.battery && laptop.on_battery);
+        let plugged = power::read("Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t100%; charged; 0:00 remaining present: true\n");
+        assert!(plugged.battery && !plugged.on_battery);
+        let desktop = power::read("Now drawing from 'AC Power'\n");
+        assert!(!desktop.battery && !desktop.on_battery);
+    }
 }

@@ -281,7 +281,7 @@ impl Service {
         let Ok((mut turn, policy)) = setup else {
             return;
         };
-        turn.instructions = self.store.instructions(session).await.unwrap_or_default();
+        turn.instructions = with_yours(&self.settings.home, self.store.instructions(session).await.unwrap_or_default());
         let shown = crate::session::Prompt {
             id: id.clone(),
             text: own.text,
@@ -1741,7 +1741,7 @@ impl Service {
                 return;
             }
         };
-        turn.instructions = self.store.instructions(session).await.unwrap_or_default();
+        turn.instructions = with_yours(&self.settings.home, self.store.instructions(session).await.unwrap_or_default());
         let _ = self.events.send(InboxEvent::Delivered {
             session: session.to_owned(),
             id: input.id.clone(),
@@ -1795,7 +1795,7 @@ impl Service {
                 return;
             }
         };
-        turn.instructions = self.store.instructions(session).await.unwrap_or_default();
+        turn.instructions = with_yours(&self.settings.home, self.store.instructions(session).await.unwrap_or_default());
         let _ = self.events.send(InboxEvent::Delivered {
             session: session.to_owned(),
             id: input.id.clone(),
@@ -1939,5 +1939,15 @@ impl Service {
                 eprintln!("Kuvo could not release the kept messages in {session}: {error}");
             }
         }
+    }
+}
+
+/// What an agent is told as its turn starts: your instructions for every session (kept for all
+/// your computers), then Kuvo Code's own for its conversation, a paragraph apart.
+fn with_yours(home: &std::path::Path, conversation: String) -> String {
+    match kuvo_store::your_instructions::told(&kuvo_store::your_instructions::read(home)) {
+        Some(yours) if conversation.is_empty() => yours,
+        Some(yours) => format!("{yours}\n\n{conversation}"),
+        None => conversation,
     }
 }
