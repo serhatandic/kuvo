@@ -1035,6 +1035,19 @@ describe("what Claude Code says as it stops", { skip }, () => {
   });
 
 
+  test("Claude Code quitting while a command runs: the command's step doesn't stay running", async () => {
+    const { id } = await box.begin([
+      ...streams("$UUID", [{ type: "tool_use", id: "toolu_dead", name: "Bash", input: { command: "npm run build" } }]),
+      { sleep: 300 },
+      { stderr: "Killed\n", exit: 137 },
+    ]);
+    const rows = await box.claude.idles(id);
+    const command = toolCalls(rows).find(part => part.callID === "toolu_dead" || part.id === "toolu_dead") ?? toolCalls(rows)[0];
+    assert.ok(command, JSON.stringify(rows));
+    assert.notEqual(command.state.status, "running", JSON.stringify(command));
+    assert.notEqual(command.state.status, "pending", JSON.stringify(command));
+  });
+
   test("with its error output held open by what it left running: what comes after it stopped still counts", {
     skip: windows && "On Windows what Claude Code left running ends with it, so nothing speaks after it.",
   }, async () => {
