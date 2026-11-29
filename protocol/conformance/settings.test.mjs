@@ -444,6 +444,12 @@ test("Storage measures files by category and only the recorded outside worktree"
   write(path.join(tree,"work"),Buffer.alloc(120000,9));
   write(path.join(outside,"mine","unrelated"),Buffer.alloc(3000000,3));
   write(path.join(box.home,"box","worktrees.json"),JSON.stringify({worktrees:[{root:tree,project:outside,branch:"topic"}]}));
+  if (rust) {
+    // (A coding agent's session as the Rust box keeps it, and logs: Kuvo's and the engine's.)
+    write(path.join(box.home,"agents","sessions","ses_sized","messages.json"),Buffer.alloc(200000,5));
+    write(path.join(box.home,"run","sized.log"),Buffer.alloc(90000,4));
+    write(path.join(box.home,"data","opencode","log","engine.log"),Buffer.alloc(80000,6));
+  }
   const ask=box.connect(await box.start().ready());
   const page=await until(async()=>{
     const reply=await ask("GET","kuvo/settings/storage");
@@ -451,7 +457,15 @@ test("Storage measures files by category and only the recorded outside worktree"
     return row(reply.json,"used")?.parts && reply.json;
   },"Storage did not measure its files.");
   const used=row(page,"used");
-  assert.deepEqual(used.parts.map(p=>p.id),["sessions","worktrees","made","browser","other"]);
+  assert.deepEqual(used.parts.map(p=>p.id),["sessions","worktrees","made","browser",...(rust?["logs"]:[]),"other"]);
+  if (rust) {
+    const logs=used.parts.find(p=>p.id==="logs").value;
+    assert.ok(logs>=170000 && logs<400000,`logs: ${logs}`);
+    assert.ok(used.parts.find(p=>p.id==="sessions").value>=200000);
+    // Each counted once: the parts make the whole.
+    const outsideBytes=page.groups.flatMap(g=>g.rows).filter(r=>r.id.startsWith("worktree-folder-")).reduce((sum,r)=>sum+r.value,0);
+    assert.equal(used.parts.reduce((sum,p)=>sum+p.value,0),row(page,"home-folder").value+outsideBytes);
+  }
   assert.ok(used.parts.find(p=>p.id==="browser").value>=150000);
   assert.ok(used.parts.find(p=>p.id==="worktrees").value>=120000);
   const folder=row(page,"worktree-folder-0");
