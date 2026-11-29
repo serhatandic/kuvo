@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A lead's note of its sessions' news shows as a card for each session again, and a wake-up as its card, on a computer updated to the new Kuvo: they showed as plain text.
 - A coding agent's subagent says it works with the approval of the conversation that started it, as that one's, on a computer updated to the new Kuvo: it showed Ask First and let you change it to no effect.
 - Signing in to a coding agent from the app works again on a computer updated to the new Kuvo: pasting Claude Code's sign-in code, adding an agent's API key, using the computer's credentials and cancelling a sign-in all failed.
 - A coding agent's subagent shows the model it runs on, on a computer updated to the new Kuvo, instead of offering a model to pick that it wouldn't use.

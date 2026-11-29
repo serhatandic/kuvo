@@ -145,6 +145,32 @@ test("a coding agent's subagent runs with the approval of the conversation that 
     assert.equal((await ask("GET", "kuvo/sessions/ses_lead/approval")).json.approval, "acceptEdits");
   }));
 
+test("the box's notes in a conversation come with their cards: a lead's sessions' news, one a session, and a wake-up's summary and note", { skip, timeout: 60000 }, () =>
+  withCodex((codex) => {
+    codex.seed("ses_cards");
+    const news = "[Session finished] \"Parser\" in app (address ses_one), after 3 min:\nAll done.\n(Still serving: localhost:3000)\n\n" +
+      "[Session failed] \"\" in app (address ses_two) stopped: out of memory. Read it with read_conversation, then decide.\n\n" +
+      "[Session asks] \"Docs\" in app (address ses_three) asks: Which branch? (ask frm_1). Answer with answer_ask.";
+    write(path.join(codex.home, "agents/sessions/ses_cards/messages.json"), JSON.stringify([
+      { type: "user", id: "msg_news", time: { created: 1 }, text: news, metadata: { kuvo: { note: { from: "Its sessions", line: "3 updates from its sessions" } } } },
+      { type: "user", id: "msg_wake", time: { created: 2 }, text: "[Wake-up] **Check** the build v1.2 now. Then more.", metadata: { kuvo: { wake: { summary: "Check the build" } } } },
+      { type: "user", id: "msg_old_wake", time: { created: 3 }, text: "[Wake-up] Look again at the queue! Soon." },
+      { type: "user", id: "msg_plain", time: { created: 4 }, text: "[Session finished] \"Not a note\" but my own words" },
+    ]));
+  }, async (_codex, ask) => {
+    const page = await ask("GET", "kuvo/agents/api/session/ses_cards/message");
+    assert.equal(page.status, 200, page.text);
+    const kuvo = Object.fromEntries(page.json.data.map((row) => [row.id, row.metadata?.kuvo]));
+    assert.deepEqual(kuvo.msg_news.news, [
+      { session: "ses_one", title: "Parser", status: "finished", said: "All done." },
+      { session: "ses_two", title: "New Session", status: "stopped", said: "Stopped: out of memory." },
+      { session: "ses_three", title: "Docs", status: "asks", said: "Which branch?" },
+    ]);
+    assert.deepEqual(kuvo.msg_wake.wake, { summary: "Check the build", note: "**Check** the build v1.2 now. Then more." });
+    assert.deepEqual(kuvo.msg_old_wake.wake, { summary: "Look again at the queue!", note: "Look again at the queue! Soon." });
+    assert.equal(kuvo.msg_plain?.news, undefined);
+  }));
+
 test("a conversation's changes reach a client following the agents' feed on the line: its model, its mode, and an approval asked and answered", { skip, timeout: 60000 }, () =>
   withCodex((codex) => {
     codex.seed("ses_told", { permissions: askFirst });
