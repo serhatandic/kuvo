@@ -120,8 +120,9 @@ test("the app's sign-in action reaches a coding agent's account: a pasted code f
     assert.ok(bad.status >= 400 && bad.status !== 404, bad.status + " " + bad.text);
     const done = await action({ action: "complete", attempt: first, code: "fixture-code" });
     assert.equal(done.status, 200, done.text);
-    await until(async () => (await request(listener, "GET", `${oauth}/${first}`, undefined, headers)).json?.data?.status === "complete",
-      "The Claude sign-in did not finish.");
+    // (Followed as the app follows it.)
+    await until(async () => (await request(listener, "GET", `kuvo/sign-in/status?integration=claude-code&agents=1&attempt=${first}`, undefined, headers)).json?.status === "complete",
+      "The Claude sign-in was never said to be finished.");
     assert.equal(fs.readFileSync(path.join(env.HOME, "fixture-signed-in"), "utf8"), "--console");
     const second = await start();
     const cancelled = await action({ action: "cancel", attempt: second });
