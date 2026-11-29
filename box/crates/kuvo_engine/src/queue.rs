@@ -695,6 +695,12 @@ async fn with_items(
             if waiting.revision > 0 {
                 item["revision"] = json!(waiting.revision);
             }
+            if let Some(message) = &payload {
+                let files = attached(engine, id, &message.text, &waiting.text, &message.files, message.metadata.as_ref()).await;
+                if let Some(kept) = listed(files) {
+                    item["attached"] = kept;
+                }
+            }
             items.push(item);
         } else if let Some(item) = inbox.iter().find(|row| row.id == id) {
             let (words, from) = item.shown();
@@ -710,6 +716,10 @@ async fn with_items(
                 "from": from, "on": "engine", "delivery": item.delivery, "held": held });
             if item.revision > 0 {
                 row["revision"] = json!(item.revision);
+            }
+            let files = attached(engine, id, item.text().unwrap_or_default(), &words, item.files(), item.metadata()).await;
+            if let Some(kept) = listed(files) {
+                row["attached"] = kept;
             }
             items.push(row);
         }
@@ -2107,6 +2117,30 @@ async fn remove_reply(
     removed["receipt"] = json!(removal.token);
     shown["removed"] = removed;
     Ok(RouteReply::json::<200>(sessions::typed(shown)?))
+}
+
+/// Every file a waiting message went with, by address: those it carries, then those kept beside
+/// it on this computer (`attachments::for_edit`), as Edit and Remove give them back.
+async fn attached(
+    engine: &Engine,
+    id: &str,
+    text: &str,
+    words: &str,
+    files: &[Value],
+    metadata: Option<&Value>,
+) -> Vec<Value> {
+    let whole = removed_value(id, text, words, Delivery::Queue, files, metadata);
+    crate::attachments::for_edit(&engine.home, &whole, sendable(files)).await
+}
+
+/// Its row's `attached`: those of `files` kept on a computer's disk (`file://`), so a client can
+/// draw its pictures; inline ones are left out, which would put their bytes in every listing.
+pub(crate) fn listed(files: Vec<Value>) -> Option<Value> {
+    let kept: Vec<Value> = files
+        .into_iter()
+        .filter(|file| file["uri"].as_str().is_some_and(|uri| uri.starts_with("file://")))
+        .collect();
+    (!kept.is_empty()).then(|| json!(kept))
 }
 
 fn removed_value(
