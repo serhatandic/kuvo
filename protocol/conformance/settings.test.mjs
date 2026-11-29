@@ -2163,3 +2163,21 @@ test("a Settings change body is checked before anything is read or written", asy
   assert.equal(existsSync(path.join(box.home,"box/conversation-compaction.json")),false);
   for (const body of [{...change,confirmed:false},change]) assert.equal((await ask("PATCH","kuvo/settings/conversations",{...body,was:row((await ask("GET","kuvo/settings/conversations")).json,"compaction").revision})).status,200);
 });
+
+test("Browser: a site said Never to is offered again by its row's Offer Again, and only that one", async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Browser");
+  write(path.join(box.home, "browser", "settings.json"), JSON.stringify({ never: ["example.com", "other.org"] }));
+  const record = await box.start().ready();
+  const ask = box.connect(record);
+  const shown = await ask("GET", "kuvo/settings/browser");
+  assert.equal(shown.status, 200, shown.text);
+  const site = item(shown.json, "never-example.com");
+  assert.ok(action(site, "offer-again"), JSON.stringify(site));
+  const done = await perform(ask, "browser", site, "offer-again");
+  assert.equal(done.status, 200, done.text);
+  const after = await ask("GET", "kuvo/settings/browser");
+  assert.equal(item(after.json, "never-example.com"), undefined);
+  assert.ok(item(after.json, "never-other.org"));
+  assert.equal((await ask("POST", "kuvo/settings/browser/search-engine/offer-again", { was: item(after.json, "search-engine")?.revision })).status, 404);
+});
