@@ -184,6 +184,10 @@ pub struct ConversationView {
     preview_file: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
     /// Opens the folder's changes in the side panel (a step's lines added and removed).
     show_changes: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    /// Opens what an agent showed in the side panel (`show_in_panel`, #5162), and the calls
+    /// already opened or passed over (none before the first read).
+    show_in_panel: Option<Rc<dyn Fn(&kuvo_box::shown_files::PanelShow, &mut App)>>,
+    panel_shows: Option<HashSet<String>>,
     /// Each row's extracted `kuvo-browser_show_file` calls, cached by row revision.
     row_shown_files: HashMap<String, (u64, Vec<kuvo_box::shown_files::ShownFile>)>,
     /// Metadata fetched via `BoxClient::file_info` for non-picture shown files, by `ShownFile::id`.
@@ -271,6 +275,8 @@ impl ConversationView {
             computer_key: None,
             preview_file: None,
             show_changes: None,
+            show_in_panel: None,
+            panel_shows: None,
             row_shown_files: HashMap::new(),
             shown_info: HashMap::new(),
             shown_open: HashMap::new(),
@@ -391,6 +397,52 @@ impl ConversationView {
 
     pub fn set_preview_file(&mut self, preview: Rc<dyn Fn(&str, &mut Window, &mut App)>) {
         self.preview_file = Some(preview);
+    }
+
+    pub fn set_show_in_panel(&mut self, show: Rc<dyn Fn(&kuvo_box::shown_files::PanelShow, &mut App)>) {
+        self.show_in_panel = Some(show);
+    }
+
+    /// What an agent showed in the side panel, opened: one shown while the conversation is open,
+    /// at once; on its first read, the last one shown in the turn under way or just ended (since
+    /// your last message), as the user comes back to it.
+    fn open_panel_shows(&mut self, cx: &mut App) {
+        let mut shows = Vec::new();
+        let mut since_yours = 0;
+        let mut steps = HashSet::new();
+        for entry in &self.entries {
+            let step = match entry {
+                Entry::Message(message) => match &**message {
+                    Message::User(_) => {
+                        since_yours = shows.len();
+                        continue;
+                    }
+                    Message::Assistant(step) => Some(step),
+                    _ => None,
+                },
+                Entry::Steps { items, .. } => {
+                    for (step, _) in items {
+                        if steps.insert(step.id.clone()) {
+                            shows.extend(kuvo_box::shown_files::panel_shows(step));
+                        }
+                    }
+                    None
+                }
+                _ => None,
+            };
+            if let Some(step) = step.filter(|step| steps.insert(step.id.clone())) {
+                shows.extend(kuvo_box::shown_files::panel_shows(step));
+            }
+        }
+        let opened = match self.panel_shows.as_mut() {
+            Some(seen) => shows.iter().rev().find(|show| !seen.contains(&show.id)).cloned(),
+            None => shows[since_yours.min(shows.len())..].last().cloned(),
+        };
+        self.panel_shows.get_or_insert_with(HashSet::new).extend(shows.into_iter().map(|show| show.id));
+        // (Once this view's update is done: opening it reads the conversation in view.)
+        if let (Some(show), Some(open)) = (opened, self.show_in_panel.clone()) {
+            cx.defer(move |cx| open(&show, cx));
+        }
     }
 
     pub(crate) fn set_wakes(&mut self, wakes: Option<crate::wakes::Status>, computer: String, now: Option<f64>, cx: &mut Context<Self>) {
@@ -809,7 +861,7 @@ impl ConversationView {
     fn pending_queued(&self, cx: &App) -> Vec<Item> {
         let listed: HashSet<&str> = self.queued().iter().map(|item| item.id.as_str()).collect();
         self.composer.read(cx).outgoing().iter()
-            .filter(|outgoing| outgoing.is_queued() && !outgoing.arrived && outgoing.failed.is_none() && !outgoing.has_owner_receipt() && !listed.contains(outgoing.id.as_str()))
+            .filter(|outgoing| outgoing.is_queued() && !outgoing.arrived && outgoing.failed.is_none() && outgoing.interruption().is_none() && !listed.contains(outgoing.id.as_str()))
             .map(|outgoing| Item {
                 id: outgoing.id.clone(), words: outgoing.words.clone(),
                 files: outgoing.files.iter().filter_map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned())).collect(),
@@ -830,7 +882,7 @@ impl ConversationView {
         // Each message on its way is drawn in one place, by its id, from the moment it's sent until
         // the conversation has it: where its box's queue says it waits (its rows over the
         // composer, or here for the agent's next step), else where sending it put it (a send here,
-        // Send After in the queue), and here once handed to the agent. Failures and unconfirmed
+        // Send After in the queue), and here once handed to the agent. Failures and interrupted
         // owner receipts stay here, saying so.
         let listed: HashMap<&str, &Item> = self.queued().iter().map(|item| (item.id.as_str(), item)).collect();
         let mine = self.composer.read(cx).outgoing();
@@ -839,7 +891,8 @@ impl ConversationView {
             .filter_map(|outgoing| match listed.get(outgoing.id.as_str()) {
                 Some(item) if self.for_next_step(item) => Some(Entry::outgoing(outgoing, running)),
                 Some(_) => None,
-                None if outgoing.is_queued() && outgoing.failed.is_none() && !outgoing.has_owner_receipt() => None,
+                // (Queued and on its way, its receipt still to come: in the queue, never here as if sent.)
+                None if outgoing.is_queued() && outgoing.failed.is_none() && outgoing.interruption().is_none() => None,
                 // (Its box said it took it, for the agent's next step: it says so at once.)
                 None => Some(Entry::outgoing(outgoing, running && outgoing.taken && outgoing.at_box == AtBox::Unseen && !outgoing.is_for_queue())),
             })
@@ -1196,6 +1249,7 @@ impl ConversationView {
                 self.read_pictures(cx);
                 self.find_shown_files();
                 self.read_shown_files(cx);
+                self.open_panel_shows(cx);
                 self.composer.update(cx, |composer, cx| {
                     composer.set_running(running, cx);
                     composer.set_place(place, cx);
@@ -1891,12 +1945,17 @@ impl ConversationView {
     /// (who it's from, when it isn't yours), with what can be done with it as 0.7 offered it: Steer
     /// (into the run under way) or Send, Send Now for one already for the agent's next step, and
     /// Edit (yours) and Remove under the pointer; Resume while a Stop holds it.
-    fn queue_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// What the queue over the composer draws, in order: its box's rows, then yours on their way
+    /// to it, drawn at once where its box's rows will be.
+    pub fn queue_shown(&self, cx: &App) -> Vec<Item> {
         let mut items: Vec<Item> = self.queue_items().into_iter().cloned().collect();
-        // Yours on their way to it, drawn at once where its box's rows will be.
-        let pending = self.pending_queued(cx);
-        let sending: HashSet<String> = pending.iter().map(|item| item.id.clone()).collect();
-        items.extend(pending);
+        items.extend(self.pending_queued(cx));
+        items
+    }
+
+    fn queue_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let mut items = self.queue_shown(cx);
+        let sending: HashSet<String> = self.pending_queued(cx).into_iter().map(|item| item.id).collect();
         if items.is_empty() && self.queue.line.is_none() {
             return None;
         }
