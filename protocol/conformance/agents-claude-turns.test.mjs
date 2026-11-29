@@ -188,6 +188,51 @@ describe("Claude Code's reply", { skip }, () => {
   });
 });
 
+// (The reference bridge runs here on its own, without the tools relay its link would give it: it
+// tells Claude Code no servers.)
+describe("Kuvo Code's tools for Claude Code", { skip: boxBinary().typescript ? "The reference bridge runs without its link's tools relay here." : skip }, () => {
+  const box = resident();
+
+  test("before your message reaches it, Claude Code is told Kuvo Code's tools over its pipe, never on its command line, and they answer", async () => {
+    const { id } = await box.begin([...streams("$UUID", [{ type: "text", text: "Hi." }]), result(["$UUID"])]);
+    await box.claude.idles(id);
+    const heard = box.claude.heard();
+    const asked = heard.findIndex(line => line.type === "user"
+      && line.message?.content?.some?.(part => part.type === "text" && part.text.startsWith(`go ${id}`)));
+    assert.ok(asked >= 0, "Your message never reached Claude Code.");
+    const { pid } = heard[asked];
+    const told = heard.slice(0, asked)
+      .filter(line => line.pid === pid && line.type === "control_request" && line.request?.subtype === "mcp_set_servers");
+    const asks = heard.filter(line => line.pid === pid && line.type === "control_request").map(line => line.request.subtype);
+    assert.equal(told.length, 1, `Its requests: ${asks.join(", ")}`);
+    const tools = told[0].request.servers["kuvo-browser"];
+    assert.ok(tools, `Its servers: ${Object.keys(told[0].request.servers).join(", ")}`);
+    // (Its key stays off the command line, where any process could read it.)
+    const started = heard.find(line => line.pid === pid && line.argv);
+    assert.ok(!started.argv.includes("--mcp-config"), started.argv.join(" "));
+    // What Claude Code reaches with it: the relay, listing Kuvo Code's tools for that key.
+    const [url, key] = tools.type === "http"
+      ? [tools.url, tools.headers?.Authorization]
+      : [tools.env?.KUVO_TOOL_RELAY, tools.env?.KUVO_TOOL_RELAY_KEY];
+    assert.ok(url && key, JSON.stringify({ ...tools, env: Object.keys(tools.env ?? {}), headers: Object.keys(tools.headers ?? {}) }));
+    const call = async (body, session) => {
+      const answer = await fetch(url, { method: "POST", body: JSON.stringify(body), headers: {
+        "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: key,
+        ...(session ? { "Mcp-Session-Id": session } : {}),
+      } });
+      const text = await answer.text();
+      assert.equal(answer.status, 200, text);
+      const json = JSON.parse(text.startsWith("{") ? text : text.split("\n").find(line => line.startsWith("data:")).slice(5));
+      return { json, session: answer.headers.get("mcp-session-id") ?? session };
+    };
+    const opened = await call({ jsonrpc: "2.0", id: 1, method: "initialize",
+      params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "conformance", version: "1" } } });
+    const listed = await call({ jsonrpc: "2.0", id: 2, method: "tools/list" }, opened.session);
+    const names = (listed.json.result?.tools ?? []).map(tool => tool.name);
+    assert.ok(names.includes("start_session"), JSON.stringify(listed.json).slice(0, 400));
+  });
+});
+
 describe("summarizing on its own, as the conversation fills up", { skip }, () => {
   const box = resident();
   // What Claude Code 2.1.319 sends as it summarizes by itself partway through a turn.

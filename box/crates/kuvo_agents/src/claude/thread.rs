@@ -8,7 +8,10 @@ use std::{
     io,
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -36,6 +39,7 @@ use crate::{
         TurnResult, TurnSink, VendorState,
     },
     told::instructions_note,
+    tool_relay::{AgentTools, Holder, ToolRelay},
 };
 
 use super::{
@@ -50,6 +54,8 @@ use super::{
 };
 
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Each conversation's hold on the tools relay (its own range beside the other agents').
+static HOLDERS: AtomicU64 = AtomicU64::new(2 << 40);
 const MISSED_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct Pipe {
@@ -70,6 +76,8 @@ struct Pipe {
     /// The update of Claude Code it started after (one taken up: none known).
     program: Option<u64>,
     subagents: crate::custom_subagents::ClaudeSettings,
+    /// The tools this Claude Code was told, as the relay tells them apart: none yet.
+    tools: Option<String>,
 }
 
 impl Pipe {
@@ -131,6 +139,7 @@ impl Pipe {
                     .unwrap_or_default();
                 settings
             },
+            tools: None,
         }
     }
 
@@ -389,6 +398,7 @@ impl Conversation {
         program: Program,
         models: Catalog,
         provider: String,
+        relay: Option<ToolRelay>,
         context: SessionContext,
         recovered: Option<Recovery>,
     ) -> Self {
@@ -432,6 +442,8 @@ impl Conversation {
                 program,
                 models,
                 provider,
+                relay,
+                holder: HOLDERS.fetch_add(1, Ordering::Relaxed),
                 directory: context.directory,
                 session: context.session_id,
                 state: context.state,
@@ -602,6 +614,10 @@ struct Actor {
     /// The account's models, for how much each holds.
     models: Catalog,
     provider: String,
+    /// The resident's, for Kuvo Code's tools and the computer's MCP servers.
+    relay: Option<ToolRelay>,
+    /// Its hold on them there.
+    holder: Holder,
     directory: PathBuf,
     session: String,
     state: VendorState,
@@ -709,6 +725,38 @@ struct Steered {
 }
 
 impl Actor {
+    /// Kuvo Code's tools and the computer's MCP servers, told to its Claude Code over its pipe
+    /// (never on its command line, where any process could read their keys): once for each
+    /// Claude Code, and again when they change.
+    async fn tell_tools(&mut self) -> io::Result<()> {
+        let Some(relay) = &self.relay else {
+            return Ok(());
+        };
+        let (servers, key) =
+            tool_servers(relay, &self.session, self.holder, &self.directory).await?;
+        let Some(pipe) = self.pipe.as_mut() else {
+            return Ok(());
+        };
+        if pipe.tools.as_deref() == Some(key.as_str()) {
+            return Ok(());
+        }
+        let request = json!({ "subtype":"mcp_set_servers", "servers":servers });
+        if matches!(pipe.call(request).await?, wire::ReplyBody::Error) {
+            // (An older Claude Code goes on without them, and is asked again next turn.)
+            eprintln!("Claude Code didn't take Kuvo Code's tools.");
+        } else {
+            pipe.tools = Some(key);
+        }
+        Ok(())
+    }
+
+    /// Its Claude Code gone: the relay keeps nothing for it.
+    fn release_tools(&self) {
+        if let Some(relay) = &self.relay {
+            relay.drop_relayed(&self.session, self.holder);
+        }
+    }
+
     async fn run(mut self, mut commands: mpsc::Receiver<Command>) {
         if self.recovery.is_none()
             && self.keeps_working()
@@ -891,6 +939,7 @@ impl Actor {
                     {
                         let _ = pipe.stop().await;
                         self.tasks.gone();
+                        self.release_tools();
                     }
                     self.closing = true;
                     let _ = reply.send(Ok(()));
@@ -901,6 +950,7 @@ impl Actor {
                     Some(pipe) => pipe.stop().await,
                     None => Ok(()),
                 };
+                self.release_tools();
                 let _ = self.ended().await;
                 self.closing = shutdown;
                 let _ = reply.send(result);
@@ -1083,6 +1133,7 @@ impl Actor {
             }
             self.configured = Some((model.clone(), plan));
         }
+        self.tell_tools().await?;
         // A conversation it goes on with keeps the instructions it started with (until it's
         // summarized): what changed since is said ahead of the message, once. Not ahead of
         // Kuvo's own /compact, which goes as typed: the next message says it.
@@ -2319,6 +2370,73 @@ fn turn_launch(
         },
         staged,
     ))
+}
+
+/// The servers Claude Code is told (`mcp_set_servers`): Kuvo Code's tools, and the computer's
+/// MCP servers through the relay; and what tells one set of them from another.
+async fn tool_servers(
+    relay: &ToolRelay,
+    session: &str,
+    holder: Holder,
+    directory: &Path,
+) -> io::Result<(Value, String)> {
+    let millis = |timeout: Duration| u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+    let mut servers = serde_json::Map::new();
+    let mut key = String::new();
+    if let Some(tools) = relay.agent_tools(session, holder, false).await? {
+        let entry = match tools {
+            AgentTools::Http {
+                key: tools,
+                url,
+                headers,
+                timeout,
+            } => {
+                key = tools;
+                let headers: BTreeMap<String, String> = headers.into_iter().collect();
+                json!({ "type":"http", "url":url, "headers":headers, "timeout":millis(timeout) })
+            }
+            AgentTools::Stdio {
+                key: tools,
+                command,
+                args,
+                env,
+                timeout,
+            } => {
+                key = tools;
+                let args: Vec<String> = args
+                    .iter()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect();
+                let env: BTreeMap<String, String> = env
+                    .into_iter()
+                    .map(|(name, value)| {
+                        (
+                            name.to_string_lossy().into_owned(),
+                            value.to_string_lossy().into_owned(),
+                        )
+                    })
+                    .collect();
+                json!({ "type":"stdio", "command":command, "args":args, "env":env, "timeout":millis(timeout) })
+            }
+        };
+        servers.insert(crate::tool_relay::TOOL_SERVER_NAME.into(), entry);
+    }
+    let found = relay.computer_servers(directory).await;
+    key.push('|');
+    key.push_str(&relay.servers_key(session, &found).await);
+    for server in relay
+        .relayed_servers(session, holder, directory, &found, false)
+        .await?
+    {
+        servers.insert(
+            server.name,
+            json!({
+                "type":"http", "url":server.url, "headers":{ "Authorization":server.authorization },
+                "timeout":millis(server.timeout),
+            }),
+        );
+    }
+    Ok((Value::Object(servers), key))
 }
 
 fn initialize(instructions: &str, subagents: &crate::custom_subagents::ClaudeSettings) -> Value {
