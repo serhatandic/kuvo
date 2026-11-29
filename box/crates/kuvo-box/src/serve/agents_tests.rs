@@ -171,7 +171,7 @@ async fn agent_account_routes_keep_the_models_and_signup_on_their_own_account() 
     let mut routes = Registry::new();
     register(agents.clone(), &mut routes);
     let dispatcher = routes.build(LineTiming::default());
-    let source = Models { runtime, agents };
+    let source = Models { runtime, agents, limits: None };
 
     let (status, added) = request(
         &dispatcher,
@@ -330,7 +330,7 @@ async fn each_agents_second_account_lists_its_own_models_beside_the_first() {
         .await;
         assert_eq!(status, StatusCode::OK, "{kind:?}: {added}");
         let second = added["data"]["providerID"].as_str().unwrap().to_owned();
-        let catalog = Models { runtime, agents }.catalog(false).await.unwrap();
+        let catalog = Models { runtime, agents, limits: None }.catalog(false).await.unwrap();
         let providers: Vec<&str> = catalog.models.iter().map(|m| m.provider.as_str()).collect();
         assert_eq!(catalog.accounts.len(), 2, "{kind:?}");
         assert_eq!(providers, [kind.provider(), second.as_str()], "{kind:?}");

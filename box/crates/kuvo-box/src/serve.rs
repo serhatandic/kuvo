@@ -334,6 +334,7 @@ pub async fn run(
             .with_agent_model_source(Arc::new(agents::Models {
                 runtime,
                 agents: accounts,
+                limits: Some(limits.clone()),
             }))
             .with_agent_sessions(Arc::new(inventory))
     } else {

@@ -199,6 +199,28 @@ impl kuvo_engine::OpenCodeServer for OpenCodePort {
 pub(super) struct Models {
     pub runtime: Runtime,
     pub agents: ResidentAgents,
+    /// Where each account's plan ("Max") is read, as its usage was last read here (none: no plans).
+    pub limits: Option<kuvo_services::usage::limits::Service>,
+}
+
+impl Models {
+    /// Each coding agent's account's plan, by provider, as its usage was last read here.
+    fn plans(&self) -> HashMap<String, String> {
+        let Some(limits) = &self.limits else {
+            return HashMap::new();
+        };
+        let answer = limits.answer(kuvo_services::usage::limits::now());
+        answer["data"]["accounts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|account| {
+                let plan = account["plan"].as_str()?.trim();
+                let provider = account["provider"].as_str()?;
+                (!plan.is_empty()).then(|| (provider.to_owned(), plan.to_owned()))
+            })
+            .collect()
+    }
 }
 
 impl AgentModelSource for Models {
@@ -234,6 +256,7 @@ impl AgentModelSource for Models {
             // (OpenCode's models are the picker's as OpenCode lists them; it's an agent here only
             // where it never ran, with the one it picks itself.)
             let rows = roster.catalog(refresh).await.into_iter();
+            let mut plans = self.plans();
             let listed = |row: &kuvo_agents::catalog::CatalogEntry| {
                 row.account.kind.in_accounts()
                     || row
@@ -264,7 +287,7 @@ impl AgentModelSource for Models {
                     name,
                     label: row.account.label,
                     signed_in_as: status.and_then(|status| status.label.clone()),
-                    plan: None,
+                    plan: plans.remove(&provider),
                     installed: status.is_some_and(|status| status.installed),
                     signed_in: status.is_some_and(|status| status.signed_in),
                     complete: row.models.as_ref().is_some_and(|models| models.complete),
