@@ -1186,7 +1186,12 @@ fn place_now(
         if session.id == manifest.root {
             came = selected_model(&header);
         }
-        header["location"]["directory"] = json!(directory);
+        // (A header from another computer may carry no location: it gets this one's.)
+        let location = header.entry("location").or_insert_with(|| json!({}));
+        if !location.is_object() {
+            *location = json!({});
+        }
+        location["directory"] = json!(directory);
         if chat {
             header.entry("metadata").or_insert_with(|| json!({}))["kuvo"]["chat"] =
                 json!(directory);
