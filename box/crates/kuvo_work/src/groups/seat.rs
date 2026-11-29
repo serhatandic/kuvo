@@ -207,7 +207,8 @@ impl Seats {
         if let Some(id) = previous
             && self.owns(id, &group.id, bot_id).await?
             && let Some(fields) = self.source.session(id).await?
-            && (!scratch || fields["metadata"]["kuvo"]["seat"]["scratch"] == true)
+            && (!scratch
+                || fields.get("metadata").is_some_and(|metadata| metadata["kuvo"]["seat"]["scratch"] == true))
         {
             if fields.get("model") != Some(&model)
                 && !self.source.select_model(id, model.clone()).await?

@@ -495,7 +495,7 @@ impl ResumeChild {
         let header = store.read(id).await?.ok_or(ErrorKind::NotFound)?;
         let parent = header.parent().ok_or(ErrorKind::InvalidData)?.to_owned();
         let directory = header.directory().ok_or(ErrorKind::InvalidData)?.to_owned();
-        let fields = header.into_fields();
+        let fields = Value::Object(header.into_fields());
         let agent = fields["agent"].as_str().unwrap_or("build").into();
         let model = ModelRef {
             provider: fields["model"]["providerID"]

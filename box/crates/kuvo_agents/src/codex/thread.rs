@@ -1942,7 +1942,7 @@ impl Actor {
             .read(handle.id())
             .await?
             .and_then(|header| {
-                header.into_fields()["model"]["id"]
+                Value::Object(header.into_fields())["model"]["id"]
                     .as_str()
                     .map(str::to_owned)
             })
