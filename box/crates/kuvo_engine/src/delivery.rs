@@ -1631,7 +1631,9 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
         let here = here.clone();
         async move {
             let session = sessions::id(&call)?;
-            let target = Target::for_session(&here, &call, &session)?;
+            let mut target = Target::for_session(&here, &call, &session)?;
+            // (Another computer's conversation: whether that computer answers, said again as it changes.)
+            let mut reach = (target.owner != "here").then(|| here.ownership.as_ref().and_then(|authority| authority.changes())).flatten();
             let mut queue_changes = here.queues.changes();
             let mut states = here.states();
             let mut queue_files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
@@ -1669,6 +1671,13 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                                 Some(owner) => owner.changed().await,
                                 None => std::future::pending().await,
                             } } => if changed.is_err() { owner = None; },
+                            changed = async { match reach.as_mut() {
+                                Some(reach) => reach.next().await,
+                                None => std::future::pending().await,
+                            } } => match changed {
+                                None => reach = None,
+                                Some(()) => if let Ok(now) = Target::for_session(&here, &call, &session) { target = now; },
+                            },
                             () = call.cancel.cancelled() => break,
                         }
                     }

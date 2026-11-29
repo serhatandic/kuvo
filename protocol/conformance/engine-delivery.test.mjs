@@ -150,6 +150,33 @@ test("a saved draft replies before the agent and settles its original receipt af
   assert.equal(heard(here.agents, draft.text), 1);
 });
 
+test("a conversation followed while its computer goes away says so, and stops saying so once it's back", { timeout: 90000 }, async t => {
+  const session = "ses_deliveryAwayFollow";
+  const route = `kuvo/sessions/${session}/delivery`;
+  const two = await pair(t, session, { "Before it went": [words("On it"), "hang"] });
+  const first = { id: "msg_beforeAway", text: "Before it went", message: {} };
+  assert.equal((await two.primary("POST", `${route}?computer=${two.key}`, first, headers)).status, 202);
+  await reached(two.owner.agents, first.text, "The first message never reached the agent.");
+  // (Followed while its computer still answers.)
+  const line = await openLine(two.listingRecord, `?computer=${two.key}`, `${route}/events`, headers, 80000);
+  t.after(() => line.close());
+  const frames = line.frames();
+  const said = async (wanted, what) => {
+    for (;;) {
+      const { value, done } = await frames.next();
+      assert.equal(done, false, `The feed ended waiting for ${what}.`);
+      if (wanted(value?.deliveryLine)) return value;
+    }
+  };
+  await said(text => !text, "the first line");
+  await two.stopOwner();
+  const draft = { id: "msg_whileAway", text: "Written while away", message: {} };
+  assert.equal((await two.primary("POST", `${route}?computer=${two.key}`, draft, headers)).status, 202);
+  await said(text => text?.endsWith("isn’t answering · your messages will go when it’s back"), "its computer said away");
+  await two.startOwner();
+  await said(text => !text, "its computer back");
+});
+
 test("taking back a draft waiting for its away computer keeps its recovery copy until the composer acknowledges it", { timeout: 90000 }, async t => {
   const session = "ses_deliveryEdit";
   const route = `kuvo/sessions/${session}/delivery`;
