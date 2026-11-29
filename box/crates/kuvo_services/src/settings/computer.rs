@@ -40,6 +40,17 @@ pub async fn read(ctx: &Context) -> Value {
     if !running {
         state["tone"] = json!("warning");
     }
+    // A Mac's Kuvo, run by Kuvo Helper, stops until it next starts; only on the Mac itself.
+    if mac && let Some(actions) = state["actions"].as_array_mut() {
+        let mut stop = json!({"id":"stop","title":"Stop Kuvo Here…","style":"destructive","confirm":{
+            "title":format!("Stop Kuvo on {where_}?"),
+            "body":format!("{stops} Your other computers and devices can’t reach {where_} until Kuvo Helper starts it again, at your next login. Your sessions, settings and files stay."),
+            "button":"Stop Kuvo"}});
+        if !from_here(ctx) {
+            stop = json!({"id":"stop","title":"Stop Kuvo Here…","can":{"why":format!("Stop it on {name} itself.")}});
+        }
+        actions.push(stop);
+    }
     let update = ctx
         .ask(Method::GET, "kuvo/update", None)
         .await
@@ -127,13 +138,7 @@ pub async fn read(ctx: &Context) -> Value {
         && permissions["applies"] == true
     {
         let helper = permissions["name"].as_str().unwrap_or("Kuvo Helper");
-        let here = matches!(
-            &ctx.request.caller,
-            kuvo_server::Caller::Local(kuvo_server::Transport::Http {
-                origin: kuvo_server::LocalOrigin::App,
-                ..
-            })
-        );
+        let here = from_here(ctx);
         let mut rows = Vec::new();
         for each in permissions["list"].as_array().into_iter().flatten() {
             let id = each["id"].as_str().unwrap_or_default();
@@ -178,6 +183,17 @@ pub async fn read(ctx: &Context) -> Value {
     page("computer", &title, groups)
 }
 
+/// Whether the page is asked for by the app on this computer itself.
+fn from_here(ctx: &Context) -> bool {
+    matches!(
+        &ctx.request.caller,
+        kuvo_server::Caller::Local(kuvo_server::Transport::Http {
+            origin: kuvo_server::LocalOrigin::App,
+            ..
+        })
+    )
+}
+
 pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refusal> {
     if at["id"] == "keep-awake" {
         let Some(on) = value.as_bool() else {
@@ -212,6 +228,9 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusa
     match (at["id"].as_str(), action["id"].as_str()) {
         (Some("state"), Some("restart")) => {
             ctx.ask(Method::POST, "kuvo/engine/restart", None).await?;
+        }
+        (Some("state"), Some("stop")) => {
+            ctx.ask(Method::POST, "kuvo/box/stop", None).await?;
         }
         (Some("version"), Some("update")) => {
             ctx.ask(Method::POST, "kuvo/update", Some(json!({"now":true})))

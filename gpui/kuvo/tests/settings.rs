@@ -2387,6 +2387,22 @@ fn new_sessions_defaults_are_each_computers_own_on_its_agents_tab(cx: &mut TestA
     assert!(!shown(cx, "settings-problem"));
 }
 
+/// Stop Kuvo Here… on This Mac's Overview says what stops and what stays before it's done, in the
+/// box's words, and asks the box only once confirmed.
+#[gpui::test]
+fn stop_kuvo_here_says_what_stops_and_what_stays_first(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "computer");
+    click(cx, "row-state-stop-kuvo-here");
+    let (title, body, button) = view.read_with(cx, |view, _| view.confirm_words()).expect("asked first");
+    assert_eq!((title.as_str(), button.as_str()), ("Stop Kuvo on this Mac?", "Stop Kuvo"));
+    assert!(body.ends_with("Your sessions, settings and files stay."), "{body}");
+    assert!(stand_in.seen_at("POST", "kuvo/settings/computer/state/stop").is_empty());
+    click(cx, "confirm-go");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/settings/computer/state/stop").len(), 1);
+}
+
 /// Git as the box describes it: no Save buttons; a field is saved as it's left (or on Return),
 /// with its row's revision, and leaving one unchanged sends nothing. The instructions are written
 /// full width under their group's heading, not titled again.

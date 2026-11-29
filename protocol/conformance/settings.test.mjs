@@ -831,6 +831,37 @@ test("This Computer keeps a Mac awake while agents work, as you set it there", {
   assert.equal((await ask("PATCH","kuvo/settings/computer",{row:awake.id,was:row(off.json,"keep-awake").revision,value:"yes"})).status,400);
 });
 
+// The user's pick, 2026-11-29: Stop Kuvo Here… on a computer's Overview, as Kuvo Helper stops it.
+test("This Computer offers to stop Kuvo on a Mac, saying what stops and what stays, through Kuvo Helper's stop", {skip:boxBinary().typescript || process.platform !== "darwin"}, async t => {
+  const {computer}=await bench(t);
+  const box=await computer("Stops");
+  // (A Mac's home, as Kuvo Code makes it.)
+  write(path.join(box.home,"box","kind"),"mac\n");
+  const ask=box.connect(await box.start().ready());
+  const app={"x-kuvo-from":"app"};
+  assert.equal((await ask("GET","kuvo/info")).json.kind,"mac");
+  const stopOf=async headers=>{
+    const page=await ask("GET","kuvo/settings/computer",undefined,headers);
+    assert.equal(page.status,200,page.text);
+    const state=row(page.json,"state");
+    return [state,state.actions.find(action=>action.id==="stop")];
+  };
+  // Asked from elsewhere: it's stopped on the Mac itself.
+  const [elsewhere,far]=await stopOf({});
+  assert.match(far.can.why,/itself\.$/);
+  assert.equal((await ask("POST",`kuvo/settings/computer/${elsewhere.id}/stop`,{was:elsewhere.revision})).status,403);
+  // From the app on the Mac: what stops and what stays, said before it's done.
+  const [state,stop]=await stopOf(app);
+  assert.equal(stop.can,undefined);
+  assert.equal(stop.confirm.button,"Stop Kuvo");
+  assert.match(stop.confirm.body,/until Kuvo Helper starts it again, at your next login\. Your sessions, settings and files stay\.$/);
+  // (This test's home has no keeper to stop: the box says so, and nothing else stops.)
+  const stopped=await ask("POST",`kuvo/settings/computer/${state.id}/stop`,{was:state.revision},app);
+  assert.equal(stopped.status,500,stopped.text);
+  assert.match(stopped.json.message,/couldn't be stopped: its keeper is missing/);
+  assert.equal((await ask("GET","kuvo/info")).status,200);
+});
+
 test("This Computer uses the added computer's update and device state", async t => {
   const {computer}=await bench(t);
   const box=await computer("Computer Settings");
