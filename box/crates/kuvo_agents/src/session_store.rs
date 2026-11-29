@@ -109,9 +109,49 @@ impl SessionStore {
         }
     }
 
-    /// Keeps the projects' files kept for Undo packed, and gone with their projects.
+    /// Keeps the projects' files kept for Undo packed, and gone with their projects: a look
+    /// soon after start and now and then.
     pub fn keep_snapshots_small(&self) -> tokio::task::JoinHandle<()> {
-        self.snapshots.keep_small()
+        let store = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(crate::snapshots::FIRST_LOOK).await;
+            loop {
+                if let Err(error) = store.look_after_snapshots().await {
+                    eprintln!("Looking after the projects' kept files: {error}");
+                }
+                tokio::time::sleep(crate::snapshots::NEXT_LOOK).await;
+            }
+        })
+    }
+
+    /// One look at the stores. Every snapshot is taken in the folder a conversation's record
+    /// names, so a store from before that none names can't be undone into. While a record
+    /// can't be read, no store from before goes.
+    pub(crate) async fn look_after_snapshots(&self) -> io::Result<()> {
+        let root = self.root.clone();
+        let named = tokio::task::spawn_blocking(move || -> io::Result<Option<Vec<PathBuf>>> {
+            let entries = match fs::read_dir(&root) {
+                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Some(Vec::new())),
+                entries => entries?,
+            };
+            let mut named = Vec::new();
+            for entry in entries {
+                let entry = entry?;
+                let Some(id) = entry.file_name().into_string().ok().filter(|id| valid_id(id))
+                else {
+                    continue;
+                };
+                match read_header(&entry.path(), &id) {
+                    Ok(header) => named.extend(
+                        header.and_then(|header| header.directory().map(PathBuf::from)),
+                    ),
+                    Err(_) => return Ok(None),
+                }
+            }
+            Ok(Some(named))
+        })
+        .await??;
+        self.snapshots.look_after(named.as_deref()).await
     }
 
     /// Turns agents begin on their own go to `own_turns` (the resident's).
