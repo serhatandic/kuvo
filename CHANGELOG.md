@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Your other computers' bots stay in Bots while your computers restart into an update, instead of disappearing for about a minute.
 - On a Mac, a session started on that Mac by name starts there after the update, and its messages say the Mac's name instead of "a machine".
 - A notification already shown isn't shown again while your computers switch to a new release.
 - A main computer that ran the earlier Kuvo goes on to switch your computers to an update, instead of stopping at the wait for the others.

@@ -497,7 +497,7 @@ impl Resident {
             local_archives: None,
             archive_copies,
             activities,
-            announced: Arc::new(kept::read(&run.join("peer-agents.json")).unwrap_or_default()),
+            announced: Arc::new(read_announced(&run)),
             notices: Arc::new(notices::load(&run, telling)),
             move_notices: Arc::new(crate::moves::Notices::load(&run)),
             move_waiting: Arc::default(),
@@ -1014,6 +1014,22 @@ fn copy_path(run: &Path, key: &ComputerKey, file: &str) -> PathBuf {
     run.join("peers").join(encode(key)).join(file)
 }
 
+/// What your other computers last told this one of their agents (`run/peer-agents.json`), by
+/// computer: one this box can't read (as an earlier Kuvo wrote it) leaves the others' as they are.
+fn read_announced(run: &Path) -> Announcements {
+    kept::read::<BTreeMap<String, Value>>(&run.join("peer-agents.json"))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(key, told)| match serde_json::from_value(told) {
+            Ok(told) => Some((key, told)),
+            Err(error) => {
+                eprintln!("Kuvo couldn't read what {key} last said of its agents: {error}");
+                None
+            }
+        })
+        .collect()
+}
+
 fn read_copies<T: DeserializeOwned>(
     run: &Path,
     roster: &Roster,
@@ -1099,5 +1115,36 @@ mod refresh_batch_tests {
         assert_eq!(batch.peers.len(), 1);
         batch.merge(Refresh::All);
         assert!(batch.forced(&other));
+    }
+}
+
+#[cfg(test)]
+mod announced_tests {
+    use super::*;
+
+    #[test]
+    fn one_computer_this_box_cant_read_leaves_the_others_bots() {
+        let run = tempfile::tempdir().unwrap();
+        let bot = json!({"session": "ses_one", "name": "Helper", "kind": "bot", "id": "bot_one"});
+        std::fs::write(run.path().join("peer-agents.json"), json!({
+            "kept": {"at": 5, "kind": "machine", "list": [bot]},
+            "unreadable": {"at": "yesterday", "list": {}},
+        }).to_string()).unwrap();
+        let roster = Roster { here: None, name: "Here".into(), main: None, members: vec![] };
+        let told = Resident::load(run.path().to_owned(), roster, false, None).view.announced;
+        assert_eq!(told.keys().collect::<Vec<_>>(), ["kept"]);
+        assert_eq!(told["kept"].list[0].id.as_deref(), Some("bot_one"));
+    }
+
+    /// A box just restarted, its own bots not read yet: it still says it takes your other
+    /// computers' bots with their lists, or they'd send theirs without them and its copies of
+    /// them would lose them (their bots gone for a while after each switch, #5142).
+    #[test]
+    fn a_restarted_box_takes_the_others_bots_before_its_own_are_read() {
+        let run = tempfile::tempdir().unwrap();
+        let roster = Roster { here: None, name: "Here".into(), main: None, members: vec![] };
+        let resident = Resident::load(run.path().to_owned(), roster, false, None);
+        assert!(resident.view.local.bots.is_none());
+        assert!(resident.view.features().contains(&lists::BOT_FEATURE));
     }
 }
