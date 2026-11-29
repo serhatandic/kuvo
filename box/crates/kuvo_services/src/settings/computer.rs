@@ -17,10 +17,11 @@ pub async fn read(ctx: &Context) -> Value {
         other => other,
     };
     let mac = info["kind"] == "mac";
-    let running = std::fs::read(ctx.settings.home.join("run/engine.json"))
-        .ok()
-        .and_then(|v| serde_json::from_slice::<Value>(&v).ok())
-        .is_some_and(|v| v["port"].as_u64().is_some_and(|p| p > 0));
+    // (Its engine starts as an agent needs it: idle is running, stopped isn't. The earlier
+    // Kuvo's record of its engine, run/engine.json, isn't kept here.)
+    let running = info["engineState"]
+        .as_str()
+        .is_some_and(|state| state != "stopped");
     // An engine that doesn't answer leaves what's at work unknown, rather than holding the page.
     let working = tokio::time::timeout(
         Duration::from_secs(1),
@@ -103,7 +104,10 @@ pub async fn read(ctx: &Context) -> Value {
     }
     let reach = format!("Your other computers reach {where_}, end to end encrypted.");
     let devices = if mac {
-        json!({"id":"devices","title":"Let my devices connect","line":reach,"kind":"switch","value":false,"can":{"why":"This copy of Kuvo has no relay for your devices to connect through."}})
+        match mac_devices(&ctx.settings.home) {
+            Some(on) => json!({"id":"devices","title":"Let my devices connect","line":reach,"kind":"switch","value":on,"can":{"why":format!("Change it in Kuvo Code on {name}.")}}),
+            None => json!({"id":"devices","title":"Let my devices connect","line":reach,"kind":"switch","value":false,"can":{"why":"This copy of Kuvo has no relay for your devices to connect through."}}),
+        }
     } else {
         json!({"id":"devices","title":"Let my devices connect","line":format!("{reach} A computer you added always lets them in."),"kind":"status","value":"On"})
     };
@@ -189,6 +193,14 @@ pub async fn read(ctx: &Context) -> Value {
     page("computer", &title, groups)
 }
 
+/// Whether a Mac lets your devices connect, as its app last said (`run/mac-link.json`: the
+/// app keeps the relay and the switch, never `run/link.json`); none where it said nothing.
+fn mac_devices(home: &std::path::Path) -> Option<bool> {
+    let said: Value = serde_json::from_slice(&std::fs::read(home.join("run/mac-link.json")).ok()?).ok()?;
+    said["relay"].as_str().filter(|relay| !relay.is_empty())?;
+    said["phones"].as_bool()
+}
+
 /// Whether the page is asked for by the app on this computer itself.
 fn from_here(ctx: &Context) -> bool {
     matches!(
@@ -252,4 +264,23 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusa
         _ => return Err(no_action()),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mac_devices;
+
+    /// A Mac's switch is its app's: its relay and whether your devices connect are in what the
+    /// app said, never in the link file (#5207).
+    #[test]
+    fn a_macs_devices_switch_is_what_its_app_said() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("run")).unwrap();
+        assert_eq!(mac_devices(home.path()), None, "no word from the app: no relay");
+        let said = |phones: bool| serde_json::json!({"phones": phones, "relay": "wss://relay.example", "name": "Studio", "own": true});
+        std::fs::write(home.path().join("run/mac-link.json"), said(true).to_string()).unwrap();
+        assert_eq!(mac_devices(home.path()), Some(true));
+        std::fs::write(home.path().join("run/mac-link.json"), said(false).to_string()).unwrap();
+        assert_eq!(mac_devices(home.path()), Some(false));
+    }
 }

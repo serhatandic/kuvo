@@ -2163,3 +2163,16 @@ test("a Settings change body is checked before anything is read or written", asy
   assert.equal(existsSync(path.join(box.home,"box/conversation-compaction.json")),false);
   for (const body of [{...change,confirmed:false},change]) assert.equal((await ask("PATCH","kuvo/settings/conversations",{...body,was:row((await ask("GET","kuvo/settings/conversations")).json,"compaction").revision})).status,200);
 });
+
+test("a computer's own page says Kuvo is running while its engine waits to be needed", { skip: !rust && "The TypeScript box reads its engine's record." }, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Running");
+  const ask = box.connect(await box.start().ready());
+  // (As on a computer this release runs: the earlier Kuvo's record of its engine isn't there.)
+  rmSync(path.join(box.home, "run", "engine.json"), { force: true });
+  const page = await ask("GET", "kuvo/settings/computer");
+  assert.equal(page.status, 200, page.text);
+  const state = row(page.json, "state");
+  assert.equal(state.title, "Running", JSON.stringify(state));
+  assert.equal(state.tone, undefined);
+});
