@@ -522,6 +522,9 @@ impl Follows {
         }
         if standing.updating() == Some(true) {
             away["updating"] = true.into();
+            if let Some(back) = view.back_at(peer.key) {
+                away["backAt"] = back.into();
+            }
         }
         Reply::json(
             StatusCode::OK,
