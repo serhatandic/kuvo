@@ -22,7 +22,8 @@ async function pair(t, session, steps) {
   const listing = await computer("Listing");
   const owner = await computer("Owner");
   let listingBox = listing.start();
-  let primary = listing.connect(await listingBox.ready());
+  let listingRecord = await listingBox.ready();
+  let primary = listing.connect(listingRecord);
   const setup = await primary("GET", "kuvo/setup");
   assert.equal(setup.status, 200, setup.text);
   const invitation = await primary("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
@@ -47,6 +48,7 @@ async function pair(t, session, steps) {
   return {
     listing, owner, key, setup: setup.json.setup,
     get primary() { return primary; },
+    get listingRecord() { return listingRecord; },
     get ownerRecord() { return ownerRecord; },
     stopOwner: () => ownerBox.stop(),
     async startOwner() { ownerBox = owner.start(); ownerRecord = await ownerBox.ready(); return ownerRecord; },
@@ -54,7 +56,8 @@ async function pair(t, session, steps) {
       listingBox.child.kill("SIGKILL");
       await listingBox.exited;
       listingBox = listing.start();
-      primary = listing.connect(await listingBox.ready());
+      listingRecord = await listingBox.ready();
+      primary = listing.connect(listingRecord);
       return primary;
     },
   };
@@ -162,6 +165,9 @@ test("taking back a draft waiting for its away computer keeps its recovery copy 
   assert.equal(saved.status, 202, saved.text);
   const waiting = await two.primary("GET", `${route}?computer=${two.key}`, undefined, headers);
   assert.deepEqual(waiting.json.items.map(item => item.id), [draft.id]);
+  // (Waiting here for its computer, it says where it is and why.)
+  await until(async () => (await two.primary("GET", `${route}?computer=${two.key}`, undefined, headers)).json?.deliveryLine
+    ?.endsWith("isn’t answering · your messages will go when it’s back"), "The waiting draft never said its computer isn't answering.", 30000, 200);
   const editing = `${route}/${draft.id}`;
   const removed = { removed: { id: draft.id, words: draft.quotedText, draft: draft.quotedText, files, receipt: "edit-1" } };
   const takeBack = () => two.primary("DELETE", `${editing}?computer=${two.key}&receipt=edit-1`, undefined, headers);
@@ -215,4 +221,48 @@ test("Steer and Send Now changed on drafts waiting for their away computer reach
   // (Send Now can go ahead of a Steer, which waits for the agent's next step.)
   const users = await two.owner.agents.users(back, session);
   assert.deepEqual([users[0], ...users.slice(1).sort()], [first.id, "msg_now", "msg_steer"]);
+});
+
+/** The next frame of `frames` that `wanted` picks, within `ms`. */
+async function nextFrame(frames, wanted, why, ms = 20000) {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const left = deadline - Date.now();
+    if (left <= 0) throw new Error(why);
+    const next = await Promise.race([frames.next(), new Promise(done => setTimeout(() => done({ late: true }), left))]);
+    if (next.late) throw new Error(why);
+    if (next.done) throw new Error(why + " (the line ended)");
+    if (wanted(next.value)) return next.value;
+  }
+}
+
+test("a message queued for a conversation on another computer stays in the queue its client follows until the agent has it", { timeout: 90000 }, async t => {
+  const session = "ses_queuedThere";
+  const route = `kuvo/sessions/${session}/delivery`;
+  const two = await pair(t, session, { "Keep working": [words("On it"), { until: "turn-go" }, words("Done")] });
+  const first = { id: "msg_working", text: "Keep working", message: {} };
+  assert.equal((await two.primary("POST", `${route}?computer=${two.key}`, first, headers)).status, 202);
+  await reached(two.owner.agents, first.text, "The first message never reached the agent.");
+  const queued = { id: "msg_afterRun", text: "After this run", message: { delivery: "queue" } };
+  const saved = await two.primary("POST", `${route}?computer=${two.key}`, queued, headers);
+  assert.equal(saved.status, 202, saved.text);
+  await until(async () => (await two.primary("GET", "kuvo/data/messages/" + saved.json.operation, undefined, headers)).json?.status === "committed",
+    "The queued draft was never accepted by its computer.", 22000, 150);
+  // Its computer has it, waiting for the run: the queue a client opening the conversation now
+  // follows lists it, for after the run.
+  const line = await openLine(two.listingRecord, `?computer=${two.key}`, `${route}/events`, headers, 60000);
+  const frames = line.frames();
+  try {
+    const waiting = await nextFrame(frames, frame => frame.items?.some(item => item.id === queued.id),
+      "The queue its client follows doesn't list the message waiting on its computer.");
+    assert.equal(waiting.items.find(item => item.id === queued.id).delivery, "queue");
+    assert.equal(heard(two.owner.agents, queued.text), 0, "it waits for the run");
+    // The run ends: the agent has it, and the queue no longer lists it.
+    two.owner.agents.go("turn-go");
+    await reached(two.owner.agents, queued.text, "The queued message never reached the agent after the run.");
+    await nextFrame(frames, frame => Array.isArray(frame.items) && !frame.items.some(item => item.id === queued.id),
+      "The queue still listed the message the agent had.");
+  } finally {
+    line.close();
+  }
 });
