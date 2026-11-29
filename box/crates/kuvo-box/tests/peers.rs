@@ -908,8 +908,11 @@ async fn computers_show_only_valid_facts_from_the_latest_announcement() {
                 assert_eq!(row["system"], "Ubuntu 24.04.1 LTS");
                 assert_eq!(row["working"], 2);
                 assert_eq!(row["agents"], json!({"state":"down","why":"outdated"}));
+                // (A computer that says it serves only the setup's lists is older than this app;
+                // this one, serving what its kuvo/info says, isn't.)
                 assert_eq!(row["compatibility"]["state"], "held");
                 assert!(row["compatibility"]["missing"].as_array().unwrap().contains(&json!("messages.send")));
+                assert_eq!(state["computers"][0]["compatibility"], json!({"state": "open"}));
                 break;
             }
         }

@@ -227,10 +227,13 @@ impl<'a> Counts<'a> {
             ),
             Some(Phase::Switching) => {
                 let remaining = total - self.done;
-                let detail = one_version(&self.still).map_or_else(
-                    || format!("{remaining} still to switch."),
-                    |current| format!("{remaining} still on {current}."),
-                );
+                // (Not "still on" the version they're switching to: those run another build of it.)
+                let detail = one_version(&self.still)
+                    .filter(|current| *current != version)
+                    .map_or_else(
+                        || format!("{remaining} still to switch."),
+                        |current| format!("{remaining} still on {current}."),
+                    );
                 (
                     format!("Switching to {version} · {} of {total} done", self.done),
                     Some(detail),

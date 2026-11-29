@@ -1664,6 +1664,70 @@ test("an agent records work edits and only restores agent deletions", { timeout:
   assert.match(unauthorized.text, /^The user deleted .*: only they bring it back\. Ask them if it's still needed\.$/);
 });
 
+// 11-29: the tools couldn't make a sub-item or set any link the app sets.
+test("an agent makes a sub-item, and sets and takes away each link the app sets", { timeout: 45000, skip: boxBinary().typescript && "The TypeScript box is frozen: its tools set no links." }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const lab = await computer("Lab");
+  const session = { id: "ses_QueueLinker", title: "Linker", time: { created: 1, updated: 2 } };
+  seedSessions(lab, session);
+  const ask = lab.connect(await lab.start().ready());
+  const app = { "x-kuvo-from": "app" };
+  const add = async (title) => {
+    const added = await ask("POST", "kuvo/work-queue/items", { operation: `link-${title.length}`, title }, app);
+    assert.equal(added.status, 200, added.text);
+    return added.json.item.id;
+  };
+  const parent = await add("Ship the release");
+  const other = await add("Write the notes");
+  const tool = async (name, args) => {
+    await lab.agents.holdTurn(session.id, { name, args });
+    const answer = await ask("POST", "kuvo/work-queue/tools", { name, session: session.id, arguments: args });
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json;
+  };
+  const whole = async (item) => (await ask("GET", "kuvo/work-queue/items/" + item)).json.item;
+  const linkTo = async (item, to) => (await whole(item)).itemRelations?.find((link) => link.id === to)?.kind;
+  const agent = { session: session.id, name: session.title };
+
+  const child = await tool("queue_add", { title: "Build the installer", parent });
+  assert.equal(child.isError, false, child.text);
+  assert.match(child.text, /^Added .* It's a sub-item of .*Ship the release.* now\.$/);
+  const row = async (title) => (await ask("GET", "kuvo/work-queue?owner=all")).json.items.find((item) => item.title === title);
+  const id = (await row("Build the installer")).id;
+  assert.equal((await row("Build the installer")).parent, parent);
+  assert.deepEqual((await row("Ship the release")).subItems, { done: 0, all: 1 });
+  assert.equal(await linkTo(id, parent), "sub-of");
+  assert.equal(await linkTo(parent, id), "parent-of");
+  assert.deepEqual((await whole(id)).events.find((event) => event.kind === "related")?.by, agent);
+
+  for (const kind of ["related", "blocks", "blocked-by", "duplicate-of", "parent-of"]) {
+    const set = await tool("queue_update", { item: id, relate: [{ item: other, kind }] });
+    assert.equal(set.isError, false, set.text);
+    assert.equal(await linkTo(id, other), kind);
+  }
+  const again = await tool("queue_update", { item: id, relate: [{ item: other, kind: "parent-of" }] });
+  assert.match(again.text, /is linked so already\.$/);
+  const both = await tool("queue_update", { item: id, priority: "high", unrelate: [other] });
+  assert.equal(both.isError, false, both.text);
+  assert.match(both.text, /It's no longer linked to .*Write the notes.* now\.$/);
+  assert.equal(await linkTo(id, other), undefined);
+  assert.equal((await whole(id)).priority, "high");
+
+  const wrong = await tool("queue_update", { item: id, relate: [{ item: other, kind: "next-to" }] });
+  assert.equal(wrong.isError, true, wrong.text);
+  assert.match(wrong.text, /related, blocks, blocked-by, duplicate-of, sub-of, parent-of/);
+  const loop = await tool("queue_update", { item: parent, parent: id });
+  assert.equal(loop.isError, true, loop.text);
+  assert.match(loop.text, /sub-item of itself/);
+
+  const off = await tool("queue_update", { item: id, parent: null });
+  assert.equal(off.isError, false, off.text);
+  assert.equal((await row("Build the installer")).parent, undefined);
+  assert.equal((await whole(id)).events.at(-1).kind, "unrelated");
+  const shown = await tool("queue_add", { title: "Check the signing", relate: [{ item: parent, kind: "blocks" }] });
+  assert.match(shown.text, /It's blocking .*Ship the release.* now\.$/);
+});
+
 test("an agent hands an item to another conversation on the same computer", { timeout: 45000 }, async t => {
   const { computer } = await bench(t, { agents: true });
   const lab = await computer("Lab");

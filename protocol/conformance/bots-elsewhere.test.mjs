@@ -16,13 +16,16 @@ const skip = !other ? "no other box (KUVO_LEAD_BIN)" : other.typescript && proce
 
 const session = (id) => `ses_${id.replace(/_/g, "")}`;
 
-function bot({ home, engine }, id, name, look, job) {
+function bot({ home, engine, agents }, id, name, look, job) {
   const folder = path.join(home, "bots", id);
   const at = "2026-10-01T09:00:00Z";
   write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id, name, job, look, created: at, updated: at }));
   write(path.join(folder, "session"), session(id));
   write(path.join(folder, "MEMORY.md"), `# ${name}'s memory\n`);
-  engine.sessions.push(sessionOf({ id: session(id), title: name, directory: folder }));
+  // (Its conversation where that computer keeps conversations: the Rust box's coding agents, the
+  // reference's engine.)
+  if (agents) agents.seed(session(id), { title: name, directory: folder });
+  else engine.sessions.push(sessionOf({ id: session(id), title: name, directory: folder }));
 }
 
 const elsewhere = async (ask) => {
@@ -39,7 +42,7 @@ const listedBy = async (ask, id, whose) => {
 };
 
 test("each computer lists the bots the other told it of, with their look, job and what deleting one there takes; one that lives here is its own", { timeout: 180000, skip }, async t => {
-  const { computer, leases } = await bench(t);
+  const { computer, leases } = await bench(t, { agents: true });
   const studio = await computer("Studio", other);
   const lab = await computer("Lab");
   const far = { color: "sky", shape: "gem", face: "wink" };

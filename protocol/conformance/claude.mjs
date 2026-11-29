@@ -8,7 +8,7 @@ import { standInClaude } from "../../box/bridge-tests/claude-stand-in.js";
 import assert from "node:assert/strict";
 import {
   boxBinary, boxCommand, isolatedEnv, launch, localRelay, privateHome, readJSON, request, scratch,
-  startBox, typescriptRuntime, until, write,
+  releasedStart, startBox, typescriptRuntime, until, write,
 } from "./adapter.mjs";
 
 export const headers = { "x-kuvo-from": "app" };
@@ -162,7 +162,16 @@ export async function settingsEngine(home) {
       try { settings = readJSON(path.join(home, "box", "opencode.json")); } catch {}
       // The real engine always lists its built-in agents, even with no custom roles.
       // An empty list means the folder has not loaded yet, not that its roles were removed.
-      const listed = Object.entries({ build: { mode: "primary", permissions: [] }, plan: { mode: "primary", permissions: [] }, ...settings.agents }).map(([id, entry]) => {
+      // They come with the engine's own rules: reading a .env file asks, and so does working
+      // outside the project (Kuvo's plugin), as a real engine says them.
+      const own = [
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "read", resource: "*.env", effect: "ask" },
+        { action: "read", resource: "*.env.*", effect: "ask" },
+        { action: "read", resource: "*.env.example", effect: "allow" },
+        { action: "external_directory", resource: "*", effect: "ask" },
+      ];
+      const listed = Object.entries({ build: { mode: "primary", permissions: own }, plan: { mode: "primary", permissions: own }, ...settings.agents }).map(([id, entry]) => {
         const model = typeof entry.model === "string" && entry.model.includes("/") ? {
           providerID: entry.model.slice(0, entry.model.indexOf("/")), id: entry.model.slice(entry.model.indexOf("/") + 1),
         } : entry.model;
@@ -195,9 +204,11 @@ export async function scriptedClaude(fixture = {}) {
   const home = path.join(root, "box");
   const relay = await localRelay();
   privateHome(home);
-  const { env: given = {}, ...standIn } = fixture;
-  // (`env`: what the resident is started with besides, as a released launcher sets it.)
-  const env = { ...claudeEnvironment(binary, home, isolatedEnv(root), { turns: true, ...standIn }), KUVO_SANDBOX: "off", ...given };
+  const { env: given = {}, released = false, ...standIn } = fixture;
+  // (`env`: what the resident is started with besides, as a released launcher sets it;
+  // `released`: as a released box's start runs it, whole.)
+  const plain = { ...claudeEnvironment(binary, home, isolatedEnv(root), { turns: true, ...standIn }), KUVO_SANDBOX: "off", ...given };
+  const env = released ? releasedStart(home, plain) : plain;
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, "box", "opencode.json"), "{}\n");
   const engine = binary.typescript ? await settingsEngine(home) : undefined;

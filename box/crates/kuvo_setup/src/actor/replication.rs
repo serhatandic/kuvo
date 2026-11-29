@@ -549,8 +549,10 @@ impl Owner {
                 .chain(document::cached(&self.link, Kind::SetupShared))
                 .filter(|doc| document::missing(given, doc))
                 .filter(|doc| {
-                    (doc.body["replica"].get("setupAnalytics").is_none() || self.knows_analytics(&peer.key))
-                        && (doc.body["replica"].get("setupInstructions").is_none() || self.knows_feature(&peer.key, super::instructions::FEATURE))
+                    // (Only the setup's shared document carries a replica: the others have none.)
+                    let carries = |value: &str| doc.body.get("replica").and_then(|replica| replica.get(value)).is_some();
+                    (!carries("setupAnalytics") || self.knows_analytics(&peer.key))
+                        && (!carries("setupInstructions") || self.knows_feature(&peer.key, super::instructions::FEATURE))
                 })
             {
                 self.send_doc(&peer, doc.envelope).await;

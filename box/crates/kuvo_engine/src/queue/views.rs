@@ -24,6 +24,8 @@ struct Book {
 struct Remembered {
     used: u64,
     read: u64,
+    /// The queues' change its read under way started after (`Queues::notify`).
+    since: u64,
     items: Reply,
     pending: Option<Reading>,
 }
@@ -56,15 +58,19 @@ impl Views {
         };
         let mut sample = Sample::default();
         let mut start = None;
+        let revision = *engine.queues.changes.borrow();
         self.0.send_modify(|book| {
             book.clock = book.clock.wrapping_add(1);
             let age = book.clock;
             let entry = book.sessions.entry(session.to_owned()).or_default();
             entry.used = age;
             sample.items.clone_from(&entry.items);
-            if entry.pending.is_none() {
+            // (A read under way is shared, unless the queue changed since it started: one that
+            // came as the agent took a message would say what was before, and nothing follows it.)
+            if entry.pending.is_none() || entry.since != revision {
                 let (send, receive) = oneshot::channel::<Reply>();
                 entry.read = age;
+                entry.since = revision;
                 entry.pending = Some(async move { receive.await.ok().flatten() }.boxed().shared());
                 start = Some((send, age));
             }
