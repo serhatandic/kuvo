@@ -1010,23 +1010,23 @@ pub(crate) async fn readiness(engine: &Engine, lease: Option<&Lease>, session: &
     Some(answer)
 }
 
-/// A coding agent's conversation on one of OpenCode's models: what its model needs, as OpenCode
-/// lists it (live where it runs, else its kept list); `Some(None)` for one on a coding agent's own
-/// model (its agent answers for it); `None` where it isn't a coding agent's conversation.
+/// What a coding agent's conversation's model is and needs: on one of the agents' own models, as
+/// they list it; on one of OpenCode's, as OpenCode lists it (live where it runs, else its kept
+/// list). `Some(None)` where that can't be said now; `None` where it isn't a coding agent's
+/// conversation.
 pub(crate) async fn agent_readiness(engine: &Engine, id: &str) -> Option<Option<Value>> {
     let (_, header) = engine.agent_session(id).await.ok()??;
     let model = header
         .get("model")
         .and_then(|model| serde_json::from_value::<ModelRef>(model.clone()).ok());
-    let theirs = match (&model, &engine.agent_models) {
-        (Some(model), Some(source)) => source
-            .catalog(false)
-            .await
-            .is_ok_and(|catalog| catalog.has_account(&model.provider)),
-        _ => false,
-    };
-    if theirs || model.is_none() {
+    let Some(model) = model else {
         return Some(None);
+    };
+    if agent_provider(&model.provider) {
+        let Some(source) = &engine.agent_models else {
+            return Some(None);
+        };
+        return Some(source.catalog(false).await.ok().and_then(|catalog| catalog.readiness(&model)));
     }
     let session: Session = serde_json::from_value(Value::Object(header)).ok()?;
     let lease = engine.opencode(Demand::Passive).await;

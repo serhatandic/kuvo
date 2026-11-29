@@ -2734,9 +2734,10 @@ impl StandIn {
             }
             ("GET", ["kuvo", "sessions", session, "delivery"]) if state.delivery_enabled => {
                 let computer = query(path, "computer").map(decoded).unwrap_or_else(|| "here".into());
-                let items: Vec<_> = state.delivery_waiting.iter().filter(|(key, target, _)| key == &computer && target.as_str() == *session)
-                    .map(|(_, _, draft)| json!({ "id": draft["id"], "words": draft["text"], "on": "box", "delivery": "queue", "held": false }))
-                    .collect();
+                // The owner's queue (while it answers), then what still waits here for it.
+                let mut items: Vec<Value> = state.peers.get(&computer).filter(|peer| !peer.state().down).map(|peer| peer.queue_of(session)).unwrap_or_default();
+                items.extend(state.delivery_waiting.iter().filter(|(key, target, draft)| key == &computer && target.as_str() == *session && !items.iter().any(|item| item["id"] == draft["id"]))
+                    .map(|(_, _, draft)| json!({ "id": draft["id"], "words": draft["text"], "on": "box", "delivery": "queue", "held": false })).collect::<Vec<_>>());
                 let line = state.peers.get(&computer).and_then(|peer| {
                     let peer = peer.state();
                     (peer.down && !items.is_empty()).then(|| format!("{} isn’t answering · your messages will go when it’s back", peer.name()))
