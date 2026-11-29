@@ -74,6 +74,9 @@ fn a_pictures_name_is_a_chip_one_backspace_takes_with_its_picture(cx: &mut TestA
     cx.simulate_keystrokes("right backspace");
     assert_eq!(written(&composer, cx), (" what's here? [Image 1] ".to_owned(), 0..0), "the chip gone whole, the other renamed, the caret where it was");
     assert_eq!(composer.read_with(cx, |composer, _| composer.attached().to_vec()), [shelf.clone()], "its picture went with it");
+    // (Not undone: the name would come back for a picture that's gone.)
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(written(&composer, cx).0, " what's here? [Image 1] ");
 
     // So does one at the end, by Backspace from after it.
     cx.simulate_keystrokes("cmd-down backspace backspace");

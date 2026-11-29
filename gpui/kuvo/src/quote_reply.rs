@@ -20,7 +20,7 @@ use crate::composer::Composer;
 pub type OnBar<V> = Rc<dyn Fn(&mut V, &mut Window, &mut Context<V>)>;
 
 /// A transcript's quoting: where the reply box was last placed (it stays there while its
-/// selection's end is scrolled out of view), and whether one's open.
+/// selection's end is scrolled out of view).
 #[derive(Default)]
 pub struct Quoting {
     reply_at: Option<Bounds<Pixels>>,
@@ -90,8 +90,9 @@ impl Quoting {
         Some(Popover::from_area("selection-card-motion", area, Placement::above(), card).into_any_element())
     }
 
-    /// The reply box under a quoted selection, while one's being written. A press outside it or
-    /// Escape lets it go; added or let go, the selection goes with it.
+    /// The reply box under a quoted selection, while one's being written. Escape lets it go, and
+    /// so does a press outside it while nothing's written in it (what's written isn't lost to a
+    /// stray click); added or let go, the selection goes with it.
     pub fn reply_box(&mut self, selection: &SelectionState, composer: &Entity<Composer>, cx: &mut App) -> Option<AnyElement> {
         let inside = composer.update(cx, |composer, cx| composer.reply_box(cx));
         let Some(inside) = inside else {
@@ -116,7 +117,12 @@ impl Quoting {
             .border_color(c.border)
             .shadow(theme.elevated_shadow())
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down_out(move |_, _, cx| composer.update(cx, |composer, cx| composer.cancel_reply(cx)))
+            .on_mouse_down_out(move |_, _, cx| {
+                let written = composer.read(cx).reply_field().is_some_and(|field| !field.read(cx).text().trim().is_empty()) || !composer.read(cx).reply_attached().is_empty();
+                if !written {
+                    composer.update(cx, |composer, cx| composer.cancel_reply(cx));
+                }
+            })
             .child(inside);
         Some(Popover::from_area("quote-reply-motion", area, Placement::below(), card).into_any_element())
     }
