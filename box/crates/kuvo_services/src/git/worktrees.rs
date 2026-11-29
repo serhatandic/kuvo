@@ -507,7 +507,7 @@ impl Owner {
             }
             let here: Vec<_> = rows.iter().filter(|row| tree.contains(row)).collect();
             let mut view = json!({"path":tree.root,"folder":tree.folder(),"project":tree.project,"projectName":tree.project.file_name().unwrap_or_default().to_string_lossy(),
-                "branch":tree.branch,"sessions":here.len(),"working":here.iter().any(|row| row.running)});
+                "branch":tree.branch,"sessions":here.len(),"archived":here.iter().filter(|row| row.archived).count(),"working":here.iter().any(|row| row.running)});
             if let Some(base) = &tree.base {
                 view["base"] = json!(base);
             }

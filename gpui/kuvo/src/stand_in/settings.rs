@@ -128,6 +128,7 @@ pub fn described_pages(measuring: bool) -> Vec<(Value, Value)> {
             { "id": "projects-folder", "title": "New projects folder", "line": "Where projects your bots make go. A bot asks you first, and Kuvo never deletes them.", "kind": "folder", "value": "/Users/sam/Projects", "placeholder": "None", "folder": folder_words("None", "Choose where new projects go. Each one is a folder in it."), "can": true },
         ] },
         { "id": "session-worktrees", "title": "Sessions’ Worktrees", "note": "Removing one deletes its folder and anything in it that isn’t committed. Its branch stays if it isn’t merged yet.", "rows": [
+            { "id": "unused-worktrees", "title": "1 unused worktree", "line": "Unused: Git sees nothing in it that isn’t committed, and its sessions are archived.", "kind": "actions", "value": [], "actions": [{ "id": "remove-unused", "title": "Remove Unused Worktrees…", "style": "destructive", "can": true, "confirm": { "title": "Remove 1 unused worktree?", "body": "Their folders are deleted. Git sees nothing in them that isn’t committed. Their branches and archived sessions stay.", "button": "Remove" } }] },
             { "id": "worktrees", "title": "Sessions’ Worktrees", "kind": "list", "empty": "None yet. Choose Worktree in a new session’s composer to give it one.", "items": [tree("kuvo/settings-look", "kuvo-ai", 2), tree("kuvo/fix-sync", "api", 1), tree("kuvo/onboarding", "kuvo-web", 1)] },
         ] },
     ] });
