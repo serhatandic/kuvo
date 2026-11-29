@@ -126,6 +126,10 @@ test("Claude Code: letters and messages for the next step reach the same running
   assert.equal(heard("Now letter")[0].pid, heard("First task")[0].pid);
   assert.equal(heard("Next step message")[0].pid, heard("First task")[0].pid);
   assert.equal((await claude.rows(target)).filter(row => row.type === "idle").length, 0);
+  // Taken into the turn, neither still waits in the queue the app draws (Work Queue #980).
+  const queue = await request(claude.listener, "GET", `kuvo/sessions/${target}/queue?items=1`, undefined, headers);
+  assert.equal(queue.status, 200, queue.text);
+  assert.deepEqual(queue.json.items ?? [], [], queue.text);
   claude.go("end");
   await claude.idles(target);
 });
