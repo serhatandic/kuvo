@@ -292,6 +292,70 @@ mod notice_and_peer_tests {
         assert_eq!(rows[0]["title"], "Codex", "{answer}");
         assert_eq!(answer["data"]["rail"][0]["title"], "Codex", "{answer}");
     }
+    /// Two Claude accounts: this computer's own (Max), and one signed in only on mini-local (Pro).
+    /// Seen from this computer, both join Claude's one circle (counting 2), the second named by the
+    /// computer it's on (#5154: the MacBook showed only its own).
+    #[tokio::test]
+    pub(super) async fn an_account_signed_in_only_on_another_computer_joins_its_agents_circle() {
+        use crate::usage::plan_facts::Facts;
+        let home = tempfile::tempdir().unwrap();
+        let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+            .await
+            .unwrap()
+            .start(None)
+            .unwrap();
+        let service = Service::new(
+            home.path().to_owned(),
+            settings::Service::new(home.path().to_owned(), setup.handle()),
+            Default::default(),
+            "MacBook".into(),
+            "fixture-local".into(),
+        );
+        let at = now();
+        let max = account();
+        service.observe(max.clone(), vec![weekly(at, 0.08)], at).unwrap();
+        service.peer_roster(&BTreeMap::from([("peer".into(), "mini-local".into())]), None, at);
+        let mail = |provider: &str, identity: &str, used: f64| AccountMail {
+            provider: provider.into(),
+            service: Provider::Claude,
+            account: Some("default".into()),
+            agent: Some(Provider::Claude),
+            identity: Some(identity.into()),
+            label: None,
+            facts: Facts { checked: Some(at), ..Default::default() },
+            windows: vec![weekly(at, used)],
+            notices: vec![],
+            notice_state: BTreeMap::new(),
+            agents_reset: false,
+        };
+        let shared = Reading {
+            at,
+            accounts: vec![
+                mail("claude-code", max.identity.as_deref().unwrap(), 0.08),
+                mail("claude-code@dc31da4f", "0123456789abcdef", 0.21),
+            ],
+            ask: false,
+            refresh: vec![],
+            notice_setup: None,
+        };
+        let shared = Reading::from(&shared.wire(), at, None).unwrap();
+        service.take_peer("peer", "mini-local", shared, at);
+        let answer = service.answer(at);
+        let rail = answer["data"]["rail"].as_array().unwrap();
+        assert_eq!(rail.len(), 1, "{answer}");
+        assert_eq!(rail[0]["key"], "claude", "{answer}");
+        assert_eq!(rail[0]["count"], 2, "both accounts in Claude's circle: {answer}");
+        let names = rail[0]["strip"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|mark| mark["name"].as_str().unwrap().to_owned())
+            .collect::<BTreeSet<_>>();
+        assert!(
+            names.iter().any(|name| name.contains("mini-local")),
+            "the account held elsewhere names its computer: {names:?}"
+        );
+    }
     /// One Codex account, read on three computers: one of them through an earlier sign-in still
     /// on the week before a reset was used (99% used), the others on the current week (41%). The
     /// circle shows the current week whichever reading came first, and stays there.
