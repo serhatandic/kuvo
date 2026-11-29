@@ -101,6 +101,30 @@ test("a conversation on its agent's own model: the box says its model, name and 
     assert.deepEqual(await said("high"), { model: picked, name: "GPT Test", runs: true });
   }));
 
+test("a coding agent's subagent runs on what its agent gives it: the model it ran on, else the one asked for, else its own, with none to choose", { skip, timeout: 60000 }, () =>
+  withCodex((codex) => {
+    codex.seed("ses_parent");
+    const child = (id, kuvo) => {
+      codex.seed(id, kuvo ? { metadata: { kuvo } } : undefined);
+      const file = path.join(codex.home, "agents/sessions", id, "session.json");
+      write(file, JSON.stringify({ ...readJSON(file), parentID: "ses_parent" }));
+    };
+    child("ses_ran", { ranOn: " claude-haiku-5-5 ", requestedModel: "gpt-test" });
+    child("ses_asked", { requestedModel: "claude-sonnet-5-5" });
+    child("ses_plain");
+  }, async (codex, ask) => {
+    const answer = await until(async () => {
+      const answer = await ask("GET", "kuvo/sessions/models?sessions=ses_ran,ses_asked,ses_plain");
+      assert.equal(answer.status, 200, answer.text);
+      return answer.json.sessions.ses_plain && answer.json.sessions;
+    }, "The subagents' models were never said.", 20000, 200);
+    assert.deepEqual(answer, {
+      ses_ran: { model: { providerID: provider, id: "claude-haiku-5-5" }, name: "Haiku 5.5", runs: true, fixed: true },
+      ses_asked: { model: { providerID: provider, id: "claude-sonnet-5-5" }, name: "Sonnet 5.5 (requested)", runs: true, fixed: true },
+      ses_plain: { model: { providerID: provider, id: "gpt-test" }, name: "GPT Test", runs: true, fixed: true },
+    });
+  }));
+
 test("a conversation's changes reach a client following the agents' feed on the line: its model, its mode, and an approval asked and answered", { skip, timeout: 60000 }, () =>
   withCodex((codex) => {
     codex.seed("ses_told", { permissions: askFirst });
