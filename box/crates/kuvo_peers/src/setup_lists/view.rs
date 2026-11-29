@@ -388,13 +388,9 @@ impl View {
                 crate::owner_read::FEATURE,
             ]);
         }
-        if self
-            .local_lists
-            .as_ref()
-            .is_some_and(|lists| lists.bots.is_some())
-        {
-            features.push(lists::BOT_FEATURE);
-        }
+        // (Its lists carry its bots, read or not yet: a computer told otherwise sends its own
+        // without theirs, and this one's copy of them loses them.)
+        features.push(lists::BOT_FEATURE);
         features
     }
 
