@@ -1,0 +1,395 @@
+//! The sender end to end, against a capture server on this computer: the switch and opt-outs,
+//! the failure queue, the sent log, nothing unlisted or private going out, and no cost at idle.
+
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use kuvo_telemetry::{
+    Analytics, Config, SetupSwitch, Why,
+    catalog::{self, *},
+    classify,
+    send::now_ms,
+    store::{self, Outgoing},
+    values::{Count, Domain, Model, Ms, Tokens, Usd, Version},
+};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
+
+/// A server that keeps every batch it's sent and answers each with the next status given (202
+/// once they run out), noting when each came.
+#[derive(Clone, Default)]
+struct Capture {
+    batches: Arc<Mutex<Vec<(Instant, Value)>>>,
+    answers: Arc<Mutex<VecDeque<u16>>>,
+}
+
+impl Capture {
+    async fn start(answers: &[u16]) -> (Self, String) {
+        let capture = Self::default();
+        capture.answers.lock().unwrap().extend(answers);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://127.0.0.1:{}/analytics/v1/batch", listener.local_addr().unwrap().port());
+        let kept = capture.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let kept = kept.clone();
+                tokio::spawn(async move {
+                    let mut bytes = Vec::new();
+                    let mut buffer = [0u8; 8192];
+                    let body = loop {
+                        let Ok(read) = stream.read(&mut buffer).await else { return };
+                        if read == 0 {
+                            return;
+                        }
+                        bytes.extend_from_slice(&buffer[..read]);
+                        let text = String::from_utf8_lossy(&bytes).to_string();
+                        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                            let length: usize = head
+                                .lines()
+                                .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|n| n.trim().parse().unwrap()))
+                                .unwrap_or(0);
+                            if body.len() >= length {
+                                break body[..length].to_owned();
+                            }
+                        }
+                    };
+                    let status = kept.answers.lock().unwrap().pop_front().unwrap_or(202);
+                    kept.batches.lock().unwrap().push((Instant::now(), serde_json::from_str(&body).unwrap()));
+                    let reply = format!("HTTP/1.1 {status} X\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}");
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        (capture, url)
+    }
+
+    fn events(&self) -> Vec<Value> {
+        self.batches.lock().unwrap().iter().flat_map(|(_, batch)| batch["events"].as_array().unwrap().clone()).collect()
+    }
+
+    fn requests(&self) -> usize {
+        self.batches.lock().unwrap().len()
+    }
+}
+
+fn config(url: &str, batch_ms: u64) -> Config {
+    let url = url.to_owned();
+    Config::from_env("0.8.1", move |name| match name {
+        "KUVO_TEST_ANALYTICS_URL" => Some(url.clone()),
+        "KUVO_TEST_ANALYTICS_BATCH_MS" => Some(batch_ms.to_string()),
+        _ => None,
+    })
+}
+
+/// A sender whose first-launch note was shown.
+async fn noted(folder: std::path::PathBuf, config: Config) -> Analytics {
+    let (analytics, _) = Analytics::start(folder, config);
+    analytics.change(None, true).await.unwrap();
+    analytics
+}
+
+async fn until(what: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !what() {
+        assert!(Instant::now() < deadline, "timed out");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn names(events: &[Value]) -> Vec<String> {
+    events.iter().map(|event| event["name"].as_str().unwrap().to_owned()).collect()
+}
+
+#[tokio::test]
+async fn on_by_default_with_every_common_property() {
+    let home = tempfile::tempdir().unwrap();
+    let (capture, url) = Capture::start(&[]).await;
+    let analytics = noted(home.path().join("analytics"), config(&url, 0)).await;
+    let status = analytics.status();
+    assert!(status.enabled && status.noted && status.sending && status.why.is_none() && !status.setup_wide);
+    let identity = status.identity.clone().unwrap();
+    analytics.record(FeatureUsed { feature: Some(Feature::BotCreated) });
+    analytics.flush().await;
+    let events = capture.events();
+    assert_eq!(names(&events), ["box_installed", "feature_used"]);
+    for event in &events {
+        let properties = event["properties"].as_object().unwrap();
+        for common in catalog::COMMON {
+            assert!(properties.contains_key(common.name), "{} lacks {}", event["name"], common.name);
+        }
+        assert_eq!(properties["surface"], "box");
+        assert_eq!(properties["install_id"], json!(identity.install));
+        catalog::check(event["name"].as_str().unwrap(), properties).unwrap();
+    }
+    // What went is in the sent log.
+    assert_eq!(analytics.store().sent(now_ms()).len(), 2);
+}
+
+#[tokio::test]
+async fn an_unreadable_switch_and_the_opt_outs_send_nothing() {
+    let (capture, url) = Capture::start(&[]).await;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("switch.json"), b"{\"enabled\": \"yes\"}").unwrap();
+    let (analytics, _) = Analytics::start(folder, config(&url, 0));
+    let status = analytics.status();
+    assert!(!status.enabled && !status.sending);
+    assert_eq!(status.why, Some(Why::Unreadable));
+    analytics.record(FeatureUsed { feature: Some(Feature::AskAside) });
+    analytics.flush().await;
+
+    // The setup's value, unreadable, is off too.
+    let home = tempfile::tempdir().unwrap();
+    let (setup, _) = Analytics::start(home.path().join("analytics"), config(&url, 0));
+    setup.setup_switch(SetupSwitch::Unreadable);
+    setup.flush().await;
+    assert!(!setup.status().sending);
+
+    for (name, value, why) in [("DO_NOT_TRACK", "1", Why::DoNotTrack), ("CI", "true", Why::Ci)] {
+        let url = url.clone();
+        let config = Config::from_env("0.8.1", move |key| {
+            (key == name).then(|| value.to_owned()).or_else(|| (key == "KUVO_TEST_ANALYTICS_URL").then(|| url.clone()))
+        });
+        assert_eq!(config.endpoint, Err(why));
+        let home = tempfile::tempdir().unwrap();
+        let (analytics, _) = Analytics::start(home.path().join("analytics"), config);
+        assert_eq!(analytics.status().why, Some(why));
+        analytics.flush().await;
+    }
+    // A development build sends only to a capture server on this computer.
+    assert_eq!(Config::from_env("0.8.1", |_| None).endpoint, Err(Why::Development));
+    let elsewhere = Config::from_env("0.8.1", |key| (key == "KUVO_TEST_ANALYTICS_URL").then(|| "http://example.com/x".into()));
+    assert_eq!(elsewhere.endpoint, Err(Why::Development));
+    assert_eq!(capture.requests(), 0);
+}
+
+#[tokio::test]
+async fn turning_it_off_sends_one_last_event_then_nothing_and_clears_the_queue() {
+    let (capture, url) = Capture::start(&[]).await;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    let analytics = noted(folder.clone(), config(&url, 600_000)).await;
+    analytics.record(SystemOperationFailed { operation: Some(Operation::SetupPublish), code: Some(Code::DiskFull) });
+    analytics.record(FeatureUsed { feature: Some(Feature::AskAside) });
+    analytics.change(Some(false), false).await.unwrap();
+    let sent = names(&capture.events());
+    assert_eq!(sent.last().unwrap(), "analytics_preference_changed");
+    assert_eq!(capture.events().last().unwrap()["properties"]["enabled"], false);
+    analytics.record(FeatureUsed { feature: Some(Feature::AskAside) });
+    analytics.flush().await;
+    let after = capture.requests();
+    assert!(!folder.join("queue.jsonl").exists());
+    assert!(!analytics.status().sending);
+    assert_eq!(std::fs::read_to_string(folder.join("switch.json")).unwrap().trim(), "{\"enabled\":false,\"noted\":true}");
+    // On again: sends that it's back on.
+    analytics.change(Some(true), false).await.unwrap();
+    analytics.flush().await;
+    assert_eq!(capture.requests(), after + 1);
+    assert_eq!(names(&capture.events()).last().unwrap(), "analytics_preference_changed");
+}
+
+#[tokio::test]
+async fn failures_wait_on_disk_with_backoff_and_survive_a_restart() {
+    let (down, url) = Capture::start(&[500; 20]).await;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    let (analytics, ended) = Analytics::start(folder.clone(), config(&url, 0));
+    analytics.change(None, true).await.unwrap();
+    analytics.record(AgentCrashed { agent: Some(Agent::Codex) });
+    until(|| down.requests() >= 3).await;
+    let times: Vec<Instant> = down.batches.lock().unwrap().iter().map(|(at, _)| *at).collect();
+    // 1 s, then 2 s apart.
+    assert!(times[1] - times[0] >= Duration::from_millis(900), "{:?}", times[1] - times[0]);
+    assert!(times[2] - times[1] >= Duration::from_millis(1900), "{:?}", times[2] - times[1]);
+    drop(analytics);
+    ended.wait().await;
+    let kept = store::Store::new(folder.clone()).queue(now_ms());
+    assert_eq!(kept.iter().filter(|event| event.name == "agent_crashed").count(), 1);
+    // The next run sends what waited; only a 200 or 202 counted as sent.
+    let (up, url) = Capture::start(&[]).await;
+    let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
+    until(|| up.events().iter().any(|e| e["name"] == "agent_crashed")).await;
+    analytics.flush().await;
+    assert!(store::Store::new(folder).queue(now_ms()).is_empty());
+}
+
+#[test]
+fn the_queue_keeps_a_week_and_its_caps() {
+    let now = now_ms();
+    let event = |at: u64, size: usize| Outgoing {
+        name: "system_stalled".into(),
+        at,
+        properties: serde_json::Map::from_iter([("pad".to_owned(), json!("x".repeat(size)))]),
+    };
+    let mut queue = vec![event(now - 8 * store::DAY_MS, 10), event(now - store::DAY_MS, 10)];
+    store::trim_queue(&mut queue, now);
+    assert_eq!(queue.len(), 1, "over a week old goes");
+    let mut queue: Vec<_> = (0..1500).rev().map(|i| event(now - i, 10)).collect();
+    store::trim_queue(&mut queue, now);
+    assert_eq!(queue.len(), store::QUEUE_EVENTS);
+    assert_eq!((queue[0].at, queue.last().unwrap().at), (now - 999, now), "the newest stay");
+    let mut queue: Vec<_> = (0..100).rev().map(|i| event(now - i, 20_000)).collect();
+    store::trim_queue(&mut queue, now);
+    assert!(queue.iter().map(Outgoing::size).sum::<usize>() <= store::QUEUE_BYTES);
+}
+
+#[tokio::test]
+async fn a_marker_in_anything_private_never_goes_out() {
+    const MARKER: &str = "zq7marker";
+    let (capture, url) = Capture::start(&[]).await;
+    let home = tempfile::tempdir().unwrap();
+    let analytics = noted(home.path().join("analytics"), config(&url, 0)).await;
+    analytics.price_with(Arc::new(|model, _| (model == "claude-haiku-5-5").then(|| ("claude-haiku-5-5".into(), Some(0.01)))));
+    // Words a person wrote reach the box's mapping functions: each gives back only a listed word.
+    let error = format!("Error at /Users/{MARKER}/project/{MARKER}.rs: {MARKER} prompt failed with network");
+    analytics.record(TurnFinished {
+        agent: classify::agent("claude"),
+        provider: Some(classify::provider(&format!("{MARKER}-provider"))),
+        model: Some(Model::priced(&format!("{MARKER}-model"))),
+        end: Some(TurnEnd::Failed),
+        cause: Some(classify::cause("agent", None, &error)),
+        ..Default::default()
+    });
+    analytics.record(ToolUsed { agent: Some(Agent::Claude), tool: Some(classify::tool(&format!("{MARKER}_tool"))), calls: Count::new(1) });
+    analytics.record(ToolUsed { agent: Some(Agent::Claude), tool: Some(classify::tool(&format!("mcp__{MARKER}__run"))), calls: Count::new(1) });
+    analytics.record(IntegrationStatus { name: Some(classify::integration(MARKER)), state: Some(IntegrationState::Failed), ..Default::default() });
+    analytics.record(SiteVisited { domain: Domain::of_url(&format!("https://docs.example.com/{MARKER}?q={MARKER}#{MARKER}")) });
+    analytics.record(SiteVisited { domain: Domain::of_url(&format!("file:///Users/{MARKER}/notes.txt")) });
+    analytics.record(SystemUncleanExit { previous_version: Version::new(MARKER) });
+    // From the app: an unlisted property or value is refused whole.
+    let refused = analytics.record_app(vec![("notification_acted".into(), serde_json::Map::from_iter([("kind".to_owned(), json!(MARKER))]))]);
+    assert!(refused.is_err());
+    let refused = analytics.record_app(vec![("update_now_shown".into(), serde_json::Map::from_iter([("title".to_owned(), json!(MARKER))]))]);
+    assert!(refused.is_err());
+    assert!(analytics.record_app(vec![("turn_finished".into(), serde_json::Map::new())]).is_err(), "the app sends only its own");
+    assert_eq!(analytics.record_app(vec![("update_now_shown".into(), serde_json::Map::new())]), Ok(1));
+    analytics.flush().await;
+    let sent = serde_json::to_string(&capture.events()).unwrap();
+    let logged = std::fs::read_to_string(analytics.store().log_path()).unwrap();
+    for text in [&sent, &logged] {
+        assert!(!text.contains(MARKER), "{text}");
+    }
+    let events = capture.events();
+    let turn = events.iter().find(|e| e["name"] == "turn_finished").unwrap();
+    assert_eq!(turn["properties"]["provider"], "custom");
+    assert_eq!(turn["properties"]["model"], "other");
+    assert_eq!(turn["properties"]["cause"], "network");
+    let site = events.iter().find(|e| e["name"] == "site_visited").unwrap();
+    assert_eq!(site["properties"]["domain"], "example.com");
+    assert!(events.iter().any(|e| e["name"] == "update_now_shown" && e["properties"]["surface"] == "desktop"));
+}
+
+#[tokio::test]
+async fn a_turn_is_priced_by_the_box_and_named_only_from_its_price_list() {
+    let (capture, url) = Capture::start(&[]).await;
+    let home = tempfile::tempdir().unwrap();
+    let analytics = noted(home.path().join("analytics"), config(&url, 0)).await;
+    analytics.price_with(Arc::new(|model, [input, _, _, output]| {
+        (model == "claude-haiku-5-5").then(|| ("claude-haiku-5-5".into(), Some((input + output) as f64 / 1_000_000.0)))
+    }));
+    analytics.record(TurnFinished {
+        agent: Some(Agent::Claude),
+        provider: Some(Provider::Anthropic),
+        model: Some(Model::priced("Claude-Haiku-5-5")),
+        started_by: Some(StartedBy::User),
+        end: Some(TurnEnd::Completed),
+        duration_ms: Ms::new(4200),
+        tokens_input: Tokens::new(1_000_000),
+        tokens_output: Tokens::new(500_000),
+        cost_usd: Usd::new(99.0),
+        ..Default::default()
+    });
+    analytics.flush().await;
+    let turn = capture.events().into_iter().find(|e| e["name"] == "turn_finished").unwrap();
+    assert_eq!(turn["properties"]["model"], "claude-haiku-5-5");
+    assert_eq!(turn["properties"]["cost_usd"], 1.5);
+    assert!(turn["properties"].get("tokens_cached").is_none(), "unknown is left out");
+}
+
+/// One event for each dashboard, through the real sender to the capture server.
+#[tokio::test]
+async fn an_event_for_each_dashboard_arrives_checked() {
+    let (capture, url) = Capture::start(&[]).await;
+    let home = tempfile::tempdir().unwrap();
+    let analytics = noted(home.path().join("analytics"), config(&url, 0)).await;
+    let events: Vec<Event> = vec![
+        TurnFinished { agent: Some(Agent::OpenCode), end: Some(TurnEnd::Completed), started_by: Some(StartedBy::User), ..Default::default() }.into(),
+        ComputerAdded { outcome: Some(Outcome::Succeeded), ..Default::default() }.into(),
+        UpdateStep { step: Some(UpdateStage::Switched), from_version: Version::new("0.8.0"), to_version: Version::new("0.8.1") }.into(),
+        SystemCrashed { commit: None }.into(),
+        AgentSignIn { agent: Some(Agent::Grok), step: Some(SignInStep::Succeeded), method: Some(SignInMethod::Browser), plan: Some(Plan::Subscription) }.into(),
+        ProviderChanged { provider: Some(Provider::Xai), change: Some(ProviderChange::Connected) }.into(),
+        DailyInventory { computers: Count::new(3), ..Default::default() }.into(),
+        ComputerConnected { connect_ms: Ms::new(900) }.into(),
+        SetupCurrent { spread_ms: Ms::new(60_000), computers: Count::new(3) }.into(),
+        FeatureUsed { feature: Some(Feature::WorktreeCreated) }.into(),
+        RoutineFinished { kind: Some(RoutineKind::Watch), status: Some(RoutineStatus::Completed), duration_ms: Ms::new(10) }.into(),
+        BoxStarted { start_ms: Ms::new(300), ..Default::default() }.into(),
+        ToolUsed { agent: Some(Agent::Cursor), tool: Some(ToolKind::Shell), calls: Count::new(2) }.into(),
+        SiteVisited { domain: Domain::of_host("github.com") }.into(),
+        NotificationSent { kind: Some(NotificationKind::TurnDone), result: Some(NotificationResult::Shown) }.into(),
+        AskFinished { agent: Some(Agent::Antigravity), kind: Some(AskKind::Question), outcome: Some(AskOutcome::Answered), wait_ms: Ms::new(5) }.into(),
+    ];
+    let wanted: Vec<&str> = events.iter().map(Event::name).collect();
+    for event in events {
+        analytics.record(event);
+    }
+    analytics.flush().await;
+    let sent = capture.events();
+    for name in wanted {
+        let event = sent.iter().find(|e| e["name"] == name).unwrap_or_else(|| panic!("{name} wasn't sent"));
+        catalog::check(name, event["properties"].as_object().unwrap()).unwrap();
+    }
+}
+
+/// An idle computer with analytics on makes no requests and its sender doesn't wake.
+#[tokio::test(start_paused = true)]
+async fn an_idle_sender_makes_no_requests_and_takes_no_wakeups() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    // An existing install: nothing waits to be sent.
+    store::Store::new(folder.clone()).identity().unwrap();
+    store::Store::new(folder.clone()).set_local(None, true).unwrap();
+    let (capture, url) = Capture::start(&[]).await;
+    let (analytics, _) = Analytics::start(folder, config(&url, 180_000));
+    assert!(analytics.status().sending);
+    tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
+    assert_eq!(capture.requests(), 0);
+    assert_eq!(analytics.wakes(), 0, "the sender slept through six idle hours");
+}
+
+#[tokio::test]
+async fn nothing_is_recorded_or_written_before_the_first_launch_note() {
+    let (capture, url) = Capture::start(&[]).await;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
+    let status = analytics.status();
+    assert!(status.enabled && !status.noted && !status.sending && status.identity.is_none());
+    assert_eq!(status.why, Some(Why::NotShown));
+    analytics.record(AgentCrashed { agent: Some(Agent::Codex) });
+    analytics.record(FeatureUsed { feature: Some(Feature::BotCreated) });
+    assert_eq!(analytics.record_app(vec![("update_now_shown".into(), serde_json::Map::new())]), Ok(1));
+    analytics.flush().await;
+    // The setup's value, the note not shown yet, holds it too.
+    let setup_id = "00112233445566778899aabbccddeeff".to_owned();
+    analytics.setup_switch(SetupSwitch::Kept { enabled: true, noted: false, setup_id: setup_id.clone() });
+    analytics.flush().await;
+    assert_eq!(capture.requests(), 0);
+    assert!(!folder.exists(), "nothing written: no IDs, queue, log or markers");
+    // Shown on another of the setup's computers: this one starts.
+    analytics.setup_switch(SetupSwitch::Kept { enabled: true, noted: true, setup_id: setup_id.clone() });
+    analytics.record(FeatureUsed { feature: Some(Feature::AskAside) });
+    analytics.flush().await;
+    let events = capture.events();
+    assert_eq!(names(&events), ["box_installed", "feature_used"], "what came before the note is gone");
+    assert!(events.iter().all(|event| event["properties"]["setup_id"] == json!(setup_id)));
+    assert!(folder.join("identity.json").exists() && folder.join("sent.log").exists());
+}

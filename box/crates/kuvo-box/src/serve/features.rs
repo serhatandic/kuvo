@@ -17,6 +17,7 @@ pub(super) fn advertised(
         "sessions.mentions",
         "names.titles",
         "help",
+        kuvo_setup::ANALYTICS_FEATURE,
         super::found::FEATURE,
     ];
     if !is_mac {
@@ -165,6 +166,7 @@ pub(super) fn advertised(
         "messages.tool-failures",
         "messages.tool-titles",
         "queue",
+        "queue.edit",
         "queue.items",
         "queue.once",
         "queue.steer",

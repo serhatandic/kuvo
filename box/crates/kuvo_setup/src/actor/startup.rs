@@ -137,6 +137,7 @@ impl PreparedSetup {
             files: files.clone(),
             legacy: None,
             peers: None,
+            heard: Default::default(),
             restarts: Default::default(),
         };
         let actor = Owner {

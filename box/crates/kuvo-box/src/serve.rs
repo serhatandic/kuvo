@@ -1,4 +1,5 @@
 pub(crate) mod agents;
+mod analytics;
 mod found;
 mod features;
 mod help;
@@ -37,15 +38,19 @@ pub async fn run(
     helper_ended: Option<tokio::sync::oneshot::Receiver<()>>,
     shutdown: impl std::future::Future<Output = ()>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let began = std::time::Instant::now();
     let Some(resident) = Resident::bind_with_password(home, vault_launch.take_password()).await?
     else {
         return Ok(());
     };
+    let analytics = analytics::start(home);
+    let mut steps = vec![("home", std::time::Instant::now())];
     tidy_projects(home).await;
     let generation = resident.record().generation;
     let port = resident.record().port;
     let engine = Engine::new(home.to_owned(), std::env::vars_os().collect())?
     .with_worktree_git(Arc::new(kuvo_services::git::WorktreeGit));
+    steps.push(("engine", std::time::Instant::now()));
     let kind = if kuvo_setup::is_mac_home(home)? {
         ComputerKind::Mac
     } else {
@@ -79,6 +84,7 @@ pub async fn run(
         .map(Relay::start);
     prepared.record_build(VERSION)?;
     let setup = prepared.start(relay.as_ref().map(Relay::handle))?;
+    steps.push(("link", std::time::Instant::now()));
     let devices = if managed {
         bootstrap.devices.with_managed(Arc::new(setup.handle()))
     } else {
@@ -118,6 +124,10 @@ pub async fn run(
             }
             Err(error) => {
                 eprintln!("Kuvo could not start its coding agents: {error}");
+                kuvo_telemetry::record(kuvo_telemetry::catalog::SystemOperationFailed {
+                    operation: Some(kuvo_telemetry::catalog::Operation::AgentStart),
+                    code: Some(kuvo_telemetry::classify::code(&error)),
+                });
                 None
             }
         }
@@ -125,6 +135,7 @@ pub async fn run(
     if let Some((runtime, _)) = &resident_agents {
         agents::tools::take_up(&tools, runtime).await;
     }
+    steps.push(("agents", std::time::Instant::now()));
     let info = info(
         home,
         &roster.name,
@@ -291,6 +302,9 @@ pub async fn run(
             usage::Turns::start(limits.clone(), accounts.clone()),
         );
         agent_handover = Some((runs.clone(), runtime.clone()));
+        if analytics.is_some() {
+            analytics::watch_stalls(runs.changes());
+        }
         carrying = Some(kuvo_agents::session_store::carry::Carrying::new(
             sessions.clone(),
             accounts.clone(),
@@ -465,6 +479,13 @@ pub async fn run(
     } else {
         setup_routes.with_legacy(devices.clone())
     };
+    let analytics_follow = analytics.as_ref().map(|analytics| {
+        analytics::register(analytics.clone(), setup_routes.clone(), &mut routes);
+        analytics::updates(home, analytics);
+        analytics::inventory(analytics, &setup_routes, home, agent_shutdown.clone());
+        analytics::follow_computers(analytics.clone(), peers.reader());
+        analytics::follow(analytics.clone(), setup_routes.clone())
+    });
     setup_routes.register_with_record_edits(&mut routes, Some(work_queue.record_edits()));
     setup.handle().register_ssh(&mut routes, home);
     let archives = kuvo_services::settings::register(
@@ -995,6 +1016,10 @@ pub async fn run(
     ));
     let firing = wakes.start();
     let finishing = setup.handle();
+    if let Some(analytics) = &analytics {
+        steps.push(("server", std::time::Instant::now()));
+        analytics::started(analytics, &steps, began);
+    }
     let result = resident
         .serve(dispatcher, Arc::new(devices), async {
             let helper = async {
@@ -1011,6 +1036,10 @@ pub async fn run(
             }
         })
         .await;
+    if let Some(analytics) = &analytics {
+        analytics::finish(analytics).await;
+    }
+    analytics_follow.inspect(tokio::task::JoinHandle::abort);
     if let Some(questions) = side_questions {
         questions.stop();
     }

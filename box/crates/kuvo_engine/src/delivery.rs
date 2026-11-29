@@ -18,7 +18,9 @@ use kuvo_protocol::routes::{
     get_kuvo_data_messages_operation_events as receipt_events,
     get_kuvo_sessions_id_delivery as read, get_kuvo_sessions_id_delivery_events as events,
     post_kuvo_data_messages as addressed, post_kuvo_sessions_id_delivery as save,
+    get_kuvo_sessions_id_delivery_message_edit as open_edit,
     post_kuvo_sessions_id_delivery_message_ack as ack,
+    post_kuvo_sessions_id_delivery_message_edit as save_edit,
     post_kuvo_sessions_id_delivery_message_now as now,
     post_kuvo_sessions_id_delivery_message_steer as steer, post_kuvo_sessions_id_submit as submit,
 };
@@ -121,6 +123,18 @@ enum Edit {
     TakeBack,
     Acknowledge,
     SetMode(Mode),
+    /// Its words and files, for Edit to open.
+    Open,
+    /// Its words and files changed in its place.
+    Change,
+}
+
+/// An edit of a draft still waiting here, from the revision it was opened at.
+#[derive(Deserialize)]
+struct Changed {
+    words: String,
+    revision: u32,
+    files: Option<Vec<Value>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -158,6 +172,13 @@ struct Saved {
     removal_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     removed_delivery: Option<Removed>,
+    /// How many times it was edited while it waited here.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    revision: u32,
+}
+
+fn is_zero(revision: &u32) -> bool {
+    *revision == 0
 }
 
 impl Saved {
@@ -468,6 +489,24 @@ async fn finish(
     disk::durable(file(root, "message-receipts", key), saved.clone()).await?;
     let _ = tokio::fs::remove_file(file(root, "outbox", key)).await;
     Ok(true)
+}
+
+/// Whether its conversation here has the message, waiting in its queue or delivered. Unknown
+/// (the conversation can't be read now) is an error: nothing is handed back meanwhile.
+async fn arrived(engine: &Engine, session: &str, id: &str) -> Result<bool, Refusal> {
+    let Some(place) = queue::Place::passive(engine, session).await else {
+        return Ok(false);
+    };
+    queue::reached(engine, place.target(), session, id)
+        .await
+        .map_err(|_| checking())
+}
+
+fn checking() -> Refusal {
+    Refusal::json(
+        StatusCode::CONFLICT,
+        json!({ "message": "Kuvo is checking whether the conversation has it.", "busy": true }),
+    )
 }
 
 /// The current authority can say an attempt cannot yet do anything. A changed
@@ -890,6 +929,7 @@ impl Delivery {
             removed: false,
             removal_token: None,
             removed_delivery: None,
+            revision: 0,
         };
         disk::durable(file(&self.store, "outbox", &key), saved.clone())
             .await
@@ -943,17 +983,38 @@ impl Delivery {
         if matches!(edit, Edit::TakeBack) && saved.removed && token == saved.removal_token {
             return Ok(json!({ "removed": saved.removed_delivery }));
         }
-        let op = saved
-            .queued_delivery
-            .as_mut()
-            .filter(|_| !saved.removed)
-            .ok_or_else(missing)?;
+        if saved.removed || saved.queued_delivery.is_none() {
+            return Err(missing());
+        }
         if target.owner == "here" && self.handing_off.borrow().as_deref() == Some(&key) {
             return Err(Refusal::new(
                 StatusCode::CONFLICT,
                 "The message is being handed to the agent.",
             ));
         }
+        // One its conversation here has already is that conversation's: this record is settled
+        // (it arrived), and what's asked goes to its queue (the client takes a 404 there).
+        // Handing its words back from here would leave the queue's copy to go as well.
+        if target.owner == "here" && arrived(engine, &session, id).await? {
+            saved.queued_delivery = None;
+            saved.receipt.outcome = Outcome::Committed { accepted_at: disk::now() };
+            disk::durable(terminal, saved).await.map_err(store_error)?;
+            let _ = tokio::fs::remove_file(outbox).await;
+            self.changed();
+            return Err(missing());
+        }
+        // Tried here before without an answer: its draft is kept as first sent, and the next try
+        // settles it. A change waits for that.
+        if matches!(edit, Edit::Change) && target.owner == "here" && typed::tried(engine, &session, id).await {
+            return Err(checking());
+        }
+        if matches!(edit, Edit::Change) {
+            return self.change(call, saved, id, &target, outbox).await;
+        }
+        let op = saved
+            .queued_delivery
+            .as_mut()
+            .ok_or_else(missing)?;
         let answer = match edit {
             Edit::SetMode(mode) => {
                 op.delivery_mode = Some(mode);
@@ -986,10 +1047,60 @@ impl Delivery {
                 let _ = tokio::fs::remove_file(outbox).await;
                 json!({ "removed": removed })
             }
-            Edit::Acknowledge => unreachable!("an acknowledgement was handled above"),
+            Edit::Open => {
+                let words = op.body["quotedText"]
+                    .as_str()
+                    .or_else(|| op.body["text"].as_str())
+                    .unwrap_or_default();
+                let files = op.body["message"]["files"].as_array().cloned().unwrap_or_default();
+                let attached = queue::sendable(&files);
+                return Ok(json!({ "id": id, "words": words, "draft": words, "files": files,
+                    "attached": attached, "revision": saved.revision }));
+            }
+            Edit::Acknowledge | Edit::Change => unreachable!("handled above"),
         };
         self.changed();
         Ok(answer)
+    }
+
+    /// Its words (and files) changed in its place, from the revision it was opened at; its id,
+    /// its receipt and how it goes stay.
+    async fn change(
+        &self,
+        call: &RouteCall<()>,
+        mut saved: Saved,
+        id: &str,
+        target: &Target,
+        outbox: PathBuf,
+    ) -> Result<Value, Refusal> {
+        let given: Changed = serde_json::from_slice(&call.request.body).map_err(|_| {
+            Refusal::new(StatusCode::BAD_REQUEST, "Give the message's words and the revision it was opened at.")
+        })?;
+        if given.revision != saved.revision {
+            return Err(Refusal::json(
+                StatusCode::CONFLICT,
+                json!({ "message": "It was changed meanwhile.", "revision": saved.revision }),
+            ));
+        }
+        let local = target.owner == "here";
+        if given.words.trim().is_empty()
+            || given.files.as_ref().is_some_and(|files| !files.iter().all(|file| inline(file, local)))
+        {
+            return Err(Refusal::new(StatusCode::BAD_REQUEST, "Write something, with files this computer can carry."));
+        }
+        let op = saved.queued_delivery.as_mut().ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "That message isn’t waiting here."))?;
+        op.body["text"] = json!(given.words);
+        if let Some(body) = op.body.as_object_mut() {
+            body.remove("quotedText");
+        }
+        if let Some(files) = given.files {
+            op.body["message"]["files"] = json!(files);
+        }
+        saved.revision += 1;
+        let revision = saved.revision;
+        disk::durable(outbox, saved).await.map_err(store_error)?;
+        self.changed();
+        Ok(json!({ "edited": { "id": id, "revision": revision } }))
     }
 
     async fn receipt(
@@ -1042,7 +1153,7 @@ impl Delivery {
             .iter()
             .filter_map(|row| row["id"].as_str().map(str::to_owned))
             .collect::<std::collections::BTreeSet<_>>();
-        for (_, op) in pending(&self.store)
+        for (saved, op) in pending(&self.store)
             .await
             .map_err(store_error)?
             .into_iter()
@@ -1062,7 +1173,15 @@ impl Delivery {
                 .flatten()
                 .filter_map(|file| file["name"].as_str())
                 .collect::<Vec<_>>();
-            items.push(json!({"id":id,"words":words,"files":files,"from":null,"on":"box","delivery":"queue","held":false}));
+            // (How it goes, as it was sent or since changed: a steer is the agent's next step's.)
+            let steers = op.delivery_mode.is_some()
+                || matches!(op.body["message"]["delivery"].as_str(), Some("steer" | "now"));
+            let delivery = if steers { "steer" } else { "queue" };
+            let mut item = json!({"id":id,"words":words,"files":files,"from":null,"on":"box","delivery":delivery,"held":false});
+            if saved.revision > 0 {
+                item["revision"] = json!(saved.revision);
+            }
+            items.push(item);
         }
         shown["items"] = json!(items);
         Ok(shown)
@@ -1357,6 +1476,24 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
     register_edit::<ack::Spec>(routes, engine, &delivery, Edit::Acknowledge);
     register_edit::<steer::Spec>(routes, engine, &delivery, Edit::SetMode(Mode::Steer));
     register_edit::<now::Spec>(routes, engine, &delivery, Edit::SetMode(Mode::Now));
+    for (edit, opening) in [(Edit::Open, true), (Edit::Change, false)] {
+        let (store, engine) = (delivery.clone(), engine.clone());
+        let answer = move |call: RouteCall<()>| {
+            let (store, engine) = (store.clone(), engine.clone());
+            async move { store.edit(&engine, &call, edit).await }
+        };
+        if opening {
+            routes.register::<open_edit::Spec, _, _>(Access::Any, move |call| {
+                let answer = answer.clone();
+                async move { Ok(RouteReply::json::<200>(sessions::typed(answer(call).await?)?)) }
+            });
+        } else {
+            routes.register::<save_edit::Spec, _, _>(Access::Any, move |call| {
+                let answer = answer.clone();
+                async move { Ok(RouteReply::json::<200>(sessions::typed(answer(call).await?)?)) }
+            });
+        }
+    }
     let store = delivery.clone();
     let here = engine.clone();
     routes.register::<save::Spec, _, _>(Access::Any, move |call| {
@@ -1521,3 +1658,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
     });
     delivery
 }
+
+#[cfg(test)]
+#[path = "delivery_tests.rs"]
+mod tests;

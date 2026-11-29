@@ -34,6 +34,7 @@ use crate::{
 
 const ARRIVING_FOR: u64 = 120_000;
 
+pub(crate) mod edit;
 mod handoff;
 pub(crate) mod limit;
 mod target;
@@ -103,6 +104,13 @@ struct Waiting {
     files: Vec<String>,
     #[serde(default)]
     at: u64,
+    /// How many times it was edited while it waited here.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    revision: u32,
+}
+
+fn is_zero(revision: &u32) -> bool {
+    *revision == 0
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -128,6 +136,8 @@ pub(crate) struct Prompt {
 pub(crate) struct Inbox {
     pub(crate) id: String,
     delivery: Delivery,
+    #[serde(default)]
+    revision: u32,
     #[serde(rename = "type")]
     kind: Option<String>,
     text: Option<String>,
@@ -371,6 +381,7 @@ impl QueueStore {
             files: file_names(&prompt.files),
             at: disk::now(),
             from,
+            revision: 0,
         };
         self.put(session, |state| {
             state.waiting.retain(|row| row.id != prompt.id);
@@ -679,8 +690,12 @@ async fn with_items(
                 .as_ref()
                 .and_then(|message| wake_summary(&message.text, message.metadata.as_ref()));
             let words = wake.as_deref().unwrap_or(&waiting.text);
-            items.push(json!({ "id": id, "words": words, "files": waiting.files,
-                "from": waiting.from, "on": "box", "delivery": delivery, "held": held }));
+            let mut item = json!({ "id": id, "words": words, "files": waiting.files,
+                "from": waiting.from, "on": "box", "delivery": delivery, "held": held });
+            if waiting.revision > 0 {
+                item["revision"] = json!(waiting.revision);
+            }
+            items.push(item);
         } else if let Some(item) = inbox.iter().find(|row| row.id == id) {
             let (words, from) = item.shown();
             let (words, from) = if from.is_none()
@@ -691,10 +706,12 @@ async fn with_items(
             } else {
                 (words, from)
             };
-            items.push(
-                json!({ "id": id, "words": words, "files": file_names(item.files()),
-                "from": from, "on": "engine", "delivery": item.delivery, "held": held }),
-            );
+            let mut row = json!({ "id": id, "words": words, "files": file_names(item.files()),
+                "from": from, "on": "engine", "delivery": item.delivery, "held": held });
+            if item.revision > 0 {
+                row["revision"] = json!(item.revision);
+            }
+            items.push(row);
         }
     }
     shown["items"] = json!(items);
@@ -1247,6 +1264,7 @@ pub(crate) async fn pack_move(
                         from,
                         files: file_names(&files),
                         at: disk::now(),
+                        revision: 0,
                     },
                     message: Prompt {
                         id: String::new(),
@@ -2575,7 +2593,7 @@ async fn drain(
         .map_err(|_| io::Error::other("The next waiting message could not be sent."))
 }
 
-fn sendable(files: &[Value]) -> Vec<Value> {
+pub(crate) fn sendable(files: &[Value]) -> Vec<Value> {
     files
         .iter()
         .filter_map(|file| {

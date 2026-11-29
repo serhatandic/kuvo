@@ -38,6 +38,8 @@ use kuvo_ui::{
 
 actions!(composer, [ListNext, ListPrevious, ListPick, ListDismiss, SendQueued, ChooseModel]);
 
+mod editing;
+
 const CONTEXT: &str = "Composer";
 const LIST: &str = "MentionList";
 /// How long before what the box couldn't say of its models is asked again, at first and at most.
@@ -352,6 +354,10 @@ pub struct Composer {
     worktree: bool,
     /// The computer it's on, as the Full Access question names it.
     computer: SharedString,
+    /// A waiting message being edited in place (`queue.edit`), and Edit on another asked for
+    /// meanwhile.
+    editing: Option<editing::Editing>,
+    next_edit: Option<editing::NextEdit>,
     tasks: Vec<Task<()>>,
     _field: Subscription,
     _pasting: Subscription,
@@ -409,7 +415,9 @@ impl Composer {
                 return;
             }
             match event {
+                TextFieldEvent::Submit(_) if this.editing.is_some() => this.save_edit(cx),
                 TextFieldEvent::Submit(_) => this.send(cx),
+                TextFieldEvent::Cancel if this.editing.is_some() => this.cancel_edit(cx),
                 TextFieldEvent::Cancel => {
                     if this.running && this.text(cx).trim().is_empty() {
                         this.stop(cx);
@@ -490,6 +498,8 @@ impl Composer {
             confirming_full_access: false,
             worktree: false,
             computer: "this computer".into(),
+            editing: None,
+            next_edit: None,
             tasks: Vec::new(),
             _field: subscription,
             _pasting: pasting,
@@ -1175,6 +1185,10 @@ impl Composer {
     /// after the run goes now, as 0.7's did.
     pub fn send_as(&mut self, how: SendAs, cx: &mut Context<Self>) {
         if self.client.gate().is_held() { return; }
+        // (Editing a waiting message, any way to send saves it in its place.)
+        if self.editing.is_some() {
+            return self.save_edit(cx);
+        }
         let text = self.text(cx);
         let group = matches!(self.target, Target::Group { .. });
         // (A conversation's messages queue behind each other here: Send is never held for one on
@@ -2884,8 +2898,11 @@ impl Render for Composer {
         self.list_at = self.list_at.min(offers.len().saturating_sub(1));
         let group = matches!(self.target, Target::Group { .. });
         let stop = self.running && empty && matches!(self.target, Target::Session { .. } | Target::Group { .. });
-        let send = if stop {
-            Button::icon_only("stop", IconName::Stop, "Stop").style(kuvo_ui::ButtonStyle::Secondary).pill().on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+        let save = self.save_button(empty, cx);
+        let send = if let Some(save) = save {
+            save
+        } else if stop {
+            Button::icon_only("stop", IconName::Stop, "Stop").style(kuvo_ui::ButtonStyle::Secondary).pill().on_click(cx.listener(|this, _, _, cx| this.stop(cx))).into_any_element()
         } else {
             // While the agent works, 0.7's words: Return steers it in, ⌘Return waits for the run.
             let steers = self.running && !empty && matches!(self.target, Target::Session { .. });
@@ -2896,9 +2913,10 @@ impl Render for Composer {
                 .disabled(empty || self.sending || self.client.gate().is_held())
                 .loading(self.sending)
                 .on_click(cx.listener(|this, _, _, cx| this.send(cx)))
+                .into_any_element()
         };
-        // The other ways to send while the agent works, beside Send.
-        let choices = (self.running && !empty && matches!(self.target, Target::Session { .. })).then(|| self.send_choices(cx));
+        // The other ways to send while the agent works, beside Send (none while editing: Save).
+        let choices = (self.running && !empty && self.editing.is_none() && matches!(self.target, Target::Session { .. })).then(|| self.send_choices(cx));
         // (A warning is the warnings standard's row, `Notice`; anything else a quiet line.)
         let note = self.note.clone().map(|note| {
             let row = div().px(space::S2).pt(space::S2);
@@ -2915,6 +2933,7 @@ impl Render for Composer {
             .when(!offers.is_empty(), |d| d.child(self.offers_list(&offers, cx)))
             .children(self.full_access_question(cx))
             .children(self.quote_cards(window, cx))
+            .children(self.editing_strip(cx))
             .children(self.attachments(cx))
             .child(field_room(self.field.clone()))
             .child(

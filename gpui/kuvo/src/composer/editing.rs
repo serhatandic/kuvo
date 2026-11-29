@@ -1,0 +1,270 @@
+//! A waiting message edited in place (`queue.edit`): the composer holds its words and files, Save
+//! (Return) puts them back in its slot under the revision it was opened at, and Esc puts back
+//! what was written before. Its box decides it between deliveries, so it never goes twice; one
+//! the agent took first says so, and the change stays here to send as a new message.
+
+use std::{path::PathBuf, time::Duration};
+
+use gpui::{AnyElement, Context, InteractiveElement, IntoElement, StatefulInteractiveElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder};
+use kuvo_box::queue::{NotEdited, Opened};
+use kuvo_box::quoting::Quote;
+use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize, theme::space};
+
+use super::{Composer, ComposerEvent, Note, ahead_of};
+
+/// How many times a save is asked again while its message is being handed to the agent.
+const BUSY_TRIES: u32 = 8;
+const BUSY_AGAIN: Duration = Duration::from_millis(400);
+
+/// The message being edited, and what the composer held before.
+pub(super) struct Editing {
+    pub(super) id: String,
+    revision: u32,
+    /// Waiting in the queue over the composer (else sent, shown in the conversation).
+    queued: bool,
+    /// The words it was opened with: an edit that changed nothing asks nothing.
+    opened: String,
+    kept: Kept,
+    saving: bool,
+}
+
+/// What was in the composer when Edit opened: back after Save or Esc.
+#[derive(Default)]
+struct Kept {
+    text: String,
+    attached: Vec<PathBuf>,
+    quotes: Vec<Quote>,
+}
+
+/// Edit on another message while one is open: saved or let go first, as you say.
+pub(super) struct NextEdit {
+    id: String,
+    opened: Opened,
+    queued: bool,
+}
+
+impl Composer {
+    /// The message being edited here, by id.
+    pub fn editing_id(&self) -> Option<&str> {
+        self.editing.as_ref().map(|editing| editing.id.as_str())
+    }
+
+    /// Whether Edit on another message waits for this one to be saved or let go.
+    pub fn asks_before_next_edit(&self) -> bool {
+        self.next_edit.is_some()
+    }
+
+    /// `opened` in the composer to change: what's written now is kept, back after Save or Esc.
+    /// With another open and changed, it asks first (`next_edit`).
+    pub fn begin_edit(&mut self, id: String, opened: Opened, queued: bool, cx: &mut Context<Self>) {
+        if let Some(editing) = &self.editing {
+            if editing.id == id {
+                return;
+            }
+            if self.text(cx) != editing.opened || editing.saving {
+                self.next_edit = Some(NextEdit { id, opened, queued });
+                cx.notify();
+                return;
+            }
+        }
+        let kept = match self.editing.take() {
+            // (One open and unchanged: let go, what was written before still kept.)
+            Some(editing) => editing.kept,
+            None => {
+                self.sync_answers(cx);
+                Kept { text: self.text(cx), attached: std::mem::take(&mut self.attached), quotes: std::mem::take(&mut self.quotes) }
+            }
+        };
+        self.answers.clear();
+        self.clear_attachments(cx);
+        self.field.update(cx, |field, cx| {
+            field.set_text("", cx);
+            field.set_error(None, cx);
+        });
+        self.note = self.quiet_line();
+        let words = opened.draft.clone();
+        self.editing = Some(Editing { id, revision: opened.revision, queued, opened: words.clone(), kept, saving: false });
+        self.restore(&words, opened.every_file(), cx);
+        cx.emit(ComposerEvent::Outgoing);
+        cx.notify();
+    }
+
+    /// Esc: the edit let go, and what was written before back as it was.
+    pub fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+        if self.editing.as_ref().is_some_and(|editing| editing.saving) {
+            return;
+        }
+        self.next_edit = None;
+        self.end_edit(cx);
+    }
+
+    /// What was written before Edit, back in the composer in place of the edit.
+    fn end_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(editing) = self.editing.take() else { return };
+        let Kept { text, attached, quotes } = editing.kept;
+        self.clear_attachments(cx);
+        self.attach(attached, cx);
+        self.set_quotes(quotes, cx);
+        self.field.update(cx, |field, cx| {
+            field.set_text(text, cx);
+            field.set_error(None, cx);
+        });
+        cx.emit(ComposerEvent::Outgoing);
+        cx.notify();
+    }
+
+    /// Return while editing: its words and files saved in its place, from the revision it was
+    /// opened at. Taken by the agent first, it says so and the change stays to send as new.
+    pub fn save_edit(&mut self, cx: &mut Context<Self>) {
+        self.save_edit_trying(BUSY_TRIES, cx);
+    }
+
+    fn save_edit_trying(&mut self, tries: u32, cx: &mut Context<Self>) {
+        let Some(editing) = self.editing.as_mut() else { return };
+        let words = self.field.read(cx).text().to_owned();
+        if words.trim().is_empty() && self.attached.is_empty() {
+            return;
+        }
+        editing.saving = true;
+        let (id, revision) = (editing.id.clone(), editing.revision);
+        // (Shown as saved on one of yours drawn from here, until its box's copy takes its place.)
+        let (edited, shown_words, shown_files) = (id.clone(), words.clone(), self.attached.clone());
+        let super::Target::Session { id: session, .. } = self.target.clone() else { return };
+        let (client, delivery) = (self.client.clone(), self.delivery_box.clone());
+        let (paths, here, pasted) = (self.attached.clone(), client.here(), crate::pasted::folder(cx));
+        cx.notify();
+        let work = move || {
+            let files = kuvo_box::parts::carried(&paths, here, &|path| path.starts_with(&pasted)).map_err(|why| NotEdited::Failed(kuvo_box::Error::BadAnswer(why)))?;
+            // (A draft still waiting at this computer is edited there; one its conversation has, in
+            // its queue.)
+            if let Some(delivery) = delivery.filter(|delivery| delivery.client.advertises(kuvo_box::queue::EDIT_FEATURE)) {
+                match delivery.save_edit(&session, &id, &words, &files, revision) {
+                    Err(not) if not.elsewhere() => {}
+                    saved => return saved,
+                }
+            }
+            client.save_queued(&session, &id, &words, &files, revision)
+        };
+        self.spawn(cx, work, move |this, saved, cx| {
+            if let Some(editing) = this.editing.as_mut() {
+                editing.saving = false;
+            }
+            match saved {
+                Ok(_) => {
+                    if let Some(outgoing) = this.outgoing.iter_mut().find(|outgoing| outgoing.id == edited) {
+                        outgoing.words = shown_words;
+                        outgoing.files = shown_files;
+                    }
+                    this.end_edit(cx);
+                    this.note = this.quiet_line();
+                    this.open_next_edit(cx);
+                }
+                Err(NotEdited::Busy) if tries > 0 && this.live => {
+                    if let Some(editing) = this.editing.as_mut() {
+                        editing.saving = true;
+                    }
+                    this.tasks.push(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(BUSY_AGAIN).await;
+                        this.update(cx, |this, cx| this.save_edit_trying(tries - 1, cx)).ok();
+                    }));
+                }
+                Err(NotEdited::Busy) => this.set_note(Note { text: "It’s being handed to the agent. Save again in a moment.".into(), warning: true }, cx),
+                Err(NotEdited::Stale(now)) => {
+                    if let Some(editing) = this.editing.as_mut() {
+                        editing.revision = now;
+                    }
+                    this.set_note(Note { text: "It was changed elsewhere meanwhile. Save again to put yours in its place.".into(), warning: true }, cx);
+                }
+                Err(went @ (NotEdited::Delivered | NotEdited::Gone)) => this.went_meanwhile(matches!(went, NotEdited::Delivered), cx),
+                Err(NotEdited::Failed(error)) => this.set_note(Note { text: format!("It couldn’t be saved: {}", kuvo_box::accounts::said(&error)).into(), warning: true }, cx),
+            }
+            cx.notify();
+        });
+    }
+
+    /// The agent took it (or it was taken back elsewhere) before the edit was saved: the change
+    /// stays here, ahead of what was written before, to send as a new message.
+    fn went_meanwhile(&mut self, delivered: bool, cx: &mut Context<Self>) {
+        let Some(editing) = self.editing.take() else { return };
+        self.next_edit = None;
+        let Kept { text, attached, quotes } = editing.kept;
+        let edited = self.text(cx);
+        self.attach(attached, cx);
+        self.set_quotes(quotes, cx);
+        self.field.update(cx, |field, cx| field.set_text(ahead_of(&edited, &text), cx));
+        let said = if delivered { "It already went to the agent" } else { "It isn’t waiting any more" };
+        self.note = Some(Note { text: format!("{said} · Send your change as a new message").into(), warning: false });
+        self.noted = self.text(cx);
+        cx.emit(ComposerEvent::Outgoing);
+    }
+
+    /// Save on the question before another Edit: this one saved, then the other opened.
+    pub fn save_then_next(&mut self, cx: &mut Context<Self>) {
+        self.save_edit(cx);
+    }
+
+    /// Discard on the question before another Edit: this one let go, the other opened.
+    pub fn discard_then_next(&mut self, cx: &mut Context<Self>) {
+        if self.editing.as_ref().is_some_and(|editing| editing.saving) {
+            return;
+        }
+        if let Some(editing) = self.editing.as_mut() {
+            // (Its words as opened: the next Edit takes its place without asking.)
+            let opened = editing.opened.clone();
+            self.field.update(cx, |field, cx| field.set_text(opened, cx));
+        }
+        self.open_next_edit(cx);
+    }
+
+    /// Keep editing: the other Edit let go.
+    pub fn keep_editing(&mut self, cx: &mut Context<Self>) {
+        self.next_edit = None;
+        cx.notify();
+    }
+
+    fn open_next_edit(&mut self, cx: &mut Context<Self>) {
+        if let Some(NextEdit { id, opened, queued }) = self.next_edit.take() {
+            self.begin_edit(id, opened, queued, cx);
+        }
+    }
+
+    /// The slim strip over the field while editing: what's edited and how to let it go; or, with
+    /// another Edit asked for, whether to save or discard this one first.
+    pub(super) fn editing_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let editing = self.editing.as_ref()?;
+        let c = cx.theme().colors.clone();
+        let row = div().flex().items_center().gap(space::S1_5).text_ui(TypeSize::Caption).text_color(c.text_muted)
+            .child(Icon::new(IconName::Pencil).size(IconSize::Nav).color(c.text_faint));
+        if self.next_edit.is_some() {
+            return Some(row
+                .debug_selector(|| "editing-ask".into())
+                .child(div().flex_1().min_w_0().child("Save your change to this message first?"))
+                .child(div().debug_selector(|| "editing-ask-save".into()).child(Button::new("editing-ask-save", "Save").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.save_then_next(cx)))))
+                .child(div().debug_selector(|| "editing-ask-discard".into()).child(Button::new("editing-ask-discard", "Discard").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.discard_then_next(cx)))))
+                .child(div().debug_selector(|| "editing-ask-keep".into()).child(Button::new("editing-ask-keep", "Keep Editing").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.keep_editing(cx)))))
+                .into_any_element());
+        }
+        let what: SharedString = if editing.queued { "Editing your queued message".into() } else { "Editing your message".into() };
+        Some(row
+            .debug_selector(|| "editing-strip".into())
+            .child(div().text_color(c.text).child(what))
+            .child("·")
+            .child(div().debug_selector(|| "editing-cancel".into()).id("editing-cancel").cursor_pointer().hover(|d| d.text_color(c.text))
+                .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx)))
+                .child("Esc to cancel"))
+            .into_any_element())
+    }
+
+    /// Send's place while editing: Save, busy while it goes.
+    pub(super) fn save_button(&self, empty: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let editing = self.editing.as_ref()?;
+        Some(div()
+            .debug_selector(|| "editing-save".into())
+            .child(Button::new("editing-save", "Save").accent().pill().size(ButtonSize::Small)
+                .tooltip("Save: it keeps its place and goes as changed (Return)")
+                .disabled(empty || self.next_edit.is_some())
+                .loading(editing.saving)
+                .when(!editing.saving, |button| button.on_click(cx.listener(|this, _, _, cx| this.save_edit(cx)))))
+            .into_any_element())
+    }
+}

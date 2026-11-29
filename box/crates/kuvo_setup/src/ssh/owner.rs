@@ -76,11 +76,16 @@ impl Owner {
             by,
             windows,
             reservations: self.reservations.clone(),
+            steps: Default::default(),
         };
         tokio::spawn(async move {
             let result = match work {
                 Work::Add(destination, revisions, selection) => {
-                    job.add(destination, revisions, selection).await
+                    let began = std::time::Instant::now();
+                    let added = job.add(destination, revisions, selection).await;
+                    let steps = job.steps.lock().map(|steps| steps.clone()).unwrap_or_default();
+                    added_computer(began, &steps, added.as_ref().err());
+                    added
                 }
                 Work::Uninstall(target, after) => {
                     if let Some(mut after) = after {
@@ -372,6 +377,8 @@ pub(super) struct Job {
     pub(super) by: Submitter,
     pub(super) windows: WindowsMode,
     pub(super) reservations: Arc<Mutex<HashSet<String>>>,
+    /// When each step began, for analytics' step timings.
+    pub(super) steps: Arc<std::sync::Mutex<Vec<(&'static str, std::time::Instant)>>>,
 }
 
 impl Job {
@@ -389,6 +396,9 @@ impl Job {
     pub(super) async fn step(&self, id: &'static str, state: StepState, detail: &str) -> Result<(), String> {
         if self.stop.load(Ordering::Acquire) {
             return Err("The Add was stopped.".into());
+        }
+        if let Ok(mut steps) = self.steps.lock() {
+            steps.push((id, std::time::Instant::now()));
         }
         self.send(Progress::Step(id, state, detail.into())).await
     }
@@ -645,4 +655,33 @@ impl Job {
         let (computer, identity) = remote.enroll(self, account, name, code).await?;
         Ok((computer, identity, invitation))
     }
+}
+
+/// Adding a computer over SSH ended: how, and how long it took and each of its steps took:
+/// reaching it (until its files go), installing (until its settings are copied or it joins),
+/// and joining.
+fn added_computer(
+    began: std::time::Instant,
+    steps: &[(&'static str, std::time::Instant)],
+    failed: Option<&super::AddError>,
+) {
+    use kuvo_telemetry::{catalog::{Code, ComputerAdded, Outcome}, values::Ms};
+    let first = |names: &[&str]| steps.iter().find(|(id, _)| names.contains(id)).map(|(_, at)| *at);
+    let span = |from: Option<std::time::Instant>, to: Option<std::time::Instant>| {
+        from.zip(to).and_then(|(from, to)| Ms::new(to.saturating_duration_since(from).as_millis() as u64))
+    };
+    let (files, settled, joining) = (first(&["files"]), first(&["seeding", "joining"]), first(&["joining"]));
+    let end = failed.is_none().then(std::time::Instant::now);
+    kuvo_telemetry::record(ComputerAdded {
+        outcome: Some(if failed.is_none() { Outcome::Succeeded } else { Outcome::Failed }),
+        code: failed.map(|error| match error.outcome {
+            super::FailureOutcome::AccountOccupied => Code::Conflict,
+            super::FailureOutcome::RollbackUnconfirmed | super::FailureOutcome::ReservationCleanup(_) => Code::Unavailable,
+            super::FailureOutcome::Operation => Code::Other,
+        }),
+        total_ms: Ms::new(began.elapsed().as_millis() as u64),
+        reach_ms: span(Some(began), files),
+        install_ms: span(files, settled),
+        join_ms: span(joining, end),
+    });
 }

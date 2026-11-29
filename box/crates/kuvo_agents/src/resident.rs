@@ -122,6 +122,7 @@ impl ResidentAgents {
             ));
         }
         request.browser_return &= request.remote;
+        let plan = crate::sign_in::plan_of(&request.method);
         let attempt = entry.agent.sign_in(request).await?;
         let Status::Pending { page } = attempt.status() else {
             attempt.cancel();
@@ -131,7 +132,12 @@ impl ResidentAgents {
         let now = Instant::now();
         attempts.expire(now);
         self.sign_in_changes.send_modify(|change| *change = change.wrapping_add(1));
-        let id = match attempts.track(provider.clone(), attempt.clone(), now) {
+        let kind = match page.mode {
+            crate::sign_in::Mode::Code => kuvo_telemetry::catalog::SignInMethod::DeviceCode,
+            crate::sign_in::Mode::Auto => kuvo_telemetry::catalog::SignInMethod::Browser,
+        };
+        let method = crate::sign_in::Method { kind, plan };
+        let id = match attempts.track(provider.clone(), attempt.clone(), now, method) {
             Ok(id) => id,
             Err(error) => {
                 attempt.cancel();
@@ -184,7 +190,11 @@ impl ResidentAgents {
     pub async fn sign_in_with_key(&self, provider: &Provider, key: String) -> io::Result<()> {
         let roster = self.roster();
         let entry = lookup(&roster, provider)?;
-        entry.agent.sign_in_with_key(key.trim().into()).await?;
+        let signed = entry.agent.sign_in_with_key(key.trim().into()).await;
+        let method = crate::sign_in::Method { kind: kuvo_telemetry::catalog::SignInMethod::ApiKey, plan: kuvo_telemetry::catalog::Plan::ApiKey };
+        let step = if signed.is_ok() { kuvo_telemetry::catalog::SignInStep::Succeeded } else { kuvo_telemetry::catalog::SignInStep::Failed };
+        crate::sign_in::signed_in(provider, step, Some(method));
+        signed?;
         entry.credentials_changed().await;
         self.account_changed(provider);
         Ok(())
@@ -196,6 +206,7 @@ impl ResidentAgents {
         entry.agent.sign_out().await?;
         entry.credentials_changed().await;
         self.account_changed(provider);
+        crate::sign_in::signed_in(provider, kuvo_telemetry::catalog::SignInStep::SignedOut, None);
         Ok(())
     }
 
@@ -230,6 +241,7 @@ impl ResidentAgents {
     pub async fn add(&self, kind: AgentKind, label: Option<String>) -> io::Result<Account> {
         let account = self.ask(|reply| Command::Add(kind, label, reply)).await?;
         self.account_changed(&account.provider());
+        crate::turn_facts::provider_changed(kind, true);
         Ok(account)
     }
 
@@ -244,6 +256,7 @@ impl ResidentAgents {
         self.ask(|reply| Command::Remove(provider.clone(), only_unsigned, reply))
             .await?;
         self.account_changed(&provider);
+        crate::turn_facts::provider_changed(provider.kind, false);
         Ok(())
     }
 
