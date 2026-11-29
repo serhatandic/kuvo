@@ -13,6 +13,11 @@ pub trait Setup: Send + Sync + 'static {
     fn time_zone(&self) -> Option<(String, Option<Vec<u8>>)>;
     /// This computer's id in its link, where it has one.
     fn link_id(&self) -> Option<String>;
+    /// This computer's own secret, as its setup holds it: on a Mac it's in your Keychain, never
+    /// in a file the bots could read.
+    fn own_secret(&self) -> Option<[u8; 32]> {
+        None
+    }
 }
 
 /// No setup: no personalities of yours, no zone, no id (a test's).
