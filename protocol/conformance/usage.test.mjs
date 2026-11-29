@@ -514,9 +514,11 @@ test('Claude Code answers its plan via its own demand-started control process (R
   if(boxBinary().typescript)return t.skip('This fixture supplies the Rust native usage-control reader.');
   const {scriptedClaude}=await import('./claude.mjs');
   const claude=await scriptedClaude();
+  // (Claude's own folder, given as Claude Code is given one: no Keychain to read on a Mac.)
+  const config=claude.env.CLAUDE_CONFIG_DIR??=path.join(claude.env.HOME,'claude-config');
   t.after(()=>claude.close());
-  write(path.join(claude.env.CLAUDE_CONFIG_DIR,'.claude.json'),JSON.stringify({oauthAccount:{accountUuid:'usage-fixture',organizationUuid:'fixture-org'}}));
-  write(path.join(claude.env.CLAUDE_CONFIG_DIR,'.credentials.json'),JSON.stringify({claudeAiOauth:{accessToken:'fixture-plan',expiresAt:Date.now()+3600000}}));
+  write(path.join(config,'.claude.json'),JSON.stringify({oauthAccount:{accountUuid:'usage-fixture',organizationUuid:'fixture-org'}}));
+  write(path.join(config,'.credentials.json'),JSON.stringify({claudeAiOauth:{accessToken:'fixture-plan',expiresAt:Date.now()+3600000}}));
   const reset=new Date(Date.now()+7200000).toISOString();
   write(path.join(claude.env.HOME,'claude-usage.json'),JSON.stringify({subscription_type:'max',rate_limits_available:true,rate_limits:{five_hour:{utilization:42,resets_at:reset},seven_day:{utilization:17,resets_at:reset},extra_usage:{is_enabled:true,used_credits:1234,monthly_limit:5000}}}));
   const listener=await claude.start();
@@ -529,10 +531,13 @@ test('Claude Code answers its plan via its own demand-started control process (R
   },'Claude did not report the plan’s usage');
   assert.equal(account.plan,'Max');
   assert.equal(account.windows.find(w=>w.id==='five_hour').used,0.42);
+  // The model picker names its account's plan, as its usage was read.
+  const offered=await until(async()=>(await request(listener,'GET','kuvo/models/offered',undefined,{},45000)).json?.providers?.find(row=>row.id==='claude-code'&&row.account),'Claude was never offered');
+  assert.equal(offered.account.plan,'Max');
   assert.deepEqual(account.extras.find(e=>e.id==='extra_usage'),{kind:'capped',id:'extra_usage',name:'Extra Usage',amount:12.34,limit:50,unit:'usd'});
   // The account identity file alone is not an OAuth sign-in.
   const fs=await import('node:fs');
-  fs.unlinkSync(path.join(claude.env.CLAUDE_CONFIG_DIR,'.credentials.json'));
+  fs.unlinkSync(path.join(config,'.credentials.json'));
   const signedOut=await request(listener,'GET','kuvo/agents/api/kuvo/limits');
   assert.ok(!signedOut.json.data.accounts.some(a=>a.provider==='claude-code'));
 });

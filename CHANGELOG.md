@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The model picker names a coding agent's plan again (Claude Code · Max), on a computer updated to the new Kuvo.
 - Linux and Windows computers updated to the new Kuvo send their notifications again (a session finished, a question, a permission): the app had skipped them.
 - A bot's work bar shows its new limits as soon as you change them, and its work updates when one of its sessions is archived, on a computer updated to the new Kuvo.
 - A lead's note of its sessions' news shows as a card for each session again, and a wake-up as its card, on a computer updated to the new Kuvo: they showed as plain text.
