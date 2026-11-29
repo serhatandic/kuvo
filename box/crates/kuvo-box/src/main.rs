@@ -99,7 +99,14 @@ fn run() -> Outcome {
             let home = named_home()?;
             match step {
                 BeforeRust::Check => kuvo_setup::backup::ready_for_rust(&home)?,
-                BeforeRust::Prepare => kuvo_setup::backup::Backups::new(home).prepare_before_rust()?,
+                BeforeRust::Prepare => {
+                    // Only a scratch home takes a test's free space.
+                    let free = kuvo_keeper::prepare_command::is_scratch(&home)
+                        .unwrap_or(false)
+                        .then(|| std::env::var("KUVO_TEST_DISK_FREE").ok()?.parse().ok())
+                        .flatten();
+                    kuvo_setup::backup::Backups::new(home).prepare_before_rust_within(free)?
+                }
                 BeforeRust::Copy => {
                     kuvo_setup::backup::Backups::new(home).preserve_before_rust()?;
                 }
