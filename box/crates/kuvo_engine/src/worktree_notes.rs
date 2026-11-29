@@ -154,6 +154,14 @@ impl Engine {
             .collect())
     }
 
+    /// The folder conversation `session` works in, as its record says. `None` once it's gone, or
+    /// when its record can't be read.
+    pub async fn conversation_folder(&self, session: &str) -> Option<PathBuf> {
+        let native = self.agent_sessions.get()?.session(session).await.ok()??;
+        let found: sessions::Session = serde_json::from_value(Value::Object(native)).ok()?;
+        Some(PathBuf::from(found.directory())).filter(|folder| !folder.as_os_str().is_empty())
+    }
+
     /// All conversations, including dependent runs; a running child also keeps a checkout busy.
     pub async fn worktree_sessions(&self) -> io::Result<Vec<WorktreeConversation>> {
         let mut inventory = Vec::new();

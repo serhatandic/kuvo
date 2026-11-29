@@ -339,3 +339,66 @@ mod more_coverage {
         assert_eq!(get(&db, key).unwrap(), Some(before));
     }
 }
+
+#[cfg(test)]
+mod quiet_index {
+    use super::*;
+
+    /// A conversation only read (its transcript opened, as listing it does) changes nothing in
+    /// the index, so nothing that follows the index works again: the usage told to your other
+    /// computers was rebuilt for every such read, all the time (#5165).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_conversation_only_read_leaves_the_index_unchanged() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = Service::new(temp.path().into(), "Studio".into(), "".into(), "fixture");
+        let at = Timestamp::now().as_millisecond() - 60_000;
+        let folder = temp.path().join("agents/sessions/ses_local");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("session.json"),
+            json!({"id":"ses_local","title":"Local","time":{"created":at-1000,"updated":at}})
+                .to_string(),
+        )
+        .unwrap();
+        let said = |turns: i64| {
+            let rows = (0..turns)
+                .map(|n| json!({"type":"user","id":format!("prompt_{n}"),"text":"fixture","time":{"created":at+n}}))
+                .collect::<Vec<_>>();
+            std::fs::write(folder.join("messages.json"), json!(rows).to_string()).unwrap();
+        };
+        said(1);
+        let mut db = service.open().unwrap();
+        service.scan(&mut db, at + 1000).unwrap();
+        drop(db);
+        let mut index = service.subscribe_index();
+        index.borrow_and_update();
+        let follower = service.follow(kuvo_os::watch::WatchHub::default());
+        // A real new turn is told (also once the watcher is listening).
+        let mut turns = 1;
+        loop {
+            turns += 1;
+            said(turns);
+            if tokio::time::timeout(std::time::Duration::from_secs(2), index.changed()).await.is_ok() {
+                break;
+            }
+            assert!(turns < 10, "a new turn never reached the index");
+        }
+        index.borrow_and_update();
+        let scanned = || get(&service.open().unwrap(), "rust-local-scan").unwrap();
+        // Then only read: SQLite's shared memory beside the transcript, and the header written
+        // again as it was.
+        for round in 0..3 {
+            let before = scanned();
+            std::fs::write(folder.join("messages-v1.sqlite-shm"), [round; 32]).unwrap();
+            let header = std::fs::read(folder.join("session.json")).unwrap();
+            std::fs::write(folder.join("session.json"), header).unwrap();
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            while scanned() == before && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        assert!(!index.has_changed().unwrap(), "reading a conversation changed the index");
+        follower.abort();
+    }
+}
