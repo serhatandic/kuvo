@@ -37,6 +37,7 @@ use crate::{
     runtime::{AdapterCall, Adoption},
     session::{SessionContext, Thread},
     sign_in::{Attempt, Request},
+    tool_relay::ToolRelay,
 };
 
 #[derive(Clone)]
@@ -44,6 +45,7 @@ pub struct ClaudeFactory {
     home: Home,
     holder_binary: PathBuf,
     feed: Option<crate::feed::Feed>,
+    relay: Option<ToolRelay>,
 }
 
 impl ClaudeFactory {
@@ -52,7 +54,14 @@ impl ClaudeFactory {
             home,
             holder_binary,
             feed: None,
+            relay: None,
         }
+    }
+
+    /// `relay`: the resident's, for Kuvo Code's tools and the computer's MCP servers.
+    pub fn with_relay(mut self, relay: ToolRelay) -> Self {
+        self.relay = Some(relay);
+        self
     }
 
     pub fn with_feed(mut self, feed: crate::feed::Feed) -> Self {
@@ -111,6 +120,7 @@ impl Factory for ClaudeFactory {
             threads: Mutex::new(Threads::default()),
             grants: grants::Reader::default(),
             feed: self.feed.clone(),
+            relay: self.relay.clone(),
             models,
         }))
     }
@@ -142,6 +152,7 @@ struct Claude {
     threads: Mutex<Threads>,
     grants: grants::Reader,
     feed: Option<crate::feed::Feed>,
+    relay: Option<ToolRelay>,
 }
 
 #[derive(Default)]
@@ -545,6 +556,7 @@ impl Agent for Claude {
                 self.program.clone(),
                 self.models.clone(),
                 self.provider.clone(),
+                self.relay.clone(),
                 context,
                 recovery,
             ));

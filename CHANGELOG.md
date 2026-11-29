@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Claude Code has Kuvo's tools again (the Work Queue, sessions, wake-ups, the browser) and your MCP servers, on a computer updated to the new Kuvo: they were missing from its sessions after the switch.
 - Settings has one sidebar: your topics (General, Appearance, Notifications, Keyboard, Privacy, Updates, Agents), then each of your computers by name. A computer's settings open in tabs (Overview, Accounts, Agents, Permissions, Projects, Browser, Vault, Storage). What's the same on all your computers, like the time zone, says so. Pages that said "not in the app yet" are gone, and archived sessions are the sessions list's filter.
 - Instructions for every session, in Settings › Agents: what you write there is given to every coding agent (Claude Code, Codex, Antigravity, Grok, Cursor and OpenCode) as a session starts, on all your computers.
 - Each computer's defaults for new sessions, on its Agents tab in Settings: the coding agent they start on, how hard its model thinks, and the mode they start in.

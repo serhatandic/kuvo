@@ -280,7 +280,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     answer(message.request_id, { subtype: "success", response: {} });
     send({ type: "system", subtype: "task_notification", task_id: message.request.task_id, status: "stopped", summary: "stopped", session_id: native });
     send({ type: "system", subtype: "background_tasks_changed", tasks: backgroundTasks.filter(task => task.task_id !== message.request.task_id), session_id: native });
-  } else if (scriptedTurns && ["set_model", "set_permission_mode", "apply_flag_settings", "interrupt"].includes(subtype)) {
+  } else if (scriptedTurns && ["set_model", "set_permission_mode", "apply_flag_settings", "interrupt", "mcp_set_servers"].includes(subtype)) {
     answer(message.request_id, { subtype: "success", response: {} });
     if (held && subtype === "interrupt") { finish(held, true); held = undefined; }
   } else {
