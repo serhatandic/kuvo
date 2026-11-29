@@ -177,7 +177,9 @@ fn prepare(
             clone_run(&entry.path(), &staging.join("run"))?;
         } else if name == OsStr::new("box.json") && rust_manifest.is_some() {
             continue;
-        } else if name != OsStr::new("bin") && name != OsStr::new(layout::FILE) {
+        } else if !["bin", layout::FILE, "tmp", "cache"].map(OsStr::new).contains(&name.as_os_str()) {
+            // (What the box starts keeps its temporary files and caches in `tmp` and `cache`:
+            // nothing to move.)
             clone(&entry.path(), &staging.join(name), false)?;
         }
     }
