@@ -1519,7 +1519,7 @@ impl Service {
             && let Ok(Some(header)) = self.store.read(session).await
             && let Some(parent) = header.parent().map(str::to_owned)
         {
-            let fields = header.into_fields();
+            let fields = Value::Object(header.into_fields());
             let direct = matches!(
                 serde_json::from_value::<crate::subagent::Messages>(
                     fields["metadata"]["kuvo"]["messages"].clone()
@@ -1891,7 +1891,7 @@ impl Service {
                     continue;
                 };
                 if let Ok(Some(header)) = self.store.read(child).await {
-                    let fields = header.into_fields();
+                    let fields = Value::Object(header.into_fields());
                     if let Some(provider) = fields["model"]["providerID"].as_str() {
                         state.conversation(&session).relays.insert(
                             input.id.clone(),
