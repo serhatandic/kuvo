@@ -195,7 +195,9 @@ export async function scriptedClaude(fixture = {}) {
   const home = path.join(root, "box");
   const relay = await localRelay();
   privateHome(home);
-  const env = { ...claudeEnvironment(binary, home, isolatedEnv(root), { turns: true, ...fixture }), KUVO_SANDBOX: "off" };
+  const { env: given = {}, ...standIn } = fixture;
+  // (`env`: what the resident is started with besides, as a released launcher sets it.)
+  const env = { ...claudeEnvironment(binary, home, isolatedEnv(root), { turns: true, ...standIn }), KUVO_SANDBOX: "off", ...given };
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, "box", "opencode.json"), "{}\n");
   const engine = binary.typescript ? await settingsEngine(home) : undefined;
