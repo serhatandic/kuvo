@@ -302,3 +302,37 @@ async fn agent_account_routes_keep_an_oauth_attempt_on_its_provider() {
         StatusCode::NOT_FOUND
     );
 }
+
+/// Every coding agent's second account is a provider of its own in the catalog the model picker
+/// reads, with its own models, beside the first.
+#[tokio::test]
+async fn each_agents_second_account_lists_its_own_models_beside_the_first() {
+    for kind in AgentKind::ALL.into_iter().filter(|kind| kind.in_accounts()) {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = kuvo_store::home::Home::new(scratch.path().to_owned()).unwrap();
+        let runtime = Runtime::for_home(&home);
+        let (agents, failures) = ResidentAgents::start(
+            runtime.clone(),
+            HashMap::from([(kind, Arc::new(FixtureFactory) as Arc<dyn Factory>)]),
+        )
+        .await
+        .unwrap();
+        assert!(failures.is_empty());
+        let mut routes = Registry::new();
+        register(agents.clone(), &mut routes);
+        let dispatcher = routes.build(LineTiming::default());
+        let (status, added) = request(
+            &dispatcher,
+            Method::POST,
+            "kuvo/agents/api/kuvo/accounts",
+            json!({"provider": kind.provider(), "label": "Another"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{kind:?}: {added}");
+        let second = added["data"]["providerID"].as_str().unwrap().to_owned();
+        let catalog = Models { runtime, agents }.catalog(false).await.unwrap();
+        let providers: Vec<&str> = catalog.models.iter().map(|m| m.provider.as_str()).collect();
+        assert_eq!(catalog.accounts.len(), 2, "{kind:?}");
+        assert_eq!(providers, [kind.provider(), second.as_str()], "{kind:?}");
+    }
+}
