@@ -42,6 +42,10 @@ pub struct Item {
     /// How many times it was edited in its place (`queue.edit`): a save names the one it changes.
     #[serde(default)]
     pub revision: u32,
+    /// The files it went with that its box keeps, by address (a box from before says only their
+    /// names, in `files`): its pictures show as pictures.
+    #[serde(default)]
+    pub attached: Vec<File>,
 }
 
 impl Item {

@@ -57,6 +57,17 @@ pub fn of_sending(message: &str, files: &[std::path::PathBuf]) -> Vec<Picture> {
         .collect()
 }
 
+/// The pictures among the files a waiting message went with (`attached`, as its box's queue says
+/// them), as its box's copy will name them (`<message>#<n>`), read from its box meanwhile.
+pub fn of_queued(message: &str, attached: &[crate::parts::File]) -> Vec<Picture> {
+    attached
+        .iter()
+        .enumerate()
+        .filter(|(_, file)| is_picture_path(file.name.as_deref().unwrap_or(&file.uri)))
+        .map(|(n, file)| Picture { id: format!("{message}#{n}"), source: Source::File(file.uri.clone()), name: file.name.clone(), caption: None })
+        .collect()
+}
+
 /// Whether a file is a picture, by its name.
 pub fn is_picture_path(path: &str) -> bool {
     shown_files::guess_type(path).0 == FileKind::Picture
