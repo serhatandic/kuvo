@@ -11,6 +11,37 @@ use crate::pictures::file_uri;
 use crate::transport::Request;
 
 const SHOW_FILE: &str = "kuvo-browser_show_file";
+const SHOW_IN_PANEL: &str = "kuvo-browser_show_in_panel";
+
+/// A file or folder an agent showed in the side panel (`kuvo-browser_show_in_panel`, #5162): its
+/// box only says whether it goes ahead; clients open it from the call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelShow {
+    /// The call's id, unique in its conversation.
+    pub id: String,
+    /// Its full path on the conversation's computer.
+    pub path: String,
+    pub folder: bool,
+}
+
+/// Every call in this step that went ahead, in order.
+pub fn panel_shows(step: &Step) -> Vec<PanelShow> {
+    step.content
+        .iter()
+        .filter_map(|content| match content {
+            Content::Tool { id, name, state, .. } if name == SHOW_IN_PANEL && state.get("status").and_then(Value::as_str) == Some("completed") => {
+                let path = state.pointer("/input/path")?.as_str()?.trim_end_matches('/');
+                // (Its box's answer names "the folder" or "the file" it went ahead with.)
+                let said = state.get("output").and_then(Value::as_str).map(str::to_owned).or_else(|| {
+                    state.get("content")?.as_array()?.iter().find_map(|part| part.get("text")?.as_str().map(str::to_owned))
+                });
+                let folder = said.is_some_and(|said| said.contains(": the folder "));
+                (!path.is_empty()).then(|| PanelShow { id: id.clone(), path: path.to_owned(), folder })
+            }
+            _ => None,
+        })
+        .collect()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]

@@ -2,6 +2,7 @@
 //! tabs, each a tile. A tile shows only where its tool works for this conversation.
 
 use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px};
+use kuvo_box::BoxClient;
 use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize, theme::{radius, space}};
 
 use super::{Kind, Place, SidePanel, glass};
@@ -15,19 +16,20 @@ struct Tile {
 }
 
 /// The tools this conversation can open.
-fn tiles(panel: &SidePanel, place: Option<&Place>) -> Vec<Tile> {
+/// `computer`: the box of the computer the conversation runs on, wherever this window is (#5098).
+fn tiles(panel: &SidePanel, computer: &BoxClient, place: Option<&Place>) -> Vec<Tile> {
     let mut tiles = Vec::new();
     if panel.key.is_some() && panel.client.gate().has(kuvo_box::side_chats::SIDE_CHATS) {
         tiles.push(Tile { id: "tile-side-chat", icon: IconName::Message, label: "Side chat", kind: Kind::SideChat(None) });
     }
     // A terminal on the conversation's computer: another computer's over the relay, this Mac's
     // where its box passes terminals to the app.
-    if !panel.client.here() || panel.client.gate().has("pty.socket") {
+    if !computer.here() || computer.gate().has("pty.socket") {
         tiles.push(Tile { id: "tile-terminal", icon: IconName::TerminalWindow, label: "Terminal", kind: Kind::Terminal(0) });
     }
     // That computer's browser, the one its agents use, where its box can show it live (a
     // machine's; a Mac's box doesn't list it until it has a browser of its own, #693).
-    if panel.client.advertises(kuvo_box::browser_view::FEATURE) {
+    if computer.advertises(kuvo_box::browser_view::FEATURE) {
         tiles.push(Tile { id: "tile-browser", icon: IconName::Globe, label: "Browser", kind: Kind::Browser(0) });
     }
     if place.is_some() {
@@ -36,7 +38,7 @@ fn tiles(panel: &SidePanel, place: Option<&Place>) -> Vec<Tile> {
     tiles
 }
 
-pub(super) fn render(panel: &SidePanel, place: Option<&Place>, _window: &mut Window, cx: &mut Context<SidePanel>) -> AnyElement {
+pub(super) fn render(panel: &SidePanel, computer: &BoxClient, place: Option<&Place>, _window: &mut Window, cx: &mut Context<SidePanel>) -> AnyElement {
     let theme = cx.theme().clone();
     let c = &theme.colors;
     let glass = glass(cx);
@@ -57,7 +59,7 @@ pub(super) fn render(panel: &SidePanel, place: Option<&Place>, _window: &mut Win
         .child(Icon::new(IconName::Search).size(IconSize::Nav).color(c.text_faint))
         .child(div().flex_1().min_w_0().child(panel.search.clone()));
 
-    let tiles = tiles(panel, place);
+    let tiles = tiles(panel, computer, place);
     // A true grid: two equal columns, the same gap across and down, and a lone tile on the last
     // row keeping its column's width.
     let rows: Vec<AnyElement> = tiles

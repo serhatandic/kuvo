@@ -184,6 +184,10 @@ pub struct ConversationView {
     preview_file: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
     /// Opens the folder's changes in the side panel (a step's lines added and removed).
     show_changes: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    /// Opens what an agent showed in the side panel (`show_in_panel`, #5162), and the calls
+    /// already opened or passed over (none before the first read).
+    show_in_panel: Option<Rc<dyn Fn(&kuvo_box::shown_files::PanelShow, &mut App)>>,
+    panel_shows: Option<HashSet<String>>,
     /// Each row's extracted `kuvo-browser_show_file` calls, cached by row revision.
     row_shown_files: HashMap<String, (u64, Vec<kuvo_box::shown_files::ShownFile>)>,
     /// Metadata fetched via `BoxClient::file_info` for non-picture shown files, by `ShownFile::id`.
@@ -271,6 +275,8 @@ impl ConversationView {
             computer_key: None,
             preview_file: None,
             show_changes: None,
+            show_in_panel: None,
+            panel_shows: None,
             row_shown_files: HashMap::new(),
             shown_info: HashMap::new(),
             shown_open: HashMap::new(),
@@ -391,6 +397,52 @@ impl ConversationView {
 
     pub fn set_preview_file(&mut self, preview: Rc<dyn Fn(&str, &mut Window, &mut App)>) {
         self.preview_file = Some(preview);
+    }
+
+    pub fn set_show_in_panel(&mut self, show: Rc<dyn Fn(&kuvo_box::shown_files::PanelShow, &mut App)>) {
+        self.show_in_panel = Some(show);
+    }
+
+    /// What an agent showed in the side panel, opened: one shown while the conversation is open,
+    /// at once; on its first read, the last one shown in the turn under way or just ended (since
+    /// your last message), as the user comes back to it.
+    fn open_panel_shows(&mut self, cx: &mut App) {
+        let mut shows = Vec::new();
+        let mut since_yours = 0;
+        let mut steps = HashSet::new();
+        for entry in &self.entries {
+            let step = match entry {
+                Entry::Message(message) => match &**message {
+                    Message::User(_) => {
+                        since_yours = shows.len();
+                        continue;
+                    }
+                    Message::Assistant(step) => Some(step),
+                    _ => None,
+                },
+                Entry::Steps { items, .. } => {
+                    for (step, _) in items {
+                        if steps.insert(step.id.clone()) {
+                            shows.extend(kuvo_box::shown_files::panel_shows(step));
+                        }
+                    }
+                    None
+                }
+                _ => None,
+            };
+            if let Some(step) = step.filter(|step| steps.insert(step.id.clone())) {
+                shows.extend(kuvo_box::shown_files::panel_shows(step));
+            }
+        }
+        let opened = match self.panel_shows.as_mut() {
+            Some(seen) => shows.iter().rev().find(|show| !seen.contains(&show.id)).cloned(),
+            None => shows[since_yours.min(shows.len())..].last().cloned(),
+        };
+        self.panel_shows.get_or_insert_with(HashSet::new).extend(shows.into_iter().map(|show| show.id));
+        // (Once this view's update is done: opening it reads the conversation in view.)
+        if let (Some(show), Some(open)) = (opened, self.show_in_panel.clone()) {
+            cx.defer(move |cx| open(&show, cx));
+        }
     }
 
     pub(crate) fn set_wakes(&mut self, wakes: Option<crate::wakes::Status>, computer: String, now: Option<f64>, cx: &mut Context<Self>) {
@@ -1197,6 +1249,7 @@ impl ConversationView {
                 self.read_pictures(cx);
                 self.find_shown_files();
                 self.read_shown_files(cx);
+                self.open_panel_shows(cx);
                 self.composer.update(cx, |composer, cx| {
                     composer.set_running(running, cx);
                     composer.set_place(place, cx);
