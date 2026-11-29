@@ -107,6 +107,30 @@ test("Claude accepts a pasted sign-in code, then offers that account's models", 
   });
 });
 
+test("the app's sign-in action reaches a coding agent's account: a pasted code finishes Claude's sign-in, and Cancel ends another", { timeout: 60000 }, async t => {
+  await withClaude(t, { signedIn: false }, async (listener, _home, env) => {
+    const action = (body) => request(listener, "POST", "kuvo/sign-in/action?integration=claude-code&agents=1", body, headers, 20000);
+    const start = async () => {
+      const started = await request(listener, "POST", oauth, { methodID: "console", remote: true }, headers, 20000);
+      assert.equal(started.status, 200, started.text);
+      return started.json.data.attemptID;
+    };
+    const first = await start();
+    const bad = await action({ action: "complete", attempt: first, code: "wrong" });
+    assert.ok(bad.status >= 400 && bad.status !== 404, bad.status + " " + bad.text);
+    const done = await action({ action: "complete", attempt: first, code: "fixture-code" });
+    assert.equal(done.status, 200, done.text);
+    await until(async () => (await request(listener, "GET", `${oauth}/${first}`, undefined, headers)).json?.data?.status === "complete",
+      "The Claude sign-in did not finish.");
+    assert.equal(fs.readFileSync(path.join(env.HOME, "fixture-signed-in"), "utf8"), "--console");
+    const second = await start();
+    const cancelled = await action({ action: "cancel", attempt: second });
+    assert.equal(cancelled.status, 200, cancelled.text);
+    const vague = await action({ action: "complete", attempt: second });
+    assert.deepEqual([vague.status, vague.json?.message], [400, "Name the sign-in action and what it needs."]);
+  });
+});
+
 // Claude Code's models as an account lists them: its default (Opus), Opus, Haiku, and Opus with a
 // million tokens.
 const listedModels = [
