@@ -356,16 +356,18 @@ fn sections_that_couldnt_be_read_say_so_and_are_asked_for_again(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn a_computer_without_the_open_section_shows_its_overview(cx: &mut TestAppContext) {
+fn a_computer_without_the_open_section_shows_its_own_page_on_that_tab(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (added, page) = kuvo::stand_in::settings::every_kind();
     stand_in.add_settings_section(added, page);
     let (workspace, cx) = open(cx, stand_in.clone());
     section(&workspace, cx, "samples");
+    assert!(shown(cx, "row-proxy"));
     pick(&workspace, cx, "devbox");
-    // devbox's box has no such section: its Overview, and no page that never comes.
-    assert_eq!(title(&workspace, cx).as_deref(), Some("devbox · Overview"));
-    assert!(shown(cx, "row-state"));
+    // devbox's box has no such section, but has the tab it was on (Advanced): its own page
+    // there, and no page that never comes.
+    assert_eq!(title(&workspace, cx).as_deref(), Some("devbox · Advanced"));
+    assert!(shown(cx, "row-settings-file") && !shown(cx, "row-proxy"));
 }
 
 #[gpui::test]
