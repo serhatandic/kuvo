@@ -88,6 +88,8 @@ export function routeFixtures({ binary, home, root, env, engine, children, agent
       // The resident starts services itself.
     },
     async session(given) {
+      // (A conversation's folder is there, as any real one's is: one gone is told so before its turn.)
+      if (given.directory) fs.mkdirSync(given.directory, { recursive: true });
       conversation({ ...sessionOf(given), ...(given.model ? { model: given.model } : {}), ...(given.metadata ? { metadata: given.metadata } : {}) });
       if (given.running && rust) {
         await live();
