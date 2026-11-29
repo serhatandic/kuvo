@@ -35,13 +35,14 @@ function json(file, value) { write(file, JSON.stringify(value)); }
 const read = file => JSON.parse(fs.readFileSync(file, "utf8"));
 const shell = word => "'" + word.replaceAll("'", "'\\''") + "'";
 
-function release({ layout = 23, broken = false, version = NEXT, origin = "http://127.0.0.1:1", realLink = false, padding = 0 } = {}) {
+function release({ layout = 23, broken = false, version = NEXT, origin = "http://127.0.0.1:1", realLink = false, padding = 0, keeperFails = "" } = {}) {
   const folder = fs.mkdtempSync(path.join(directory, "release-"));
   const files = path.join(folder, "files");
   const keeper = `#!/bin/sh
 # Kuvo release switch v1
 V=1.0.0
 [ "$1" = stop ] && [ "$2" = --switch ] || exit 1
+${keeperFails ? `echo ${shell(keeperFails)} >&2; exit 1` : ""}
 exec ${shell(process.execPath)} -e 'const fs=require("node:fs"); fs.symlinkSync(process.argv[1],"bin.next"); fs.renameSync("bin.next","bin")' "$3"
 `;
   const contents = {
@@ -346,6 +347,24 @@ test("T3: a fixable prepare failure can retry and the five-minute deadline exclu
   assert.match(rejected.message, /internal kuvo\/info/);
   assert.equal((await facts(slow)).cannot.fixable, false);
   assert.equal(selected(slow), NEXT);
+});
+
+test("a switch the keeper couldn't make says why, leaves this release running, and is tried again by itself", requiresBun, async () => {
+  const reason = "There isn’t room on this computer to update Kuvo: it needs about 9 GB free, and 2 GB is. Free some space (empty the Trash, or remove large files you don’t need), and the update carries on by itself.";
+  const pack = release({ keeperFails: reason });
+  const { nodes: [main] } = fleet([OLD]);
+  assert.equal((await share(main, pack)).status, 202);
+  assert.equal((await prepare(main, pack)).result, "waiting");
+  const failed = await activate(main, pack, Date.now());
+  assert.deepEqual([failed.result, failed.message], ["failed", reason]);
+  assert.equal(selected(main), OLD);
+  assert.deepEqual((await facts(main)).cannot, { ...pack.ref, reason, fixable: true });
+  // Not again at once, and not left failed: tried again once it has waited.
+  const follow = now => call(main, "let started = null; box.followPeers({ ...opts, start(options) { started = options; return true; } }); return started;", { now });
+  assert.equal(await follow(Date.now()), null);
+  const again = await follow(Date.now() + 15 * 60_000 + 1000);
+  assert.deepEqual([again?.phase, again?.expected?.version, again?.expected?.sha256], ["activate", pack.ref.version, pack.ref.sha256]);
+  assert.equal((await facts(main)).cannot, undefined);
 });
 
 test("a member ahead of the main shows as up to date and the main takes its signed version", requiresBun, async t => {
