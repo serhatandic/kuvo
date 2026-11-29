@@ -449,6 +449,9 @@ describe("Codex, more of what it does", { skip }, () => {
       .then((answer) => answer.json?.notices?.find((entry) => entry.notice.thread === id));
     const entry = await until(told, "Its reply was never news.", 20000, 100);
     assertMatch(entry.notice, { title: "Codex fixture", body: "Fixed the login page.", category: "finished", data: { session: id } });
+    // (A machine's box tells its news too, for its clients to show: not only a Mac's. The reference
+    // says so only when its keeper started it, as on a real machine, which this fixture doesn't.)
+    if (!boxBinary().typescript) assert.equal((await request(box.codex.listener, "GET", "kuvo/notices", undefined, headers, 20000)).json.telling, true);
   });
 
   test("summarizing when you ask: Codex is asked with its own request, no turn of words, and the row shows it with no reply", { timeout: 60000 }, async () => {
