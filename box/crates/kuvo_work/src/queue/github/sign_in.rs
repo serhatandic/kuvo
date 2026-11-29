@@ -244,16 +244,16 @@ impl SignIn {
             let service = service.clone();
             async move {
                 let body: Value = serde_json::from_slice(&call.request.body).unwrap_or_default();
-                // (One of OpenCode's providers: on its server, started for it.)
-                if let Some((provider, engine)) = service.provider_sign_in(&call.request.path) {
+                // (One of OpenCode's providers, on its server, started for it; or a coding agent's.)
+                if let Some(provider) = provider(&call.request.path) {
+                    let side = service.side(&call.request, call.dispatcher())?;
                     let action = Action::parse(&body).ok_or_else(|| {
                         Refusal::new(StatusCode::BAD_REQUEST, "Name the sign-in action and what it needs.")
                     })?;
                     let (method, path, body) = action.request(&provider);
-                    let answer = engine
-                        .call_started(method, &path, body.as_ref(), Duration::from_secs(60))
-                        .await?;
-                    return typed(answer);
+                    // (A coding agent's may download its program first.)
+                    let wait = Duration::from_secs(if side.agents() { 120 } else { 60 });
+                    return typed(side.call(method, &path, body.as_ref(), wait).await?);
                 }
                 require_integration(&call.request.path)?;
                 if body["action"] != "cancel" {
@@ -443,14 +443,6 @@ impl SignIn {
         }
         let agents = agents_accounts(asked, dispatcher).await;
         (engine, agents, computer)
-    }
-
-    /// The provider of OpenCode's `path` asks to sign in to (not GitHub for Work Queue, nor a coding
-    /// agent's account), with where that goes.
-    fn provider_sign_in(&self, path: &str) -> Option<(String, &kuvo_engine::Engine)> {
-        let engine = self.engine.as_ref()?;
-        (query(path, "agents").as_deref() != Some("1")).then_some(())?;
-        Some((provider(path)?, engine))
     }
 
     /// Where `asked`'s sign-in is: a coding agent's (`agents=1`), else on OpenCode's server.
@@ -817,7 +809,7 @@ fn provider(path: &str) -> Option<String> {
     query(path, "integration").filter(|id| id != INTEGRATION && !id.is_empty())
 }
 
-/// What a sign-in action asks of one of OpenCode's providers.
+/// What a sign-in action asks of one of OpenCode's providers or a coding agent's account.
 enum Action {
     Cancel { attempt: String },
     Complete { attempt: String, code: String },
@@ -838,7 +830,7 @@ impl Action {
         })
     }
 
-    /// Its request to OpenCode's own sign-in routes.
+    /// Its request to the account's own sign-in routes (OpenCode's, or the coding agents').
     fn request(self, provider: &str) -> (http::Method, String, Option<Value>) {
         let base = format!("api/integration/{}/connect", segment(provider));
         let with = |mut body: Value, answer: Option<Value>| {
@@ -856,8 +848,12 @@ impl Action {
     }
 }
 
+/// `text` as one path segment: its unreserved characters as they are (an attempt's `att_…`
+/// reaches the coding agents' routes, which match it as written).
 fn segment(text: &str) -> String {
-    percent_encoding::utf8_percent_encode(text, percent_encoding::NON_ALPHANUMERIC).to_string()
+    const SEGMENT: &percent_encoding::AsciiSet =
+        &percent_encoding::NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
+    percent_encoding::utf8_percent_encode(text, SEGMENT).to_string()
 }
 
 fn require_integration(path: &str) -> Result<(), Refusal> {
