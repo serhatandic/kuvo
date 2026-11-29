@@ -5,14 +5,16 @@ impl Service {
     /// Read only the compact usage projection of the new transcript format. Legacy JSON rows
     /// are consumed one conversation at a time. No prompt or reply words enter the index.
     pub fn scan(&self, db: &mut Connection, now: i64) -> Result<()> {
-        self.scan_changed(db, now, None)
+        self.scan_changed(db, now, None).map(|_| ())
     }
+    /// Whether the index changed: a usage event saved or revised, or a conversation's line.
+    /// A conversation only read, or written again as it was, changes nothing.
     pub(super) fn scan_changed(
         &self,
         db: &mut Connection,
         now: i64,
         changed: Option<&BTreeSet<String>>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let root = self.home.join("agents/sessions");
         let pricing = self.pricing()?;
         let mut headers = BTreeMap::new();
@@ -53,6 +55,7 @@ impl Service {
         }
         let tx = db.transaction()?;
         let mut seq = get(&tx, "sequence")?.and_then(|v| v.as_u64()).unwrap_or(0);
+        let started = seq;
         let nodes = headers
             .iter()
             .map(|(id, (_, session))| {
@@ -66,7 +69,7 @@ impl Service {
             })
             .collect::<BTreeMap<_, _>>();
         let bots = lineage::Bots::read(&self.home);
-        lineage::take(&tx, 1, &nodes, &bots, &mut seq, changed.is_none())?;
+        let lines_changed = lineage::take(&tx, 1, &nodes, &bots, &mut seq, changed.is_none())?;
         for (id, (folder, session)) in &headers {
             if changed.is_some_and(|selected| !selected.contains(id)) {
                 continue;
@@ -332,7 +335,7 @@ impl Service {
         )?;
         set(&tx, "rust-local-scan", &json!(now))?;
         tx.commit()?;
-        Ok(())
+        Ok(lines_changed || seq != started)
     }
     /// Once opened, reads are served straight from SQLite. A query just before the first
     /// catch-up completes may help finish it, but it never schedules a periodic history scan.
