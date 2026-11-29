@@ -59,6 +59,9 @@ pub struct Settings {
     zone: Option<String>,
     /// Your instructions for every session, as the setup keeps them.
     instructions: String,
+    /// New sessions' agent and thinking here ("automatic": none chosen).
+    new_agent: String,
+    new_thinking: String,
     /// Your own rule for what the agent does without asking, by kind (`when-<kind>`).
     when: BTreeMap<String, String>,
     /// Sections a test added to `kuvo/settings`: each one's line there, and its page.
@@ -293,6 +296,8 @@ impl Default for Settings {
             usage_version: 3,
             zone: None,
             instructions: String::new(),
+            new_agent: "automatic".into(),
+            new_thinking: "automatic".into(),
             when: BTreeMap::new(),
             more_sections: Vec::new(),
             activity_card: BTreeMap::new(),

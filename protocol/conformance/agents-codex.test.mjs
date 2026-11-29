@@ -1004,6 +1004,24 @@ test("a reply kept from before its citations were read shows as one does now: th
   });
 });
 
+test("a new session starts on this computer's agent for new sessions, at its thinking level; a model named stays as named", { timeout: 60000, skip: skip || (boxBinary().typescript && "The Rust box keeps them.") }, async () => {
+  await withCodex({}, async (codex) => {
+    const starting = async (query = "") => {
+      const answer = await request(codex.listener, "GET", `kuvo/models/offered${query}`, undefined, headers);
+      assert.equal(answer.status, 200, answer.text);
+      return answer.json.starting;
+    };
+    assert.deepEqual(await starting(), { providerID: provider, id: "gpt-test", variant: "xhigh" });
+    write(path.join(codex.home, "box", "new-sessions.json"), JSON.stringify({ agent: provider, thinking: "medium" }));
+    assert.deepEqual(await starting(), { providerID: provider, id: "gpt-test", variant: "medium" });
+    assert.deepEqual(await starting(`?provider=${provider}&model=gpt-test&variant=low`), { providerID: provider, id: "gpt-test", variant: "low" });
+  }, (codex) => {
+    write(path.join(codex.root, ".codex", "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-test", display_name: "GPT Test", visibility: "list", priority: 0,
+      supported_reasoning_levels: ["low", "medium", "high", "xhigh"].map(effort => ({ effort })) }] }));
+    write(path.join(codex.home, "box", "new-sessions.json"), JSON.stringify({ agent: provider, thinking: "highest" }));
+  });
+});
+
 test("your instructions for every session are a new thread's developer instructions", { timeout: 90000, skip: skip || (boxBinary().typescript && "The Rust box keeps them.") }, async () => {
   const id = "ses_codex_yours";
   await withCodex({}, async (codex) => {

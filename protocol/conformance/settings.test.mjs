@@ -133,6 +133,31 @@ test("the analytics switch turned off on a member is off for the setup: the main
   assert.equal((await main("GET", "kuvo/analytics")).json.setupWide, true);
 });
 
+test("new sessions: the agent and thinking level kept here, and the mode they start in kept with the approvals", { skip: !rust && "The Rust box keeps them." }, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("NewSessions");
+  const ask = box.connect(await box.start().ready());
+  const shown = await ask("GET", "kuvo/settings/new-sessions");
+  assert.equal(shown.status, 200, shown.text);
+  assert.deepEqual(["agent", "thinking", "mode"].map(id => row(shown.json, id).value), ["automatic", "automatic", "askFirst"]);
+  assert.ok(!row(shown.json, "mode").choices.some(choice => choice.id === "fullAccess"), "Full Access isn't offered before it's confirmed here.");
+  const pick = async (id, value) => {
+    const page = await ask("GET", "kuvo/settings/new-sessions");
+    return ask("PATCH", "kuvo/settings/new-sessions", { row: id, was: row(page.json, id).revision, value });
+  };
+  const high = await pick("thinking", "high");
+  assert.equal(high.status, 200, high.text);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(box.home, "box", "new-sessions.json"), "utf8")), { thinking: "high" });
+  const mode = await pick("mode", "acceptEdits");
+  assert.equal(mode.status, 200, mode.text);
+  assert.equal(row(mode.json, "mode").value, "acceptEdits");
+  assert.equal((await ask("GET", "kuvo/approval")).json.default, "acceptEdits");
+  assert.equal((await pick("mode", "fullAccess")).status, 400);
+  assert.equal((await pick("agent", "not-an-agent")).status, 400);
+  assert.equal((await pick("thinking", "automatic")).status, 200);
+  assert.ok(!existsSync(path.join(box.home, "box", "new-sessions.json")), "Nothing chosen, nothing kept.");
+});
+
 test("settings lists sections and keeps the conversation threshold with its own revision", async t => {
   const { computer } = await bench(t);
   const box = await computer("Settings");
@@ -142,7 +167,7 @@ test("settings lists sections and keeps the conversation threshold with its own 
   for (const feature of ["settings","settings.vault","auto.lists"]) assert.ok(features.includes(feature));
   const index = await ask("GET","kuvo/settings");
   assert.equal(index.status,200,index.text);
-  assert.deepEqual(index.json.sections.map(s => s.id),["clock",...(rust?["instructions"]:[]),"conversations","permissions","browser","computer","git","worktrees","storage","archived","agents","vault","mcp","custom-auto"]);
+  assert.deepEqual(index.json.sections.map(s => s.id),["clock",...(rust?["instructions"]:[]),"conversations","permissions","browser","computer","git","worktrees","storage","archived",...(rust?["new-sessions"]:[]),"agents","vault","mcp","custom-auto"]);
   const shown = await ask("GET","kuvo/settings/conversations");
   assert.equal(shown.status,200,shown.text);
   const at = row(shown.json,"compaction");

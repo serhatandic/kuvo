@@ -8,6 +8,7 @@ mod computer;
 mod custom_auto;
 mod kit;
 mod mcp;
+mod new_sessions;
 mod pages;
 mod permissions;
 mod sandbox;
@@ -47,6 +48,7 @@ enum Section {
     Worktrees,
     Browser,
     Archived,
+    NewSessions,
     Storage,
     Permissions,
     Computer,
@@ -58,7 +60,7 @@ enum Section {
 }
 
 impl Section {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::Clock,
         Self::Instructions,
         Self::Conversations,
@@ -69,6 +71,7 @@ impl Section {
         Self::Worktrees,
         Self::Storage,
         Self::Archived,
+        Self::NewSessions,
         Self::Agents,
         Self::Vault,
         Self::Mcp,
@@ -85,6 +88,7 @@ impl Section {
             Self::Worktrees => "worktrees",
             Self::Browser => "browser",
             Self::Archived => "archived",
+            Self::NewSessions => "new-sessions",
             Self::Storage => "storage",
             Self::Permissions => "permissions",
             Self::Computer => "computer",
@@ -135,6 +139,7 @@ impl Settings {
             Section::Conversations => vec!["box/conversation-compaction.json"],
             Section::Git => vec![],
             Section::Permissions => vec!["box/approval.json", "box/sandbox.json"],
+            Section::NewSessions => vec![kuvo_store::new_sessions::FILE, kuvo_store::new_sessions::APPROVALS, "run/engine.json"],
             Section::Agents => vec!["run/engine.json"],
             Section::Browser => vec!["browser/settings.json", "browser/keeps-agent-tabs"],
             Section::Worktrees => vec![
@@ -653,7 +658,7 @@ pub fn register(
             let mut setup = matches!(section, Section::Clock | Section::Instructions | Section::Conversations | Section::Archived | Section::Computer | Section::Mcp).then(|| ctx.settings.setup.clone());
             let mut sessions = matches!(section, Section::Archived | Section::Worktrees).then(|| ctx.settings.sessions.clone());
             let mut engine = matches!(section, Section::Agents | Section::Computer | Section::Worktrees | Section::Mcp | Section::CustomAuto).then(|| ctx.settings.engine.states());
-            let mut agent = matches!(section, Section::CustomAuto | Section::Agents).then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();
+            let mut agent = matches!(section, Section::CustomAuto | Section::Agents | Section::NewSessions).then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();
             let mut vault = matches!(section, Section::Vault | Section::Mcp).then(|| ctx.settings.vault.changes());
             let mut asks = (section == Section::Vault).then(|| ctx.settings.vault.session_waiting());
             let mut sizes = (section == Section::Storage).then(|| ctx.settings.measurement.changes());
