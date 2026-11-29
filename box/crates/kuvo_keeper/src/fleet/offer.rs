@@ -84,6 +84,19 @@ pub(super) fn latest(home: &Home, key: &str) -> Option<Candidate> {
 pub(super) fn receive(home: &Home, source: &Path, key: &str) -> io::Result<()> {
     let bytes = staging::read_release(&source.join("boxes.json"), staging::MAX_ENVELOPE)?;
     let candidate = Candidate::verify(String::from_utf8(bytes).map_err(io::Error::other)?, key)?;
+    take(home, key, &candidate, |candidate| {
+        let pack = candidate.signed.pack_for(local_target()?)?;
+        staging::read_release(&source.join(pack.filename()?), staging::MAX_PACK)
+    })
+}
+
+/// A signed release kept as an offer, with its pack (`archive`, read only if it's one to keep).
+pub(super) fn take(
+    home: &Home,
+    key: &str,
+    candidate: &Candidate,
+    archive: impl FnOnce(&Candidate) -> io::Result<Vec<u8>>,
+) -> io::Result<()> {
     let release = candidate.local()?;
     let (version, running) = installed(home)?;
     let running = selected(home)?.or(running);
@@ -123,14 +136,13 @@ pub(super) fn receive(home: &Home, source: &Path, key: &str) -> io::Result<()> {
     {
         return Ok(());
     }
-    let pack = candidate.signed.pack_for(local_target()?)?;
-    let archive = staging::read_release(&source.join(pack.filename()?), staging::MAX_PACK)?;
+    let archive = archive(candidate)?;
     if !release.matches_bytes(&archive) {
         return Err(io::Error::other("The release's files aren't what it says."));
     }
     keep(
         home,
-        &candidate,
+        candidate,
         release,
         version.as_deref(),
         installed.as_ref(),
