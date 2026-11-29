@@ -98,6 +98,8 @@ pub struct GroupChatView {
     transcript: FocusHandle,
     focus: FocusHandle,
     composer: Entity<Composer>,
+    /// Quote over a selection, and its reply box.
+    quoting: crate::quote_reply::Quoting,
     /// Whether it's on screen: only then is what's in it marked read.
     shown: bool,
     /// The last message there was when it was last marked read.
@@ -154,6 +156,7 @@ impl GroupChatView {
             transcript: cx.focus_handle(),
             focus: cx.focus_handle(),
             composer,
+            quoting: Default::default(),
             shown: false,
             viewed: None,
             act_failed: None,
@@ -476,6 +479,14 @@ impl GroupChatView {
         selection::copy_to_clipboard(self.selected_text(), cx);
     }
 
+    /// Quote, over what's selected: a reply box opens under it; what's written there joins the
+    /// message with the quote, as in a conversation.
+    pub fn quote_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.selected_text();
+        self.quoting.open(&self.selection, &self.composer, &text, window, cx);
+        cx.notify();
+    }
+
     fn select_all(&mut self, _: &selection::SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         let rows: Vec<&str> = self.rows.iter().filter(|row| !row_units(row, &self.open, None).is_empty()).map(Row::key).collect();
         if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
@@ -488,7 +499,7 @@ impl GroupChatView {
         let selection = view.read(cx).selection.clone();
         let link = selection.link_at(window.mouse_position());
         let has_selection = !selection.is_empty();
-        let (copy_view, all_view) = (view.clone(), view.clone());
+        let (copy_view, all_view, quote_view) = (view.clone(), view.clone(), view.clone());
         cx.new(|cx| {
             let mut menu = Menu::new(cx);
             if let Some(link) = link {
@@ -498,6 +509,7 @@ impl GroupChatView {
                 let text = copy_view.read(cx).selected_text();
                 selection::copy_to_clipboard(text, cx);
             }))
+            .entry(MenuEntry::new("Quote").disabled(!has_selection).on_select(move |window, cx| quote_view.update(cx, |this, cx| this.quote_selection(window, cx))))
             .entry(MenuEntry::new("Select All").shortcut(selection::SELECT_ALL_KEYS).on_select(move |window, cx| {
                 all_view.update(cx, |this, cx| this.select_all(&selection::SelectAll, window, cx));
             }))
@@ -905,6 +917,13 @@ impl Render for GroupChatView {
                 .track_focus(&self.transcript)
                 .on_action(cx.listener(Self::copy))
                 .on_action(cx.listener(Self::select_all))
+                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" && this.selection.is_finished() {
+                        this.selection.clear();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
                 .size_full()
                 .child(ContextMenuArea::new("group-transcript-menu", area, move |window, cx| Self::transcript_menu(&menu_view, window, cx)).fill())
                 .into_any_element()
@@ -933,10 +952,12 @@ impl Render for GroupChatView {
                     .px(space::S6)
                     .pb(space::S5)
                     .child(self.list.floating())
+                    .child(kuvo_ui::chat_list::composer_floor(space::S5, cx))
                     .child(
                         div()
                             .id("group-composer-stack")
-                            .block_mouse_except_scroll()
+                            // (A wheel over the composer is its own, never the chat's behind it.)
+                            .occlude()
                             .w_full()
                             .max_w(px(COLUMN))
                             .flex()
@@ -947,6 +968,8 @@ impl Render for GroupChatView {
                             .child(div().w_full().max_w(px(COLUMN)).child(self.composer.clone())),
                     ),
             ))
+            .children(self.quoting.bar(&self.selection, &self.composer, None, std::rc::Rc::new(|this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.quote_selection(window, cx)), cx))
+            .children(self.quoting.reply_box(&self.selection, &self.composer, cx))
     }
 }
 

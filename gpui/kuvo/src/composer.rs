@@ -29,6 +29,7 @@ use kuvo_box::image_names;
 use kuvo_box::quoting::{self, Quote};
 use kuvo_box::parts::{Delivery, File};
 use kuvo_box::{BoxClient, Draft, Sent, Where};
+use kuvo_ui::text_field::{Atom, AtomsRemoved, FindAtoms};
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, Pasted, StyledType, TextField, TextFieldEvent, TypeSize,
     menu::{Menu, MenuEntry, PopoverMenu, PopoverMenuHandle},
@@ -195,14 +196,15 @@ impl Outgoing {
     }
 }
 
-/// Your answer to a quote, under it: its own field, shown while it has words or once it's opened
-/// (the quote added, or clicked), as 0.7's `QuoteList`.
-struct QuoteAnswer {
+/// A reply being written to a part of the conversation, in its box beside what's quoted, before
+/// it joins the message as a quote (`commit_reply`). Pictures pasted or dropped in it go with the
+/// message, named in the reply as the composer's own are.
+struct Reply {
+    text: String,
     field: Entity<TextField>,
-    open: bool,
-    /// Whether it had the keyboard when last drawn: an empty one closes as it lets go of it.
-    had_focus: bool,
-    _events: Subscription,
+    /// Its pictures and files, after the composer's own (`attached`) in the pictures' numbering.
+    attached: Vec<PathBuf>,
+    _events: [Subscription; 3],
 }
 
 /// What the chips show, as the box says it.
@@ -320,9 +322,14 @@ pub struct Composer {
     item_keys: Vec<usize>,
     item_key: usize,
     /// What you're replying to (a message, or a part of one), ahead of your words as it's sent,
-    /// each with your answer to it in a field of its own (`answers`, in the same order), as 0.7's.
+    /// each with your reply to it, shown as a chip over the field.
     quotes: Vec<Quote>,
-    answers: Vec<QuoteAnswer>,
+    /// A reply being written in its box beside what it quotes.
+    reply: Option<Reply>,
+    /// How many pictures are named in the words: their names are drawn as chips up to it.
+    named_pictures: Rc<std::cell::Cell<usize>>,
+    /// The keyboard to come back to the field as it's next drawn (a reply added from its box).
+    focus_field: bool,
     /// What "@" or "&" suggests for the mention being typed (the box's: `sessions.mentions`, or in a
     /// group chat `groups.mentions`), and which mention that was; which read of them is the latest.
     mentions: Vec<Mention>,
@@ -357,6 +364,7 @@ pub struct Composer {
     tasks: Vec<Task<()>>,
     _field: Subscription,
     _pasting: Subscription,
+    _removing: Subscription,
     /// The key that sends, followed as it's changed in Settings.
     _send_with: Subscription,
 }
@@ -407,6 +415,13 @@ impl Composer {
             if takes_files && !item_editor { field.takes_files() } else { field }
         });
         let pasting = cx.subscribe(&field, |this: &mut Composer, _, pasted: &Pasted, cx| this.paste(pasted.clone(), cx));
+        // A picture's name is a chip in the words: one Backspace takes it, and the picture with it.
+        let named_pictures = Rc::new(std::cell::Cell::new(0));
+        let removing = cx.subscribe(&field, |this: &mut Composer, _, removed: &AtomsRemoved, cx| this.forget_pictures(&removed.0, cx));
+        if takes_files && !item_editor {
+            let find = picture_atoms(named_pictures.clone());
+            field.update(cx, |field, cx| field.set_atoms(find, cx));
+        }
         let send_with = cx.observe_global::<crate::yours::Store>(|this: &mut Composer, cx| {
             let submits = !this.item_editor && crate::yours::now(cx).general.send_with == crate::yours::SendWith::Return;
             this.field.update(cx, |field, _| field.set_submits_on_enter(submits));
@@ -485,7 +500,9 @@ impl Composer {
             noted: String::new(),
             attached: Vec::new(),
             quotes: Vec::new(),
-            answers: Vec::new(),
+            reply: None,
+            named_pictures,
+            focus_field: false,
             mentions: Vec::new(),
             mentions_for: None,
             mention_reads: 0,
@@ -505,6 +522,7 @@ impl Composer {
             tasks: Vec::new(),
             _field: subscription,
             _pasting: pasting,
+            _removing: removing,
             _send_with: send_with,
         };
         // A group chat has no model of its own to pick: its bots each have theirs.
@@ -1197,7 +1215,7 @@ impl Composer {
         // (A conversation's messages queue behind each other here: Send is never held for one on
         // its way. Starting one, or a group's, is one request at a time.)
         let session = matches!(self.target, Target::Session { .. });
-        if (text.trim().is_empty() && (group || (self.attached.is_empty() && self.quotes.is_empty()))) || (self.sending && !session) {
+        if (text.trim().is_empty() && self.quotes.is_empty() && (group || self.attached.is_empty())) || (self.sending && !session) {
             return;
         }
         let mut draft = Draft::new(BoxClient::new_id(), text.clone());
@@ -1237,13 +1255,20 @@ impl Composer {
             Target::Group { id } => {
                 self.attached = files;
                 self.named.clear();
-                let words = text.clone();
+                // (What it replies to goes ahead of its words, as every app writes a quote.)
+                let quotes = std::mem::take(&mut self.quotes);
+                let words = if quotes.is_empty() { text.clone() } else { quoting::message(&quotes, &text) };
                 self.spawn(cx, move || client.write_to_group(&id, &words), move |this, result, cx| {
                     this.sending = false;
                     match result {
                         Ok(()) => cx.emit(ComposerEvent::Wrote),
                         // Turned down (moving, its bridge not there): it stays to send again, with why.
-                        Err(error) => this.put_back(&text, Some(kuvo_box::accounts::said(&error)), cx),
+                        Err(error) => {
+                            let mut quotes = quotes;
+                            quotes.append(&mut this.quotes);
+                            this.set_quotes(quotes, cx);
+                            this.put_back(&text, Some(kuvo_box::accounts::said(&error)), cx)
+                        }
                     }
                     cx.notify();
                 });
@@ -1251,9 +1276,7 @@ impl Composer {
             Target::Session { id, .. } => {
                 // What it replies to goes ahead of its words: now (so it shows so at once), and
                 // with the draft as its box sends it (`send_draft`'s `quote`).
-                self.sync_answers(cx);
                 let quotes = std::mem::take(&mut self.quotes);
-                self.answers.clear();
                 self.queue_draft(id, draft, text, files, quotes, cx);
             }
             Target::New(place) => {
@@ -1461,7 +1484,6 @@ impl Composer {
                     this.forget(&id, cx);
                     if matches!(&sent, Sent::Typed { answer, .. } if !answer.send.as_ref().is_some_and(|send| send.quoted == Some(true))) {
                         let mut quotes = kept_quotes.clone();
-                        this.sync_answers(cx);
                         quotes.append(&mut this.quotes);
                         this.set_quotes(quotes, cx);
                     }
@@ -1477,7 +1499,6 @@ impl Composer {
                     this.attach(files, cx);
                     // (What it replied to goes back with it.)
                     let mut quotes = kept_quotes;
-                    this.sync_answers(cx);
                     quotes.append(&mut this.quotes);
                     this.set_quotes(quotes, cx);
                     this.put_back(&text, Some(why), cx)
@@ -1870,9 +1891,12 @@ impl Composer {
     /// folder at once, while you hand it over: read later, by the box, macOS would say Kuvo is
     /// accessing another app's data.
     pub fn attach_named(&mut self, paths: impl IntoIterator<Item = PathBuf>, cx: &mut Context<Self>) {
-        let paths: Vec<PathBuf> = paths.into_iter().collect();
+        self.attach_named_into(Writing::Message, paths.into_iter().collect(), cx);
+    }
+
+    fn attach_named_into(&mut self, into: Writing, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         if !paths.iter().any(|path| crate::pasted::is_another_apps(path)) {
-            return self.name_attached(paths, cx);
+            return self.name_attached(into, paths, cx);
         }
         // (Copied off the UI thread; in the order they came.)
         let folder = crate::pasted::folder(cx);
@@ -1880,10 +1904,31 @@ impl Composer {
             paths.into_iter().map(|path| if crate::pasted::is_another_apps(&path) { crate::pasted::keep_copy(&path, &folder, std::time::SystemTime::now()).unwrap_or(path) } else { path }).collect::<Vec<_>>()
         };
         let generation = self.attachment_generation;
-        self.spawn(cx, copy, move |this, paths, cx| { if this.attachment_generation == generation { this.name_attached(paths, cx); } });
+        self.spawn(cx, copy, move |this, paths, cx| { if this.attachment_generation == generation { this.name_attached(into, paths, cx); } });
     }
 
-    fn name_attached(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn name_attached(&mut self, into: Writing, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if into == Writing::Reply {
+            let before = self.pictures();
+            let Some(reply) = self.reply.as_mut() else { return };
+            let mut names = Vec::new();
+            for path in paths {
+                if path.is_dir() || reply.attached.contains(&path) || self.attached.contains(&path) {
+                    continue;
+                }
+                if is_picture(&path) {
+                    names.push(image_names::name(before + names.len() + 1));
+                }
+                reply.attached.push(path);
+            }
+            if !names.is_empty() {
+                let field = reply.field.clone();
+                self.named_pictures.set(self.pictures());
+                field.update(cx, |field, cx| field.write(&names.join(" "), cx));
+            }
+            cx.notify();
+            return;
+        }
         if self.item_editor {
             if !self.item_attaching { return; }
             let mut anchors = Vec::new();
@@ -1920,6 +1965,7 @@ impl Composer {
         // (Not into a "!" command, which is the shell's.)
         if !names.is_empty() && !self.text(cx).starts_with('!') {
             let words = names.join(" ");
+            self.named_pictures.set(self.pictures());
             self.field.update(cx, |field, cx| field.write(&words, cx));
         }
         cx.notify();
@@ -1929,15 +1975,19 @@ impl Composer {
     /// screenshot, an image copied from a browser), kept as a file to attach (`pasted`). One that
     /// can't be says so under the composer.
     pub fn paste(&mut self, pasted: Pasted, cx: &mut Context<Self>) {
+        self.paste_into(Writing::Message, pasted, cx);
+    }
+
+    fn paste_into(&mut self, into: Writing, pasted: Pasted, cx: &mut Context<Self>) {
         match pasted {
-            Pasted::Files(paths) => self.attach_named(paths, cx),
+            Pasted::Files(paths) => self.attach_named_into(into, paths, cx),
             Pasted::Picture(image) => {
                 let folder = crate::pasted::folder(cx);
                 let generation = self.attachment_generation;
                 self.spawn(cx, move || crate::pasted::save(&image, &folder, std::time::SystemTime::now()), move |this, saved, cx| {
                     if this.attachment_generation != generation { return; }
                     match saved {
-                        Ok(path) => this.attach_named([path], cx),
+                        Ok(path) => this.attach_named_into(into, vec![path], cx),
                         Err(error) => {
                             this.set_note(Note { text: error.into(), warning: true }, cx);
                             cx.notify();
@@ -1948,155 +1998,134 @@ impl Composer {
         }
     }
 
-    /// Replies to `text` (a message, or what's selected in one): it goes above what you write, and
-    /// ahead of it as it's sent. The same quoted twice is there once.
-    /// Its answer field opens under it, to take the keyboard (`answer_focus`).
+    /// Replies to `text` (a message, or what's selected in one) with no words of its own yet: it
+    /// goes above what you write as a chip, and ahead of it as it's sent (what you write then
+    /// answers it). The same quoted twice is there once.
     pub fn quote(&mut self, text: &str, cx: &mut Context<Self>) {
-        let text = text.trim();
-        if text.is_empty() || matches!(self.target, Target::Group { .. }) || self.quotes.iter().any(|quote| quote.text == text) {
+        self.add_quote(Quote::new(text.trim()), cx);
+    }
+
+    /// `quote` joins the message, as a chip over the field ("With reply" when it has words). One
+    /// already there takes the new reply, where it has one.
+    pub fn add_quote(&mut self, quote: Quote, cx: &mut Context<Self>) {
+        if quote.text.is_empty() {
             return;
         }
-        self.quotes.push(Quote::new(text));
-        let answer = self.answer("", true, cx);
-        self.answers.push(answer);
+        match self.quotes.iter_mut().find(|each| each.text == quote.text) {
+            Some(each) if !quote.response.trim().is_empty() => each.response = quote.response,
+            Some(_) => {}
+            None => self.quotes.push(quote),
+        }
         cx.notify();
     }
 
-    /// Quote `at`'s answer field (for shots).
-    pub fn answer_field(&self, at: usize) -> Option<Entity<TextField>> {
-        self.answers.get(at).map(|answer| answer.field.clone())
-    }
-
-    /// The field of the last quote's answer, which takes the keyboard as the quote is added.
-    pub fn answer_focus(&self, cx: &App) -> Option<FocusHandle> {
-        self.answers.last().map(|answer| answer.field.focus_handle(cx))
-    }
-
-    /// An answer's field: Return sends the message, as the composer's own field does.
-    fn answer(&mut self, response: &str, open: bool, cx: &mut Context<Self>) -> QuoteAnswer {
+    /// Opens a reply to `text` (what's selected in the conversation), in its own box beside it:
+    /// its field takes the keyboard (`reply_field`), and pictures pasted or dropped in it, as the
+    /// composer's own field does. Return there adds the quote with the reply (`commit_reply`).
+    pub fn start_reply(&mut self, text: &str, cx: &mut Context<Self>) {
+        let text = text.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        let takes_files = !matches!(self.target, Target::Group { .. });
+        let to = match &self.target {
+            Target::Group { .. } => "Reply…".to_owned(),
+            _ => "Reply to the agent…".to_owned(),
+        };
+        let atoms = self.picture_atoms();
         let field = cx.new(|cx| {
-            let mut field = TextField::new(cx).multi_line(1, 10).bare().submits_on_enter(true).placeholder("Your answer to this…");
-            field.set_text(response, cx);
+            let field = TextField::new(cx).multi_line(1, 6).bare().submits_on_enter(true).placeholder(to);
+            let mut field = if takes_files { field.takes_files() } else { field };
+            field.set_atoms(atoms, cx);
             field
         });
         let events = cx.subscribe(&field, |this: &mut Composer, _, event: &TextFieldEvent, cx| match event {
-            TextFieldEvent::Submit(_) => this.send(cx),
-            TextFieldEvent::Changed | TextFieldEvent::Cancel => cx.notify(),
+            TextFieldEvent::Submit(_) => this.commit_reply(cx),
+            TextFieldEvent::Cancel => this.cancel_reply(cx),
+            TextFieldEvent::Changed => cx.notify(),
         });
-        QuoteAnswer { field, open: open || !response.trim().is_empty(), had_focus: false, _events: events }
+        let pasted = cx.subscribe(&field, |this: &mut Composer, _, pasted: &Pasted, cx| this.paste_into(Writing::Reply, pasted.clone(), cx));
+        let removed = cx.subscribe(&field, |this: &mut Composer, _, removed: &AtomsRemoved, cx| this.forget_pictures(&removed.0, cx));
+        self.reply = Some(Reply { text, field, attached: Vec::new(), _events: [events, pasted, removed] });
+        cx.notify();
     }
 
-    /// The answers as their fields hold them, into the quotes.
-    fn sync_answers(&mut self, cx: &App) {
-        for (quote, answer) in self.quotes.iter_mut().zip(&self.answers) {
-            quote.response = answer.field.read(cx).text().to_owned();
+    /// The reply being written, and what it quotes.
+    pub fn reply_field(&self) -> Option<Entity<TextField>> {
+        self.reply.as_ref().map(|reply| reply.field.clone())
+    }
+
+    pub fn replying_to(&self) -> Option<&str> {
+        self.reply.as_ref().map(|reply| reply.text.as_str())
+    }
+
+    /// What goes with the reply being written.
+    pub fn reply_attached(&self) -> &[PathBuf] {
+        self.reply.as_ref().map_or(&[], |reply| reply.attached.as_slice())
+    }
+
+    /// The reply written joins the message: its quote as a chip over the field, its pictures with
+    /// the message's; the keyboard back in the composer's field.
+    pub fn commit_reply(&mut self, cx: &mut Context<Self>) {
+        let Some(reply) = self.reply.take() else { return };
+        let response = reply.field.read(cx).text().trim().to_owned();
+        self.attached.extend(reply.attached);
+        self.add_quote(Quote { text: reply.text, response }, cx);
+        self.focus_field = true;
+        cx.notify();
+    }
+
+    /// The reply let go, and what was attached to it.
+    pub fn cancel_reply(&mut self, cx: &mut Context<Self>) {
+        // (Its pictures are numbered last: none named elsewhere moves.)
+        if self.reply.take().is_some() {
+            cx.notify();
         }
     }
 
-    /// `quotes` in place of what's there, each answer in its field.
+    /// What you're replying to, in order, each with your reply.
+    pub fn quotes(&self, _cx: &App) -> Vec<Quote> {
+        self.quotes.clone()
+    }
+
+    /// `quotes` in place of what's there.
     fn set_quotes(&mut self, quotes: Vec<Quote>, cx: &mut Context<Self>) {
-        self.answers = quotes.iter().map(|quote| self.answer(&quote.response, false, cx)).collect();
         self.quotes = quotes;
         cx.notify();
     }
 
-    /// What you're replying to, in order, each with your answer as written.
-    pub fn quotes(&self, cx: &App) -> Vec<Quote> {
-        self.quotes.iter().zip(&self.answers).map(|(quote, answer)| Quote { text: quote.text.clone(), response: answer.field.read(cx).text().to_owned() }).collect()
-    }
-
+    /// Takes quote `at` off, and the pictures its reply names with it.
     pub fn unquote(&mut self, at: usize, cx: &mut Context<Self>) {
-        if at < self.quotes.len() {
-            self.quotes.remove(at);
-            self.answers.remove(at);
-            cx.notify();
+        if at >= self.quotes.len() {
+            return;
         }
+        let quote = self.quotes.remove(at);
+        let named: Vec<usize> = image_names::find(&quote.response).into_iter().map(|(_, number)| number).collect();
+        self.forget_pictures(&named, cx);
+        cx.notify();
     }
 
     /// Every quote taken off (Remove All).
     pub fn unquote_all(&mut self, cx: &mut Context<Self>) {
-        self.quotes.clear();
-        self.answers.clear();
-        cx.notify();
-    }
-
-    /// Opens a quote's answer, with the keyboard in it (a click on the quote).
-    fn open_answer(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(answer) = self.answers.get_mut(at) {
-            answer.open = true;
-            let focus = answer.field.focus_handle(cx);
-            window.focus(&focus, cx);
-            cx.notify();
+        while !self.quotes.is_empty() {
+            self.unquote(self.quotes.len() - 1, cx);
         }
     }
 
-    /// What you're replying to, above the field, as 0.7's `QuoteList`: each quote's first lines
-    /// ("Replying to" over it while it's the only one), × to take it off, and your answer to it
-    /// under it while it has words or is opened (click the quote to answer it); with several, how
-    /// many and Remove All. A long list scrolls.
-    fn quote_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// What you're replying to, above the field: a chip each, its words on one line, "With reply"
+    /// where you replied, × to take it off; with several, Remove All. A long list scrolls.
+    fn quote_cards(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.quotes.is_empty() {
             return None;
         }
-        // An empty answer closes once the keyboard goes on to write somewhere else (the composer's
-        // own field, or another answer): not as a button takes it, which a closing answer would
-        // move before it's let go.
-        let writing_elsewhere = self.field.focus_handle(cx).is_focused(window) || self.answers.iter().any(|answer| answer.field.focus_handle(cx).is_focused(window));
-        for answer in &mut self.answers {
-            let focused = answer.field.focus_handle(cx).is_focused(window);
-            if answer.had_focus && !focused && writing_elsewhere && answer.field.read(cx).text().trim().is_empty() {
-                answer.open = false;
-            }
-            if focused || writing_elsewhere {
-                answer.had_focus = focused;
-            }
-        }
         let c = cx.theme().colors.clone();
-        let single = self.quotes.len() == 1;
-        let cards = self.quotes.iter().zip(&self.answers).enumerate().map(|(at, (quote, answer))| {
-            let selector = format!("quote-{at}");
-            let card = div()
-                .id(("quote-card", at))
-                .debug_selector(move || selector)
-                .flex()
-                .items_start()
-                .gap(space::S2)
-                .py(space::S1_5)
-                .px(space::S2)
-                .rounded(radius::NAV)
-                .bg(c.sunken)
-                .cursor_pointer()
-                // (As it's pressed: an empty answer that closes as the keyboard leaves it would move the
-                // quote under the pointer before it's let go.)
-                .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, window, cx| {
-                    window.prevent_default();
-                    this.open_answer(at, window, cx);
-                }))
-                .child(div().flex_none().w(px(3.)).h(px(18.)).mt(px(1.)).rounded(px(2.)).bg(c.accent))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(space::S0_5)
-                        .when(single, |d| d.child(div().text_ui(TypeSize::Caption).medium().text_color(c.text_muted).child("Replying to")))
-                        .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).line_clamp(3).child(quote.text.clone())),
-                )
-                .child(Button::icon_only(("unquote", at), IconName::Close, "Don’t Reply to This").ghost().size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.unquote(at, cx);
-                })));
-            let shows = answer.open || !answer.field.read(cx).text().trim().is_empty();
-            let selector = format!("quote-answer-{at}");
-            div()
-                .flex()
-                .flex_col()
-                .gap(space::S1_5)
-                .child(card)
-                .when(shows, |d| d.child(div().debug_selector(move || selector).pl(space::S3).child(answer.field.clone())))
+        let chips = self.quotes.iter().enumerate().map(|(at, quote)| {
+            quote_chip(("quote", at), &quote.text, !quote.response.trim().is_empty(), cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.unquote(at, cx);
+            }), cx)
         });
-        let header = (!single).then(|| {
+        let header = (self.quotes.len() > 1).then(|| {
             div()
                 .flex()
                 .items_center()
@@ -2112,10 +2141,127 @@ impl Composer {
                 .flex()
                 .flex_col()
                 .gap(space::S1)
+                .mr(space::S1)
                 .children(header)
-                .child(div().id("quote-list").max_h(px(260.)).overflow_y_scroll().flex().flex_col().gap(space::S2).children(cards))
+                .child(div().id("quote-list").max_h(px(200.)).overflow_y_scroll().flex().flex_col().gap(space::S1_5).children(chips))
                 .into_any_element(),
         )
+    }
+
+    /// The reply box's inside, for the conversation to draw beside what it quotes: the quote's
+    /// first lines, the field, what's attached to it, and Send.
+    pub fn reply_box(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let reply = self.reply.as_ref()?;
+        let c = cx.theme().colors.clone();
+        let strip = attachment_strip(&reply.attached, &self.client, reply.field.focus_handle(cx), |this: &mut Composer, at, cx| this.detach_from_reply(at, cx), cx);
+        let written = !reply.field.read(cx).text().trim().is_empty() || !reply.attached.is_empty();
+        let takes_files = !matches!(self.target, Target::Group { .. });
+        Some(
+            div()
+                .debug_selector(|| "quote-reply-box".into())
+                .w(px(380.))
+                .flex()
+                .flex_col()
+                .gap(space::S2)
+                .when(takes_files, |d| d.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.attach_to_reply(paths.paths().to_vec(), cx))))
+                .child(
+                    div()
+                        .flex()
+                        .gap(space::S2)
+                        .child(div().flex_none().w(px(3.)).rounded(px(2.)).bg(c.border_strong))
+                        .child(div().flex_1().min_w_0().text_ui(TypeSize::Small).text_color(c.text_muted).line_clamp(2).child(reply.text.clone())),
+                )
+                .children(strip)
+                .child(
+                    div()
+                        .flex()
+                        .items_end()
+                        .gap(space::S2)
+                        .child(div().flex_1().min_w_0().debug_selector(|| "quote-reply-field".into()).child(reply.field.clone()))
+                        .child(div().debug_selector(|| "quote-reply-send".into()).child(
+                            Button::icon_only("quote-reply-send", IconName::ArrowUp, "Add to Message").accent().pill().size(ButtonSize::Small).disabled(!written).on_click(cx.listener(|this, _, _, cx| this.commit_reply(cx))),
+                        )),
+                )
+                .into_any_element(),
+        )
+    }
+
+    // MARK: Pictures named in the words
+
+    /// How many pictures go with the message (not counting a reply being written).
+    fn message_pictures(&self) -> usize {
+        self.attached.iter().filter(|path| is_picture(path)).count()
+    }
+
+    /// Every picture named so far: the message's, then the reply's being written.
+    fn pictures(&self) -> usize {
+        self.message_pictures() + self.reply_attached().iter().filter(|path| is_picture(path)).count()
+    }
+
+    /// The pictures' names in a field, drawn as chips while they name a picture here.
+    fn picture_atoms(&self) -> FindAtoms {
+        picture_atoms(self.named_pictures.clone())
+    }
+
+    /// Pictures `numbers` taken out of the words (a chip's Backspace, a quote taken off): each
+    /// let go, and the later ones' names a number down.
+    fn forget_pictures(&mut self, numbers: &[usize], cx: &mut Context<Self>) {
+        let mut numbers = numbers.to_vec();
+        numbers.sort_unstable();
+        numbers.dedup();
+        for number in numbers.into_iter().rev() {
+            let in_message: Vec<usize> = self.attached.iter().enumerate().filter(|(_, path)| is_picture(path)).map(|(at, _)| at).collect();
+            if let Some(&at) = number.checked_sub(1).and_then(|ix| in_message.get(ix)) {
+                self.attached.remove(at);
+            } else if let Some(reply) = self.reply.as_mut() {
+                let in_reply: Vec<usize> = reply.attached.iter().enumerate().filter(|(_, path)| is_picture(path)).map(|(at, _)| at).collect();
+                match number.checked_sub(in_message.len() + 1).and_then(|ix| in_reply.get(ix)) {
+                    Some(&at) => drop(reply.attached.remove(at)),
+                    None => continue,
+                }
+            } else {
+                continue;
+            }
+            self.renumber(number, cx);
+        }
+        cx.notify();
+    }
+
+    /// Picture `number` gone: its names out of the words (the field's, the reply's, the quotes'),
+    /// the later ones a number down. The caret stays where it was.
+    fn renumber(&mut self, number: usize, cx: &mut Context<Self>) {
+        for field in std::iter::once(self.field.clone()).chain(self.reply.as_ref().map(|reply| reply.field.clone())) {
+            let (now, words) = { let text = field.read(cx).text(); (text.to_owned(), image_names::removing(number, text)) };
+            if words != now {
+                field.update(cx, |field, cx| field.rewrite(words, cx));
+            }
+        }
+        for quote in &mut self.quotes {
+            quote.response = image_names::removing(number, &quote.response);
+        }
+    }
+
+    /// Takes a file off the reply being written (its ×), and a picture's name with it.
+    fn detach_from_reply(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some(reply) = self.reply.as_mut() else { return };
+        if at >= reply.attached.len() {
+            return;
+        }
+        let number = is_picture(&reply.attached[at]).then(|| self.attached.iter().filter(|path| is_picture(path)).count() + reply.attached[..=at].iter().filter(|path| is_picture(path)).count());
+        reply.attached.remove(at);
+        if let Some(number) = number {
+            self.renumber(number, cx);
+        }
+        cx.notify();
+    }
+
+    /// Files and pictures put in the reply being written (pasted, dropped): each picture named
+    /// where you're writing in it, after the message's own.
+    pub fn attach_to_reply(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.reply.is_none() || matches!(self.target, Target::Group { .. }) {
+            return;
+        }
+        self.attach_named_into(Writing::Reply, paths, cx);
     }
 
     /// Takes a file off the message, and a picture's name with it (the later ones a number down).
@@ -2138,11 +2284,7 @@ impl Composer {
             let number = is_picture(&self.attached[at]).then(|| self.attached[..=at].iter().filter(|each| is_picture(each)).count());
             self.attached.remove(at);
             if let Some(number) = number {
-                let (now, words) = (self.text(cx), image_names::removing(number, &self.text(cx)));
-                // (Only where a name changes: the words, their undo and the caret stay otherwise.)
-                if words != now {
-                    self.field.update(cx, |field, cx| field.set_text(words, cx));
-                }
+                self.renumber(number, cx);
             }
             cx.notify();
         }
@@ -2577,6 +2719,47 @@ fn there(project: &str) -> &str {
     kuvo_box::sessions::project_elsewhere(project).map_or(project, |(_, directory)| directory)
 }
 
+/// Which field what's pasted or dropped is named in: the message's, or the reply being written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Writing {
+    Message,
+    Reply,
+}
+
+/// The pictures' names in a field (`[Image 1]`), drawn as "Image 1" chips while they name one of
+/// the `named` pictures attached.
+fn picture_atoms(named: Rc<std::cell::Cell<usize>>) -> FindAtoms {
+    Rc::new(move |text: &str| {
+        image_names::find(text).into_iter().filter(|(_, number)| (1..=named.get()).contains(number)).map(|(range, number)| Atom { range, shown: image_names::shown(number), key: number }).collect()
+    })
+}
+
+/// A quote over a composer's field: a reply mark, its words on one line, "With reply" where it
+/// has one, and × (`remove`). The conversation's composer and a side chat's draw theirs so.
+pub fn quote_chip<V: 'static>(id: (&'static str, usize), text: &str, with_reply: bool, remove: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static, cx: &Context<V>) -> AnyElement {
+    let c = cx.theme().colors.clone();
+    let (name, at) = id;
+    let words: SharedString = format!("“{}”", text.split_whitespace().collect::<Vec<_>>().join(" ")).into();
+    div()
+        .id(id)
+        .debug_selector(move || format!("{name}-{at}"))
+        .flex()
+        .items_center()
+        .gap(space::S2)
+        .h(px(32.))
+        .pl(space::S2)
+        .pr(space::S1)
+        .rounded(radius::NAV)
+        .bg(c.sunken)
+        .child(Icon::new(IconName::Quote).size(IconSize::Nav).color(c.text_faint))
+        .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(words))
+        .when(with_reply, |d| {
+            d.child(div().debug_selector(move || format!("{name}-with-reply-{at}")).flex_none().px(space::S1_5).py(px(1.)).rounded(radius::SMALL).bg(c.hover).text_ui(TypeSize::Caption).text_color(c.text_muted).child("With reply"))
+        })
+        .child(div().debug_selector(move || format!("un{name}-{at}")).child(Button::icon_only(("un-quote", at), IconName::Close, "Remove Quote").ghost().size(ButtonSize::Small).on_click(remove)))
+        .into_any_element()
+}
+
 /// The paperclip: the system's file picker, for files to attach.
 pub fn attach_button() -> Button {
     Button::icon_only("attach", IconName::Paperclip, "Attach Files").ghost().size(ButtonSize::Small)
@@ -2893,10 +3076,15 @@ impl Render for Composer {
                 self.field.update(cx, |field, _| field.set_placeholder(wanted));
             }
         }
+        // (What's named in the words is what's attached: their names are chips up to it.)
+        self.named_pictures.set(self.pictures());
+        if std::mem::take(&mut self.focus_field) {
+            window.focus(&self.field.focus_handle(cx), cx);
+        }
         let theme = cx.theme().clone();
         let c = &theme.colors;
         let text = self.text(cx);
-        let empty = text.trim().is_empty() && self.attached.is_empty();
+        let empty = text.trim().is_empty() && self.attached.is_empty() && self.quotes.is_empty();
         let offers = self.shown_offers(cx);
         self.list_at = self.list_at.min(offers.len().saturating_sub(1));
         let group = matches!(self.target, Target::Group { .. });
@@ -2935,7 +3123,7 @@ impl Render for Composer {
         let card = card(cx)
             .when(!offers.is_empty(), |d| d.child(self.offers_list(&offers, cx)))
             .children(self.full_access_question(cx))
-            .children(self.quote_cards(window, cx))
+            .children(self.quote_cards(cx))
             .children(self.editing_strip(cx))
             .children(self.attachments(cx))
             .child(field_room(self.field.clone()))
