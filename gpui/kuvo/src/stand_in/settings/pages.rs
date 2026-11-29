@@ -122,6 +122,7 @@ impl Settings {
     fn sections(&self) -> Value {
         let mut sections = vec![
             json!({ "id": "clock", "title": "Clock", "group": "General", "icon": "clock", "line": "Your time zone, which bots’ wake-ups and times of day go by on all your computers.", "keywords": ["time zone", "timezone", "clock", "wake-ups", "schedule", "travel"] }),
+            json!({ "id": "instructions", "title": "Instructions for Every Session", "group": "General", "icon": "message", "line": "Given to every coding agent as a session starts, on all your computers.", "keywords": ["instructions", "system prompt", "rules", "every session", "agents.md", "claude.md"] }),
             json!({ "id": "permissions", "title": "Permissions", "group": "Agents & Tools", "icon": "shield", "line": "What agents may do without asking, and the sandbox their commands run in.", "keywords": ["approval", "full access", "auto", "ask first", "allow", "don't allow", "sandbox", "also allowed", "other computers", "rules"] }),
             json!({ "id": "browser", "title": "Browser", "group": "System", "icon": "globe", "line": "The browser’s search engine, and offering to save sign-ins.", "keywords": ["search engine", "google", "duckduckgo", "sign-ins", "passwords", "tabs", "never offered"] }),
         ];
@@ -207,6 +208,7 @@ impl Settings {
     fn page(&self, section: &str, name: &str, here: bool) -> Option<Value> {
         match section {
             "clock" => Some(self.clock(name)),
+            "instructions" => Some(self.instructions_page()),
             "permissions" => Some(self.permissions(name, here)),
             "browser" => Some(self.browser_page()),
             "computer" => Some(self.computer_page(name, here)),
@@ -230,6 +232,12 @@ impl Settings {
             row(json!({ "id": format!("activity-{id}"), "title": title, "kind": "switch", "value": self.activity_card.get(*id).copied().unwrap_or(*shown), "can": true }))
         }).collect();
         json!({ "id": "activity-card", "title": "Activity Card", "note": "What the card over a conversation shows.", "rows": rows })
+    }
+
+    /// As a box describes it (`kuvo_setup`'s instructions page): one text, setup-wide.
+    fn instructions_page(&self) -> Value {
+        json!({ "id": "instructions", "title": "Instructions for Every Session", "groups": [{ "id": "instructions", "title": "Instructions for Every Session", "note": "Given to every coding agent as a session starts, on all your computers.",
+            "rows": [row(json!({ "id": "instructions", "title": "", "kind": "text", "value": self.instructions, "lines": { "min": 4, "max": 16 }, "placeholder": "Answer in Turkish. Use pnpm, never npm.", "can": true }))] }] })
     }
 
     fn clock(&self, name: &str) -> Value {
@@ -362,6 +370,11 @@ impl Settings {
                     self.zone = value.as_str().map(str::to_owned);
                 }
             }
+            ("instructions", "instructions") => match value.as_str() {
+                Some(text) if text.trim().chars().count() <= 20_000 => self.instructions = text.trim().to_owned(),
+                Some(_) => return Some(refused(400, "They're too long: keep them under 20,000 characters.")),
+                None => return Some(refused(400, "Give them as text.")),
+            },
             ("permissions", "full-access") => {
                 if value != &json!(false) {
                     return Some(refused(400, "Full Access is only turned off here."));

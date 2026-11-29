@@ -18,6 +18,7 @@ pub(super) fn advertised(
         "names.titles",
         "help",
         kuvo_setup::ANALYTICS_FEATURE,
+        kuvo_setup::INSTRUCTIONS_FEATURE,
         super::found::FEATURE,
     ];
     if !is_mac {

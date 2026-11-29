@@ -5,7 +5,7 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import fs from "node:fs";
 import {
-  boxBinary, boxCommand, isolatedEnv, localRelay, privateHome, request, scratch, until, write,
+  boxBinary, boxCommand, isolatedEnv, localRelay, privateHome, request, scratch, toldHeader, until, write, yourInstructions,
 } from "./adapter.mjs";
 import {
   answerSessionAsk, assertCommandCard, assertMatch, askFirst, idles, sessionAsks, keptListener, steps, stopFixtureHolders, stopPids, texts, toolCalls,
@@ -1001,6 +1001,19 @@ test("a reply kept from before its citations were read shows as one does now: th
       { type: "assistant", id: "msg_kept", time: { created: 1, completed: 2 }, agent: "build", model: model(provider, "gpt-test"), content: [{ type: "text", text: words }] },
       { type: "assistant", id: "msg_quoted", time: { created: 3, completed: 4 }, agent: "build", model: model("claude-code", "sonnet"), content: [{ type: "text", text: words }] },
     ]));
+  });
+});
+
+test("your instructions for every session are a new thread's developer instructions", { timeout: 90000, skip: skip || (boxBinary().typescript && "The Rust box keeps them.") }, async () => {
+  const id = "ses_codex_yours";
+  await withCodex({}, async (codex) => {
+    await codex.prompt(id, "first");
+    await codex.idles(id, 1);
+    const told = codex.sent("thread/start")[0].params.developerInstructions;
+    assert.ok(told.includes(`${toldHeader}\nAnswer in Turkish, always.`), told);
+  }, (codex) => {
+    codex.seed(id, { directory: codex.root });
+    yourInstructions(codex.home, "Answer in Turkish, always.");
   });
 });
 

@@ -33,6 +33,8 @@ pub enum SharedKind {
     SetupUsageDisplay,
     /// The analytics switch and the setup's own random ID, for all its computers.
     SetupAnalytics,
+    /// Your instructions for every session, given to every agent on all its computers.
+    SetupInstructions,
 }
 
 impl SharedKind {

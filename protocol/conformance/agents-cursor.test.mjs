@@ -9,7 +9,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { crc32 } from "node:zlib";
-import { boxBinary, boxCommand, isolatedEnv, localRelay, openLine, privateHome, request, scratch, until, write } from "./adapter.mjs";
+import { boxBinary, boxCommand, isolatedEnv, localRelay, openLine, privateHome, request, scratch, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
 import { askFirst, assertMatch, headers, holderRecords, idles, keptListener, sessionAsks, stopFixtureHolders, stopPids, texts, toolCalls, transcript, twoReleases } from "./claude.mjs";
 import { CURSOR_PROVIDER, resolveCursorBun, scriptedCursor, seedCursorAuth, seedCursorSession, writeStandInCursorSdk } from "./cursor.mjs";
 
@@ -422,6 +422,20 @@ describe("Cursor (conversations, turns, Stop, model switch, asks and usage)", { 
     assert.ok(cur.cancels().length >= 1, "Cancel was never sent to Cursor SDK");
     assert.ok(texts(rows).join("").includes("Starting long command."));
     assertMatch(toolCalls(rows)[0], { state: { status: "error", error: { type: "aborted", message: "Stopped." } } });
+  });
+
+  test("your instructions for every session go with a new conversation's first message", { timeout: 60000, skip: typescript && "The Rust box keeps them." }, async () => {
+    const id = nextSession();
+    const remove = yourInstructions(cur.home, "Answer in Turkish, always.");
+    try {
+      cur.script("yours first", { steps: [{ type: "text-delta", text: "Tamam." }] });
+      await cur.prompt(id, "yours first");
+      await cur.idles(id, 1);
+      const told = cur.sent().filter((e) => e.text.includes("yours first")).at(-1)?.text;
+      assert.ok(told?.includes(`${toldHeader}\nAnswer in Turkish, always.`), told);
+    } finally {
+      remove();
+    }
   });
 
   test("model switch sends the newly selected model and its effort parameter on the next turn", { timeout: 60000 }, async () => {
