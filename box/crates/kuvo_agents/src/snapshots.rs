@@ -6,8 +6,9 @@
 //! index of its own. Nothing names a snapshot's tree but conversation records, so every object
 //! is unreachable to Git: the stores are never collected (`git gc` would prune nothing and stop
 //! for good on its `gc.log`), only their loose objects packed now and then. A store goes when its
-//! repository does. Stores from before were one per worktree (named by its top folder): each is
-//! packed in place, and joins its repository's store when that worktree is next used.
+//! repository does. Stores from before were one per worktree (named by its top folder), which
+//! they don't record: the folders conversations name tell which is whose. Each joins its
+//! repository's store, and goes with its folder or when no conversation names it.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -23,7 +24,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha1::{Digest, Sha1};
-use tokio::{io::AsyncWriteExt, sync::Mutex as AsyncMutex, task::JoinHandle};
+use tokio::{io::AsyncWriteExt, sync::Mutex as AsyncMutex};
 
 const LIMIT: Duration = Duration::from_secs(120);
 /// Packing a large store from before (thousands of loose objects) takes a while.
@@ -37,8 +38,8 @@ const MARK: &str = "kuvo-repository";
 /// A store on its way out, renamed first so a removal cut short is finished later.
 const GONE: &str = ".gone-";
 /// After the resident starts, and between looks at every store.
-const FIRST_LOOK: Duration = Duration::from_secs(120);
-const NEXT_LOOK: Duration = Duration::from_secs(6 * 3600);
+pub(crate) const FIRST_LOOK: Duration = Duration::from_secs(120);
+pub(crate) const NEXT_LOOK: Duration = Duration::from_secs(6 * 3600);
 
 #[derive(Clone)]
 pub(crate) struct Snapshots {
@@ -292,25 +293,15 @@ impl Snapshots {
         packed
     }
 
-    /// Look after every store now and then: packed, and gone with their repository.
-    pub(crate) fn keep_small(&self) -> JoinHandle<()> {
-        let snapshots = self.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(FIRST_LOOK).await;
-            loop {
-                if let Err(error) = snapshots.look_after().await {
-                    eprintln!("Looking after the projects' kept files: {error}");
-                }
-                tokio::time::sleep(NEXT_LOOK).await;
-            }
-        })
-    }
-
-    pub(crate) async fn look_after(&self) -> io::Result<()> {
+    /// Look after every store: packed, and gone with their repository. `named`: the folders
+    /// conversations name, every one a snapshot is taken in (none if they couldn't be read,
+    /// and then no store from before goes).
+    pub(crate) async fn look_after(&self, named: Option<&[PathBuf]>) -> io::Result<()> {
         let entries = match fs::read_dir(&self.root) {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
             entries => entries?,
         };
+        let folders = named.map(|named| self.earlier_folders(named));
         for entry in entries {
             let path = entry?.path();
             if !path.is_dir() {
@@ -321,6 +312,9 @@ impl Snapshots {
                 .is_some_and(|name| name.to_string_lossy().starts_with(GONE));
             let result = if leftover {
                 fs::remove_dir_all(&path)
+            } else if is_earlier(&path) {
+                self.look_after_earlier(&path, folders.as_ref().map(|folders| folders.get(&path)))
+                    .await
             } else {
                 self.look_after_store(&path).await
             };
@@ -331,16 +325,76 @@ impl Snapshots {
         Ok(())
     }
 
+    /// The folder each store from before was for: a folder a conversation names, or one above
+    /// it, in the form the store's name was made from.
+    fn earlier_folders(&self, named: &[PathBuf]) -> HashMap<PathBuf, PathBuf> {
+        let mut found = HashMap::new();
+        let named: BTreeSet<_> = named.iter().collect();
+        for folder in named {
+            for form in [Some(folder.clone()), canonical_as_far_as_there(folder)]
+                .into_iter()
+                .flatten()
+            {
+                for candidate in form.ancestors() {
+                    let store = self.root.join(key(candidate));
+                    if is_earlier(&store) {
+                        found.entry(store).or_insert_with(|| candidate.to_owned());
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// A store from before: joined to its repository's while its worktree is there, gone with
+    /// its folder or when no conversation names it (`folder` `None`), and packed in place when
+    /// that can't be told (`folder` unknown).
+    async fn look_after_earlier(
+        &self,
+        store: &Path,
+        folder: Option<Option<&PathBuf>>,
+    ) -> io::Result<()> {
+        let guard = self.lock(store).await;
+        if !store.join("HEAD").is_file() {
+            return retire(store);
+        }
+        match folder {
+            None => self.pack(store).await,
+            Some(None) => retire(store),
+            Some(Some(folder)) if self.gone_here(folder) => retire(store),
+            Some(Some(folder)) if folder.join(".git").symlink_metadata().is_err() => {
+                // Still there, but no longer a repository: nothing undoes into it.
+                if folder.is_dir() { retire(store) } else { self.pack(store).await }
+            }
+            Some(Some(folder)) => {
+                drop(guard);
+                match self.repository(folder).await? {
+                    Some(repo) if repo.earlier == store => {
+                        self.open(&repo, false).await.map(drop)
+                    }
+                    // (Git couldn't tell now: it's looked at again next time.)
+                    _ => {
+                        let _guard = self.lock(store).await;
+                        self.pack(store).await
+                    }
+                }
+            }
+        }
+    }
+
+    /// A folder gone, not on a disk taken away: what's left above it is on this computer's
+    /// disk, and isn't where disks are put.
+    fn gone_here(&self, folder: &Path) -> bool {
+        matches!(folder.symlink_metadata(), Err(error) if error.kind() == ErrorKind::NotFound)
+            && folder
+                .ancestors()
+                .skip(1)
+                .find(|above| above.exists())
+                .is_some_and(|above| device(above) == device(&self.root) && !holds_disks(above))
+    }
+
     async fn look_after_store(&self, store: &Path) -> io::Result<()> {
         let guard = self.lock(store).await;
-        if is_earlier(store) {
-            // Packed in place (and kept locked meanwhile) until its worktree comes back.
-            return if store.join("HEAD").is_file() {
-                self.pack(store).await
-            } else {
-                retire(store)
-            };
-        }
         let Some(mark) = kuvo_store::files::read(&store.join(MARK))?
             .and_then(|bytes| serde_json::from_slice::<Mark>(&bytes).ok())
         else {
@@ -992,6 +1046,25 @@ fn forget_gone_worktrees(indexes: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Where disks that come and go are put: a folder gone from there may be on one taken away.
+fn holds_disks(folder: &Path) -> bool {
+    let places: &[&str] = if cfg!(target_os = "macos") {
+        &["/Volumes"]
+    } else if cfg!(unix) {
+        &["/media", "/mnt", "/run/media"]
+    } else {
+        &[]
+    };
+    places.iter().any(|place| folder.starts_with(place))
+}
+
+/// A folder in its canonical form as far as it's still there, the rest as named.
+fn canonical_as_far_as_there(folder: &Path) -> Option<PathBuf> {
+    let there = folder.ancestors().find(|above| above.exists())?;
+    let rest = folder.strip_prefix(there).ok()?;
+    Some(canonical(there).ok()?.join(rest))
+}
+
 /// The repository is gone while the disk it was on is there (a disk taken away keeps it).
 fn gone(mark: &Mark) -> bool {
     match mark.repository.symlink_metadata() {
@@ -1237,7 +1310,7 @@ mod tests {
         let packs = earlier.join("objects/pack");
         fs::write(packs.join("tmp_pack_cutshort"), "").unwrap();
         let snapshots = Snapshots::new(root.clone());
-        snapshots.look_after().await.unwrap();
+        snapshots.look_after(None).await.unwrap();
         assert_eq!(loose_objects(&earlier.join("objects")).unwrap(), Vec::<String>::new());
         assert!(!earlier.join("gc.log").exists());
         assert!(!packs.join("tmp_pack_cutshort").exists());
@@ -1256,7 +1329,7 @@ mod tests {
             let work = format!("--work-tree={}", top.display());
             run(&top, &[&dir, &work, "add", "-A", "--", "."]);
             trees.push(run(&top, &[&dir, &work, "write-tree"]));
-            snapshots.look_after().await.unwrap();
+            snapshots.look_after(None).await.unwrap();
         }
         assert_eq!(count(&packs), 1);
         for tree in &trees {
@@ -1282,12 +1355,12 @@ mod tests {
         snapshots.take(&second).await.unwrap().unwrap();
         let store = root.join(key(&main.join(".git")));
         fs::remove_dir_all(&second).unwrap();
-        snapshots.look_after().await.unwrap();
+        snapshots.look_after(None).await.unwrap();
         assert!(store.join("indexes").join(key(&main)).is_file());
         assert!(!store.join("indexes").join(key(&second)).exists());
         assert!(!store.join("indexes").join(key(&second)).with_extension("top").exists());
         fs::remove_dir_all(&main).unwrap();
-        snapshots.look_after().await.unwrap();
+        snapshots.look_after(None).await.unwrap();
         assert_eq!(stores(&root), Vec::<PathBuf>::new());
     }
 
@@ -1322,7 +1395,90 @@ mod tests {
             .unwrap();
         assert_eq!(fs::read_to_string(top.join("a.txt")).unwrap(), "kept before\n");
         assert!(!earlier.exists());
-        snapshots.look_after().await.unwrap();
+        snapshots.look_after(None).await.unwrap();
         assert_eq!(stores(&root), [store]);
+    }
+
+    /// A conversation's record naming `directory`, in `home`'s conversations.
+    fn record(home: &Path, id: &str, directory: &Path) {
+        let folder = home.join("agents/sessions").join(id);
+        fs::create_dir_all(&folder).unwrap();
+        let record = serde_json::json!({
+            "id": id, "projectID": "stand", "agent": "build",
+            "location": {"directory": directory},
+            "model": {"providerID": "codex-cli", "id": "one"},
+            "time": {"created": 1, "updated": 1},
+        });
+        fs::write(folder.join("session.json"), record.to_string()).unwrap();
+    }
+
+    fn conversations(home: &Path) -> crate::session_store::SessionStore {
+        crate::session_store::SessionStore::new(home.join("agents/sessions"))
+    }
+
+    // #5136 (follow-up): stores from before whose worktree was deleted stayed for good.
+    #[tokio::test]
+    async fn a_store_from_before_goes_on_the_look_once_its_folder_is_gone() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().join("home");
+        let top = repository(&scratch.path().join("project"));
+        fs::create_dir_all(top.join("src")).unwrap();
+        let (earlier, _) = take_as_before(&home.join("agents/snapshots"), &top);
+        // A conversation in a folder inside it.
+        record(&home, "ses_gone", &top.join("src"));
+        fs::remove_dir_all(&top).unwrap();
+        conversations(&home).look_after_snapshots().await.unwrap();
+        assert!(!earlier.exists());
+        assert_eq!(stores(&home.join("agents/snapshots")), Vec::<PathBuf>::new());
+    }
+
+    // #5136 (follow-up): a live worktree's store from before joins its repository's on the look,
+    // not only when the worktree is next used, and still undoes.
+    #[tokio::test]
+    async fn a_store_from_before_joins_on_the_look_while_its_folder_is_there_and_still_undoes() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().join("home");
+        let top = repository(&scratch.path().join("project"));
+        let root = home.join("agents/snapshots");
+        fs::write(top.join("a.txt"), "kept before\n").unwrap();
+        let (earlier, tree) = take_as_before(&root, &top);
+        record(&home, "ses_live", &top);
+        conversations(&home).look_after_snapshots().await.unwrap();
+        assert!(!earlier.exists(), "joined on the look");
+        assert_eq!(stores(&root), [root.join(key(&top.join(".git")))]);
+        fs::write(top.join("a.txt"), "changed\n").unwrap();
+        Snapshots::new(root)
+            .restore(&top, &tree, &["a.txt".into()], None)
+            .await
+            .unwrap();
+        assert_eq!(fs::read_to_string(top.join("a.txt")).unwrap(), "kept before\n");
+    }
+
+    // #5136 (follow-up): a store from before that no conversation names can't be undone into.
+    #[tokio::test]
+    async fn a_store_from_before_that_no_conversation_names_goes_on_the_look() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().join("home");
+        let top = repository(&scratch.path().join("project"));
+        let other = repository(&scratch.path().join("other"));
+        let (earlier, _) = take_as_before(&home.join("agents/snapshots"), &top);
+        record(&home, "ses_other", &other);
+        conversations(&home).look_after_snapshots().await.unwrap();
+        assert!(!earlier.exists());
+    }
+
+    // While a conversation's record can't be read, no store from before goes: it's packed.
+    #[tokio::test]
+    async fn stores_from_before_stay_packed_while_a_record_cannot_be_read() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().join("home");
+        let top = repository(&scratch.path().join("project"));
+        let (earlier, _) = take_as_before(&home.join("agents/snapshots"), &top);
+        let unreadable = home.join("agents/sessions/ses_unreadable");
+        fs::create_dir_all(&unreadable).unwrap();
+        fs::write(unreadable.join("session.json"), "{ not a record").unwrap();
+        conversations(&home).look_after_snapshots().await.unwrap();
+        assert!(earlier.join("HEAD").is_file());
+        assert_eq!(loose_objects(&earlier.join("objects")).unwrap(), Vec::<String>::new());
     }
 }
