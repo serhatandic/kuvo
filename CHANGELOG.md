@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Codex sessions can run commands again on a computer updated to the new Kuvo, with Codex installed by its own installer: every command had failed with "codex-code-mode-host executable is missing". When a newer agent program can't be set up whole, the one already working keeps running.
 - Coding agents can use Kuvo's tools again (the Work Queue, sessions, wake-ups) on a computer updated to the new Kuvo: every call had failed with "Kuvo Code on this machine didn't answer".
 - On a Mac, Bots lists your other computers' bots again after the update to the new Kuvo, instead of only that Mac's own.
 - Claude Code has Kuvo's tools again (the Work Queue, sessions, wake-ups, the browser) and your MCP servers, on a computer updated to the new Kuvo: they were missing from its sessions after the switch.

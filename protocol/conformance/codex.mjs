@@ -86,6 +86,18 @@ const wait = (file) => new Promise((resolve) => {
 async function play(threadId, turnId, steps) {
   const fill = (params) => ({ threadId, turnId, ...params });
   send({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+  // As Codex's own installer lays it out, it runs a command through the host beside it.
+  if (typeof PACKAGED !== "undefined") {
+    // (Where it really is, as a program finds itself: not a link to it.)
+    const host = path.join(path.dirname(fs.realpathSync(process.argv[1])), "codex-code-mode-host");
+    heard({ host, hostFound: fs.existsSync(host) });
+    if (!fs.existsSync(host)) {
+      running = undefined;
+      const message = "The execution tool cannot start because its codex-code-mode-host executable is missing at the configured path: " + host;
+      send({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "failed", error: { message } } } });
+      return;
+    }
+  }
   let end = { status: "completed" };
   for (const step of steps) {
     if (running?.turnId !== turnId) return;
@@ -382,11 +394,40 @@ process.stdin.on("data", (chunk) => {
 });
 `;
 
-/** Puts the stand-in `codex` in `root`'s `.local/bin`, signed in as `signedIn` says. */
-export function standInCodex(root, { signedIn = "chatgpt" } = {}) {
+/**
+ * Codex as its own installer lays it out (`curl … install.sh | sh`): a release folder with
+ * `codex-package.json`, `bin/codex` and the programs it runs beside it, `current` naming it, and
+ * `~/.local/bin/codex` a link into it. That `codex` can run a command only with its
+ * `codex-code-mode-host` beside it, as Codex 0.17x can't.
+ */
+function packagedCodex(root, bin) {
+  const target = `${process.arch === "arm64" ? "aarch64" : "x86_64"}-apple-darwin`;
+  const standalone = path.join(root, ".codex", "packages", "standalone");
+  const release = path.join(standalone, "releases", `0.9.0-${target}`);
+  const own = (relative, text, mode = 0o755) => write(path.join(release, relative), text, { mode });
+  own("bin/codex", `#!${process.execPath}\nconst PACKAGED = true;\n${PROGRAM}`);
+  for (const companion of ["codex-code-mode-host", "codex-exec-server"]) own(`bin/${companion}`, "#!/bin/sh\nexit 0\n");
+  own("codex-path/rg", "#!/bin/sh\nexit 0\n");
+  own("codex-resources/voice/manifest.json", "{}\n", 0o644);
+  own("codex-package.json", JSON.stringify({
+    layoutVersion: 1, version: "0.9.0", target, variant: "codex", entrypoint: "bin/codex",
+    execServer: "bin/codex-exec-server", resourcesDir: "codex-resources", pathDir: "codex-path",
+  }), 0o644);
+  fs.symlinkSync("bin/codex", path.join(release, "codex"));
+  fs.symlinkSync(release, path.join(standalone, "current"));
+  fs.symlinkSync(path.join(standalone, "current", "bin", "codex"), path.join(bin, "codex"));
+}
+
+/**
+ * Puts the stand-in `codex` in `root`'s `.local/bin`, signed in as `signedIn` says; `packaged`, as
+ * Codex's own installer lays it out (Unix).
+ */
+export function standInCodex(root, { signedIn = "chatgpt", packaged = false } = {}) {
   const bin = path.join(root, ".local", "bin");
   fs.mkdirSync(bin, { recursive: true });
-  if (process.platform === "win32") {
+  if (packaged) {
+    packagedCodex(root, bin);
+  } else if (process.platform === "win32") {
     fs.writeFileSync(path.join(bin, "codex.cjs"), PROGRAM);
     fs.writeFileSync(path.join(bin, "codex.cmd"), `@"${process.execPath}" "%~dp0codex.cjs" %*\r\n`);
   } else {
