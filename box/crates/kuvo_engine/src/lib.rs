@@ -88,9 +88,10 @@ pub use models::{ModelSpeed, OfferedModels, SettingsModel};
 pub use notes::NoteEdits;
 pub use opencode_server::{OpenCodeServer, Requests, SERVER_EXITED, ServerUse};
 pub use ownership::{
-    ComputerKey, DeviceAccess, OwnedReply, OwnedRequest, OwnerAction, OwnerScope, PeerReply,
-    SessionOwner, SessionOwnership, Submitter,
+    ComputerKey, DeviceAccess, OWNER_REQUESTS, OwnedReply, OwnedRequest, OwnerAction, OwnerMail,
+    OwnerScope, PeerReply, SessionOwner, SessionOwnership, Submitter,
 };
+pub use submissions::intent as submission_intent;
 pub use search::{
     PeerSearch, SearchAvailability, SearchComputer, SearchPeer, SearchPeers, SearchResult,
 };

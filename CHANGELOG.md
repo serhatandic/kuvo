@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A message you send to a conversation on one of your computers that hasn't switched to the new Kuvo yet reaches it, and the other way round, instead of waiting with Send doing nothing. One whose Kuvo is too old to take it says that computer needs the update first.
 - Your other computers' bots stay in Bots while your computers restart into an update, instead of disappearing for about a minute.
 - On a Mac, a session started on that Mac by name starts there after the update, and its messages say the Mac's name instead of "a machine".
 - A notification already shown isn't shown again while your computers switch to a new release.

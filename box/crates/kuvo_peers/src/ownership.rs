@@ -27,6 +27,8 @@ use crate::{
     setup_lists::{Reader, View},
 };
 
+mod earlier;
+
 const MAX_SCOPED_BODY: usize = 128 * 1024;
 const MAX_ADDRESSED_BODY: usize = 5 * 1024 * 1024;
 
@@ -144,7 +146,14 @@ pub struct Reply {
 pub struct Incoming {
     peer: ComputerKey,
     request: Request,
-    nonce: String,
+    /// How it came: an owner request (its nonce), or the earlier Kuvo's held message.
+    from: From,
+}
+
+enum From {
+    Request { nonce: String },
+    /// `replay_only`: sent only to settle it, its submitter's access taken back there.
+    Earlier { kind: earlier::Kind, replay_only: bool },
 }
 
 impl Incoming {
@@ -153,6 +162,10 @@ impl Incoming {
     }
     pub fn request(&self) -> &Request {
         &self.request
+    }
+    /// Whether its answer names the scoped submission's digest (the earlier Kuvo's receipt does).
+    pub fn wants_digest(&self) -> bool {
+        matches!(self.from, From::Earlier { kind: earlier::Kind::Submission, .. })
     }
 }
 
@@ -175,6 +188,8 @@ pub enum Error {
     TooLarge,
     #[error("The other computer didn’t answer in time.")]
     Timeout,
+    #[error("The other computer needs the update before it can take this.")]
+    NeedsUpdate,
     #[error("Checking ownership: {0}")]
     Storage(#[from] io::Error),
     #[error(transparent)]
@@ -400,6 +415,9 @@ impl Handle {
         if !local {
             return Ok(Admission::OwnerChanged);
         }
+        if matches!(incoming.from, From::Earlier { replay_only: true, .. }) {
+            return Ok(Admission::Revoked);
+        }
         Ok(match &incoming.request.submitter {
             Submitter::Computer => Admission::Allowed,
             Submitter::Paired { key, pairing } => match self.current_pairing(key, pairing) {
@@ -426,6 +444,40 @@ impl Handle {
         let relay = self.relay.as_ref().ok_or(Error::Offline)?;
         let mut events = relay.subscribe().ok_or(Error::Offline)?;
         let (here, host) = self.address(peer, &request.setup)?;
+        let features = self
+            .reader
+            .view()
+            .announced
+            .get(&encode(&peer))
+            .and_then(|said| said.features.clone())
+            .unwrap_or_default();
+        match kuvo_engine::OwnerMail::of(&features) {
+            kuvo_engine::OwnerMail::Requests => {}
+            kuvo_engine::OwnerMail::Neither => return Err(Error::NeedsUpdate),
+            kuvo_engine::OwnerMail::Scoped => {
+                let (kind, given) = earlier::mail(&request, &peer)?;
+                let wait_receipt = async {
+                    send(relay, host, kind.field(), &given, self.reader.now()).await?;
+                    loop {
+                        let event = next(&mut events).await?;
+                        let RelayEvent::Mail { key, envelope, .. } = event.as_ref() else {
+                            continue;
+                        };
+                        if *key != peer {
+                            continue;
+                        }
+                        if let Some(reply) = decode::<earlier::Receipt>(envelope, kind.receipt())
+                            .and_then(|receipt| receipt.reply(&request, &peer))
+                        {
+                            return Ok(reply);
+                        }
+                    }
+                };
+                return tokio::time::timeout(wait, wait_receipt)
+                    .await
+                    .map_err(|_| Error::Timeout)?;
+            }
+        }
         let mut random = [0; 16];
         getrandom::fill(&mut random).map_err(io::Error::other)?;
         let nonce = encode(&random);
@@ -480,9 +532,24 @@ impl Handle {
             return Err(Error::Invalid);
         }
         let relay = self.relay.as_ref().ok_or(Error::Offline)?;
-        let (_, host) = self.address(incoming.peer, &incoming.request.setup)?;
+        let (here, host) = self.address(incoming.peer, &incoming.request.setup)?;
+        let nonce = match &incoming.from {
+            From::Request { nonce } => nonce.clone(),
+            From::Earlier { kind, .. } => {
+                // (None while this computer can't say: the earlier Kuvo sends it again.)
+                let now = self.reader.now();
+                let Some(receipt) = earlier::receipt(*kind, &incoming.request, &here, &reply, now)
+                else {
+                    return Ok(());
+                };
+                for mail in work_queue_mails(receipt, now).ok_or(Error::TooLarge)? {
+                    relay.sender.mail(host.clone(), mail).await?;
+                }
+                return Ok(());
+            }
+        };
         let packet = ReplyPacket {
-            nonce: incoming.nonce.clone(),
+            nonce,
             to: incoming.peer,
             setup: incoming.request.setup.clone(),
             operation: incoming.request.operation.clone(),
@@ -544,6 +611,19 @@ impl IncomingRequests {
             let RelayEvent::Mail { key, envelope, .. } = event.as_ref() else {
                 continue;
             };
+            let here = self.handle.reader.view().roster.here;
+            if let Some((kind, request, replay_only)) =
+                here.and_then(|here| earlier::given(envelope, &here))
+            {
+                if request.validate().is_ok() && self.handle.address(*key, &request.setup).is_ok() {
+                    return Ok(Incoming {
+                        peer: *key,
+                        request,
+                        from: From::Earlier { kind, replay_only },
+                    });
+                }
+                continue;
+            }
             let Some(packet) = decode::<RequestPacket>(envelope, "ownerRequest") else {
                 continue;
             };
@@ -558,7 +638,7 @@ impl IncomingRequests {
                 return Ok(Incoming {
                     peer: *key,
                     request: packet.request,
-                    nonce: packet.nonce,
+                    from: From::Request { nonce: packet.nonce },
                 });
             }
         }

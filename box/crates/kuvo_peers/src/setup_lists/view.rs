@@ -353,6 +353,9 @@ impl View {
         // (A paired device's change for a record kept here, sent on by another computer with its
         // grant, is decided here once for its operation.)
         features.extend(["data.queued-device-authority", "data.scoped-forward"]);
+        // (Messages held for a conversation here are taken as owner requests, and as the
+        // earlier Kuvo sends them: its drafts and the messages it holds.)
+        features.extend([kuvo_engine::OWNER_REQUESTS, "typed.delivery", "typed.draft"]);
         // Peer-only capability: this computer keeps Library and Outputs copies until a change,
         // and marks them away from reach, not from the age of their content.
         features.extend([
