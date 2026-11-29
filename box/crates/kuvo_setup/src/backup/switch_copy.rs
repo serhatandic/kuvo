@@ -12,6 +12,7 @@ use std::{
     fs::{self, Metadata},
     io,
     path::{Path, PathBuf},
+    sync::{Condvar, Mutex},
     time::Duration,
 };
 
@@ -125,9 +126,9 @@ impl Backups {
         remove_if_there(&starting)?;
         fs::File::create_new(&starting)?;
         remove_if_there(&stage.join(DONE))?;
-        let mut copy = Copy::new(&place, since);
+        let copy = Copy::new(&place, since);
         let draft = stage.join(COPY);
-        copy.folder(&place.home, &draft)?;
+        copy.tree(&place.home, &draft)?;
         copy.flush(&draft, &place.home)?;
         files::replace_synced(&starting, &stage.join(STARTED))?;
         fs::File::create_new(stage.join(DONE))?;
@@ -157,8 +158,8 @@ impl Backups {
             fresh.path()
         };
         let draft = stage.join(COPY);
-        let mut copy = Copy::new(&place, since);
-        copy.folder(&place.home, &draft)?;
+        let copy = Copy::new(&place, since);
+        copy.tree(&place.home, &draft)?;
         copy.flush(&draft, &place.home)?;
         files::replace_synced(&draft, &place.saved)?;
         if since.is_some() {
@@ -265,12 +266,64 @@ fn remove_if_there(path: &Path) -> io::Result<()> {
 }
 
 /// One round of the copy: the whole home, or what changed in it `since` an earlier round began.
+/// Its folders are copied several at once: with a million entries, one at a time waits on the
+/// disk for most of a minute.
 struct Copy<'a> {
     home: &'a Path,
     backups: &'a Path,
     since: Option<i128>,
     /// What a later round wrote (each path, and whether it's a folder): all it has to flush.
-    written: Vec<(PathBuf, bool)>,
+    written: Mutex<Vec<(PathBuf, bool)>>,
+    /// Each folder's own permissions, set once everything in it is copied.
+    modes: Mutex<Vec<(PathBuf, fs::Permissions)>>,
+}
+
+/// The folders still to copy, shared by the threads copying them, and how many are under way.
+struct Jobs {
+    queue: Mutex<(Vec<(PathBuf, PathBuf)>, usize)>,
+    ready: Condvar,
+    failed: Mutex<Option<Error>>,
+}
+
+impl Jobs {
+    fn push(&self, from: PathBuf, to: PathBuf) {
+        lock(&self.queue).0.push((from, to));
+        self.ready.notify_one();
+    }
+
+    /// Folders taken and copied until none are left (or one failed).
+    fn work(&self, copy: impl Fn(&Path, &Path) -> Result<()>) {
+        loop {
+            let (from, to) = {
+                let mut queue = lock(&self.queue);
+                loop {
+                    if lock(&self.failed).is_some() {
+                        return;
+                    }
+                    if let Some(job) = queue.0.pop() {
+                        queue.1 += 1;
+                        break job;
+                    }
+                    if queue.1 == 0 {
+                        return;
+                    }
+                    queue = self.ready.wait(queue).unwrap_or_else(|error| error.into_inner());
+                }
+            };
+            let result = copy(&from, &to);
+            let mut queue = lock(&self.queue);
+            queue.1 -= 1;
+            if let Err(error) = result {
+                lock(&self.failed).get_or_insert(error);
+            }
+            drop(queue);
+            self.ready.notify_all();
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 impl<'a> Copy<'a> {
@@ -279,12 +332,37 @@ impl<'a> Copy<'a> {
             home: &place.home,
             backups: &place.backups,
             since,
-            written: Vec::new(),
+            written: Mutex::default(),
+            modes: Mutex::default(),
         }
     }
 
     /// `to` made `from`'s copy: whole, or from an earlier copy of it.
-    fn folder(&mut self, from: &Path, to: &Path) -> Result<()> {
+    fn tree(&self, from: &Path, to: &Path) -> Result<()> {
+        let jobs = Jobs {
+            queue: Mutex::new((vec![(from.to_owned(), to.to_owned())], 0)),
+            ready: Condvar::new(),
+            failed: Mutex::default(),
+        };
+        let threads = std::thread::available_parallelism().map_or(4, |count| count.get().min(8));
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| jobs.work(|from, to| self.folder(from, to, &jobs)));
+            }
+        });
+        if let Some(error) = jobs.failed.into_inner().unwrap_or_else(|error| error.into_inner()) {
+            return Err(error);
+        }
+        let mut modes = std::mem::take(&mut *lock(&self.modes));
+        modes.sort_by_key(|(path, _)| std::cmp::Reverse(path.components().count()));
+        for (path, mode) in modes {
+            fs::set_permissions(path, mode)?;
+        }
+        Ok(())
+    }
+
+    /// One folder's entries; the folders in it are left to `jobs`.
+    fn folder(&self, from: &Path, to: &Path, jobs: &Jobs) -> Result<()> {
         if stat(to)?.is_none() {
             self.wrote(to, true);
         }
@@ -299,21 +377,21 @@ impl<'a> Copy<'a> {
                 continue;
             }
             if source == self.backups {
-                self.folder(&source, &target)?;
+                jobs.push(source, target);
             } else {
-                self.entry(&source, &target)?;
+                self.entry(source, target, jobs)?;
             }
             names.insert(name);
         }
         if self.since.is_some() {
             self.remove_others(to, &names)?;
         }
-        fs::set_permissions(to, fs::symlink_metadata(from)?.permissions())?;
+        lock(&self.modes).push((to.to_owned(), fs::symlink_metadata(from)?.permissions()));
         Ok(())
     }
 
     /// What an earlier copy has that the home no longer does.
-    fn remove_others(&mut self, folder: &Path, kept: &HashSet<OsString>) -> Result<()> {
+    fn remove_others(&self, folder: &Path, kept: &HashSet<OsString>) -> Result<()> {
         for entry in fs::read_dir(folder)? {
             let entry = entry?;
             if !kept.contains(&entry.file_name()) {
@@ -323,48 +401,52 @@ impl<'a> Copy<'a> {
         Ok(())
     }
 
-    fn entry(&mut self, from: &Path, to: &Path) -> Result<()> {
-        let meta = fs::symlink_metadata(from)?;
-        let earlier = stat(to)?;
+    fn entry(&self, from: PathBuf, to: PathBuf, jobs: &Jobs) -> Result<()> {
+        let meta = fs::symlink_metadata(&from)?;
+        let earlier = stat(&to)?;
         // Sockets name live IPC endpoints and carry no files to restore.
         if kuvo_os::files::is_socket(&meta) {
             if earlier.is_some() {
-                self.remove(to)?;
+                self.remove(&to)?;
             }
             return Ok(());
         }
         if meta.is_dir() {
             match &earlier {
-                Some(earlier) if earlier.is_dir() => return self.folder(from, to),
-                Some(_) => self.remove(to)?,
+                Some(earlier) if earlier.is_dir() => {
+                    jobs.push(from, to);
+                    return Ok(());
+                }
+                Some(_) => self.remove(&to)?,
                 None => {}
             }
             // A folder the copy hasn't got: at once, where the disk clones.
-            if clone(from, to)? {
-                self.wrote(to, true);
-                return self.cloned(to);
+            if clone(&from, &to)? {
+                self.wrote(&to, true);
+                return self.cloned(&to);
             }
-            return self.folder(from, to);
+            jobs.push(from, to);
+            return Ok(());
         }
         if let Some(earlier) = earlier {
             let same = if meta.is_symlink() {
-                earlier.is_symlink() && fs::read_link(from)? == fs::read_link(to)?
+                earlier.is_symlink() && fs::read_link(&from)? == fs::read_link(&to)?
             } else {
                 earlier.is_file() && unchanged(&meta, &earlier, self.since)
             };
             if same {
                 return Ok(());
             }
-            self.remove(to)?;
+            self.remove(&to)?;
         }
         if meta.is_symlink() {
-            kuvo_os::files::copy_link(from, to, &meta)?;
-            self.named(to);
+            kuvo_os::files::copy_link(&from, &to, &meta)?;
+            self.named(&to);
         } else if meta.is_file() {
-            if !clone(from, to)? {
-                copy_file(from, to, &meta)?;
+            if !clone(&from, &to)? {
+                copy_file(&from, &to, &meta)?;
             }
-            self.wrote(to, false);
+            self.wrote(&to, false);
         } else {
             return Err(Error::Detail(format!(
                 "Cannot preserve the filesystem entry {}.",
@@ -375,7 +457,7 @@ impl<'a> Copy<'a> {
     }
 
     /// A folder cloned whole: but the sockets it held, as an entry at a time leaves them out.
-    fn cloned(&mut self, folder: &Path) -> Result<()> {
+    fn cloned(&self, folder: &Path) -> Result<()> {
         for entry in fs::read_dir(folder)? {
             let path = entry?.path();
             let meta = fs::symlink_metadata(&path)?;
@@ -391,7 +473,7 @@ impl<'a> Copy<'a> {
         Ok(())
     }
 
-    fn remove(&mut self, path: &Path) -> Result<()> {
+    fn remove(&self, path: &Path) -> Result<()> {
         kuvo_os::files::remove_tree(path)?;
         self.named(path);
         Ok(())
@@ -399,33 +481,34 @@ impl<'a> Copy<'a> {
 
     /// Noted for the flush, with the folder its name is in: only a later round's, as the
     /// first round's flush takes the whole copy.
-    fn wrote(&mut self, path: &Path, folder: bool) {
+    fn wrote(&self, path: &Path, folder: bool) {
         if self.since.is_some() {
-            self.written.push((path.to_owned(), folder));
+            lock(&self.written).push((path.to_owned(), folder));
             self.named(path);
         }
     }
 
     /// The folder `path`'s name is in, noted for the flush.
-    fn named(&mut self, path: &Path) {
+    fn named(&self, path: &Path) {
         if self.since.is_some()
             && let Some(parent) = path.parent()
         {
-            self.written.push((parent.to_owned(), true));
+            lock(&self.written).push((parent.to_owned(), true));
         }
     }
 
     /// The round's copy on the disk: all of it after a first round, only what it wrote after
     /// a later one (the rest was flushed before that one began). Linux flushes its whole disk
     /// at once either way.
-    fn flush(&mut self, copy: &Path, home: &Path) -> Result<()> {
+    fn flush(&self, copy: &Path, home: &Path) -> Result<()> {
         if self.since.is_none() || cfg!(target_os = "linux") {
             files::sync_large_tree(copy, home)?;
             return Ok(());
         }
-        self.written.sort();
-        self.written.dedup();
-        files::sync_entries(&self.written, copy)?;
+        let mut written = std::mem::take(&mut *lock(&self.written));
+        written.sort();
+        written.dedup();
+        files::sync_entries(&written, copy)?;
         files::sync_folder_through(kuvo_os::files::parent(copy)?, home)?;
         Ok(())
     }

@@ -917,6 +917,9 @@ fn the_switch_copy_of_a_million_files_stops_the_beta_only_for_what_changed() {
     let started = Instant::now();
     backup.prepare_before_rust().unwrap();
     let prepared = started.elapsed().as_secs_f64();
+    let inode = |path: &Path| std::os::unix::fs::MetadataExt::ino(&fs::metadata(path).unwrap());
+    let sample = "agents/snapshots/007/objects/0007/0000000000000000000000000000000000000a";
+    let kept = inode(&home.join("backups/.before-rust-stage-prepared/before-rust").join(sample));
     // The beta writes on while it runs, then stops.
     for file in 0..100 {
         write(&home, &format!("agents/sessions/ses_{file}/messages.json"), b"[1]");
@@ -932,7 +935,7 @@ fn the_switch_copy_of_a_million_files_stops_the_beta_only_for_what_changed() {
     );
     assert!(copy.join("agents/sessions/ses_99/messages.json").is_file());
     assert!(!copy.join("tmp").exists());
-    assert!(stopped * 3.0 < prepared, "the stopped part is only what changed");
+    assert_eq!(inode(&copy.join(sample)), kept, "the stopped part copies only what changed");
 }
 
 #[test]
