@@ -136,14 +136,12 @@ pub async fn run(
         agents::tools::take_up(&tools, runtime).await;
     }
     steps.push(("agents", std::time::Instant::now()));
-    let info = info(
-        home,
-        &roster.name,
-        kind,
+    let served = features::advertised(
+        kind == ComputerKind::Mac,
         devices.permits_local_pairing(),
         resident_agents.is_some(),
-        generation.to_string(),
-    )?;
+    );
+    let info = info(home, &roster.name, kind, &served, generation.to_string())?;
     let vault_machine = (kind != ComputerKind::Mac).then(|| roster.name.clone());
     let bot_name = roster.name.clone();
     let identity = kuvo_os::platform::Account::current()?;
@@ -161,6 +159,7 @@ pub async fn run(
         kind == ComputerKind::Mac,
         Arc::new(system_clock),
         bridge,
+        &served,
     )
     .await?;
     let authority = setup.handle();
@@ -1245,21 +1244,19 @@ fn info(
     home: &Path,
     name: &str,
     kind: ComputerKind,
-    permits_pairing: bool,
-    agent_accounts: bool,
+    features: &[&str],
     generation: String,
 ) -> Result<info::Status200, Box<dyn std::error::Error>> {
     let chats = home.join("chats");
     fs::create_dir_all(&chats)?;
     let is_mac = kind == ComputerKind::Mac;
-    let features = features::advertised(is_mac, permits_pairing, agent_accounts);
     let mut answer = json!({
         "kind": if is_mac { "mac" } else { "machine" },
         "serverGeneration": generation,
         "serverBuild": VERSION,
         "name": name,
         "features": features,
-        "compatibility": compatibility(&features),
+        "compatibility": compatibility(features),
         "agents": false,
         "started": null,
         "engineState": "idle",

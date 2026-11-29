@@ -119,7 +119,7 @@ async fn list(rows: Option<&AccountRows>, engine: &kuvo_engine::Engine) -> Value
         .map(|entry| {
             let known = named(&entry.integration);
             json!({"id": format!("opencode:{}", entry.integration), "integrationID": entry.integration,
-                "name": known.and_then(|each| each["name"].as_str()).unwrap_or(&entry.integration),
+                "name": known.and_then(|each| each.get("name")?.as_str()).unwrap_or(&entry.integration),
                 "kind": if entry.key.is_some() { "key" } else { "signIn" },
                 "connected": known.is_some_and(|each| connections(each).iter().any(working))})
         })
@@ -129,7 +129,7 @@ async fn list(rows: Option<&AccountRows>, engine: &kuvo_engine::Engine) -> Value
         .flat_map(|each| {
             connections(each).iter().filter(|connection| connection["type"] == "env").filter_map(|connection| {
                 let variable = connection["name"].as_str().filter(|name| !name.is_empty())?;
-                Some(json!({"integrationID": each["id"], "name": each["name"].as_str().or(each["id"].as_str()), "variable": variable}))
+                Some(json!({"integrationID": each["id"], "name": each.get("name").and_then(Value::as_str).or(each["id"].as_str()), "variable": variable}))
             })
         })
         .collect();

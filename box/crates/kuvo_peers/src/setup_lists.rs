@@ -246,9 +246,11 @@ impl ResidentPeers {
         telling: bool,
         clock: Clock,
     ) -> io::Result<Self> {
-        Self::start_with_bridge(home, roster, relay, devices, telling, clock, None).await
+        Self::start_with_bridge(home, roster, relay, devices, telling, clock, None, &[]).await
     }
 
+    /// `served`: what this computer's `kuvo/info` serves, which its other computers judge it by.
+    #[allow(clippy::too_many_arguments)]
     pub async fn start_with_bridge(
         home: &Path,
         roster: Roster,
@@ -257,6 +259,7 @@ impl ResidentPeers {
         telling: bool,
         clock: Clock,
         bridge: Option<BridgeAdmission>,
+        served: &[&'static str],
     ) -> io::Result<Self> {
         let run = home.join("run");
         let files = Arc::new(run.clone());
@@ -265,6 +268,7 @@ impl ResidentPeers {
             tokio::task::spawn_blocking(move || Resident::load(run, roster, telling, endpoint))
                 .await?;
         resident.view.bridge = bridge.map(Arc::new);
+        resident.view.served = served.into();
         let (publish, views) = watch::channel(Arc::new(resident.view.clone()));
         let (sent_agents, agent_mail) = watch::channel(AgentMail::new());
         let (changes, change_rx) = mpsc::channel(16);
@@ -510,6 +514,7 @@ impl Resident {
             submission_recovery: false,
             conversation_search: false,
             backup_receiver: false,
+            served: Arc::default(),
             endpoint,
             system: system_name(),
             versions: LocalVersions::default(),
