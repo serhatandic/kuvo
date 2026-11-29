@@ -476,7 +476,8 @@ impl Service {
                 let mut rescan = false;
                 let mut add = |notice| match notice {
                     Notice::Changed { paths } => {
-                        for path in paths {
+                        // (SQLite's shared memory beside a transcript changes as it's read.)
+                        for path in paths.iter().filter(|path| !is_shared_memory(path)) {
                             if let Some(id) = path.iter().next().and_then(|part| part.to_str()) {
                                 changed.insert(id.to_owned());
                             }
@@ -503,17 +504,19 @@ impl Service {
                     let _gate = service.gate.lock().expect("insights gate");
                     let mut db = service.open().map_err(|e| e.to_string())?;
                     let now = jiff::Timestamp::now().as_millisecond();
+                    let selected = (!rescan).then_some(&changed);
+                    let index_changed = service
+                        .scan_changed(&mut db, now, selected)
+                        .map_err(|e| e.to_string())?;
                     if rescan {
-                        service.scan(&mut db, now).map_err(|e| e.to_string())?;
                         service
                             .caught_up
                             .store(true, std::sync::atomic::Ordering::Release);
-                    } else {
-                        service
-                            .scan_changed(&mut db, now, Some(&changed))
-                            .map_err(|e| e.to_string())?;
                     }
-                    service.changed_index();
+                    // (Only what changed it is news: a transcript just read isn't.)
+                    if rescan || index_changed {
+                        service.changed_index();
+                    }
                     Ok::<_, String>(())
                 })
                 .await;
@@ -524,6 +527,12 @@ impl Service {
         })
     }
 }
+fn is_shared_memory(path: &std::path::Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with("-shm"))
+}
+
 /// Keep the wire-compatible compact record and its SQL projection together.
 #[allow(clippy::too_many_arguments)]
 fn save_event(

@@ -288,6 +288,12 @@ impl View {
         self.copy_standing(key, self.lists.get(&key).map(|copy| copy.seen), now)
     }
 
+    /// When a computer switching to a new release should be back, as its last switch took.
+    pub fn back_at(&self, key: ComputerKey) -> Option<Millis> {
+        let seen = self.lists.get(&key).map(|copy| copy.seen);
+        self.reach.back_at(&encode(&key), seen)
+    }
+
     pub(crate) fn copy_standing(
         &self,
         key: ComputerKey,
