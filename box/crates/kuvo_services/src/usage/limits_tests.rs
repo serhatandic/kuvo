@@ -221,6 +221,116 @@ mod notice_and_peer_tests {
             Some(CardPrediction::Lasts)
         );
     }
+    /// This computer's own Codex sign-in, with no name, is also held on another computer as an
+    /// account added there ("Earlier sign-in"): the circle keeps this computer's name for it.
+    #[tokio::test]
+    pub(super) async fn another_computers_name_for_its_sign_in_does_not_rename_this_ones() {
+        use crate::usage::plan_facts::Facts;
+        let home = tempfile::tempdir().unwrap();
+        let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+            .await
+            .unwrap()
+            .start(None)
+            .unwrap();
+        let service = Service::new(
+            home.path().to_owned(),
+            settings::Service::new(home.path().to_owned(), setup.handle()),
+            Default::default(),
+            "Mini".into(),
+            "fixture-local".into(),
+        );
+        let at = now();
+        let mut codex = account();
+        codex.provider = "codex-cli".into();
+        codex.service = Provider::Codex;
+        service
+            .observe(codex.clone(), vec![weekly(at, 0.41)], at)
+            .unwrap();
+        service.peer_roster(
+            &BTreeMap::from([("peer".into(), "Server".into())]),
+            None,
+            at,
+        );
+        let mail = |provider: &str, label: Option<&str>| AccountMail {
+            provider: provider.into(),
+            service: Provider::Codex,
+            account: Some(
+                if label.is_some() {
+                    "5e9389de"
+                } else {
+                    "default"
+                }
+                .into(),
+            ),
+            agent: Some(Provider::Codex),
+            identity: codex.identity.clone(),
+            label: label.map(str::to_owned),
+            facts: Facts {
+                checked: Some(at),
+                ..Default::default()
+            },
+            windows: vec![weekly(at, 0.41)],
+            notices: vec![],
+            notice_state: BTreeMap::new(),
+            agents_reset: false,
+        };
+        let shared = Reading {
+            at,
+            accounts: vec![
+                mail("codex-cli", None),
+                mail("codex-cli@5e9389de", Some("Earlier sign-in")),
+            ],
+            ask: false,
+            refresh: vec![],
+            notice_setup: None,
+        };
+        let shared = Reading::from(&shared.wire(), at, None).unwrap();
+        service.take_peer("peer", "Server", shared, at);
+        let answer = service.answer(at);
+        let rows = answer["data"]["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{answer}");
+        assert_eq!(rows[0]["title"], "Codex", "{answer}");
+        assert_eq!(answer["data"]["rail"][0]["title"], "Codex", "{answer}");
+    }
+    /// One Codex account, read on three computers: one of them through an earlier sign-in still
+    /// on the week before a reset was used (99% used), the others on the current week (41%). The
+    /// circle shows the current week whichever reading came first, and stays there.
+    #[test]
+    pub(super) fn an_account_read_on_an_older_window_by_one_sign_in_shows_its_current_window() {
+        let window = |at: u64, used: f64, reset: u64| Window {
+            id: "primary".into(),
+            resets_at: Some(reset),
+            source: Source::Usage,
+            ..weekly(at, used)
+        };
+        let older = START + WEEK;
+        let current = older + 3 * 24 * 60 * MIN;
+        let at = START + 6 * 24 * 60 * MIN;
+        let others = [
+            Trail::new(window(at + MIN / 3, 0.41, current)).unwrap(),
+            Trail::new(window(at + MIN / 2, 0.41, current)).unwrap(),
+            Trail::new(window(at + 200 * MIN, 0.41, current)).unwrap(),
+        ];
+        let key = others[0].current.limit_key();
+        for first_read in [true, false] {
+            let read = if first_read { at } else { at + 300 * MIN };
+            let mut candidates = others.to_vec();
+            candidates.push(Trail::new(window(read, 0.99, older)).unwrap());
+            let mut agreed = BTreeMap::new();
+            // Every answer goes over every holder's reading again.
+            for _ in 0..3 {
+                reconcile_account_trails(
+                    &mut agreed,
+                    &mut BTreeMap::from([(key.clone(), candidates.clone())]),
+                );
+                assert_eq!(
+                    agreed[&key].current.used, 0.41,
+                    "earlier read first: {first_read}"
+                );
+                assert_eq!(agreed[&key].current.resets_at, Some(current));
+            }
+        }
+    }
     #[tokio::test]
     pub(super) async fn cursor_no_header_hold_doubles_and_an_answer_clears_it() {
         use crate::usage::plan_facts::{Facts, Problem, ProblemKind};
