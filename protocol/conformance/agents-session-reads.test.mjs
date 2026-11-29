@@ -198,6 +198,38 @@ test("archiving a bot's work session, and bringing it back, changes the bot's wo
     }
   }));
 
+test("an account added, renamed or removed is told on the agents' feed, for every client to read its accounts and models again", { skip, timeout: 60000 }, () =>
+  withCodex(() => {}, async (codex, ask) => {
+    const watch = Buffer.from(JSON.stringify({ agents: "kuvo/agents/api/event" })).toString("base64url");
+    const line = await openLine(codex.listener, "?watch=" + watch, "kuvo/line", {}, 50000);
+    try {
+      const frames = line.frames();
+      const seen = [];
+      const next = async (wanted, what) => {
+        for (;;) {
+          const { value: frame, done } = await frames.next();
+          assert.equal(done, false, `The line ended waiting for ${what}: ${JSON.stringify(seen)}`);
+          if (frame?.t !== "agents" || !frame.d?.type) continue;
+          seen.push(frame.d.type);
+          if (wanted(frame.d)) return frame.d;
+        }
+      };
+      await next((event) => event.type === "server.connected", "the feed");
+      const added = await ask("POST", "kuvo/agents/api/kuvo/accounts", { agent: "codex", label: "Work" });
+      assert.equal(added.status, 200, added.text);
+      const id = added.json.data.providerID;
+      const told = (what) => next((event) => event.type === "integration.updated" && event.data?.integrationID === id, what);
+      await told("the account added");
+      assert.equal((await ask("PATCH", `kuvo/agents/api/kuvo/accounts/${encodeURIComponent(id)}`, { label: "Home" })).status, 200);
+      await told("the account renamed");
+      assert.equal((await ask("DELETE", `kuvo/agents/api/kuvo/accounts/${encodeURIComponent(id)}`)).status, 200);
+      await told("the account removed");
+      await next((event) => event.type === "model.updated", "its models gone");
+    } finally {
+      line.close();
+    }
+  }));
+
 test("a conversation's changes reach a client following the agents' feed on the line: its model, its mode, and an approval asked and answered", { skip, timeout: 60000 }, () =>
   withCodex((codex) => {
     codex.seed("ses_told", { permissions: askFirst });
