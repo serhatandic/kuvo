@@ -5,8 +5,9 @@
 // It prints one line, `{relay, A: {home, key}, B: {home, key}}`, once each lists the other as
 // connected. Then it takes one command a line, `{id, on, call, args}`, `call` being a method of that
 // computer's scripted agent (`agents.script`, `agents.go`, `agents.seed`: acp.mjs `agentsOn`), and
-// answers each with `{id, ok}` or `{id, error}`. When its input ends it stops what it started and
-// removes its folders; killed instead, what it started goes with it all the same (adapter.mjs `tied`).
+// answers each with `{id, ok}` or `{id, error}`. When its input ends, at any point, or it's
+// interrupted, it stops what it started and removes its folders; killed outright, what it started
+// goes with it all the same (adapter.mjs `tied`), and only its folder under /tmp stays.
 //
 // KUVO_BOX_BIN: the box both run. KUVO_TEST_CHROME_BUILD (optional): a Chrome for Testing build, as
 // a box keeps one (its `chromium-version` beside it), given to B as its browser, read only.
@@ -23,12 +24,24 @@ const end = (code) => ending ??= (async () => {
   for (const cleanup of cleanups.reverse()) await Promise.resolve().then(cleanup).catch((error) => console.error(error));
   process.exit(code);
 })();
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => end(130));
+// (Whoever reads its output gone: the test is over.)
+process.stdout.on("error", () => end(1));
+// Commands, kept until it's ready for them; its input's end ends it, even while it's starting.
+const commands = [];
+let heard;
+createInterface({ input: process.stdin })
+  .on("line", (line) => { if (line.trim()) { commands.push(JSON.parse(line)); heard?.(); } })
+  .on("close", () => end(0));
+const starting = setTimeout(() => { console.error("The two computers didn't start within 3 minutes."); end(1); }, 180_000);
 
 try {
   const { computer, leases, relay } = await bench({ after: (cleanup) => cleanups.push(cleanup) }, { agents: true });
   const chrome = process.env.KUVO_TEST_CHROME_BUILD;
-  const a = await computer("A");
-  const b = await computer("B", undefined, () => chrome ? { KUVO_BROWSER_IDLE: "60", KUVO_BROWSER_TAB_IDLE: "3600" } : {});
+  // (A shell with no profile to ask questions, whoever runs the tests.)
+  const shell = { SHELL: "/bin/bash", BASH_SILENCE_DEPRECATION_WARNING: "1" };
+  const a = await computer("A", undefined, () => shell);
+  const b = await computer("B", undefined, () => ({ ...shell, ...(chrome ? { KUVO_BROWSER_IDLE: "60", KUVO_BROWSER_TAB_IDLE: "3600" } : {}) }));
   if (chrome) {
     fs.mkdirSync(path.join(b.home, "browser"), { recursive: true });
     fs.symlinkSync(fs.realpathSync(chrome), path.join(b.home, "browser", "current"));
@@ -46,11 +59,12 @@ try {
     await until(async () => (await here("GET", "kuvo/computers")).json?.computers?.some((row) => row.key === there && row.reach === "connected"),
       "The two computers never listed each other as connected.", 30000);
   }
+  clearTimeout(starting);
   const computers = { A: a, B: b };
   console.log(JSON.stringify({ relay: relay.url, A: { home: a.home, key: key.A }, B: { home: b.home, key: key.B } }));
-  for await (const line of createInterface({ input: process.stdin })) {
-    if (!line.trim()) continue;
-    const { id, on, call, args = [] } = JSON.parse(line);
+  for (;;) {
+    if (!commands.length) await new Promise((resolve) => { heard = resolve; });
+    const { id, on, call, args = [] } = commands.shift();
     try {
       const [object, method] = call.split(".");
       assert.equal(object, "agents", `Only the scripted agents take commands, not ${call}.`);
@@ -62,8 +76,6 @@ try {
       console.log(JSON.stringify({ id, error: String(error?.message ?? error) }));
     }
   }
-  // (Its input ended: the test is done with them.)
-  await end(0);
 } catch (error) {
   console.error(error);
   await end(1);
