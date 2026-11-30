@@ -39,7 +39,7 @@ pub(crate) fn moments(
                     }
                 } => match event {
                     Ok(event) => follow.hear(&event.session, event.kind, &event.data),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => follow.missed(),
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => events = None,
                 },
                 () = async {
