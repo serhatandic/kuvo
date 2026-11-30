@@ -2238,8 +2238,9 @@ impl Workspace {
     /// The session the box lists as `bot`'s own conversation now.
     fn bot_session(&self, bot: &str, cx: &App) -> Option<String> {
         match self.area_view(Area::Bots)?.read(cx).bots() {
-            Reading::Ready(bots) => bots.bots.iter().find(|each| each.id == bot).map(|each| each.session.clone())
-                .or_else(|| bots.elsewhere.iter().find(|each| each.id == bot && !each.unlisted && !each.session.is_empty()).map(|each| each.session.clone())),
+            // (One whose making never finished has no chat to open: its page says so.)
+            Reading::Ready(bots) => bots.bots.iter().find(|each| each.id == bot && !each.unfinished).map(|each| each.session.clone())
+                .or_else(|| bots.elsewhere.iter().find(|each| each.id == bot && !each.unlisted && !each.unfinished && !each.session.is_empty()).map(|each| each.session.clone())),
             _ => None,
         }
     }
@@ -3349,6 +3350,7 @@ impl Workspace {
             // that computer's box.
             if let Some(there) = picked.as_deref().and_then(|key| key.strip_prefix("elsewhere:")).and_then(|bot| self.elsewhere_bot(bot, cx))
                 && !there.session.is_empty()
+                && !there.unfinished
                 && self.client.peer(&there.computer_key).is_some()
             {
                 self.open_bot_chat(&there.id, &there.session, None, window, cx);
