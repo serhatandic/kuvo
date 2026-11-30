@@ -197,6 +197,7 @@ impl ResidentAgents {
         signed?;
         entry.credentials_changed().await;
         self.account_changed(provider);
+        self.feed.tell_clients(provider, false);
         Ok(())
     }
 
@@ -206,6 +207,7 @@ impl ResidentAgents {
         entry.agent.sign_out().await?;
         entry.credentials_changed().await;
         self.account_changed(provider);
+        self.feed.tell_clients(provider, true);
         crate::sign_in::signed_in(provider, kuvo_telemetry::catalog::SignInStep::SignedOut, None);
         Ok(())
     }
@@ -241,6 +243,7 @@ impl ResidentAgents {
     pub async fn add(&self, kind: AgentKind, label: Option<String>) -> io::Result<Account> {
         let account = self.ask(|reply| Command::Add(kind, label, reply)).await?;
         self.account_changed(&account.provider());
+        self.feed.tell_clients(&account.provider(), false);
         crate::turn_facts::provider_changed(kind, true);
         Ok(account)
     }
@@ -249,6 +252,7 @@ impl ResidentAgents {
         self.ask(|reply| Command::Rename(provider.clone(), label, reply))
             .await?;
         self.account_changed(&provider);
+        self.feed.tell_clients(&provider, false);
         Ok(())
     }
 
@@ -256,6 +260,7 @@ impl ResidentAgents {
         self.ask(|reply| Command::Remove(provider.clone(), only_unsigned, reply))
             .await?;
         self.account_changed(&provider);
+        self.feed.tell_clients(&provider, true);
         crate::turn_facts::provider_changed(provider.kind, false);
         Ok(())
     }

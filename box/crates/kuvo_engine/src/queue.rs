@@ -2255,6 +2255,8 @@ pub type WorkStopped<'a> =
 /// told. None for a session that isn't someone's work, which stops as any other.
 pub trait WorkStops: Send + Sync {
     fn stop<'a>(&'a self, session: &'a str, items: Vec<String>) -> WorkStopped<'a>;
+    /// A change to `bot`'s work made here (one of its sessions archived, say), for its clients.
+    fn note_changed(&self, bot: &str);
 }
 
 /// The event reader owns delayed Stops and drains. A new turn can cancel
