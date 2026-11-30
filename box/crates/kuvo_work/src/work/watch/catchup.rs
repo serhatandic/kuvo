@@ -8,6 +8,7 @@
 use std::time::Duration;
 
 use kuvo_engine::BotEngine;
+use tokio::sync::mpsc;
 use serde_json::{Value, json};
 
 use super::{
@@ -28,22 +29,16 @@ const LATE_AGAIN: Duration = Duration::from_secs(300);
 
 impl Watcher {
     /// As the box starts: what happened while it was down, and late answers, told; tried again as
-    /// it couldn't be.
-    pub(super) fn catch_up(&self, before: Option<Value>) {
+    /// it couldn't be. What it gives looks again, from what was told by then, at what happened
+    /// while the engine's events went unheard (the watcher fell behind): one look at a time, and
+    /// one asked for while another goes waits for it.
+    pub(super) fn catch_up(&self, before: Option<Value>) -> mpsc::Sender<Option<Value>> {
+        let (again, mut asked) = mpsc::channel::<Option<Value>>(1);
         let watcher = self.clone();
         tokio::spawn(async move {
-            let mut tries = 0;
-            loop {
-                let caught = watcher.catch_up_once(before.as_ref(), &mut tries).await;
-                for (id, waited) in watcher.kept().all_waited() {
-                    if waited.from == ENGINE {
-                        watcher.look_while_waiting(&id, FIRST_LOOK);
-                    }
-                }
-                if caught || watcher.inner.over() {
-                    break;
-                }
-                tokio::time::sleep(AGAIN).await;
+            watcher.look_back(before).await;
+            while let Some(before) = asked.recv().await {
+                watcher.look_back(before).await;
             }
         });
         let late = self.clone();
@@ -63,6 +58,24 @@ impl Watcher {
                 }
             }
         });
+        again
+    }
+
+    /// What happened since `before`, told; looked at again a while on until it all could be.
+    async fn look_back(&self, before: Option<Value>) {
+        let mut tries = 0;
+        loop {
+            let caught = self.catch_up_once(before.as_ref(), &mut tries).await;
+            for (id, waited) in self.kept().all_waited() {
+                if waited.from == ENGINE {
+                    self.look_while_waiting(&id, FIRST_LOOK);
+                }
+            }
+            if caught || self.inner.over() {
+                break;
+            }
+            tokio::time::sleep(AGAIN).await;
+        }
     }
 
     /// Answered after their tool stopped waiting, and not told yet: told now.
@@ -121,6 +134,14 @@ impl Watcher {
             {
                 unread.push(*data);
             }
+        }
+        // What the others ask now is theirs to say, however long since they last changed: a
+        // question can come before anything of its turn is written. (One whose asks can't be read
+        // asks nothing that's here to answer.)
+        for data in listed.iter().filter(|data| {
+            started_by(data).is_some() && !followed.iter().any(|each| each["id"] == data["id"])
+        }) {
+            self.tell_asks(&engine, data).await;
         }
         if !unread.is_empty() {
             *tries += 1;
@@ -199,56 +220,55 @@ impl Watcher {
         data: &Value,
         working: &[String],
     ) -> Result<(), ()> {
+        let whole = self.tell_asks(engine, data).await;
+        self.tell_if_finished(engine, data, working).await?;
+        // (Questions it couldn't read: it isn't past them, though it's told of the rest.)
+        if whole { Ok(()) } else { Err(()) }
+    }
+
+    /// What a followed session asks now that its starter hasn't been told, told; whether its
+    /// questions could all be read.
+    async fn tell_asks(&self, engine: &BotEngine, data: &Value) -> bool {
         let (id, starter) = (
             data["id"].as_str().unwrap_or_default(),
             started_by(data).unwrap_or_default(),
         );
-        let was = self.kept().session_told(id);
-        let mut unread_asks = false;
-        if wakes_of(data).contains(&"asks") {
-            let (mut permissions, mut questions, whole) = asks_in(engine, id).await;
-            unread_asks = !whole;
-            // (One stopped tells only what didn't go with its stop, as while the box runs.)
-            let untold = |each: &Value| !was.asks.iter().any(|ask| each["id"] == ask.as_str());
-            if (permissions.iter().any(untold) || questions.iter().any(untold))
-                && !self.asks_anew(engine, id).await
-            {
-                permissions.clear();
-                questions.clear();
-            }
-            for permission in permissions
-                .iter()
-                .filter(|each| !was.asks.iter().any(|ask| each["id"] == ask.as_str()))
-            {
-                let line = self.work().permission_line(data, permission);
-                self.tell(starter, line, true);
-                self.note_told(
-                    id,
-                    Note {
-                        ask: permission["id"].as_str().map(str::to_owned),
-                        ..Note::default()
-                    },
-                );
-            }
-            for question in questions
-                .iter()
-                .filter(|each| !was.asks.iter().any(|ask| each["id"] == ask.as_str()))
-            {
-                let ask = question["id"].as_str().unwrap_or_default();
-                let line = self.work().form_line(data, question);
-                self.tell(starter, line, true);
-                self.note_told(
-                    id,
-                    Note {
-                        ask: Some(ask.to_owned()),
-                        ..Note::default()
-                    },
-                );
-            }
+        if !wakes_of(data).contains(&"asks") {
+            return true;
         }
-        self.tell_if_finished(engine, data, working).await?;
-        // (Questions it couldn't read: it isn't past them, though it's told of the rest.)
-        if unread_asks { Err(()) } else { Ok(()) }
+        let was = self.kept().session_told(id);
+        let (mut permissions, mut questions, whole) = asks_in(engine, id).await;
+        // (One stopped tells only what didn't go with its stop, as while the box runs.)
+        let untold = |each: &Value| !was.asks.iter().any(|ask| each["id"] == ask.as_str());
+        if (permissions.iter().any(untold) || questions.iter().any(untold))
+            && !self.asks_anew(engine, id).await
+        {
+            permissions.clear();
+            questions.clear();
+        }
+        for permission in permissions.iter().filter(|each| untold(each)) {
+            let line = self.work().permission_line(data, permission);
+            self.tell(starter, line, true);
+            self.note_told(
+                id,
+                Note {
+                    ask: permission["id"].as_str().map(str::to_owned),
+                    ..Note::default()
+                },
+            );
+        }
+        for question in questions.iter().filter(|each| untold(each)) {
+            let line = self.work().form_line(data, question);
+            self.tell(starter, line, true);
+            self.note_told(
+                id,
+                Note {
+                    ask: question["id"].as_str().map(str::to_owned),
+                    ..Note::default()
+                },
+            );
+        }
+        whole
     }
 
     async fn tell_if_finished(

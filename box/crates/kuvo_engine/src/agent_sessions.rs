@@ -96,6 +96,77 @@ pub struct AgentEvent {
     pub data: Value,
 }
 
+/// The coding agents' events, kept once for everyone who follows them: each listener hears every
+/// event in order, or hears that it missed some (it fell behind, or the feed itself did), and
+/// then reads again what it follows. Never a gap it isn't told of.
+#[derive(Clone)]
+pub struct AgentEventHub {
+    feed: broadcast::Sender<Fed>,
+    /// Every event said missed rather than heard (`KUVO_TEST_AGENT_EVENTS_UNHEARD`): a test of
+    /// what each listener reads again when it falls behind.
+    unheard: bool,
+}
+
+#[derive(Clone)]
+enum Fed {
+    Event(AgentEvent),
+    Missed,
+}
+
+/// Why a listener heard no event.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NotHeard {
+    /// Some events went by unheard: what it follows is to be read again.
+    Missed,
+    /// No more are coming.
+    Closed,
+}
+
+impl AgentEventHub {
+    /// How many events wait for a listener that's behind, before it misses some.
+    const KEPT: usize = 1024;
+
+    pub fn new() -> Self {
+        Self {
+            feed: broadcast::channel(Self::KEPT).0,
+            unheard: std::env::var_os("KUVO_TEST_AGENT_EVENTS_UNHEARD").is_some_and(|set| set == "1"),
+        }
+    }
+
+    pub fn send(&self, event: AgentEvent) {
+        let _ = self.feed.send(if self.unheard { Fed::Missed } else { Fed::Event(event) });
+    }
+
+    /// Events that never reached the feed: everyone hears they missed some.
+    pub fn missed(&self) {
+        let _ = self.feed.send(Fed::Missed);
+    }
+
+    pub fn subscribe(&self) -> AgentEvents {
+        AgentEvents(self.feed.subscribe())
+    }
+}
+
+impl Default for AgentEventHub {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// One listener's place in the coding agents' events (`AgentEventHub`).
+pub struct AgentEvents(broadcast::Receiver<Fed>);
+
+impl AgentEvents {
+    /// The next event; or that some were missed, after which it goes on from the newest.
+    pub async fn recv(&mut self) -> Result<AgentEvent, NotHeard> {
+        match self.0.recv().await {
+            Ok(Fed::Event(event)) => Ok(event),
+            Ok(Fed::Missed) | Err(broadcast::error::RecvError::Lagged(_)) => Err(NotHeard::Missed),
+            Err(broadcast::error::RecvError::Closed) => Err(NotHeard::Closed),
+        }
+    }
+}
+
 /// An ask waiting on you in a coding agent's conversation, as the waiting counts and the
 /// Needs you list count it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -281,7 +352,7 @@ pub trait AgentSessionSource: Send + Sync {
     }
 
     /// The conversations' line and turn events, in the engine's words.
-    fn events(&self) -> Option<broadcast::Receiver<AgentEvent>> {
+    fn events(&self) -> Option<AgentEvents> {
         None
     }
 
@@ -363,7 +434,7 @@ impl crate::Engine {
     }
 
     /// The coding agents' conversations' events, in the engine's words, where they keep any.
-    pub fn agent_events(&self) -> Option<broadcast::Receiver<AgentEvent>> {
+    pub fn agent_events(&self) -> Option<AgentEvents> {
         self.agent_sessions.get()?.events()
     }
 
@@ -426,5 +497,33 @@ mod tests {
         let earlier = engine.clone();
         let _attached = engine.with_agent_sessions(Arc::new(NoConversations));
         assert!(earlier.agent_source().is_some());
+    }
+
+    fn said(n: usize) -> AgentEvent {
+        AgentEvent { session: format!("ses_{n}"), kind: "session.execution.succeeded", data: Value::Null }
+    }
+
+    // A listener that falls behind the feed is told it missed some, then hears on from the newest;
+    // one the feed itself fell behind for is told too. Never a gap it isn't told of.
+    #[tokio::test]
+    async fn a_listener_behind_the_feed_is_told_it_missed_events() {
+        let hub = AgentEventHub::new();
+        let mut behind = hub.subscribe();
+        for n in 0..AgentEventHub::KEPT + 5 {
+            hub.send(said(n));
+        }
+        assert_eq!(behind.recv().await.err(), Some(NotHeard::Missed));
+        assert_eq!(behind.recv().await.unwrap().session, "ses_5");
+        let mut keeping_up = hub.subscribe();
+        hub.missed();
+        hub.send(said(0));
+        assert_eq!(keeping_up.recv().await.err(), Some(NotHeard::Missed));
+        assert_eq!(keeping_up.recv().await.unwrap().session, "ses_0");
+        drop(hub);
+        let mut rest = 0;
+        while keeping_up.recv().await.is_ok() {
+            rest += 1;
+        }
+        assert_eq!(rest, 0);
     }
 }

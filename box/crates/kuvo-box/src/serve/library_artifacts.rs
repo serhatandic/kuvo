@@ -747,8 +747,9 @@ async fn follow_agents(recorder: Recorder, source: Arc<AgentsSource>) {
                 let event = kuvo_services::artifacts::recorder::Event { event_type: event.kind.to_owned(), data: event.data, directory: None };
                 recorder.heard(source.as_ref(), event).await;
             }
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            // (A turn whose events went unheard keeps only what was heard of it.)
+            Err(kuvo_engine::NotHeard::Missed) => {}
+            Err(kuvo_engine::NotHeard::Closed) => break,
         }
     }
 }

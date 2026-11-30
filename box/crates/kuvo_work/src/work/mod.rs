@@ -146,8 +146,10 @@ impl Work {
             loop {
                 let event = match events.recv().await {
                     Ok(event) => event,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(_) => return std::future::pending().await,
+                    // (What it follows here is news as it happens and models held back, which the
+                    // next event, or a hold's own end, settles: nothing to read again.)
+                    Err(kuvo_engine::NotHeard::Missed) => continue,
+                    Err(kuvo_engine::NotHeard::Closed) => return std::future::pending().await,
                 };
                 let engine = work.list.engine().bot_engine();
                 let heard = kuvo_engine::EngineEvent {

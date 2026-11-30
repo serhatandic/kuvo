@@ -377,7 +377,7 @@ test("a message queued for a conversation on another computer stays in the queue
 });
 
 /**
- * A listing computer and the computers `conversations` are on (`{ name: { session, steps } }`), each
+ * A listing computer and the computers `conversations` are on (`{ name: { session, steps, env } }`), each
  * joined to its setup as a computer joins, each conversation on its own computer's agent. Each
  * owner can be frozen (as a Mac asleep with its connection still open: the relay hands it what
  * comes, and nothing answers) and woken.
@@ -390,11 +390,11 @@ async function fleet(t, conversations) {
   const setup = await primary("GET", "kuvo/setup");
   assert.equal(setup.status, 200, setup.text);
   const owners = {};
-  for (const [name, { session, steps }] of Object.entries(conversations)) {
+  for (const [name, { session, steps, env }] of Object.entries(conversations)) {
     const invitation = await primary("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
     assert.equal(invitation.status, 201, invitation.text);
     await until(() => leases.leaseFor(setup.json.setup), "The listing computer did not claim its setup.");
-    const owner = await computer(name);
+    const owner = await computer(name, undefined, () => env ?? {});
     const joined = await owner.join(invitation.json.code);
     assert.equal(joined.code, 0, joined.log);
     owner.agents.seed(session, { directory: owner.home });
@@ -419,7 +419,7 @@ async function fleet(t, conversations) {
       wake,
     };
   }
-  return { primary, owners, listingKey: setup.json.you.key };
+  return { primary, listingRecord, owners, listingKey: setup.json.you.key };
 }
 
 const outFor = ms => new Promise(done => setTimeout(done, ms));
@@ -517,4 +517,54 @@ test("editing a message while it's on its way to a computer asleep ends the same
 // that computer can say, once it's back.
 test("taking back a message whose try a computer asleep never answered ends the same on both", { timeout: 120000 }, async t => {
   await racing(t, "take back", { after: 15000 });
+});
+
+// A message from this computer to a conversation on another: when that computer says it's delivered
+// (`session.inbox.delivered`), whoever hears it finds it in the conversation and gone from the
+// queue (#5236; the order itself is proven where it's made, in kuvo_agents' inbox tests).
+test("a message from another computer, said delivered, is in its conversation and out of its queue", { timeout: 120000 }, async t => {
+  const { owners: { Owner } } = await fleet(t, { Owner: { session: "ses_saidDelivered" } });
+  const watch = Buffer.from(JSON.stringify({ agents: "kuvo/agents/api/event" })).toString("base64url");
+  const line = await openLine(Owner.record, "?watch=" + watch, "kuvo/line", {}, 100000);
+  t.after(() => line.close());
+  const frames = line.frames();
+  await nextFrame(frames, frame => frame?.t === "agents" && frame.d?.type === "server.connected", "The agents' feed never opened.");
+  await Owner.send("msg_saidDelivered", "Said delivered");
+  await nextFrame(frames, frame => frame?.t === "agents" && frame.d?.type === "session.inbox.delivered"
+    && frame.d.data?.inboxID === "msg_saidDelivered", "The message was never said delivered.", 30000);
+  // (Read as a listener would, the moment it's told.)
+  const [users, queue] = await Promise.all([
+    Owner.agents.users(Owner.record, Owner.session),
+    request(Owner.record, "GET", `kuvo/sessions/${Owner.session}/queue?items=1`, undefined, headers),
+  ]);
+  assert.ok(users.includes("msg_saidDelivered"), "Said delivered, it isn't in its conversation.");
+  assert.equal(queue.status, 200, queue.text);
+  assert.ok(!(queue.json.items ?? []).some(item => item.id === "msg_saidDelivered"), "Said delivered, it's still in the queue.");
+});
+
+// The conversation's computer hears none of its agents' events (as a listener that fell behind, or
+// a feed that did): a message sent there from here still goes, and the queue this computer's client
+// follows still shows it waiting for the run and then gone once the agent has it.
+test("a message queued for a computer whose box hears none of its agents' events still leaves its queue", { timeout: 120000 }, async t => {
+  const { primary, listingRecord, owners: { Owner } } = await fleet(t, {
+    Owner: { session: "ses_unheardThere", env: { KUVO_TEST_AGENT_EVENTS_UNHEARD: "1" },
+      steps: { "Keep working": [words("On it"), { until: "turn-go" }, words("Done")] } },
+  });
+  await committed({ primary }, await Owner.send("msg_working", "Keep working"), "The first message was never accepted.", 22000);
+  await reached(Owner.agents, "Keep working", "The first message never reached the agent.");
+  const queued = { id: "msg_afterUnheard", text: "After this unheard run", message: { delivery: "queue" } };
+  const saved = await primary("POST", `${Owner.route}?computer=${Owner.key}`, queued, headers);
+  assert.equal(saved.status, 202, saved.text);
+  await committed({ primary }, saved.json.operation, "The queued message was never accepted by its computer.", 22000);
+  const follow = await openLine(listingRecord, `?computer=${Owner.key}`, `${Owner.route}/events`, headers, 60000);
+  const frames = follow.frames();
+  try {
+    await nextFrame(frames, frame => frame.items?.some(item => item.id === queued.id), "The queue never listed the message waiting on its computer.");
+    Owner.agents.go("turn-go");
+    await reached(Owner.agents, queued.text, "The queued message never reached the agent after the run.");
+    await nextFrame(frames, frame => Array.isArray(frame.items) && !frame.items.some(item => item.id === queued.id),
+      "The queue still listed the message the agent had.");
+  } finally {
+    follow.close();
+  }
 });

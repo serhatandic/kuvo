@@ -206,7 +206,7 @@ impl Watcher {
         if before.is_none() {
             self.kept().change_told(|_| {}, Some(ENGINE), now());
         }
-        self.catch_up(before);
+        let look_again = self.catch_up(before);
         self.follow_left_running();
         tokio::spawn(async move {
             let _over = Over(self.inner.clone());
@@ -231,8 +231,15 @@ impl Watcher {
                             let watcher = self.clone();
                             tokio::spawn(async move { watcher.heard(event).await });
                         }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                        Err(_) => events = None,
+                        // Some went unheard (finishes and asks among them): what happened
+                        // since it last heard everything is read from the sessions themselves, as
+                        // after a restart; until then, what it hears doesn't move that time on.
+                        Err(kuvo_engine::NotHeard::Missed) => {
+                            let before = self.kept().told();
+                            self.inner.caught.store(false, Ordering::Relaxed);
+                            let _ = look_again.try_send(before);
+                        }
+                        Err(kuvo_engine::NotHeard::Closed) => events = None,
                     },
                 }
             }

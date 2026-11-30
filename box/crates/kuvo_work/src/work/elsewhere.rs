@@ -384,8 +384,8 @@ impl Work {
                 } } => match event {
                     Ok(event) => super::watch::EVENTS.contains(&event.kind)
                         || matches!(event.kind, "session.created" | "session.updated" | "session.deleted"),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => { events = None; false }
+                    Err(kuvo_engine::NotHeard::Missed) => true,
+                    Err(kuvo_engine::NotHeard::Closed) => { events = None; false }
                 },
                 _ = async { match retry {
                     Some(at) => timer_fires::sleep_until(Timer::RemoteWorkRows, at).await,
