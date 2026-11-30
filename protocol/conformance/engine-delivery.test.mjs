@@ -382,8 +382,8 @@ test("a message queued for a conversation on another computer stays in the queue
  * owner can be frozen (as a Mac asleep with its connection still open: the relay hands it what
  * comes, and nothing answers) and woken.
  */
-async function fleet(t, conversations) {
-  const { computer, leases, relay } = await bench(t, { agents: true });
+async function fleet(t, conversations, { presenceEvents = false } = {}) {
+  const { computer, leases, relay } = await bench(t, { agents: true, presenceEvents });
   const listing = await computer("Listing");
   const listingRecord = await listing.start().ready();
   const primary = listing.connect(listingRecord);
@@ -419,8 +419,26 @@ async function fleet(t, conversations) {
       wake,
     };
   }
-  return { primary, listingRecord, owners, listingKey: setup.json.you.key };
+  return { primary, listingRecord, owners, listingKey: setup.json.you.key, listingHome: listing.home, relay };
 }
+
+/** Where a computer at `home` is on the relay. */
+const addressOf = home => relayAddress(Buffer.from(readJSON(path.join(home, "run", "link.json")).secret, "base64url"));
+
+/** The listing computer's outbox record of message `id`, while it waits there. */
+function waitingHere(listingHome, id) {
+  const outbox = path.join(listingHome, "run", "owned-data", "outbox");
+  if (!fs.existsSync(outbox)) return undefined;
+  return fs.readdirSync(outbox).map(name => { try { return readJSON(path.join(outbox, name)); } catch { return undefined; } })
+    .find(saved => saved?.queuedDelivery?.body?.id === id);
+}
+
+/** Waits for message `id`'s try to its computer to be out (it's kept as tried as it goes). */
+const tryOut = (listingHome, id) => until(() => waitingHere(listingHome, id)?.tried === true,
+  "The message was never tried on its computer.", 20000, 20);
+
+/** The listing computer's answer while its message may be on its computer, which hasn't said. */
+const waitingForIt = /^Waiting for \S.* to answer before this can change\.$/;
 
 const outFor = ms => new Promise(done => setTimeout(done, ms));
 
@@ -453,70 +471,107 @@ test("a computer that's asleep holds up no message for another computer's conver
   assert.ok(kept.from.savedAt > 0 && kept.from.savedAt <= kept.from.arrivedAt, JSON.stringify(kept.from));
 });
 
-/**
- * Takes `id` back from the listing computer, or edits it, `after` ms into its try to its computer
- * (asleep), and wakes that computer while it's asked (`wakeWhileAsked`) or after: what the listing
- * computer said and what the agent heard must agree. (Its try is out within moments, and has no
- * answer for 12 s.)
- */
-async function racing(t, change, { after = 1500, wakeWhileAsked = false } = {}) {
-  const { primary, owners: { Owner } } = await fleet(t, { Owner: { session: "ses_racingThere" } });
-  const id = "msg_racing";
-  const item = `${Owner.route}/${id}`;
-  const ask = () => change === "take back"
-    ? primary("DELETE", `${item}?computer=${Owner.key}&receipt=race-1`, undefined, headers, 30000)
-    : primary("POST", `${item}/edit?computer=${Owner.key}`, { words: "Changed while it went", revision: 0 }, headers, 30000);
-  Owner.freeze();
-  let first;
-  try {
-    await Owner.send(id, "As first written");
-    await outFor(after);
-    const asked = ask();
-    if (wakeWhileAsked) {
-      await outFor(500);
-      Owner.wake();
-    }
-    first = await asked;
-  } finally {
-    Owner.wake();
-  }
-  // Busy while it's out (or maybe there): asked again, as the app does, until it's settled.
+/** Takes message `id` back from the listing computer, or edits it, as the app does. */
+const changing = (primary, Owner, change, id) => () => change === "take back"
+  ? primary("DELETE", `${Owner.route}/${id}?computer=${Owner.key}&receipt=race-1`, undefined, headers, 30000)
+  : primary("POST", `${Owner.route}/${id}/edit?computer=${Owner.key}`, { words: "Changed while it went", revision: 0 }, headers, 30000);
+
+/** Asked again, as the app does, while it's busy: the first answer that isn't. */
+async function settled(ask, first, why) {
   let answer = first;
   await until(async () => {
     if (answer.status !== 409 || answer.json?.busy !== true) return true;
     answer = await ask();
-  }, `The ${change} stayed busy.`, 40000, 200);
-  // (A later message reaching the agent: the owner has handled what came before it.)
-  await Owner.send("msg_afterRace", "After the race");
-  await reached(Owner.agents, "After the race", "The message after the race never reached the agent.");
-  const old = heard(Owner.agents, "As first written");
-  const changed = heard(Owner.agents, "Changed while it went");
-  if (answer.status === 200) {
-    // Done here: the agent never has what was taken back, or has only the edit.
-    assert.equal(old, 0, `The listing computer said the ${change} was made (${answer.text}), and the agent had the message as first written.`);
-    if (change === "edit") {
-      await reached(Owner.agents, "Changed while it went", "The edited message never reached the agent.");
-    }
-  } else {
-    // Gone from here: it's its computer's, which has it as first written.
-    assert.equal(answer.status, 404, answer.text);
-    assert.equal(old, 1, "The message went nowhere.");
-    assert.equal(changed, 0);
-  }
+  }, why, 40000, 200);
+  return answer;
 }
 
-test("taking back a message while it's on its way to a computer asleep ends the same on both", { timeout: 120000 }, async t => {
-  await racing(t, "take back", { wakeWhileAsked: true });
-});
+/** What the agent heard, once a message after the race reached it (all before it was handled). */
+async function heardAfter(Owner) {
+  await Owner.send("msg_afterRace", "After the race");
+  await reached(Owner.agents, "After the race", "The message after the race never reached the agent.");
+  return { old: heard(Owner.agents, "As first written"), changed: heard(Owner.agents, "Changed while it went") };
+}
 
-test("editing a message while it's on its way to a computer asleep ends the same on both", { timeout: 120000 }, async t => {
-  await racing(t, "edit", { wakeWhileAsked: true });
-});
+// Taken back or edited while its try to a computer asleep is out, that computer waking meanwhile:
+// the change waits for the try's answer, the message arrived, so it's its computer's now, and the
+// listing computer says it isn't waiting here (the app then asks that computer's queue).
+for (const change of ["take back", "edit"]) {
+  test(`${change === "take back" ? "taking back" : "editing"} a message while it's on its way to a computer asleep waits for it, and it's that computer's`, { skip: frozen, timeout: 120000 }, async t => {
+    const { primary, listingHome, owners: { Owner } } = await fleet(t, { Owner: { session: "ses_racingThere" } });
+    const ask = changing(primary, Owner, change, "msg_racing");
+    Owner.freeze();
+    let answer;
+    try {
+      await Owner.send("msg_racing", "As first written");
+      await tryOut(listingHome, "msg_racing");
+      const asked = ask();
+      await outFor(500);
+      Owner.wake();
+      answer = await asked;
+    } finally {
+      Owner.wake();
+    }
+    assert.equal(answer.status, 404, `The ${change} wasn't left to its computer: ${answer.text}`);
+    assert.deepEqual(await heardAfter(Owner), { old: 1, changed: 0 });
+  });
+}
 
 // Its try waited out its answer while that computer slept: the message may be there, and only
-// that computer can say, once it's back.
-test("taking back a message whose try a computer asleep never answered ends the same on both", { timeout: 120000 }, async t => {
-  await racing(t, "take back", { after: 15000 });
+// that computer can say, once it's back. Until then the listing computer says it waits for it.
+test("taking back a message whose try a computer asleep never answered waits for that computer", { skip: frozen, timeout: 120000 }, async t => {
+  const { primary, listingHome, owners: { Owner } } = await fleet(t, { Owner: { session: "ses_racingThere" } });
+  const ask = changing(primary, Owner, "take back", "msg_racing");
+  Owner.freeze();
+  let first;
+  try {
+    await Owner.send("msg_racing", "As first written");
+    await tryOut(listingHome, "msg_racing");
+    // (Its try's wait for an answer is 12 s.)
+    await outFor(13500);
+    first = await ask();
+  } finally {
+    Owner.wake();
+  }
+  assert.equal(first.status, 409, first.text);
+  assert.equal(first.json.busy, true, first.text);
+  assert.match(first.json.message, waitingForIt);
+  const answer = await settled(ask, first, "The take back stayed busy once its computer was back.");
+  assert.equal(answer.status, 404, `Taken back here though its computer had it: ${answer.text}`);
+  assert.deepEqual(await heardAfter(Owner), { old: 1, changed: 0 });
+});
+
+// The message reached its computer's agent, and that computer went off the relay before its answer
+// got back (the relay says it's gone): the try failed after it went, so the message may be there.
+// An edit isn't made here (the agent has the words first written); it waits for that computer,
+// which settles it once it's back (#5271).
+test("a message whose computer went away after taking it, before it answered, isn't edited here", { skip: frozen, timeout: 120000 }, async t => {
+  const { primary, listingHome, relay, owners: { Owner } } = await fleet(t, { Owner: { session: "ses_wentAway" } }, { presenceEvents: true });
+  const ask = changing(primary, Owner, "edit", "msg_racing");
+  const owner = addressOf(Owner.home);
+  // (Its answers never get back.)
+  const deaf = relay.intercept(owner, addressOf(listingHome), () => true);
+  let back = () => {};
+  let first;
+  try {
+    const sent = Date.now();
+    await Owner.send("msg_racing", "As first written");
+    await reached(Owner.agents, "As first written", "The message never reached the agent.");
+    back = relay.disconnect(owner);
+    first = await ask();
+    // (Settled by the relay's word that it's gone, not by the try's 12 s wait for an answer.)
+    assert.ok(Date.now() - sent < 10000, `The try waited out its answer: ${Date.now() - sent} ms`);
+  } finally {
+    deaf();
+    back();
+  }
+  assert.equal(first.status, 409, `Edited here though its computer had it: ${first.text}`);
+  assert.equal(first.json.busy, true, first.text);
+  assert.match(first.json.message, waitingForIt);
+  await until(() => relay.has(owner), "Its computer never came back on the relay.", 30000, 50);
+  const answer = await settled(ask, first, "The edit stayed busy once its computer was back.");
+  assert.equal(answer.status, 404, `Edited here though its computer had it: ${answer.text}`);
+  assert.deepEqual(await heardAfter(Owner), { old: 1, changed: 0 });
 });
 
 // A message from this computer to a conversation on another: when that computer says it's delivered

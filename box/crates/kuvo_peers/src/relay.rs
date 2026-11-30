@@ -274,7 +274,10 @@ impl Sender {
             .send(command(reply))
             .await
             .map_err(|_| Error::Offline)?;
-        result.await.map_err(|_| Error::Offline)?
+        // (Dropped half way, the connection failing under it: unlike `Offline`, some may be out.)
+        result
+            .await
+            .map_err(|_| Error::Closed(" while sending".into()))?
     }
 
     pub async fn mail(&self, to: Host, envelope: Envelope) -> Result<(), Error> {

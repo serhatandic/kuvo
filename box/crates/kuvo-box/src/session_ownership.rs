@@ -8,7 +8,7 @@ use kuvo_engine::{
     PeerReply, SessionOwner, SessionOwnership, Unanswered,
 };
 use kuvo_peers::ownership::{
-    Admission, Error, Handle, IncomingRequests, PairingState, PeerOwner, Reply,
+    Admission, Error, Failed, Handle, IncomingRequests, PairingState, PeerOwner, Reply,
 };
 use kuvo_server::Refusal;
 use serde_json::json;
@@ -26,18 +26,12 @@ fn refusal(error: Error) -> Refusal {
     Refusal::new(status, error.to_string())
 }
 
-/// A request that got no answer, by whether it may have reached the other computer: only one
-/// that went and wasn't answered in time (or whose relay failed under it) may be there.
-fn unanswered(error: Error) -> Unanswered {
-    match error {
-        Error::Timeout | Error::Relay(_) | Error::Storage(_) => Unanswered::Lost(refusal(error)),
-        Error::Offline
-        | Error::UnknownPeer
-        | Error::SetupChanged
-        | Error::Invalid
-        | Error::TooLarge
-        | Error::Unreachable
-        | Error::NeedsUpdate => Unanswered::Refused(refusal(error)),
+/// A request that got no answer, by whether it may have reached the other computer: any that
+/// left here may be there, however it failed after.
+fn unanswered(failed: Failed) -> Unanswered {
+    match failed {
+        Failed::Unsent(error) => Unanswered::Refused(refusal(error)),
+        Failed::Unanswered(error) => Unanswered::Lost(refusal(error)),
     }
 }
 
