@@ -23,9 +23,9 @@ struct Facts {
 }
 
 impl Sessions {
-    pub fn read(snapshot: Option<Value>) -> Self {
+    pub fn read(snapshot: Option<std::sync::Arc<Value>>) -> Self {
         snapshot
-            .and_then(|snapshot| serde_json::from_value(snapshot).ok())
+            .and_then(|snapshot| Self::deserialize(&*snapshot).ok())
             .unwrap_or_default()
     }
 

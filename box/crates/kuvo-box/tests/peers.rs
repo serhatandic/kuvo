@@ -982,6 +982,31 @@ fn cpu_seconds(pid: u32) -> f64 {
     }
 }
 
+/// The memory a process holds now, as the system's activity monitor shows it (MB): its own,
+/// not its program's code mapped from disk.
+#[cfg(unix)]
+fn memory_megabytes(pid: u32) -> u64 {
+    #[cfg(target_os = "linux")]
+    {
+        let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+        status.lines().find_map(|line| line.strip_prefix("RssAnon:"))
+            .and_then(|kb| kb.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
+            .map_or(0, |kb| kb / 1024)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let out = std::process::Command::new("top")
+            .args(["-l", "1", "-pid", &pid.to_string(), "-stats", "mem"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let said = text.lines().last().unwrap_or_default().trim().trim_end_matches(['+', '-']);
+        let (number, unit) = said.split_at(said.len().saturating_sub(1));
+        let number = number.parse::<f64>().unwrap_or(0.0);
+        (match unit { "G" => number * 1024.0, "M" => number, "K" => number / 1024.0, _ => 0.0 }) as u64
+    }
+}
+
 /// A journal of `count` outputs made in conversations, as a computer that has worked a while
 /// keeps it (the Mini had about 49,000 on 11-29).
 fn outputs_journal(home: &Path, count: usize) {
@@ -1153,6 +1178,178 @@ async fn a_conversation_at_work_outside_the_worktrees_costs_little() {
     })
     .await
     .expect("the computer started and was measured");
+}
+
+/// A computer that has worked a while, as the Mini had on 11-30: thousands of conversations and a
+/// coordinator's Work Queue of a thousand items, each with notes and events.
+fn busy_computer(home: &Path, conversations: usize, items: usize) {
+    for n in 0..conversations {
+        let folder = format!("agents/sessions/ses_fixture{n:04}");
+        write(home, &format!("{folder}/session.json"), json!({
+            "id": format!("ses_fixture{n:04}"), "title": format!("Fixture {n}"),
+            "time": {"created": 1_700_000_000_000u64 + n as u64}, "location": {"directory": "/scratch/elsewhere"},
+        }));
+        write(home, &format!("{folder}/messages.json"), json!([
+            {"type":"assistant","id":format!("msg_{n}"),"time":{"created":1_700_000_100_000u64,"completed":1_700_000_100_000u64 + n as u64}}
+        ]));
+    }
+    let owner = "ses_fixture0000";
+    let by = json!({"session": owner, "name": "Coordinator"});
+    let rows = (0..items).map(|n| {
+        let at = 1_795_000_000_000u64 + n as u64 * 1000;
+        json!({
+            "id": format!("wqi_{n:020}"), "owner": owner, "number": n + 1,
+            "title": format!("Item {n}: something the coordinator keeps track of"),
+            "body": "A body of a few hundred characters, as the items people file have. ".repeat(6),
+            "status": "todo", "order": n as f64, "priority": "high", "labels": ["lbl_immediate"],
+            "notes": (0..3).map(|k| json!({"id": format!("note_{n}_{k}"), "at": at, "by": by, "text": "A note on the work. ".repeat(10)})).collect::<Vec<_>>(),
+            "files": [], "links": [], "sessions": [{"session": format!("ses_fixture{:04}", n % conversations)}],
+            "created": {"at": at, "by": by}, "updated": {"at": at, "by": by},
+            "events": (0..20).map(|k| json!({"at": at + k, "by": by, "kind": "status", "from": "todo", "to": "doing"})).collect::<Vec<_>>(),
+        })
+    }).collect::<Vec<_>>();
+    write(home, &format!("run/work-queue/queues/{owner}.json"), json!({"owner": owner, "items": rows, "formatVersion": 1}));
+    write(home, "run/work-queue/model.json", json!({"model": 2, "at": 1_795_000_000_000u64}));
+}
+
+/// A computer shaped like the Mini, with the app following a conversation and the list, stays
+/// near quiet while its other computer talks and its agents work. Each change in its list ran the
+/// Work Queue's round (its thousand items read again five times), listed every conversation's
+/// files several times, and built the whole list again for every view of it: 2.7 cores on the
+/// Mini (#5165). Its memory stays bounded meanwhile (#5234).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_busy_computer_stays_quiet_while_its_other_computer_talks() {
+    time::timeout(Duration::from_secs(300), async {
+        let home = tempfile::tempdir().unwrap();
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        fixture(home.path(), &url, 1, Some(2));
+        busy_computer(home.path(), 2000, 1000);
+        outputs_journal(home.path(), 50_000);
+        let _relay = run_relay(listener);
+        let (resident, record) = start(home.path()).await;
+        let pid = resident.id().unwrap();
+        let peak = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let watching = tokio::spawn({
+            let peak = peak.clone();
+            async move {
+                loop {
+                    // (Off this test's one thread: asking the system takes a while.)
+                    let now = tokio::task::spawn_blocking(move || memory_megabytes(pid)).await.unwrap();
+                    peak.fetch_max(now, std::sync::atomic::Ordering::Relaxed);
+                    time::sleep(Duration::from_millis(200)).await;
+                }
+            }
+        });
+        let peer = connecting_client(&url, 2, vec![host(1)]).await;
+        let at = system_clock();
+        let mail = |value: Value| Envelope(value.as_object().unwrap().clone());
+        // (What a busy computer says as its agents work: its own list, again and again.)
+        let announce = |at: i64| mail(json!({"at": at, "agents": {"at": at, "list": [
+            {"session": "ses_elsewhere", "kind": "session", "name": format!("At work {at}")},
+        ], "features": [
+            "line.setup-lists", "library", "line.merged-library", "line.merged-outputs",
+            "data.library-change-copy", kuvo_peers::WORK_QUEUE_SNAPSHOTS,
+        ]}}));
+        peer.sender.mail(host(1), announce(at)).await.unwrap();
+        peer.sender.mail(host(1), mail(json!({"ask": "library-copy"}))).await.unwrap();
+        // The app: a conversation open, and the list.
+        let (status, mut open) = request_start(&record, "GET", "kuvo/work/background/ses_fixture0001/events", None, true).await;
+        assert_eq!(status, 200);
+        next_line(&mut open).await;
+        let (status, mut list) = request_start(&record, "GET", "kuvo/sessions/list/events", None, true).await;
+        assert_eq!(status, 200);
+        next_line(&mut list).await;
+        // (Settled: the first look at everything, the first copies told.)
+        time::sleep(Duration::from_secs(15)).await;
+        let quiet = cpu_seconds(pid);
+        time::sleep(Duration::from_secs(5)).await;
+        let quiet = cpu_seconds(pid) - quiet;
+        // Ten mails a second for ten seconds, each the other computer's own list again with a
+        // conversation's new title: nothing this computer has changes.
+        eprintln!("mail to {pid} from now");
+        let talking = cpu_seconds(pid);
+        for n in 1..=100 {
+            peer.sender.mail(host(1), announce(at + n)).await.unwrap();
+            time::sleep(Duration::from_millis(100)).await;
+        }
+        let talking = cpu_seconds(pid) - talking;
+        // Three conversations at work, their headers written again as their agents go on (four a
+        // second): each time the list changes, and all that follows it looks again.
+        eprintln!("work on {pid} from now");
+        let working = cpu_seconds(pid);
+        for turn in 0..20 {
+            let n = 2 + turn % 3;
+            write(home.path(), &format!("agents/sessions/ses_fixture{n:04}/session.json"), json!({
+                "id": format!("ses_fixture{n:04}"), "title": format!("At work {turn}"),
+                "time": {"created": 1_700_000_000_000u64 + n as u64}, "location": {"directory": "/scratch/elsewhere"},
+            }));
+            time::sleep(Duration::from_millis(250)).await;
+        }
+        // (All the work the changes made, however long it takes: quiet again.)
+        let mut last = cpu_seconds(pid);
+        loop {
+            time::sleep(Duration::from_secs(1)).await;
+            let now = cpu_seconds(pid);
+            if now - last < 0.1 {
+                break;
+            }
+            last = now;
+        }
+        let working = cpu_seconds(pid) - working;
+        watching.abort();
+        let peak = peak.load(std::sync::atomic::Ordering::Relaxed);
+        eprintln!("processor time: {quiet:.2}s over 5s quiet, {talking:.2}s over 10s of mail, {working:.2}s for 20 changes at work; at most {peak} MB");
+        assert!(quiet < 1.0, "{quiet:.2}s of processor time over 5 quiet seconds");
+        // (In a debug build, as tests run: 1.1s and 11s now; 2.7s and 30s before #5165's fixes,
+        // whose release build took 23s, as much as the Mini's 2.7 cores.)
+        assert!(talking < 2.0, "{talking:.2}s of processor time over 10 seconds of mail");
+        assert!(working < 18.0, "{working:.2}s of processor time for 20 changes at work");
+        assert!(peak < 400, "{peak} MB of memory at most");
+        drop((open, list));
+    })
+    .await
+    .expect("the computer started and was measured");
+}
+
+/// How long a computer shaped like the Mini takes to start, and to answer what the app asks most.
+/// A measurement, run by hand (`--ignored --nocapture`), against any build (`KUVO_TEST_BIN`).
+#[cfg(unix)]
+#[tokio::test]
+#[ignore]
+async fn survey_a_busy_computers_start_and_answers() {
+    let home = tempfile::tempdir().unwrap();
+    fixture(home.path(), "", 1, None);
+    busy_computer(home.path(), 2000, 1000);
+    outputs_journal(home.path(), 50_000);
+    let started = std::time::Instant::now();
+    let (resident, record) = start(home.path()).await;
+    eprintln!("ready in {:?}", started.elapsed());
+    let (status, mut list) = request_start(&record, "GET", "kuvo/sessions/list/events", None, true).await;
+    assert_eq!(status, 200);
+    next_line(&mut list).await;
+    eprintln!("listed in {:?}", started.elapsed());
+    time::sleep(Duration::from_secs(10)).await;
+    for path in [
+        "kuvo/sessions/list", "kuvo/bots", "kuvo/work-queue?owner=all", "kuvo/library",
+        "kuvo/artifacts?session=ses_fixture0001", "kuvo/sessions/ses_fixture0001/queue",
+        "session/ses_fixture0001/message?limit=50", "kuvo/box/at-work",
+    ] {
+        let mut took = Vec::new();
+        let mut status = 0;
+        for _ in 0..5 {
+            let at = std::time::Instant::now();
+            let (said, mut reply) = request_start(&record, "GET", path, None, true).await;
+            let mut body = Vec::new();
+            reply.read_to_end(&mut body).await.unwrap();
+            status = said;
+            took.push(at.elapsed());
+        }
+        took.sort();
+        eprintln!("{path}: {status}, median {:?}, slowest {:?}", took[2], took[4]);
+    }
+    eprintln!("memory {} MB", memory_megabytes(resident.id().unwrap()));
 }
 
 #[tokio::test]

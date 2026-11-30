@@ -72,7 +72,7 @@ impl Menu {
     ) -> (read::Status200, Option<u64>) {
         let (record, waiting) = self.engine.waiting_snapshot(sessions, cancel).await;
         let list = record
-            .and_then(|record| serde_json::from_value::<LocalList>(record).ok())
+            .and_then(|record| <LocalList as serde::Deserialize>::deserialize(&*record).ok())
             .unwrap_or_default();
         let working = list.working();
         let working_ids: HashSet<_> = working.iter().map(|(id, _)| id.as_str()).collect();
