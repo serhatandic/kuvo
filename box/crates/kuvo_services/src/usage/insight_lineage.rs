@@ -225,7 +225,7 @@ pub fn take(
 ) -> Result<bool> {
     let mut changed = false;
     for (id, node) in nodes {
-        changed |= db.execute("INSERT INTO insight_line_node VALUES(?,?,?) ON CONFLICT(session,source) DO UPDATE SET body=excluded.body WHERE body<>excluded.body",params![id,source,serde_json::to_string(node)?])? > 0;
+        changed |= db.prepare_cached("INSERT INTO insight_line_node VALUES(?,?,?) ON CONFLICT(session,source) DO UPDATE SET body=excluded.body WHERE body<>excluded.body")?.execute(params![id,source,serde_json::to_string(node)?])? > 0;
     }
     let bot_stamp = super::hash(&serde_json::to_value(&bots.by_id)?);
     let kept = super::get(db, "rust-lineage-bots")?.and_then(|v| v.as_str().map(str::to_owned));
@@ -270,7 +270,7 @@ pub fn take(
     for id in all.keys() {
         let line = resolver.line(id);
         let body = serde_json::to_string(&line)?;
-        let changed=db.execute("INSERT INTO insight_line VALUES(?,?) ON CONFLICT(session) DO UPDATE SET body=excluded.body WHERE body<>excluded.body",params![id,body])?;
+        let changed=db.prepare_cached("INSERT INTO insight_line VALUES(?,?) ON CONFLICT(session) DO UPDATE SET body=excluded.body WHERE body<>excluded.body")?.execute(params![id,body])?;
         if changed == 0 && !(repair && nodes.contains_key(id)) {
             continue;
         }
@@ -282,7 +282,7 @@ pub fn take(
         }
         let patch = serde_json::to_string(&patch)?;
         let rows = {
-            let mut query=db.prepare("SELECT key,seq,json_patch(body,?1) FROM event WHERE session=?2 AND body<>json_patch(body,?1)")?;
+            let mut query=db.prepare_cached("SELECT key,seq,json_patch(body,?1) FROM event WHERE session=?2 AND body<>json_patch(body,?1)")?;
             let rows = query.query_map(params![patch, id], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
