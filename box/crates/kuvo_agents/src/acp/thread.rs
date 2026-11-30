@@ -1791,27 +1791,28 @@ impl Actor {
                 unclassified: false,
             };
             let mut after = After::default();
+            let action = if method == "fs/write_text_file" { "edit" } else { "read" };
+            // What your rules say of it; with none to go by, or none read, it's refused, and said so.
+            let verdict = match &rules {
+                None => Err(RpcError::new(-32000, "Kuvo Code can't check this against your settings until your next message.")),
+                Some(rules) => rules.preflight(ask(action), false).await.map(|verdict| (verdict, rules)).map_err(|error| RpcError::new(-32000, format!("Kuvo Code couldn't check this against your settings: {error}"))),
+            };
             let answer = if method == "fs/write_text_file" {
                 // (It asked before writing, as an edit: what your rules refuse still doesn't happen.)
-                let refused = match &rules {
-                    None => true,
-                    Some(rules) => matches!(rules.preflight(ask("edit"), false).await, Ok(Preflight::Deny) | Err(_)),
-                };
-                if refused {
-                    Err(not_allowed())
-                } else {
-                    write_file(&path, params["content"].as_str().unwrap_or("")).await.map(|()| json!({})).map_err(|error| RpcError::new(-32000, error.to_string()))
+                match verdict {
+                    Err(error) => Err(error),
+                    Ok((Preflight::Deny, _)) => Err(not_allowed()),
+                    Ok(_) => write_file(&path, params["content"].as_str().unwrap_or("")).await.map(|()| json!({})).map_err(|error| RpcError::new(-32000, error.to_string())),
                 }
             } else {
-                let allowed = match &rules {
-                    None => Err(not_allowed()),
-                    Some(sink) => match sink.preflight(ask("read"), false).await {
-                        Ok(Preflight::NoOverride) => Ok(()),
-                        Ok(Preflight::Deny) | Err(_) => Err(not_allowed()),
-                        Ok(Preflight::Ask) => match sink.permission(ask("read")).await {
-                            Ok(Decision::Reject) | Err(_) => Err(RpcError::new(-32000, "Declined.")),
-                            Ok(_) => Ok(()),
-                        },
+                // (It doesn't ask before reading: your rules for reading, and for outside the project, do.)
+                let allowed = match verdict {
+                    Err(error) => Err(error),
+                    Ok((Preflight::NoOverride, _)) => Ok(()),
+                    Ok((Preflight::Deny, _)) => Err(not_allowed()),
+                    Ok((Preflight::Ask, rules)) => match rules.permission(ask("read")).await {
+                        Ok(Decision::Reject) | Err(_) => Err(RpcError::new(-32000, "Declined.")),
+                        Ok(_) => Ok(()),
                     },
                 };
                 match allowed {
