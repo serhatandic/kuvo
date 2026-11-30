@@ -322,6 +322,26 @@ previous optimized run failed when a short engine probe exited before the
 keeper could record its process identity. The installer now uses the exit
 status from the child it owns.
 
+## Retries, and a member that fetches for its main
+
+- Every failure can be tried again. A preparation's (`run/fleet-cannot.json`, now with its time)
+  is tried again by itself after 15 minutes. A keeper's refusal of a release that didn't start
+  here (`run/update-cannot`) is tried again after an hour, as trying it restarts the box.
+  Try Again works for either, and clears both. Rows say "Can’t update" and offer Try Again
+  rather than "Updates with the next release". Cases: "an invalid signed pack offers Try Again…"
+  and "a keeper refusal holds only its signed target, offers Try Again, and is tried again by
+  itself once it has waited" (`updates`). The TypeScript compatibility pack's updater tries a
+  failed switch again after 15 minutes too (`fleet-switch`).
+- No computer waits for an offline one: the barrier counts only computers it can reach, and
+  one it can reach but that stays behind holds the others for `STAGE_WAIT` at most. A member
+  checks the feed too, every six hours: a release its main hasn't offered 30 minutes after the
+  member saw it is fetched there, checked as the main checks it, and kept as an offer, which the
+  main takes, pulling its pack from the member. Case: "a member fetches the release from the
+  feed when its main can't reach it, and the update completes" (`updates`), with the main's feed
+  address unreachable and the pack served only once. With it, the main taking a release from a
+  member running it, an offline computer catching up, and a computer back while its main is
+  away pass on this branch.
+
 ## TypeScript reference cases
 
 `Covered` means the exposed behaviour is checked. `Partial` records which

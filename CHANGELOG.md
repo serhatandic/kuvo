@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Updating a computer to the new Kuvo keeps it reachable: the copy kept for going back is made while it still runs, leaves out temporary files and caches, and the computer is unreachable only while the last changes are copied. Without room on its disk, the update says how much to free and waits; if the copy fails, the computer goes on as it was.
+- An update that failed on a computer is tried again by itself after a while, and Try Again always works, also after a new version didn't start there.
 - A file Antigravity writes or reads after its turn has ended goes by that turn's permissions: in Ask First or Accept Edits it was written without asking. With no one to ask then, what would be asked is refused.
 - When a command Claude Code left running ends after its turn, what Claude Code does next shows in the conversation, and its tools run as your settings say, instead of every one being refused with "Kuvo Code's settings don't allow this" until your next message.
 - A conversation on another of your computers says that computer isn't answering as soon as it stops, and stops saying so once it's back, while you have it open.

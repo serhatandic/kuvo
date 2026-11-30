@@ -1976,6 +1976,32 @@ test("the main can ask a reachable member to retry its failed fleet download", {
   assert.equal(initial(mainFailure), oldMain);
 });
 
+test("the main can ask a member whose new release didn't start there to try it again", { timeout: 60000 }, async t => {
+  const binary = boxBinary();
+  if (binary.typescript) return t.skip("Uses the Rust fleet worker.");
+  const { main, member } = await pairedUpdateComputers(t);
+  const { version, hash, updateEnv, downloaded } = await fixtureReleaseFeed(t);
+  for (const peer of [main, member]) write(path.join(peer.home, "bin/box-version"), "0.8.0-beta.1\n");
+  // The member's keeper refused this release a minute ago: it didn't start there.
+  const refusal = path.join(member.home, "run/update-cannot");
+  write(refusal, `${Math.floor(Date.now() / 1000) - 60} ${version} ${hash.slice(0, 12)}\n`);
+  const [first, second] = await Promise.all([main.start(binary, updateEnv).ready(), member.start(binary, updateEnv).ready()]);
+  const key = (await request(second, "GET", "kuvo/setup")).json.you.key;
+  const reason = `${version} didn't start here`;
+  const row = await until(async () => {
+    const answer = await request(first, "GET", "kuvo/computers");
+    const update = answer.json?.computers?.find(row => row.key === key)?.fleetUpdate;
+    return answer.status === 200 && update?.state === "cannot" && update.reason === reason && update;
+  }, "the main must show the member's refused release, with Try Again");
+  assert.deepEqual([row.target, row.targetSha256, row.fixable, row.canRetry, row.line],
+    [version, hash, true, true, { words: `beta.1 · ${reason}`, tone: "warning", short: "Can’t update" }]);
+  const before = downloaded();
+  const retry = await request(first, "POST", "kuvo/update/retry", { target: version, targetSha256: hash, key });
+  assert.equal(retry.status, 202, retry.text);
+  await until(() => !fs.existsSync(refusal) && downloaded() > before,
+    "the member must forget its refusal and try the release again");
+});
+
 // A computer that comes back on runs its release repair as it starts; a release it prepares in the
 // same moment meets the repair's hold on the staging files. That's no failure: it waits, then goes on.
 test("a release prepared while the staging files are held is tried again by itself, not left failed", {
@@ -2161,7 +2187,7 @@ test("the computers list shows a retryable failure for the signed fleet target",
   });
 });
 
-test("an invalid signed pack stays blocked without offering retry", { timeout: 30000 }, async t => {
+test("an invalid signed pack offers Try Again, which downloads it again", { timeout: 30000 }, async t => {
   const binary = boxBinary();
   if (binary.typescript) return t.skip("Uses the Rust fleet worker.");
   const { computer } = await bench(t);
@@ -2181,21 +2207,19 @@ test("an invalid signed pack stays blocked without offering retry", { timeout: 3
   }, () => `the invalid signed pack must leave a blocked row after ${downloaded()} downloads`);
   const failure = await blocked(before);
   assert.deepEqual([failure.current, failure.target, failure.targetSha256, failure.fixable, failure.canRetry],
-    [installed, version, hash, false, false]);
-  assert.deepEqual(failure.line, {
-    words: `beta.1 · ${failure.reason} · Updates with the next release`,
-    tone: "blocked",
-  });
+    [installed, version, hash, true, true]);
+  assert.deepEqual(failure.line, { words: `beta.1 · ${failure.reason}`, tone: "warning", short: "Can’t update" });
   await starting.stop();
   const after = await here.start(binary, updateEnv).ready();
   assert.deepEqual(await blocked(after), failure);
+  assert.equal(downloaded(), 1, "not again until it has waited");
   const retry = await request(after, "POST", "kuvo/update/retry", { target: version, targetSha256: hash });
-  assert.equal(retry.status, 409, retry.text);
-  assert.equal(downloaded(), 1);
+  assert.equal(retry.status, 202, retry.text);
+  await until(() => downloaded() === 2, "Try Again downloads the release again");
   assert.equal((await request(after, "GET", "kuvo/update")).json.version, installed);
 });
 
-test("a keeper refusal blocks only its signed target", { timeout: 30000 }, async t => {
+test("a keeper refusal holds only its signed target, offers Try Again, and is tried again by itself once it has waited", { timeout: 45000 }, async t => {
   const binary = boxBinary();
   if (binary.typescript) return t.skip("Uses the Rust fleet worker.");
   const { computer } = await bench(t);
@@ -2206,7 +2230,8 @@ test("a keeper refusal blocks only its signed target", { timeout: 30000 }, async
   const { version, hash, updateEnv, downloaded } = await fixtureReleaseFeed(t);
   const installed = "0.8.0-beta.1";
   const refusal = path.join(here.home, "run/update-cannot");
-  const time = 1740000000;
+  // (Refused a minute ago: not due again by itself yet.)
+  const time = Math.floor(Date.now() / 1000) - 60;
   const reason = `${version} didn't start here`;
   write(path.join(here.home, "bin/box-version"), installed + "\n");
   write(refusal, `${time} ${version} ${hash.slice(0, 12)}\n`);
@@ -2219,18 +2244,30 @@ test("a keeper refusal blocks only its signed target", { timeout: 30000 }, async
   }, "the keeper's refusal must appear on the computer row");
   assert.deepEqual(blocked, {
     current: installed, target: version, targetSha256: hash, state: "cannot",
-    reason, fixable: false, canRetry: false,
-    line: { words: `beta.1 · ${reason} · Updates with the next release`, tone: "blocked" },
+    reason, fixable: true, canRetry: true,
+    line: { words: `beta.1 · ${reason}`, tone: "warning", short: "Can’t update" },
   });
   assert.deepEqual((await request(resident, "GET", "kuvo/update")).json.last,
     { at: time * 1000, result: "failed", to: version, message: reason });
-  assert.equal((await request(resident, "POST", "kuvo/update/retry", { target: version, targetSha256: hash })).status, 409);
   assert.equal(downloaded(), 0);
+  // Try Again: the refusal goes, and the release is fetched again.
+  assert.equal((await request(resident, "POST", "kuvo/update/retry", { target: version, targetSha256: hash })).status, 202);
+  await until(() => downloaded() === 1, "Try Again must try the refused release again");
+  assert.equal(fs.existsSync(refusal), false);
   await first.stop();
 
+  // A refusal an hour and more old: tried again by itself.
+  fs.rmSync(path.join(here.home, "run/fleet-cannot.json"), { force: true });
+  write(refusal, `${time - 3600} ${version} ${hash.slice(0, 12)}\n`);
+  const later = here.start(binary, updateEnv);
+  await later.ready();
+  await until(() => downloaded() === 2 && !fs.existsSync(refusal), "a refusal that has waited must be tried again");
+  await later.stop();
+
+  fs.rmSync(path.join(here.home, "run/fleet-cannot.json"), { force: true });
   write(refusal, `${time} ${version} ${digest("another signed pack").slice(0, 12)}\n`);
   const second = await here.start(binary, updateEnv).ready();
-  await until(() => downloaded() === 1, "a refusal for another pack must leave this download available");
+  await until(() => downloaded() === 3, "a refusal for another pack must leave this download available");
   const row = await until(async () => {
     const answer = await request(second, "GET", "kuvo/computers");
     return answer.json?.computers?.find(computer => computer.here)?.fleetUpdate?.canRetry;
@@ -2911,6 +2948,7 @@ test("peer transfer keeps its checked progress after the first holder times out"
   t => fleetRun(t, { aheadMember: true, pullProgress: true, secondSource: true }));
 test("a slow member can catch up after the main's preparation deadline", { timeout: 180000 }, t => fleetRun(t, { shellKeepers: true, stageDeadline: true }));
 test("a TypeScript beta computer that missed the switch catches up to Rust", { timeout: 240000 }, t => fleetRun(t, { returningTypescript: true }));
+test("a member fetches the release from the feed when its main can't reach it, and the update completes", { timeout: failoverTestMs }, t => fleetRun(t, { memberFeed: true }));
 test("a computer back while its main is away waits quietly, then catches up when the main returns", { timeout: 240000 }, t => fleetRun(t, { mainAway: true }));
 test("a TypeScript beta back while the Rust main is away waits quietly, then catches up", { timeout: 300000 }, t => fleetRun(t, { returningTypescript: true, mainAway: true }));
 test("the deployed beta back while the Rust main is away waits, then takes the bridge and Rust", { timeout: bridgeTestMs + 60000 }, t => fleetRun(t, { returningTypescript: true, bridgeBeta: true, mainAway: true }));
@@ -2961,7 +2999,7 @@ if [ -e "$KUVO_FIXTURE_CLOCK" ]; then echo 1121; else touch "$KUVO_FIXTURE_CLOCK
   }
 });
 
-async function fleetRun(t, { failover, returningTypescript, shellKeepers, bridgeBeta, expectRefusal, aheadMember, stageDeadline, pullProgress, secondSource, mainAway }) {
+async function fleetRun(t, { failover, returningTypescript, shellKeepers, bridgeBeta, expectRefusal, aheadMember, stageDeadline, pullProgress, secondSource, mainAway, memberFeed }) {
   const binary = boxBinary();
   const windows = process.platform === "win32";
   if (binary.typescript || (windows && !failover && !aheadMember)) {
@@ -3048,6 +3086,7 @@ async function fleetRun(t, { failover, returningTypescript, shellKeepers, bridge
   let hold = true;
   let retryDownload = false;
   let peerOnly = Boolean(aheadMember);
+  let memberFetches = 0;
   let refusedPacks = 0;
   let refusedBridges = 0;
   let downloads = 0;
@@ -3068,6 +3107,12 @@ async function fleetRun(t, { failover, returningTypescript, shellKeepers, bridge
       }
       res.end(encode(signedBridgeRelease ?? signedTarget()));
     } else if (req.url === "/fleet.tar.gz") {
+      // (The member's fetch has it; the main can't reach the feed, so another download is refused.)
+      if (memberFeed) {
+        if (memberFetches++ === 0) return res.end(pack);
+        refusedPacks += 1;
+        return res.writeHead(404).end();
+      }
       if (peerOnly) {
         if (secondSource && hold) return waiting.push(res);
         refusedPacks += 1;
@@ -3112,7 +3157,10 @@ async function fleetRun(t, { failover, returningTypescript, shellKeepers, bridge
   const feedURL = `http://127.0.0.1:${feed.address().port}/boxes.json`;
   const env = computer => ({
     ...computer.env, KUVO_HOME: computer.home, KUVO_TEST_RELAY: relay.url, KUVO_RELAY_URL: relay.url,
-    KUVO_TEST_RELEASE_FEED: feedURL, KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_KEEP_ROUND: "1",
+    // (With memberFeed the main's feed can't be reached: a port nothing listens on.)
+    KUVO_TEST_RELEASE_FEED: memberFeed && computer === main ? "http://127.0.0.1:9/boxes.json" : feedURL,
+    KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_KEEP_ROUND: "1",
+    ...(memberFeed && { KUVO_TEST_MEMBER_FEED_WAIT: "0" }),
   });
   const legacy = peer => returningTypescript && peer === away;
   const versionBefore = peer => legacy(peer) && previousVersion ? previousVersion : "0.8.0-beta.1";
@@ -3355,6 +3403,13 @@ Buffer.from = function (value, encoding, ...args) {
     if (aheadMember) assert.equal(active(main), initial(main));
     if (pullProgress) await checkPullProgress();
     else startOnline();
+    if (memberFeed) {
+      await until(() => confirmed(main) && confirmed(member), diagnose, releaseReturnMs + firstPreparationMs);
+      t.diagnostic(`fetched by the member, switched on both: ${Math.round(performance.now() - began)} ms`);
+      assert.equal(memberFetches > 1 && refusedPacks > 0, true, "the member fetched the pack; the main took it from the member");
+      assert.equal(active(away), initial(away), "the computer that's away catches up later");
+      return;
+    }
     if (aheadMember) {
       await until(() => confirmed(main), diagnose, releaseReturnMs);
       t.diagnostic(`Retained pack transfer and keeper confirmation: ${Math.round(performance.now() - began)} ms`);

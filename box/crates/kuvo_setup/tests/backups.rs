@@ -757,7 +757,8 @@ fn a_beta_home_the_rust_box_cannot_open_is_neither_copied_nor_switched() {
     assert!(service(&home).preserve_before_rust().unwrap().is_dir());
 }
 
-/// Every entry under `root` but the home's backups: its bytes or where it links.
+/// Every entry under `root` but the home's backups, temporary files and caches: its bytes or
+/// where it links.
 fn tree(root: &Path) -> std::collections::BTreeMap<PathBuf, Result<Vec<u8>, PathBuf>> {
     fn walk(
         root: &Path,
@@ -767,7 +768,7 @@ fn tree(root: &Path) -> std::collections::BTreeMap<PathBuf, Result<Vec<u8>, Path
         for entry in fs::read_dir(folder).unwrap() {
             let path = entry.unwrap().path();
             let relative = path.strip_prefix(root).unwrap().to_owned();
-            if relative == Path::new("backups") {
+            if ["backups", "tmp", "cache"].iter().any(|left| relative == Path::new(left)) {
                 continue;
             }
             let kind = fs::symlink_metadata(&path).unwrap().file_type();
@@ -799,6 +800,9 @@ fn the_switch_copy_made_while_the_beta_runs_finishes_with_what_changed() {
     write(&home, "agents/sessions/ses_b/todo.json", b"[]");
     write(&home, "agents/sessions/ses_c", b"a file, then a folder");
     write(&home, "backup/configuration.json", b"beta configuration");
+    // Temporary files (a worktree's build output among them) and caches: left out.
+    write(&home, "tmp/worktree/target/debug/build.o", &vec![1; 100_000]);
+    write(&home, "cache/bun/package.tgz", b"cached");
     #[cfg(unix)]
     std::os::unix::fs::symlink("configuration.json", home.join("backup/current")).unwrap();
     // (Written a while before the switch, as a home's files are: the file system's clock, which
@@ -823,15 +827,14 @@ fn the_switch_copy_made_while_the_beta_runs_finishes_with_what_changed() {
     backup.prepare_before_rust().unwrap();
     #[cfg(unix)]
     let prepared = home.join("backups/.before-rust-stage-prepared/before-rust");
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     let inode = |path: &Path| std::os::unix::fs::MetadataExt::ino(&fs::metadata(path).unwrap());
-    #[cfg(all(unix, not(target_os = "macos")))]
+    // A Mac too: it clones the copy while the beta runs, not once it has stopped.
+    #[cfg(unix)]
     let engine = inode(&prepared.join("engine/2.2.6/opencode"));
-    #[cfg(target_os = "macos")]
-    assert!(!prepared.exists(), "a Mac clones the whole copy once the beta stops");
     // A try cut short after its copy began: the next one carries on from it.
     backup.prepare_before_rust().unwrap();
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     assert_eq!(inode(&prepared.join("engine/2.2.6/opencode")), engine);
 
     // The beta writes on: the same size in place, a removal, a new one, a link, a file made a folder.
@@ -848,8 +851,10 @@ fn the_switch_copy_made_while_the_beta_runs_finishes_with_what_changed() {
 
     let copy = backup.preserve_before_rust().unwrap();
     assert_eq!(tree(&copy), tree(&home));
+    assert!(!copy.join("tmp").exists(), "temporary files are left out");
+    assert!(!copy.join("cache").exists(), "caches are left out");
     assert!(!home.join("backups/.before-rust-stage-prepared").exists());
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     assert_eq!(inode(&copy.join("engine/2.2.6/opencode")), engine, "unchanged: not copied again");
     // Published: kept as it is on every later try, and nothing is prepared again.
     write(&home, "agents/sessions/ses_a/messages.json", b"[1, 2]");
@@ -857,6 +862,80 @@ fn the_switch_copy_made_while_the_beta_runs_finishes_with_what_changed() {
     assert!(!home.join("backups/.before-rust-stage-prepared").exists());
     assert_eq!(backup.preserve_before_rust().unwrap(), copy);
     assert_eq!(fs::read(copy.join("agents/sessions/ses_a/messages.json")).unwrap(), b"[1]");
+}
+
+/// A disk without room for the copy: said in plain words before anything is copied (or the
+/// beta stopped), and the copy goes ahead once there's room.
+#[test]
+fn a_disk_without_room_for_the_switch_copy_says_what_to_free_and_copies_nothing() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = directory(scratch.path(), "source");
+    write(&home, "folder-version.json", br#"{"version":23}"#);
+    write(&home, "data/opencode/opencode.db", &vec![3; 3 << 20]);
+    let backup = service(&home);
+    let prepared = home.join("backups/.before-rust-stage-prepared");
+    let message = backup
+        .prepare_before_rust_within(Some(100 << 20))
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("There isn’t room on this computer to update Kuvo"), "{message}");
+    assert!(message.contains("GB free, and 0 GB is"), "{message}");
+    assert!(message.contains("carries on by itself"), "{message}");
+    assert!(!prepared.exists(), "nothing copied");
+    backup.prepare_before_rust_within(Some(u64::MAX)).unwrap();
+    #[cfg(unix)]
+    assert!(prepared.join("done").is_file());
+}
+
+/// The switch copy of a home of over a million small files (KUVO_TEST_SWITCH_FILES of them):
+/// with the beta stopped, only what changed is copied and flushed. Its seconds are printed.
+/// Run on its own: `cargo test -p kuvo_setup --test backups -- --ignored --nocapture million`.
+#[test]
+#[ignore = "minutes and a million files"]
+#[cfg(unix)]
+fn the_switch_copy_of_a_million_files_stops_the_beta_only_for_what_changed() {
+    use std::time::Instant;
+    let count: usize = std::env::var("KUVO_TEST_SWITCH_FILES")
+        .ok()
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(1_100_000);
+    let scratch = tempfile::tempdir().unwrap();
+    let home = directory(scratch.path(), "source");
+    write(&home, "folder-version.json", br#"{"version":23}"#);
+    let started = Instant::now();
+    for folder in 0..count.div_ceil(1000) {
+        let path = home.join(format!("agents/snapshots/{:03}/objects/{folder:04}", folder % 600));
+        fs::create_dir_all(&path).unwrap();
+        for file in 0..1000.min(count - folder * 1000) {
+            fs::write(path.join(format!("{file:038x}")), format!("object {folder} {file}")).unwrap();
+        }
+    }
+    write(&home, "tmp/build/output.o", &vec![1; 1 << 20]);
+    println!("made {count} files in {:.1}s", started.elapsed().as_secs_f64());
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let backup = service(&home);
+    let started = Instant::now();
+    backup.prepare_before_rust().unwrap();
+    let prepared = started.elapsed().as_secs_f64();
+    let inode = |path: &Path| std::os::unix::fs::MetadataExt::ino(&fs::metadata(path).unwrap());
+    let sample = "agents/snapshots/007/objects/0007/0000000000000000000000000000000000000a";
+    let kept = inode(&home.join("backups/.before-rust-stage-prepared/before-rust").join(sample));
+    // The beta writes on while it runs, then stops.
+    for file in 0..100 {
+        write(&home, &format!("agents/sessions/ses_{file}/messages.json"), b"[1]");
+    }
+    write(&home, "agents/snapshots/000/objects/0000/changed", b"after the copy began");
+    let started = Instant::now();
+    let copy = backup.preserve_before_rust().unwrap();
+    let stopped = started.elapsed().as_secs_f64();
+    println!("copied while the beta runs in {prepared:.1}s; with it stopped, {stopped:.1}s");
+    assert_eq!(
+        fs::read(copy.join("agents/snapshots/000/objects/0000/changed")).unwrap(),
+        b"after the copy began"
+    );
+    assert!(copy.join("agents/sessions/ses_99/messages.json").is_file());
+    assert!(!copy.join("tmp").exists());
+    assert_eq!(inode(&copy.join(sample)), kept, "the stopped part copies only what changed");
 }
 
 #[test]

@@ -218,6 +218,48 @@ pub fn sync_file_system(path: &Path) -> io::Result<bool> {
     }
 }
 
+/// Hands a file's or a folder's writes to its disk. A Mac's disk may still hold them in its own
+/// cache until `settle_disk`, which waits once for all of them: asking it to empty that cache
+/// for every file of a large tree takes many minutes. Elsewhere this is the whole flush.
+pub fn write_out(path: &Path, _folder: bool) -> io::Result<()> {
+    let file = File::open(path)?;
+    #[cfg(target_os = "macos")]
+    return Ok(rustix::fs::fsync(&file)?);
+    #[cfg(not(target_os = "macos"))]
+    file.sync_all()
+}
+
+/// After `write_out`s: the disk holding `path` keeps everything it was handed.
+pub fn settle_disk(path: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    rustix::fs::fcntl_fullfsync(File::open(path)?)?;
+    #[cfg(not(target_os = "macos"))]
+    let _ = path;
+    Ok(())
+}
+
+/// A Mac's clone of `from` (a file, a link, or a folder with everything in it) made at `to` in
+/// one call, sharing its blocks. False where the disk can't (not APFS, another volume).
+#[cfg(target_os = "macos")]
+pub fn clone_entry(from: &Path, to: &Path) -> io::Result<bool> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    const CLONE_NOFOLLOW: u32 = 0x0001;
+    let name = |path: &Path| {
+        CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a path holds a NUL"))
+    };
+    let (from, to) = (name(from)?, name(to)?);
+    // SAFETY: both are NUL-terminated paths that outlive the call.
+    if unsafe { libc::clonefile(from.as_ptr(), to.as_ptr(), CLONE_NOFOLLOW) } == 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::ENOTSUP | libc::EXDEV) => Ok(false),
+        _ => Err(error),
+    }
+}
+
 /// Kept for the old shell launcher protocol, which identifies owners by command line.
 pub fn launcher_runs(pid: u32) -> io::Result<bool> {
     let line = if cfg!(target_os = "linux") {

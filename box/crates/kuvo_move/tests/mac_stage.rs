@@ -86,6 +86,8 @@ fn example(home: &Path) -> App {
         b"{\"name\":\"A fixture\"}",
     );
     put(&app.source.join("box/bin/mcp-catalog.json"), b"catalog");
+    put(&app.source.join("box/tmp/build/output.o"), b"temporary");
+    put(&app.source.join("box/cache/bun/package.tgz"), b"cached");
     std::os::unix::fs::symlink("notes.md", app.source.join("Chats/c1/latest")).unwrap();
     std::os::unix::fs::symlink(
         app.source.join("Attachments/c1/file with spaces.png"),
@@ -180,6 +182,9 @@ fn staging_places_copies_and_keeps_the_app_home_and_live_destination_unchanged()
         fs::read(staged.path.join("bin/mcp-catalog.json")).unwrap(),
         b"catalog"
     );
+    // Its temporary files and caches stay behind with the earlier app.
+    assert!(!staged.path.join("tmp").exists());
+    assert!(!staged.path.join("cache").exists());
 }
 
 #[test]

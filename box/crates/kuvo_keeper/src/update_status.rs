@@ -360,9 +360,17 @@ fn switch_failure(home: &Home) -> Option<Failed> {
 
 /// The keeper's refusal applies only to the trial it rejected.
 pub fn trial_failure(home: &Home, version: &str, sha256: &str) -> Option<String> {
-    let failed = switch_failure(home)?;
-    (failed.version == version && sha256.starts_with(&failed.digest_prefix))
-        .then(|| failed.message())
+    trial_failed(home, version, sha256).map(|failed| failed.message())
+}
+
+/// When the keeper refused that trial (Unix milliseconds).
+pub fn trial_failed_at(home: &Home, version: &str, sha256: &str) -> Option<u64> {
+    trial_failed(home, version, sha256).map(|failed| failed.at)
+}
+
+fn trial_failed(home: &Home, version: &str, sha256: &str) -> Option<Failed> {
+    switch_failure(home)
+        .filter(|failed| failed.version == version && sha256.starts_with(&failed.digest_prefix))
 }
 
 fn refusal(record: &str) -> Option<Failed> {
