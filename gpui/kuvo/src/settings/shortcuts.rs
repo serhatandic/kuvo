@@ -19,12 +19,49 @@ pub fn read(cx: &App) -> Vec<Shortcut> {
         Some(Shortcut {
             area: area.into(),
             title: title.into(),
-            keys: binding.keystrokes().iter().map(|key| key.inner().display(gpui::OperatingSystem::Mac).to_string()).collect::<Vec<_>>().join(" "),
+            keys: binding.keystrokes().iter().map(|key| glyphs(key.inner())).collect::<Vec<_>>().join(" "),
             context: binding.predicate().map(|p| p.to_string()).unwrap_or_default(),
         })
     }).collect();
-    rows.sort_by(|a, b| (&a.area, &a.title, &a.keys, &a.context).cmp(&(&b.area, &b.title, &b.keys, &b.context)));
+    // (One flat list, by what each does, as a keymap reads.)
+    rows.sort_by(|a, b| (&a.title, &a.context, &a.keys).cmp(&(&b.title, &b.context, &b.keys)));
     rows
+}
+
+/// A keystroke as a Mac's menus write it: its modifiers' glyphs in the Mac's order, then its key
+/// (a glyph where the Mac has one that reads as a key, a short word where its glyph would read
+/// as an icon: "esc" for ⎋, "space").
+pub fn glyphs(stroke: &gpui::Keystroke) -> String {
+    let modifiers = &stroke.modifiers;
+    let mut said = String::new();
+    for (on, glyph) in [(modifiers.function, "fn "), (modifiers.control, "⌃"), (modifiers.alt, "⌥"), (modifiers.shift, "⇧"), (modifiers.platform, "⌘")] {
+        if on {
+            said.push_str(glyph);
+        }
+    }
+    said.push_str(&match stroke.key.as_str() {
+        "enter" => "⏎".to_owned(),
+        "escape" => "esc".to_owned(),
+        "backspace" => "⌫".to_owned(),
+        "delete" => "⌦".to_owned(),
+        "tab" => "⇥".to_owned(),
+        "space" => "space".to_owned(),
+        "left" => "←".to_owned(),
+        "right" => "→".to_owned(),
+        "up" => "↑".to_owned(),
+        "down" => "↓".to_owned(),
+        "home" => "↖".to_owned(),
+        "end" => "↘".to_owned(),
+        "pageup" => "⇞".to_owned(),
+        "pagedown" => "⇟".to_owned(),
+        key if key.chars().count() == 1 => key.to_uppercase(),
+        // (F1…F12 and the rest, as named.)
+        key => {
+            let mut chars = key.chars();
+            chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+        }
+    });
+    said
 }
 
 /// Standard macOS text and menu navigation stays out of the app shortcut list.
@@ -145,18 +182,17 @@ pub fn title(name: &str) -> Option<(&'static str, &'static str)> {
 
 /// Where a binding works, without the keymap's internal predicate syntax.
 pub fn description(context: &str) -> &'static str {
-    if context.contains("MentionList") { "While choosing a suggestion" }
-    else if context.contains("Composer") { "While writing a message" }
-    else if context.contains("KuvoMenu") { "While a menu is open" }
-    else if context.contains("QueueReferences") { "While choosing an item reference" }
-    else if context.contains("QueueEditor") { "While editing a Work Queue item" }
-    else if context.contains("WakeSchedule") { "In the wake-up schedule" }
-    else if context.contains("Sidebar") { "In the sidebar" }
+    if context.contains("MentionList") { "Choosing a suggestion" }
+    else if context.contains("Composer") { "Writing a message" }
+    else if context.contains("KuvoMenu") { "A menu" }
+    else if context.contains("QueueReferences") { "Choosing an item reference" }
+    else if context.contains("QueueEditor") { "Editing a Work Queue item" }
+    else if context.contains("WakeSchedule") { "Wake-up schedule" }
+    else if context.contains("Sidebar") { "Sidebar" }
     else if context.contains("!KuvoTextField") { "Outside text fields" }
-    else if context.contains("KuvoTextField") { "While editing text" }
-    else if context.contains("Files") { "In Files" }
-    else if context.contains("Changes") { "In Changes" }
-    else if context.contains("Sidebar") { "In the sidebar" }
-    else if context.is_empty() { "Anywhere in Kuvo" }
-    else { "In the main window" }
+    else if context.contains("KuvoTextField") { "Editing text" }
+    else if context.contains("Files") { "Files" }
+    else if context.contains("Changes") { "Changes" }
+    else if context.is_empty() { "Anywhere" }
+    else { "Main window" }
 }

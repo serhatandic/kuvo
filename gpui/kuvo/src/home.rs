@@ -103,6 +103,8 @@ impl Home {
         // (Only the app touches the Dock and makes sounds; tests and shots keep to the window.)
         let effects = if live { Effects::system() } else { Effects::none() };
         let notifier = cx.new(|cx| Notifier::new(effects, cx));
+        // (Every window's bell lists what it shows in Kuvo.)
+        cx.set_global(crate::notifications::Shared(notifier.clone()));
         let opens = cx.subscribe_in(&notifier, window, |this: &mut Home, _, open: &Open, window, cx| this.open_notice(open, window, cx));
         if live {
             let home = cx.entity().downgrade();
