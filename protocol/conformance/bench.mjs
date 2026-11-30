@@ -143,6 +143,8 @@ export function setEngineCredentials(box, credentials) {
   fs.mkdirSync(folder, { recursive: true });
   const db = new DatabaseSync(path.join(folder, "opencode.db"));
   try {
+    // A running resident may be reading the credential store during a sign-out.
+    db.exec("PRAGMA busy_timeout=5000");
     db.exec("CREATE TABLE IF NOT EXISTS credential(id TEXT PRIMARY KEY, integration_id TEXT, value TEXT, active INTEGER, time_created INTEGER, time_updated INTEGER)");
     db.exec("BEGIN");
     try {

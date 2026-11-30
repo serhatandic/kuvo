@@ -114,6 +114,14 @@ fn admitted(credentials: &Value) -> Option<Vec<(Account, Integration, SignIn)>> 
                     label: None,
                     identity: identity(kind, &sign_in).map(|raw| Account::identity_of(&raw)),
                     sign_in: fingerprint(&format!("{}:{}", secret, sign_in.expires.unwrap_or(0))),
+                    login: claims(sign_in.access.as_deref())
+                        .and_then(|claims| {
+                            text(&claims["email"]).or_else(|| {
+                                text(&claims["https://api.openai.com/profile"]["email"])
+                            })
+                        })
+                        .or_else(|| text(&sign_in.metadata["email"]))
+                        .or_else(|| text(&sign_in.metadata["login"])),
                     notice_card: None,
                 };
                 Some((account, kind, sign_in))

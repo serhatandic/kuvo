@@ -75,6 +75,8 @@ struct Line {
     title: String,
     left: f64,
     tone: Tone,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    stale: bool,
     words: Vec<Word>,
 }
 #[derive(Serialize)]
@@ -104,6 +106,8 @@ struct Card {
     note: Option<String>,
     #[serde(rename = "asOf", skip_serializing_if = "Option::is_none")]
     as_of: Option<Vec<Word>>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    stale: bool,
     #[serde(rename = "inUse", skip_serializing_if = "std::ops::Not::not")]
     in_use: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -451,7 +455,7 @@ fn resets(row: &Value) -> Option<Resets> {
         },
     })
 }
-pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize) -> Value {
+pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number: usize) -> Value {
     use crate::usage::readings::CardPrediction;
     let mut trails = ordered_trails(entry);
     trails.retain(|t| !t.current.aged_out(now));
@@ -479,12 +483,14 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize) -> Val
         for trail in trails {
             let w = &trail.current;
             let title = usage_title(w);
+            let stale = now.saturating_sub(w.read) > CURRENT;
             if w.expired(now) {
                 lines.push(Line {
                     window: w.id.clone(),
                     title,
                     left: 1.,
                     tone: Tone::Calm,
+                    stale,
                     words: vec![Word::text(
                         "Started over, not read since",
                         Some(WordTone::Muted),
@@ -510,7 +516,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize) -> Val
                         )],
                     )
                 }
-                Some(CardPrediction::RunsOut { at }) => {
+                Some(CardPrediction::RunsOut { at, reset }) => {
                     warning = true;
                     (
                         left,
@@ -519,13 +525,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize) -> Val
                             Word::text(percent, None),
                             Word::sep(),
                             Word::time("runs out ~", at, "time", Some(WordTone::Warning), true),
-                            Word::time(
-                                ", resets ",
-                                w.resets_at.unwrap_or(at),
-                                "time",
-                                Some(WordTone::Muted),
-                                false,
-                            ),
+                            Word::time(", resets ", reset, "time", Some(WordTone::Muted), false),
                         ],
                     )
                 }
@@ -561,7 +561,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize) -> Val
                     )
                 }
             };
-            if newest != w.read && now.saturating_sub(w.read) > CURRENT {
+            if newest != w.read && stale {
                 words.push(Word::sep());
                 words.push(Word::time(
                     "as of ",
@@ -576,6 +576,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize) -> Val
                 title,
                 left,
                 tone,
+                stale,
                 words,
             });
         }
@@ -602,7 +603,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize) -> Val
         Tone::Calm
     };
     let as_of =
-        (!lines.is_empty() && newest > 0 && now.saturating_sub(newest) > CURRENT).then(|| {
+        (!lines.is_empty() && newest > 0 && lines.iter().all(|line| line.stale)).then(|| {
             vec![Word::time(
                 "as of ",
                 newest,
@@ -612,19 +613,21 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize) -> Val
             )]
         });
     let base = base_title(row);
-    let given_title = row["title"].as_str().unwrap_or(&base);
-    let name = row["label"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| given_title.strip_prefix(&format!("{base} · ")))
-        .or_else(|| row["plan"].as_str())
-        .unwrap_or(given_title)
-        .to_owned();
-    let title = if siblings > 1 && !given_title.contains(" · ") {
+    let name = [
+        entry.account.label.as_deref(),
+        entry.facts.plan.as_deref(),
+        entry.account.login.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .find(|name| !name.is_empty())
+    .map(str::to_owned)
+    .unwrap_or_else(|| format!("{base} {number}"));
+    let title = if siblings > 1 {
         format!("{base} · {name}")
     } else {
-        given_title.to_owned()
+        entry.account.title()
     };
     let problem = entry.facts.problem.as_ref();
     let note = if let Some(problem) = problem.filter(|p| p.unknown) {
@@ -661,6 +664,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize) -> Val
         left,
         lines,
         note,
+        stale: as_of.is_some(),
         as_of,
         in_use,
         resets: resets(row),
@@ -777,9 +781,9 @@ pub(super) fn rail(rows: &[Value]) -> Vec<Value> {
         let Some(members) = groups.get(key) else {
             continue;
         };
-        // One account is its own ring; an agent's two or more share one, led by the account
+        // Up to two accounts have their own rings; from three they share one, led by the account
         // closest to its limit, with every account in its card's strip.
-        if members.len() == 1 {
+        if members.len() < 3 {
             let mut item = json!({"key":key,"rows":[row["id"]],"ring":row["id"],"selected":row["id"],"title":row["card"]["title"]});
             if let Some(dot) = row["card"].get("dot") {
                 item["dot"] = dot.clone();
