@@ -144,6 +144,17 @@ pub enum Place {
 pub struct LocalSession {
     pub facts: Facts,
     pub place: Option<Place>,
+    /// Whether its own turn runs, beside its facts: `facts.running` says it's at work, as it also
+    /// is while only what it left running goes. None in a list an earlier Kuvo kept.
+    #[serde(default)]
+    pub turn: Option<bool>,
+}
+
+impl LocalSession {
+    /// Its turn runs (where the list doesn't say, as it's at work).
+    pub fn turn_runs(&self) -> bool {
+        self.turn.unwrap_or(self.facts.running == Some(true))
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

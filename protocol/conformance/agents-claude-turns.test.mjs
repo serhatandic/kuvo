@@ -11,7 +11,7 @@ import {
   answerSessionAsk, askFirst, assertCommandCard, assertMatch, canUse, sessionAsks, hook, idles, result, scriptedClaude, steps, streams, texts,
   toolCalls, toolResult,
 } from "./claude.mjs";
-import { boxBinary, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
+import { boxBinary, request, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
 
 const skip = boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
 
@@ -1208,6 +1208,32 @@ describe("Claude Code's background commands", { skip }, () => {
       const read = await box.claude.work(output);
       return read.state === "ended" && read;
     }, "Its end never showed."), { command: { command: "npm run dev" }, state: "ended" });
+  });
+
+  // (The reference says a turn runs while only what it left running goes, so a client shows
+  // "Working…" and Stop under a reply that's done: fixed in the Rust box only.)
+  test("a turn that ended with a command left running isn't said to run, though the command is at work", { skip: skip || (boxBinary().typescript && "The reference says it runs.") }, async () => {
+    const { id } = box.next();
+    box.claude.script(`go ${id}`, [bash("tool_preview", "npm run preview"), started("t_preview", "tool_preview"), live(["t_preview"]), result(["$UUID"]),
+      { until: "preview-ends" }, ended("t_preview", "tool_preview"), live([])]);
+    await box.claude.prompt(id, `go ${id}`);
+    await box.claude.idles(id, 1);
+    assertMatch(await listed(id), { commands: 1 });
+    const read = async route => {
+      const answer = await request(box.claude.listener, "GET", route, undefined, { "x-kuvo-from": "app" }, 20000);
+      assert.equal(answer.status, 200, answer.text);
+      return answer.json;
+    };
+    // At work, as its row says, while the command runs...
+    await until(async () => (await read("kuvo/sessions/list")).sessions?.[id]?.running === true, "Its row never said it was at work.");
+    // ...but its turn is over: where it is says nothing runs, and neither do the agents.
+    try {
+      assertMatch(await read(`kuvo/sessions/${id}/location`), { place: "agents", running: false });
+      assert.equal((await read("kuvo/agents/api/session/active")).data[id], undefined);
+    } finally {
+      box.claude.go("preview-ends");
+    }
+    await gone(id);
   });
 
   test("Stop on what it left running ends it, through Claude Code", async () => {
