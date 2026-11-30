@@ -144,6 +144,17 @@ pub enum Place {
 pub struct LocalSession {
     pub facts: Facts,
     pub place: Option<Place>,
+    /// Whether its own turn runs, beside its facts: `facts.running` says it's at work, as it also
+    /// is while only what it left running goes. None in a list an earlier Kuvo kept.
+    #[serde(default)]
+    pub turn: Option<bool>,
+}
+
+impl LocalSession {
+    /// Its turn runs (where the list doesn't say, as it's at work).
+    pub fn turn_runs(&self) -> bool {
+        self.turn.unwrap_or(self.facts.running == Some(true))
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -1104,4 +1115,24 @@ fn peer_projects(
             (project, facts)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LocalSession;
+
+    fn row(more: serde_json::Value) -> LocalSession {
+        let mut row = serde_json::json!({ "facts": { "kind": "project", "directory": "/work", "created": 1, "updated": 2, "running": true }, "place": "bridge" });
+        row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        serde_json::from_value(row).unwrap()
+    }
+
+    /// At work while only a command it left runs, its turn over: where it is says no turn runs
+    /// (#5087); a list an earlier Kuvo kept, which doesn't say, goes by its being at work.
+    #[test]
+    fn a_turn_runs_as_the_list_says_beside_its_facts() {
+        assert!(!row(serde_json::json!({ "turn": false })).turn_runs());
+        assert!(row(serde_json::json!({ "turn": true })).turn_runs());
+        assert!(row(serde_json::json!({})).turn_runs());
+    }
 }

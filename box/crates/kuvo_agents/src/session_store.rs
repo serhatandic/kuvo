@@ -93,6 +93,8 @@ pub struct SessionStore {
     >,
     /// The headers as last listed: a listing reads again only those whose files moved.
     listed: listed::Listed,
+    /// Counts each saved change to any conversation's line, for those listing what waits there.
+    lines: tokio::sync::watch::Sender<u64>,
 }
 
 impl SessionStore {
@@ -111,6 +113,7 @@ impl SessionStore {
             own_turns: Default::default(),
             unrepaired: Default::default(),
             listed: Default::default(),
+            lines: tokio::sync::watch::channel(0).0,
         }
     }
 
