@@ -856,13 +856,9 @@ impl Resident {
                 let Some(peer) = self.view.roster.member(&key) else {
                     return Ok(Received::default());
                 };
-                let id = encode(&key);
-                // Conversation stream parts and in-memory queue reads come often, and don't
-                // change the durable reach projection: unless they come from a computer taken for
-                // away, which they show is back, as any of its mail would (11-29: a computer
-                // streaming a bot's turn here stayed "away", and the messages for it waited).
-                let heard = self.view.announced.get(&id).and_then(|said| said.heard);
-                if (payload
+                // Conversation stream parts and in-memory queue reads do
+                // not change the durable reach projection.
+                if payload
                     .get("sessionFollow")
                     .and_then(|value| value.get("part"))
                     .is_some_and(Value::is_object)
@@ -870,11 +866,11 @@ impl Resident {
                         .get("workQueue")
                         .and_then(|value| value.get("memory"))
                         .and_then(Value::as_bool)
-                        == Some(true))
-                    && !self.view.reach.peer_is_away(&id, heard, now)
+                        == Some(true)
                 {
                     return Ok(Received::default());
                 }
+                let id = encode(&key);
                 // (Back from a switch to a new release: how long it took says when the next is.)
                 if self.view.announced.get(&id).and_then(Announcement::release).is_some() {
                     let seen = self.view.lists.get(&key).map(|copy| copy.seen);

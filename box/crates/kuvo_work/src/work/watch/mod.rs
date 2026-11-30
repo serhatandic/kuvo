@@ -475,32 +475,6 @@ impl Watcher {
         false
     }
 
-    /// Whether what a stopped session asks now went with its stop: asked in the turn the stop
-    /// ended, or in one begun since without anyone asking (what it left running ending, the box's
-    /// own word). One set going since asks anew, and isn't stopped any more, though no turn of it
-    /// has ended since to say so (11-29: a session's question to its bot sat unseen all night).
-    /// One whose turn can't be read is told rather than lost: an ask comes only from a turn
-    /// under way, and a stop ends that turn.
-    fn ask_went_with_stop(&self, session: &str, last: Option<&LastReply>) -> bool {
-        let Some(stopped) = self.kept().stopped().get(session).and_then(Value::as_u64) else {
-            return false;
-        };
-        let Some(began) = last.map(|last| &last.began) else {
-            return false;
-        };
-        if matches!(began.kind, BeganBy::Left | BeganBy::Word) {
-            return true;
-        }
-        match began.at {
-            Some(at) if at <= stopped => true,
-            Some(_) => {
-                self.kept().forget_stopped(session);
-                false
-            }
-            None => false,
-        }
-    }
-
     async fn session(engine: &BotEngine, id: &str) -> Option<Value> {
         let read = engine.session_data(id).await;
         read.ok().filter(|session| session["id"].is_string())
@@ -613,15 +587,22 @@ impl Watcher {
                     .await
             }
             _ => {
-                // From one stopped or put away, nothing: what it asks went with its stop.
-                if is_archived(&session)
-                    || stopped
-                        && self.ask_went_with_stop(
-                            &session_id,
-                            turns::last_reply(&engine, &session_id).await.as_ref(),
-                        )
-                {
+                // From one stopped or put away, nothing: what it asks went with its stop. One set
+                // going since, or whose turn can't be read, asks anew and isn't stopped any more
+                // (what's sent of a stopped one is dropped), though no turn of it has ended since
+                // to say so (11-29: a session's question to its bot sat unseen all night).
+                if is_archived(&session) {
                     return;
+                }
+                if stopped {
+                    let stop = self.kept().stopped().get(&session_id).and_then(Value::as_u64);
+                    let last = turns::last_reply(&engine, &session_id).await;
+                    if let (Some(stop), Some(last)) = (stop, &last)
+                        && last.began.ask_went_with_stop(stop)
+                    {
+                        return;
+                    }
+                    self.kept().forget_stopped(&session_id);
                 }
                 let (line, ask) = match kind {
                     "form.created" => {

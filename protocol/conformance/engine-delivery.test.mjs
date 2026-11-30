@@ -291,11 +291,10 @@ test("messages sent from another computer to a conversation at work are taken th
   for (const text of ["While you work", "And after that"]) await reached(two.owner.agents, text, `"${text}" never reached the agent.`);
 });
 
-// This computer took its conversation's computer for away (the relay said so once, as it can of a
-// computer that's busy or of one that just woke), and that computer is back, its bot at work and
+// This computer took its conversation's computer for away (the relay said so, as it can of a busy
+// computer or one that's restarting), and that computer is back within seconds, its bot at work and
 // streamed here because you have it open: what waits here for it goes as soon as it's heard, not
-// when it next says something else. (11-29: four messages from a Mac reached a bot on the Mini
-// hours late, one at a time, while the Mini streamed the bot's turns to the Mac.)
+// after the try begun while it was out of reach has run out its wait, holding up the rest.
 const frozen = boxBinary().typescript && "The TypeScript box is frozen: it, too, waits for its own retry rather than hearing the computer back.";
 test("a message for a computer this one took for away goes as soon as that computer is heard again", { skip: frozen, timeout: 90000 }, async t => {
   const session = "ses_seemedAway";
@@ -327,6 +326,31 @@ test("a message for a computer this one took for away goes as soon as that compu
   await committed(two, await send("msg_afterBack", "Sent once it was back"), "A message sent once its computer was back waited.", 5000);
   two.owner.agents.go("turn-go");
   for (const text of ["Sent while it seemed away", "Sent once it was back"]) await reached(two.owner.agents, text, `"${text}" never reached the agent.`);
+});
+
+// You sent it, then this computer slept (off the relay, as a Mac with its lid closed), and it
+// wakes: what waits here goes as soon as it's back on the relay, not after a try it began while
+// asleep has run out its wait. (11-29: a Mac's messages reached the Mini one per wake, hours apart.)
+test("a message sent just before this computer slept goes as soon as it wakes", { skip: frozen, timeout: 90000 }, async t => {
+  const session = "ses_senderSlept";
+  const two = await pair(t, session, { "Keep working": [words("On it"), { until: "turn-go" }, words("Done")] });
+  const send = sender(two, session);
+  await committed(two, await send("msg_working", "Keep working"), "The first message was never accepted.", 22000);
+  await reached(two.owner.agents, "Keep working", "The first message never reached the agent.");
+  const { secret } = readJSON(path.join(two.listing.home, "run", "link.json"));
+  const address = relayAddress(Buffer.from(secret, "base64url"));
+  const wake = two.relay.disconnect(address);
+  let waiting;
+  try {
+    waiting = await send("msg_beforeSleep", "Sent as the lid closed");
+    await new Promise(done => setTimeout(done, 2000));
+  } finally {
+    wake();
+  }
+  await until(() => two.relay.has(address), "This computer never came back on the relay.", 30000, 50);
+  await committed(two, waiting, "The message waited after this computer woke.", 4000);
+  two.owner.agents.go("turn-go");
+  await reached(two.owner.agents, "Sent as the lid closed", "The message never reached the agent.");
 });
 
 test("a message queued for a conversation on another computer stays in the queue its client follows until the agent has it", { timeout: 90000 }, async t => {

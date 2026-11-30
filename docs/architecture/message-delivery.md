@@ -58,10 +58,9 @@ The picker still ships. Its approved removal depends on these changes:
 - The nearest box can open a bot's chat or a session on another computer and carry its live turn,
   queue and asks on the same line. The nearest box queues messages in its durable outbox and
   delivers them to the owner.
-- A message waiting in the outbox for a computer taken for away doesn't wait for that computer
-  to speak: the box asks it to answer (at once, then less often, up to every minute), and any
-  mail from it, a conversation streamed here included, says it's back. Nothing is uploaded to
-  it meanwhile. The relay saying it can't reach that computer ends an attempt at once.
+- The relay saying it can't reach a computer ends a delivery attempt to it at once, rather than
+  after its 12 s wait: the outbox is one loop, so a dead attempt held up every message waiting in
+  it, and a computer back within those seconds got what waited for it only after them.
 - The nearest box keeps the newest page it carried of each such conversation
   (`run/peers/<key>/conversations/`, without inline attachments) and answers it, marked `away`,
   while that computer is restarting, updating or off. The desktop reads a remote conversation's
