@@ -583,7 +583,7 @@ impl Writer {
 
     async fn local_max(&self) -> Result<u64, Error> {
         let store = self.store.clone();
-        tokio::task::spawn_blocking(move || store.items().map(|items| highest(&items)))
+        tokio::task::spawn_blocking(move || store.shared_items().map(|items| highest(&items)))
             .await
             .map_err(io::Error::other)?
     }
@@ -591,7 +591,7 @@ impl Writer {
     async fn waiting(&self) -> Result<bool, Error> {
         let writer = self.clone();
         tokio::task::spawn_blocking(move || {
-            writer.store.items().map(|items| {
+            writer.store.shared_items().map(|items| {
                 let numberable = writer.numberable(&items);
                 items.iter().any(|item| {
                     item.removed.is_none()

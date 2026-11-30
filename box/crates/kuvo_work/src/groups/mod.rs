@@ -10,13 +10,13 @@ pub mod peer;
 pub mod routes;
 pub mod rules;
 pub mod runner;
-pub mod seat;
 pub mod service;
 pub mod settings;
 pub mod store;
 pub mod view;
+pub mod voice;
 
-/// Group chat routes and peer seats supported by the resident.
+/// Group chat routes supported by the resident, and turns for its bots from groups elsewhere.
 pub const FEATURES: &[&str] = &[
     "groups",
     "groups.make",

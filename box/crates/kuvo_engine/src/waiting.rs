@@ -223,16 +223,14 @@ impl Engine {
         &self,
         list: &mut LocalSessions,
         cancel: &CancellationToken,
-    ) -> (Option<Value>, read::Status200) {
+    ) -> (Option<std::sync::Arc<Value>>, read::Status200) {
         let snapshot = self.waiting_list(list, cancel).await;
         let peers = self
             .peer_waiting
             .as_ref()
             .map(|activity| activity.borrow().clone())
             .unwrap_or_default();
-        let record = snapshot
-            .as_ref()
-            .and_then(|snapshot| serde_json::to_value(snapshot.as_ref()).ok());
+        let record = snapshot.as_ref().and_then(|snapshot| snapshot.record());
         (record, counts(&self.home, snapshot, &peers).await)
     }
 }

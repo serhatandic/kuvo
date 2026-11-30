@@ -432,10 +432,12 @@ sent to the box that lists `to`.
   (45 s for a start, 20 s for a read) the tool says it couldn't confirm, so nothing starts late or
   twice.
 - **Rows** push sessions whose lead lives on the receiver; an empty `leads` clears them.
-- **Group chat seats** (`groups.seats`). A chat runs on its host box. A member bot whose home is
-  another box takes its turn in a seat there, and only words travel. The home takes each turn id
-  once. The host asks again every 15 s, and stops the turn after 45 s of silence or past the turn
-  limit.
+- **Group chat turns** (`groups.own`). A chat runs on its host box. A member bot whose home is
+  another box takes its turn in its own conversation there, and only words travel: the home tells
+  that conversation the chat's new lines once per turn id and sends back its answer. A bot busy
+  with its own task answers after it, and the home says so (`busy`). The host asks again every
+  15 s and stops the turn after 45 s of silence. A home without `groups.own` (earlier releases
+  made a separate seat, `groups.seats`) is said to need an update.
 
 ## Moves
 

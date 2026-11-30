@@ -344,6 +344,67 @@ mod more_coverage {
 mod quiet_index {
     use super::*;
 
+    /// After the first look at everything, looking again (a watch that may have missed a
+    /// change) tells no one the index changed when nothing did. Each such look told everyone,
+    /// whose work (the usage told to other computers, seven seconds on the Mini) then held up
+    /// the next look until the watch overflowed and asked for another: a loop (#5165). (That
+    /// look also wrote every conversation's line into its events again, about six seconds on
+    /// the Mini's 300,000 events; now only the first look does.)
+    #[tokio::test(flavor = "multi_thread")]
+    async fn looking_at_everything_again_redoes_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = Service::new(temp.path().into(), "Studio".into(), "".into(), "fixture");
+        let at = Timestamp::now().as_millisecond() - 86_400_000;
+        for n in 0..30 {
+            let id = format!("ses_fixture{n:02}");
+            let folder = temp.path().join("agents/sessions").join(&id);
+            std::fs::create_dir_all(&folder).unwrap();
+            let header = json!({"id": id, "title": format!("Fixture {n}"), "time": {"created": at, "updated": at}});
+            std::fs::write(folder.join("session.json"), header.to_string()).unwrap();
+            let rows = (0..500i64).map(|k| json!({
+                "type": "assistant", "id": format!("msg_{n}_{k}"),
+                "time": {"created": at + k, "completed": at + k},
+                "model": {"providerID": "anthropic", "id": "claude-sonnet-4-5"},
+                "tokens": {"input": 1200, "output": 300, "cache": {"read": 5000, "write": 0}},
+            })).collect::<Vec<_>>();
+            std::fs::write(folder.join("messages.json"), json!(rows).to_string()).unwrap();
+        }
+        let scanned = || get(&service.open().unwrap(), "rust-local-scan").unwrap();
+        let mut index = service.subscribe_index();
+        index.borrow_and_update();
+        let (notices, taken) = tokio::sync::mpsc::unbounded_channel();
+        let follower = tokio::spawn(service.clone().fold_notices(taken));
+        let look = |notices: &tokio::sync::mpsc::UnboundedSender<kuvo_os::watch::Notice>| {
+            let before = scanned();
+            let started = std::time::Instant::now();
+            notices.send(kuvo_os::watch::Notice::Rescan).unwrap();
+            async move {
+                while scanned() == before {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                started.elapsed()
+            }
+        };
+        let first = look(&notices).await;
+        tokio::time::timeout(std::time::Duration::from_secs(10), index.changed())
+            .await
+            .expect("the first look at everything is news")
+            .unwrap();
+        index.borrow_and_update();
+        let again = look(&notices).await;
+        // (Folded one after another: once a change to a conversation that isn't there is
+        // looked at, the look before it has told whatever it was going to.)
+        let before = scanned();
+        let path = std::path::PathBuf::from("ses_absent/session.json");
+        notices.send(kuvo_os::watch::Notice::Changed { paths: vec![path] }).unwrap();
+        while scanned() == before {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        eprintln!("the first look took {first:?}, looking again {again:?}");
+        assert!(!index.has_changed().unwrap(), "looking again told of a change when nothing changed");
+        follower.abort();
+    }
+
     /// A conversation only read (its transcript opened, as listing it does) changes nothing in
     /// the index, so nothing that follows the index works again: the usage told to your other
     /// computers was rebuilt for every such read, all the time (#5165).

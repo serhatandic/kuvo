@@ -1239,6 +1239,14 @@ impl StandIn {
         self.state().groups.set_members(group, members);
     }
 
+    /// `bot` has the floor in `group` but finishes something of its own first, or waits on its
+    /// conversation you stopped (`stopped`), as followers hear it.
+    pub fn group_busy(&self, group: &str, bot: &str, stopped: bool) {
+        let mut state = self.state();
+        state.groups.busy(group, bot, stopped);
+        state.group_changed(group);
+    }
+
     /// `bot` says `text` in `group`, ending its turn (a reply come in), as followers hear it.
     pub fn group_says(&self, group: &str, bot: &str, text: &str) {
         let mut state = self.state();
