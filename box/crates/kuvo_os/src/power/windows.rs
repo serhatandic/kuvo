@@ -32,15 +32,16 @@ pub fn prevent_idle_sleep(_: Duration) -> io::Result<IdleAssertion> {
 }
 
 pub fn suspended_time() -> Option<Duration> {
-    let (mut boot, mut awake) = (0, 0);
-    // SAFETY: both outputs are writable u64s and the units are 100 ns.
-    unsafe {
-        QueryUnbiasedInterruptTimePrecise(&mut awake);
-        QueryInterruptTimePrecise(&mut boot);
-    }
-    Some(Duration::from_nanos(
-        boot.checked_sub(awake)?.saturating_mul(100),
-    ))
+    let read = |clock: unsafe extern "system" fn(*mut u64)| {
+        let mut value = 0;
+        // SAFETY: each clock takes a writable u64 output, in 100 ns units.
+        unsafe { clock(&mut value) };
+        Some(Duration::from_nanos(value.saturating_mul(100)))
+    };
+    super::suspend_offset(
+        || read(QueryUnbiasedInterruptTimePrecise),
+        || read(QueryInterruptTimePrecise),
+    )
 }
 
 struct Subscription {

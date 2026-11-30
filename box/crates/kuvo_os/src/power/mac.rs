@@ -95,8 +95,10 @@ pub fn prevent_idle_sleep(within: Duration) -> io::Result<IdleAssertion> {
 }
 
 pub fn suspended_time() -> Option<Duration> {
-    let awake = super::clock(libc::CLOCK_UPTIME_RAW)?;
-    super::clock(libc::CLOCK_MONOTONIC_RAW)?.checked_sub(awake)
+    super::suspend_offset(
+        || super::clock(libc::CLOCK_UPTIME_RAW),
+        || super::clock(libc::CLOCK_MONOTONIC_RAW),
+    )
 }
 
 struct Context {
