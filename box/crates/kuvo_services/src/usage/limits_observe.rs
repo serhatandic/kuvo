@@ -276,6 +276,12 @@ impl Service {
                     entry.facts.checked = facts.checked;
                     entry.facts.next = facts.next;
                 }
+            } else if facts.no_allowance == Some(true) {
+                windows.clear();
+                entry.trails.clear();
+                entry.partial_missing.clear();
+                entry.notices.clear();
+                entry.facts = facts;
             } else if let Some(problem) = facts.problem.as_ref() {
                 if matches!(problem.kind, ProblemKind::Ended | ProblemKind::None) {
                     entry.trails.clear();
@@ -286,7 +292,10 @@ impl Service {
                     }
                     entry.facts = facts;
                 } else {
-                    if entry.facts.balance.is_some() || !entry.facts.extras.is_empty() {
+                    if entry.no_allowance()
+                        || entry.facts.balance.is_some()
+                        || !entry.facts.extras.is_empty()
+                    {
                         entry.facts.values_read = entry.facts.meter_read();
                     }
                     entry.facts.problem = facts.problem;
@@ -323,7 +332,7 @@ impl Service {
                     BTreeSet::new()
                 };
                 let mut facts = facts;
-                if facts.plan.is_none() {
+                if facts.plan.is_none() && !entry.no_allowance() {
                     facts.plan = entry.facts.plan.clone();
                 }
                 entry.facts = facts;

@@ -26,12 +26,20 @@ impl Service {
                     agent: acc.account.as_ref().map(|_| acc.service.clone()),
                     identity: acc.identity.clone(),
                     label: acc.label.clone(),
-                    facts: entry.facts.clone(),
+                    facts: super::super::plan_facts::Facts {
+                        no_allowance: if entry.no_allowance() {
+                            Some(true)
+                        } else {
+                            entry.facts.no_allowance
+                        },
+                        ..entry.facts.clone()
+                    },
                     windows: ordered_trails(entry)
                         .into_iter()
+                        .filter(|_| !entry.no_allowance())
                         .map(|trail| trail.current.clone())
                         .collect(),
-                    notices: if scope.is_some() {
+                    notices: if scope.is_some() && !entry.no_allowance() {
                         entry
                             .notices
                             .iter()
@@ -41,7 +49,7 @@ impl Service {
                     } else {
                         vec![]
                     },
-                    notice_state: if scope.is_some() {
+                    notice_state: if scope.is_some() && !entry.no_allowance() {
                         let shared = book.groups.get(&acc.row(&self.key));
                         entry
                             .trails
@@ -142,11 +150,20 @@ impl Service {
             let _ = self.local_refresh.send(refresh);
         }
     }
-    pub fn remote_refreshes(&self) -> tokio::sync::broadcast::Receiver<()> {
+    pub fn remote_refreshes(&self) -> tokio::sync::broadcast::Receiver<bool> {
         self.remote_refresh.subscribe()
     }
     pub fn peer_refresh_targets(&self, now: u64) -> BTreeMap<String, Vec<String>> {
+        self.peer_refresh_targets_for(now, false)
+    }
+    pub fn peer_refresh_targets_for(
+        &self,
+        now: u64,
+        stale_only: bool,
+    ) -> BTreeMap<String, Vec<String>> {
         let answer = self.answer(now);
+        let state = self.state.lock().expect("limits lock");
+        let book = self.peer_book.lock().expect("peer limits");
         let mut targets = BTreeMap::<String, Vec<String>>::new();
         for row in answer["data"]["rows"].as_array().into_iter().flatten() {
             let Some(id) = row["id"].as_str() else {
@@ -155,18 +172,111 @@ impl Service {
             let Some(boxes) = row["boxes"].as_array() else {
                 continue;
             };
-            if boxes.iter().any(|b| b["here"] == true) {
-                continue;
-            }
-            if let Some(peer) = boxes
-                .iter()
-                .find(|b| b["away"] != true)
-                .or_else(|| boxes.first())
-                .and_then(|b| b["key"].as_str())
-            {
+            let accepted_holder = book.groups.get(id).and_then(|agreed| {
+                // The agreed trails include windows too old to project. Choose the
+                // holder of the accepted observation, not merely the first sign-in.
+                let stale = agreed
+                    .values()
+                    .map(|t| &t.current)
+                    .filter(|w| !w.fresh(now))
+                    .collect::<Vec<_>>();
+                if stale.is_empty() {
+                    return None;
+                }
+                let score = |given: Vec<&Window>| {
+                    // Prefer the holder of the longest stale accepted window. If that
+                    // exact observation has gone, favor a reading of the same period,
+                    // then the latest maker period rather than a recently checked old one.
+                    let mut exact = (0, 0);
+                    let mut same_period = (0, 0);
+                    let mut latest = (0, 0);
+                    for w in &stale {
+                        for g in given.iter().filter(|g| g.limit_key() == w.limit_key()) {
+                            let span = w.minutes.unwrap_or(0);
+                            if g.read == w.read {
+                                exact = exact.max((span, g.read));
+                            }
+                            if g.resets_at == w.resets_at {
+                                same_period = same_period.max((span, g.read));
+                            }
+                            latest = latest.max((g.resets_at.unwrap_or(0), g.read));
+                        }
+                    }
+                    (exact, same_period, latest)
+                };
+                let local = state
+                    .entries
+                    .values()
+                    .filter(|e| e.account.row(&self.key) == id && !e.no_allowance())
+                    .map(|e| score(e.trails.values().map(|t| &t.current).collect()))
+                    .max();
+                let best = boxes
+                    .iter()
+                    .filter(|b| b["here"] != true && b["away"] != true)
+                    .filter_map(|b| {
+                        let key = b["key"].as_str()?;
+                        let peer = book.peers.get(key)?;
+                        let readings = if let Some(trails) = peer.trails.get(id) {
+                            trails.values().map(|t| &t.current).collect()
+                        } else {
+                            peer.accounts
+                                .iter()
+                                .filter(|a| a.row(key) == id)
+                                .flat_map(|a| &a.windows)
+                                .collect()
+                        };
+                        Some((key, score(readings)))
+                    })
+                    .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(a.0)));
+                best.filter(|(_, rank)| local.is_none_or(|own| *rank > own))
+                    .map(|(key, _)| key)
+            });
+            let holder = accepted_holder.or_else(|| {
+                if stale_only || boxes.iter().any(|b| b["here"] == true) {
+                    return None;
+                }
+                boxes
+                    .iter()
+                    .find(|b| b["away"] != true)
+                    .or_else(|| boxes.first())
+                    .and_then(|b| b["key"].as_str())
+            });
+            if let Some(peer) = holder {
                 let rows = targets.entry(peer.into()).or_default();
                 if rows.len() < 200 {
                     rows.push(id.into());
+                }
+            }
+        }
+        // An explicit refresh can discover a newly purchased plan even while its old
+        // no-allowance account is hidden from the limits rows.
+        if !stale_only {
+            let mut known = state
+                .entries
+                .values()
+                .map(|e| e.account.row(&self.key))
+                .chain(
+                    answer["data"]["rows"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|r| r["id"].as_str().map(str::to_owned)),
+                )
+                .collect::<BTreeSet<_>>();
+            let mut peers = book
+                .peers
+                .iter()
+                .filter(|(id, _)| book.roster.contains_key(*id))
+                .collect::<Vec<_>>();
+            peers.sort_by_key(|(id, peer)| (now.saturating_sub(peer.heard) > AWAY, *id));
+            for (id, peer) in peers {
+                for account in &peer.accounts {
+                    if self.reads(&account.service) && known.insert(account.row(id)) {
+                        let rows = targets.entry(id.clone()).or_default();
+                        if rows.len() < 200 {
+                            rows.push(account.row(id));
+                        }
+                    }
                 }
             }
         }

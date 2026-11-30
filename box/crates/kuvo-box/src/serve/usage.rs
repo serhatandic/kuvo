@@ -147,7 +147,10 @@ pub async fn refresh(
             continue;
         }
         let started = limits::now();
-        match entry.agent.read_plan_limits(explicit).await {
+        let read_now = explicit
+            || provider.kind == AgentKind::Codex
+                && service.needs_native_refresh(&provider.to_string(), started);
+        match entry.agent.read_plan_limits(read_now).await {
             Ok(Some(reading)) => {
                 let Some((mark, identity)) = entry.agent.plan_sign_in().await else {
                     continue;

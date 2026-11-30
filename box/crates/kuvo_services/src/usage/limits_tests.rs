@@ -395,6 +395,59 @@ mod notice_and_peer_tests {
             }
         }
     }
+    /// Other computers ask this one to refresh the sign-in it holds faster than it reads the asks
+    /// (more than its queue keeps). It still reads, and keeps answering later asks: before, the
+    /// listener stopped for good and the circle it holds was never refreshed again (#5154).
+    #[tokio::test]
+    pub(super) async fn refresh_asks_that_overflow_still_read_and_later_asks_are_still_heard() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let home = tempfile::tempdir().unwrap();
+        let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+            .await
+            .unwrap()
+            .start(None)
+            .unwrap();
+        let service = Service::new(
+            home.path().to_owned(),
+            settings::Service::new(home.path().to_owned(), setup.handle()),
+            Default::default(),
+            "Mini".into(),
+            "fixture-local".into(),
+        );
+        let at = now();
+        service.observe(account(), vec![weekly(at, 0.41)], at).unwrap();
+        let row = account().row(&service.key);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counted = reads.clone();
+        let listener = routes::follow_local_refreshes(
+            service.clone(),
+            Arc::new(move |_: Option<String>, _: bool| {
+                counted.fetch_add(1, SeqCst);
+                async { false }
+            }),
+        );
+        let settle = || async {
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+        };
+        // The asks for this computer's sign-in overflow; the ones kept name one held elsewhere,
+        // so only the read for what was lost can read here.
+        for _ in 0..32 {
+            service.local_refresh.send(vec![row.clone()]).unwrap();
+        }
+        for _ in 0..8 {
+            service.local_refresh.send(vec!["claude#elsewhere".into()]).unwrap();
+        }
+        settle().await;
+        assert!(!listener.is_finished(), "the listener survives falling behind");
+        let after_overflow = reads.load(SeqCst);
+        assert!(after_overflow >= 1, "the lost asks still read");
+        service.local_refresh.send(vec![row.clone()]).unwrap();
+        settle().await;
+        assert!(reads.load(SeqCst) > after_overflow, "a later ask is still heard");
+        listener.abort();
+    }
     #[tokio::test]
     pub(super) async fn cursor_no_header_hold_doubles_and_an_answer_clears_it() {
         use crate::usage::plan_facts::{Facts, Problem, ProblemKind};
