@@ -214,7 +214,10 @@ process.stdin.on("data", (chunk) => {
         if (fs.existsSync(path.join(home, "codex-limits-refused"))) refuse(-32000, "Fixture maker unavailable");
         else answer(fs.existsSync(own) ? JSON.parse(fs.readFileSync(own,"utf8")) : read("codex-limits.json", {}));
       };
-      reply();
+      // Hold the maker answer while the resident processes an outside sign-in.
+      if (fs.existsSync(path.join(home, "codex-limits-held")))
+        wait(path.relative(root, path.join(home, "codex-limits-release"))).then(reply);
+      else reply();
     }
     else if (method === "account/rateLimitResetCredit/consume") {
       const journal=read("../box/agents/limits-resets.json", {});
