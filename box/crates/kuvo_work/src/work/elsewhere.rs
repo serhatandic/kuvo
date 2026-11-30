@@ -274,8 +274,6 @@ impl Work {
         Admission::Permission(Permission {
             title: title.unwrap_or("New Session").to_owned(),
             ask_first: false,
-            // (The sandbox's state is 6.1's: until then nothing here counts as run in it.)
-            sandboxed: false,
             checks: checks
                 .into_iter()
                 .map(|(action, value)| Resource { action, value })

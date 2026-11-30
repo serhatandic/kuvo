@@ -17,8 +17,8 @@ fn worded(mode: &str) -> Value {
     let (title, detail) = match mode {
         "askFirst" => ("Ask First", "Asks before it edits files or runs commands."),
         "acceptEdits" => ("Accept Edits", "Edits files in the project on its own; asks before commands."),
-        "auto" => ("Auto", "Works on its own inside the sandbox; asks before anything beyond it."),
-        _ => ("Full Access", "Runs everything outside the sandbox and never asks."),
+        "auto" => ("Auto", "Asks first in this version."),
+        _ => ("Full Access", "Runs everything and never asks."),
     };
     json!({ "approval": mode, "title": title, "detail": detail })
 }

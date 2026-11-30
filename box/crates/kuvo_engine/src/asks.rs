@@ -761,7 +761,6 @@ async fn found_on(
                 continue;
             }
             let kind = match &ask.card {
-                ExternalCard::Sandbox(_) => ExternalAskKind::Sandbox,
                 ExternalCard::Vault(_) => ExternalAskKind::Vault,
             };
             found.push(Ask {
@@ -1105,7 +1104,6 @@ pub(crate) fn include_agents(book: &mut Book, asks: &[crate::AgentWaiting]) {
 pub(crate) fn include_external(book: &mut Book, asks: &[crate::ExternalWaiting]) {
     for ask in asks {
         let (kind, summary) = match ask.kind {
-            ExternalAskKind::Sandbox => ("sandbox", "asks to run a command outside the sandbox"),
             ExternalAskKind::Vault => ("vault", "asks for something from the vault"),
         };
         book.insert(

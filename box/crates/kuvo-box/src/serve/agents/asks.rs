@@ -190,9 +190,6 @@ pub(crate) fn card(key: &AskKey, ask: &Ask) -> Value {
             if !ask.metadata.is_empty() {
                 card["metadata"] = json!(ask.metadata);
             }
-            if ask.sandboxed == Some(true) {
-                card["sandboxed"] = true.into();
-            }
             // (Its place in the conversation, filled in by `with_sources`.)
             if let Some(tool) = &ask.tool_call_id {
                 card["tool"] = json!(tool);

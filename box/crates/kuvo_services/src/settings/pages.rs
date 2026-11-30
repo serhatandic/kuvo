@@ -66,7 +66,7 @@ fn description(
             "Permissions",
             "Agents & Tools",
             "shield",
-            "The mode new sessions start in, what agents may do without asking, and the sandbox their commands run in.",
+            "The mode new sessions start in and what agents may do without asking.",
             &[
                 "mode",
                 "new sessions",
@@ -76,7 +76,6 @@ fn description(
                 "ask first",
                 "allow",
                 "don't allow",
-                "sandbox",
                 "also allowed",
                 "other computers",
                 "rules",
@@ -640,4 +639,19 @@ pub async fn check(
         return skills::check(ctx, row, action, values).await;
     }
     json!({"fields":[],"ready":true})
+}
+
+#[cfg(test)]
+mod description_tests {
+    use super::*;
+    #[test]
+    fn permissions_search_and_description_use_current_words() {
+        let (_, _, _, line, keywords) = description(Section::Permissions);
+        assert_eq!(line, "The mode new sessions start in and what agents may do without asking.");
+        assert!(!keywords.join(" ").contains("sandbox"));
+        for section in Section::ALL {
+            let (title, group, _, line, keywords) = description(section);
+            assert!(!format!("{title} {group} {line} {}", keywords.join(" ")).to_lowercase().contains("sandbox"), "{}", section.id());
+        }
+    }
 }

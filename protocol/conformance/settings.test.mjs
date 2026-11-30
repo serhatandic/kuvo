@@ -496,6 +496,13 @@ test("a saved Auto session reads as Ask First without changing its saved mode", 
   assert.deepEqual(here.json.options.agents.map(o=>o.approval),["askFirst","acceptEdits","fullAccess"]);
   const settings=await ask("GET","kuvo/settings/permissions");
   assert.equal(settings.status,200,settings.text);
+  if (!boxBinary().typescript) {
+    const index = await ask("GET","kuvo/settings");
+    assert.equal(index.status, 200, index.text);
+    assert.doesNotMatch(JSON.stringify(index.json.sections.find(s => s.id === "permissions")), /sandbox/i);
+    assert.doesNotMatch(JSON.stringify(here.json.options), /sandbox/i);
+    assert.doesNotMatch(JSON.stringify(settings.json), /sandbox/i);
+  }
   assert.equal(row(settings.json,"default-mode").value,"askFirst");
   assert.equal(settings.json.groups.some(g=>["sandbox","allowed"].includes(g.id)),false);
   assert.equal(settings.json.groups.flatMap(g=>g.rows).some(r=>r.id.startsWith("auto-held-")),false);
@@ -519,7 +526,7 @@ test("a saved Auto session reads as Ask First without changing its saved mode", 
   assert.equal(kept(box,"ses_oldAuto").metadata.kuvo.approval,"auto","what it was saved with stays");
   const sandbox=await ask("GET","kuvo/sandbox");
   assert.equal(sandbox.status,200,sandbox.text);
-  assert.deepEqual(sandbox.json,{on:false,able:false,agents:false,reason:"windows",why:"Coming soon on Windows.",needsYou:true});
+  assert.deepEqual(sandbox.json,{on:false,able:false,agents:false,reason:"windows",why:boxBinary().typescript?"Coming soon on Windows.":"No longer available.",needsYou:boxBinary().typescript});
   assert.deepEqual((await ask("POST","kuvo/sandbox/check")).json,sandbox.json);
   const allowed=await ask("GET","kuvo/sandbox/allowed");
   assert.deepEqual(allowed.json,{allowed:[],owners:[{kind:"chats",name:"Chats"}]});

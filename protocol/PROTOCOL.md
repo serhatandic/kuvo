@@ -264,9 +264,7 @@ place of the areas). A box with no `compatibility` is used as it answers. A targ
 refuses work by itself. Older builds may still answer `503` or `426`
 (`computer-update-required`, `client-update-required`), or refuse in the SSH hello. Peers judge
 each other only by the `features` they advertise.
-The sandbox's names (`sandbox.needsYou`, `sandbox.opens`, `sandbox.report`, `sandbox.words`) aren't
-required: the sandbox and Auto come after 0.8, so a computer without them isn't behind. A client
-still draws the sandbox only where a box advertises it.
+Legacy computers may advertise command isolation capabilities. A client still accepts those capability names for compatibility; current computers do not advertise them.
 
 ## Mail between computers
 
@@ -490,7 +488,7 @@ every client, and with no client connected.
 The box words every card. A client never makes the first answer of the box's own asks the default.
 Permission and form replies go over a live connection to the current owner, never queued in peer
 mail. The box where the work runs enforces Full Access confirmation, starts from other computers,
-Permissions, sandbox paths and vault consent. OS access and vault unlock are granted per computer,
+Permissions and vault consent. OS access and vault unlock are granted per computer,
 never by a pairing or a setup save. A browsing ask listed by two boxes has one id: the first answer
 counts.
 
@@ -527,8 +525,8 @@ changed since it was read.
 
 ### What waits on you
 
-One rule, the box's (`asked`): a permission or question from the session or its subagents, a command
-the sandbox stopped, a vault ask, a browsing ask, or a work ask. `needsYou`, a
+One rule, the box's (`asked`): a permission or question from the session or its subagents,
+a vault ask, a browsing ask, or a work ask. Older computers may still send a sandbox card. `needsYou`, a
 project's `asking`, a bot's `now.asking` and `kuvo/waiting` all come from it. Each box counts its
 own. A client adds them up across computers, but never adds the three areas together. A session
 that waits on you is never counted as at work.
@@ -602,9 +600,7 @@ Bots lead sessions; this is how the box keeps that work.
   own moves, peers' `moved`, a letter's `lives`. A conversation the box still has always beats a
   home.
 - **Answering asks.** A bot allows only what its own conversation could do without asking. In the
-  sandbox, it allows a command only if the session's own command would run sandboxed too. **A
-  session in Ask First always asks you**, whatever the bot's mode, on every computer. Only you can
-  let a command out of the sandbox.
+  current version, **a session in Ask First always asks you**, whatever the bot's mode, on every computer.
 - **Limits you set** (`atOnce`, `perDay`, `depth`, `tokensPerDay`). Each start is noted before the
   check, so starts at the same moment count each other.
 - **Background work** is one fact, worked out on the box. `[Session finished]` waits while anything
@@ -736,7 +732,7 @@ The plan is in [windows.md](../docs/architecture/windows.md).
   `run/socket.key`, of `kuvo-local-ipc-v1`, NUL, the user SID, NUL, and `ssh` or `holder:<id>`.
   Pipes are made with a user-only DACL and `PIPE_REJECT_REMOTE_CLIENTS`. The client checks the
   server's SID before it sends a key. Framing and keys are as on Unix.
-- The sandbox and Auto aren't on Windows yet: both say `reason: "windows"`, in the box's words.
+- Auto is not available in this version: older Windows answers can use `reason: "windows"`.
 
 ## This computer's box
 
@@ -781,15 +777,9 @@ What a client must know that the routes don't say.
 - **Personalities.** One library, met box to box. For each personality, a removal wins over any
   change and stays noted; otherwise the change counted highest wins, then the words that sort last
   (`vectors/personalities.json`).
-- **Approval.** Kept on the box with the conversation: `askFirst`, `acceptEdits`, `auto` (what runs
-  inside the sandbox goes ahead), or `fullAccess` (only once confirmed on that computer). It fails
-  closed. Auto asks first while the sandbox isn't running, and Full Access comes down to Auto while
-  it isn't confirmed. It stays set to what you picked, and comes back to that once it can. In Auto, a
-  reviewer on the box judges what's beyond the sandbox's walls.
-- **Sandbox.** Each box runs its agents' commands in a sandbox wherever it can, with no switch. The
-  way out is one command at a time (`sandbox_ask`): the box itself runs an allowed command outside
-  the sandbox. Also Allowed rules belong to a project, at most 8 each; a bot's own folder and the
-  chats count as projects.
+- **Approval.** Kept on the box with the conversation: `askFirst`, `acceptEdits`, or
+  `fullAccess` (only once confirmed on that computer). A saved legacy `auto` mode asks first
+  and cannot be newly picked in this version. The client draws the available modes from the box.
 - **Working outside the project** is Ask by default on every box. Your settings' rules still win.
 - **Git.** A repository's own settings never start a program when the box runs git there. Every
   client asks the box a folder is on, and no client runs git for it. A discard sends the `stamp` from

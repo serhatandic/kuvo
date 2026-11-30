@@ -230,6 +230,7 @@ describe("Kuvo Code's tools for Claude Code", { skip: boxBinary().typescript ? "
     const listed = await call({ jsonrpc: "2.0", id: 2, method: "tools/list" }, opened.session);
     const names = (listed.json.result?.tools ?? []).map(tool => tool.name);
     assert.ok(names.includes("start_session"), JSON.stringify(listed.json).slice(0, 400));
+    if (!boxBinary().typescript) assert.doesNotMatch(JSON.stringify(listed.json.result.tools), /sandbox/i);
   });
 });
 

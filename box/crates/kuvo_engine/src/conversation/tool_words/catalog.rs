@@ -244,8 +244,8 @@ pub(super) const OWN: &[(&str, &str, &str)] = &[
     ),
     (
         "sandbox_ask",
-        "Asked to run a command outside the sandbox",
-        "Asking to run a command outside the sandbox",
+        "Asked to run a command",
+        "Asking to run a command",
     ),
 ];
 
