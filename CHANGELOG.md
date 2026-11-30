@@ -6,6 +6,11 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Settings › Permissions picks the mode new sessions start in on its first row; Full Access is offered there once you've confirmed it in a conversation.
+- Custom Auto in Settings is one card: each list with its models in order, then New List.
+- Settings › Agents lists only the Claude Code agents not imported yet.
+- Settings › Advanced no longer lists the engine's opencode.json as your settings file.
+- Settings › Accounts lists a coding agent's second account right under its first, instead of at the end.
 - Bots › New Group scrolls when its bots run past the window, so the last bots and Create Group can be reached.
 - A conversation on another of your computers says that computer isn't answering as soon as it stops, and stops saying so once it's back, while you have it open.
 - Giving an agent an item from the vault after the item was deleted, or with the vault locked, says so, instead of "Answer reject."
