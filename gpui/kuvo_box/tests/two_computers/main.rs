@@ -1,0 +1,191 @@
+//! The app on one of your computers, using what's on another: two real Rust boxes joined as a real
+//! setup joins, the app's client on A, the thing on B (`harness.rs`). What's real: both boxes, the
+//! join, the relay's protocol (its stand-in carries it), the app's client end to end. Stand-ins: the
+//! relay server and its leases, and each computer's coding agent (the scripted Grok, `acp.mjs`).
+
+mod harness;
+
+use std::time::Duration;
+
+use harness::{TwoComputers, until};
+use kuvo_box::bots::Outcome;
+use kuvo_box::browser_view::{BrowserViewError, ViewMessage};
+use kuvo_box::follow::{ConversationUpdate, Timing as FollowTiming};
+use kuvo_box::messages::{Content, Conversation, Message};
+use kuvo_box::pty::PtyOutput;
+use kuvo_box::queue::DeliveryBox;
+use kuvo_box::settings_pages::Changed;
+use kuvo_box::{BoxClient, Draft, Sent};
+use serde_json::json;
+
+// MARK: Sockets across computers (#5240)
+
+/// A terminal on B, opened in the app on A: its socket crosses the relay both ways.
+#[test]
+fn a_terminal_on_b_opened_in_the_app_on_a_takes_what_is_typed_and_shows_what_it_prints() {
+    let two = TwoComputers::start();
+    let b = two.b_from_a();
+    let terminal = b.create_pty(None).expect("a terminal on B");
+    let connection = b.connect_pty(&terminal.id, None).expect("its socket, opened from A");
+    connection.write("echo made-on-$((6*7))\r").expect("typed");
+    let mut printed = String::new();
+    until("B's shell to print what was typed on A", Duration::from_secs(20), || {
+        while let Some(output) = connection.try_next() {
+            match output {
+                PtyOutput::Bytes(bytes) => printed.push_str(&String::from_utf8_lossy(&bytes)),
+                PtyOutput::Ended(why) => panic!("the terminal's socket ended: {why:?}; it printed {printed:?}"),
+            }
+        }
+        printed.contains("made-on-42").then_some(())
+    });
+    connection.close();
+    b.remove_pty(&terminal.id, None).expect("ended");
+}
+
+/// The side panel's browser for a conversation on B, in the app on A: B's box takes the socket and
+/// answers on it. (A test home has no browser of its own: B says so on the socket, in its words.)
+#[test]
+fn bs_browser_opened_in_the_app_on_a_is_answered_on_its_socket() {
+    let two = TwoComputers::start();
+    let view = match two.b_from_a().open_browser_view() {
+        Ok(view) => view,
+        Err(BrowserViewError::Failed(why)) => panic!("B's browser view didn't open from A: {why}"),
+        Err(other) => panic!("B's browser view didn't open from A: {other:?}"),
+    };
+    let mut said = Vec::new();
+    until("B's box to answer on the browser's socket", Duration::from_secs(20), || {
+        while let Some(messages) = view.try_next() {
+            said.extend(messages);
+        }
+        said.iter().any(|message| matches!(message, ViewMessage::Ended(_))).then_some(())
+    });
+    let error = said.iter().find_map(|message| match message {
+        ViewMessage::Other { method, params } if method == "Kuvo.error" => Some(params.clone()),
+        _ => None,
+    });
+    let error = error.unwrap_or_else(|| panic!("B's box said no error on the socket: {said:?}"));
+    assert_eq!(error["kind"], "failed", "{error}");
+}
+
+// MARK: A conversation on B, streaming into the app on A (#5221)
+
+const FIRST: &str = "Hello ";
+const REST: &str = "from B, still writing.";
+
+/// The words of the conversation's last step, as the app on A shows them.
+fn last_words(conversation: &Conversation) -> Option<String> {
+    conversation.messages.iter().rev().find_map(|message| match message {
+        Message::Assistant(step) => Some(step.content.iter().filter_map(|content| match content {
+            Content::Text(text) => Some(text.as_str()),
+            _ => None,
+        }).collect()),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_conversation_on_b_streams_its_reply_into_the_app_on_a_as_its_written() {
+    let two = TwoComputers::start();
+    let session = "ses_streamsFromB";
+    let words = |text: &str| json!({ "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } } });
+    two.agents("B", "agents.seed", json!([session, { "directory": two.b.home }]));
+    two.agents("B", "agents.script", json!(["write slowly from B", [words(FIRST), { "until": "b-rest" }, words(REST)]]));
+    // The conversation opened in the app on A: read from B as the app reaches it, sent through A.
+    let follow = two.b_from_a().follow_conversation(session, FollowTiming::default());
+    let mut shown: Option<Conversation> = None;
+    let mut take = |shown: &mut Option<Conversation>| {
+        while let Ok(update) = follow.updates().try_recv() {
+            match update {
+                ConversationUpdate::Conversation(conversation) => *shown = Some(conversation),
+                ConversationUpdate::Gone(refusal) => panic!("the conversation on B is gone from A: {refusal:?}"),
+                ConversationUpdate::Failed(_) | ConversationUpdate::EarlierFailed(_) => {}
+            }
+        }
+    };
+    until("the conversation on B to open in the app on A", Duration::from_secs(30), || {
+        take(&mut shown);
+        shown.is_some().then_some(())
+    });
+    let delivery = DeliveryBox::new(two.app(), Some(two.b.key.clone())).expect("A delivers to your other computers");
+    let sent = delivery.send(session, &Draft::new(BoxClient::new_id(), "write slowly from B"), None).expect("sent from A");
+    assert!(matches!(sent, Sent::Pending { .. } | Sent::Message { .. }), "{sent:?}");
+
+    // Its first words show on A while B's agent is still writing.
+    until("B's first words in the app on A, while it writes", Duration::from_secs(30), || {
+        take(&mut shown);
+        shown.as_ref().and_then(last_words).filter(|words| words == FIRST).map(|_| ())
+    });
+    assert!(shown.as_ref().is_some_and(|conversation| conversation.running), "the turn is still going on B");
+    two.agents("B", "agents.go", json!(["b-rest"]));
+    until("the rest of B's words in the app on A", Duration::from_secs(30), || {
+        take(&mut shown);
+        shown.as_ref().and_then(last_words).filter(|words| *words == format!("{FIRST}{REST}")).map(|_| ())
+    });
+}
+
+// MARK: A half-made bot on B, deleted from the app on A (#5227)
+
+#[test]
+fn a_half_made_bot_on_b_is_listed_unfinished_on_a_and_delete_takes_it_whole() {
+    let two = TwoComputers::start();
+    let (id, session) = ("bot_1gsvs4vlas", "ses_15a1becbc001YqNDhk8yGy5IYu");
+    // What a making cut short leaves on B: the bot's folder and conversation, no `bot.json`.
+    let folder = two.b.home.join("bots").join(id);
+    let workspace = folder.join("workspace");
+    std::fs::create_dir_all(folder.join("wakes")).unwrap();
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(folder.join("MEMORY.md"), "# testbot's memory\n").unwrap();
+    std::fs::write(folder.join("directory"), workspace.to_string_lossy().as_bytes()).unwrap();
+    std::fs::write(folder.join("session"), session).unwrap();
+    std::fs::write(folder.join("timezone"), "Europe/Istanbul").unwrap();
+    let conversation = two.b.home.join("agents/sessions").join(session);
+    std::fs::create_dir_all(&conversation).unwrap();
+    std::fs::write(conversation.join("session.json"), json!({
+        "id": session, "title": "testbot", "projectID": "fixture", "agent": "build",
+        "location": { "directory": workspace }, "model": { "providerID": "grok-cli", "id": "grok-test" },
+        "metadata": { "kuvo": { "bot": id } }, "time": { "created": 1, "updated": 2 }, "cost": 0,
+        "tokens": { "input": 0, "output": 0, "reasoning": 0, "cache": { "read": 0, "write": 0 } },
+    }).to_string()).unwrap();
+
+    let app = two.app();
+    let listed = until("A to list B's half-made bot", Duration::from_secs(30), || {
+        app.bots_said().ok()?.elsewhere.into_iter().find(|bot| bot.id == id)
+    });
+    assert!(listed.unfinished, "listed as unfinished: {listed:?}");
+    assert_eq!((listed.computer.as_str(), listed.computer_key.as_str()), ("B", two.b.key.as_str()));
+
+    match app.delete_bot(id).expect("Delete Bot, in the app on A") {
+        Outcome::Held(held) => assert_eq!(held.bot, id),
+        done => panic!("A doesn't keep B's bots: it holds the delete for B, said {done:?}"),
+    }
+    until("B to take the delete", Duration::from_secs(30), || (!folder.exists()).then_some(()));
+    let trashed = std::fs::read_dir(two.b.home.join("trash")).unwrap().flatten().any(|when| when.path().join(id).is_dir());
+    assert!(trashed, "its folder is in Kuvo's trash on B");
+    until("A to stop listing it", Duration::from_secs(30), || {
+        let said = app.bots_said().ok()?;
+        (!said.elsewhere.iter().any(|bot| bot.id == id) && !said.held.iter().any(|held| held.bot == id)).then_some(())
+    });
+    assert!(two.on_b().bots_said().unwrap().bots.iter().all(|bot| bot.id != id), "B lists it no more");
+}
+
+// MARK: B's Settings, read and changed from the app on A (#5210)
+
+#[test]
+fn bs_settings_are_read_and_changed_from_the_app_on_a() {
+    let two = TwoComputers::start();
+    let b = two.b_from_a();
+    // As Settings opens another computer's: what it is first, then its sections.
+    b.connect().expect("B's kuvo/info, from A");
+    let sections = b.settings_sections().expect("B's sections, from A");
+    assert!(sections.iter().any(|section| section.id == "new-sessions"), "{sections:?}");
+    let page = b.settings_page("new-sessions").expect("B's New Sessions, from A");
+    let mode = page.row("mode").expect("the mode new sessions start in");
+    assert_eq!(mode.value, Some(json!("askFirst")));
+
+    let changed = b.change_setting("new-sessions", mode, json!("acceptEdits")).expect("changed from A");
+    let Changed::Done(page) = changed else { panic!("B refused the change: {changed:?}") };
+    assert_eq!(page.row("mode").and_then(|row| row.value.clone()), Some(json!("acceptEdits")));
+    // It's B's: B has it, as an app on B reads it.
+    let on_b = two.on_b().settings_page("new-sessions").expect("B's page, on B");
+    assert_eq!(on_b.row("mode").and_then(|row| row.value.clone()), Some(json!("acceptEdits")));
+}
