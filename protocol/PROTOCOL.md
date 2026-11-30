@@ -123,10 +123,11 @@ shown (each view keeps its last state), and a read that failed because the link 
 - `api/…` goes to the engine, and `kuvo/agents/…` to the coding agents' bridge, on the same paths
   (`503` while `kuvo/info`'s `agents` is false). Sessions on the coding agents carry
   `metadata.kuvoAgent`. A new session on one of their providers is made there, never on the engine.
-- **Sockets.** A request with `h.upgrade = "websocket"` (today only `api/pty/<id>/connect`) has an
+- **Sockets.** A request with `h.upgrade = "websocket"` (`api/pty/<id>/connect`, `kuvo/browser/view`) has an
   empty body. The box answers `res` with `s: 101` once the socket is open, or with another status
   and `end: true`. After that, each `data` frame for that `id` is one socket message, either way: text, or binary
-  with `h.type = "binary"`. The client closes with `cancel`, the box with `data` `end: true`. On
+  with `h.type = "binary"`; a binary one too long for a `data` frame isn't sent (the live view
+  makes its pictures fit). The client closes with `cancel`, the box with `data` `end: true`. On
   the box's own HTTP server, the same upgrade takes Basic auth.
 
 ## Sending without waiting
