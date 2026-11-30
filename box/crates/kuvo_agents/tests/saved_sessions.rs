@@ -637,7 +637,13 @@ async fn listing_again_reads_only_the_conversations_that_changed() {
     transcript("ses_1", 2001);
     let header = json!({"id":"ses_2","title":"Renamed","time":{"created":2}});
     std::fs::write(temp.path().join("ses_2/session.json"), header.to_string()).unwrap();
-    let again = activity(store.headers().await.unwrap());
+    // (Written by another program: listed once the folder's watch tells of it.)
+    let mut again = activity(store.headers().await.unwrap());
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while (again[1].1 != json!(2001) || again[2].0 != json!("Renamed")) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        again = activity(store.headers().await.unwrap());
+    }
     assert_eq!(again[0], first[0]);
     assert_eq!(again[1], (json!("Conversation 1"), json!(2001)));
     assert_eq!(again[2].0, json!("Renamed"));
@@ -672,4 +678,32 @@ async fn each_saved_change_to_a_line_is_told() {
     assert_eq!(taken, Some(true));
     assert!(changes.has_changed().unwrap(), "taking it out of the line wasn't told");
     assert!(store.line("ses_line").await.unwrap().unwrap().is_empty());
+}
+
+/// What this computer writes into a conversation is listed at once: the listing doesn't wait for
+/// the folder's watch to tell of it, as it does for what other programs write (#5165).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_conversation_written_here_is_listed_at_once() {
+    use kuvo_agents::session_store::{SessionPatch, SessionStore};
+    use serde_json::json;
+
+    let temp = tempfile::tempdir().unwrap();
+    for index in 0..3u64 {
+        let id = format!("ses_{index}");
+        std::fs::create_dir(temp.path().join(&id)).unwrap();
+        let header = json!({"id":id,"title":format!("Conversation {index}"),"time":{"created":index,"activity":index}});
+        std::fs::write(temp.path().join(&id).join("session.json"), header.to_string()).unwrap();
+    }
+    let store = SessionStore::new(temp.path().to_path_buf());
+    let titles = |headers: Vec<kuvo_agents::session_store::SessionHeader>| {
+        headers.into_iter().map(|header| header.into_fields()["title"].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(titles(store.headers().await.unwrap())[1], json!("Conversation 1"));
+    for turn in 0..5 {
+        let title = format!("Renamed {turn}");
+        let patch = SessionPatch { title: Some(title.clone()), ..SessionPatch::default() };
+        store.update("ses_1", patch).await.unwrap().expect("the conversation is there");
+        assert_eq!(titles(store.headers().await.unwrap())[1], json!(title));
+    }
 }

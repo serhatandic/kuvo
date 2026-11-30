@@ -744,6 +744,17 @@ impl Delivery {
             return Ok(None);
         }
         if self.dirty || self.current.is_none() {
+            // (Every computer was told less than 15 s ago, and none is told again sooner: what
+            // it's told then is built then, not for each change on the way.)
+            let soonest = targets.iter()
+                .map(|target| self.sent.get(&target.key).map(|before| before.sent.saturating_add(15_000)))
+                .collect::<Option<Vec<_>>>();
+            if self.current.is_some()
+                && let Some(soonest) = soonest
+                && soonest.iter().all(|at| *at > now)
+            {
+                return Ok(soonest.into_iter().min());
+            }
             let store = store.clone();
             let sessions = sessions.clone();
             let refs = refs.clone();
@@ -854,14 +865,14 @@ pub(super) fn outgoing(
         view::{owner, summary},
     };
     use sha2::{Digest, Sha256};
-    let all = store.items()?;
+    let all = store.shared_items()?;
     let owners = Assignees::read(store);
     let seen = Seen::read(store)?;
     let now_date = jiff::Zoned::now().date();
     let mut open = Vec::new();
     let mut done = Vec::new();
     let mut removed = Vec::new();
-    for item in &all {
+    for item in all.iter() {
         let mut row = summary(item, now_date, refs, &seen, sessions, &owners);
         if row.get("seen").is_some()
             && let Some(checked) = item

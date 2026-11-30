@@ -345,6 +345,12 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Ok(Vec::new()) })
     }
 
+    /// Up to `limit` transcript rows after `message`, oldest first; none while it has no such
+    /// message.
+    fn after<'a>(&'a self, _id: &'a str, _message: &'a str, _limit: u32) -> AgentCall<'a, Vec<Value>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
     /// The conversation's whole transcript, oldest first; `None` for one not here. One of
     /// OpenCode's older ones not yet opened is read where OpenCode keeps it, never taken in.
     fn transcript<'a>(&'a self, _id: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
@@ -392,12 +398,6 @@ pub trait AgentSessionSource: Send + Sync {
     /// Told as what any conversation left running changes.
     fn left_running_changes(&self) -> Option<watch::Receiver<u64>> {
         None
-    }
-
-    /// A group seat has nobody to answer its asks. Decline them without ending
-    /// the discussion turn; the agent can still give its answer.
-    fn decline_seat_asks<'a>(&'a self, _id: &'a str) -> AgentCall<'a, ()> {
-        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
     /// Stop a turn that waits on an approval or a question. True when one did.

@@ -20,6 +20,9 @@ pub struct Group {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
     pub members: Vec<String>,
+    /// Seats from before bots spoke in their own conversations, retired on each bot's next
+    /// turn. Kept, with `seatBoxes` and `agentSeats`, as earlier releases read them; they go once
+    /// no computer of a setup runs a release with seats.
     pub seats: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seat_boxes: Option<BTreeMap<String, String>>,
@@ -118,7 +121,10 @@ pub enum Status {
 #[serde(rename_all = "camelCase")]
 pub struct Turning {
     pub bot: String,
-    pub seat: String,
+    /// The conversation the answer is followed in: the bot's own (a seat's, before). Saved as
+    /// `seat`, as earlier releases read it, until those go.
+    #[serde(rename = "seat")]
+    pub session: String,
     pub agents: bool,
     pub prompt: String,
     pub sent: u64,

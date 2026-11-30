@@ -16,6 +16,7 @@ timers! {
     KeeperStopFallback => "keeper.stop-fallback",
     SetupDeadline => "setup.deadline",
     FileWatchGrace => "file-watch.grace",
+    FileWatchHandover => "file-watch.handover",
     FileWatchRecovery => "files.watch-recovery",
     AgentProgramCheck => "agents.program-check",
     BackupDaily => "backup.daily",

@@ -519,6 +519,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "group-new", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_new) },
     Screen { slug: "group-new-refused", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_new_refused) },
     Screen { slug: "group-narrow", width: 760., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
+    // A bot finishing a task of its own before it answers the chat.
+    Screen { slug: "group-busy", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(group_chat) },
     Screen { slug: "group-first-run", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
     // The Work Queue (`kuvo/src/queue`): the queue under each scope, filtered and searched, an
     // item's page and its chips' menus, New Item with each of its menus, and the labels' sheets.
@@ -3088,6 +3090,9 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "sidebar-long-computer" {
                 stand_in.set_elsewhere(true);
                 stand_in.set_computer_name("WWWWW Engineering Workstation East Coast");
+            }
+            if screen.slug == "group-busy" {
+                stand_in.group_busy("grp_launch", "bot_docs", false);
             }
             if screen.slug == "bot-unfinished-elsewhere" {
                 stand_in.set_bot_unfinished("bot_wren");

@@ -24,6 +24,8 @@ struct Chat {
     paused: bool,
     unread: bool,
     activity: Vec<Value>,
+    /// The bot talking still has something of its own to finish first.
+    busy: bool,
     /// The bots whose working part waits on their own conversation, stopped.
     stopped: Vec<String>,
 }
@@ -87,6 +89,7 @@ impl Groups {
             paused: false,
             unread: true,
             activity: vec![json!({ "kind": "tool", "call": { "type": "tool", "id": "st_l6", "name": "read", "state": { "status": "running", "input": { "filePath": "/Users/sam/Projects/website/CHANGELOG.md" } } } })],
+            busy: false,
             stopped: Vec::new(),
         };
         let mut wrap = message(
@@ -118,6 +121,7 @@ impl Groups {
             unread: false,
             activity: Vec::new(),
             // Inbox Helper's conversation was stopped while it did its part.
+            busy: false,
             stopped: vec!["bot_inbox".into()],
         };
         let planning = Chat {
@@ -131,6 +135,7 @@ impl Groups {
             paused: false,
             unread: false,
             activity: Vec::new(),
+            busy: false,
             stopped: Vec::new(),
         };
         Groups { chats: vec![launch, design, planning], next: 1, down: false }
@@ -160,7 +165,7 @@ impl Groups {
                 let id = format!("grp_new{}", self.next);
                 self.next += 1;
                 let purpose = body["purpose"].as_str().map(str::trim).filter(|purpose| !purpose.is_empty()).map(str::to_owned);
-                let chat = Chat { id: id.clone(), name: body["name"].as_str().unwrap_or("").trim().to_owned(), purpose, members, messages: Vec::new(), speaking: None, discussing: false, paused: false, unread: false, activity: Vec::new(), stopped: Vec::new() };
+                let chat = Chat { id: id.clone(), name: body["name"].as_str().unwrap_or("").trim().to_owned(), purpose, members, messages: Vec::new(), speaking: None, discussing: false, paused: false, unread: false, activity: Vec::new(), busy: false, stopped: Vec::new() };
                 let said = listed(&chat, bots);
                 self.chats.push(chat);
                 (201, json!({ "group": said }), Some(id))
@@ -340,6 +345,20 @@ impl Groups {
         }
     }
 
+    /// `bot` has the floor in `group`, its message waiting behind something of its own, or on its
+    /// conversation you stopped (`stopped`).
+    pub fn busy(&mut self, group: &str, bot: &str, stopped: bool) {
+        let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == group) else { return };
+        chat.speaking = Some(bot.to_owned());
+        chat.discussing = true;
+        chat.activity.clear();
+        chat.busy = true;
+        chat.stopped.retain(|id| id != bot);
+        if stopped {
+            chat.stopped.push(bot.to_owned());
+        }
+    }
+
     /// Makes `bot` say `text` in `group` now (ms), and ends its turn.
     pub fn say(&mut self, group: &str, bot: &str, text: &str, now: f64) {
         let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == group) else { return };
@@ -349,6 +368,7 @@ impl Groups {
         chat.speaking = None;
         chat.discussing = false;
         chat.activity.clear();
+        chat.busy = false;
         chat.unread = true;
     }
 }
@@ -390,6 +410,9 @@ fn said(chat: &Chat) -> Value {
     }
     if let Some(speaking) = &chat.speaking {
         said["speaking"] = json!(speaking);
+        if chat.busy {
+            said["busy"] = json!(true);
+        }
         if !chat.activity.is_empty() {
             said["activity"] = json!(chat.activity);
         }

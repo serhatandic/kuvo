@@ -136,8 +136,10 @@ impl LocalSessions {
     }
 
     /// The compatible on-disk representation, passed in memory to the peer publisher.
-    pub fn latest_record(&self) -> Option<Value> {
-        serde_json::to_value(self.snapshot.borrow().as_deref().as_ref()?).ok()
+    /// The list as last published, in its on-disk shape. Every reader of one list shares one
+    /// copy: it was made again for each, the whole list each time (#5165).
+    pub fn latest_record(&self) -> Option<Arc<Value>> {
+        self.snapshot.borrow().clone()?.record()
     }
 
     pub(crate) fn snapshot_now(&self) -> Option<Arc<Snapshot>> {
@@ -492,6 +494,18 @@ pub(crate) struct Snapshot {
     owner: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     started: Option<String>,
+    #[serde(skip)]
+    record: Record,
+}
+
+/// A published list as `latest_record` hands it out: made once, on the first ask, and shared by
+/// every reader of that list. A copy of the list starts without one, as it may change. (A
+/// stopgap: readers are to read typed rows of a list kept from events instead, #5263.)
+#[derive(Default)]
+struct Record(std::sync::OnceLock<Option<Arc<Value>>>);
+
+impl Clone for Record {
+    fn clone(&self) -> Self { Self::default() }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -607,6 +621,11 @@ impl Facts {
 }
 
 impl Snapshot {
+    /// This list in its on-disk shape, made once (`LocalSessions::latest_record`).
+    pub(crate) fn record(&self) -> Option<Arc<Value>> {
+        self.record.0.get_or_init(|| serde_json::to_value(self).ok().map(Arc::new)).clone()
+    }
+
     fn apply_moments(&mut self, moments: &Moments) -> bool {
         let next = self.seq + 1;
         let mut changed = false;
@@ -715,6 +734,7 @@ impl Snapshot {
             work_by_bot: BTreeMap::new(),
             owner: None,
             started: None,
+            record: Record::default(),
         }
     }
 
