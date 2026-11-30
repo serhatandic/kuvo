@@ -39,6 +39,14 @@ fn a_terminal_on_b_opened_in_the_app_on_a_takes_what_is_typed_and_shows_what_it_
         printed.contains("made-on-42").then_some(())
     });
     connection.close();
+    // Opened again, what it printed comes first, then its note of where its output had got to: a
+    // binary message, marked so across the relay.
+    let again = b.connect_pty(&terminal.id, None).expect("its socket, opened again from A");
+    until("the terminal's note, a binary message, on A", Duration::from_secs(20), || {
+        while again.try_next().is_some() {}
+        (again.cursor() > 0).then_some(())
+    });
+    again.close();
     b.remove_pty(&terminal.id, None).expect("ended");
 }
 
@@ -90,10 +98,13 @@ fn a_conversation_on_b_streams_its_reply_into_the_app_on_a_as_its_written() {
     let words = |text: &str| json!({ "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } } });
     two.agents("B", "agents.seed", json!([session, { "directory": two.b.home }]));
     two.agents("B", "agents.script", json!(["write slowly from B", [words(FIRST), { "until": "b-rest" }, words(REST)]]));
-    // The conversation opened in the app on A: read from B as the app reaches it, sent through A.
-    let follow = two.b_from_a().follow_conversation(session, FollowTiming::default());
+    // The conversation opened in the app on A, once it's listed: read from B as the app reaches it,
+    // sent through A.
+    let b = two.b_from_a();
+    until("B to list the conversation", Duration::from_secs(30), || b.where_is(session).ok());
+    let follow = b.follow_conversation(session, FollowTiming::default());
     let mut shown: Option<Conversation> = None;
-    let mut take = |shown: &mut Option<Conversation>| {
+    let take = |shown: &mut Option<Conversation>| {
         while let Ok(update) = follow.updates().try_recv() {
             match update {
                 ConversationUpdate::Conversation(conversation) => *shown = Some(conversation),
@@ -177,15 +188,16 @@ fn bs_settings_are_read_and_changed_from_the_app_on_a() {
     // As Settings opens another computer's: what it is first, then its sections.
     b.connect().expect("B's kuvo/info, from A");
     let sections = b.settings_sections().expect("B's sections, from A");
-    assert!(sections.iter().any(|section| section.id == "new-sessions"), "{sections:?}");
-    let page = b.settings_page("new-sessions").expect("B's New Sessions, from A");
-    let mode = page.row("mode").expect("the mode new sessions start in");
+    assert!(sections.iter().any(|section| section.id == "permissions"), "{sections:?}");
+    let page = b.settings_page("permissions").expect("B's Permissions, from A");
+    let mode = page.row("default-mode").expect("the mode new sessions start in");
     assert_eq!(mode.value, Some(json!("askFirst")));
 
-    let changed = b.change_setting("new-sessions", mode, json!("acceptEdits")).expect("changed from A");
+    let changed = b.change_setting("permissions", mode, json!("acceptEdits")).expect("changed from A");
     let Changed::Done(page) = changed else { panic!("B refused the change: {changed:?}") };
-    assert_eq!(page.row("mode").and_then(|row| row.value.clone()), Some(json!("acceptEdits")));
-    // It's B's: B has it, as an app on B reads it.
-    let on_b = two.on_b().settings_page("new-sessions").expect("B's page, on B");
-    assert_eq!(on_b.row("mode").and_then(|row| row.value.clone()), Some(json!("acceptEdits")));
+    let mode_of = |page: &kuvo_box::settings_pages::Page| page.row("default-mode").and_then(|row| row.value.clone());
+    assert_eq!(mode_of(&page), Some(json!("acceptEdits")));
+    // It's B's: B has it, as an app on B reads it, and A's own is as it was.
+    assert_eq!(mode_of(&two.on_b().settings_page("permissions").expect("B's page, on B")), Some(json!("acceptEdits")));
+    assert_eq!(mode_of(&two.app().settings_page("permissions").expect("A's own page")), Some(json!("askFirst")));
 }
