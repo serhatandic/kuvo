@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Starting a session in a new worktree from a folder in one of your projects works again on a computer updated to the new Kuvo: it was turned down as giving a folder and a worktree both. Asking for Auto on a Mac or Linux computer no longer says "Coming soon on Windows."
 - A coding agent's reply shows word by word as it writes again, with its thinking, its tool calls and "Summarizing…" as they happen, on a computer updated to the new Kuvo: replies appeared in jumps or only once they were whole.
 - A conversation on another of your computers says that computer isn't answering as soon as it stops, and stops saying so once it's back, while you have it open.
 - Giving an agent an item from the vault after the item was deleted, or with the vault locked, says so, instead of "Answer reject."

@@ -159,3 +159,15 @@ fn former_asks_go_unless_settings_has_them() {
     assert!(has_former_asks(&rules, &[]));
     assert!(!has_former_asks(&rules[2..], &[]));
 }
+
+/// Auto can't be had on any computer in 0.8: Windows says it's coming there, and nowhere else does.
+#[test]
+fn auto_says_windows_only_on_windows() {
+    let (_home, approvals) = machine(None);
+    let not = approvals.unavailable(Approval::Auto).expect("Auto can't be had");
+    if cfg!(windows) {
+        assert_eq!((not.reason, not.why), ("windows", "Coming soon on Windows."));
+    } else {
+        assert_eq!((not.reason, not.why), ("sandbox", "Auto needs the sandbox, which isn't running on this computer."));
+    }
+}
