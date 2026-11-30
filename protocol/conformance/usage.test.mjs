@@ -5044,3 +5044,6 @@ for(const viewFrom of ['current','old','manual-old','remote'])test(viewFrom==='c
   await until(async()=>{const row=await read(other);return row?.windows.some(w=>w.id==='secondary'&&w.used===.41&&w.read>=now)&&row;},'The open rail did not refresh an idle stale Codex account',20000,100);
   await until(async()=>{const row=await read(main);return row?.windows.some(w=>w.id==='secondary'&&w.used===.41&&w.read>=now);},'Fresh Codex reading did not reach the other computer',20000,100);
 });
+
+// Usage-card presentation regressions use the same area and real limits route.
+import "./usage-cards.test.mjs";

@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Usage accounts have separate circles when there are just two, and their tabs use account names instead of computer names.
 - An agent's finished thinking shows as Thought and stops spinning, and finished steps stop spinning, in earlier conversations too: they kept spinning long after the turn ended.
 - Switching Codex sign-ins no longer leaves the new account's usage circles empty after a refresh.
 - Refreshing usage on one computer now sends changed usage to the others, including newly seen models and accounts removed from that computer.
