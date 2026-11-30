@@ -47,7 +47,7 @@ export async function joinReleaseList(deps: Deps, email: string, list: ReleaseLi
   const entry = deps.db.get<{ confirmed_at: number | null; confirm_sent_at: number | null }>(
     proven
       ? `INSERT INTO release_lists (email, list, created_at, confirmed_at) VALUES (?1, ?2, ?3, ?3)
-         ON CONFLICT (email, list) DO UPDATE SET confirmed_at = COALESCE(confirmed_at, ?3), confirm_hash = NULL
+         ON CONFLICT (email, list) DO UPDATE SET confirmed_at = COALESCE(confirmed_at, ?3)
          RETURNING confirmed_at, confirm_sent_at`
       : `INSERT INTO release_lists (email, list, created_at) VALUES (?1, ?2, ?3)
          ON CONFLICT (email, list) DO UPDATE SET email = email
@@ -64,7 +64,13 @@ export async function joinReleaseList(deps: Deps, email: string, list: ReleaseLi
   const what = RELEASE_LISTS[list];
   if (entry.confirmed_at !== null) {
     deps.db.run("UPDATE release_lists SET confirm_sent_at = ?3 WHERE email = ?1 AND list = ?2", email, list, now);
-    await send(deps, alreadyOnReleaseListMail(email, what));
+    try {
+      await send(deps, alreadyOnReleaseListMail(email, what));
+    } catch (error) {
+      // As for a new address below, so a failed mail doesn't tell which one this was.
+      deps.db.run("UPDATE release_lists SET confirm_sent_at = ?3 WHERE email = ?1 AND list = ?2", email, list, entry.confirm_sent_at);
+      throw error;
+    }
     return;
   }
   // Any older link stops working.

@@ -235,5 +235,6 @@ rm account.sqlite
 Emails; account ids; hashed sessions; Creem customer and subscription ids, products and states;
 plan and sandbox states; HMACs of IPs (rate limits for 15 minutes, checkouts for the per-IP
 rule, flags for a day); waitlist emails until they buy, leave, or a week passes unconfirmed; release list emails until
-that release's mail is sent, or a week passes unconfirmed. No
+a week passes unconfirmed; confirmed ones stay until that release's mail is sent (not built yet:
+until then, someone asking to leave is taken off by hand). No
 card data (Creem holds it), no conversations or files.

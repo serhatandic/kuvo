@@ -247,9 +247,10 @@ export function createService(deps: Deps): Service {
 
   route("POST", "/v1/waitlist/confirm", async (c) => {
     const form = (c.header("content-type") ?? "").startsWith("application/x-www-form-urlencoded");
-    const token = text(form ? (await c.request.formData()).get("token") : (await c.body()).token, 200);
+    const raw = form ? (await c.request.formData()).get("token") : (await c.body()).token;
     let thanks: string;
     try {
+      const token = text(raw, 200);
       if (isReleaseToken(token)) thanks = `We'll mail you once, when ${RELEASE_LISTS[confirmReleaseList(deps, token)]} is out.`;
       else {
         await confirmWaitlist(deps, token);
