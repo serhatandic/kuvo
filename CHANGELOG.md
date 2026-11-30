@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- An agent's finished thinking shows as Thought and stops spinning, and finished steps stop spinning, in earlier conversations too: they kept spinning long after the turn ended.
 - A message you send to a bot or session on another of your computers goes as soon as that computer is back after a moment out of reach, instead of seconds later, and no longer holds up your messages to your other computers meanwhile.
 - A question a session asks its bot wakes the bot, also after the bot stopped that session once and set it going again: it no longer waits unseen until the bot looks.
 - A computer with thousands of conversations no longer keeps two or three processor cores busy while agents work: Kuvo looks again only at what changed, instead of at everything, many times a second.
