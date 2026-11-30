@@ -2,12 +2,14 @@
 
 #![cfg(windows)]
 
+mod support;
+
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::json;
 use std::{
     fs,
     io::Write as _,
-    process::{Command, Stdio},
+    process::Stdio,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -31,13 +33,8 @@ fn enrollment_checks_the_home_layout_before_requiring_any_startup_files() {
         "primary": URL_SAFE_NO_PAD.encode([3; 32]),
         "token": URL_SAFE_NO_PAD.encode([4; 24]),
     });
-    let binary =
-        std::env::var_os("KUVO_TEST_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_kuvo-box").into());
-    let mut process = Command::new(binary)
+    let mut process = support::box_command_with(&home, &scratch.path().join("user"))
         .args(["install", "--join"])
-        .env_clear()
-        .env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
-        .env("KUVO_HOME", &home)
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
