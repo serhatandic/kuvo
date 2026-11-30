@@ -101,15 +101,43 @@ fn ui1127_use_reset(workspace: &mut Workspace, _window: &mut Window, cx: &mut Co
     });
 }
 
-/// Two quotes over the composer: the first answered, the second's answer open, with the keyboard.
+/// Two quotes over the composer as chips: the first with a reply, the second without.
 fn quotes_answered(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let view = workspace.conversation().expect("the conversation").clone();
-    view.update(cx, |view, cx| view.quote("Moving reset() into the success path keeps what was typed.", window, cx));
     let composer = view.read(cx).composer().clone();
-    if let Some(field) = composer.read(cx).answer_field(0) {
-        field.update(cx, |field, cx| field.set_text("Yes, do that, and keep the focus on the email field.", cx));
-    }
+    composer.update(cx, |composer, cx| composer.add_quote(kuvo_box::quoting::Quote { text: "Moving reset() into the success path keeps what was typed.".into(), response: "Yes, do that, and keep the focus on the email field.".into() }, cx));
     view.update(cx, |view, cx| view.quote("The 409 now sets the error on the email field.", window, cx));
+}
+
+/// Two pictures pasted while writing: their names chips in the words.
+fn picture_chips(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    let Some(view) = workspace.conversation().cloned() else { return };
+    let composer = view.read(cx).composer().clone();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets/marks");
+    let field = composer.read(cx).field().clone();
+    composer.update(cx, |composer, cx| composer.attach_named([root.join("kuvo-light.png")], cx));
+    field.update(cx, |field, cx| field.write("the sign-up form after the fix, and before:", cx));
+    composer.update(cx, |composer, cx| composer.attach_named([root.join("kuvo-dark.png")], cx));
+}
+
+/// Part of a reply selected and quoted: its reply box under it, answered, with a picture.
+fn quote_reply(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let Some(view) = workspace.conversation().cloned() else { return };
+    view.update(cx, |view, cx| {
+        view.select_text("When the server", "(the email is taken)", window, cx);
+        view.quote_selection(window, cx);
+    });
+    let composer = view.read(cx).composer().clone();
+    if let Some(field) = composer.read(cx).reply_field() {
+        field.update(cx, |field, cx| field.set_text("Should it say which field?", cx));
+    }
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets/marks");
+    composer.update(cx, |composer, cx| composer.attach_to_reply(vec![root.join("kuvo-light.png")], cx));
+}
+
+/// Ask in side chat over a selection: a new side chat, the words quoted over its field.
+fn side_chat_quote(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.arrive(kuvo::panel::Arrival::NewSideChat("When the server answers 409 (the email is taken), the error path calls reset() before it shows the message".into()), cx);
 }
 
 /// Two quotes answered, sent: in the conversation, each answer under its quote, in the order written.
@@ -120,11 +148,9 @@ fn quotes_sent(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
         ("Moving reset() into the success path keeps what was typed.", "Yes, do that, and keep the focus on the email field."),
         ("The 409 now sets the error on the email field.", "Good. Say which address is taken in the message too."),
     ];
-    for (at, (quote, answer)) in answers.into_iter().enumerate() {
-        view.update(cx, |view, cx| view.quote(quote, window, cx));
-        if let Some(field) = composer.read(cx).answer_field(at) {
-            field.update(cx, |field, cx| field.set_text(answer, cx));
-        }
+    let _ = window;
+    for (quote, answer) in answers {
+        composer.update(cx, |composer, cx| composer.add_quote(kuvo_box::quoting::Quote { text: quote.into(), response: answer.into() }, cx));
     }
     composer.update(cx, |composer, cx| composer.send(cx));
 }
@@ -321,6 +347,14 @@ const SCREENS: &[Screen] = &[
     // steered in, one queued and another agent's letter; then the menu beside Send open.
     Screen { slug: "send-while-working", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Also keep the focus on the email field after the error shows"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // Replying to two parts of a conversation, each with its answer (0.7's `QuoteList`).
+    // The composer owns the page's foot: nothing of the conversation shows in the gap under it (#996).
+    Screen { slug: "composer-floor-1129", width: 1280., height: 820., session: Some("ses_lighthouse"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // Pictures named in the words as chips (#5116).
+    Screen { slug: "picture-chips-1129", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(picture_chips) },
+    // Quote's reply box under the selection, a picture pasted in it (#5123, #5156).
+    Screen { slug: "quote-reply-1129", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(quote_reply) },
+    // Ask in side chat: a new side chat with the words quoted (#5123).
+    Screen { slug: "side-chat-quote-1129", width: 1400., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(side_chat_quote) },
     Screen { slug: "quotes-answers", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Then run the sign-up tests again"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(quotes_answered) },
     // Then sent: each answer under its quote in the conversation, in the order written.
     Screen { slug: "quotes-sent", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Then run the sign-up tests again"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(quotes_sent) },
@@ -4180,7 +4214,7 @@ fn main() -> anyhow::Result<()> {
                         let at = spot_of(workspace.read(cx), if screen.slug == "message-hover-yours" { "Keep what they typed" } else { "success path" }, false, cx);
                         mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position: at, pressed_button: None, modifiers: Modifiers::default() }));
                     } else if screen.slug == "select-finished" {
-                        // A drag finished: the button's up, and Add to Chat shows over the selection's end.
+                        // A drag finished: the button's up, and Ask in side chat · Quote show over the selection's end.
                         use gpui::MouseUpEvent;
                         let from = spot_of(workspace.read(cx), "the reset into the success path", false, cx);
                         let to = spot_of(workspace.read(cx), "sets the error on", true, cx);

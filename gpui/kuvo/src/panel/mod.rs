@@ -104,6 +104,8 @@ pub enum Arrival {
     Subagents(Option<String>),
     /// A side chat, by its thread.
     SideChat(String),
+    /// A new side chat, asking about the words quoted (Ask in Side Chat over a selection).
+    NewSideChat(String),
 }
 
 /// What the panel asks of the window around it.
@@ -457,6 +459,12 @@ impl SidePanel {
                 self.open(Kind::Process { session, command: id }, cx);
             }
             Arrival::SideChat(thread) => self.open(Kind::SideChat(Some(thread)), cx),
+            Arrival::NewSideChat(quote) => {
+                self.open(Kind::SideChat(None), cx);
+                if let Some(view) = self.side_chat() {
+                    view.update(cx, |view, cx| view.quote(&quote, cx));
+                }
+            }
             Arrival::Subagents(open) => {
                 self.open(Kind::Subagents, cx);
                 if let Some(view) = self.subagents() {

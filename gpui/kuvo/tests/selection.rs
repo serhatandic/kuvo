@@ -321,12 +321,16 @@ fn choose(item: &str, cx: &mut VisualTestContext) {
 #[gpui::test]
 fn what_you_select_in_a_reply_is_quoted_in_the_composer_and_sent_ahead_of_your_answer(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, "ses_signup");
-    // Part of the reply selected, then its menu’s Add to Chat: the composer has it, the keyboard there.
+    // Part of the reply selected, then its menu’s Quote: its reply box, then Return there; the
+    // composer has it as a chip, the keyboard there.
     let from = at(&view, "msg_s2#3", &[3, 0], "When the server", false, cx);
     let to = at(&view, "msg_s2#3", &[3, 0], "(the email is taken)", true, cx);
     drag(from, to, cx);
     right_click_at(to, cx);
-    choose("Add to Chat", cx);
+    choose("Quote", cx);
+    assert!(cx.debug_bounds("quote-reply-card").is_some(), "its reply box");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
     let composer = view.read_with(cx, |view, _| view.composer().clone());
     assert_eq!(composer.read_with(cx, |composer, cx| composer.quotes(cx).iter().map(|quote| quote.text.clone()).collect::<Vec<_>>()), ["When the server answers 409 (the email is taken)"]);
     assert!(cx.debug_bounds("quote-0").is_some(), "shown above the field");
@@ -371,13 +375,11 @@ fn a_reply_to_two_quotes_shows_each_answer_under_its_quote_in_the_order_written(
     let (view, cx) = open(cx, "ses_signup");
     let composer = view.read_with(cx, |view, _| view.composer().clone());
     // Two quotes, each answered under it, and words after them, sent as the user writes them.
-    for (at, (quote, answer)) in [("Keep what was typed", "Yes, keep it"), ("Show the error under the field", "ok")].into_iter().enumerate() {
-        view.update_in(cx, |view, window, cx| view.quote(quote, window, cx));
-        let field = composer.read_with(cx, |composer, _| composer.answer_field(at)).expect("its answer's field");
-        field.update(cx, |field, cx| field.set_text(answer, cx));
+    for (quote, answer) in [("Keep what was typed", "Yes, keep it"), ("Show the error under the field", "ok")] {
+        composer.update(cx, |composer, cx| composer.add_quote(kuvo_box::quoting::Quote { text: quote.into(), response: answer.into() }, cx));
     }
-    // (The keyboard is in the last answer, as quoting leaves it; Return there sends.)
     let field = composer.read_with(cx, |composer, _| composer.field().clone());
+    cx.update(|window, cx| window.focus(&gpui::Focusable::focus_handle(field.read(cx), cx), cx));
     field.update(cx, |field, cx| field.set_text("Then run the tests", cx));
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -407,48 +409,50 @@ fn a_reply_to_two_quotes_shows_each_answer_under_its_quote_in_the_order_written(
 }
 
 #[gpui::test]
-fn finishing_a_selection_shows_add_to_chat_near_its_end_until_it_is_cleared_or_used(cx: &mut TestAppContext) {
+fn finishing_a_selection_shows_its_bar_near_its_end_until_it_is_cleared_or_used(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, "ses_signup");
-    assert!(cx.debug_bounds("add-to-chat-card").is_none(), "nothing selected, no card");
+    assert!(cx.debug_bounds("selection-card").is_none(), "nothing selected, no card");
     let from = at(&view, "msg_s2#3", &[3, 0], "When the server", false, cx);
     let to = at(&view, "msg_s2#3", &[3, 0], "(the email is taken)", true, cx);
     // Mid-drag nothing shows; once the button comes up it does, over the selection's end.
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
-    assert!(cx.debug_bounds("add-to-chat-card").is_none(), "still dragging");
+    assert!(cx.debug_bounds("selection-card").is_none(), "still dragging");
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
-    let card = cx.debug_bounds("add-to-chat-card").expect("shown once the selection is finished");
+    let card = cx.debug_bounds("selection-card").expect("shown once the selection is finished");
     assert!(card.bottom() <= to.y, "above the end of the selection: {card:?} / {to:?}");
     assert!(card.left() <= to.x + px(1.) && to.x <= card.right() + px(1.) || card.left() >= to.x - px(1.), "level with its end: {card:?} / {to:?}");
     // It doesn't take the keyboard: ⌘C still copies the selection.
     assert_eq!(copied(cx), "When the server answers 409 (the email is taken)");
-    assert!(cx.debug_bounds("add-to-chat-card").is_some());
+    assert!(cx.debug_bounds("selection-card").is_some());
 
     // A click elsewhere in the text clears it, and the card with it.
     let elsewhere = at(&view, "msg_s1", &[0], "completely", false, cx);
     clicks(elsewhere, 1, cx);
     cx.run_until_parked();
-    assert!(cx.debug_bounds("add-to-chat-card").is_none(), "a click elsewhere takes it away");
+    assert!(cx.debug_bounds("selection-card").is_none(), "a click elsewhere takes it away");
 
     // A double click finishes a selection too, and Escape lets go of it.
     clicks(at(&view, "msg_s2#3", &[3, 0], "server", false, cx), 2, cx);
     cx.run_until_parked();
-    assert!(cx.debug_bounds("add-to-chat-card").is_some(), "a double click selects a word and finishes it");
+    assert!(cx.debug_bounds("selection-card").is_some(), "a double click selects a word and finishes it");
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    assert!(cx.debug_bounds("add-to-chat-card").is_none() && view.read_with(cx, |view, _| view.selected_text().is_empty()), "Escape clears it");
+    assert!(cx.debug_bounds("selection-card").is_none() && view.read_with(cx, |view, _| view.selected_text().is_empty()), "Escape clears it");
 
-    // Used: it quotes the selection as the menu's Add to Chat does, and goes.
+    // Used: its Quote opens the reply box, as the menu's does; Return adds the quote, and it goes.
     drag(from, to, cx);
     cx.run_until_parked();
-    let at_card = cx.debug_bounds("add-to-chat-card").unwrap().center();
-    cx.simulate_mouse_down(at_card, MouseButton::Left, Modifiers::default());
-    cx.simulate_mouse_up(at_card, MouseButton::Left, Modifiers::default());
+    let at_quote = cx.debug_bounds("selection-quote").unwrap().center();
+    cx.simulate_mouse_down(at_quote, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(at_quote, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let composer = view.read_with(cx, |view, _| view.composer().clone());
     assert_eq!(composer.read_with(cx, |composer, cx| composer.quotes(cx).iter().map(|quote| quote.text.clone()).collect::<Vec<_>>()), ["When the server answers 409 (the email is taken)"]);
-    assert!(cx.debug_bounds("add-to-chat-card").is_none() && view.read_with(cx, |view, _| view.selected_text().is_empty()));
+    assert!(cx.debug_bounds("selection-card").is_none() && view.read_with(cx, |view, _| view.selected_text().is_empty()));
 }
 
 

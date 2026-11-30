@@ -217,6 +217,26 @@ pub struct InlineBlock {
     pub draw: std::rc::Rc<dyn Fn(Pixels, &App) -> AnyElement>,
 }
 
+/// A part of the text drawn as a chip in its line (a picture's name, "[Image 1]", drawn as an
+/// "Image 1" pill): the caret never lands inside it, and one Backspace or Delete takes it whole.
+/// `shown` is what's drawn in its place, as many bytes as `range` (so every offset is the
+/// text's); its first character is a gap the pill begins after.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Atom {
+    pub range: Range<usize>,
+    pub shown: String,
+    /// Which it is, said back when an edit takes it (`AtomsRemoved`).
+    pub key: usize,
+}
+
+/// Finds a text's atoms, in order (`TextField::set_atoms`).
+pub type FindAtoms = std::rc::Rc<dyn Fn(&str) -> Vec<Atom>>;
+
+/// What an edit took whole of the field's atoms (Backspace over a chip, a cut), by their keys:
+/// its owner lets go of what they stood for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AtomsRemoved(pub Vec<usize>);
+
 #[derive(Clone)]
 pub struct FieldLink {
     pub range: Range<usize>,
@@ -237,6 +257,7 @@ pub struct TextField {
     decoration_text: String,
     inline_blocks: Vec<InlineBlock>,
     links: Vec<FieldLink>,
+    find_atoms: Option<FindAtoms>,
     /// Return submits rather than adding a line.
     submits: bool,
     /// The type its text is set in.
@@ -267,6 +288,7 @@ pub struct TextField {
 
 impl EventEmitter<TextFieldEvent> for TextField {}
 impl EventEmitter<Pasted> for TextField {}
+impl EventEmitter<AtomsRemoved> for TextField {}
 
 impl Focusable for TextField {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -288,6 +310,7 @@ impl TextField {
             decoration_text: String::new(),
             inline_blocks: Vec::new(),
             links: Vec::new(),
+            find_atoms: None,
             submits: true,
             kind: FieldType::default(),
             bare: false,
@@ -380,6 +403,29 @@ impl TextField {
 
     fn blocks(&self) -> &[InlineBlock] {
         if self.content == self.decoration_text { &self.inline_blocks } else { &[] }
+    }
+
+    /// Draws the parts `find` finds as chips (`Atom`), found again as the text changes.
+    pub fn set_atoms(&mut self, find: FindAtoms, cx: &mut Context<Self>) {
+        self.find_atoms = Some(find);
+        cx.notify();
+    }
+
+    /// The text's atoms now (none in a masked field); an atom's `shown` of another length is left as text.
+    pub fn atoms(&self) -> Vec<Atom> {
+        match &self.find_atoms {
+            Some(find) if !self.masked => find(&self.content).into_iter().filter(|atom| atom.shown.len() == atom.range.len() && self.content.get(atom.range.clone()).is_some()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The text as drawn: each atom's `shown` in its place.
+    fn shown_text(&self, atoms: &[Atom]) -> String {
+        let mut text = self.content.clone();
+        for atom in atoms {
+            text.replace_range(atom.range.clone(), &atom.shown);
+        }
+        text
     }
 
     fn links(&self) -> &[FieldLink] {
@@ -478,6 +524,41 @@ impl TextField {
         cx.notify();
     }
 
+    /// Replaces the text by its owner's hand (pictures' names renumbered as one goes), the caret
+    /// kept where it was among the words around it, never inside a chip. Like `set_text`, it
+    /// isn't undone (undo would bring back a name for a picture that's gone).
+    pub fn rewrite(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        let text = self.normalize(&text.into());
+        if text == self.content {
+            return;
+        }
+        // What's the same at the start and the end: a caret in either keeps its place in it.
+        let prefix = self.content.bytes().zip(text.bytes()).take_while(|(a, b)| a == b).count();
+        let room = self.content.len().min(text.len()) - prefix;
+        let suffix = self.content.bytes().rev().zip(text.bytes().rev()).take(room).take_while(|(a, b)| a == b).count();
+        let (old, new) = (self.content.len(), text.len());
+        let place = |at: usize| if at <= prefix { at } else if at >= old - suffix { at + new - old } else { prefix };
+        let (start, end) = (place(self.selection.start), place(self.selection.end));
+        self.content = text;
+        let clamp = |mut ix: usize, content: &str| {
+            ix = ix.min(content.len());
+            while !content.is_char_boundary(ix) {
+                ix -= 1;
+            }
+            ix
+        };
+        self.selection = clamp(start, &self.content)..clamp(end, &self.content);
+        if let Some(atom) = self.atoms().into_iter().find(|atom| self.selection.start > atom.range.start && self.selection.start < atom.range.end) {
+            self.selection = atom.range.start..atom.range.start;
+        }
+        self.marked = None;
+        self.undo.clear();
+        self.redo.clear();
+        self.last_edit = EditKind::Other;
+        cx.emit(TextFieldEvent::Changed);
+        cx.notify();
+    }
+
     /// Writes `words` where you're writing (in place of what's selected), set apart from the words
     /// beside them by a space, the caret after them: as a picture attached names itself.
     pub fn write(&mut self, words: &str, cx: &mut Context<Self>) {
@@ -509,8 +590,11 @@ impl TextField {
     /// so positions asked for before the next frame are right.
     fn refresh_layout(&mut self, window: &Window) {
         let marked = self.marked.clone();
-        if let Some(layout) = self.layout.as_mut().filter(|l| l.text != self.content) {
-            layout.reshape(&self.content, marked.as_ref(), window);
+        if self.layout.as_ref().is_some_and(|l| l.text != self.content) {
+            let shown = self.shown_text(&self.atoms());
+            if let Some(layout) = self.layout.as_mut() {
+                layout.reshape(&self.content, &shown, marked.as_ref(), window);
+            }
         }
     }
 
@@ -523,6 +607,8 @@ impl TextField {
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         let offset = offset.min(self.content.len());
         let offset = self.blocks().iter().find(|block| offset > block.range.start && offset < block.range.end).map_or(offset, |block| block.range.start);
+        // (Never inside a chip: before or after it, whichever's nearer.)
+        let offset = self.atoms().into_iter().find(|atom| offset > atom.range.start && offset < atom.range.end).map_or(offset, |atom| if offset - atom.range.start <= atom.range.end - offset { atom.range.start } else { atom.range.end });
         // Moving the caret ends a run of typing: the next word is its own undo step.
         self.last_edit = EditKind::Other;
         self.selection = offset..offset;
@@ -553,6 +639,9 @@ impl TextField {
         if let Some(block) = self.blocks().iter().find(|block| block.range.start < offset && offset <= block.range.end) {
             return block.range.start;
         }
+        if let Some(atom) = self.atoms().into_iter().find(|atom| atom.range.start < offset && offset <= atom.range.end) {
+            return atom.range.start;
+        }
         self.content
             .grapheme_indices(true)
             .rev()
@@ -563,6 +652,9 @@ impl TextField {
     fn next_grapheme(&self, offset: usize) -> usize {
         if let Some(block) = self.blocks().iter().find(|block| block.range.start <= offset && offset < block.range.end) {
             return block.range.end;
+        }
+        if let Some(atom) = self.atoms().into_iter().find(|atom| atom.range.start <= offset && offset < atom.range.end) {
+            return atom.range.end;
         }
         self.content
             .grapheme_indices(true)
@@ -781,6 +873,15 @@ impl TextField {
                 range.end = range.end.max(block.range.end);
             }
         }
+        // An edit that reaches into a chip takes it whole.
+        let mut removed = Vec::new();
+        for atom in self.atoms() {
+            if range.start < atom.range.end && range.end > atom.range.start {
+                range.start = range.start.min(atom.range.start);
+                range.end = range.end.max(atom.range.end);
+                removed.push(atom.key);
+            }
+        }
         let text = self.normalize(text);
         let coalesce = kind == EditKind::Typing
             && self.last_edit == EditKind::Typing
@@ -800,6 +901,12 @@ impl TextField {
         self.reset_blink(cx);
         self.reveal_caret = true;
         cx.emit(TextFieldEvent::Changed);
+        if !removed.is_empty() {
+            // (What a chip stood for goes with it: undo would bring back a name for nothing.)
+            self.undo.clear();
+            self.redo.clear();
+            cx.emit(AtomsRemoved(removed));
+        }
         cx.notify();
     }
 
