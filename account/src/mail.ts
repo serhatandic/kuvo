@@ -39,6 +39,23 @@ export function roomOnWaitlistMail(to: string, plan: PlanId): Mail {
   };
 }
 
+/** `what`: what the list waits for, as release-lists.ts names it ("Kuvo", "Kuvo for Windows"). */
+export function confirmReleaseListMail(to: string, what: string, link: string): Mail {
+  return {
+    to,
+    subject: `Confirm you'd like to hear when ${what} is out`,
+    text: `Someone asked us to mail this address once, when ${what} is out.\n\nTo get that mail, confirm here:\n${link}\n\nIf it wasn't you, ignore this mail and nothing more will be sent.\n`,
+  };
+}
+
+export function alreadyOnReleaseListMail(to: string, what: string): Mail {
+  return {
+    to,
+    subject: `You're already on the list for ${what}`,
+    text: `This address is already on the list: we'll mail you once, when ${what} is out.\n\nIf you didn't ask, you can ignore this mail.\n`,
+  };
+}
+
 /** What a subscription pays for, in mail. */
 export function subscriptionName(plan: PlanId | null): string {
   return plan ? `Kuvo ${PLANS[plan].name} sandbox` : `Kuvo ${LICENCE.name.toLowerCase()}`;
