@@ -118,7 +118,9 @@ pub fn citation_update(sessions_dir: &Path, previous: &HashMap<String, String>) 
         let changed = previous.get(&session.id).map(String::as_str) != Some(revision.as_str());
         if changed && (files[1].is_some() || files[3].is_some() || (files[5].is_some() && may_have_citations(&session.folder.join("messages.json")))) {
             let dir = session.directory.as_deref().unwrap_or("/");
-            for message in saved_messages(&session.folder) {
+            for mut message in saved_messages(&session.folder) {
+                // (A reply an older bridge kept with Codex's directives as words, as it reads now.)
+                kuvo_agents::codex::read_kept_reply(&mut message);
                 if message.get("type").and_then(Value::as_str) != Some("assistant") { continue; }
                 let prefix = format!("cited-{}-", message.get("id").and_then(Value::as_str).unwrap_or(""));
                 let at = message.pointer("/time/completed").or_else(|| message.pointer("/time/created")).and_then(Value::as_i64).unwrap_or(0);
