@@ -155,6 +155,18 @@ pub fn sync_file_system(_: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
+/// A file's writes on its disk (a folder has nothing to flush here).
+pub fn write_out(path: &Path, folder: bool) -> io::Result<()> {
+    if folder {
+        return Ok(());
+    }
+    open_for_sync(path)?.sync_all()
+}
+
+pub fn settle_disk(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 fn wide(path: &Path) -> io::Result<Vec<u16>> {
     // Canonicalize the parent only. The leaf may be new or a reparse point to replace.
     let name = path
