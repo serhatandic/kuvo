@@ -33,22 +33,12 @@ fn restore(status: StatusCode, message: &str, text: &str) -> Refusal {
 }
 
 async fn decision(engine: &Engine, session: &str, text: &str) -> Result<Value, Refusal> {
-    // Sent, unless its agent needs a sign-in first.
-    let (_, header) = engine
+    // Sent, unless its model can't run now (a sign-in, its agent installed, or another model).
+    engine
         .agent_session(session)
         .await
         .map_err(|_| restore(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE, text))?
         .ok_or_else(|| restore(StatusCode::NOT_FOUND, "There's no such conversation here.", text))?;
-    let model = header
-        .get("model")
-        .and_then(|model| serde_json::from_value::<models::ModelRef>(model.clone()).ok());
-    if let (Some(model), Some(source)) = (model, &engine.agent_models)
-        && let Ok(catalog) = source.catalog(false).await
-        && let Some(ready) = catalog.readiness(&model)
-    {
-        return Ok(refused(text, &ready));
-    }
-    // (On one of OpenCode's models: as OpenCode says it runs.)
     if let Some(Some(ready)) = models::agent_readiness(engine, session).await
         && ready["refusal"].is_string()
     {

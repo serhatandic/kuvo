@@ -103,6 +103,9 @@ fn menu(page: &Entity<QueueView>, cx: &mut VisualTestContext) -> Option<Field> {
 fn the_queue_lists_the_boxs_items_under_its_statuses_with_whats_closed_folded(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, page, cx) = queue(cx, &stand_in);
+    // (Tall enough for every lane, the deleted one too.)
+    cx.simulate_resize(size(px(1280.), px(2100.)));
+    cx.run_until_parked();
     assert_eq!(title(&workspace, cx).as_deref(), Some("Work Queue"));
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::List(Scope::All));
 
@@ -147,6 +150,28 @@ fn the_queue_lists_the_boxs_items_under_its_statuses_with_whats_closed_folded(cx
     // Any group folds away.
     click(cx, "group-todo");
     assert!(!shown(cx, "item-wqi_234") && shown(cx, "item-wqi_237"));
+}
+
+/// A row's highlight is inset as the bands are: as far from the band or row above as from the one
+/// below; and its number sits right by its status, its column only as wide as the widest number
+/// (#5159).
+#[gpui::test]
+fn a_rows_highlight_is_inset_like_the_bands_and_its_number_sits_by_its_status(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_, _, cx) = queue(cx, &stand_in);
+    // (In Review holds one item, under its band and over In Progress's; To Do two in a row.)
+    let (band, only, next) = (bounds(cx, "group-in-review").unwrap(), bounds(cx, "item-wqi_235").unwrap(), bounds(cx, "group-in-progress").unwrap());
+    let (first, second) = (bounds(cx, "item-wqi_233").unwrap(), bounds(cx, "item-wqi_234").unwrap());
+    let gaps = [only.top() - band.bottom(), next.top() - only.bottom(), second.top() - first.bottom()];
+    assert!(gaps.iter().all(|gap| *gap == gaps[0]) && gaps[0] >= px(4.), "one gap above and below each: {gaps:?}");
+    // Each number right by its status, a short one as a long one (an issue's own name).
+    for (item, status) in [("wqi_233", "todo"), ("wqi_234", "todo"), ("wqi_231", "in-progress")] {
+        let (words, mark) = (bounds(cx, &format!("item-{item}-number-words")).unwrap(), bounds(cx, &format!("item-{item}-status-{status}")).unwrap());
+        assert!(mark.left() - words.right() <= px(12.), "{item}'s status right after its number: {words:?} {mark:?}");
+    }
+    // (Every row's column is the same width: statuses and titles start at one place.)
+    assert_eq!(bounds(cx, "item-wqi_234-status-todo").unwrap().left(), bounds(cx, "item-wqi_233-status-todo").unwrap().left());
+    assert_eq!(bounds(cx, "item-wqi_231-status-in-progress").unwrap().left(), bounds(cx, "item-wqi_233-status-todo").unwrap().left());
 }
 
 #[gpui::test]
@@ -1928,7 +1953,8 @@ fn a_sub_item_sits_under_its_parent_and_the_parent_says_how_many_are_done(cx: &m
     let (_workspace, _page, cx) = queue(cx, &stand_in);
     // Right under its parent, indented, though the box lists it later in the lane.
     let (parent, child) = (bounds(cx, "item-wqi_234").unwrap(), bounds(cx, "item-wqi_245").unwrap());
-    assert!(child.top() >= parent.bottom() && child.top() - parent.bottom() < px(2.), "{parent:?} {child:?}");
+    // (With the gap every row has above it: its highlight inset, #5159.)
+    assert!(child.top() >= parent.bottom() && child.top() - parent.bottom() <= px(4.), "{parent:?} {child:?}");
     assert!(bounds(cx, "item-wqi_245-title").unwrap().left() > bounds(cx, "item-wqi_234-title").unwrap().left());
     assert!(shown(cx, "item-wqi_234-sub-items-0-of-1") && !shown(cx, "item-wqi_245-sub-items-0-of-1"));
     // Its line leaves the parent's row from under its first column and turns in just before the

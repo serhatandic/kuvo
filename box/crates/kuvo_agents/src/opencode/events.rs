@@ -148,6 +148,7 @@ impl Projection {
                 if let Some(limit) = limit_of(&data["error"]) {
                     self.limit = Some(limit);
                 }
+                events.push(TurnEvent::Retrying(data["error"].clone()));
             }
             Kind::CompactionStarted => events.push(TurnEvent::CompactionStarted),
             Kind::CompactionEnded => {

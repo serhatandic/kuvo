@@ -12,8 +12,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    Delivery, Target, command_target, file_names, inbox, queue_failed, queue_item, removed_value,
-    save_failed, sendable, transcript_has,
+    Target, attached, command_target, file_names, inbox, queue_failed, queue_item, save_failed,
+    transcript_has,
 };
 use crate::{AgentEdit, AgentLineEdit, Engine, send, sessions};
 
@@ -54,8 +54,7 @@ async fn editing(
     metadata: Option<&Value>,
     revision: u32,
 ) -> Value {
-    let whole = removed_value(id, text, words, Delivery::Queue, files, metadata);
-    let attached = crate::attachments::for_edit(&engine.home, &whole, sendable(files)).await;
+    let attached = attached(engine, id, text, words, files, metadata).await;
     json!({ "id": id, "words": words, "draft": words, "files": files, "attached": attached, "revision": revision })
 }
 

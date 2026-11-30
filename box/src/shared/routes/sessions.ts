@@ -84,10 +84,14 @@ export type SessionQueue = Infer<typeof QUEUE>;
  * what the box added for the agent), its files' names, who it's from
  * (null for yours), where it waits (the engine's or the coding agents' bridge's inbox, or the box),
  * how it goes, and whether Stop held it. `revision`: how many times it was edited in its place
- * (left out until it is; an edit names the one it changes, `queue.edit`). */
+ * (left out until it is; an edit names the one it changes, `queue.edit`). `attached`: the files
+ * it went with that are kept on a computer's disk, by `file://` address (as Edit gives them), so
+ * a client draws its pictures as pictures; inline (`data:`) ones are left out, which would put
+ * their bytes in every listing (left out when there are none). */
 export const QUEUE_ITEM = object({
   id: string, words: string, files: list(string), from: nullable(string),
   on: words("engine", "box"), delivery: words("steer", "queue"), held: bool, "revision?": number,
+  "attached?": list(object({ uri: string, "name?": string })),
 });
 
 /** A waiting message as Edit opens it (`queue.edit`): what goes back in the composer (`draft`),

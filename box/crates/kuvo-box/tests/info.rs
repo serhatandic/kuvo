@@ -7,7 +7,7 @@ mod desktop;
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, TcpStream},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::Duration,
 };
@@ -24,18 +24,35 @@ impl Drop for Server {
     }
 }
 
+mod support;
+
+/// The box in `home` (a fresh one, `<scratch>/home`), with its user folder beside it.
 fn box_command(home: &Path) -> Command {
-    let binary =
-        std::env::var_os("KUVO_TEST_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_kuvo-box").into());
-    let mut command = Command::new(binary);
-    command.env_clear().env("KUVO_HOME", home);
-    // Winsock loads the provider DLLs through SystemRoot in a cleared environment.
-    #[cfg(windows)]
-    command.env(
-        "SystemRoot",
-        std::env::var_os("SystemRoot").expect("Windows directory"),
-    );
-    command
+    support::box_command_with(home, &home.with_file_name("user"))
+}
+
+/// A scratch folder for a test's box, and the box's home in it.
+fn scratch() -> (tempfile::TempDir, PathBuf) {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    (scratch, home)
+}
+
+/// `route`'s JSON answer from the box listening on `port`, asked as the app.
+fn get(port: u16, password: &str, route: &str) -> Value {
+    let mut socket = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let token = STANDARD.encode(format!("opencode:{password}"));
+    write!(socket,
+        "GET /{route} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nx-kuvo-route-version: 1\r\nx-kuvo-from: app\r\nAuthorization: Basic {token}\r\n\r\n"
+    ).unwrap();
+    let mut reply = String::new();
+    socket.read_to_string(&mut reply).unwrap();
+    let (headers, body) = reply.split_once("\r\n\r\n").unwrap();
+    assert!(headers.starts_with("HTTP/1.1 200 "), "{reply}");
+    serde_json::from_str(body).unwrap()
 }
 
 fn start(home: &Path) -> (Server, Value) {
@@ -59,6 +76,11 @@ fn start(home: &Path) -> (Server, Value) {
         .expect("serve reports readiness within the startup deadline")
         .unwrap();
     let ready: Value = serde_json::from_str(&ready).expect("serve announces readiness");
+    let record = read_record(home);
+    let port = record["port"].as_u64().unwrap().try_into().unwrap();
+    let password = record["password"].as_str().unwrap();
+    let suggested = get(port, password, "kuvo/folders/suggested");
+    support::assert_own_user_folder(&home.with_file_name("user"), &suggested);
     (server, ready)
 }
 
@@ -68,9 +90,9 @@ fn read_record(home: &Path) -> Value {
 
 #[test]
 fn serve_answers_info_with_the_fields_the_desktop_reads() {
-    let home = tempfile::tempdir().unwrap();
-    let (server, ready) = start(home.path());
-    let record = read_record(home.path());
+    let (_scratch, home) = scratch();
+    let (server, ready) = start(home.as_path());
+    let record = read_record(home.as_path());
     let port: u16 = record["port"].as_u64().unwrap().try_into().unwrap();
     assert_eq!(ready["url"], format!("http://127.0.0.1:{port}"));
     assert_eq!(record["pid"], server.0.id());
@@ -139,11 +161,11 @@ fn serve_answers_info_with_the_fields_the_desktop_reads() {
     assert_eq!(info.compatibility, desktop::Compatibility::Open);
     assert!(!info.agents);
     assert_eq!(info.started, None);
-    assert_eq!(info.chats.as_deref(), home.path().join("chats").to_str());
+    assert_eq!(info.chats.as_deref(), home.as_path().join("chats").to_str());
     assert_eq!(info.running, Some(false));
     assert_eq!(info.stopped, Some(false));
 
-    let via_ssh = box_command(home.path())
+    let via_ssh = box_command(home.as_path())
         .args(["route", "--internal", "kuvo/info"])
         .output()
         .unwrap();
@@ -162,7 +184,7 @@ fn serve_answers_info_with_the_fields_the_desktop_reads() {
     );
 
     let mut addressed = Server(
-        box_command(home.path())
+        box_command(home.as_path())
             .arg("route-to")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -190,19 +212,19 @@ fn serve_answers_info_with_the_fields_the_desktop_reads() {
 
 #[test]
 fn new_resident_reclaims_discovery_and_ipc_after_a_process_is_cut_off() {
-    let home = tempfile::tempdir().unwrap();
-    let (mut first, _) = start(home.path());
-    let previous = read_record(home.path());
+    let (_scratch, home) = scratch();
+    let (mut first, _) = start(home.as_path());
+    let previous = read_record(home.as_path());
     first.0.kill().unwrap();
     first.0.wait().unwrap();
-    assert!(home.path().join("run/.client-owner").is_dir());
+    assert!(home.as_path().join("run/.client-owner").is_dir());
 
-    let (second, _) = start(home.path());
-    let current = read_record(home.path());
+    let (second, _) = start(home.as_path());
+    let current = read_record(home.as_path());
     assert_eq!(current["pid"], second.0.id());
     assert_ne!(current["generation"], previous["generation"]);
     assert_ne!(current["password"], previous["password"]);
-    let reply = box_command(home.path())
+    let reply = box_command(home.as_path())
         .args(["route", "--internal", "kuvo/info"])
         .output()
         .unwrap();

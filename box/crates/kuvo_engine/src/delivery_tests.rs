@@ -181,3 +181,108 @@ async fn editing_a_draft_its_queue_has_edits_the_queues_copy_in_its_place() {
     let (status, stale) = request(&dispatcher, Method::POST, &path, change).await;
     assert_eq!((status, &stale["revision"]), (StatusCode::CONFLICT, &json!(1)), "{stale}");
 }
+
+/// The conversation's computer, as this one knows it from what it announced.
+struct OtherComputer {
+    key: crate::ComputerKey,
+    features: Vec<String>,
+    asked: AtomicUsize,
+}
+
+impl crate::SessionOwnership for OtherComputer {
+    fn scope(&self, _: &str, _: Option<crate::ComputerKey>) -> Result<crate::OwnerScope, kuvo_server::Refusal> {
+        Ok(crate::OwnerScope { setup: Some("set_one".into()), here: Some([1; 32]), owner: Some(self.owner()), receipt_issuer: None, held: false })
+    }
+    fn members(&self) -> Vec<crate::SessionOwner> {
+        vec![self.owner()]
+    }
+    fn current_pairing(&self, _: &crate::ComputerKey, _: &str) -> crate::DeviceAccess {
+        crate::DeviceAccess::Allowed
+    }
+    fn request(&self, _: crate::ComputerKey, _: crate::OwnedRequest, _: Duration) -> crate::PeerReply<'_> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Err(kuvo_server::Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "Not answering.")) })
+    }
+}
+
+impl OtherComputer {
+    fn owner(&self) -> crate::SessionOwner {
+        crate::SessionOwner { key: Some(self.key), name: "mini-local".into(), local: false, reachable: true, features: self.features.clone() }
+    }
+}
+
+/// A message held for a conversation on a computer whose Kuvo can't take held messages yet: its
+/// receipt says so plainly, and nothing is sent it meanwhile (#5160).
+#[tokio::test]
+async fn a_message_held_for_a_computer_that_needs_the_update_says_so() {
+    let home = tempfile::tempdir().unwrap();
+    let other = Arc::new(OtherComputer { key: [9; 32], features: vec!["typed.draft".into(), "bots".into()], asked: AtomicUsize::new(0) });
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_agent_sessions(Arc::new(LostAnswers::default()))
+        .with_session_ownership(other.clone());
+    let mut routes = Registry::new();
+    engine.register(&mut routes);
+    let dispatcher = routes.build(LineTiming::default());
+    let draft = json!({ "id": "msg_heldOne", "text": "For the other computer", "message": {} });
+    let key = kuvo_wire::keys::encode(&other.key);
+    let (status, saved) = request(&dispatcher, Method::POST, &format!("kuvo/sessions/{SESSION}/delivery?computer={key}"), draft).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{saved}");
+    assert_eq!(saved["message"], "Unsent. mini-local needs the update to the new Kuvo before it can take messages held here.", "{saved}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(other.asked.load(Ordering::SeqCst), 0, "it was sent to a computer that can't take it");
+}
+
+/// A conversation's line as the coding agents keep it: it says a message is delivered before the
+/// message leaves the line (its row written first), and tells each saved change to the line.
+struct Delivering {
+    line: Mutex<Vec<Value>>,
+    events: tokio::sync::broadcast::Sender<crate::AgentEvent>,
+    lines: tokio::sync::watch::Sender<u64>,
+}
+
+impl AgentSessionSource for Delivering {
+    fn inventory(&self) -> AgentSessionRead<'_> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async move { Ok((id == SESSION).then(|| json!({ "id": id }).as_object().cloned().unwrap())) })
+    }
+
+    fn line<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
+        Box::pin(async move { Ok((id == SESSION).then(|| self.line.lock().unwrap().clone())) })
+    }
+
+    fn events(&self) -> Option<tokio::sync::broadcast::Receiver<crate::AgentEvent>> {
+        Some(self.events.subscribe())
+    }
+
+    fn line_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.lines.subscribe())
+    }
+}
+
+/// A message leaves the agents' line after they said it was delivered, with nothing more said:
+/// the line's own change has every queue a client follows read again, so it doesn't stay listed
+/// as waiting (#5233, a delivered message left showing as queued).
+#[tokio::test]
+async fn a_message_leaving_the_line_after_it_was_said_delivered_has_the_queues_read_again() {
+    let home = tempfile::tempdir().unwrap();
+    let item = json!({ "id": "msg_afterRun", "type": "user", "delivery": "queue", "payload": { "text": "After this run", "files": [] } });
+    let agents = Arc::new(Delivering {
+        line: Mutex::new(vec![item]),
+        events: tokio::sync::broadcast::channel(16).0,
+        lines: tokio::sync::watch::channel(0).0,
+    });
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+    let delivered = json!({ "sessionID": SESSION, "inboxID": "msg_afterRun" });
+    let _ = agents.events.send(crate::AgentEvent { session: SESSION.into(), kind: "session.inbox.delivered", data: delivered });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut queues = engine.queues.changes();
+    queues.borrow_and_update();
+    agents.line.lock().unwrap().clear();
+    agents.lines.send_modify(|count| *count += 1);
+    let told = tokio::time::timeout(Duration::from_secs(2), queues.changed()).await;
+    assert!(matches!(told, Ok(Ok(()))), "the queues weren't read again as the message left the line");
+}

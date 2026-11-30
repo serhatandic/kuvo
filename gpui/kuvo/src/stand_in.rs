@@ -98,6 +98,8 @@ struct State {
     /// How each peer stands in the setup's lists, by key (none: answering): away since when, and
     /// whether only to switch to a new release.
     setup_standing: HashMap<String, (f64, bool)>,
+    /// When a computer switching to a new release should be back, as its box reckons it.
+    setup_back_at: HashMap<String, f64>,
     /// Rows of computers it keeps a last copy of but reaches no box of, as the setup's list says
     /// them (`kuvo/setup/sessions/events` sessions).
     setup_kept: Vec<Value>,
@@ -350,6 +352,11 @@ impl StandIn {
     /// to switch to a new release where `updating`.
     pub fn setup_away(&self, key: &str, since: f64, updating: bool) {
         self.state().setup_standing.insert(key.to_owned(), (since, updating));
+    }
+
+    /// A computer switching to a new release should be back at `at`, as its box reckons it.
+    pub fn setup_back_at(&self, key: &str, at: f64) {
+        self.state().setup_back_at.insert(key.to_owned(), at);
     }
 
     /// A computer it reaches no box of, as its last copy in the setup's lists has it: these sessions.
@@ -1125,6 +1132,13 @@ impl StandIn {
             listed["now"] = now;
         }
         state.sync_bots();
+    }
+
+    /// A conversation's own wake-ups and watches (one that isn't a bot's: its list row says none).
+    pub fn set_session_wakes(&self, session: &str, wakes: Vec<Value>, watches: Vec<Value>) {
+        let mut state = self.state();
+        state.wakes.insert(session.to_owned(), json!({ "wakes": wakes, "watches": watches, "paused": false }));
+        state.told(session, Followed::Wakes);
     }
 
     /// A bot's schedule, as its computer says it on both routes.
@@ -2642,8 +2656,8 @@ impl StandIn {
                 state.told(session, Followed::Wakes);
                 answer(200, json!({}))
             }
-            // What Help shows: the box's answer for a release whose changelog has no highlights
-            // yet, its first lines as they are.
+            // What Help shows: the box's answer for a release whose changelog lists its highlights
+            // in groups, each a title and one sentence.
             ("GET", ["kuvo", "help"]) | ("POST", ["kuvo", "help", "seen"]) => answer(200, json!({
                 "version": "0.8.0",
                 "links": {
@@ -2652,10 +2666,10 @@ impl StandIn {
                     "feedback": "https://github.com/serhatandic/kuvo/issues/new?template=feedback.yml&environment=Kuvo%200%2E8%2E0%20%C2%B7%20Mac%2C%20Linux",
                 },
                 "news": { "version": "0.8.0", "show": false, "highlights": [
-                    { "body": "Help in the rail opens a short menu: What's New, the changelog, the documentation, Keyboard Shortcuts and Send Feedback, with Kuvo's version at its foot. After an update, What's New shows the release's highlights once." },
-                    { "body": "Quieter marks: a small grey dot shows something new you haven't opened, a blue dot shows something waiting on you, with no counts. The open area's icon is filled in, Bots has a new icon, and the usage circles no longer carry dots." },
-                    { "body": "Marks clear the moment you open what they're about, on any of your computers: a waiting mark shows only while a question or permission truly waits, an ask answered while Kuvo was away no longer lingers, a bot's own question counts under Bots only, and a bot's own scheduled check-ins with nothing for you no longer show as new." },
-                    { "body": "Moving your sessions from Kuvo Code 0.7 brings the built-in browser's history along, as the move says it does." },
+                    { "group": "Your computers", "title": "One window for all your computers", "body": "Sessions, bots and projects from every computer show together, each row naming its computer.", "icon": "computer" },
+                    { "group": "Your computers", "title": "Updates move together", "body": "Every computer gets ready, then all switch at once, and one that was off catches up by itself." },
+                    { "group": "Conversations", "title": "Messages while the agent works", "body": "What you send shows at once with a quiet line until the agent has it, and editing a waiting one never sends it twice.", "icon": "message" },
+                    { "group": "Work Queue", "title": "Items like an issue tracker's", "body": "Edit the title and description in place, with sub-items, links between items and an Activity timeline with comments." },
                 ] },
             })),
             ("GET", ["kuvo", "info"]) => {
@@ -2722,7 +2736,12 @@ impl StandIn {
                 let kept = self.state().carried.get(&(computer.clone(), session.clone())).map(|page| page["data"].clone());
                 let mut away = json!({ "computer": { "id": computer, "name": name } });
                 match standing {
-                    Some((_, true)) => away["updating"] = json!(true),
+                    Some((_, true)) => {
+                        away["updating"] = json!(true);
+                        if let Some(at) = self.state().setup_back_at.get(&computer) {
+                            away["backAt"] = json!(at);
+                        }
+                    }
                     Some((since, false)) => away["lastSeen"] = json!(since),
                     None => {}
                 }
@@ -2734,9 +2753,10 @@ impl StandIn {
             }
             ("GET", ["kuvo", "sessions", session, "delivery"]) if state.delivery_enabled => {
                 let computer = query(path, "computer").map(decoded).unwrap_or_else(|| "here".into());
-                let items: Vec<_> = state.delivery_waiting.iter().filter(|(key, target, _)| key == &computer && target.as_str() == *session)
-                    .map(|(_, _, draft)| json!({ "id": draft["id"], "words": draft["text"], "on": "box", "delivery": "queue", "held": false }))
-                    .collect();
+                // The owner's queue (while it answers), then what still waits here for it.
+                let mut items: Vec<Value> = state.peers.get(&computer).filter(|peer| !peer.state().down).map(|peer| peer.queue_of(session)).unwrap_or_default();
+                items.extend(state.delivery_waiting.iter().filter(|(key, target, draft)| key == &computer && target.as_str() == *session && !items.iter().any(|item| item["id"] == draft["id"]))
+                    .map(|(_, _, draft)| json!({ "id": draft["id"], "words": draft["text"], "on": "box", "delivery": "queue", "held": false })).collect::<Vec<_>>());
                 let line = state.peers.get(&computer).and_then(|peer| {
                     let peer = peer.state();
                     (peer.down && !items.is_empty()).then(|| format!("{} isn’t answering · your messages will go when it’s back", peer.name()))

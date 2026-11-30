@@ -416,8 +416,13 @@ fn refused(status: StatusCode, words: &str) -> Refusal {
     Refusal::new(if status.is_client_error() || status.is_server_error() { status } else { StatusCode::BAD_GATEWAY }, words)
 }
 
+/// `text` as one path segment, as `encodeURIComponent` writes it: its unreserved characters as
+/// they are (an attempt's `att_…` reaches the coding agents' routes, which match it as written).
 pub(super) fn segment(text: &str) -> String {
-    percent_encoding::utf8_percent_encode(text, percent_encoding::NON_ALPHANUMERIC).to_string()
+    const SEGMENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'-').remove(b'_').remove(b'.').remove(b'!').remove(b'~')
+        .remove(b'*').remove(b'\'').remove(b'(').remove(b')');
+    percent_encoding::utf8_percent_encode(text, SEGMENT).to_string()
 }
 
 #[cfg(test)]

@@ -19,6 +19,7 @@ pub enum Section {
     Context,
     WakeUps,
     Outputs,
+    Pictures,
     Sessions,
     Subagents,
     SideChats,
@@ -26,7 +27,7 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 7] = [Self::Context, Self::WakeUps, Self::Outputs, Self::Sessions, Self::Subagents, Self::SideChats, Self::Processes];
+    pub const ALL: [Section; 8] = [Self::Context, Self::WakeUps, Self::Outputs, Self::Pictures, Self::Sessions, Self::Subagents, Self::SideChats, Self::Processes];
 
     /// Its id, as the box names it (and the card's selectors).
     pub fn id(self) -> &'static str {
@@ -34,6 +35,7 @@ impl Section {
             Self::Context => "context",
             Self::WakeUps => "wake-ups",
             Self::Outputs => "outputs",
+            Self::Pictures => "pictures",
             Self::Sessions => "sessions",
             Self::Subagents => "subagents",
             Self::SideChats => "side-chats",
@@ -46,6 +48,7 @@ impl Section {
             Self::Context => "Context",
             Self::WakeUps => "Wake-ups & Watches",
             Self::Outputs => "Outputs",
+            Self::Pictures => "Pictures",
             Self::Sessions => "Sessions",
             Self::Subagents => "Subagents",
             Self::SideChats => "Side chats",

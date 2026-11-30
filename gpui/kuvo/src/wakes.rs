@@ -206,6 +206,11 @@ impl WakeSchedule {
         self.schedule.is_some() || self.failed
     }
 
+    /// Its box lists a wake-up or a watch for the conversation.
+    pub(crate) fn has_any(&self) -> bool {
+        self.schedule.as_ref().is_some_and(|schedule| !schedule.wakes.is_empty() || !schedule.watches.is_empty())
+    }
+
     /// Plain-word count summary for the outer popover header (e.g. "2 wake-ups · 2 watches").
     pub(crate) fn summary_counts(&self) -> Option<String> {
         let schedule = self.schedule.as_ref()?;

@@ -97,6 +97,10 @@ async fn page(
     send_insight(relay, host, mail, at).await
 }
 
+/// How soon after it was read a change reads this computer's usage again (ms). The TypeScript box
+/// tells it after each round, five minutes apart.
+const REBUILD_SPACING: i64 = 60_000;
+
 pub async fn follow(
     service: Service,
     limits: limits::Service,
@@ -121,6 +125,8 @@ pub async fn follow(
     let mut last_scope = Scope::default();
     let mut last_identities = BTreeMap::<String, String>::new();
     let mut cached = None::<Snapshot>;
+    // When `cached` was built (ms).
+    let mut built = None::<i64>;
     let mut dirty = true;
     let mut tell_pages = true;
     let mut force = false;
@@ -189,9 +195,16 @@ pub async fn follow(
                 dirty = true;
                 last_identities = identities;
             }
-            if dirty || cached.is_none() {
+            // What this computer's accounts used, read again after a change at most once a
+            // `REBUILD_SPACING` (agents at work change it all the time, and reading it is a long
+            // query); at once when asked.
+            let due = built.map(|at| at.saturating_add(REBUILD_SPACING));
+            if cached.is_none() || force || dirty && due.is_none_or(|at| at <= now) {
                 cached = snapshot(&service, now).await;
+                built = Some(now);
                 dirty = false;
+            } else if dirty && let Some(at) = due {
+                wake(at);
             }
             if let Some(snapshot) = &cached {
                 for (id, host) in &hosts {
@@ -299,7 +312,7 @@ pub async fn follow(
                                 tokio::spawn(async move{worker.refresh_usage().await;});
                             }
                             if ask_back||missing&&now.saturating_sub(entry.asked)>=60_000{
-                                if cached.is_none(){cached=snapshot(&service,now).await;}
+                                if cached.is_none(){cached=snapshot(&service,now).await;built=Some(now);}
                                 if let Some(snapshot)=&cached{
                                     let ask=missing&&!ask_back;
                                     if ask{entry.asked=now;}

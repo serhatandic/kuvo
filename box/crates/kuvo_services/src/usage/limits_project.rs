@@ -139,13 +139,20 @@ impl Service {
                 away,
                 away_at,
             });
-            let label = group
-                .entry
-                .account
-                .label
-                .clone()
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| entry.account.label.clone().filter(|s| !s.trim().is_empty()));
+            // The account is named as this computer names its own sign-in, even with no name: another
+            // computer's name for its own sign-in to it (an "Earlier sign-in" kept there) never
+            // renames this one. Held only elsewhere, the first name given is kept.
+            let named = |account: &Account| account.label.clone().filter(|s| !s.trim().is_empty());
+            let held_here = group.members.iter().any(|m| m.here);
+            let label = if held_here {
+                group
+                    .members
+                    .iter()
+                    .find(|m| m.here)
+                    .and_then(|m| named(&m.entry.account))
+            } else {
+                named(&group.entry.account).or_else(|| named(&entry.account))
+            };
             if group.entry.account.account.is_none() && entry.account.account.is_some() {
                 group.entry.account = entry.account.clone();
             }

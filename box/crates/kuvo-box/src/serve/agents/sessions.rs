@@ -289,12 +289,13 @@ impl AgentSessionSource for Inventory {
             };
             // Legacy children only belong to an OpenCode conversation. Do not read its database
             // on a move of another agent's portable conversation.
-            let fields = self
-                .store
-                .read(root.id())
-                .await?
-                .ok_or(io::ErrorKind::NotFound)?
-                .into_fields();
+            let fields = Value::Object(
+                self.store
+                    .read(root.id())
+                    .await?
+                    .ok_or(io::ErrorKind::NotFound)?
+                    .into_fields(),
+            );
             if !fields["model"]["providerID"]
                 .as_str()
                 .and_then(Provider::of_model)
@@ -314,7 +315,7 @@ impl AgentSessionSource for Inventory {
                 .collect::<Vec<_>>();
             for header in history.listed(kept).await? {
                 if let (Some(parent), Some(id)) =
-                    (header["parentID"].as_str(), header["id"].as_str())
+                    (header.get("parentID").and_then(Value::as_str), header.get("id").and_then(Value::as_str))
                 {
                     children.push((parent.to_owned(), id.to_owned(), true));
                 }
@@ -702,6 +703,10 @@ impl AgentSessionSource for Inventory {
                 None => Ok(None),
             }
         })
+    }
+
+    fn line_changes(&self) -> Option<watch::Receiver<u64>> {
+        Some(self.store.line_changes())
     }
 
     fn events(&self) -> Option<broadcast::Receiver<AgentEvent>> {

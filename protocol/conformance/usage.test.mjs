@@ -514,9 +514,11 @@ test('Claude Code answers its plan via its own demand-started control process (R
   if(boxBinary().typescript)return t.skip('This fixture supplies the Rust native usage-control reader.');
   const {scriptedClaude}=await import('./claude.mjs');
   const claude=await scriptedClaude();
+  // (Claude's own folder, given as Claude Code is given one: no Keychain to read on a Mac.)
+  const config=claude.env.CLAUDE_CONFIG_DIR??=path.join(claude.env.HOME,'claude-config');
   t.after(()=>claude.close());
-  write(path.join(claude.env.CLAUDE_CONFIG_DIR,'.claude.json'),JSON.stringify({oauthAccount:{accountUuid:'usage-fixture',organizationUuid:'fixture-org'}}));
-  write(path.join(claude.env.CLAUDE_CONFIG_DIR,'.credentials.json'),JSON.stringify({claudeAiOauth:{accessToken:'fixture-plan',expiresAt:Date.now()+3600000}}));
+  write(path.join(config,'.claude.json'),JSON.stringify({oauthAccount:{accountUuid:'usage-fixture',organizationUuid:'fixture-org'}}));
+  write(path.join(config,'.credentials.json'),JSON.stringify({claudeAiOauth:{accessToken:'fixture-plan',expiresAt:Date.now()+3600000}}));
   const reset=new Date(Date.now()+7200000).toISOString();
   write(path.join(claude.env.HOME,'claude-usage.json'),JSON.stringify({subscription_type:'max',rate_limits_available:true,rate_limits:{five_hour:{utilization:42,resets_at:reset},seven_day:{utilization:17,resets_at:reset},extra_usage:{is_enabled:true,used_credits:1234,monthly_limit:5000}}}));
   const listener=await claude.start();
@@ -529,10 +531,13 @@ test('Claude Code answers its plan via its own demand-started control process (R
   },'Claude did not report the plan’s usage');
   assert.equal(account.plan,'Max');
   assert.equal(account.windows.find(w=>w.id==='five_hour').used,0.42);
+  // The model picker names its account's plan, as its usage was read.
+  const offered=await until(async()=>(await request(listener,'GET','kuvo/models/offered',undefined,{},45000)).json?.providers?.find(row=>row.id==='claude-code'&&row.account),'Claude was never offered');
+  assert.equal(offered.account.plan,'Max');
   assert.deepEqual(account.extras.find(e=>e.id==='extra_usage'),{kind:'capped',id:'extra_usage',name:'Extra Usage',amount:12.34,limit:50,unit:'usd'});
   // The account identity file alone is not an OAuth sign-in.
   const fs=await import('node:fs');
-  fs.unlinkSync(path.join(claude.env.CLAUDE_CONFIG_DIR,'.credentials.json'));
+  fs.unlinkSync(path.join(config,'.credentials.json'));
   const signedOut=await request(listener,'GET','kuvo/agents/api/kuvo/limits');
   assert.ok(!signedOut.json.data.accounts.some(a=>a.provider==='claude-code'));
 });
@@ -829,6 +834,85 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   const bin=box.env.PATH.split(path.delimiter)[0];fs.unlinkSync(path.join(bin,process.platform==='win32'?'grok.cmd':'grok'));
   const missing=await call('GET','kuvo/agents/api/kuvo/limits');assert.ok(!missing.json.data.rows.some(r=>r.provider==='grok-cli'));
   assert.deepEqual((await accountRow()).connections,[],'Accounts and live limits also agree when the CLI disappears');
+});
+
+test('a Cursor or Grok sign-in without a paid plan has no circle, and Cursor never makes up a total (Rust correction)',async t=>{
+  if(boxBinary().typescript)return t.skip('The no-plan correction is Rust-only; the frozen TypeScript box still draws a full circle.');
+  const http=await import('node:http');
+  const fs=await import('node:fs');
+  const now=Date.now();
+  const end=now+7*86400000;
+  const access=['e30',Buffer.from(JSON.stringify({sub:'workos|cursor-free-fixture',exp:Math.floor(now/1000)+3600})).toString('base64url'),'fixture'].join('.');
+  // Cursor's free plan: an allowance with nothing used, which once read as a plan with all of it left.
+  const replies={
+    '/cursor/exchange':{accessToken:access},
+    '/cursor/GetCurrentPeriodUsage':{enabled:true,billingCycleStart:now-86400000,billingCycleEnd:end,planUsage:{limit:0,autoPercentUsed:0}},
+    '/cursor/GetPlanInfo':{planInfo:{planName:'Free'}},
+    '/cursor/GetSandUsageStatus':{usagePercent:0,currentPeriodStart:new Date(now).toISOString(),nextResetTimestampUtc:new Date(end).toISOString()},
+  };
+  const provider=http.createServer((req,res)=>{
+    const body=replies[req.url];
+    res.writeHead(body?200:404,{'Content-Type':'application/json'});res.end(JSON.stringify(body??{}));
+  });
+  await new Promise(resolve=>provider.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>{provider.close(resolve);provider.closeAllConnections();}));
+  const {computer}=await bench(t);
+  const billing=tier=>JSON.stringify({config:{currentPeriod:{start:new Date(now).toISOString(),end:new Date(end).toISOString()}},...tier});
+  const box=await computer('No plan',undefined,folder=>{
+    const env=isolated(folder);
+    const bin=path.join(folder,'bin');fs.mkdirSync(bin,{recursive:true});
+    const program=String.raw`
+const fs=require('node:fs'),path=require('node:path'),readline=require('node:readline');
+const home=process.env.GROK_HOME;
+readline.createInterface({input:process.stdin}).on('line',line=>{
+  const request=JSON.parse(line);
+  const answer=result=>console.log(JSON.stringify({jsonrpc:'2.0',id:request.id,result}));
+  if(request.method==='_x.ai/billing')answer(JSON.parse(fs.readFileSync(path.join(home,'billing.json'),'utf8')));
+  else answer({protocolVersion:1});
+});
+`;
+    if(process.platform==='win32'){
+      fs.writeFileSync(path.join(bin,'grok.cjs'),program);
+      fs.writeFileSync(path.join(bin,'grok.cmd'),`@"${process.execPath}" "%~dp0grok.cjs" %*\r\n`);
+    }else fs.writeFileSync(path.join(bin,'grok'),`#!${process.execPath}\n${program}`,{mode:0o755});
+    const grokJwt=['e30',Buffer.from(JSON.stringify({sub:'grok-free-fixture'})).toString('base64url'),'fixture'].join('.');
+    write(path.join(env.GROK_HOME,'auth.json'),JSON.stringify({fixture:{key:grokJwt}}));
+    // Grok without SuperGrok: xAI's free allowance, its subscription none (Grok leaves 0 used out).
+    write(path.join(env.GROK_HOME,'billing.json'),billing({subscription_tier:null,on_demand_enabled:false}));
+    return {...env,PATH:[bin,process.platform==='win32'?path.join(process.env.SystemRoot,'System32'):'/usr/bin:/bin'].join(path.delimiter),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+provider.address().port+'/'};
+  });
+  write(path.join(box.home,'agents','cursor','auth.json'),JSON.stringify({apiKey:'fixture-cursor'}));
+  const resident=box.start();
+  const call=box.connect(await resident.ready());
+  const refresh=async()=>{
+    const reply=await call('POST','kuvo/agents/api/kuvo/limits/refresh',{});
+    assert.equal(reply.status,200,reply.text);
+    return until(async()=>{
+      const view=await call('GET','kuvo/agents/api/kuvo/limits');
+      return !view.json.data.refreshPending&&view.json.data;
+    },'Standalone plans did not settle');
+  };
+  const data=await refresh();
+  const accounts=Object.fromEntries(data.accounts.map(a=>[a.provider,a]));
+  // Both still signed in (named in Accounts), with nothing to draw: no circle for either.
+  assert.equal(accounts.cursor?.plan,'Free',JSON.stringify(data.accounts));
+  assert.deepEqual(accounts.cursor.windows,[]);
+  assert.ok(accounts['grok-cli'],JSON.stringify(data.accounts));
+  assert.deepEqual(accounts['grok-cli'].windows,[]);
+  assert.deepEqual(data.rail.map(item=>item.key),[],JSON.stringify(data.rail));
+  // A SuperGrok plan and a paid Cursor plan are drawn, with the plan's name; Cursor's models'
+  // own shares, but no total Cursor didn't give.
+  write(path.join(box.env.GROK_HOME,'billing.json'),billing({subscription_tier:'supergrok_heavy',config:{currentPeriod:{start:new Date(now).toISOString(),end:new Date(end).toISOString()},creditUsagePercent:30}}));
+  replies['/cursor/GetPlanInfo']={planInfo:{planName:'pro'}};
+  replies['/cursor/GetCurrentPeriodUsage']={enabled:true,billingCycleStart:now-86400000,billingCycleEnd:end,planUsage:{autoPercentUsed:30,apiPercentUsed:10}};
+  const paid=await refresh();
+  const after=Object.fromEntries(paid.accounts.map(a=>[a.provider,a]));
+  assert.equal(after['grok-cli'].plan,'SuperGrok Heavy');
+  assert.equal(after['grok-cli'].windows[0].used,0.3);
+  assert.equal(after.cursor.plan,'Pro');
+  assert.deepEqual(after.cursor.windows.filter(w=>w.id!=='grok_bot').map(w=>[w.id,w.used]),[['auto',0.3],['api',0.1]]);
+  assert.deepEqual(paid.rail.map(item=>item.key).sort(),['cursor','grok']);
+  await resident.stop();
 });
 
 test('Antigravity’s plan limits are off: a full refresh asks Google and a running Antigravity nothing, and shows none (Rust reader)',async t=>{

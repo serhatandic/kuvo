@@ -196,6 +196,17 @@ impl SignedRelease {
         }
     }
 
+    /// The pack a computer runs this release from: a Rust release's for its target, an earlier
+    /// release's only one. A computer that names no target runs the TypeScript box, which is in
+    /// none of a Rust release's packs (its compatibility pack, under the same version, is the step
+    /// before it).
+    pub fn pack_running(&self, target: Option<&str>) -> Option<&Pack> {
+        match target {
+            Some(target) => self.pack_for(target).ok(),
+            None => (!self.launches_rust()).then_some(&self.manifest.pack),
+        }
+    }
+
     /// Whether a computer of `target` runs this release: a Rust release has its pack, an earlier
     /// one has its engine for that system.
     pub fn runs_on(&self, target: &str) -> bool {
@@ -281,6 +292,18 @@ fn valid_engine(name: &str) -> bool {
 }
 
 // The envelope is encoded like Node's Buffer: either alphabet, optional padding.
+/// The version a signed record names, before its signature is checked (each reader checks it):
+/// enough to tell a record of another release from this one's. None: it isn't one.
+pub fn claimed_version(envelope: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Envelope {
+        manifest: String,
+    }
+    let envelope: Envelope = serde_json::from_slice(envelope).ok()?;
+    let manifest: Value = serde_json::from_slice(&decode_base64(&envelope.manifest)).ok()?;
+    manifest["version"].as_str().map(str::to_owned)
+}
+
 fn decode_base64(text: &str) -> Vec<u8> {
     let mut clean: Vec<_> = text
         .bytes()

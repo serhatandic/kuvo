@@ -1007,6 +1007,10 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                     (true, Some("always")) => ExternalDecision::Always,
                     (true, Some("reject")) => ExternalDecision::Reject,
                     _ => {
+                        // (An item it no longer offers: the vault locked meanwhile, or the item's gone.)
+                        if kind == ExternalAskKind::Vault && let Some(refused) = item.and_then(|item| source.item_refusal(item)) {
+                            return Err(refused);
+                        }
                         let offered = choices.iter().filter_map(|choice| choice["answer"].as_str()).collect::<Vec<_>>().join(", ");
                         let message = if kind == ExternalAskKind::Vault && found.card["need"] == "item"
                             && item.is_none() && answer != Some("reject")

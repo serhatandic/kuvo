@@ -929,6 +929,20 @@ pub(super) fn grok(
             "Its SuperGrok plan isn't active now.",
         ));
     }
+    // Grok says which subscription the account has beside its billing. An account on none (no
+    // SuperGrok, only xAI's free allowance) has no plan to draw: no window, so no circle, rather
+    // than a free pool that reads as a plan with all of it left. A Grok that doesn't say keeps
+    // its window, as before.
+    let tier = ["subscription_tier", "subscriptionTier"]
+        .into_iter()
+        .find_map(|key| body.get(key));
+    let plan = match tier {
+        None => None,
+        Some(tier) => match grok_plan(tier) {
+            Some(plan) => Some(plan),
+            None => return Ok((vec![], Facts::default(), None)),
+        },
+    };
     let start = date(&config["currentPeriod"]["start"]);
     let end = date(&config["currentPeriod"]["end"]);
     let Some((start, end)) = start.zip(end).filter(|(a, b)| b > a) else {
@@ -948,9 +962,25 @@ pub(super) fn grok(
             None,
             now,
         )],
-        Facts::default(),
+        Facts {
+            plan,
+            ..Default::default()
+        },
         None,
     ))
+}
+/// A Grok subscription's name, as the card says it; none where Grok says the account has none.
+fn grok_plan(tier: &Value) -> Option<String> {
+    let tier = tier.as_str()?.trim().to_ascii_lowercase();
+    Some(match tier.as_str() {
+        "" | "free" | "none" | "unspecified" | "subscription_tier_unspecified" => return None,
+        "supergrok" => "SuperGrok".into(),
+        "supergrok_lite" => "SuperGrok Lite".into(),
+        "supergrok_plus" => "SuperGrok Plus".into(),
+        "supergrok_heavy" => "SuperGrok Heavy".into(),
+        "x_premium_plus" => "X Premium+".into(),
+        other => title(&Value::from(other))?,
+    })
 }
 fn copilot(body: &Value, now: u64) -> (Vec<Window>, Facts, Option<String>) {
     let reset = date(&body["quota_reset_date"]).or_else(|| date(&body["limited_user_reset_date"]));

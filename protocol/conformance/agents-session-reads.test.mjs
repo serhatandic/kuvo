@@ -87,6 +87,149 @@ test("a conversation's model: from its next turn, said once in its conversation,
     assert.equal(missing.status, 404, missing.text);
   }));
 
+test("a conversation on its agent's own model: the box says its model, name and level, and a new pick once it's made", { skip, timeout: 60000 }, () =>
+  withCodex((codex) => codex.seed("ses_own"), async (codex, ask) => {
+    const said = async (wanted) => until(async () => {
+      const answer = await ask("GET", "kuvo/sessions/models?sessions=ses_own");
+      assert.equal(answer.status, 200, answer.text);
+      const state = answer.json.sessions.ses_own;
+      return state?.model?.variant === wanted && state;
+    }, () => `Its model was never said (wanted level ${wanted}).`, 20000, 200);
+    assert.deepEqual(await said(undefined), { model: { providerID: provider, id: "gpt-test" }, name: "GPT Test", runs: true });
+    const picked = { providerID: provider, id: "gpt-test", variant: "high" };
+    assert.equal((await ask("POST", "kuvo/agents/api/session/ses_own/model", { model: picked })).status, 200);
+    assert.deepEqual(await said("high"), { model: picked, name: "GPT Test", runs: true });
+  }));
+
+test("a coding agent's subagent runs on what its agent gives it: the model it ran on, else the one asked for, else its own, with none to choose", { skip, timeout: 60000 }, () =>
+  withCodex((codex) => {
+    codex.seed("ses_parent");
+    const child = (id, kuvo) => {
+      codex.seed(id, kuvo ? { metadata: { kuvo } } : undefined);
+      const file = path.join(codex.home, "agents/sessions", id, "session.json");
+      write(file, JSON.stringify({ ...readJSON(file), parentID: "ses_parent" }));
+    };
+    child("ses_ran", { ranOn: " claude-haiku-5-5 ", requestedModel: "gpt-test" });
+    child("ses_asked", { requestedModel: "claude-sonnet-5-5" });
+    child("ses_plain");
+  }, async (codex, ask) => {
+    const answer = await until(async () => {
+      const answer = await ask("GET", "kuvo/sessions/models?sessions=ses_ran,ses_asked,ses_plain");
+      assert.equal(answer.status, 200, answer.text);
+      return answer.json.sessions.ses_plain && answer.json.sessions;
+    }, "The subagents' models were never said.", 20000, 200);
+    assert.deepEqual(answer, {
+      ses_ran: { model: { providerID: provider, id: "claude-haiku-5-5" }, name: "Haiku 5.5", runs: true, fixed: true },
+      ses_asked: { model: { providerID: provider, id: "claude-sonnet-5-5" }, name: "Sonnet 5.5 (requested)", runs: true, fixed: true },
+      ses_plain: { model: { providerID: provider, id: "gpt-test" }, name: "GPT Test", runs: true, fixed: true },
+    });
+  }));
+
+test("a coding agent's subagent runs with the approval of the conversation that started it: said as that one's, and changed there", { skip, timeout: 60000 }, () =>
+  withCodex((codex) => {
+    codex.seed("ses_lead");
+    codex.seed("ses_helper");
+    const file = path.join(codex.home, "agents/sessions/ses_helper/session.json");
+    write(file, JSON.stringify({ ...readJSON(file), parentID: "ses_lead" }));
+  }, async (_codex, ask) => {
+    const set = await ask("PUT", "kuvo/sessions/ses_lead/approval", { approval: "acceptEdits" });
+    assert.equal(set.status, 200, set.text);
+    const lead = await ask("GET", "kuvo/sessions/ses_lead/approval");
+    assert.equal(lead.json.parent, undefined);
+    const helper = await ask("GET", "kuvo/sessions/ses_helper/approval");
+    assert.equal(helper.status, 200, helper.text);
+    assert.deepEqual(helper.json, { ...lead.json, parent: "ses_lead" });
+    assert.equal(helper.json.approval, "acceptEdits");
+    const refused = await ask("PUT", "kuvo/sessions/ses_helper/approval", { approval: "askFirst" });
+    assert.deepEqual([refused.status, refused.json?.message], [400, "A subagent runs with the approval of the conversation that started it: change it there."]);
+    assert.equal((await ask("GET", "kuvo/sessions/ses_lead/approval")).json.approval, "acceptEdits");
+  }));
+
+test("the box's notes in a conversation come with their cards: a lead's sessions' news, one a session, and a wake-up's summary and note", { skip, timeout: 60000 }, () =>
+  withCodex((codex) => {
+    codex.seed("ses_cards");
+    const news = "[Session finished] \"Parser\" in app (address ses_one), after 3 min:\nAll done.\n(Still serving: localhost:3000)\n\n" +
+      "[Session failed] \"\" in app (address ses_two) stopped: out of memory. Read it with read_conversation, then decide.\n\n" +
+      "[Session asks] \"Docs\" in app (address ses_three) asks: Which branch? (ask frm_1). Answer with answer_ask.";
+    write(path.join(codex.home, "agents/sessions/ses_cards/messages.json"), JSON.stringify([
+      { type: "user", id: "msg_news", time: { created: 1 }, text: news, metadata: { kuvo: { note: { from: "Its sessions", line: "3 updates from its sessions" } } } },
+      { type: "user", id: "msg_wake", time: { created: 2 }, text: "[Wake-up] **Check** the build v1.2 now. Then more.", metadata: { kuvo: { wake: { summary: "Check the build" } } } },
+      { type: "user", id: "msg_old_wake", time: { created: 3 }, text: "[Wake-up] Look again at the queue! Soon." },
+      { type: "user", id: "msg_plain", time: { created: 4 }, text: "[Session finished] \"Not a note\" but my own words" },
+    ]));
+  }, async (_codex, ask) => {
+    const page = await ask("GET", "kuvo/agents/api/session/ses_cards/message");
+    assert.equal(page.status, 200, page.text);
+    const kuvo = Object.fromEntries(page.json.data.map((row) => [row.id, row.metadata?.kuvo]));
+    assert.deepEqual(kuvo.msg_news.news, [
+      { session: "ses_one", title: "Parser", status: "finished", said: "All done." },
+      { session: "ses_two", title: "New Session", status: "stopped", said: "Stopped: out of memory." },
+      { session: "ses_three", title: "Docs", status: "asks", said: "Which branch?" },
+    ]);
+    assert.deepEqual(kuvo.msg_wake.wake, { summary: "Check the build", note: "**Check** the build v1.2 now. Then more." });
+    assert.deepEqual(kuvo.msg_old_wake.wake, { summary: "Look again at the queue!", note: "Look again at the queue! Soon." });
+    assert.equal(kuvo.msg_plain?.news, undefined);
+  }));
+
+test("archiving a bot's work session, and bringing it back, changes the bot's work for its clients", { skip, timeout: 60000 }, () =>
+  withCodex((codex) => {
+    codex.seed("ses_botWork", { metadata: { kuvo: { by: { bot: "bot_scout", name: "Scout" } } } });
+  }, async (codex, ask) => {
+    const work = await openLine(codex.listener, "", "kuvo/work/events", headers, 50000);
+    try {
+      const frames = work.frames();
+      const changedAt = async () => {
+        for (;;) {
+          const { value, done } = await frames.next();
+          assert.equal(done, false, "The work feed ended.");
+          if (value?.changed && "bot_scout" in value.changed) return value.changed.bot_scout;
+        }
+      };
+      // (The feed says where it stands at once; never changed yet, none.)
+      let last = (await frames.next()).value?.changed?.bot_scout ?? 0;
+      for (const archived of [true, false]) {
+        const done = await ask("POST", "kuvo/sessions/ses_botWork/archive", { archived });
+        assert.equal(done.status, 200, done.text);
+        const before = last;
+        last = await until(async () => { const at = await changedAt(); return at > before && at; }, `Its work never changed (archived: ${archived}).`, 20000, 0);
+      }
+    } finally {
+      work.close();
+    }
+  }));
+
+test("an account added, renamed or removed is told on the agents' feed, for every client to read its accounts and models again", { skip, timeout: 60000 }, () =>
+  withCodex(() => {}, async (codex, ask) => {
+    const watch = Buffer.from(JSON.stringify({ agents: "kuvo/agents/api/event" })).toString("base64url");
+    const line = await openLine(codex.listener, "?watch=" + watch, "kuvo/line", {}, 50000);
+    try {
+      const frames = line.frames();
+      const seen = [];
+      const next = async (wanted, what) => {
+        for (;;) {
+          const { value: frame, done } = await frames.next();
+          assert.equal(done, false, `The line ended waiting for ${what}: ${JSON.stringify(seen)}`);
+          if (frame?.t !== "agents" || !frame.d?.type) continue;
+          seen.push(frame.d.type);
+          if (wanted(frame.d)) return frame.d;
+        }
+      };
+      await next((event) => event.type === "server.connected", "the feed");
+      const added = await ask("POST", "kuvo/agents/api/kuvo/accounts", { agent: "codex", label: "Work" });
+      assert.equal(added.status, 200, added.text);
+      const id = added.json.data.providerID;
+      const told = (what) => next((event) => event.type === "integration.updated" && event.data?.integrationID === id, what);
+      await told("the account added");
+      assert.equal((await ask("PATCH", `kuvo/agents/api/kuvo/accounts/${encodeURIComponent(id)}`, { label: "Home" })).status, 200);
+      await told("the account renamed");
+      assert.equal((await ask("DELETE", `kuvo/agents/api/kuvo/accounts/${encodeURIComponent(id)}`)).status, 200);
+      await told("the account removed");
+      await next((event) => event.type === "model.updated", "its models gone");
+    } finally {
+      line.close();
+    }
+  }));
+
 test("a conversation's changes reach a client following the agents' feed on the line: its model, its mode, and an approval asked and answered", { skip, timeout: 60000 }, () =>
   withCodex((codex) => {
     codex.seed("ses_told", { permissions: askFirst });

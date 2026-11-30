@@ -278,12 +278,12 @@ export const SETUP_READY = object({ ready: bool, runs: bool, needsYou: list(stri
 /** The Help menu and What's New (`kuvo/help`): this computer's Kuvo `version`; where Changelog,
  * Documentation and Send Feedback open (the feedback form comes filled with the version and the
  * kinds of computers in your setup, nothing private); and the release's highlights, in plain words,
- * from its section of the changelog (`title` and `icon` where the release gave them). `show`: once
+ * from its section of the changelog (`title`, `icon` and the `group` it is listed under, where the release gave them). `show`: once
  * after an update, until `kuvo/help/seen` says it was shown; never on a first run. */
 export const HELP = object({
   version: string,
   links: object({ changelog: string, docs: string, feedback: string }),
-  news: object({ version: string, highlights: list(object({ "title?": string, body: string, "icon?": string })), show: bool }),
+  news: object({ version: string, highlights: list(object({ "title?": string, body: string, "icon?": string, "group?": string })), show: bool }),
 });
 
 /** The analytics switch as this computer has it (`kuvo/analytics`): `enabled` as you set it for all

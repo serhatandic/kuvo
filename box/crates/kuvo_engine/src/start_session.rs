@@ -131,6 +131,27 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
     });
 }
 
+/// This computer's key and name, as its setup knows them; without a setup, as its link file
+/// says. (A Mac's link file never holds them: they come from Kuvo Helper.)
+async fn this_computer(engine: &Engine) -> (Option<[u8; 32]>, Option<String>) {
+    let (key, name) = match engine.ownership.as_ref().and_then(|ownership| ownership.here()) {
+        Some(here) => (here.key, Some(here.name)),
+        None => {
+            let link = disk::read::<Value>(&engine.home.join("run/link.json"))
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let key = link["key"]
+                .as_str()
+                .and_then(keys::decode_exact::<32>)
+                .map(|key| keys::Identity::from_bytes(key, [0; 32]).public());
+            (key, link["name"].as_str().map(str::to_owned))
+        }
+    };
+    (key, name.filter(|name| !name.is_empty()))
+}
+
 fn bad(message: impl Into<String>) -> Refusal {
     Refusal::new(StatusCode::BAD_REQUEST, message)
 }
@@ -161,15 +182,8 @@ async fn create_as(
     if task.is_none() && (wait || starter.is_some() || remote.is_some()) {
         return Err(bad("Say what it's to do (task)."));
     }
-    let link = disk::read::<Value>(&engine.home.join("run/link.json"))
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let name = link["name"]
-        .as_str()
-        .filter(|name| !name.is_empty())
-        .unwrap_or("a machine");
+    let (key, name) = this_computer(engine).await;
+    let name = name.as_deref().unwrap_or("a machine");
     // (This computer, as a start here says it: a lead elsewhere reads it as that computer.)
     let here = if engine.is_mac_box().await {
         "this Mac"
@@ -179,11 +193,7 @@ async fn create_as(
     let addressed = if let Some(computer) =
         string("computer").filter(|computer| *computer != "here")
     {
-        let id = link["key"]
-            .as_str()
-            .and_then(keys::decode_exact::<32>)
-            .map(|key| keys::encode(&keys::Identity::from_bytes(key, [0; 32]).public()))
-            .unwrap_or_else(|| "here".into());
+        let id = key.map_or_else(|| "here".into(), |key| keys::encode(&key));
         let computer_info = json!({ "id": id, "name": name });
         if id != computer {
             return Err(Refusal::json(
@@ -1688,3 +1698,7 @@ async fn undo_tree(engine: &Engine, lease: &Lease, tree: &Tree) {
         let _ = store_tree(engine, tree, false).await;
     }
 }
+
+#[cfg(test)]
+#[path = "start_session_tests.rs"]
+mod tests;

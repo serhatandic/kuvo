@@ -405,12 +405,13 @@ impl Writer {
         .map_err(internal)?
     }
 
+    /// Adds an item, and says so; and its id.
     pub(super) async fn add_ordinary(
         &self,
         mut args: Value,
         caller: ActiveTool,
         operation: Option<String>,
-    ) -> Result<Value, Refusal> {
+    ) -> Result<(Value, String), Refusal> {
         let owner = self.tool_owner(&caller, true)?;
         self.admit_async(&owner).await?;
         let now = Timestamp::now().as_millisecond();
@@ -437,12 +438,12 @@ impl Writer {
         let writer = self.clone();
         let prepared = tokio::task::spawn_blocking(move || {
             let (all, compaction) = writer.changes(now)?;
-            if let Some(answer) = operation
+            if let Some(kept) = operation
                 .as_deref()
-                .and_then(|operation| receipt::kept_answer(&all, operation))
+                .and_then(|operation| receipt::kept(&all, operation))
             {
                 compaction.finish(&writer, now)?;
-                return Ok(AgentAdd::Replay(answer));
+                return Ok(AgentAdd::Replay(kept));
             }
             writer.admit(&owner)?;
             let people = Assignees::read(&writer.store);
@@ -486,10 +487,10 @@ impl Writer {
             operation,
         } = prepared
         else {
-            let AgentAdd::Replay(answer) = prepared else {
+            let AgentAdd::Replay(kept) = prepared else {
                 unreachable!()
             };
-            return Ok(answer);
+            return Ok(kept);
         };
         let allocated = self
             .numbers
@@ -524,13 +525,13 @@ impl Writer {
                 document.save(&writer.store).map_err(storage_refusal)?;
             }
             compaction.finish(&writer, now)?;
-            Ok(answer)
+            Ok((answer, item.id))
         }).await.map_err(internal)?
     }
 }
 
 enum AgentAdd {
-    Replay(Value),
+    Replay((Value, String)),
     New {
         all: Vec<Item>,
         owner: String,

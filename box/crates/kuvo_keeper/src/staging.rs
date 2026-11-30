@@ -25,6 +25,9 @@ use crate::{
 };
 
 pub const MAX_ENVELOPE: u64 = 1_000_000;
+/// A release's signed record (its manifest and signature), kept with it: what says which pack the
+/// computer runs.
+pub const SIGNED: &str = "boxes.json";
 pub const MAX_PACK: u64 = 100_000_000;
 const MAX_EXPANDED: u64 = 500_000_000;
 const DAMAGED: &str = "The release's files aren't what it says.";
@@ -225,7 +228,7 @@ fn prepare_pack(
     publish(home, draft.path(), &release, &receipt, &actual)?;
     let folder = release.folder(home.root());
     files::write_secret(&folder.join("pack"), bytes)?;
-    files::write_secret(&folder.join("boxes.json"), envelope)?;
+    keep_signed(&folder, envelope)?;
     if matches!(purpose, StageFor::Fleet) {
         files::write_secret(
             &home.run().join("fleet-ready.json"),
@@ -483,8 +486,26 @@ pub fn select_first_release(home: &Path, runtime: &[&str]) -> io::Result<()> {
         }
     }
     files::write_secret(&folder.join("box.json"), &record)?;
+    // (Its signed record, where the package carries this release's beside `bin`, kept as a staged
+    // release keeps its: it says which pack this computer runs. One that can't be read, or is
+    // another release's, is left: nothing is said rather than something wrong.)
+    let signed = home.join(SIGNED);
+    if signed.try_exists()? {
+        match read_release(&signed, MAX_ENVELOPE) {
+            Ok(envelope) if crate::manifest::claimed_version(&envelope).as_deref() == Some(contents.version.as_str()) => {
+                keep_signed(&folder, &envelope)?;
+            }
+            Ok(_) => eprintln!("The signed record beside bin is another release's; it isn't kept."),
+            Err(error) => eprintln!("The signed record beside bin can't be read ({error}); it isn't kept."),
+        }
+    }
     release.validate(home)?;
     release.write(&selector)
+}
+
+/// Keeps a release's signed record in its folder.
+fn keep_signed(folder: &Path, envelope: &[u8]) -> io::Result<()> {
+    files::write_secret(&folder.join(SIGNED), envelope)
 }
 
 fn check_downgrade(home: &Home, next: &Contents) -> io::Result<()> {
@@ -848,5 +869,61 @@ mod tests {
         // The main's release, the same one, is no update for it (as a candidate compares).
         let order = crate::prepare_command::version_order;
         assert!(order("0.8.0") <= version.as_deref().and_then(order));
+    }
+
+    /// A first release from a package that carries its signed record (`boxes.json` beside `bin`,
+    /// as a native Windows PC is given one) keeps it with the release, as a staged one does: it's
+    /// what says which pack the computer runs, so it counts as updated to that release (#5146).
+    #[test]
+    fn a_first_release_keeps_the_signed_record_it_came_with() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().join("home");
+        let program = format!("kuvo-box{}", std::env::consts::EXE_SUFFIX);
+        fs::create_dir_all(home.join("bin")).unwrap();
+        let bytes = b"the release's own program".to_vec();
+        fs::write(home.join("bin").join(&program), &bytes).unwrap();
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        let record = json!({"kuvo": "box/1", "version": "0.8.0", "engine": "2.2.6", "launch": "rust", "files": {format!("bin/{program}"): digest}});
+        fs::write(home.join("box.json"), record.to_string()).unwrap();
+        let envelope = |version: &str| {
+            use base64::Engine as _;
+            let manifest = base64::engine::general_purpose::STANDARD.encode(json!({"kuvo": "box/1", "version": version}).to_string());
+            json!({"manifest": manifest, "signature": "", "key": ""}).to_string()
+        };
+        // Another release's, left from an earlier one: not kept.
+        let scratch_other = tempfile::tempdir().unwrap();
+        let other = scratch_other.path().join("home");
+        fs::create_dir_all(other.join("bin")).unwrap();
+        fs::write(other.join("bin").join(&program), &bytes).unwrap();
+        fs::write(other.join("box.json"), record.to_string()).unwrap();
+        fs::write(other.join(super::SIGNED), envelope("0.7.9")).unwrap();
+        select_first_release(&other, &[]).unwrap();
+        let other = Home::new(other).unwrap();
+        let (_, selected) = fleet::installed(&other).unwrap();
+        assert_eq!(fleet::installed_envelope(&other, &selected.unwrap()), None);
+        // This release's: kept with it.
+        let signed = envelope("0.8.0");
+        fs::write(home.join(super::SIGNED), &signed).unwrap();
+        select_first_release(&home, &[]).unwrap();
+        let home = Home::new(home).unwrap();
+        let (_, selected) = fleet::installed(&home).unwrap();
+        assert_eq!(fleet::installed_envelope(&home, &selected.unwrap()), Some(signed));
+    }
+
+    /// One without it is still named by its release (an older package): nothing is made up.
+    #[test]
+    fn a_first_release_without_a_signed_record_keeps_none() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().join("home");
+        let program = format!("kuvo-box{}", std::env::consts::EXE_SUFFIX);
+        fs::create_dir_all(home.join("bin")).unwrap();
+        fs::write(home.join("bin").join(&program), b"program").unwrap();
+        let digest = format!("{:x}", Sha256::digest(b"program"));
+        let record = json!({"kuvo": "box/1", "version": "0.8.0", "engine": "2.2.6", "launch": "rust", "files": {format!("bin/{program}"): digest}});
+        fs::write(home.join("box.json"), record.to_string()).unwrap();
+        select_first_release(&home, &[]).unwrap();
+        let home = Home::new(home).unwrap();
+        let (_, selected) = fleet::installed(&home).unwrap();
+        assert_eq!(fleet::installed_envelope(&home, &selected.unwrap()), None);
     }
 }

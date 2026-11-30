@@ -220,6 +220,22 @@ fn a_short_window_keeps_help_and_settings_in_reach(cx: &mut TestAppContext) {
     assert!(bounds(cx, "ring-3").is_none(), "fewer rings where there's less room");
 }
 
+/// What's New after an update: each change a short titled entry under its group's heading, the
+/// group named once over its first (#5150).
+#[gpui::test]
+fn whats_new_shows_titled_highlights_under_their_groups(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
+    workspace.update_in(cx, |workspace, _, cx| workspace.show_whats_new(cx));
+    cx.run_until_parked();
+    let at = |cx: &mut VisualTestContext, selector: &str| bounds(cx, selector).unwrap_or_else(|| panic!("{selector}")).top();
+    for ix in 0..4 {
+        assert!(bounds(cx, &format!("whats-new-title-{ix}")).is_some(), "highlight {ix} has its title");
+    }
+    let (computers, conversations, queue) = (at(cx, "whats-new-group-Your computers"), at(cx, "whats-new-group-Conversations"), at(cx, "whats-new-group-Work Queue"));
+    assert!(computers < at(cx, "whats-new-highlight-0") && at(cx, "whats-new-highlight-1") < conversations);
+    assert!(conversations < at(cx, "whats-new-highlight-2") && at(cx, "whats-new-highlight-2") < queue && queue < at(cx, "whats-new-highlight-3"));
+}
+
 #[gpui::test]
 fn needs_you_lists_whats_waiting_on_you_across_projects_with_what_each_asks(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
