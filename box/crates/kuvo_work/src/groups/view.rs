@@ -171,6 +171,8 @@ fn meeting(meeting: &Meeting) -> Value {
 #[derive(Clone, Debug, Default)]
 pub struct State {
     pub speaking: Option<String>,
+    /// The bot speaking has the chat's message waiting behind what it's doing.
+    pub busy: bool,
     pub discussing: bool,
     pub paused: bool,
     pub activity: Vec<Value>,
@@ -255,6 +257,9 @@ pub fn chat(kept: &Kept, bots: &[Member], state: &State, with_messages: bool) ->
     }
     if kept.record.restore_review {
         value["restoreReview"] = json!(true);
+    }
+    if state.busy {
+        value["busy"] = json!(true);
     }
     if !state.activity.is_empty() {
         value["activity"] = json!(state.activity);

@@ -109,6 +109,8 @@ async function play(sessionId, id, steps) {
     if (step.until) { await wait(step.until); continue; }
     if (step.wait) { await new Promise((resolve) => setTimeout(resolve, step.wait)); continue; }
     if (step.say) { process.stdout.write(step.say + "\n"); continue; }
+    // {knows: fallback}: what this conversation of the agent knows (acp-knowledge.json, by its session), as a reply.
+    if (step.knows !== undefined) { const known = read("acp-knowledge.json", {})[sessionId]; send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: known ?? step.knows } } } }); continue; }
     if (step.opens) {
       // (As a command it runs would: in a process of its own, with its environment.)
       const command = 'const fs = require("node:fs"), path = require("node:path"), os = require("node:os"); const url = process.argv[1];' +
@@ -263,6 +265,11 @@ export function agentsOn(home, env) {
       write(path.join(root, "acp-script.json"), JSON.stringify(scripts));
     },
     go: (name) => write(path.join(root, name), ""),
+    /** What its conversation `session` (the agent's own session ID) knows, said by a `{knows}` step. */
+    know(session, fact) {
+      const file = path.join(root, "acp-knowledge.json");
+      write(file, JSON.stringify({ ...(fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {}), [session]: fact }));
+    },
     /** What it says it can do besides, from its next start (`{ promptCapabilities: { image: true } }`). */
     can: (capabilities) => write(path.join(root, "acp-capabilities.json"), JSON.stringify(capabilities)),
     heard: () => fs.existsSync(heardFile)
