@@ -48,12 +48,17 @@ export interface Config {
   };
   /** Cloudflare Turnstile's secret, checking website waitlist joins; none: no check. */
   turnstileSecret: string | null;
+  /** The website's origins, whose pages may post a waitlist join here (CORS). */
+  websiteOrigins: Set<string>;
   thresholds: Thresholds;
 }
 
 export class ConfigError extends Error {}
 
 const MIN_SECRET_LENGTH = 32;
+
+/** kuvo.run and www.kuvo.run: where the website's waitlist form is. */
+export const DEFAULT_WEBSITE_ORIGINS = "https://kuvo.run,https://www.kuvo.run";
 
 export const DEFAULT_THRESHOLDS: Thresholds = {
   newAccountsPerHour: 20,
@@ -131,6 +136,18 @@ export function parseConfig(env: Env): Config {
     disputesPerDay: whole("DISPUTES_PAUSE_PER_DAY", DEFAULT_THRESHOLDS.disputesPerDay, 1),
   };
 
+  const websiteOrigins = new Set<string>();
+  for (const origin of (env.WEBSITE_ORIGINS ?? DEFAULT_WEBSITE_ORIGINS).split(",").map((o) => o.trim()).filter(Boolean)) {
+    try {
+      const parsed = new URL(origin);
+      const local = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
+      if ((parsed.protocol !== "https:" && !local) || parsed.origin !== origin) throw new Error();
+      websiteOrigins.add(origin);
+    } catch {
+      problems.push(`WEBSITE_ORIGINS: ${origin} must be an https origin, like https://kuvo.run`);
+    }
+  }
+
   const port = whole("PORT", 8791);
   if (problems.length > 0 || !publicBaseUrl || !successUrl) throw new ConfigError(problems.join("; "));
   return {
@@ -153,6 +170,7 @@ export function parseConfig(env: Env): Config {
       successUrl: successUrl.toString(),
     },
     turnstileSecret: env.TURNSTILE_SECRET || null,
+    websiteOrigins,
     thresholds,
   };
 }
