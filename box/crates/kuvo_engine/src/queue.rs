@@ -407,7 +407,7 @@ impl QueueStore {
         Ok(true)
     }
 
-    async fn clear(&self, session: &str, id: &str) -> io::Result<Queue> {
+    pub(crate) async fn clear(&self, session: &str, id: &str) -> io::Result<Queue> {
         let state = self
             .put(session, |state| {
                 state.waiting.retain(|waiting| waiting.id != id);

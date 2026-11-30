@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A bot in a group chat answers as itself, from its own conversation: it knows what it agreed and promised there, answers on the model its chat shows, and the group's messages and its answers show in its own chat at once, as a card titled with the group. Before, it answered from a separate conversation that knew only its job, sometimes on an old model that no longer worked ("Model unavailable").
+- A bot in a group that's busy with something else says so ("is busy · answers after its current task") and answers when it's done; Stop takes your message back before it reads it. A message you send while a bot is answering is heard on its next turn.
 - Updating a computer to the new Kuvo keeps it reachable: the copy kept for going back is made while it still runs, leaves out temporary files and caches, and the computer is unreachable only while the last changes are copied. Without room on its disk, the update says how much to free and waits; if the copy fails, the computer goes on as it was.
 - An update that failed on a computer is tried again by itself after a while, and Try Again always works, also after a new version didn't start there.
 - Usage circles no longer show free Cursor or Grok plans, or a window that has ended without a new reading. Opening the circles refreshes stale Codex readings, including on your other computers, and a computer asked to refresh its accounts no longer stops answering after a busy moment.
