@@ -53,6 +53,8 @@ struct Script {
     receipts: bool,
     /// A steer waits for this before answering.
     gate: Option<Arc<Notify>>,
+    /// Its thread opens (its agent started) only once this says so.
+    opening: Option<Arc<Notify>>,
     resolve: Option<bool>,
     fails_to_open: bool,
     runs: Vec<String>,
@@ -70,6 +72,7 @@ fn script() -> Shared {
         steering: Steering::Never,
         receipts: false,
         gate: None,
+        opening: None,
         resolve: None,
         fails_to_open: false,
         runs: Vec::new(),
@@ -119,6 +122,10 @@ impl Agent for StandAgent {
     fn open_thread(&self, _: SessionContext) -> AdapterCall<'_, Arc<dyn Thread>> {
         let script = self.0.clone();
         Box::pin(async move {
+            let opening = script.lock().unwrap().opening.clone();
+            if let Some(opening) = opening {
+                opening.notified().await;
+            }
             if script.lock().unwrap().fails_to_open {
                 return Err(std::io::Error::other("It couldn't start."));
             }
@@ -1382,4 +1389,36 @@ async fn an_edit_while_its_handed_over_waits_and_never_sends_it_twice() {
     case.settled(&id, 1).await;
     assert_eq!(case.runs(), ["first"]);
     assert_eq!(case.rows(&id).await.iter().filter(|row| row["id"] == handed.as_str()).count(), 1);
+}
+
+/// The next message said delivered in `events`: its id.
+async fn said_delivered(events: &mut tokio::sync::broadcast::Receiver<InboxEvent>) -> String {
+    loop {
+        if let InboxEvent::Delivered { id, .. } = events.recv().await.unwrap() {
+            return id;
+        }
+    }
+}
+
+// #5236: a message is said delivered once it has left the line into its conversation, not as its
+// agent is still being started for it: whoever hears it reads the line without it and the
+// conversation with it.
+#[tokio::test]
+async fn a_message_is_said_delivered_once_it_left_the_line_and_not_before() {
+    let mut case = Case::new().await;
+    let opening = Arc::new(Notify::new());
+    case.with(|script| script.opening = Some(opening.clone()));
+    let id = case.create("ses_said");
+    let mut events = case.runs.events();
+    let message = case.send(&id, "go on", Delivery::Steer).await;
+    let early = tokio::time::timeout(Duration::from_millis(300), said_delivered(&mut events)).await;
+    assert!(early.is_err(), "it was said delivered while its agent was still starting");
+    assert_eq!(case.inbox(&id).await.len(), 1, "it waits in the line meanwhile");
+    opening.notify_one();
+    let said = tokio::time::timeout(Duration::from_secs(5), said_delivered(&mut events))
+        .await
+        .expect("it was never said delivered");
+    assert_eq!(said, message);
+    assert!(case.inbox(&id).await.is_empty(), "said delivered, it was still in the line");
+    assert!(case.store.has_message(&id, &message).await.unwrap(), "said delivered, it wasn't in its conversation");
 }
