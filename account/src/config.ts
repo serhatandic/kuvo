@@ -137,7 +137,7 @@ export function parseConfig(env: Env): Config {
   };
 
   const websiteOrigins = new Set<string>();
-  for (const origin of (env.WEBSITE_ORIGINS ?? DEFAULT_WEBSITE_ORIGINS).split(",").map((o) => o.trim()).filter(Boolean)) {
+  for (const origin of (env.WEBSITE_ORIGINS || DEFAULT_WEBSITE_ORIGINS).split(",").map((o) => o.trim()).filter(Boolean)) {
     try {
       const parsed = new URL(origin);
       const local = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";

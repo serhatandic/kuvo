@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { call, clock, humanCheck, mail, MINUTE, minuteJob, overview, setCapacity, signIn, useService } from "./http.ts";
+import { ConfigError, parseConfig } from "../src/config.ts";
+import { call, clock, humanCheck, mail, MINUTE, minuteJob, overview, setCapacity, signIn, testEnv, useService } from "./http.ts";
 
 useService({ WEBSITE_ORIGINS: "https://kuvo.run,https://www.kuvo.run" });
 
@@ -145,5 +146,40 @@ describe("release lists", () => {
     assert.equal(signin.status, 405);
     const confirmPage = await preflight("https://kuvo.run", "/v1/waitlist/confirm");
     assert.equal(confirmPage.headers.get("access-control-allow-origin"), null);
+  });
+  it("while mail can't be sent, a confirmed address and a new one answer the same, every time", async () => {
+    await fromWebsite({ email: "kai@example.com", list: "launch" });
+    await confirm("kai@example.com");
+    clock.advance(11 * MINUTE);
+    mail.failing = true;
+    const statuses = async (email: string) => [(await fromWebsite({ email, list: "launch" })).status, (await fromWebsite({ email, list: "launch" })).status];
+    assert.deepEqual(await statuses("kai@example.com"), [503, 503]);
+    assert.deepEqual(await statuses("neo@example.com"), [503, 503]);
+  });
+
+  it("the link's page answers as a page: a used link, or none at all", async () => {
+    await fromWebsite({ email: "ria@example.com", list: "linux" });
+    await confirm("ria@example.com");
+    const token = mail.confirmLinkFor("ria@example.com").searchParams.get("token")!;
+    const press = (body: string) => call("POST", "/v1/waitlist/confirm", { rawBody: body, headers: { "content-type": "application/x-www-form-urlencoded" } });
+    for (const pressed of [await press(new URLSearchParams({ token }).toString()), await press("")]) {
+      assert.match(pressed.headers.get("content-type") ?? "", /text\/html/);
+      assert.match(pressed.text, /already been used or has expired/);
+    }
+  });
+
+  it("joining signed in keeps a link already mailed working", async () => {
+    await fromWebsite({ email: "eli@example.com", list: "launch" });
+    const token = await signIn("eli@example.com");
+    await call("POST", "/v1/waitlist", { token, body: { list: "launch" } });
+    assert.match(await confirm("eli@example.com"), /you're on the list/);
+  });
+
+  it("WEBSITE_ORIGINS: unset or empty is kuvo.run and www.kuvo.run; anything but an https origin stops the start", () => {
+    for (const value of [undefined, ""])
+      assert.deepEqual([...parseConfig(testEnv({ WEBSITE_ORIGINS: value })).websiteOrigins], ["https://kuvo.run", "https://www.kuvo.run"]);
+    assert.deepEqual([...parseConfig(testEnv({ WEBSITE_ORIGINS: "http://localhost:4321" })).websiteOrigins], ["http://localhost:4321"]);
+    for (const bad of ["https://kuvo.run/", "http://kuvo.run", "kuvo.run", "https://kuvo.run/waitlist"])
+      assert.throws(() => parseConfig(testEnv({ WEBSITE_ORIGINS: bad })), ConfigError);
   });
 });
