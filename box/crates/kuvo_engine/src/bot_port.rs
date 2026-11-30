@@ -96,6 +96,13 @@ impl BotEngine {
         source.recent(session, limit).await.ok()
     }
 
+    /// Up to `limit` of a conversation's rows before `message`, newest first; none where it
+    /// isn't here, or can't be read a page at a time.
+    pub async fn agent_before(&self, session: &str, message: &str, limit: u32) -> Option<Vec<Value>> {
+        let (source, _) = self.engine.agent_session(session).await.ok()??;
+        source.before(session, message, limit).await.ok()?
+    }
+
     /// A conversation's whole transcript, newest first; none where it isn't here.
     pub async fn agent_transcript(&self, session: &str) -> Option<Vec<Value>> {
         let (source, _) = self.engine.agent_session(session).await.ok()??;

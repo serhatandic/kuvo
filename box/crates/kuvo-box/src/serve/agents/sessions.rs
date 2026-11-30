@@ -701,6 +701,16 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn before<'a>(&'a self, id: &'a str, message: &'a str, limit: u32) -> AgentCall<'a, Option<Vec<Value>>> {
+        Box::pin(async move {
+            let page = self
+                .store
+                .message_page(id, Some(message.to_owned()), limit, MessageOrder::NewestFirst)
+                .await?;
+            Ok(page.map(|page| page.messages))
+        })
+    }
+
     fn transcript<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
         Box::pin(async move {
             let page = self

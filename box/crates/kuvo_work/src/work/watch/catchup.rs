@@ -27,6 +27,24 @@ const UNREAD_STARTS: u64 = 3;
 // How often answers given late that couldn't be told yet are tried again.
 const LATE_AGAIN: Duration = Duration::from_secs(300);
 
+/// How much earlier than when it last heard every event a look back starts: a session is written
+/// before its event reaches the feed, and the feed can run late under the very load that makes a
+/// listener miss events, so a session written just before that time may be among those missed.
+/// (Stopgap → #5287: one sequence for events and writes makes the look back exact.)
+const LOOK_BACK_MARGIN: u64 = 10_000;
+
+/// What's been told, to look back from once events went unheard: from `heard` (until when every
+/// event was heard, less `LOOK_BACK_MARGIN`) at the latest. Its own time can be later, moved on by
+/// what's still being told of events heard before the gap, and a session that finished in the gap
+/// would be skipped.
+pub(super) fn from_heard(told: Option<Value>, heard: u64) -> Option<Value> {
+    told.map(|mut told| {
+        let since = told["since"].as_u64().unwrap_or(0);
+        told["since"] = json!(since.min(heard.saturating_sub(LOOK_BACK_MARGIN)));
+        told
+    })
+}
+
 impl Watcher {
     /// As the box starts: what happened while it was down, and late answers, told; tried again as
     /// it couldn't be. What it gives looks again, from what was told by then, at what happened
@@ -125,10 +143,11 @@ impl Watcher {
                 let _ = self.settle(&id).await;
             }
         }
+        let told = self.kept().told().unwrap_or_default();
         let mut unread = Vec::new();
         for data in &followed {
             if self
-                .tell_what_happened(&engine, data, &working)
+                .tell_what_happened(&engine, data, &working, &told)
                 .await
                 .is_err()
             {
@@ -141,7 +160,7 @@ impl Watcher {
         for data in listed.iter().filter(|data| {
             started_by(data).is_some() && !followed.iter().any(|each| each["id"] == data["id"])
         }) {
-            self.tell_asks(&engine, data).await;
+            self.tell_asks(&engine, data, &told).await;
         }
         if !unread.is_empty() {
             *tries += 1;
@@ -219,16 +238,17 @@ impl Watcher {
         engine: &BotEngine,
         data: &Value,
         working: &[String],
+        told: &Value,
     ) -> Result<(), ()> {
-        let whole = self.tell_asks(engine, data).await;
+        let whole = self.tell_asks(engine, data, told).await;
         self.tell_if_finished(engine, data, working).await?;
         // (Questions it couldn't read: it isn't past them, though it's told of the rest.)
         if whole { Ok(()) } else { Err(()) }
     }
 
-    /// What a followed session asks now that its starter hasn't been told, told; whether its
-    /// questions could all be read.
-    async fn tell_asks(&self, engine: &BotEngine, data: &Value) -> bool {
+    /// What a followed session asks now that its starter hasn't been told (as `told` has it, read
+    /// once for the look), told; whether its questions could all be read.
+    async fn tell_asks(&self, engine: &BotEngine, data: &Value, told: &Value) -> bool {
         let (id, starter) = (
             data["id"].as_str().unwrap_or_default(),
             started_by(data).unwrap_or_default(),
@@ -236,37 +256,19 @@ impl Watcher {
         if !wakes_of(data).contains(&"asks") {
             return true;
         }
-        let was = self.kept().session_told(id);
-        let (mut permissions, mut questions, whole) = asks_in(engine, id).await;
+        let (permissions, questions, whole) = asks_in(engine, id).await;
+        let was: super::told::SessionTold =
+            serde_json::from_value(told["sessions"][id].clone()).unwrap_or_default();
+        let asks: Vec<(Option<String>, String)> = permissions
+            .iter()
+            .map(|each| (each, self.work().permission_line(data, each)))
+            .chain(questions.iter().map(|each| (each, self.work().form_line(data, each))))
+            .map(|(each, line)| (each["id"].as_str().map(str::to_owned), line))
+            .filter(|(ask, _)| !was.told_ask(ask.as_deref()))
+            .collect();
         // (One stopped tells only what didn't go with its stop, as while the box runs.)
-        let untold = |each: &Value| !was.asks.iter().any(|ask| each["id"] == ask.as_str());
-        if (permissions.iter().any(untold) || questions.iter().any(untold))
-            && !self.asks_anew(engine, id).await
-        {
-            permissions.clear();
-            questions.clear();
-        }
-        for permission in permissions.iter().filter(|each| untold(each)) {
-            let line = self.work().permission_line(data, permission);
-            self.tell(starter, line, true);
-            self.note_told(
-                id,
-                Note {
-                    ask: permission["id"].as_str().map(str::to_owned),
-                    ..Note::default()
-                },
-            );
-        }
-        for question in questions.iter().filter(|each| untold(each)) {
-            let line = self.work().form_line(data, question);
-            self.tell(starter, line, true);
-            self.note_told(
-                id,
-                Note {
-                    ask: question["id"].as_str().map(str::to_owned),
-                    ..Note::default()
-                },
-            );
+        if !asks.is_empty() && self.asks_anew(engine, id).await {
+            self.tell_asks_once(id, starter, asks);
         }
         whole
     }
@@ -390,4 +392,21 @@ pub(super) async fn asks_in(engine: &BotEngine, session: &str) -> (Vec<Value>, V
     let permissions = permissions.into_iter().filter(|each| each["id"].is_string()).map(asked).collect();
     let questions = questions.into_iter().filter(|each| each["id"].is_string()).map(asked).collect();
     (permissions, questions, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Told until later than the events last heard in order (a finish heard before the gap told
+    // after it): the look back starts where the events went unheard, so a session that finished
+    // in the gap is looked at.
+    #[test]
+    fn a_look_back_after_a_gap_starts_where_the_events_went_unheard() {
+        let told = json!({ "since": 90_000, "sessions": {} });
+        let heard = 50_000;
+        assert_eq!(from_heard(Some(told.clone()), heard).unwrap()["since"], heard - LOOK_BACK_MARGIN);
+        assert_eq!(from_heard(Some(told), 200_000).unwrap()["since"], 90_000);
+        assert_eq!(from_heard(None, heard), None);
+    }
 }
