@@ -300,8 +300,15 @@ fn handover(before: &[Value], partway: &[Value], names: &Names) -> Option<String
     (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
-// Read only the unseen rows on the common SQLite path.
+// Read only the unseen rows on the common SQLite path, each as it reads now (a Codex reply an
+// older bridge kept with its directives as words, as one reads now).
 fn after(folder: &Path, seen: Option<&str>) -> io::Result<Vec<Value>> {
+    let mut rows = unseen(folder, seen)?;
+    rows.iter_mut().for_each(crate::codex::read_kept_reply);
+    Ok(rows)
+}
+
+fn unseen(folder: &Path, seen: Option<&str>) -> io::Result<Vec<Value>> {
     let file = folder.join(TRANSCRIPT);
     if file.try_exists()? {
         let db =

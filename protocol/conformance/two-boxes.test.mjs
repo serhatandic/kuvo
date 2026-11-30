@@ -4,6 +4,7 @@ import { test } from "node:test";
 import path from "node:path";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { boxBinary, isolatedEnv, readJSON, relayAddress, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { sessionOf } from "./engine.mjs";
@@ -214,7 +215,8 @@ test("each computer offers what can be done with it from here", { timeout: 12000
   assert.equal(self.json.message, "Studio is the computer you're asking.");
 });
 
-async function conversationPair(t, codexMessages) {
+/** With `codexMessages`, Lab's conversation is a Codex one; `seed(home)` adds to it before Lab starts. */
+async function conversationPair(t, codexMessages, seed = () => {}) {
   const { computer, leases, relay } = await bench(t, { presenceEvents: true, agents: Boolean(codexMessages) });
   const main = await computer("Studio");
   const other = await computer("Lab");
@@ -234,6 +236,7 @@ async function conversationPair(t, codexMessages) {
   if (codexMessages) {
     seedCodexSession(other.home, session);
     write(path.join(other.home, "agents/sessions", session, "messages.json"), JSON.stringify(codexMessages));
+    seed(other.home);
   }
   const labRun = other.start();
   const member = other.connect(await labRun.ready());
@@ -337,6 +340,65 @@ test("a saved Codex conversation with large tool outputs opens on another comput
     t.diagnostic(`The ${far.bytes.length}-byte Codex page used ${bytes} bytes of peer mail.`);
     if (!boxBinary().typescript) assert.ok(bytes < 128 * 1024, `the relay carried ${bytes} bytes`);
   } finally { unwatch(); }
+});
+
+// A long conversation on another computer, opened from here: the first open since its computer
+// started. Its newest page comes through the relay, and its computer reads that page, not every row
+// it ever kept (a two-week bot's took seconds there, as its whole history was searched first).
+test("a long conversation on another computer opens at its newest page, its history left unread", {
+  timeout: 120000, skip: boxBinary().typescript && "The frozen reference reads its conversations its own way",
+}, async t => {
+  // Its oldest row, then whole turns.
+  const turns = 6666, rows = 1 + 3 * turns;
+  const kept = { type: "assistant", id: "msg_kept", time: { created: 1, completed: 2 }, agent: "build",
+    model: { providerID: codexProvider, id: "gpt-test" },
+    content: [{ type: "text", text: 'Made :codex-file-citation{path="/w/moon.pdf" purpose="output"} for you.' }] };
+  const turn = n => [
+    { type: "user", id: `msg_u${n}`, time: { created: 10 + n * 3 }, text: `Turn ${n}: ${"words ".repeat(40)}` },
+    { type: "assistant", id: `msg_a${n}`, time: { created: 11 + n * 3, completed: 12 + n * 3 }, agent: "build",
+      model: { providerID: codexProvider, id: "gpt-test" }, content: [{ type: "text", text: `Reply ${n}: ${"more words ".repeat(60)}` }] },
+    { type: "idle", id: `msg_i${n}`, outcome: "succeeded", time: { created: 12 + n * 3 } },
+  ];
+  let transcript;
+  const pair = await conversationPair(t, [], home => {
+    // Kept as the bridge keeps it, its oldest row an older bridge's Codex reply.
+    const folder = path.join(home, "agents/sessions", "ses_far");
+    fs.rmSync(path.join(folder, "messages.json"));
+    transcript = path.join(folder, "messages-v1.sqlite");
+    const db = new DatabaseSync(transcript);
+    try {
+      db.exec(`CREATE TABLE message(position INTEGER PRIMARY KEY, id TEXT, body TEXT NOT NULL, insight TEXT, artifacts TEXT);
+        CREATE INDEX message_id ON message(id); PRAGMA user_version=1;`);
+      const add = db.prepare("INSERT INTO message(position, id, body) VALUES (?, ?, ?)");
+      db.exec("BEGIN");
+      add.run(0, kept.id, JSON.stringify(kept));
+      let position = 1;
+      for (let n = 0; n < turns; n++) for (const row of turn(n)) add.run(position++, row.id, JSON.stringify(row));
+      db.exec("COMMIT");
+      db.exec("PRAGMA journal_mode=WAL");
+    } finally { db.close(); }
+  });
+  const { read } = pair;
+  await until(async () => (await read("location")).json?.place === "agents", "Studio never heard of Lab's conversation.", 30000);
+  const began = performance.now();
+  const page = await read("messages?limit=100&order=desc");
+  t.diagnostic(`The newest page of ${rows} rows came in ${Math.round(performance.now() - began)} ms.`);
+  assert.equal(page.status, 200, page.text);
+  assert.equal(page.json.data.length, 100);
+  assert.equal(page.json.data[0].id, `msg_i${turns - 1}`);
+  assert.ok(page.json.cursor?.next, "there is a way back to the rows before it");
+  // Lab read nothing before that page to send it: its oldest row is as it was kept.
+  const oldest = () => {
+    const db = new DatabaseSync(transcript, { timeout: 10000 });
+    try { return JSON.parse(db.prepare("SELECT body FROM message WHERE position = 0").get().body); } finally { db.close(); }
+  };
+  assert.deepEqual(oldest(), kept);
+  // Scrolled back to it, it reads as a reply does now: the file it made shown.
+  const first = await read(`messages?limit=10&cursor=${encodeURIComponent("desc:msg_u0")}`);
+  assert.equal(first.status, 200, first.text);
+  assert.deepEqual(first.json.data.map(row => row.id), ["msg_kept"]);
+  assert.deepEqual(first.json.data[0].content.map(part => part.type === "text" ? part.text : `[${part.name} ${part.state.input.path}]`),
+    ["Made ", "[kuvo-browser_show_file /w/moon.pdf]", " for you."]);
 });
 
 test("a missing conversation chunk fails the reply and keeps the previous complete page", {
