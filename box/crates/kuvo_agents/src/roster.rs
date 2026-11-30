@@ -18,10 +18,17 @@ use std::{
 };
 use tokio::sync::Mutex;
 
+/// Display metadata from the same local sign-in check as its plan identity.
+pub struct PlanSignIn {
+    pub mark: String,
+    pub identity: String,
+    pub login: Option<String>,
+}
+
 pub trait Agent: Adoption {
     /// The current plan sign-in's fingerprint and its stable, maker-specific account identity.
     /// A read-only local check, never a credential refresh.
-    fn plan_sign_in(&self) -> BoxFuture<'_, Option<(String, String)>> {
+    fn plan_sign_in(&self) -> BoxFuture<'_, Option<PlanSignIn>> {
         Box::pin(async { None })
     }
 

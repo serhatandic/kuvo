@@ -257,11 +257,10 @@ impl Program {
     /// Its sign-in, as a fingerprint of who it is: the same through Claude Code's renewals, which
     /// Kuvo never sees, and nothing of the account in it. None when no one's signed in that way.
     pub async fn sign_in_mark(&self) -> Option<String> {
-        let (mark, _) = self.plan_sign_in().await?;
-        Some(mark)
+        Some(self.plan_sign_in().await?.mark)
     }
 
-    pub async fn plan_sign_in(&self) -> Option<(String, String)> {
+    pub async fn plan_sign_in(&self) -> Option<crate::roster::PlanSignIn> {
         let path = self.record_home()?.join(".claude.json");
         let stamp = tokio::fs::metadata(&path).await.ok()?;
         let stamp = (stamp.len(), stamp.modified().ok());
@@ -318,7 +317,11 @@ impl Program {
             if turned_away.is_some_and(|at| program.credentials_written() <= at) {
                 return None;
             }
-            Some(identity)
+            Some(crate::roster::PlanSignIn {
+                mark: identity.0,
+                identity: identity.1,
+                login: status.email,
+            })
         })
         .await
         .ok()
