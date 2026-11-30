@@ -166,11 +166,12 @@ pub async fn follow_limits(
             changed=changes.changed()=>{if changed.is_err(){break;}},
             changed=directory.changed()=>{if changed.is_err(){break;}},
             _=at_deadline(Timer::UsagePeerHeartbeat, deadline)=>{service.answer(limits::now());},
-            _=refreshes.recv()=>{
+            result=refreshes.recv()=>{
+                let Ok(manual)=result else {continue;};
                 let view=directory.view();
                 let scope=setup.config_receipt_scope().map(|(id,_)|id);
                 let now=limits::now();
-                for (id,rows) in service.peer_refresh_targets(now){
+                for (id,rows) in service.peer_refresh_targets_for(now, !manual){
                     if let Some(host)=view.roster.members.iter().find(|m|encode(&m.key)==id).and_then(|m|m.host()){
                         let mut snapshot=service.peer_snapshot(scope.clone(),now);
                         snapshot.refresh=rows;

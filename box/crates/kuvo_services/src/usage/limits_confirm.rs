@@ -352,6 +352,16 @@ impl Service {
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
         true
     }
+    pub fn needs_native_refresh(&self, provider: &str, now: u64) -> bool {
+        self.state
+            .lock()
+            .expect("limits lock")
+            .entries
+            .get(provider)
+            .is_some_and(|entry| {
+                !entry.no_allowance() && entry.trails.values().any(|t| !t.current.fresh(now))
+            })
+    }
     pub fn defer_passive_provider(&self, provider: &str, now: u64, every: u64) -> bool {
         let account = self
             .state

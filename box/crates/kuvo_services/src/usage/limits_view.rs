@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 const MINUTE: u64 = 60_000;
-const CURRENT: u64 = 30 * MINUTE;
+const CURRENT: u64 = crate::usage::readings::FRESH_WINDOW_MS;
 #[cfg(test)]
 #[path = "limits_view_tests.rs"]
 mod tests;
@@ -281,6 +281,9 @@ pub(super) fn display(entry: &Entry, members: &[Member], now: u64) -> Value {
     if !ended {
         for trail in ordered_trails(entry) {
             let w = &trail.current;
+            if w.aged_out(now) {
+                continue;
+            }
             let index = members
                 .iter()
                 .position(|m| {
@@ -351,8 +354,8 @@ pub(super) fn display(entry: &Entry, members: &[Member], now: u64) -> Value {
     let updated = meters
         .iter()
         .map(|m| m.read_at)
-        .chain(entry.facts.checked)
         .max()
+        .or(entry.facts.checked)
         .filter(|at| *at > 0);
     let computers = used_members
         .into_iter()
@@ -451,6 +454,12 @@ fn resets(row: &Value) -> Option<Resets> {
 pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize) -> Value {
     use crate::usage::readings::CardPrediction;
     let mut trails = ordered_trails(entry);
+    trails.retain(|t| !t.current.aged_out(now));
+    let newest = trails
+        .iter()
+        .map(|t| t.current.read)
+        .max()
+        .unwrap_or_default();
     trails.sort_by_key(|t| {
         (
             if t.current.model.as_deref().is_some_and(|s| !s.is_empty()) {
@@ -485,7 +494,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize) -> Val
             }
             let left = (1. - w.used).clamp(0., 1.);
             let percent = format!("{}% left", (left * 100.).round());
-            let (left, tone, words) = match trail.card_prediction(now) {
+            let (left, tone, mut words) = match trail.card_prediction(now) {
                 Some(CardPrediction::UsedUp) => {
                     danger = true;
                     (
@@ -552,6 +561,16 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize) -> Val
                     )
                 }
             };
+            if newest != w.read && now.saturating_sub(w.read) > CURRENT {
+                words.push(Word::sep());
+                words.push(Word::time(
+                    "as of ",
+                    w.read,
+                    "time",
+                    Some(WordTone::Muted),
+                    false,
+                ));
+            }
             lines.push(Line {
                 window: w.id.clone(),
                 title,
@@ -582,12 +601,6 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize) -> Val
     } else {
         Tone::Calm
     };
-    let newest = entry
-        .trails
-        .values()
-        .map(|t| t.current.read)
-        .max()
-        .unwrap_or_default();
     let as_of =
         (!lines.is_empty() && newest > 0 && now.saturating_sub(newest) > CURRENT).then(|| {
             vec![Word::time(
@@ -727,7 +740,10 @@ pub(super) fn named(rows: &mut [Value]) {
 /// another one joins its agent's circle, its name saying where), with a plan that hasn't ended,
 /// once there are numbers of it (never an empty ring).
 pub(super) fn railed(row: &Value) -> bool {
-    row["ended"] != true && row["windows"].as_array().is_some_and(|w| !w.is_empty())
+    row["ended"] != true
+        && row["windows"]
+            .as_array()
+            .is_some_and(|w| w.iter().any(|w| w["expired"] != true))
 }
 pub(super) fn rail_key(row: &Value) -> &str {
     row["agent"]
@@ -885,6 +901,7 @@ pub(super) fn merged_facts(members: &[Member]) -> crate::usage::plan_facts::Fact
         .flatten();
     Facts {
         plan,
+        no_allowance: order.iter().find_map(|m| m.entry.facts.no_allowance),
         balance,
         extras,
         checked,
