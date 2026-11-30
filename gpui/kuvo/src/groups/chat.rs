@@ -762,6 +762,22 @@ impl GroupChatView {
             .into_any_element()
     }
 
+    /// What the bot talking now (`name`) is doing: waiting on its own conversation you stopped,
+    /// still finishing something of its own (it answers after that), writing its reply, or
+    /// working on it.
+    pub fn talking_line(&self, name: &str) -> String {
+        let stopped = self.chat.speaking.as_ref().is_some_and(|bot| self.chat.stopped.contains(bot));
+        if stopped {
+            format!("Waiting: {name}’s conversation is stopped")
+        } else if self.chat.busy {
+            format!("{name} is busy · answers after its current task")
+        } else if matches!(self.chat.activity.last(), Some(Activity::Writing)) {
+            format!("{name} is writing…")
+        } else {
+            format!("{name} is working…")
+        }
+    }
+
     /// Who's talking now, and what they're doing (its last step), so a long turn doesn't look stuck.
     fn talking(&self, cx: &App) -> AnyElement {
         let c = &cx.theme().colors;
@@ -802,7 +818,7 @@ impl GroupChatView {
                     .items_center()
                     .gap(space::S2)
                     .child(face(bot, look.as_ref(), px(24.), cx))
-                    .child(div().debug_selector(|| "talking-name".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(if matches!(self.chat.activity.last(), Some(Activity::Writing)) { format!("{name} is writing…") } else { format!("{name} is working…") }))
+                    .child(div().debug_selector(|| "talking-name".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(self.talking_line(&name)))
                     .child(spinner("talking-spin", IconSize::Nav, c.text_faint)),
             )
             .children(lines.into_iter().map(|line| div().pl(px(INDENT)).truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(line)))
