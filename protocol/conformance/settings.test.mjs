@@ -438,7 +438,7 @@ test("a saved Auto session reads as Ask First without changing its saved mode", 
   const auto=await ask("PUT","kuvo/sessions/ses_oldAuto/approval",{approval:"auto"});
   assert.equal(auto.status,409,auto.text);
   if(process.platform==="win32") assert.deepEqual(auto.json,{message:"Coming soon on Windows.",reason:"windows"});
-  else assert.deepEqual(auto.json,{message:"Auto needs the sandbox, which isn't running on this computer.",reason:"sandbox"});
+  else assert.deepEqual(auto.json,{message:"Auto isn't available in this version.",reason:"sandbox"});
   assert.equal(kept(box,"ses_oldAuto").metadata.kuvo.approval,"auto","what it was saved with stays");
   const sandbox=await ask("GET","kuvo/sandbox");
   assert.equal(sandbox.status,200,sandbox.text);
