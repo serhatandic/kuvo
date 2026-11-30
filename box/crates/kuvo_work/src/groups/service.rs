@@ -3,7 +3,7 @@
 use super::{
     changes, named,
     runner::{self, Chat, Request},
-    seat::Port,
+    voice::Port,
     settings::Settings,
     store::{Store, group_id},
     view::{self, Member},
@@ -28,7 +28,7 @@ pub struct Groups(Arc<Inner>);
 struct Inner {
     home: PathBuf,
     store: Store,
-    seats: Arc<dyn Port>,
+    voices: Arc<dyn Port>,
     network: Option<super::peer::Network>,
     bots: Bots,
     peers: Reader,
@@ -41,7 +41,7 @@ struct Inner {
 impl Groups {
     pub fn open(
         home: &Path,
-        seats: Arc<dyn Port>,
+        voices: Arc<dyn Port>,
         bots: Bots,
         peers: Reader,
         notices: crate::notices::Notices,
@@ -56,7 +56,7 @@ impl Groups {
                     let chat = runner::start_notifying(
                         home.to_owned(),
                         kept,
-                        seats.clone(),
+                        voices.clone(),
                         settings_zone(home, &bots),
                         Some(changed.clone()),
                         Some(notices.clone()),
@@ -75,7 +75,7 @@ impl Groups {
         let service = Self(Arc::new(Inner {
             home: home.to_owned(),
             store,
-            seats,
+            voices,
             network,
             bots,
             peers,
@@ -316,7 +316,7 @@ impl Groups {
                 continue;
             };
             if let Ok(text) = super::memory::remember(&bot, &chats, &names, &clock) {
-                let _ = self.0.seats.remember(&member.id, text).await;
+                let _ = self.0.voices.remember(&member.id, text).await;
             }
         }
     }
@@ -371,7 +371,7 @@ impl Groups {
         let chat = runner::start_notifying(
             self.0.home.clone(),
             kept,
-            self.0.seats.clone(),
+            self.0.voices.clone(),
             zone,
             Some(self.0.changed.clone()),
             Some(self.0.notices.clone()),
@@ -436,7 +436,7 @@ impl Groups {
             let chat = runner::start_notifying(
                 self.0.home.clone(),
                 kept,
-                self.0.seats.clone(),
+                self.0.voices.clone(),
                 self.zone(),
                 Some(self.0.changed.clone()),
                 Some(self.0.notices.clone()),
@@ -450,7 +450,7 @@ impl Groups {
         Ok(())
     }
     /// Only the move driver's retired source calls this. A remote bot's
-    /// old-host recap is no longer authoritative; its seat is not touched.
+    /// old-host recap is no longer authoritative; its conversation is not touched.
     /// Keep the held source available if the forget could not be journaled.
     pub(super) async fn forget_old_peer_recaps(&self, id: &str) -> Result<(), changes::Error> {
         let chats = self.0.chats.write().await;
@@ -487,7 +487,7 @@ impl Groups {
         if empty {
             self.stop_follow();
         }
-        // This group was moved, not deleted. The seats and its bot's transcript
+        // This group was moved, not deleted. Its bots' conversations and transcript
         // files stay where they live; only their local recap is refreshed.
         self.refresh_memory(&members).await;
         Ok(())

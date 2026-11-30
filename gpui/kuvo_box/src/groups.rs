@@ -166,14 +166,16 @@ impl<'de> Deserialize<'de> for Activity {
 
 /// One chat as the box says it now: its latest messages (none: a line of its events whose
 /// messages are as they were, so the ones shown stay), who's talking and what they're doing,
-/// whether a discussion is under way or paused, and the bots whose part waits on their own
-/// conversation, stopped.
+/// whether a discussion is under way or paused, whether the bot talking still has something of
+/// its own to finish first, and the bots whose part waits on their own conversation, stopped.
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 pub struct Chat {
     #[serde(default)]
     pub messages: Option<Vec<GroupMessage>>,
     #[serde(default)]
     pub speaking: Option<String>,
+    #[serde(default)]
+    pub busy: bool,
     #[serde(default)]
     pub discussing: bool,
     #[serde(default)]
