@@ -29,8 +29,10 @@ pub fn prevent_idle_sleep(within: Duration) -> io::Result<ChildGroup> {
 
 pub fn suspended_time() -> Option<Duration> {
     // CLOCK_BOOTTIME includes suspended time; CLOCK_MONOTONIC excludes it.
-    let awake = super::clock(libc::CLOCK_MONOTONIC)?;
-    super::clock(libc::CLOCK_BOOTTIME)?.checked_sub(awake)
+    super::suspend_offset(
+        || super::clock(libc::CLOCK_MONOTONIC),
+        || super::clock(libc::CLOCK_BOOTTIME),
+    )
 }
 
 // The kernel's two clocks detect system suspend even without logind (e.g. WSL).

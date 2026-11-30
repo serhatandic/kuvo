@@ -28,6 +28,24 @@ fn clock(clock: libc::clockid_t) -> Option<Duration> {
         .then(|| Duration::new(at.tv_sec as u64, at.tv_nsec as u32))
 }
 
+/// Sample suspend time without mistaking a descheduled sampling thread for a
+/// sleeping computer. Awake time brackets the boot-clock read: if that pair
+/// took appreciable awake time, neither the estimate nor the next baseline may
+/// use it. The maximum sampling error is well below the resume threshold.
+fn suspend_offset(
+    mut awake: impl FnMut() -> Option<Duration>,
+    boot: impl FnOnce() -> Option<Duration>,
+) -> Option<Duration> {
+    let before = awake()?;
+    let boot = boot()?;
+    let after = awake()?;
+    let elapsed = after.checked_sub(before)?;
+    if elapsed > Duration::from_millis(5) {
+        return None;
+    }
+    Some(boot.saturating_sub(before + elapsed / 2))
+}
+
 const MAX_HOLD: Duration = Duration::from_secs(5 * 60);
 
 /// One idle-sleep hold per continuous episode of unsent work. A still nonempty
@@ -155,13 +173,13 @@ pub fn watch_resumes() -> watch::Receiver<u64> {
                     let slept = current.zip(clock).is_some_and(|(now, before)| {
                         now.saturating_sub(before) >= Duration::from_millis(100)
                     });
-                    clock = current;
+                    clock = current.or(clock);
                     slept
                 }
             };
             if woke {
-                clock = sys::suspended_time();
-                changed.send_modify(|generation| *generation += 1);
+                clock = sys::suspended_time().or(clock);
+                changed.send_modify(|generation| *generation = generation.wrapping_add(1));
             }
         }
     });
@@ -171,6 +189,21 @@ pub fn watch_resumes() -> watch::Receiver<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resume_clock_ignores_delayed_reads_but_counts_suspended_time() {
+        let sample = |before, boot, after| {
+            let mut awake = [before, after].into_iter().map(Duration::from_millis);
+            suspend_offset(|| awake.next(), || Some(Duration::from_millis(boot)))
+        };
+        assert_eq!(sample(100, 100, 100), Some(Duration::ZERO));
+        // More than 100ms passed between reading the clocks, but the computer
+        // kept running; do not announce a fake wake or replace the baseline.
+        assert_eq!(sample(100, 250, 251), None);
+        // While the computer slept, boot time moved but awake time did not.
+        assert_eq!(sample(100, 250, 100), Some(Duration::from_millis(150)));
+        assert_eq!(sample(100, 251, 102), Some(Duration::from_millis(150)));
+    }
 
     struct Fake(mpsc::Sender<&'static str>);
     impl Drop for Fake {
