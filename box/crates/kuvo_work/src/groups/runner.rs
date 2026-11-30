@@ -89,10 +89,6 @@ enum Command {
         generation: u64,
         progress: Progress,
     },
-    Started {
-        generation: u64,
-        heard: Option<String>,
-    },
     Held {
         task: String,
         ticket: u64,
@@ -111,10 +107,6 @@ enum Command {
     },
 }
 
-struct Remote {
-    heard: Option<String>,
-}
-
 struct Turn {
     generation: u64,
     bot: String,
@@ -122,7 +114,9 @@ struct Turn {
     wrap_up: bool,
     split: Option<String>,
     cancel: CancellationToken,
-    remote: Option<Remote>,
+    /// The chat's last message as the bot is told it: what it has heard once it reads it.
+    heard: Option<String>,
+    remote: bool,
 }
 
 struct Runner {
@@ -247,7 +241,6 @@ impl Runner {
                             let _ = answer.send(reply);
                             if done { break; }
                         }
-                        Command::Started {generation,heard} => self.started(generation,heard),
                         Command::RemoteState {generation,state}=>self.remote_state(generation,state),
                         Command::RemoteFinished {generation,result}=>self.remote_finished(generation,result).await,
                         Command::Progress {generation,progress} => self.progress(generation,progress),
@@ -690,6 +683,9 @@ impl Runner {
         if let Some(turn) = &self.turn {
             turn.cancel.cancel();
         }
+        if let Some(bot) = self.turn.as_ref().map(|turn| turn.bot.clone()) {
+            self.turn_ended(&bot);
+        }
         self.kept.record.turning = None;
         self.state.speaking = None;
         self.state.busy = false;
@@ -779,6 +775,7 @@ impl Runner {
             name: group.name.clone(),
             purpose: group.purpose.clone(),
             members: self.participants(),
+            lead: group.members.first().cloned(),
         }
     }
 
@@ -963,7 +960,8 @@ impl Runner {
             wrap_up,
             split,
             cancel: cancel.clone(),
-            remote: None,
+            heard,
+            remote: false,
         });
         self.state.speaking = Some(bot.clone());
         self.state.busy = false;
@@ -976,10 +974,6 @@ impl Runner {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
                 voices.tell(&bot, &prompt, told).await?;
-                commands
-                    .send(Command::Started { generation, heard })
-                    .await
-                    .map_err(|_| io::ErrorKind::Interrupted)?;
                 let events = commands.clone();
                 let watch = Watch::new(move |progress| {
                     let _ = events.try_send(Command::Progress {
@@ -1053,7 +1047,8 @@ impl Runner {
             wrap_up,
             split,
             cancel: cancel.clone(),
-            remote: Some(Remote { heard }),
+            heard,
+            remote: true,
         });
         self.state.speaking = Some(peer.id);
         self.state.busy = false;
@@ -1080,15 +1075,15 @@ impl Runner {
         else {
             return;
         };
-        let Some(remote) = &turn.remote else {
+        if !turn.remote {
             return;
-        };
+        }
         match state {
-            PeerState::Started if !turn.guest && turn.split.is_none() => {
-                let heard = remote.heard.clone();
-                self.started(generation, heard);
-            }
+            PeerState::Started => self.started(generation),
             PeerState::Busy { busy } => self.progress(generation, Progress::Busy(busy)),
+            PeerState::Stopped { stopped } => {
+                self.progress(generation, Progress::Stopped(stopped))
+            }
             PeerState::Activity { activity } => {
                 self.progress(generation, Progress::Activity(activity))
             }
@@ -1114,19 +1109,34 @@ impl Runner {
             return;
         }
         match progress {
-            Progress::Busy(busy) if busy != self.state.busy => {
-                self.state.busy = busy;
-                self.publish_activity();
+            Progress::Busy(busy) => {
+                if !busy {
+                    self.started(generation);
+                }
+                if busy != self.state.busy {
+                    self.state.busy = busy;
+                    self.publish_activity();
+                }
+            }
+            Progress::Stopped(stopped) => {
+                let Some(bot) = self.turn.as_ref().map(|turn| turn.bot.clone()) else {
+                    return;
+                };
+                self.state.stopped.retain(|id| id != &bot);
+                if stopped {
+                    self.state.stopped.push(bot);
+                }
+                self.publish();
             }
             Progress::Activity(shown) => {
                 self.state.activity = shown;
                 self.publish_activity();
             }
-            _ => (),
         }
     }
 
-    fn started(&mut self, generation: u64, heard: Option<String>) {
+    /// The bot speaking has the chat's message now: what it was told is what it has heard.
+    fn started(&mut self, generation: u64) {
         let Some(turn) = self
             .turn
             .as_mut()
@@ -1136,7 +1146,7 @@ impl Runner {
         };
 
         if !turn.guest && turn.split.is_none() {
-            if let Some(heard) = heard {
+            if let Some(heard) = turn.heard.take() {
                 let previous = self
                     .kept
                     .record
@@ -1178,6 +1188,7 @@ impl Runner {
         self.state.speaking = None;
         self.state.busy = false;
         self.state.activity.clear();
+        self.turn_ended(&turn.bot);
         let mut outcome = Outcome::Passed;
         match result {
             Ok(answer) if turn.split.is_some() => {
@@ -1297,6 +1308,19 @@ impl Runner {
         let _ = self.save();
         self.publish();
         self.next();
+    }
+
+    /// A turn's mark that its bot's conversation is stopped goes with it, unless the bot's work
+    /// here waits on that conversation too (its own follow keeps the mark).
+    fn turn_ended(&mut self, bot: &str) {
+        let working = self.kept.messages.iter().any(|message| {
+            message.tasks.iter().flatten().any(|task| {
+                task.bot == bot && task.state == super::store::TaskState::Working
+            })
+        });
+        if !working {
+            self.state.stopped.retain(|id| id != bot);
+        }
     }
 
     fn task(&self, wrap_up: &str, id: &str) -> Option<&super::store::Task> {
@@ -1694,7 +1718,8 @@ impl Runner {
             wrap_up: turning.wrap_up.unwrap_or(false),
             split: None,
             cancel: cancel.clone(),
-            remote: None,
+            heard: None,
+            remote: false,
         });
         let voices = self.voices.clone();
         self.publish();
@@ -1771,6 +1796,8 @@ mod tests {
         retired: std::sync::Mutex<Vec<String>>,
         hold: bool,
         busy_until: Option<Arc<tokio::sync::Notify>>,
+        /// Its conversation stopped by you while the message waits.
+        stopped: bool,
     }
 
     impl FixtureVoices {
@@ -1804,8 +1831,17 @@ mod tests {
         ) -> AgentCall<'a, rules::Said> {
             Box::pin(async move {
                 if let (Some(until), Some(watch)) = (&self.busy_until, &watch) {
+                    if self.stopped {
+                        watch.tell(Progress::Stopped(true));
+                    }
                     watch.tell(Progress::Busy(true));
                     until.notified().await;
+                    if self.stopped {
+                        watch.tell(Progress::Stopped(false));
+                    }
+                    watch.tell(Progress::Busy(false));
+                } else if let Some(watch) = &watch {
+                    // (It has the message at once.)
                     watch.tell(Progress::Busy(false));
                 }
                 if self.hold {
@@ -1985,6 +2021,40 @@ mod tests {
         })
         .await;
         assert_eq!(chat.snapshot().kept.messages[1].text, "We can do that.");
+        chat.ask(Request::Stop).await.unwrap();
+        chat.ask(Request::Delete).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_bot_whose_conversation_you_stopped_shows_stopped_and_hears_only_once_it_reads() {
+        let home = tempfile::tempdir().unwrap();
+        let kept = kept_fixture(home.path());
+        Store::new(home.path()).create(&kept).unwrap();
+        let until = Arc::new(tokio::sync::Notify::new());
+        let voices = Arc::new(FixtureVoices {
+            busy_until: Some(until.clone()),
+            stopped: true,
+            ..Default::default()
+        });
+        let chat = start(home.path().into(), kept, voices, TimeZone::UTC);
+        chat.ask(Request::Send {
+            text: "Anyone free?".into(),
+            named: None,
+        })
+        .await
+        .unwrap();
+        settled(&chat, |snapshot| snapshot.state.busy).await;
+        let snapshot = chat.snapshot();
+        assert_eq!(snapshot.state.stopped, ["bot_a"]);
+        assert!(
+            !snapshot.kept.record.group.heard.contains_key("bot_a"),
+            "not heard while it waits"
+        );
+        until.notify_one();
+        settled(&chat, |snapshot| snapshot.kept.messages.len() == 2).await;
+        let snapshot = chat.snapshot();
+        assert!(!snapshot.state.stopped.contains(&"bot_a".to_owned()));
+        assert_eq!(snapshot.kept.record.group.heard["bot_a"], snapshot.kept.messages[0].id);
         chat.ask(Request::Stop).await.unwrap();
         chat.ask(Request::Delete).await.unwrap();
     }

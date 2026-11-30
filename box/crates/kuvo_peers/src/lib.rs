@@ -32,3 +32,6 @@ pub mod work_rows;
 
 pub use parts::{SeatParts, seat_mails, usage_seat_mails, work_queue_mails};
 pub const WORK_QUEUE_SNAPSHOTS: &str = "work-queue.elsewhere";
+/// A computer whose bots answer group chats held elsewhere in their own conversations (earlier
+/// ones made each a separate seat).
+pub const GROUPS_OWN_TURNS: &str = "groups.own";

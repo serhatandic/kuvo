@@ -665,3 +665,59 @@ test("a bot busy with its own task shows busy in its group, and Stop takes the g
   assert.deepEqual(chat.messages.map(message=>message.text),["Is anyone free?"]);
   assert.equal((await ask("DELETE",route)).status,200);
 });
+
+// Seats from before are retired as each bot next speaks; a bot's own conversation never is, even
+// named as one.
+test("a bot's next turn retires its old seat but never its own conversation",{timeout:90000,skip:ownOnly},async t=>{
+  const {bench}=await import("./bench.mjs");
+  const {computer}=await bench(t,{agents:true});
+  const here=await computer("Seats");
+  await seedBot(here,"bot_ada","Ada");
+  await seedBot(here,"bot_ben","Ben");
+  const group="grp_oldseats",at=new Date().toISOString();
+  here.agents.seed("ses_oldseat",{directory:here.home,title:"Ben in Team",metadata:{kuvo:{seat:{group,bot:"bot_ben"}}}});
+  // (Ada's record names her own conversation as her seat: it must stay.)
+  write(path.join(here.home,"groups",group,"group.json"),JSON.stringify({kuvo:1,status:"active",group:{id:group,name:"Team",members:["bot_ada","bot_ben"],seats:{bot_ada:"ses_ada",bot_ben:"ses_oldseat"},agentSeats:["ses_ada","ses_oldseat"],heard:{},created:at}}));
+  write(path.join(here.home,"groups",group,"messages.json"),"[]");
+  here.agents.script("Still there",says("PASS"));
+  const resident=here.start(),record=await resident.ready();
+  const ask=(method,route,body)=>request(record,method,route,body,headers,30000);
+  const route="kuvo/groups/"+group;
+  await until(async()=>(await ask("GET",route)).status===200,()=>resident.log(),20000,300);
+  assert.equal((await ask("POST",route,{text:"Still there?"})).status,200);
+  await until(async()=>(await ask("GET",route)).json?.discussing===false,()=>resident.log(),30000,300);
+  const saved=id=>path.join(here.home,"agents/sessions",id,"session.json");
+  await until(()=>!fs.existsSync(saved("ses_oldseat")),()=>"The old seat stayed. "+resident.log(),20000,300);
+  assert.ok(fs.existsSync(saved("ses_ada")),"Ada's own conversation is kept");
+  const kept=readJSON(path.join(here.home,"groups",group,"group.json")).group;
+  assert.deepEqual(kept.seats,{});
+  assert.deepEqual(kept.agentSeats,[]);
+  const rows=await here.agents.rows(record,"ses_ada");
+  assert.ok(rows.some(row=>row.type==="user"&&row.text?.includes("Everything said in \"Team\" so far")),JSON.stringify(rows));
+});
+
+// A turn under way when Kuvo stopped is followed in the bot's own conversation as it starts again:
+// never asked a second time.
+test("a bot's group answer given while Kuvo was stopped is posted as it starts, not asked again",{timeout:90000,skip:ownOnly},async t=>{
+  const {bench}=await import("./bench.mjs");
+  const {computer}=await bench(t,{agents:true});
+  const here=await computer("Restart");
+  const group="grp_restarted",at=new Date().toISOString(),prompt="msg_groupturnkept";
+  await seedBot(here,"bot_ada","Ada",{messages:[
+    {type:"user",id:prompt,text:'[Group chat "Team", with the user, Ben and you. You lead it.]\n\nWhat now?',time:{created:1}},
+    {type:"assistant",id:"msg_groupanswerkept",content:[{type:"text",text:"We ship on Friday."}],time:{created:2,completed:3}},
+    {type:"idle",id:"msg_groupidlekept",outcome:"done",time:{created:4}},
+  ]});
+  await seedBot(here,"bot_ben","Ben");
+  write(path.join(here.home,"groups",group,"group.json"),JSON.stringify({kuvo:1,status:"active",talking:true,turning:{bot:"bot_ada",seat:"ses_ada",agents:true,prompt,sent:1},group:{id:group,name:"Team",members:["bot_ada","bot_ben"],seats:{},heard:{bot_ada:"gm_whatnow"},created:at}}));
+  write(path.join(here.home,"groups",group,"messages.json"),JSON.stringify([{kind:"message",id:"gm_whatnow",text:"What now?",time:at}]));
+  const resident=here.start(),record=await resident.ready();
+  const ask=(method,route,body)=>request(record,method,route,body,headers,30000);
+  const chat=await until(async()=>{
+    const chat=(await ask("GET","kuvo/groups/"+group)).json;
+    return chat?.messages?.length===2&&chat;
+  },()=>resident.log(),20000,300);
+  assert.deepEqual(chat.messages.map(message=>[message.author??null,message.text]),[[null,"What now?"],["bot_ada","We ship on Friday."]]);
+  assert.equal(readJSON(path.join(here.home,"groups",group,"group.json")).turning,undefined);
+  assert.equal(here.agents.prompts().length,0,"The answer was followed, not asked again.");
+});
