@@ -14,7 +14,7 @@ were not independently replayed (and records the remaining gaps).
 | `groups::settings`, `Bots::group_settings` | `areas/group-settings.ts`: the computer's words and held-back rules; the separate client clock |
 | `groups::discussion`, `groups::runner` | `groups/runner.ts`: per-chat discussion, passes, guests, limits, cancellation, work and meeting timers |
 | `groups::named` | `groups/named.ts` and `areas/mentions.ts`: name blocks and group-member-first suggestions |
-| `groups::seat` | `groups/seat.ts`: native agent conversations, separate from the bot's own, prompts and answers; read-only permissions; decline asks; work through the normal queue |
+| `groups::voice` | replaces `groups/seat.ts` (#5242): a group's message goes to the bot's own conversation, as a card titled with the group, and its answer there is posted; work through the same queue. No separate seats, read-only rules or declined asks |
 | `groups::peer`, `kuvo_peers::parts` | `groups/peer.ts`, `groups/post.ts`, `link/peers/seats.ts`: authenticated turn mail, multipart, deduplication and durable work, report, drop and memory letters |
 | `groups::memory`, `groups::news` | `runner.ts` recaps/transcripts, `notices/news.ts` group notice words |
 
@@ -39,6 +39,35 @@ were not independently replayed (and records the remaining gaps).
 | `groups-peers.test.ts` 650–721 | memory unit scenario and binary peer transcript/forget; monotonic memory and multipart code. Exact 1.5-second leading/trailing activity pace: `peer::activity_tests::a_busy_seat_sends_the_latest_activity_at_most_every_1500_ms`, and the reference's corresponding fake-clock test. Long/late memory mail not individually replayed. |
 | `bridge-tests/seats.test.js`, `mac-peers.test.js` 320, 395 | shared seat envelope/parts and real authenticated two-box relay; `parts::tests::durable_seat_mail_keeps_its_sender_and_letter_on_every_part`; separate split-bridge follow on reconnect obsolete. Long-duration give-up is listed below. |
 | Work Queue seat case 30, deleted bots' `run/bots-left.json`, group notices | binary group seat adds a queue item but does not start work; refuses send_message and start_session with the reference words. Native tool caller ownership check, bot deletion hook and `news::tests::news_opens_the_group`; interrupted bots-left cleanup has no separate fault-injection case. |
+
+## Bots answer in their own conversations (#5242, #5243)
+
+The reference made each bot a separate read-only seat per group, started from the model kept in
+`bot.json` and told only the bot's job and memory path. A seat knew nothing of what the bot had
+agreed or promised in its own chat, and a model kept from before (an OpenCode Copilot id) failed the
+turn while the chat showed another. The Rust box no longer makes seats:
+
+- A turn is a message to the bot's own conversation (`voice::Voices::tell`), framed with the
+  group's name, who's in it and how to answer (`rules::told`); its card shows the new lines. Its
+  answer is that turn's words (`Voices::follow`, reading only the rows after the message). One
+  context, one model: the conversation's own.
+- A bot busy with its own task answers after it; the chat says `busy` meanwhile, and Stop takes the
+  message back from its line. A message sent while a bot answers is heard on its next turn (no
+  steering into the bot's own turn).
+- A bot first told a chat (or that had a seat before) is told what was said, within 32 KB.
+- Seats from before are retired on each bot's next turn, from a group's delete or a member leaving,
+  and from an older owner's drop mail. `seats`, `seatBoxes` and `agentSeats` stay in the record for
+  earlier releases; a seat's saved turn is let go on restart.
+- Computers advertise `groups.own`; a bot on a computer without it sits out with "needs an update".
+  Turns from an older owner are still answered, in the bot's own conversation.
+- The frozen TypeScript box keeps seats: its seat-only cases are skipped on Rust, and the
+  own-conversation cases on the reference.
+
+Proof: `groups.test.mjs` on two computers, each failing on the earlier box: "a bot on another
+computer answers its group from its own conversation, with what only that conversation knows",
+"a bot whose kept model is gone answers its group on its conversation's model", "a bot busy with
+its own task shows busy in its group, and Stop takes the group's message back"; runner scenarios
+in `runner::tests`.
 
 ## Decisions
 

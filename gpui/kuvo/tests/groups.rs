@@ -173,6 +173,30 @@ fn a_reply_that_comes_in_shows_under_its_bots_name(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_bot_finishing_its_own_task_says_it_answers_after_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let chat = chat(&workspace, cx, "grp_launch");
+    let line = |cx: &mut VisualTestContext| chat.read_with(cx, |chat, _| chat.talking_line("Docs Keeper"));
+    assert_eq!(line(cx), "Docs Keeper is working…");
+    let follow = |cx: &mut VisualTestContext| {
+        chat.update(cx, |chat, cx| chat.take(kuvo_box::follow::Followed::Now(BoxClient::new(stand_in.clone()).group_chat("grp_launch").unwrap()), cx));
+        cx.run_until_parked();
+    };
+    stand_in.group_busy("grp_launch", "bot_docs", false);
+    follow(cx);
+    assert!(shown(cx, "talking"));
+    assert_eq!(line(cx), "Docs Keeper is busy · answers after its current task");
+    // Its own conversation stopped: it waits on that, as its work would.
+    stand_in.group_busy("grp_launch", "bot_docs", true);
+    follow(cx);
+    assert_eq!(line(cx), "Waiting: Docs Keeper’s conversation is stopped");
+    stand_in.group_says("grp_launch", "bot_docs", "Done with that: the notes are drafted.");
+    follow(cx);
+    assert!(!shown(cx, "talking"), "its turn ended");
+}
+
+#[gpui::test]
 fn new_group_is_made_by_the_box_and_opens(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
