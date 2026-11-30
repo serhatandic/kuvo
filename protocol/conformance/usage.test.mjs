@@ -3991,8 +3991,30 @@ test('Codex uses each account’s own folder and only ChatGPT sign-ins have plan
   const partial=await read(),held=byProvider(partial)['codex-cli@a1'];assert.equal(partial.refreshFailed,false);
   assert.equal(held.problem?.kind,'failed',JSON.stringify(held));assert.deepEqual(held.windows,rows['codex-cli@a1'].windows);assert.deepEqual(held.extras,rows['codex-cli@a1'].extras);
   assert.equal(byProvider(partial)['codex-cli'].problem,undefined);fs.unlinkSync(unavailable);
-  signIn(work,'new-member');limits(work,3,4,30,5);
-  const switched=byProvider(await read())['codex-cli@a1'];assert.equal(switched.identity,identity('new-member'));assert.equal(switched.windows.find(w=>w.id==='primary').used,.03);
+  // A demand refresh and the outside sign-in watcher both see this change.
+  // Keep the new app-server's reading in flight until the watcher has spoken.
+  const {feedOf}=await import('./agent-feed.mjs');
+  const feed=await feedOf(listener,undefined);
+  const previous=codex.heard().find(r=>r.env?.CODEX_HOME===work).pid;
+  write(path.join(work,'codex-limits-held'),'');
+  let switched;
+  try {
+    signIn(work,'new-member');limits(work,3,4,30,5);
+    const reading=read();
+    try {
+      await until(()=>{
+        const next=codex.heard().find(r=>r.env?.CODEX_HOME===work&&r.pid!==previous);
+        return next&&codex.heard().some(r=>r.pid===next.pid&&r.message?.method==='account/rateLimits/read');
+      },()=> 'The switched account did not start a new reader\n'+codex.log()+'\n'+JSON.stringify(codex.heard().slice(-12)));
+      await feed.next(e=>e.type==='kuvo.agent.account.changed'&&e.data.integrationID==='codex-cli@a1','the outside sign-in change');
+    } finally {
+      write(path.join(work,'codex-limits-release'),'');
+    }
+    switched=byProvider(await reading)['codex-cli@a1'];
+  } finally {
+    feed.close();
+  }
+  assert.equal(switched.identity,identity('new-member'),JSON.stringify(switched)+'\n'+codex.log());assert.equal(switched.windows.find(w=>w.id==='primary')?.used,.03,JSON.stringify(switched)+'\n'+codex.log()+'\n'+JSON.stringify(codex.heard().slice(-12)));
   fs.unlinkSync(path.join(work,'auth.json'));assert.ok(!byProvider(await get())['codex-cli@a1']);
 });
 

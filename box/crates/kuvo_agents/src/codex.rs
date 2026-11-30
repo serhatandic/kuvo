@@ -436,7 +436,7 @@ impl Agent for Codex {
     /// Its app-server keeps the sign-in it started with.
     fn sign_in_changed(&self) -> AdapterCall<'_, ()> {
         Box::pin(async {
-            self.shared.retire_server().await;
+            self.shared.reconcile_sign_in().await;
             Ok(())
         })
     }
