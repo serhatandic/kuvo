@@ -169,7 +169,7 @@ pub(super) fn overdue_reset_keeps_historical_meter_but_clears_the_sidebar_ring()
     assert_eq!(row["windows"][0]["used"], 0.0);
     assert_eq!(row["windows"][0]["expired"], true);
     assert_eq!(row["windows"][0]["title"], "Session");
-    assert_eq!(row["rings"]["short"]["used"], 0.0);
+    assert!(row["rings"].get("short").is_none());
 }
 
 #[test]
@@ -402,10 +402,7 @@ pub(super) fn rings_use_the_plan_pool_and_expiry_not_a_model_or_the_old_amount()
         vec![expired, long("seven_day", 0.75), searches],
         Facts::default(),
     );
-    assert_eq!(
-        row["rings"]["short"],
-        json!({"window":"five_hour","used":0.,"level":"calm"})
-    );
+    assert!(row["rings"].get("short").is_none());
     assert_eq!(row["bar"], "long");
     let windows = row["windows"].as_array().unwrap();
     for expired in windows.iter().filter(|w| w["expired"] == true) {
@@ -644,4 +641,21 @@ pub(super) fn an_agent_with_two_or_more_accounts_shares_one_ring_led_by_the_clos
     let unread = rail(&[railed_row("a", "Work", 0.1, false), railed_row("b", "Home", 0.5, true)]);
     assert_eq!(unread[0]["ring"], "b", "an account with no ring yet doesn't lead it");
     assert_eq!(unread[0]["strip"][0]["row"], "a");
+}
+
+#[test]
+fn a_reading_older_than_its_window_does_not_create_a_current_ring() {
+    let m = member(
+        "Studio",
+        vec![window(
+            "five",
+            300,
+            0.99,
+            NOW - 301 * MINUTE,
+            Some(NOW + MINUTE),
+        )],
+        Facts::default(),
+    );
+    let (_, row) = super::super::project(&m.entry, "fixture", "Studio", NOW);
+    assert!(row["rings"].as_object().unwrap().is_empty(), "{row}");
 }

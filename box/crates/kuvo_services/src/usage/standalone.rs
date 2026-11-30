@@ -5,7 +5,7 @@ use super::{
     engine_readers::{claims, date, fingerprint, grok, number, title, window},
     grok_native,
     limits::{Account, Provider, Service, now},
-    plan_facts::{Amount, Balance, Extra, Facts, Problem, ProblemKind, Unit},
+    plan_facts::{Amount, Balance, Extra, Facts, Problem, ProblemKind, Unit, free_plan},
     readings::Window,
 };
 use kuvo_agents::accounts::{Account as AgentAccount, Accounts, AgentKind};
@@ -584,7 +584,7 @@ impl Readers {
             }
             let result = match &source.credential {
                 Credential::Grok { home, api_key } => {
-                    if !explicit {
+                    if !explicit && !service.needs_native_refresh(&source.account.provider, at) {
                         continue;
                     }
                     match grok_native::read(home.clone(), self.isolated, *api_key).await {

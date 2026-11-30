@@ -2,10 +2,9 @@
 
 use crate::{
     foreground::Foreground,
-    inbox::InboxEvent,
     runtime::AdapterCall,
     session::{
-        ActiveTurn, EventEnvelope, ModelRef, Outcome, Prompt, Steer, SteerReceipt, TextKind,
+        ActiveTurn, EventEnvelope, ModelRef, Outcome, Prompt, Steer, SteerReceipt,
         Thread, TurnEvent, TurnInput, TurnResult,
     },
     session_runs::{AutoNext, AutoRun},
@@ -16,24 +15,19 @@ use std::{
     io::{self, ErrorKind},
     sync::Arc,
 };
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
-/// What a turn is doing now, told on its line in the engine's words as it changes (it reasons,
-/// writes words, calls a tool): what shows a conversation thinking.
+/// What a turn heard, kept for its facts (`turn_facts`). What it writes is told by its writer.
 pub(crate) struct Moments {
     session: String,
-    events: broadcast::Sender<InboxEvent>,
-    last: Option<&'static str>,
     facts: Option<crate::turn_facts::TurnFacts>,
 }
 
 impl Moments {
-    pub(crate) fn new(session: &str, events: broadcast::Sender<InboxEvent>) -> Self {
+    pub(crate) fn new(session: &str) -> Self {
         Self {
             session: session.to_owned(),
-            events,
-            last: None,
             facts: None,
         }
     }
@@ -41,32 +35,6 @@ impl Moments {
     fn heard(&mut self, event: &TurnEvent) {
         if let Some(facts) = &mut self.facts {
             facts.heard(event);
-        }
-        if let Some(call) = crate::session::FinishedTool::of(event) {
-            let _ = self.events.send(InboxEvent::ToolDone { session: self.session.clone(), call });
-        }
-        if let TurnEvent::Retrying(error) = event {
-            let _ = self.events.send(InboxEvent::Retrying { session: self.session.clone(), error: error.clone() });
-            self.last = None;
-            return;
-        }
-        let kind = match event {
-            TurnEvent::TextDelta {
-                kind: TextKind::Reasoning,
-                ..
-            } => "session.reasoning.started",
-            TurnEvent::TextDelta {
-                kind: TextKind::Text,
-                ..
-            } => "session.text.started",
-            TurnEvent::Tool { .. } => "session.tool.called",
-            _ => return,
-        };
-        if self.last.replace(kind) != Some(kind) {
-            let _ = self.events.send(InboxEvent::Moment {
-                session: self.session.clone(),
-                kind,
-            });
         }
     }
 }
@@ -388,7 +356,6 @@ async fn run<F, Fut>(
                     }
                     controls = next.controls(controls.number + 1, Some(auto));
                     publish.send_replace(State::Starting(controls.clone()));
-                    moments.last = None;
                     attempt = next;
                 }
                 AutoNext::End(result, notes) => {
@@ -474,7 +441,14 @@ where
     tokio::pin!(start);
     let mut started = false;
     loop {
+        let save_at = writer.save_at();
         tokio::select! {
+            // (What streamed is saved a moment after, at most.)
+            () = crate::subagent::save_after(save_at) => {
+                if let Err(error) = writer.save().await {
+                    return End::Unwritable(shared_error(&error));
+                }
+            }
             reply = &mut start, if !started => {
                 match reply {
                     Ok(turn) => {
@@ -533,35 +507,4 @@ async fn couldnt_start(
         eprintln!("Kuvo could not write a turn that failed to start: {unwritten}");
     }
     Err(Arc::new(error))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::session::{ToolOutput, ToolState};
-    use serde_json::json;
-
-    /// A tool call that finished is told once, in the engine's words, with its name, input and
-    /// what it gave back (what the outputs keep); one still running isn't.
-    #[test]
-    fn a_finished_tool_call_is_told_with_what_it_gave_back() {
-        let (events, mut heard) = broadcast::channel(16);
-        let mut moments = Moments::new("ses_a", events);
-        let tool = |state| TurnEvent::Tool { id: "c1".into(), name: "generate_image".into(), state, metadata: Default::default() };
-        moments.heard(&tool(ToolState::Running { input: json!({"prompt": "a hero"}) }));
-        moments.heard(&tool(ToolState::Completed {
-            input: json!({"prompt": "a hero"}),
-            content: vec![ToolOutput::File { uri: "file:///tmp/hero.png".into(), mime: "image/png".into(), name: Some("hero.png".into()) }],
-        }));
-        let told: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok()).map(|event| {
-            let (session, kind, data) = event.engine_words();
-            (session.to_owned(), kind, data)
-        }).filter(|(_, kind, _)| *kind == "session.tool.success").collect();
-        assert_eq!(told.len(), 1, "told once, when it finished");
-        let (session, _, data) = &told[0];
-        assert_eq!(session, "ses_a");
-        assert_eq!(data["name"], "generate_image");
-        assert_eq!(data["input"], json!({"prompt": "a hero"}));
-        assert_eq!(data["content"], json!([{"type": "file", "uri": "file:///tmp/hero.png", "mime": "image/png", "filename": "hero.png"}]));
-    }
 }

@@ -355,11 +355,20 @@ export async function finishReleaseHold(): Promise<void> {
 export const hexSHA256 = (data: Buffer): string => crypto.createHash("sha256").update(data).digest("hex");
 
 // `command` with `args`, in the box's folder, its environment the bridge's: its exit status and
-// output, within `timeout` ms.
+// output, within `timeout` ms (said in the output when it ran out).
 function ran(command: string, args: string[], env: Record<string, string> = {}, timeout = 120_000): { status: number | null; output: string } {
   const result = spawnSync(command, args, { cwd: K, env: { ...process.env, ...env }, encoding: "utf8", timeout });
-  return { status: result.status, output: `${result.stdout ?? ""}${result.stderr ?? ""}`.trim() };
+  const output = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim();
+  const late = (result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"
+    ? `It took longer than ${Math.round(timeout / 60_000)} minutes.` : "";
+  return { status: result.status, output: [output, late].filter(Boolean).join(" ") };
 }
+
+// The keeper's switch to a release: on the way to the Rust box it first copies the whole home
+// for going back (most of it while this box still answers), which takes as long as the home is
+// large. A limit for a keeper that never comes back, not one the copy runs into: cut short, the
+// copy starts over, and the computer would never switch.
+const SWITCH_MOST = 6 * 3600_000;
 
 
 export const UPDATING_ALREADY = "It's updating already.";
@@ -535,9 +544,10 @@ export async function update({ now = false, from, phase, expected, keys = UPDATE
       }
       await rememberCutTurns(K, !keepEngine);
       writeDurablePrivate(previousBin(K), previous + "\n", K);
-      const changed = ran("sh", [keeper, "stop", "--switch", target, keepEngine ? "keep" : "restart"], { HOME: selectedHome });
+      const changed = ran("sh", [keeper, "stop", "--switch", target, keepEngine ? "keep" : "restart"], { HOME: selectedHome }, SWITCH_MOST);
       if (activeBin(K) !== target) {
         fs.rmSync(previousBin(K), { force: true });
+        // (The keeper's own words say why; it started this release again.)
         throw new Error(changed.output || "Kuvo couldn’t stop its workers for the release.");
       }
       return { result: "updated", version: expected.version };
@@ -718,7 +728,8 @@ export async function update({ now = false, from, phase, expected, keys = UPDATE
   } catch (error) {
     const reason = String((error as Error | undefined)?.message ?? error).slice(0, 300);
     if (attempt) {
-      const fixable = /ENOSPC|EDQUOT|EACCES|EPERM|couldn.t stop its workers|isn.t room|download|answered|fetch|timed out|can.t be read/i.test(reason);
+      // (A switch that didn't happen left this release running: tried again, once it has waited.)
+      const fixable = phase === "activate" || /ENOSPC|EDQUOT|EACCES|EPERM|couldn.t stop its workers|isn.t room|download|answered|fetch|timed out|can.t be read/i.test(reason);
       try { recordCannot(attempt, reason, fixable); } catch {}
       appendUpdateEvent(attempt.version, phase ?? "prepare", reason, clock());
     }
