@@ -459,6 +459,7 @@ impl SessionStore {
         key: &str,
         mark: Value,
     ) -> io::Result<Option<Option<String>>> {
+        self.prepare(id).await;
         let (session, row, key) = (id.to_owned(), row.to_owned(), key.to_owned());
         let marked = self
             .mutate_existing_with(id, move |folder| {

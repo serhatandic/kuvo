@@ -84,6 +84,8 @@ pub struct Discussion {
     stage: Stage,
     round: Round,
     given: Option<Given>,
+    /// The last message from you whose names a round has read.
+    read_to: Option<String>,
 }
 
 impl Discussion {
@@ -99,6 +101,7 @@ impl Discussion {
             stage: Stage::Talking,
             round: Round::default(),
             given: None,
+            read_to: None,
         }
     }
 
@@ -179,16 +182,23 @@ impl Discussion {
             .collect();
         if !self.round.opened {
             self.round.opened = true;
-            // The message from you (or the meeting) that opened it names who goes first.
-            if let Some(opener) = all.iter().rev().find(|message| {
+            // What you wrote since a round last read it (in a new discussion, your latest message
+            // or the meeting) names who goes first.
+            let yours = |message: &Message| {
                 message.author.is_none() && matches!(message.kind, Kind::Message | Kind::Meeting)
-            }) {
-                self.read_names(opener, group, &members, bots);
+            };
+            let from = match self.read_to.as_ref() {
+                Some(id) => all.iter().position(|message| &message.id == id).map(|at| at + 1),
+                None => all.iter().rposition(yours),
+            };
+            for message in all[from.unwrap_or(all.len())..].iter().filter(|m| yours(m)) {
+                self.read_names(message, all, group, &members, bots);
+                self.read_to = Some(message.id.clone());
             }
         }
         for id in std::mem::take(&mut self.round.naming) {
             if let Some(message) = all.iter().find(|message| message.id == id) {
-                self.read_names(message, group, &members, bots);
+                self.read_names(message, all, group, &members, bots);
             }
         }
         let turn = self.turn(&members);
@@ -273,10 +283,12 @@ impl Discussion {
     }
 
     /// The bots `message` names: a member yet to speak goes first, one who has spoken is owed a
-    /// reply, and a bot outside the chat answers once as a guest.
+    /// reply, and a bot outside the chat answers once as a guest (not again where it has, after
+    /// Keep Going).
     fn read_names(
         &mut self,
         message: &Message,
+        all: &[Message],
         group: &Group,
         members: &[String],
         bots: &[(String, String)],
@@ -303,8 +315,15 @@ impl Discussion {
                 });
             }
         }
+        let after = all
+            .iter()
+            .position(|each| each.id == message.id)
+            .map_or(&[][..], |at| &all[at + 1..]);
         for bot in rules::guests(std::slice::from_ref(message), &group.members, bots) {
-            if self.guests.insert((message.id.clone(), bot.clone())) {
+            let answered = after
+                .iter()
+                .any(|each| each.author.as_deref() == Some(bot.as_str()));
+            if !answered && self.guests.insert((message.id.clone(), bot.clone())) {
                 self.round.owed.push_back(Owed {
                     bot,
                     guest_of: Some(message.id.clone()),
@@ -445,6 +464,39 @@ mod tests {
             discussion.next(&group, &messages, &bots),
             Next::Split { .. }
         ));
+    }
+
+    #[test]
+    fn every_message_you_send_while_a_bot_answers_is_read_for_names() {
+        let (group, bots) = (group(), bots());
+        let mut messages = vec![message("gm_a", None, "First")];
+        let mut discussion = Discussion::new(1, false, false);
+        assert_eq!(discussion.next(&group, &messages, &bots), turn("a"));
+        messages.push(message("gm_b", None, "&Cy, the logs? &Ben too."));
+        discussion.asked(2);
+        messages.push(message("gm_c", None, "Also disk space."));
+        discussion.asked(3);
+        discussion.answered(Outcome::Passed, None);
+        assert_eq!(
+            discussion.next(&group, &messages, &bots),
+            Next::Turn {
+                bot: "c".into(),
+                guest_of: Some("gm_b".into())
+            }
+        );
+        discussion.answered(Outcome::Passed, None);
+        assert_eq!(discussion.next(&group, &messages, &bots), turn("b"));
+    }
+
+    #[test]
+    fn keep_going_doesnt_ask_a_guest_that_answered_again() {
+        let (group, bots) = (group(), bots());
+        let messages = vec![
+            message("gm_a", None, "&Cy?"),
+            message("gm_b", Some("c"), "Here."),
+        ];
+        let mut discussion = Discussion::new(1, true, false);
+        assert_eq!(discussion.next(&group, &messages, &bots), turn("a"));
     }
 
     #[test]

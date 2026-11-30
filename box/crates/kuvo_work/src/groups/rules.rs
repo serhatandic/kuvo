@@ -760,7 +760,7 @@ pub fn told(me: &str, chat: &super::peer::Context, said: &str) -> String {
         "Your answer to this message is posted to the group as your message, so write it to the group: a few sentences, ",
         "plain and to the point, like a colleague in a team chat. Add something new: build on what others said instead of ",
         "repeating it, and disagree when you do. If you'd only agree or repeat, answer with just PASS. Each of you speaks ",
-        "once for each message from the user. Ask another bot with &Name (an ampersand, never @Name) only what it alone can ",
+        "once a round, and a round ends when everyone has. Ask another bot with &Name (an ampersand, never @Name) only what it alone can ",
         "answer: it replies once, and then the chat waits for the user. When what's left is the user's call (a go-ahead, a ",
         "yes or no, a time), say in a line what you need from the user and stop; don't hand it to another bot. Write to the ",
         "user as \"you\". Talk it through first: don't change files or start the work until the user says go. Then each of ",
