@@ -268,6 +268,48 @@ describe("Antigravity's turns", { skip }, () => {
     assertMatch(toolCalls(rows).find((tool) => (tool.tool ?? tool.name) === "read"), { state: { status: "completed" } });
   });
 
+  // (#5237: with no turn under way, a file it wrote through Kuvo was written unchecked, so in Ask
+  // First a write between turns was never asked. Between turns it goes by the last turn's rules,
+  // with no one to ask: what they'd ask about is refused, what they let go goes.)
+  for (const ask of [true, false]) test(`a file it writes through Kuvo between turns goes by the last turn's rules: ${ask ? "Ask First refuses it" : "Approve All writes it"}`, { timeout: 60000, skip: typescript && ask && "The reference writes it unchecked (#5237); the TypeScript box is frozen." }, async () => {
+    const gate = `between-write-${ask}`;
+    const session = pool[ask ? "ask" : "plain"][0];
+    const file = path.join(session.directory, "between.txt");
+    const { id } = await begin([words("Done."), { own: { until: gate, steps: [{ ask: ["fs/write_text_file", { path: file, content: "written between turns" }] }] } }], { ask });
+    await acp.idles(id);
+    const writes = () => acp.heard().filter((line) => line.asked?.method === "fs/write_text_file").length;
+    const before = writes();
+    acp.go(gate);
+    await until(() => writes() > before, "It never wrote between turns.");
+    const answer = await acp.answered("fs/write_text_file");
+    if (ask) {
+      assert.match(answer.error?.message ?? "", /settings don't allow this/, JSON.stringify(answer));
+      assert.equal(fs.existsSync(file), false, "It was written.");
+    } else {
+      assert.deepEqual(answer.result, {}, JSON.stringify(answer));
+      assert.equal(fs.readFileSync(file, "utf8"), "written between turns");
+    }
+  });
+
+  // (The same for a file it has Kuvo read between turns: one outside its project was read whatever
+  // your rules said, which ask about it even in Approve All. One in its project is still read.)
+  for (const ask of [true, false]) test(`a file it reads through Kuvo between turns goes by the last turn's rules: ${ask ? "Ask First refuses one outside its project" : "Approve All reads one in its project"}`, { timeout: 60000, skip: typescript && ask && "The reference reads it unchecked (#5237); the TypeScript box is frozen." }, async () => {
+    const gate = `between-read-${ask}`;
+    const session = pool[ask ? "ask" : "plain"][0];
+    // (Beside Kuvo's own folder, not in it: that one's never read, whatever your settings.)
+    const file = ask ? path.join(path.dirname(acp.home), "outside.txt") : path.join(session.directory, "notes.txt");
+    if (ask) write(file, "not the project's\n");
+    const { id } = await begin([words("Done."), { own: { until: gate, steps: [{ ask: ["fs/read_text_file", { path: file }] }] } }], { ask });
+    await acp.idles(id);
+    const reads = () => acp.heard().filter((line) => line.asked?.method === "fs/read_text_file").length;
+    const before = reads();
+    acp.go(gate);
+    await until(() => reads() > before, "It never read between turns.");
+    const answer = await acp.answered("fs/read_text_file");
+    if (ask) assert.match(answer.error?.message ?? "", /settings don't allow this/, JSON.stringify(answer));
+    else assert.deepEqual(answer.result, { content: "line one\nline two\n" }, JSON.stringify(answer));
+  });
+
   test("its whole answer saying its plan's limit is reached ends the turn on that model's limit", { timeout: 60000 }, async () => {
     const { id } = await begin([words("Usage Limit Reached. You have reached your current quota for this period. Your limit will reset in 6 days, 19 hours.")]);
     const rows = await acp.idles(id);

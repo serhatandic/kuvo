@@ -95,7 +95,9 @@ cases that need several coincidences.
   real `~/.kuvo-code`: `box/test/safety.ts` and `bridge-tests/test-safety.js` refuse it and refuse your
   real coding agents.
 - Stop every process you start, by its PID; remove your folders (`removeAtEnd` in the bridge tests).
-  Test boxes die with their run (`box/test/preload.ts`).
+  Test boxes die with their run (`box/test/preload.ts`), and so does whatever a conformance case or a
+  script starts through `protocol/conformance/adapter.mjs` (`launch`, `isolatedEnv`, `scratch`), even
+  when it's killed with -9: start yours through those helpers, or with `tied(env)`.
 - A flaky test is a bug: fix the cause, never retry it.
 
 ## 9. Every agent
