@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Bots › New Group scrolls when its bots run past the window, so the last bots and Create Group can be reached.
 - A conversation on another of your computers says that computer isn't answering as soon as it stops, and stops saying so once it's back, while you have it open.
 - Giving an agent an item from the vault after the item was deleted, or with the vault locked, says so, instead of "Answer reject."
 - Settings › Browser › Offer Again works on a computer updated to the new Kuvo: the site stayed listed with an error.
