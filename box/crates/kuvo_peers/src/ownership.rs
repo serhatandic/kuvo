@@ -188,7 +188,7 @@ pub enum Error {
     TooLarge,
     #[error("The other computer didn’t answer in time.")]
     Timeout,
-    #[error("The other computer isn’t on the relay now.")]
+    #[error("The other computer isn’t reachable.")]
     Unreachable,
     #[error("The other computer needs the update before it can take this.")]
     NeedsUpdate,
@@ -726,6 +726,9 @@ fn status(status: u16) -> bool {
 
 /// The relay saying the request couldn't reach that computer: no answer is coming, so it fails at
 /// once rather than when its wait runs out, and its sender can try again as soon as it's back.
+/// (Another mail of this computer's to it, sent while it was gone, can say so just after it's
+/// back: then a request that did arrive fails too, and its sender's next try, which the owner
+/// takes once by its operation, gets the answer.)
 fn undelivered(event: &RelayEvent, to: kuvo_wire::keys::Address) -> Result<(), Error> {
     match event {
         RelayEvent::Unreachable(address) | RelayEvent::Gone { address, replaced: false }
