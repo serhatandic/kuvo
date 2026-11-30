@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Usage accounts have separate circles when there are just two, and their tabs use account names instead of computer names. Refreshing Codex usage after switching accounts no longer loses the new reading when Kuvo notices the sign-in change.
+
 - An agent's finished thinking shows as Thought and stops spinning, and finished steps stop spinning, in earlier conversations too: they kept spinning long after the turn ended.
 - A message you send to a bot or session on another of your computers goes as soon as that computer is back after a moment out of reach, instead of seconds later, and no longer holds up your messages to your other computers meanwhile.
 - A question a session asks its bot wakes the bot, also after the bot stopped that session once and set it going again: it no longer waits unseen until the bot looks.

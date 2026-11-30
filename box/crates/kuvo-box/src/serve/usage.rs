@@ -16,8 +16,7 @@ use std::sync::Arc;
 fn account_of(
     entry: &kuvo_agents::roster::Entry,
     provider: &Provider,
-    sign_in: String,
-    raw_identity: String,
+    sign_in: kuvo_agents::roster::PlanSignIn,
 ) -> Account {
     let service = match provider.kind {
         AgentKind::Claude => limits::Provider::Claude,
@@ -33,9 +32,10 @@ fn account_of(
         service,
         account: Some(provider.account.clone()),
         label: entry.account.label.clone(),
-        identity: Some(Account::identity_of(&raw_identity)),
-        notice_card: Account::notice_card_of(&raw_identity),
-        sign_in,
+        identity: Some(Account::identity_of(&sign_in.identity)),
+        notice_card: Account::notice_card_of(&sign_in.identity),
+        login: sign_in.login,
+        sign_in: sign_in.mark,
     }
 }
 
@@ -43,8 +43,8 @@ pub async fn confirm(service: &Service, agents: &ResidentAgents) {
     let roster = agents.roster();
     let mut accounts = vec![];
     for entry in roster.all() {
-        if let Some((mark, identity)) = entry.agent.plan_sign_in().await {
-            accounts.push(account_of(entry, &entry.account.provider(), mark, identity));
+        if let Some(sign_in) = entry.agent.plan_sign_in().await {
+            accounts.push(account_of(entry, &entry.account.provider(), sign_in));
         }
     }
     service.confirm_accounts(&accounts, limits::now());
@@ -152,13 +152,13 @@ pub async fn refresh(
                 && service.needs_native_refresh(&provider.to_string(), started);
         match entry.agent.read_plan_limits(read_now).await {
             Ok(Some(reading)) => {
-                let Some((mark, identity)) = entry.agent.plan_sign_in().await else {
+                let Some(sign_in) = entry.agent.plan_sign_in().await else {
                     continue;
                 };
-                if reading.reading.sign_in.as_deref() != Some(&mark) {
+                if reading.reading.sign_in.as_deref() != Some(&sign_in.mark) {
                     continue;
                 }
-                let account = account_of(entry, &provider, mark, identity);
+                let account = account_of(entry, &provider, sign_in);
                 let at = limits::now();
                 let facts = direct_facts(&reading, at, provider.kind);
                 let only_resets = reading.only_resets;
@@ -445,13 +445,13 @@ impl Turns {
                 let Some(entry) = roster.find(&provider) else {
                     continue;
                 };
-                let Some((current_mark, raw_identity)) = entry.agent.plan_sign_in().await else {
+                let Some(current) = entry.agent.plan_sign_in().await else {
                     continue;
                 };
-                if &current_mark != sign_in {
+                if &current.mark != sign_in {
                     continue;
                 }
-                let account = account_of(entry, &provider, current_mark, raw_identity);
+                let account = account_of(entry, &provider, current);
                 let windows = windows(reading, at, Source::Turn);
                 let service = service.clone();
                 match tokio::task::spawn_blocking(move || service.observe(account, windows, at))
@@ -542,7 +542,12 @@ impl ResetPort {
         let provider = Provider::parse(&account.provider).ok_or(Outcome::NoReset)?;
         let roster = agents.roster();
         let entry = roster.find(&provider).ok_or(Outcome::NotNow)?;
-        let (_, raw) = entry.agent.plan_sign_in().await.ok_or(Outcome::NotNow)?;
+        let raw = entry
+            .agent
+            .plan_sign_in()
+            .await
+            .ok_or(Outcome::NotNow)?
+            .identity;
         if account.identity.as_ref() != Some(&Account::identity_of(&raw)) {
             return Err(Outcome::NoReset);
         }

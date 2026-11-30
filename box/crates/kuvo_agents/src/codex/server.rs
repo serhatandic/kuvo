@@ -171,6 +171,11 @@ struct Slot {
     release_at: Option<Instant>,
 }
 
+pub(super) enum RetireFor {
+    SignIn,
+    Program,
+}
+
 pub(super) struct Shared {
     pub program: Program,
     slot: Mutex<Slot>,
@@ -852,11 +857,27 @@ impl Shared {
     /// Its program or its sign-in changed: the active app-server, on the old one, is retired so new
     /// turns start on the new one at once while running turns finish undisturbed, and idle ones
     /// stop immediately.
-    pub async fn retire_server(&self) {
+    pub async fn retire_server(&self, reason: RetireFor) {
         self.account.forget_models();
         let starting = self.starting.lock().await;
+        // The file watcher can arrive after an explicit request has already started the server
+        // for the new sign-in. Judge its identity under the same lock as server selection; a
+        // delayed notification must not retire that replacement. An unknown identity (API key
+        // or sign-out) still retires as before, as does a program update.
+        let identity = match reason {
+            RetireFor::SignIn => self.program.identity().await,
+            RetireFor::Program => None,
+        };
         {
             let mut slot = self.slot.lock().await;
+            if let Some(identity) = identity.as_ref()
+                && slot
+                    .server
+                    .as_ref()
+                    .is_some_and(|server| lock(&server.signed_in_as).as_ref() == Some(identity))
+            {
+                return;
+            }
             slot.outdated = None;
             if let Some(server) = slot.server.take() {
                 slot.stops += 1;
