@@ -5,7 +5,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 use std::{path::PathBuf, sync::atomic::AtomicBool, time::Duration};
 
-use super::programs::RECORD;
+use super::programs::{RECORD, SIGNED};
 
 impl Destination {
     pub(super) async fn native(mut self, job: &Job, host: &str) -> Result<Self, String> {
@@ -51,8 +51,14 @@ if ((Test-Path -LiteralPath (Join-Path $K 'run/setup-card.json')) -or
     pub(super) async fn install_native(&self, job: &Job, programs: Programs) -> Result<(), String> {
         for (name, path) in &programs.files {
             // The release record goes beside bin, as in its pack: `install --startup` names the
-            // installation by it.
-            let there = if *name == RECORD { "../box.json" } else { name };
+            // installation by it; its signed record beside it, which its first release keeps.
+            let there = if *name == RECORD {
+                "../box.json"
+            } else if *name == SIGNED {
+                "../boxes.json"
+            } else {
+                name
+            };
             self.copy_native(job, path.clone(), there).await?;
         }
         Ok(())

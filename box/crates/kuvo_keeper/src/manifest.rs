@@ -292,6 +292,18 @@ fn valid_engine(name: &str) -> bool {
 }
 
 // The envelope is encoded like Node's Buffer: either alphabet, optional padding.
+/// The version a signed record names, before its signature is checked (each reader checks it):
+/// enough to tell a record of another release from this one's. None: it isn't one.
+pub fn claimed_version(envelope: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Envelope {
+        manifest: String,
+    }
+    let envelope: Envelope = serde_json::from_slice(envelope).ok()?;
+    let manifest: Value = serde_json::from_slice(&decode_base64(&envelope.manifest)).ok()?;
+    manifest["version"].as_str().map(str::to_owned)
+}
+
 fn decode_base64(text: &str) -> Vec<u8> {
     let mut clean: Vec<_> = text
         .bytes()

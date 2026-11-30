@@ -46,6 +46,9 @@ pub struct Highlight {
     /// One of the app's icons, by name, where the release gave one.
     #[serde(default)]
     pub icon: Option<String>,
+    /// The heading it's listed under (none from a box before groups, or a release without them).
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 impl BoxClient {

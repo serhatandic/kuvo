@@ -236,7 +236,7 @@ test("the activity card shows what's live and Outputs until you choose, and keep
   const card = shown.json.groups.find(g => g.id === "activity-card");
   assert.deepEqual(card.rows.map(r => [r.id,r.kind,r.value]),[
     ["activity-context","switch",true],["activity-wake-ups","switch",true],["activity-outputs","switch",true],
-    ["activity-sessions","switch",true],["activity-subagents","switch",true],["activity-side-chats","switch",false],
+    ["activity-pictures","switch",true],["activity-sessions","switch",true],["activity-subagents","switch",true],["activity-side-chats","switch",false],
     ["activity-processes","switch",true],
   ]);
   const side = row(shown.json,"activity-side-chats");

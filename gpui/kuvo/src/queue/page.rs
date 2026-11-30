@@ -24,9 +24,12 @@ use crate::areas::look_tint;
 use crate::bots::dim;
 use crate::time;
 
-/// A lane band's height, and a row's: one each, folded or open.
+/// A lane band's height, and a row's highlight: one each, folded or open.
 const BAND: f32 = 40.;
 const ROW: f32 = 40.;
+/// The gap above each band and each row: a row's highlight sits inset by it, as far from the band
+/// or row above as from the one below.
+const GAP: gpui::Pixels = space::S1;
 
 /// A priority mark's place: the first column; what it draws (dashes or bars) is 12 wide, inset 2.
 const MARK: f32 = 16.;
@@ -41,10 +44,13 @@ struct Tree {
     more: bool,
 }
 
-/// What names an item (`#243`, `website#318`): one width on every row, so statuses and titles
-/// start at the same place (less in a narrow window).
+/// What names an item (`#243`, `website#318`): one width on every row, the widest number's, so
+/// each sits right by its status and statuses and titles start at the same place; never wider than
+/// this (less in a narrow window), a longer name ending in "…".
 const NUMBER: f32 = 96.;
 const NUMBER_NARROW: f32 = 64.;
+/// A link mark before an issue's own name, and its gap.
+const LINK_MARK: f32 = 16. + 4.;
 
 /// Where a row's first column starts, and how much further in a sub-item's does: its parent's
 /// line runs down from under the parent's first column and turns in just before the sub-item's.
@@ -83,10 +89,12 @@ fn icon_trigger(id: &str, icon: IconName, cx: &App) -> gpui::Stateful<gpui::Div>
 /// in a column of one width on every row (a long name ends in "…" and shows whole on hover).
 fn label(item: &Item, width: f32, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
-    let column = div().flex_none().w(px(width)).flex().items_center().overflow_hidden();
+    // (Set to the right: each sits right by its status, the column's room before the shorter ones.)
+    let column = div().flex_none().w(px(width)).flex().items_center().justify_end().overflow_hidden();
     let Some(words) = item.label() else { return column.into_any_element() };
     let gone = item.seen.as_ref().is_some_and(|seen| seen.gone);
     let (full, selector) = (words.clone(), format!("item-{}-number", item.id));
+    let words_selector = format!("{selector}-words");
     column
         .id(SharedString::from(selector.clone()))
         .debug_selector(move || selector)
@@ -94,7 +102,7 @@ fn label(item: &Item, width: f32, cx: &App) -> AnyElement {
         .text_ui(TypeSize::Caption)
         .text_color(c.text_faint)
         .when(item.source.is_some(), |d| d.child(div().flex_none().child(Icon::new(IconName::Link).color(c.text_faint))).when(gone, |d| d.opacity(0.5)))
-        .child(div().min_w_0().truncate().child(words))
+        .child(div().debug_selector(move || words_selector).min_w_0().truncate().child(words))
         .tooltip(move |_, cx| Tooltip::new(full.clone()).build(cx))
         .into_any_element()
 }
@@ -115,11 +123,37 @@ fn bar(value: f64, width: Option<f32>, cx: &App) -> AnyElement {
 }
 
 impl QueueView {
+    /// How wide the widest number among the rows is drawn (its link mark too), in the numbers' type.
+    fn widest_number(&self, window: &Window, cx: &App) -> f32 {
+        let size = TypeSize::Caption.size();
+        let font = gpui::font(kuvo_ui::theme::UI_FONT);
+        let color = cx.theme().colors.text_faint;
+        let widths = self.rows.iter().filter_map(|row| match row {
+            Row::Item { item, .. } => item.label().map(|words| (words, item.source.is_some())),
+            _ => None,
+        });
+        widths.map(|(words, link)| {
+            let run = gpui::TextRun { len: words.len(), font: font.clone(), color, background_color: None, underline: None, strikethrough: None };
+            let width = f32::from(window.text_system().shape_line(words.into(), size, &[run], None).width);
+            // (A hair more: the shaped width is the glyphs', and a column exactly that wide may end it in "…".)
+            width.ceil() + 1. + if link { LINK_MARK } else { 0. }
+        }).fold(0., f32::max)
+    }
+
+    /// Whether item `id` is drawn hovered for a shot.
+    fn hovered_shot(&self, _id: &str) -> bool {
+        #[cfg(feature = "shots")]
+        return self.hovered_for_shot.as_deref() == Some(_id);
+        #[cfg(not(feature = "shots"))]
+        false
+    }
+
     fn row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let Some(row) = self.rows.get(ix).cloned() else { return div().into_any_element() };
-        // (A thin gap above each lane's band but the first, the same folded or open.)
-        let gap = ix > 0 && matches!(row, Row::Group { .. });
+        // (A thin gap above each lane's band but the first, the same folded or open, and above
+        // each item: a row's highlight sits inset by it.)
+        let gap = (ix > 0 && matches!(row, Row::Group { .. })) || matches!(row, Row::Item { .. });
         let body: AnyElement = match row {
             Row::Group { key, name, count, folded, add } => self.lane_band(key, name, count, folded, add, cx),
             Row::Item { item, depth, deleted, busy } => {
@@ -145,7 +179,7 @@ impl QueueView {
             Row::End => div().h(space::S10).into_any_element(),
         };
         // (Bands and rows run the list's whole width.)
-        div().w_full().px(space::S6).when(gap, |d| d.pt(space::S1)).child(body).into_any_element()
+        div().w_full().px(space::S6).when(gap, |d| d.pt(GAP)).child(body).into_any_element()
     }
 
     /// A lane's band: the full width, faintly tinted, the same folded or open (so nothing above it
@@ -282,7 +316,8 @@ impl QueueView {
         let tree_line = (depth > 0).then(|| {
             // (A mark's bars reach 5.5 below its row's middle: the line meets them there, a hair
             // under the dashes.)
-            let top = if tree.first { -(mid - px(5.)) } else { px(0.) };
+            // (Across the gap above it too.)
+            let top = if tree.first { -(mid - px(5.)) - GAP } else { -GAP };
             let selector = format!("item-{id}-tree");
             div().debug_selector(move || selector).absolute().left(x).top(top).w(lead + px(MARK_INSET) - space::S1 - x).h(mid - top)
                 .border_l_1().border_b_1().border_color(c.border).when(!tree.more, |d| d.rounded_bl(px(4.)))
@@ -305,11 +340,12 @@ impl QueueView {
             .rounded(radius::NAV)
             .cursor_pointer()
             .hover(|s| s.bg(c.hover))
+            .when(self.hovered_shot(&id), |d| d.bg(c.hover))
             .on_click(cx.listener(move |this, _, _, cx| this.act(open.clone(), cx)))
             .children(tree_line)
             .children(tree_on)
             .child(priority)
-            .child(label(&item, if narrow { NUMBER_NARROW } else { NUMBER }, cx))
+            .child(label(&item, self.number_width.min(if narrow { NUMBER_NARROW } else { NUMBER }), cx))
             .child(mark)
             .child(
                 div().flex_1().min_w_0().flex().items_center().gap(space::S2)
@@ -964,6 +1000,7 @@ impl Render for QueueView {
             window.focus(&focus, cx);
         }
         self.viewport = window.viewport_size();
+        self.number_width = self.widest_number(window, cx);
         // Which of an item's two fields has the keyboard: where it goes back to after a menu.
         for field in [&self.title, &self.body].into_iter().filter(|_| self.sheet.is_some()) {
             let focus = gpui::Focusable::focus_handle(field.read(cx), cx);
