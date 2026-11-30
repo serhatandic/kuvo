@@ -275,7 +275,9 @@ impl Projection {
     ) -> Option<Value> {
         let index = self.current.take()?;
         let step = &mut self.steps[index];
-        step.completed = Some(saved_time(self.prior.get(&step.id), "completed"));
+        let completed = saved_time(self.prior.get(&step.id), "completed");
+        step.completed = Some(completed);
+        step.close_thinking(completed);
         step.usage = usage;
         step.finish = finish;
         step.error = error;
@@ -298,12 +300,14 @@ impl Projection {
             text.push_str(delta);
             *streamed = time;
         } else {
+            step.close_thinking(time);
             step.parts.push(Part::Text {
                 kind,
                 block,
                 text: delta.into(),
                 created: time,
                 streamed: time,
+                completed: None,
             });
         }
         step.render(&self.agent)
@@ -327,6 +331,7 @@ impl Projection {
         }
         let index = self.step();
         let step = &mut self.steps[index];
+        step.close_thinking(now());
         self.calls.insert(id.clone(), (index, step.parts.len()));
         step.parts.push(Part::Tool {
             body: tool(&id, &name, state, metadata, now(), None),
@@ -843,6 +848,20 @@ struct Step {
 }
 
 impl Step {
+    /// Thinking is over once anything follows it in its step, or the step ends.
+    fn close_thinking(&mut self, at: u64) {
+        for part in &mut self.parts {
+            if let Part::Text {
+                kind: TextKind::Reasoning,
+                completed: completed @ None,
+                ..
+            } = part
+            {
+                *completed = Some(at);
+            }
+        }
+    }
+
     fn render(&self, agent: &str) -> Value {
         let mut body = json!({
             "type":"assistant", "id":self.id, "agent":agent, "model":model(&self.model),
@@ -877,6 +896,8 @@ enum Part {
         text: String,
         created: u64,
         streamed: u64,
+        /// When thinking ended (`None` for words, and for thinking still under way).
+        completed: Option<u64>,
     },
     Tool {
         body: Value,
@@ -891,11 +912,18 @@ impl Part {
                 text,
                 created,
                 streamed,
+                completed,
                 ..
-            } => json!({
-                "type":match kind { TextKind::Text => "text", TextKind::Reasoning => "reasoning" },
-                "text":text, "time":{"created":created,"streamed":streamed}
-            }),
+            } => {
+                let mut part = json!({
+                    "type":match kind { TextKind::Text => "text", TextKind::Reasoning => "reasoning" },
+                    "text":text, "time":{"created":created,"streamed":streamed}
+                });
+                if let Some(completed) = completed {
+                    part["time"]["completed"] = json!(completed);
+                }
+                part
+            }
             Self::Tool { body } => body.clone(),
         }
     }
@@ -1043,12 +1071,9 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn the_plan_limits_a_turn_hears_go_to_the_ring_for_its_account_and_write_nothing() {
-        let home = tempfile::tempdir().unwrap();
-        let store = SessionStore::new(home.path().to_owned());
-        let input = TurnInput {
-            id: "turn_limits".into(),
+    fn input(id: &str) -> TurnInput {
+        TurnInput {
+            id: id.into(),
             kind: TurnKind::AgentStarted,
             model: ModelRef {
                 provider: "claude-code@a1".into(),
@@ -1060,7 +1085,79 @@ mod tests {
             plan: false,
             auto: false,
             start_cancel: Default::default(),
+        }
+    }
+
+    /// #5166: thinking is over once anything follows it in its step, or its step ends, for every
+    /// agent's way of telling it (keyed blocks or not); words never get an end of their own.
+    #[tokio::test]
+    async fn thinking_ends_as_the_next_part_starts_or_its_step_ends_and_words_never_do() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path().to_owned());
+        let mut projection = Projection::start(
+            store,
+            "ses_thinking".into(),
+            "build".into(),
+            &input("turn_thinking"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let think = |block: Option<&str>, delta: &str| TurnEvent::TextDelta {
+            kind: TextKind::Reasoning,
+            block: block.map(str::to_owned),
+            delta: delta.into(),
         };
+        let say = |delta: &str| TurnEvent::TextDelta {
+            kind: TextKind::Text,
+            block: None,
+            delta: delta.into(),
+        };
+        let ended = |step: &Value, at: usize| !step["content"][at]["time"]["completed"].is_null();
+        let last = |rows: Vec<Value>| rows.into_iter().last().unwrap();
+        // Unkeyed (ACP agents, Cursor): still thinking while it streams, done once its words start.
+        projection.rows(&TurnEvent::StepStarted { model: None });
+        let step = last(projection.rows(&think(None, "Weighing")));
+        assert!(
+            !ended(&step, 0),
+            "thinking that's still streaming is under way"
+        );
+        let step = last(projection.rows(&think(None, " it.")));
+        assert!(!ended(&step, 0));
+        let step = last(projection.rows(&say("The answer.")));
+        assert!(ended(&step, 0), "{step}");
+        assert!(!ended(&step, 1), "words have no end of their own: {step}");
+        // Keyed (Claude Code, Codex, OpenCode), a tool after it: done as the tool starts.
+        let step = last(projection.rows(&think(Some("m:2"), "Now the wake-up.")));
+        assert!(!ended(&step, 2));
+        let tool = TurnEvent::Tool {
+            id: "call_1".into(),
+            name: "shell".into(),
+            state: ToolState::Running {
+                input: json!({ "command": "date" }),
+            },
+            metadata: Map::new(),
+        };
+        let step = last(projection.rows(&tool));
+        assert!(ended(&step, 2), "{step}");
+        // Thinking last in its step: done as the step ends.
+        projection.rows(&TurnEvent::StepStarted { model: None });
+        let step = last(projection.rows(&think(Some("n:0"), "Last thought.")));
+        assert!(!ended(&step, 0));
+        let step = last(projection.rows(&TurnEvent::StepEnded {
+            usage: None,
+            finish: Some("stop".into()),
+            error: None,
+        }));
+        assert!(ended(&step, 0), "{step}");
+    }
+
+    #[tokio::test]
+    async fn the_plan_limits_a_turn_hears_go_to_the_ring_for_its_account_and_write_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path().to_owned());
+        let input = input("turn_limits");
         let ring = Arc::new(Ring::default());
         let mut projection = Projection::start(
             store,
