@@ -475,6 +475,32 @@ impl Watcher {
         false
     }
 
+    /// Whether what a stopped session asks now went with its stop: asked in the turn the stop
+    /// ended, or in one begun since without anyone asking (what it left running ending, the box's
+    /// own word). One set going since asks anew, and isn't stopped any more, though no turn of it
+    /// has ended since to say so (11-29: a session's question to its bot sat unseen all night).
+    /// One whose turn can't be read is told rather than lost: an ask comes only from a turn
+    /// under way, and a stop ends that turn.
+    fn ask_went_with_stop(&self, session: &str, last: Option<&LastReply>) -> bool {
+        let Some(stopped) = self.kept().stopped().get(session).and_then(Value::as_u64) else {
+            return false;
+        };
+        let Some(began) = last.map(|last| &last.began) else {
+            return false;
+        };
+        if matches!(began.kind, BeganBy::Left | BeganBy::Word) {
+            return true;
+        }
+        match began.at {
+            Some(at) if at <= stopped => true,
+            Some(_) => {
+                self.kept().forget_stopped(session);
+                false
+            }
+            None => false,
+        }
+    }
+
     async fn session(engine: &BotEngine, id: &str) -> Option<Value> {
         let read = engine.session_data(id).await;
         read.ok().filter(|session| session["id"].is_string())
@@ -522,9 +548,7 @@ impl Watcher {
         let session_id = session["id"].as_str().unwrap_or_default().to_owned();
         let (starter, wakes) = (started_by(&session).map(str::to_owned), wakes_of(&session));
         let stopped = self.kept().stopped().contains_key(&session_id);
-        // (A turn starting is the surer word: the message that set it going is said delivered
-        // before its turn is under way.)
-        if kind == "session.inbox.delivered" || kind == "session.execution.started" {
+        if kind == "session.inbox.delivered" {
             return self
                 .written_to(&engine, &session, starter.is_some(), stopped)
                 .await;
@@ -589,12 +613,10 @@ impl Watcher {
                     .await
             }
             _ => {
-                // From one stopped or put away, nothing: what it asks went with its stop. One set
-                // going since asks anew, though no turn of it has ended since to say so (11-29: a
-                // session's question to its bot sat unseen all night that way).
+                // From one stopped or put away, nothing: what it asks went with its stop.
                 if is_archived(&session)
                     || stopped
-                        && self.stays_stopped(
+                        && self.ask_went_with_stop(
                             &session_id,
                             turns::last_reply(&engine, &session_id).await.as_ref(),
                         )
@@ -628,9 +650,8 @@ impl Watcher {
     }
 
     /// Something written to a session of someone's that was stopped or put away, in its
-    /// conversation by now, or a turn of it starting. What it left running ending stops there, as
-    /// that began no turn anyone wanted; anything else goes on, and a stopped one is no longer
-    /// stopped.
+    /// conversation by now. What it left running ending stops there, as that began no turn anyone
+    /// wanted; anything else goes on, and a stopped one is no longer stopped.
     async fn written_to(&self, engine: &BotEngine, session: &Value, started: bool, stopped: bool) {
         if !started || (!stopped && !is_archived(session)) {
             return;
