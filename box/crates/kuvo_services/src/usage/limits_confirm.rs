@@ -167,8 +167,14 @@ impl Service {
         for account in accounts {
             if let Some(entry) = state.entries.get_mut(&account.provider)
                 && entry.account.account.is_none()
-                && entry.account.sign_in != account.sign_in
             {
+                if entry.account.login != account.login {
+                    entry.account.login = account.login.clone();
+                    changed = true;
+                }
+                if entry.account.sign_in == account.sign_in {
+                    continue;
+                }
                 entry.account.sign_in = account.sign_in.clone();
                 // A renewal of the same maker identity makes an expired
                 // sign-in eligible again, not a new usage window.

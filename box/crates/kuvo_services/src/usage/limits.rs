@@ -140,6 +140,9 @@ pub struct Account {
     pub service: Provider,
     pub account: Option<String>,
     pub label: Option<String>,
+    // A display-only login from the current local sign-in. Not stored or sent to peers.
+    #[serde(skip)]
+    pub login: Option<String>,
     // Identity is a domain-separated hash of the maker's account id, not the credential.
     pub identity: Option<String>,
     pub sign_in: String,

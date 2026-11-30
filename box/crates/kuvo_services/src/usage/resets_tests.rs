@@ -86,6 +86,7 @@ mod admission_tests {
             label: None,
             identity: Some("0123456789abcdef".into()),
             sign_in: "fixture".into(),
+            login: None,
             notice_card: None,
         };
         let row = account.row("fixture-local");

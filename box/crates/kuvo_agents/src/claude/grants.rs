@@ -316,7 +316,7 @@ impl Reader {
         if !same_account(identity, &format!("anthropic:{account}|{org}")) {
             return ResetOutcome::NoReset;
         }
-        let current = program.plan_sign_in().await.map(|(_, who)| who);
+        let current = program.plan_sign_in().await.map(|sign_in| sign_in.identity);
         if !current
             .as_deref()
             .is_some_and(|who| same_account(who, identity))

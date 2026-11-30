@@ -204,14 +204,8 @@ impl Agent for Codex {
         Box::pin(generate::answer(self.shared.clone(), prompt, model))
     }
 
-    fn plan_sign_in(&self) -> BoxFuture<'_, Option<(String, String)>> {
-        Box::pin(async {
-            let credentials = self.shared.program.credentials().await?;
-            let mark = program::fingerprint(&credentials.token);
-            let identity =
-                program::chatgpt_identity(&credentials.token, credentials.account.as_deref())?;
-            Some((mark, identity))
-        })
+    fn plan_sign_in(&self) -> BoxFuture<'_, Option<crate::roster::PlanSignIn>> {
+        Box::pin(self.shared.program.plan_sign_in())
     }
 
     fn read_plan_limits(
@@ -219,7 +213,7 @@ impl Agent for Codex {
         explicit: bool,
     ) -> AdapterCall<'_, Option<crate::session::DirectPlanReading>> {
         Box::pin(async move {
-            let Some((_, identity)) = self.plan_sign_in().await else {
+            let Some((_, identity)) = self.shared.program.plan_proof().await else {
                 return Ok(None);
             };
             let answer: io::Result<Option<Value>> = async {
@@ -256,7 +250,7 @@ impl Agent for Codex {
             if matches!(&answer, Ok(None)) {
                 return Ok(None);
             }
-            let Some((mark, current)) = self.plan_sign_in().await else {
+            let Some((mark, current)) = self.shared.program.plan_proof().await else {
                 return Ok(None);
             };
             if current != identity {
@@ -386,7 +380,9 @@ impl Agent for Codex {
                 .and_then(|id| id.split('/').next());
             if expected != Some(maker.as_str())
                 || self
-                    .plan_sign_in()
+                    .shared
+                    .program
+                    .plan_proof()
                     .await
                     .is_none_or(|(_, raw)| raw != identity)
             {
@@ -436,7 +432,7 @@ impl Agent for Codex {
     /// Its app-server keeps the sign-in it started with.
     fn sign_in_changed(&self) -> AdapterCall<'_, ()> {
         Box::pin(async {
-            self.shared.retire_server().await;
+            self.shared.reconcile_sign_in().await;
             Ok(())
         })
     }

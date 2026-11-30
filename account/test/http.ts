@@ -56,9 +56,9 @@ export class MailCatcher implements Mailer {
     if (!code) throw new Error(`no sign-in code was sent to ${address}`);
     return code;
   }
-  /** The confirmation link in the newest waitlist mail to `address`. */
+  /** The confirmation link in the newest waitlist or release list mail to `address`. */
   confirmLinkFor(address: string): URL {
-    const mail = this.to(address).findLast((m) => m.subject.startsWith("Confirm your place"));
+    const mail = this.to(address).findLast((m) => m.subject.startsWith("Confirm "));
     const link = mail?.text.match(/https?:\/\/\S+/)?.[0];
     if (!link) throw new Error(`no confirmation link was sent to ${address}`);
     return new URL(link);

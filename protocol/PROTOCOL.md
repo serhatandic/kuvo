@@ -811,8 +811,12 @@ What a client must know that the routes don't say.
   one row from any box: the latest reading wins for each window, a `problem` shows only when every
   box has one, and a peer unheard for 25 minutes is `away`. One computer reads each account; another
   takes over once its next read is two minutes overdue. The box supplies `level` (`calm`, `near`,
-  `over`) and the words; a client sets no threshold. A reset is spent once, journalled first under
-  the maker's request id.
+  `over`) and the words; a client sets no threshold. `rail` has one item per account up to two of
+  an agent, then one shared item. `card.name` names the account, independently of the computer
+  suffixes in row titles. `rows[].card.stale: true` accompanies `asOf`
+  when all shown window readings are more than 30 minutes old. `card.lines[].stale: true` marks
+  an individual old reading, even on a card with another current window. The flags are absent
+  otherwise (and on older boxes). A reset is spent once, journalled first under the maker's request id.
 - **Usage.** A client takes a service's totals from one box, never adding boxes together. The box
   that read a limit decides its notice. Usage settings are shared in one setup, each part changed
   whole, the newest (`{v, by}`) winning.

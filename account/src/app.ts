@@ -18,6 +18,16 @@ import { ApiError } from "./errors.ts";
 import { checkBoatAlarms, endPause, openPause } from "./pauses.ts";
 import { parseBilling, parsePlanId, type Billing, type PlanId } from "./plans.ts";
 import { pruneRateCounters, spend } from "./rate-limits.ts";
+import {
+  RELEASE_LISTS,
+  confirmReleaseList,
+  isReleaseToken,
+  joinReleaseList,
+  parseReleaseList,
+  pruneReleaseLists,
+  releaseListOfToken,
+  type ReleaseList,
+} from "./release-lists.ts";
 import { availability, expireHolds, overview, releaseHold, setCapacity } from "./sales.ts";
 import { authenticate, listSessions, revokeSession, type Signedin } from "./sessions.ts";
 import { checkIdempotencyKey, normalizeEmail, pruneSignIn, startSignIn, verifySignIn } from "./signin.ts";
@@ -25,6 +35,9 @@ import { endFlag, pruneSpikeData } from "./spikes.ts";
 import { confirmWaitlist, joinWaitlist, leaveWaitlist, pruneWaitlist } from "./waitlist.ts";
 
 type Body = Record<string, unknown>;
+
+/** The one route the website's pages call from the browser (the waitlist form). */
+const WEBSITE_PATH = "/v1/waitlist";
 
 class Ctx {
   readonly deps: Deps;
@@ -123,6 +136,10 @@ function plan(value: unknown): PlanId {
   return parsePlanId(value) ?? invalid();
 }
 
+function releaseList(value: unknown): ReleaseList {
+  return parseReleaseList(value) ?? invalid();
+}
+
 function billing(value: unknown): Billing {
   return parseBilling(value) ?? invalid();
 }
@@ -189,22 +206,29 @@ export function createService(deps: Deps): Service {
     );
   });
 
-  // Joining needs an email: the session's own (already proven), or one typed on the website, which
-  // passes the human check and then confirms by mail.
+  // Joins the sandbox waitlist (`plan`) or a release list (`list`: launch, windows, linux), never
+  // both. Joining needs an email: the session's own (already proven), or one typed on the website,
+  // which passes the human check and then confirms by mail.
   route("POST", "/v1/waitlist", async (c) => {
     const input = await c.body();
+    if (input.list !== undefined && input.plan !== undefined) invalid();
+    const join = async (address: string, proven: boolean) => {
+      if (input.list !== undefined) await joinReleaseList(deps, address, releaseList(input.list), proven);
+      else await joinWaitlist(deps, address, plan(input.plan), proven);
+    };
     const who = c.header("authorization") ? c.signedIn() : null;
     if (who) {
-      await joinWaitlist(deps, who.email, plan(input.plan), true);
+      await join(who.email, true);
       return json({ joined: true, confirmed: true }, 202);
     }
     const ip = c.ip();
     spend(deps, "waitlist_join_ip", ip);
     const address = email(input.email);
-    const wanted = plan(input.plan);
+    if (input.list !== undefined) releaseList(input.list);
+    else plan(input.plan);
     if (!(await deps.humanCheck.verify(optionalText(input.turnstileToken, 4096), ip))) throw new ApiError("human_check_failed");
-    // The same answer whether or not the address was on the list already: the mail confirms it.
-    await joinWaitlist(deps, address, wanted, false);
+    // The same answer whether or not the address was on the list already: the mail says which.
+    await join(address, false);
     return json({ joined: true, confirmed: false }, 202);
   });
 
@@ -212,22 +236,31 @@ export function createService(deps: Deps): Service {
   // follows links doesn't confirm for the person.
   route("GET", "/v1/waitlist/confirm", (c) => {
     const token = c.url.searchParams.get("token") ?? "";
+    const asked = isReleaseToken(token)
+      ? `a mail when ${RELEASE_LISTS[releaseListOfToken(deps, token) ?? "launch"]} is out`
+      : "a mail when a Kuvo sandbox is available";
     return html(
       `<form method="post" action="/v1/waitlist/confirm"><input type="hidden" name="token" value="${escapeHtml(token)}">` +
-        `<p>Confirm you'd like a mail when a Kuvo sandbox is available.</p><button type="submit">Confirm</button></form>`,
+        `<p>Confirm you'd like ${asked}.</p><button type="submit">Confirm</button></form>`,
     );
   });
 
   route("POST", "/v1/waitlist/confirm", async (c) => {
     const form = (c.header("content-type") ?? "").startsWith("application/x-www-form-urlencoded");
-    const token = form ? (await c.request.formData()).get("token") : (await c.body()).token;
+    const raw = form ? (await c.request.formData()).get("token") : (await c.body()).token;
+    let thanks: string;
     try {
-      await confirmWaitlist(deps, text(token, 200));
+      const token = text(raw, 200);
+      if (isReleaseToken(token)) thanks = `We'll mail you once, when ${RELEASE_LISTS[confirmReleaseList(deps, token)]} is out.`;
+      else {
+        await confirmWaitlist(deps, token);
+        thanks = "We'll mail you when there's room.";
+      }
     } catch (error) {
       if (form && error instanceof ApiError) return html("<p>That link has already been used or has expired.</p>", error.status);
       throw error;
     }
-    return form ? html("<p>Thanks: you're on the list. We'll mail you when there's room.</p>") : json({ confirmed: true });
+    return form ? html(`<p>Thanks: you're on the list. ${thanks}</p>`) : json({ confirmed: true });
   });
 
   // Creem's webhooks: the raw body, so its signature can be checked.
@@ -334,19 +367,41 @@ export function createService(deps: Deps): Service {
     return pathMatched ? "wrong_method" : null;
   }
 
+  async function answer(request: Request, url: URL, clientIp: string | null): Promise<Response> {
+    try {
+      const found = match(request.method, url.pathname.split("/").filter(Boolean));
+      if (found === null) return json({ error: "not_found" }, 404);
+      if (found === "wrong_method") return json({ error: "method_not_allowed" }, 405);
+      return await found.route.handler(new Ctx(deps, request, url, found.params, clientIp));
+    } catch (error) {
+      if (error instanceof ApiError) return error.toResponse();
+      console.error(`${request.method} ${url.pathname} failed`, error);
+      return json({ error: "internal" }, 500);
+    }
+  }
+
   return {
     async handle(request, clientIp) {
       const url = new URL(request.url);
-      try {
-        const found = match(request.method, url.pathname.split("/").filter(Boolean));
-        if (found === null) return json({ error: "not_found" }, 404);
-        if (found === "wrong_method") return json({ error: "method_not_allowed" }, 405);
-        return await found.route.handler(new Ctx(deps, request, url, found.params, clientIp));
-      } catch (error) {
-        if (error instanceof ApiError) return error.toResponse();
-        console.error(`${request.method} ${url.pathname} failed`, error);
-        return json({ error: "internal" }, 500);
+      if (url.pathname !== WEBSITE_PATH) return answer(request, url, clientIp);
+      // The website's form posts here from kuvo.run (CORS): its origins, and only this route.
+      const origin = request.headers.get("origin");
+      const allowed = origin !== null && deps.config.websiteOrigins.has(origin);
+      const headers = new Headers({ vary: "Origin" });
+      if (allowed) headers.set("access-control-allow-origin", origin);
+      if (request.method === "OPTIONS") {
+        if (allowed) {
+          headers.set("access-control-allow-methods", "POST");
+          headers.set("access-control-allow-headers", "content-type");
+          headers.set("access-control-max-age", "7200");
+        }
+        return new Response(null, { status: 204, headers });
       }
+      if (allowed) headers.set("access-control-expose-headers", "retry-after");
+      const response = await answer(request, url, clientIp);
+      const merged = new Headers(response.headers);
+      headers.forEach((value, name) => merged.set(name, value));
+      return new Response(response.body, { status: response.status, headers: merged });
     },
 
     async everyMinute() {
@@ -356,6 +411,7 @@ export function createService(deps: Deps): Service {
       pruneRateCounters(deps);
       pruneSignIn(deps);
       pruneWaitlist(deps);
+      pruneReleaseLists(deps);
       pruneSpikeData(deps);
     },
   };
