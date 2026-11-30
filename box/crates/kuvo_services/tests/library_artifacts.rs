@@ -1065,3 +1065,24 @@ async fn a_coding_agents_finished_calls_are_its_outputs() {
     names.sort();
     assert_eq!(names, ["before.png", "hero.png", "notes.md", "report.pdf"]);
 }
+
+// A file an old Codex reply made (an older bridge kept its directive as words) is shown in the
+// Library as one a reply makes now: read as the reply reads now, wherever its saved words are read,
+// not only once the reply was saved again.
+#[tokio::test]
+async fn a_file_an_older_codex_reply_made_counts_as_shown() {
+    let temp = tempfile::tempdir().unwrap();
+    let sessions = temp.path().join("agents/sessions");
+    let folder = sessions.join("ses_cited");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("session.json"), br#"{"id":"ses_cited","location":{"directory":"/w"}}"#).unwrap();
+    let store = kuvo_agents::session_store::SessionStore::new(sessions.clone());
+    let reply = serde_json::json!({"id": "msg_kept", "type": "assistant", "time": {"created": 1_000, "completed": 2_000},
+        "model": {"providerID": "codex-cli", "id": "gpt"},
+        "content": [{"type": "text", "text": "Made :codex-file-citation{path=\"output/moon.pdf\" purpose=\"output\"} for you."}]});
+    assert!(store.write_messages("ses_cited", vec![reply]).await.unwrap());
+
+    let (shown, _) = kuvo_services::artifacts::prepare::citation_update(&sessions, &HashMap::new());
+    let shown: Vec<_> = shown.into_iter().map(|cited| (cited.path, cited.at_ms)).collect();
+    assert_eq!(shown, [("/w/output/moon.pdf".to_owned(), 2_000)]);
+}
