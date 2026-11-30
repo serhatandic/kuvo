@@ -2,7 +2,7 @@
 //! settings", Agents): a fixed page the real box answered (`agents.json`, made by its own code for a
 //! Mac's box beside the app, with sample agents and Claude Code's), the checks its forms answered,
 //! and what's sent kept for tests. No agent logic is copied here: a switch flips its row, Delete takes
-//! its row out, Import marks it imported, and a form's values are kept as they're sent.
+//! its row out, Import takes its row out, and a form's values are kept as they're sent.
 
 use serde_json::{Value, json};
 
@@ -115,16 +115,15 @@ impl Settings {
                         });
                     }
                     "import" => {
-                        each_row(&mut self.agent_settings.page, &mut |each| {
-                            if each["id"] == json!(row) {
-                                each["kind"] = json!("status");
-                                each["value"] = json!("Imported");
-                                if let Some(fields) = each.as_object_mut() {
-                                    fields.remove("actions");
+                        // (One imported is among your agents: it leaves the card, and the card goes with its last.)
+                        if let Some(groups) = self.agent_settings.page["groups"].as_array_mut() {
+                            for group in groups.iter_mut() {
+                                if let Some(rows) = group["rows"].as_array_mut() {
+                                    rows.retain(|each| each["id"] != json!(row));
                                 }
-                                changed(each);
                             }
-                        });
+                            groups.retain(|group| group["id"] != json!("claude-code") || group["rows"].as_array().is_some_and(|rows| !rows.is_empty()));
+                        }
                     }
                     _ => {}
                 }

@@ -37,7 +37,7 @@ use serde_json::Value;
 use crate::areas::Reading;
 use crate::updates::Updates;
 
-pub use rows::{Act, At, Block, Control, Leading, Meter, Notice, Push, Row, Tone, UpdateAct};
+pub use rows::{Act, At, Block, Control, Leading, Levels, Meter, Notice, Push, Row, Tone, UpdateAct, keyboard};
 use form::{FormEvent, FormSheet};
 
 /// How soon a section the box says is waiting on its coding agents' restart is read again.
@@ -55,7 +55,8 @@ pub(crate) fn not_confirmed() -> kuvo_box::Error {
 use sign_in::SignIn;
 
 /// The widest a page's cards grow.
-const PAGE_WIDTH: f32 = 720.;
+/// The width of a page's column (Marketplace's Your Servers heads its own with it).
+pub const PAGE_WIDTH: f32 = 720.;
 
 
 /// A place picked in Settings (`record`: by a click, so back and forward go to it), or by the
@@ -67,6 +68,12 @@ pub struct Pick {
 
 /// Add a Machine… was picked under your computers: the window goes to the Computers area's.
 pub struct AddMachine;
+
+/// Marketplace › Apps › Your Servers was asked for, for the computer shown (its key; none: the
+/// window's).
+pub struct OpenMarketplace {
+    pub computer: Option<String>,
+}
 
 /// The key of one of your own settings' sections.
 pub fn yours_key(id: &str) -> String {
@@ -216,9 +223,6 @@ pub struct SettingsView {
     focus_confirm: bool,
     /// The app's updater, and how it stood when last drawn (Updates).
     updates: Option<(Entity<Updates>, crate::updates::Facts)>,
-    /// Check for Updates for Kuvo on your computers (Updates), and its task while it's asked.
-    computers_check: rows::ComputersCheck,
-    computers_check_task: Option<Task<()>>,
     /// The editors on this Mac General offers (read as Settings opens).
     editors: Vec<crate::yours::editors::Editor>,
     shortcuts: Vec<shortcuts::Shortcut>,
@@ -250,6 +254,9 @@ pub struct SettingsView {
     /// Where its sidebar's sections are scrolled: kept while it's hidden.
     sections_scroll: gpui::ScrollHandle,
     _subscriptions: Vec<Subscription>,
+    /// The one section drawn, where this view draws a section of the window's computer alone,
+    /// elsewhere in the app (its servers, in Marketplace): no sidebar, no head, no tabs.
+    only: Option<String>,
 }
 
 /// A computer's settings as they were left, by its key (`""`: the window's own).
@@ -297,10 +304,10 @@ pub(crate) struct Head {
 #[derive(Clone, Debug, PartialEq)]
 enum Item {
     Title(String),
-    Insights,
-    /// `shared`: the same on all your computers.
-    Group { label: String, words: String, shared: bool },
+    Group { label: String, words: String },
     Row { row: Box<Row>, first: bool, last: bool },
+    /// One of Keyboard's bindings, a line of the flat list.
+    Keys(rows::Shortcut),
     Note { key: String, words: String, busy: bool, warning: bool },
     /// A section that isn't here yet, or a computer that isn't reached: its name, and why.
     Aside { key: &'static str, icon: IconName, title: String, words: String },
@@ -319,6 +326,7 @@ impl Item {
 
 impl EventEmitter<Pick> for SettingsView {}
 impl EventEmitter<AddMachine> for SettingsView {}
+impl EventEmitter<OpenMarketplace> for SettingsView {}
 impl EventEmitter<Opened> for SettingsView {}
 
 /// An address a row opened (System Settings, a web page), opened already.
@@ -389,8 +397,6 @@ impl SettingsView {
             confirm_focus: cx.focus_handle(),
             focus_confirm: false,
             updates: None,
-            computers_check: rows::ComputersCheck::Idle,
-            computers_check_task: None,
             shortcuts: shortcuts::read(cx),
             editors: Vec::new(),
             notification_settings: crate::yours::desk::notification_settings(),
@@ -409,6 +415,7 @@ impl SettingsView {
             editors_asked: false,
             _editors: None,
             sections_scroll: gpui::ScrollHandle::new(),
+            only: None,
             // (Your settings changed, here or by a key: their pages show it.)
             _subscriptions: vec![subscription, cx.observe_global::<crate::yours::Store>(|this: &mut SettingsView, cx| this.rebuild(cx))],
         };
@@ -427,6 +434,17 @@ impl SettingsView {
         view.rebuild(cx);
         let sized = kuvo_ui::theme::remeasure_on_text_size(&view.list, cx);
         view._subscriptions.push(sized);
+        view
+    }
+
+    /// One section of the window's computer drawn alone (`id`, as its box names it), elsewhere in
+    /// the app: read and followed as Settings reads it, its rows, forms and flows as they are there.
+    pub fn one_section(client: BoxClient, live: bool, id: &str, cx: &mut Context<Self>) -> SettingsView {
+        let mut view = SettingsView::new(client, live, cx);
+        view.side = Side::Computer;
+        view.section = id.to_owned();
+        view.only = Some(id.to_owned());
+        view.rebuild(cx);
         view
     }
 
@@ -558,6 +576,13 @@ impl SettingsView {
             Some(key) => computers.iter().find(|computer| computer.key == *key),
             None => computers.iter().find(|computer| computer.here),
         }
+    }
+
+    /// The box of your computer `key`, where this app reaches it, with its name.
+    pub fn computer_client(&self, key: &str) -> Option<(BoxClient, String)> {
+        let Reading::Ready(computers) = &self.computers else { return None };
+        let computer = computers.iter().find(|computer| computer.key == key && !computer.here)?;
+        Some((self.home.computer(computer)?, computer.name.clone()))
     }
 
     /// The key of the computer shown, as the picker checks it (none: the window's).
@@ -804,6 +829,10 @@ impl SettingsView {
             Reading::Ready(sections) => sections,
             _ => &[],
         };
+        if let Some(only) = self.only.as_ref().filter(|_| side == Side::Computer) {
+            let section = Entry { id: only.clone(), title: String::new(), icon: IconName::Sliders, group: String::new(), words: String::new(), drawn: Drawn::Described, sections: Vec::new() };
+            return vec![Entry { drawn: Drawn::Tab, sections: vec![section.clone()], ..section }];
+        }
         if side == Side::Yours {
             return rows::YOURS
                 .iter()
@@ -844,6 +873,7 @@ impl SettingsView {
             config: &self.config,
             offered: &self.offered,
             usage: &self.usage,
+            new_sessions: match self.pages.get("new-sessions") { Some(Reading::Ready(page)) => Some(page), _ => None },
             usage_agents: self.agents_usage.as_ref(),
             busy: &self.busy,
             this_box: self.shown_computer().filter(|computer| !computer.here).map_or(self.this_box.as_str(), |computer| computer.name.as_str()),
@@ -856,9 +886,7 @@ impl SettingsView {
         match entry.drawn {
             Drawn::Yours => {
                 let (yours, problem) = &self.yours_now;
-                // (Kuvo on this computer, where the window's box is this computer's.)
-                let here = self.home.here().then_some(self.this_box.as_str());
-                rows::yours(&entry.id, &rows::YoursFacts { yours, analytics: &self.analytics, editors: &self.editors, shortcuts: &self.shortcuts, shortcut_filter: self.list_filters.get("row-shortcut-search").map(String::as_str).unwrap_or(""), problem: problem.as_deref(), notification_settings: &self.notification_settings, updates: self.updates.as_ref().map(|(_, facts)| facts), here, computers_check: &self.computers_check, now: self.now.unwrap_or_else(crate::time::now_ms) })
+                rows::yours(&entry.id, &rows::YoursFacts { yours, analytics: &self.analytics, editors: &self.editors, shortcuts: &self.shortcuts, shortcut_filter: self.list_filters.get("row-shortcut-search").map(String::as_str).unwrap_or(""), problem: problem.as_deref(), notification_settings: &self.notification_settings, updates: self.updates.as_ref().map(|(_, facts)| facts), now: self.now.unwrap_or_else(crate::time::now_ms) })
             }
             Drawn::Own => rows::page(&entry.id, &self.facts()),
             Drawn::Described => match self.pages.get(&entry.id) {
@@ -883,9 +911,17 @@ impl SettingsView {
                         _ => true,
                     });
                     blocks
-                }).collect()
+                }).chain(Self::pointer(&entry.id)).collect()
             }
         }
+    }
+
+    /// What a tab says is elsewhere: agents' servers and apps are in Marketplace › Apps.
+    fn pointer(tab: &str) -> Option<Block> {
+        (tab == "agents").then(|| {
+            let row = Row::new("row-marketplace-apps", "Servers and apps", "Programs and web services that give agents more tools, each computer's own servers among them.", Control::Buttons(vec![rows::Push::new("Open Marketplace", Act::Marketplace)]));
+            Block::Group("Tools".into(), String::new(), vec![row])
+        })
     }
 
     /// The blocks of the sections drawn on a topic that are the same on all your computers.
@@ -1051,7 +1087,7 @@ impl SettingsView {
         let mut items = Vec::new();
         let open = self.section().to_owned();
         let entry = self.entries(self.side).into_iter().find(|entry| entry.id == open);
-        let head = (self.side == Side::Computer && self.standing == Standing::Reached).then(|| Head {
+        let head = (self.side == Side::Computer && self.standing == Standing::Reached && self.only.is_none()).then(|| Head {
             name: name.clone(),
             kind: self.computer_kind().to_owned(),
             tabs: self.entries(Side::Computer).into_iter().map(|entry| (entry.id, entry.title)).collect(),
@@ -1066,9 +1102,6 @@ impl SettingsView {
                 if self.side == Side::Yours {
                     items.push(Item::Title(entry.title.clone()));
                 }
-                if entry.sections.iter().any(|section| section.id == "usage") {
-                    items.push(Item::Insights);
-                }
                 if let [section] = entry.sections.as_slice()
                     && let Some(Reading::Ready(page)) = self.pages.get(&section.id).filter(|_| section.drawn == Drawn::Described)
                     && let Some(line) = page.line.clone().filter(|line| !line.is_empty())
@@ -1078,22 +1111,23 @@ impl SettingsView {
                 // The rows found; the whole page where its name was what's found, or its words
                 // (the box's keywords) with no row to show for them.
                 let titled = entry.title.to_lowercase().contains(&self.query);
-                let mut parts = [(false, rows::found(titled, self.blocks(&entry), &self.query)), (true, rows::found(titled, self.shared_blocks(&entry), &self.query))];
-                if parts.iter().all(|(_, blocks)| blocks.is_empty()) && entry.named(&self.query) {
-                    parts = [(false, self.blocks(&entry)), (true, self.shared_blocks(&entry))];
+                let mut parts = [rows::found(titled, self.blocks(&entry), &self.query), rows::found(titled, self.shared_blocks(&entry), &self.query)];
+                if parts.iter().all(Vec::is_empty) && entry.named(&self.query) {
+                    parts = [self.blocks(&entry), self.shared_blocks(&entry)];
                 }
-                if parts.iter().all(|(_, blocks)| blocks.is_empty()) && !self.query.is_empty() {
+                if parts.iter().all(Vec::is_empty) && !self.query.is_empty() {
                     items.push(Item::Nothing(self.query.clone()));
                 }
-                for (shared, blocks) in parts {
+                for blocks in parts {
                     for block in blocks {
                         match block {
                             Block::Group(label, words, rows) => {
-                                items.push(Item::Group { label, words, shared });
+                                items.push(Item::Group { label, words });
                                 let count = rows.len();
                                 items.extend(rows.into_iter().enumerate().map(|(ix, row)| Item::Row { row: Box::new(row), first: ix == 0, last: ix + 1 == count }));
                             }
                             Block::Note { key, words, busy, warning } => items.push(Item::Note { key, words, busy, warning }),
+                            Block::Keys(keys) => items.extend(keys.into_iter().map(Item::Keys)),
                         }
                     }
                 }
@@ -1565,36 +1599,6 @@ impl SettingsView {
 
     // MARK: Changes
 
-    /// Check for Updates for Kuvo on your computers, asked of the window's box (the main looks at
-    /// its feed, or the box asks the main to): then what it says.
-    fn check_computers(&mut self, cx: &mut Context<Self>) {
-        if self.computers_check == rows::ComputersCheck::Checking {
-            return;
-        }
-        self.computers_check = rows::ComputersCheck::Checking;
-        let client = self.home.clone();
-        let said = |answer: kuvo_box::Result<Option<String>>| rows::ComputersCheck::Said(match answer {
-            Ok(Some(words)) => words,
-            Ok(None) => "Checking for updates. Your computers update together if there’s a new version.".to_owned(),
-            Err(error) => error.to_string(),
-        });
-        if !self.live {
-            self.computers_check = said(client.check_for_updates());
-            self.rebuild(cx);
-            return;
-        }
-        self.rebuild(cx);
-        self.computers_check_task = Some(cx.spawn(async move |this, cx| {
-            let answer = cx.background_executor().spawn(async move { client.check_for_updates() }).await;
-            this.update(cx, |this, cx| {
-                this.computers_check = said(answer);
-                this.computers_check_task = None;
-                this.rebuild(cx);
-            })
-            .ok();
-        }));
-    }
-
     fn set_busy(&mut self, key: &str, words: &str) {
         self.busy.retain(|(busy, _)| busy != key);
         self.busy.push((key.to_owned(), words.to_owned()));
@@ -1923,7 +1927,7 @@ impl SettingsView {
                 // (What it says now, at once: the observer above goes after this.)
                 self.updates = Some((updates.clone(), updates.read(cx).facts().clone()));
             }
-            Act::CheckComputers => self.check_computers(cx),
+            Act::Marketplace => cx.emit(OpenMarketplace { computer: self.computer.clone() }),
             Act::Yours(change) => crate::yours::change(change, cx),
             // The box's Try Again for its coding agents: busy until it answers (once they run,
             // or with how they stand now), then the page read again from the box.

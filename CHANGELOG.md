@@ -6,6 +6,15 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A switch or a menu in Settings stays as it is while its change is saved, instead of flickering.
+- Settings › Model for New Sessions offers that model's thinking levels to pick, as a conversation's model picker does.
+- Settings › New Sessions › Agent's menu names each agent in full with its mark, and every Settings menu shows its check at the end of the picked line.
+- The Activity Card's choices are in Settings › Appearance.
+- Your MCP servers are in Marketplace › Apps › Your Servers, where you add, edit, switch and remove them; Settings › Agents points there, and its server timeouts are gone.
+- Each kind of notification can show in Kuvo and as a notification, in Kuvo only, or never; what shows in Kuvo is listed under the bell at the window's top right.
+- Settings › Keyboard is one list you can search, with each shortcut's keys.
+- Settings › Updates shows one version.
+- Settings › Accounts no longer has Open Insights, nor a note about Devin.
 - Settings › Permissions picks the mode new sessions start in on its first row; Full Access is offered there once you've confirmed it in a conversation.
 - Custom Auto in Settings is one card: each list with its models in order, then New List.
 - Settings › Agents lists only the Claude Code agents not imported yet.

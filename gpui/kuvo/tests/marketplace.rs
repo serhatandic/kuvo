@@ -8,6 +8,7 @@ use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext,
 use kuvo::area::Area;
 use kuvo::stand_in::marketplace::Sample;
 use kuvo::stand_in::{Replies, StandIn};
+use kuvo::settings::SettingsView;
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
 use kuvo_ui::{Appearance, Theme};
@@ -199,4 +200,192 @@ fn the_picked_category_shows_its_whole_edge_and_shadow(cx: &mut TestAppContext) 
     // The rows still line up with the Skills row above.
     let skills = bounds(cx, "market-section-skills").unwrap();
     assert_eq!((all.left(), all.right()), (skills.left(), skills.right()));
+}
+
+// MARK: Your Servers (Apps): the window's computer's own servers, as its box describes them
+// (`kuvo/settings/mcp`), drawn as Settings draws a section.
+
+/// Marketplace › Apps › Your Servers, and the view its servers are drawn in.
+fn servers(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<SettingsView> {
+    click(cx, "rail-marketplace");
+    click(cx, "market-servers");
+    workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).servers().cloned()).expect("Your Servers")
+}
+
+/// The form open over the page, read for what it shows.
+fn form_words(view: &Entity<SettingsView>, cx: &mut VisualTestContext) -> Vec<(String, String)> {
+    view.read_with(cx, |view, cx| view.form().and_then(|form| form.read(cx).checked().cloned()).map(|checked| checked.fields.into_iter().map(|each| (each.id, each.words)).collect()).unwrap_or_default())
+}
+
+#[gpui::test]
+fn a_flow_sections_things_show_how_each_stands_in_the_boxs_words(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, Sample::InUse);
+    stand_in.show_mcp();
+    let view = servers(&workspace, cx);
+    assert_eq!(title(&workspace, cx), (Some("Apps".into()), Some("Marketplace".into())));
+    for (row, badge) in [("row-server-files", true), ("row-server-linear", true), ("row-server-postgres", true), ("row-server-sentry", true)] {
+        assert!(shown(cx, row) && shown(cx, &format!("{row}-badge")) == badge, "{row}");
+    }
+    // Its error, set apart under it; what it offers now as a button, what asks first in its menu.
+    assert!(shown(cx, "row-server-postgres-notice"));
+    assert!(shown(cx, "row-server-postgres-try-again") && shown(cx, "row-server-postgres-menu") && shown(cx, "row-server-postgres-switch"));
+    assert!(shown(cx, "row-server-linear-sign-in"));
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-server-files")).as_deref(), Some("npx -y @modelcontextprotocol/server-filesystem ~/Documents"));
+    // Turned off from its switch, from the row's revision.
+    click(cx, "row-server-files-switch");
+    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/mcp");
+    assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("server-files"), json!(false)));
+    // Removed, asked first in the box's words.
+    click(cx, "row-server-sentry-menu");
+    click(cx, "menu-item-Remove…");
+    assert_eq!(view.read_with(cx, |view, _| view.confirm_words()), Some(("Remove sentry?".into(), "The agent loses its tools.".into(), "Remove".into())));
+    click(cx, "confirm-go");
+    assert!(!shown(cx, "row-server-sentry"));
+}
+
+#[gpui::test]
+fn add_servers_form_says_the_boxs_words_as_its_typed_and_adds_one(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, Sample::InUse);
+    stand_in.show_mcp();
+    let view = servers(&workspace, cx);
+    click(cx, "row-servers-add-add-server");
+    assert!(shown(cx, "settings-form"));
+    // As it opens: nothing to send yet, and only the fields for a command.
+    assert!(!view.read_with(cx, |view, cx| view.form().unwrap().read(cx).is_ready()));
+    assert!(shown(cx, "settings-form-command") && !shown(cx, "settings-form-url"));
+    click(cx, "settings-form-name-field");
+    cx.simulate_input("my files");
+    assert!(form_words(&view, cx).contains(&("name".into(), "It'll be called my-files.".into())));
+    click(cx, "settings-form-command-field");
+    cx.simulate_input("npx -y @scope/files ~/Docs");
+    assert!(form_words(&view, cx).contains(&("command".into(), "npx is on this Mac.".into())));
+    // On the web shows its URL instead; a word alone isn't an address.
+    click(cx, "settings-form-runs-remote");
+    assert!(shown(cx, "settings-form-url") && !shown(cx, "settings-form-command"));
+    click(cx, "settings-form-url-field");
+    cx.simulate_input("nonsense");
+    assert!(form_words(&view, cx).contains(&("url".into(), "That isn’t a web address. Give one like https://example.com/mcp.".into())));
+    click(cx, "settings-form-submit");
+    assert!(stand_in.seen_at("POST", "kuvo/settings/mcp/servers/add").is_empty(), "not ready: nothing sent");
+    // Back to a command: what was typed there is still there, and it goes.
+    click(cx, "settings-form-runs-local");
+    click(cx, "settings-form-environment-add");
+    cx.simulate_input("TOKEN");
+    click(cx, "settings-form-environment-value-0");
+    cx.simulate_input("{env:TOKEN}");
+    click(cx, "settings-form-submit");
+    let sent = bodies(&stand_in, "POST", "kuvo/settings/mcp/servers/add");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["values"]["name"], json!("my files"));
+    assert_eq!(sent[0]["values"]["command"], json!("npx -y @scope/files ~/Docs"));
+    assert_eq!(sent[0]["values"]["environment"], json!([{ "key": "TOKEN", "value": "{env:TOKEN}" }]));
+    assert!(sent[0]["was"].as_str().is_some_and(|was| !was.is_empty()));
+    assert!(!shown(cx, "settings-form"), "done: the sheet closes");
+    assert!(shown(cx, "row-server-my-files"));
+}
+
+#[gpui::test]
+fn a_sign_in_the_box_leads_opens_its_page_here_and_shows_how_its_going(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, Sample::InUse);
+    stand_in.show_mcp();
+    servers(&workspace, cx);
+    click(cx, "row-server-linear-sign-in");
+    // The app that started it opens its page, once; the flow shows under the row.
+    assert_eq!(cx.opened_url().as_deref(), Some(kuvo::stand_in::settings::mcp::SIGN_IN_PAGE));
+    assert!(shown(cx, "row-server-linear-flow"));
+    assert!(shown(cx, "row-server-linear-flow-open-sign-in-page") && shown(cx, "row-server-linear-flow-cancel"));
+    // The app beside the box has nothing to paste back.
+    assert!(!shown(cx, "row-server-linear-flow-code-go"));
+    // Signed in on its page: the page read again says so, and OK puts it away.
+    stand_in.with_mcp(|settings| settings.mcp_signed_in("linear"));
+    click(cx, "market-section-agents");
+    click(cx, "market-section-apps");
+    click(cx, "market-servers");
+    assert!(shown(cx, "row-server-linear-flow-ok"));
+    click(cx, "row-server-linear-flow-ok");
+    assert!(!shown(cx, "row-server-linear-flow"));
+}
+
+/// Your Servers of another computer (as a window showing it draws them): its sign-in takes the
+/// address the page ended on, pasted here.
+#[gpui::test]
+fn another_computers_sign_in_takes_the_address_its_page_ended_on(cx: &mut TestAppContext) {
+    let (stand_in, workspace, wcx) = open(cx, Sample::InUse);
+    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+    devbox.show_mcp();
+    let computer = workspace.read_with(wcx, |workspace, _| match workspace.computers() {
+        kuvo::areas::Reading::Ready(computers) => computers.iter().find(|computer| computer.key == "key_devbox").cloned(),
+        _ => None,
+    });
+    let client = workspace.read_with(wcx, |workspace, _| workspace.client().computer(&computer.expect("devbox listed"))).expect("its box");
+    let window = wcx.add_window(move |_, cx| SettingsView::one_section(client, false, "mcp", cx));
+    let view = window.root(wcx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), wcx).into_mut();
+    cx.simulate_resize(size(px(1000.), px(1200.)));
+    view.update(cx, |view, cx| view.shown(cx));
+    cx.run_until_parked();
+    click(cx, "row-server-linear-sign-in");
+    assert!(shown(cx, "row-server-linear-flow-code-go"));
+    let field = view.read_with(cx, |view, _| view.code_field("row-server-linear").cloned()).expect("its field");
+    field.update(cx, |field, cx| field.set_text("http://127.0.0.1:19876/mcp/oauth/callback?code=abc", cx));
+    click(cx, "row-server-linear-flow-code-go");
+    let sent = bodies(&devbox, "POST", "kuvo/settings/mcp/server-linear/finish");
+    assert_eq!(sent[0]["values"]["code"], json!("http://127.0.0.1:19876/mcp/oauth/callback?code=abc"));
+    assert!(shown(cx, "row-server-linear-flow-ok"), "done, as the box answered");
+}
+
+#[gpui::test]
+fn a_form_whose_thing_changed_meanwhile_stays_open_with_what_was_typed(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, Sample::InUse);
+    stand_in.show_mcp();
+    let view = servers(&workspace, cx);
+    click(cx, "row-server-files-menu");
+    click(cx, "menu-item-Edit…");
+    click(cx, "settings-form-command-field");
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("npx -y files-server --readonly");
+    // Turned off on another device meanwhile.
+    stand_in.with_mcp(|settings| settings.mcp.servers[0].entry["disabled"] = json!(true));
+    click(cx, "settings-form-submit");
+    assert!(shown(cx, "settings-form"), "kept open");
+    assert_eq!(view.read_with(cx, |view, cx| view.form().and_then(|form| form.read(cx).refused().map(str::to_owned))).as_deref(), Some("It changed since you opened it. Close this and open it again to see it as it is now."));
+    let typed = view.read_with(cx, |view, cx| view.form().unwrap().read(cx).values(cx)["command"].clone());
+    assert_eq!(typed, json!("npx -y files-server --readonly"));
+}
+
+/// Each computer's Agents tab in Settings points here for servers and apps; its servers aren't on it
+/// (#5210).
+#[gpui::test]
+fn settings_agents_tab_points_to_your_servers(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, Sample::InUse);
+    stand_in.show_mcp();
+    click(cx, "rail-settings");
+    click(cx, "settings-computer-here");
+    click(cx, "settings-tab-agents");
+    assert!(!shown(cx, "row-servers") && !shown(cx, "row-server-files") && !shown(cx, "row-timeout-startup"));
+    click(cx, "row-marketplace-apps-open-marketplace");
+    assert!(workspace.read_with(cx, |workspace, cx| workspace.area() == Area::Marketplace && workspace.marketplace().read(cx).servers_open()));
+    assert!(shown(cx, "market-servers") && shown(cx, "row-server-files"));
+}
+
+/// Another computer's Agents tab points to that computer's servers, not the window's (#5210).
+#[gpui::test]
+fn another_computers_agents_tab_points_to_its_own_servers(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, Sample::InUse);
+    stand_in.show_mcp();
+    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+    devbox.show_mcp();
+    click(cx, "rail-settings");
+    click(cx, "settings-computer-key_devbox");
+    click(cx, "settings-tab-agents");
+    click(cx, "row-marketplace-apps-open-marketplace");
+    let market = workspace.read_with(cx, |workspace, _| workspace.marketplace().clone());
+    assert_eq!(market.read_with(cx, |market, _| market.servers_computer().map(str::to_owned)).as_deref(), Some("devbox"));
+    assert!(shown(cx, "row-server-files"));
+    assert!(!devbox.seen_at("GET", "kuvo/settings/mcp").is_empty(), "read from devbox itself");
+    // Left and opened from the window's own: the window's computer's again.
+    click(cx, "market-section-agents");
+    market.update(cx, |market, cx| market.show_servers(cx));
+    cx.run_until_parked();
+    assert_eq!(market.read_with(cx, |market, _| market.servers_computer().map(str::to_owned)), None);
 }
