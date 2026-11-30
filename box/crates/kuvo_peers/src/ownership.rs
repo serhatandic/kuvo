@@ -188,6 +188,8 @@ pub enum Error {
     TooLarge,
     #[error("The other computer didn’t answer in time.")]
     Timeout,
+    #[error("The other computer isn’t on the relay now.")]
+    Unreachable,
     #[error("The other computer needs the update before it can take this.")]
     NeedsUpdate,
     #[error("Checking ownership: {0}")]
@@ -444,6 +446,7 @@ impl Handle {
         let relay = self.relay.as_ref().ok_or(Error::Offline)?;
         let mut events = relay.subscribe().ok_or(Error::Offline)?;
         let (here, host) = self.address(peer, &request.setup)?;
+        let to = host.address;
         let features = self
             .reader
             .view()
@@ -460,6 +463,7 @@ impl Handle {
                     send(relay, host, kind.field(), &given, self.reader.now()).await?;
                     loop {
                         let event = next(&mut events).await?;
+                        undelivered(&event, to)?;
                         let RelayEvent::Mail { key, envelope, .. } = event.as_ref() else {
                             continue;
                         };
@@ -490,6 +494,7 @@ impl Handle {
             send(relay, host, "ownerRequest", &packet, self.reader.now()).await?;
             loop {
                 let event = next(&mut events).await?;
+                undelivered(&event, to)?;
                 let RelayEvent::Mail { key, envelope, .. } = event.as_ref() else {
                     continue;
                 };
@@ -717,6 +722,19 @@ fn token(value: &str, max: usize) -> bool {
 
 fn status(status: u16) -> bool {
     (200..=599).contains(&status)
+}
+
+/// The relay saying the request couldn't reach that computer: no answer is coming, so it fails at
+/// once rather than when its wait runs out, and its sender can try again as soon as it's back.
+fn undelivered(event: &RelayEvent, to: kuvo_wire::keys::Address) -> Result<(), Error> {
+    match event {
+        RelayEvent::Unreachable(address) | RelayEvent::Gone { address, replaced: false }
+            if *address == to =>
+        {
+            Err(Error::Unreachable)
+        }
+        _ => Ok(()),
+    }
 }
 
 async fn next(events: &mut broadcast::Receiver<Arc<RelayEvent>>) -> Result<Arc<RelayEvent>, Error> {

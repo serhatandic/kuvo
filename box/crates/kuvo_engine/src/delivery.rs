@@ -521,19 +521,23 @@ fn checking() -> Refusal {
     )
 }
 
-/// The current authority can say an attempt cannot yet do anything. A changed
-/// owner is not a wait condition: finish it with the existing terminal refusal.
-fn waiting_for_owner(engine: &Engine, op: &Operation) -> bool {
-    let Some(authority) = &engine.ownership else { return false; };
-    let Ok(scope) = authority.scope(&op.record, None) else { return false; };
-    if scope.held { return true; }
-    if op.owner == "here" || scope.setup.as_deref() != Some(&op.setup) { return false; }
-    let Some(key) = decode_exact(&op.owner) else { return false; };
-    if let Some(owner) = scope.owner {
-        return owner.key == Some(key) && !owner.reachable;
-    }
-    authority.members().iter().any(|owner| owner.key == Some(key) && !owner.reachable)
+/// Whether the conversation is moving between computers: no attempt can do anything until that
+/// settles, which this loop hears. A changed owner is not a wait condition: finish it with the
+/// existing terminal refusal. Nor is its computer seeming away: that's a guess from its silence,
+/// and an attempt is the one sure way to know (11-29: messages sat on a Mac for hours while the
+/// conversation's computer streamed its turn to it).
+fn moving(engine: &Engine, op: &Operation) -> bool {
+    engine
+        .ownership
+        .as_ref()
+        .and_then(|authority| authority.scope(&op.record, None).ok())
+        .is_some_and(|scope| scope.held)
 }
+
+/// How soon an attempt that failed is made again: at once at first, less often while its
+/// computer doesn't answer, at once again after anything went.
+const AGAIN_FIRST: Duration = Duration::from_secs(1);
+const AGAIN_MOST: Duration = Duration::from_secs(60);
 
 async fn next_owner_change(owner: &mut Option<crate::ownership::OwnershipChanges>) {
     match owner {
@@ -774,6 +778,7 @@ impl Delivery {
             let mut states = engine.states();
             let mut queued = true;
             let mut retry = None;
+            let mut again = AGAIN_FIRST;
             let mut changed = true;
             loop {
                 if changed {
@@ -783,9 +788,10 @@ impl Delivery {
                             queued = unreadable || !waiting.is_empty();
                             if unreadable { retry = Some(Instant::now() + Duration::from_secs(5)); }
                             let mut deferred = std::collections::BTreeSet::new();
+                            let mut failed = false;
                             for (_, candidate) in waiting {
                                 if deferred.contains(&candidate.record) { continue; }
-                                if owner.is_some() && waiting_for_owner(&engine, &candidate) {
+                                if owner.is_some() && moving(&engine, &candidate) {
                                     deferred.insert(candidate.record);
                                     continue;
                                 }
@@ -810,10 +816,18 @@ impl Delivery {
                                 match result {
                                     Ok(true) => worker_updates.send_modify(|change| *change = change.wrapping_add(1)),
                                     _ => {
+                                        // (The ones after it in its conversation wait for it, in order.)
                                         deferred.insert(candidate.record);
-                                        retry = Some(Instant::now() + Duration::from_secs(5));
+                                        failed = true;
                                     }
                                 }
+                            }
+                            if failed {
+                                let at = Instant::now() + again;
+                                retry = Some(retry.map_or(at, |soon: Instant| soon.min(at)));
+                                again = (again * 2).min(AGAIN_MOST);
+                            } else {
+                                again = AGAIN_FIRST;
                             }
                         }
                         Err(_) => {
