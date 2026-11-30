@@ -96,6 +96,14 @@ impl BotEngine {
         source.recent(session, limit).await.ok()
     }
 
+    /// A conversation's whole transcript, newest first; none where it isn't here.
+    pub async fn agent_transcript(&self, session: &str) -> Option<Vec<Value>> {
+        let (source, _) = self.engine.agent_session(session).await.ok()??;
+        let mut rows = source.transcript(session).await.ok()??;
+        rows.reverse();
+        Some(rows)
+    }
+
     /// What a coding agents' conversation left running besides its turn, stopped through its
     /// agent; `None` where it isn't here, or the agents aren't answering.
     pub async fn stop_agent_background(&self, session: &str) -> Option<bool> {
