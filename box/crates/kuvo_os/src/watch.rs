@@ -67,7 +67,13 @@ enum Command {
     },
     Count(oneshot::Sender<usize>),
     Event(Backend, notify::Result<Event>),
+    /// A stream handed over to a newer one ends (`Worker::hand_over`).
+    Retire(u64),
 }
+
+/// How long a native stream handed over to a newer one keeps reporting, so that nothing that
+/// happened just before the newer one started is lost.
+const HANDOVER: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 pub struct WatchHub {
@@ -118,6 +124,8 @@ impl WatchHub {
             poll: None,
             native_roots: BTreeMap::new(),
             poll_roots: BTreeMap::new(),
+            retiring: BTreeMap::new(),
+            handovers: 0,
         };
         tokio::spawn(worker.run(inbox));
         Self { commands }
@@ -180,6 +188,9 @@ struct Worker {
     poll: Option<PollWatcher>,
     native_roots: BTreeMap<PathBuf, bool>,
     poll_roots: BTreeMap<PathBuf, bool>,
+    /// Streams handed over to a newer one, still reporting until they're retired.
+    retiring: BTreeMap<u64, RecommendedWatcher>,
+    handovers: u64,
 }
 
 impl Worker {
@@ -222,6 +233,13 @@ impl Worker {
                     false
                 }
                 Command::Event(backend, event) => self.report(backend, event),
+                Command::Retire(handover) => {
+                    if let Some(stream) = self.retiring.remove(&handover) {
+                        // (Ending a stream waits for its thread.)
+                        let _ = tokio::task::spawn_blocking(move || drop(stream)).await;
+                    }
+                    false
+                }
             };
             if configure {
                 self = tokio::task::spawn_blocking(move || {
@@ -317,10 +335,19 @@ impl Worker {
         }
 
         let previous = self.native_roots.clone();
+        // On macOS changing any root restarts the one FSEvents stream, and what happens while it
+        // restarts is lost: every folder it covers would have to be looked at again. A new stream
+        // takes over first instead, the old one reporting on a while beside it.
+        let handed_over = cfg!(target_os = "macos")
+            && self.native.is_some()
+            && !native.is_empty()
+            && native != self.native_roots
+            && self.hand_over(&native);
         if self.native.is_none() && !native.is_empty() {
             self.native = notify::recommended_watcher(self.callback(Backend::Native)).ok();
         }
         if let Some(watcher) = &mut self.native
+            && !handed_over
             && native != self.native_roots
         {
             // Batch updates: FSEvents otherwise stops and restarts its stream
@@ -414,7 +441,7 @@ impl Worker {
             if changed
                 || (backend == Backend::Native
                     && previous != self.native_roots
-                    && (cfg!(target_os = "macos")
+                    && ((cfg!(target_os = "macos") && !handed_over)
                         || previous.iter().chain(self.native_roots.iter()).any(
                             |(root, recursive)| {
                                 (previous.get(root) != self.native_roots.get(root))
@@ -428,6 +455,45 @@ impl Worker {
         });
     }
 
+    /// A new native stream for `roots`, started before the current one is retired: no moment
+    /// goes unwatched. Whether it took over.
+    fn hand_over(&mut self, roots: &BTreeMap<PathBuf, bool>) -> bool {
+        let Ok(mut next) = notify::recommended_watcher(self.callback(Backend::Native)) else {
+            return false;
+        };
+        let mut watched = BTreeMap::new();
+        let mut paths = next.paths_mut();
+        for (path, recursive) in roots {
+            if paths.add(path, mode(*recursive)).is_ok() {
+                watched.insert(path.clone(), *recursive);
+            } else {
+                let _ = paths.remove(path);
+            }
+        }
+        if paths.commit().is_err() {
+            return false;
+        }
+        if let Some(old) = self.native.replace(next) {
+            self.handovers += 1;
+            let handover = self.handovers;
+            self.retiring.insert(handover, old);
+            // (A burst of changes keeps two at most: the one before covers the moment the newest
+            // started; older ones are long covered.)
+            while self.retiring.len() > 2 {
+                self.retiring.pop_first();
+            }
+            let commands = self.commands.clone();
+            tokio::spawn(async move {
+                timer_fires::sleep(Timer::FileWatchHandover, HANDOVER).await;
+                if let Some(commands) = commands.upgrade() {
+                    let _ = commands.send(Command::Retire(handover));
+                }
+            });
+        }
+        self.native_roots = watched;
+        true
+    }
+
     fn report(&mut self, backend: Backend, event: notify::Result<Event>) -> bool {
         let mut lost = Vec::new();
         for (folder, entry) in &self.entries {
@@ -435,8 +501,24 @@ impl Worker {
                 continue;
             }
             match &event {
-                Ok(event) if event.need_rescan() || event.paths.is_empty() => {
+                // (Events the system dropped, from any folder of the stream: all look again.)
+                Ok(event)
+                    if event.paths.is_empty()
+                        || event.need_rescan() && event.info().is_some_and(|info| info.contains("dropped")) =>
+                {
                     let _ = entry.notices.send(Notice::Rescan);
+                }
+                // What a folder's own events can't say is under that folder: only the folders it
+                // overlaps look again. A burst of builds in one project once had every folder
+                // watched anywhere look at everything again (#5165).
+                Ok(event) if event.need_rescan() => {
+                    if event
+                        .paths
+                        .iter()
+                        .any(|path| path.starts_with(folder) || folder.starts_with(path))
+                    {
+                        let _ = entry.notices.send(Notice::Rescan);
+                    }
                 }
                 Ok(event) => {
                     // A root or ancestor can disappear or be atomically
@@ -556,6 +638,30 @@ pub struct Subscription {
 impl Subscription {
     pub fn backend(&self) -> Backend {
         *self.backend.borrow()
+    }
+
+    /// A notice already delivered, if there's one: never waits. (A watch that stopped says it
+    /// failed.)
+    pub fn try_recv(&mut self) -> Option<Notice> {
+        if std::mem::take(&mut self.initial) {
+            return Some(Notice::Rescan);
+        }
+        loop {
+            match self.rx.try_recv() {
+                Ok(Notice::Changed { mut paths }) if !self.recursive => {
+                    paths.retain(|path| path.components().count() <= 1);
+                    if !paths.is_empty() {
+                        return Some(Notice::Changed { paths });
+                    }
+                }
+                Ok(notice) => return Some(notice),
+                Err(broadcast::error::TryRecvError::Lagged(_)) => return Some(Notice::Rescan),
+                Err(broadcast::error::TryRecvError::Empty) => return None,
+                Err(broadcast::error::TryRecvError::Closed) => {
+                    return Some(Notice::Failed("folder watch stopped".into()));
+                }
+            }
+        }
     }
 
     pub async fn recv(&mut self) -> Option<Notice> {

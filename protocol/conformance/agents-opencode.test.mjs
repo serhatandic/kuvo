@@ -9,6 +9,7 @@ import path from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { startClaudeBridge, stopFixtureHolders } from "./claude.mjs";
 import { boxBinary, isolatedEnv, launch, localRelay, privateHome, releasedStart, request, scratch, startBox, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
+import { feedOf, first, rest, wordsGrow } from "./agent-feed.mjs";
 import { STAND_IN, standInModel, standInSettings, opencodePid, opencodeExitDump, keptOpenCode, assertOpenCodeStopped } from "./opencode-model.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
@@ -165,6 +166,18 @@ describe("OpenCode conversations", { skip }, () => {
     const rows = await answered(id, "Hello from the stand-in.");
     const user = rows.find(row => role(row) === "user");
     assert.ok(user, "Its message isn't there.");
+  });
+
+  test("its words reach the app's feed as the model writes them, while it's still writing", { timeout: 90000 }, async () => {
+    script.push({ text: [first, { wait: "opencode-rest" }, rest] });
+    const id = await begin();
+    const feed = await feedOf(listener, id, `${await prefix(id)}api/event`);
+    try {
+      await send(id, "Say hello slowly.");
+      await wordsGrow(feed, () => model.open("opencode-rest"), { exact: !binary.typescript });
+    } finally {
+      feed.close();
+    }
   });
 
   test("your instructions for every session are in what its model is asked", { timeout: 90000, skip: binary.typescript && "The Rust box keeps them." }, async () => {

@@ -475,6 +475,24 @@ impl Watcher {
         false
     }
 
+    /// Whether what a stopped session asks now is news: not if it went with its stop
+    /// (`Began::ask_went_with_stop`). One set going since, or whose turn can't be read, asks anew
+    /// and isn't stopped any more, as what's sent of a stopped one is dropped, though no turn of
+    /// it has ended since to say so (11-29: a session's question to its bot sat unseen all night).
+    /// (A finish is judged the other way where its turn can't be read, by `stays_stopped`: a turn
+    /// ends after a stop too, but an ask comes only from a turn under way, and a stop ends that.)
+    async fn asks_anew(&self, engine: &BotEngine, session: &str) -> bool {
+        let Some(stop) = self.kept().stopped().get(session).and_then(Value::as_u64) else {
+            return true;
+        };
+        let last = turns::last_reply(engine, session).await;
+        if last.is_some_and(|last| last.began.ask_went_with_stop(stop)) {
+            return false;
+        }
+        self.kept().forget_stopped(session);
+        true
+    }
+
     async fn session(engine: &BotEngine, id: &str) -> Option<Value> {
         let read = engine.session_data(id).await;
         read.ok().filter(|session| session["id"].is_string())
@@ -587,8 +605,8 @@ impl Watcher {
                     .await
             }
             _ => {
-                // From one stopped or put away, nothing: what it asks went with its stop.
-                if is_archived(&session) || stopped {
+                // From one put away, nothing; from one stopped, only what didn't go with its stop.
+                if is_archived(&session) || stopped && !self.asks_anew(&engine, &session_id).await {
                     return;
                 }
                 let (line, ask) = match kind {

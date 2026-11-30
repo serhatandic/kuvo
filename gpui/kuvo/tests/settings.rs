@@ -122,7 +122,8 @@ fn bodies(stand_in: &StandIn, method: &str, route: &str) -> Vec<serde_json::Valu
 
 /// The user's pick (2026-11-29): one sidebar, this app's topics then your computers by name, each
 /// once; a computer's page has tabs, each drawn from its box's sections; what's the same on all
-/// your computers is on a topic, marked so; nothing says "not in the app yet".
+/// your computers is on a topic (no mark says so: the split is the sign, #5210); nothing says "not
+/// in the app yet".
 #[gpui::test]
 fn settings_lists_topics_then_computers_and_a_computers_page_has_tabs(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -130,8 +131,8 @@ fn settings_lists_topics_then_computers_and_a_computers_page_has_tabs(cx: &mut T
     click(cx, "rail-settings");
     assert!(shown(cx, "settings-search") && shown(cx, "row-editor"), "General first");
     assert_eq!(title(&workspace, cx).as_deref(), Some("General"));
-    // The time zone is on General, marked as the same on all your computers.
-    assert!(shown(cx, "row-time-zone") && shown(cx, "settings-shared"));
+    // The time zone is on General, with no "All your computers" mark.
+    assert!(shown(cx, "row-time-zone") && !shown(cx, "settings-shared"));
     for gone in ["setting-voice", "setting-panel", "settings-later", "settings-foot", "settings-computer"] {
         assert!(!shown(cx, gone), "{gone} is gone");
     }
@@ -143,7 +144,7 @@ fn settings_lists_topics_then_computers_and_a_computers_page_has_tabs(cx: &mut T
     assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Overview"));
     // Only the tab on screen asks the box anything.
     assert!(stand_in.seen_at("GET", "kuvo/settings/browser").is_empty());
-    for (tab, row) in [("accounts", "account-claude-code"), ("accounts", "open-insights"), ("agents", "model-0"), ("permissions", "row-sandbox"), ("browser", "row-search-engine")] {
+    for (tab, row) in [("accounts", "account-claude-code"), ("agents", "model-0"), ("permissions", "row-sandbox"), ("browser", "row-search-engine")] {
         click(cx, &format!("settings-tab-{tab}"));
         assert!(shown(cx, row), "{tab} shows {row}");
     }
@@ -338,6 +339,18 @@ fn a_computer_removed_while_its_settings_show_gives_way_to_the_windows(cx: &mut 
     assert!(!shown(cx, "settings-away") && !shown(cx, "note-sections"));
 }
 
+/// Accounts is the computer's accounts and their notices: no link to Insights (it's in the rail),
+/// and nothing about a service Kuvo hasn't (#5175, #5210).
+#[gpui::test]
+fn accounts_has_no_insights_link_and_says_nothing_of_devin(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "Accounts");
+    assert!(shown(cx, "account-claude-code") && shown(cx, "notice-almost-out"));
+    assert!(!shown(cx, "settings-open-insights"));
+    assert!(!view.read_with(cx, |view, _| view.page_words()).contains("Devin"));
+}
+
 #[gpui::test]
 fn sections_that_couldnt_be_read_say_so_and_are_asked_for_again(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -367,19 +380,58 @@ fn a_computer_without_the_open_section_shows_its_own_page_on_that_tab(cx: &mut T
     // devbox's box has no such section, but has the tab it was on (Advanced): its own page
     // there, and no page that never comes.
     assert_eq!(title(&workspace, cx).as_deref(), Some("devbox · Advanced"));
-    assert!(shown(cx, "row-settings-file") && !shown(cx, "row-proxy"));
+    assert!(shown(cx, "row-logs-folder") && !shown(cx, "row-proxy"));
+}
+
+/// Permissions' first row is where new sessions' mode is changed, of the modes it can start in here
+/// (Full Access once it's confirmed in a conversation), and there's no row of its own for Full
+/// Access (#5210).
+#[gpui::test]
+fn new_sessions_mode_is_changed_on_permissions_first_row(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "Permissions");
+    assert!(!shown(cx, "row-full-access"));
+    assert!(shown(cx, "row-default-mode-segment-1") && !shown(cx, "row-default-mode-segment-2"));
+    click(cx, "row-default-mode-segment-1");
+    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/permissions");
+    assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("default-mode"), json!("acceptEdits")));
+    assert!(!shown(cx, "settings-problem"));
+    // Not again on the Agents tab.
+    section(&workspace, cx, "new-sessions");
+    assert!(shown(cx, "row-agent") && !shown(cx, "row-mode"));
 }
 
 #[gpui::test]
-fn a_row_that_cant_be_changed_here_says_why_and_sends_nothing(cx: &mut TestAppContext) {
+fn new_sessions_agent_menu_is_short_choices_with_bare_marks_and_the_check_at_the_end(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    let view = section(&workspace, cx, "Permissions");
-    // Full Access is turned on only in a conversation: drawn, held, with the box's why.
-    assert!(shown(cx, "row-full-access-why"));
-    assert_eq!(view.read_with(cx, |view, _| view.row_why("row-full-access")).as_deref(), Some("Turn it on in a conversation: pick Full Access in its mode menu, and confirm it there."));
-    click(cx, "row-full-access-switch");
-    assert!(stand_in.seen_at("PATCH", "kuvo/settings/permissions").is_empty());
+    let view = section(&workspace, cx, "new-sessions");
+    // The row says what Automatic is; the choices are names alone, never cut short.
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-agent")).as_deref(), Some("The coding agent a new session starts on. Automatic: the one your model for new sessions runs on."));
+    click(cx, "row-agent-menu");
+    for agent in ["Automatic", "OpenCode", "Claude Code", "Codex", "Cursor", "Grok"] {
+        assert!(shown(cx, &format!("menu-item-{agent}")) && !shown(cx, &format!("menu-item-{agent}-description")), "{agent}");
+    }
+    // Each agent's mark, bare; Automatic has none.
+    assert!(shown(cx, "menu-item-Claude Code-mark") && shown(cx, "menu-item-Codex-mark") && !shown(cx, "menu-item-Automatic-mark"));
+    // The check is at the end of the chosen row, after its name; the names start together.
+    let (row, check) = (bounds(cx, "menu-item-Automatic").unwrap(), bounds(cx, "menu-item-Automatic-check").unwrap());
+    assert!(check.left() > row.center().x && check.right() <= row.right(), "{check:?} in {row:?}");
+    assert!(!shown(cx, "menu-item-Codex-check"));
+    click(cx, "menu-item-Codex");
+    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/new-sessions");
+    assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("agent"), json!("codex-cli")));
+}
+
+#[gpui::test]
+fn every_settings_menu_has_its_check_at_the_end(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "new-sessions");
+    click(cx, "row-thinking-menu");
+    let (row, check) = (bounds(cx, "menu-item-The Model’s Own").unwrap(), bounds(cx, "menu-item-The Model’s Own-check").unwrap());
+    assert!(check.left() > row.center().x, "{check:?} in {row:?}");
 }
 
 #[gpui::test]
@@ -1022,7 +1074,7 @@ fn permissions_are_the_boxs_page_and_change_through_it(cx: &mut TestAppContext) 
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     section(&workspace, cx, "Permissions");
-    assert!(shown(cx, "row-default-mode") && shown(cx, "row-full-access"));
+    assert!(shown(cx, "row-default-mode") && !shown(cx, "row-full-access"));
     click(cx, "row-other-computers-switch");
     let sent = bodies(&stand_in, "PATCH", "kuvo/settings/permissions");
     assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("other-computers"), json!(true)));
@@ -1094,7 +1146,6 @@ fn usage_notices_change_as_one_part_from_the_version_read(cx: &mut TestAppContex
     cx.simulate_resize(size(px(1280.), px(2400.)));
     cx.run_until_parked();
     section(&workspace, cx, "Usage");
-    assert!(shown(cx, "note-unavailable-0"), "a provider that can't send them, in the box's words");
     click(cx, "notice-close-switch");
     assert_eq!(
         bodies(&stand_in, "PUT", "kuvo/agents/api/kuvo/usage/settings"),
@@ -1131,13 +1182,11 @@ fn the_theme_row_switches_light_and_dark(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn usage_keeps_notices_and_opens_insights(cx: &mut TestAppContext) {
+fn usage_keeps_notices(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     section(&workspace, cx, "Usage");
     assert!(shown(cx, "notice-almost-out-switch"));
     assert!(!shown(cx, "usage-0"));
-    click(cx, "open-insights");
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), kuvo::area::Area::Insights);
 }
 
 #[gpui::test]
@@ -1864,142 +1913,9 @@ fn another_computers_page_is_named_for_it_and_opens_nothing_of_its_own_here(cx: 
     assert!(view.read_with(cx, |view, _| view.row_why("row-allows-screenRecording")).is_some_and(|why| why.starts_with("Open it on ")));
 }
 
-// MARK: Flow sections (`settings.flows`): MCP Servers, drawn from the box's description alone.
-
 /// The form open over the page, read for what it shows.
 fn form_words(view: &Entity<SettingsView>, cx: &mut VisualTestContext) -> Vec<(String, String)> {
     view.read_with(cx, |view, cx| view.form().and_then(|form| form.read(cx).checked().cloned()).map(|checked| checked.fields.into_iter().map(|each| (each.id, each.words)).collect()).unwrap_or_default())
-}
-
-#[gpui::test]
-fn a_flow_sections_things_show_how_each_stands_in_the_boxs_words(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.show_mcp();
-    let (workspace, cx) = open(cx, stand_in.clone());
-    let view = section(&workspace, cx, "mcp");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Agents"));
-    for (row, badge) in [("row-server-files", true), ("row-server-linear", true), ("row-server-postgres", true), ("row-server-sentry", true)] {
-        assert!(shown(cx, row) && shown(cx, &format!("{row}-badge")) == badge, "{row}");
-    }
-    // Its error, set apart under it; what it offers now as a button, what asks first in its menu.
-    assert!(shown(cx, "row-server-postgres-notice"));
-    assert!(shown(cx, "row-server-postgres-try-again") && shown(cx, "row-server-postgres-menu") && shown(cx, "row-server-postgres-switch"));
-    assert!(shown(cx, "row-server-linear-sign-in"));
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-server-files")).as_deref(), Some("npx -y @modelcontextprotocol/server-filesystem ~/Documents"));
-    // Turned off from its switch, from the row's revision.
-    click(cx, "row-server-files-switch");
-    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/mcp");
-    assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("server-files"), json!(false)));
-    // Removed, asked first in the box's words.
-    click(cx, "row-server-sentry-menu");
-    click(cx, "menu-item-Remove…");
-    assert_eq!(view.read_with(cx, |view, _| view.confirm_words()), Some(("Remove sentry?".into(), "The agent loses its tools.".into(), "Remove".into())));
-    click(cx, "confirm-go");
-    assert!(!shown(cx, "row-server-sentry"));
-}
-
-#[gpui::test]
-fn add_servers_form_says_the_boxs_words_as_its_typed_and_adds_one(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.show_mcp();
-    let (workspace, cx) = open(cx, stand_in.clone());
-    let view = section(&workspace, cx, "mcp");
-    click(cx, "row-servers-add-add-server");
-    assert!(shown(cx, "settings-form"));
-    // As it opens: nothing to send yet, and only the fields for a command.
-    assert!(!view.read_with(cx, |view, cx| view.form().unwrap().read(cx).is_ready()));
-    assert!(shown(cx, "settings-form-command") && !shown(cx, "settings-form-url"));
-    click(cx, "settings-form-name-field");
-    cx.simulate_input("my files");
-    assert!(form_words(&view, cx).contains(&("name".into(), "It'll be called my-files.".into())));
-    click(cx, "settings-form-command-field");
-    cx.simulate_input("npx -y @scope/files ~/Docs");
-    assert!(form_words(&view, cx).contains(&("command".into(), "npx is on this Mac.".into())));
-    // On the web shows its URL instead; a word alone isn't an address.
-    click(cx, "settings-form-runs-remote");
-    assert!(shown(cx, "settings-form-url") && !shown(cx, "settings-form-command"));
-    click(cx, "settings-form-url-field");
-    cx.simulate_input("nonsense");
-    assert!(form_words(&view, cx).contains(&("url".into(), "That isn’t a web address. Give one like https://example.com/mcp.".into())));
-    click(cx, "settings-form-submit");
-    assert!(stand_in.seen_at("POST", "kuvo/settings/mcp/servers/add").is_empty(), "not ready: nothing sent");
-    // Back to a command: what was typed there is still there, and it goes.
-    click(cx, "settings-form-runs-local");
-    click(cx, "settings-form-environment-add");
-    cx.simulate_input("TOKEN");
-    click(cx, "settings-form-environment-value-0");
-    cx.simulate_input("{env:TOKEN}");
-    click(cx, "settings-form-submit");
-    let sent = bodies(&stand_in, "POST", "kuvo/settings/mcp/servers/add");
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0]["values"]["name"], json!("my files"));
-    assert_eq!(sent[0]["values"]["command"], json!("npx -y @scope/files ~/Docs"));
-    assert_eq!(sent[0]["values"]["environment"], json!([{ "key": "TOKEN", "value": "{env:TOKEN}" }]));
-    assert!(sent[0]["was"].as_str().is_some_and(|was| !was.is_empty()));
-    assert!(!shown(cx, "settings-form"), "done: the sheet closes");
-    assert!(shown(cx, "row-server-my-files"));
-}
-
-#[gpui::test]
-fn a_sign_in_the_box_leads_opens_its_page_here_and_shows_how_its_going(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.show_mcp();
-    let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "mcp");
-    click(cx, "row-server-linear-sign-in");
-    // The app that started it opens its page, once; the flow shows under the row.
-    assert_eq!(cx.opened_url().as_deref(), Some(kuvo::stand_in::settings::mcp::SIGN_IN_PAGE));
-    assert!(shown(cx, "row-server-linear-flow"));
-    assert!(shown(cx, "row-server-linear-flow-open-sign-in-page") && shown(cx, "row-server-linear-flow-cancel"));
-    // The app beside the box has nothing to paste back.
-    assert!(!shown(cx, "row-server-linear-flow-code-go"));
-    // Signed in on its page: the page read again says so, and OK puts it away.
-    stand_in.with_mcp(|settings| settings.mcp_signed_in("linear"));
-    section(&workspace, cx, "Permissions");
-    section(&workspace, cx, "mcp");
-    assert!(shown(cx, "row-server-linear-flow-ok"));
-    click(cx, "row-server-linear-flow-ok");
-    assert!(!shown(cx, "row-server-linear-flow"));
-}
-
-#[gpui::test]
-fn another_computers_sign_in_takes_the_address_its_page_ended_on(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
-    devbox.show_mcp();
-    side(&workspace, cx, Side::Computer);
-    pick(&workspace, cx, "devbox");
-    section(&workspace, cx, "mcp");
-    click(cx, "row-server-linear-sign-in");
-    assert!(shown(cx, "row-server-linear-flow-code-go"));
-    let view = settings(&workspace, cx);
-    let field = view.read_with(cx, |view, _| view.code_field("row-server-linear").cloned()).expect("its field");
-    field.update(cx, |field, cx| field.set_text("http://127.0.0.1:19876/mcp/oauth/callback?code=abc", cx));
-    click(cx, "row-server-linear-flow-code-go");
-    let sent = bodies(&devbox, "POST", "kuvo/settings/mcp/server-linear/finish");
-    assert_eq!(sent[0]["values"]["code"], json!("http://127.0.0.1:19876/mcp/oauth/callback?code=abc"));
-    assert!(shown(cx, "row-server-linear-flow-ok"), "done, as the box answered");
-}
-
-#[gpui::test]
-fn a_form_whose_thing_changed_meanwhile_stays_open_with_what_was_typed(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.show_mcp();
-    let (workspace, cx) = open(cx, stand_in.clone());
-    let view = section(&workspace, cx, "mcp");
-    click(cx, "row-server-files-menu");
-    click(cx, "menu-item-Edit…");
-    click(cx, "settings-form-command-field");
-    cx.simulate_keystrokes("cmd-a backspace");
-    cx.simulate_input("npx -y files-server --readonly");
-    // Turned off on another device meanwhile.
-    stand_in.with_mcp(|settings| settings.mcp.servers[0].entry["disabled"] = json!(true));
-    click(cx, "settings-form-submit");
-    assert!(shown(cx, "settings-form"), "kept open");
-    assert_eq!(view.read_with(cx, |view, cx| view.form().and_then(|form| form.read(cx).refused().map(str::to_owned))).as_deref(), Some("It changed since you opened it. Close this and open it again to see it as it is now."));
-    let typed = view.read_with(cx, |view, cx| view.form().unwrap().read(cx).values(cx)["command"].clone());
-    assert_eq!(typed, json!("npx -y files-server --readonly"));
 }
 
 #[gpui::test]
@@ -2075,16 +1991,16 @@ fn a_new_agent_is_made_from_its_form_and_one_of_yours_is_deleted_asked_first(cx:
 }
 
 #[gpui::test]
-fn claude_codes_agents_are_offered_and_one_is_imported(cx: &mut TestAppContext) {
+fn claude_codes_agents_not_imported_yet_are_offered_and_one_imported_leaves_the_list(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.show_agents();
     let (workspace, cx) = open(cx, stand_in.clone());
     let view = section(&workspace, cx, "agents");
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-claude-security-auditor")).as_deref(), Some("Checks a change for security problems."));
-    assert!(!shown(cx, "row-claude-security-auditor-import"), "imported already");
+    assert!(!shown(cx, "row-claude-security-auditor"), "one imported is among your agents, not listed again with nothing to do");
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-claude-test-writer")).as_deref(), Some("Writes the tests a change is missing."));
     click(cx, "row-claude-test-writer-import");
     assert_eq!(stand_in.seen_at("POST", "kuvo/settings/agents/claude-test-writer/import").len(), 1);
-    assert!(!shown(cx, "row-claude-test-writer-import"));
+    assert!(!shown(cx, "row-claude-test-writer"), "imported: it leaves the list");
 }
 
 // MARK: Vault (`settings.vault`): a computer's vault, drawn from the box's description alone. No
@@ -2332,13 +2248,33 @@ fn custom_auto_descriptions_draw_ordered_lists_and_new_list_form(cx: &mut TestAp
     let (workspace, cx) = open(cx, stand_in);
     section(&workspace, cx, "custom-auto");
     assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Agents"));
+    // One card (#5210): each list's name, its models, its Add Model; then New List.
+    for row in ["row-list-first", "row-entry-first-0", "row-models-first-add-model", "row-list-second", "row-models-second-add-model"] {
+        assert!(shown(cx, row), "{row}");
+    }
     click(cx, "row-lists-new-list");
     assert!(shown(cx, "settings-form"));
     assert!(shown(cx, "settings-form-name-field"));
 }
 
-/// Your instructions for every session are on the Agents topic, marked as the same on all your
-/// computers: written full width, and saved to the box as they're left.
+/// What the Activity Card shows is the same on all your computers: it's on Appearance, once, and
+/// not on a computer's Agents tab (#5210); a switch goes to the box.
+#[gpui::test]
+fn the_activity_card_is_on_appearance_not_on_a_computers_agents_tab(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "agents");
+    assert!(!shown(cx, "row-activity-outputs"));
+    click(cx, "setting-appearance");
+    assert!(shown(cx, "row-theme") && shown(cx, "row-activity-outputs"));
+    click(cx, "row-activity-side-chats-switch");
+    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/activity");
+    assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("activity-side-chats"), json!(true)));
+}
+
+/// Your instructions for every session are on the Agents topic (with nothing else there: what's
+/// each computer's own is on its Agents tab): written full width, and saved to the box as they're
+/// left.
 #[gpui::test]
 fn instructions_for_every_session_are_on_agents_for_all_your_computers(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -2346,7 +2282,7 @@ fn instructions_for_every_session_are_on_agents_for_all_your_computers(cx: &mut 
     click(cx, "rail-settings");
     click(cx, "setting-agents");
     assert_eq!(title(&workspace, cx).as_deref(), Some("Agents"));
-    assert!(shown(cx, "row-instructions-field") && shown(cx, "settings-shared"));
+    assert!(shown(cx, "row-instructions-field") && !shown(cx, "settings-shared") && !shown(cx, "row-agents-each"));
     // Not again on a computer's tabs.
     click(cx, "settings-computer-here");
     click(cx, "settings-tab-agents");
@@ -2365,28 +2301,42 @@ fn instructions_for_every_session_are_on_agents_for_all_your_computers(cx: &mut 
     assert!(!shown(cx, "settings-problem"));
 }
 
-/// A computer's own defaults for new sessions (agent, thinking, mode) are on its Agents tab, reached
-/// from the Agents topic, and each is sent to its box as picked.
+/// A computer's own defaults for new sessions (agent, thinking) are on its Agents tab, and each is
+/// sent to its box as picked.
 #[gpui::test]
 fn new_sessions_defaults_are_each_computers_own_on_its_agents_tab(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    click(cx, "rail-settings");
-    click(cx, "setting-agents");
-    click(cx, "row-agents-each");
+    section(&workspace, cx, "new-sessions");
     assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Agents"));
-    assert!(shown(cx, "row-agent") && shown(cx, "row-thinking") && shown(cx, "row-mode"));
+    assert!(shown(cx, "row-agent") && shown(cx, "row-thinking"));
     let last = |stand_in: &StandIn| bodies(stand_in, "PATCH", "kuvo/settings/new-sessions").last().map(|sent| (sent["row"].clone(), sent["value"].clone()));
     for (row, item, value) in [("agent", "Codex", "codex-cli"), ("thinking", "High", "high")] {
         click(cx, &format!("row-{row}-menu"));
         click(cx, &format!("menu-item-{item}"));
         assert_eq!(last(&stand_in), Some((json!(row), json!(value))));
     }
-    // The mode, of the two it can start in here (Full Access isn't offered until it's confirmed).
-    assert!(shown(cx, "row-mode-segment-1") && !shown(cx, "row-mode-segment-2"));
-    click(cx, "row-mode-segment-1");
-    assert_eq!(last(&stand_in), Some((json!("mode"), json!("acceptEdits"))));
     assert!(!shown(cx, "settings-problem"));
+}
+
+/// The model for new sessions' picker in Settings offers how hard it thinks, as the composer's does:
+/// the box's levels for it (New Sessions' Thinking), the one held checked, a pick sent there and
+/// shown beside the model (#5208).
+#[gpui::test]
+fn the_model_for_new_sessions_picker_offers_its_thinking_levels(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "new-sessions");
+    click(cx, "model-0-menu");
+    assert!(shown(cx, "model-reasoning"), "Reasoning on the right, as in the composer's");
+    assert!(shown(cx, "model-effort-automatic") && shown(cx, "model-effort-high"));
+    click(cx, "model-effort-high");
+    let sent = bodies(&stand_in, "PATCH", "kuvo/settings/new-sessions");
+    assert_eq!((sent[0]["row"].clone(), sent[0]["value"].clone()), (json!("thinking"), json!("high")));
+    assert!(!shown(cx, "model-reasoning"), "picked: the picker goes");
+    // (The other models' pickers have none: their settings keep no level.)
+    click(cx, "model-1-menu");
+    assert!(!shown(cx, "model-reasoning"));
 }
 
 /// Stop Kuvo Here… on This Mac's Overview says what stops and what stays before it's done, in the
@@ -2422,7 +2372,8 @@ fn advanced_copies_diagnostics_and_a_section_goes_on_the_tab_its_box_names(cx: &
     click(cx, "settings-tab-agents");
     assert!(!shown(cx, "row-moved-here"), "not where this app's table had it");
     click(cx, "settings-tab-advanced");
-    assert!(shown(cx, "row-from-tomorrow") && shown(cx, "row-settings-file") && shown(cx, "row-reset"));
+    assert!(shown(cx, "row-from-tomorrow") && shown(cx, "row-logs-folder") && shown(cx, "row-reset"));
+    assert!(!shown(cx, "row-settings-file"), "Kuvo's settings aren't a file to edit (#5211)");
     click(cx, "row-diagnostics-copy-diagnostics");
     let copied = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
     assert!(copied.starts_with("Kuvo Code 1.4.0\n"), "{copied}");

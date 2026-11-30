@@ -71,10 +71,6 @@ fn pairs(value: &Value) -> Value {
 }
 
 impl Mcp {
-    pub fn section() -> Value {
-        json!({ "id": "mcp", "title": "MCP Servers", "group": "Agents & Tools", "icon": "sliders", "line": "Programs and web services that give agents more tools.", "keywords": ["mcp", "servers", "tools", "add server", "sign in", "oauth", "command", "url", "timeout"] })
-    }
-
     fn form(&self, name: Option<&str>, entry: &Value, place: &str) -> Value {
         let remote = entry["type"] == json!("remote");
         let note = "To keep a key out of the settings file, write {env:NAME} to use one of your environment variables.";
@@ -154,13 +150,6 @@ impl Mcp {
         let list = row(json!({ "id": "servers", "title": "Servers", "kind": "list", "items": items, "empty": "None yet.", "add": { "id": "add", "title": "Add Server…", "form": self.form(None, &json!({}), place) } }));
         json!({ "id": "mcp", "title": "MCP Servers", "groups": [
             { "id": "servers", "title": "Servers", "note": format!("A server on {place} runs a command; one on the web is a URL."), "rows": [list] },
-            { "id": "popular-open", "title": "No Account Needed", "note": "Popular servers, each from the company behind it, as listed in the official MCP Registry. One that needs an account asks you to sign in once it's added.", "rows": [
-                row(json!({ "id": "popular-context7", "title": "Context7", "line": "Up-to-date docs for the libraries you use.", "kind": "actions", "actions": [{ "id": "add", "title": "Add" }] })),
-                row(json!({ "id": "popular-deepwiki", "title": "DeepWiki", "line": "Ask about any public GitHub repository.", "kind": "status", "value": "Added" })),
-            ] },
-            { "id": "timeouts", "title": "Timeouts", "note": "For every server, unless one sets its own.", "rows": [
-                row(json!({ "id": "timeout-startup", "title": "Time to start, in milliseconds", "kind": "number", "placeholder": "30000", "min": 1, "can": true })),
-            ] },
         ] })
     }
 
@@ -306,7 +295,6 @@ impl Settings {
                         self.mcp_signed_in(&name);
                     }
                     (_, "cancel" | "dismiss", Some(_)) => self.mcp.flow = None,
-                    ("popular-context7", "add", _) => self.mcp.servers.push(Server { name: "context7".into(), entry: json!({ "type": "remote", "url": "https://mcp.context7.com/mcp", "codemode": false }), status: "pending".into(), error: None }),
                     (_, "open-sign-in", _) => return Some(refused(400, "That opens a page: open it in the app.")),
                     _ => return Some(refused(404, "That isn't something it does.")),
                 }

@@ -272,6 +272,7 @@ pub async fn run(
         let _published = sessions
             .background()
             .publish(home.join("run/work/background.json"));
+        let _snapshots_kept_small = sessions.keep_snapshots_small();
         agents::register(accounts.clone(), &mut routes);
         let location = if kind == ComputerKind::Mac {
             kuvo_agents::permissions::ConfigLocation::Desktop
@@ -1212,7 +1213,7 @@ async fn publish_local_sessions(
 ) {
     loop {
         if let Some(record) = sessions.latest_record()
-            && let Ok(list) = serde_json::from_value(record)
+            && let Ok(list) = serde::Deserialize::deserialize(&*record)
         {
             let (run, listed) = (run.clone(), bots.clone());
             if let Ok(mut local) = tokio::task::spawn_blocking(move || {

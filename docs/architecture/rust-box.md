@@ -358,9 +358,11 @@ resident's own version.
     Include the bridge's signed `boxes.json` with `sign-box.mjs --bridge` in each Rust manifest
     while these betas can still return. Keep its pack at its signed URL so the main computer can
     fetch it for the returning computers.
-  - Before the first start, the Rust box copies the whole `~/.kuvo-code` into
-    `~/.kuvo-code/backups/before-rust`, kept until the user says to delete it. Outside a Mac
-    most of it is copied while the beta still runs, then only what changed once it stops.
+  - Before the first start, the Rust box copies `~/.kuvo-code` into
+    `~/.kuvo-code/backups/before-rust`, kept until the user says to delete it, all but its
+    temporary files and caches (`tmp`, `cache`). Most of it is copied while the beta still runs
+    (a Mac clones it), then only what changed once it stops. A disk without room for it is said
+    before anything stops; a copy that fails once the beta stopped starts the beta again.
   - It reads the TypeScript beta's home in place, rewriting only what differs from its own layout.
   - All four are prepared, then switched together by the normal fleet update. A computer that's
     off updates when it comes back, before it rejoins.

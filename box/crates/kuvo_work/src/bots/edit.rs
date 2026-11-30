@@ -501,14 +501,15 @@ impl Bots {
     }
 
     /// `DELETE kuvo/bots/<id>`: a bot here goes, its folder (its memory, wake-ups and what it
-    /// made) to Kuvo Code's trash here, then its conversation.
+    /// made) to Kuvo Code's trash here, then its conversation. One whose making never finished
+    /// goes the same way, with the conversation its folder names.
     pub(super) async fn delete(&self, id: &str) -> Answer {
-        let Some(session) = BotHere::read(&self.inner.bots, id).map(|here| here.session) else {
+        let Some(session) = BotHere::read_any(&self.inner.bots, id).map(|here| here.session) else {
             return no(404, GONE);
         };
         // (One at a time with what else tells it or writes in its folder: a retell as the engine starts.)
         let _one = self.one_at_a_time(&session).await;
-        let Some(here) = BotHere::read(&self.inner.bots, id) else {
+        let Some(here) = BotHere::read_any(&self.inner.bots, id) else {
             return no(404, GONE);
         };
         if here.moving() {
@@ -547,7 +548,8 @@ impl Bots {
         }
         // All it has elsewhere, noted as left before any of it is tried: a box that stops meanwhile
         // finishes it as it starts again.
-        let mut left = json!({"id": id, "session": here.session, "groups": true, "conversation": true});
+        let conversation = !here.session.is_empty();
+        let mut left = json!({"id": id, "session": here.session, "groups": true, "conversation": conversation});
         self.note_left(id, Some(&left));
         let still = self.leave_behind(&mut left).await;
         self.note_left(id, still.then_some(&left));

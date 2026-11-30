@@ -174,7 +174,7 @@ pub struct Place<'a> {
 pub fn list(place: &Place<'_>) -> Vec<Listed> {
     let mut bots: Vec<Listed> = names(place.bots)
         .into_iter()
-        .filter_map(|id| BotHere::read(place.bots, &id))
+        .filter_map(|id| BotHere::read_any(place.bots, &id))
         .map(|here| listed(place, here))
         .collect();
     bots.sort_by(|a, b| a.created.cmp(&b.created));
@@ -183,15 +183,21 @@ pub fn list(place: &Place<'_>) -> Vec<Listed> {
 
 pub fn listed(place: &Place<'_>, here: BotHere) -> Listed {
     let listing = folder::read(&here.folder, Detail::Line);
-    let job = job_of(&here, true);
+    // (An unfinished one's job is only read: nothing is written in its folder.)
+    let job = job_of(&here, !here.unfinished);
     let described = &here.described;
     let wakes = listing.wakes.iter().map(|wake| wake.due).reduce(f64::min);
     let mut value = Map::new();
     value.insert("id".into(), json!(here.id));
     value.insert("session".into(), json!(here.session));
-    value.insert("name".into(), json!(here.name()));
-    if let Some(look) = described.get("look") {
-        value.insert("look".into(), look.clone());
+    value.insert("name".into(), json!(here.listed_name()));
+    match described.get("look") {
+        Some(look) => value.insert("look".into(), look.clone()),
+        // (The plain look, for one that never got its own.)
+        None => value.insert("look".into(), json!({"color": "graphite", "shape": "round", "face": "calm"})),
+    };
+    if here.unfinished {
+        value.insert("unfinished".into(), json!(true));
     }
     if let Some(machine) = place.machine {
         value.insert("machine".into(), json!(machine));

@@ -180,14 +180,16 @@ fn notifications_by_kind_are_kept_and_system_settings_opens(cx: &mut TestAppCont
     let (_workspace, cx) = open(cx, &path);
     click(cx, "rail-settings");
     click(cx, "setting-notifications");
+    // Each kind: in Kuvo and as a notification (as it starts), in Kuvo only, or never (#5210).
     click(cx, "row-notify-needs-you-menu");
-    click(cx, "menu-item-Always");
+    click(cx, "menu-item-In Kuvo only");
     click(cx, "row-notify-bots-menu");
     click(cx, "menu-item-Never");
     click(cx, "row-notify-sound-switch");
+    click(cx, "row-notify-in-front-switch");
     let kept = next_run(&path).notifications;
-    assert_eq!((kept.when(NoticeKind::NeedsYou), kept.when(NoticeKind::Bots), kept.when(NoticeKind::Finished)), (yours::When::Always, yours::When::Never, yours::When::Background));
-    assert!(!kept.sound && kept.dock);
+    assert_eq!((kept.show(NoticeKind::NeedsYou), kept.show(NoticeKind::Bots), kept.show(NoticeKind::Finished)), (yours::Show::InKuvo, yours::Show::Never, yours::Show::Everywhere));
+    assert!(!kept.sound && kept.dock && kept.in_front());
     click(cx, "row-notify-dock-switch");
     assert!(!next_run(&path).notifications.dock);
     click(cx, "row-notify-system-open");
@@ -439,8 +441,9 @@ fn nothing_shows_while_kuvo_is_in_front(cx: &mut TestAppContext) {
     assert_eq!(desk.borrow().posts.len(), 1);
 }
 
-/// Notifications by kind (the user's pick, 2026-11-29): a session finishing, a session needing
-/// you, and bots' and group chats' news each show always, only in the background, or never.
+/// Notifications by kind (the user's picks, 2026-11-29 and #5210): a session finishing, a session
+/// needing you, and bots' and group chats' news each show in Kuvo and as a notification, in Kuvo
+/// only, or never; as a notification while Kuvo is in front only where you say so.
 #[gpui::test]
 fn each_kind_of_news_shows_as_you_set_it(cx: &mut TestAppContext) {
     use kuvo_box::notices::NoticeKind;
@@ -451,38 +454,100 @@ fn each_kind_of_news_shows_as_you_set_it(cx: &mut TestAppContext) {
     cx.run_until_parked();
     notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &[]), cx));
     cx.update(|_, cx| {
-        yours::change(yours::Change::Notify(NoticeKind::NeedsYou, yours::When::Always), cx);
-        yours::change(yours::Change::Notify(NoticeKind::Bots, yours::When::Never), cx);
+        yours::change(yours::Change::Notify(NoticeKind::NeedsYou, yours::Show::InKuvo), cx);
+        yours::change(yours::Change::Notify(NoticeKind::Bots, yours::Show::Never), cx);
     });
-    // In front: what needs you shows (always); a finish doesn't (in the background only); a
-    // group chat's news never does.
+    let ids = |notifier: &Entity<Notifier>, cx: &mut VisualTestContext| notifier.read_with(cx, |notifier, _| notifier.in_kuvo().iter().map(|each| each.id.clone()).collect::<Vec<_>>());
+    // In front: none as a notification; what needs you and a finish in Kuvo's bell; a group
+    // chat's news nowhere.
     notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &[("ntc_1", "question", None), ("ntc_2", "finished", None), ("ntc_3", "message", None)]), cx));
+    assert!(desk.borrow().posts.is_empty());
+    assert_eq!(ids(&notifier, cx), ["ntc_2", "ntc_1"]);
+    assert_eq!(notifier.read_with(cx, |notifier, _| notifier.unseen()), 2);
+    // In the background: a finish as a notification too; what needs you still in Kuvo alone.
+    cx.deactivate_window();
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &[("ntc_4", "finished", None), ("ntc_5", "question", None)]), cx));
     let tags: Vec<String> = desk.borrow().posts.iter().map(|post| post.tag.clone()).collect();
     assert_eq!(tags.len(), 1);
-    assert!(tags[0].starts_with("ntc_1|"));
-    // In the background: the finish shows too, the group chat's still never.
-    cx.deactivate_window();
-    notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &[("ntc_1", "question", None), ("ntc_2", "finished", None), ("ntc_3", "message", None), ("ntc_4", "finished", None), ("ntc_5", "report", None)]), cx));
-    let tags: Vec<String> = desk.borrow().posts.iter().map(|post| post.tag.clone()).collect();
-    assert_eq!(tags.len(), 2);
-    assert!(tags[1].starts_with("ntc_4|"));
+    assert!(tags[0].starts_with("ntc_4|"));
+    // Notifications while Kuvo is in front too: a finish shows in front.
+    cx.update(|window, cx| {
+        window.activate_window();
+        yours::change(yours::Change::InFront(true), cx);
+    });
+    cx.run_until_parked();
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &[("ntc_6", "finished", None)]), cx));
+    assert_eq!(desk.borrow().posts.len(), 2);
+    // Opened, the bell's are seen.
+    notifier.update(cx, |notifier, cx| notifier.seen(cx));
+    assert_eq!(notifier.read_with(cx, |notifier, _| notifier.unseen()), 0);
+}
+
+/// News set to show in Kuvo is listed in the window's bell, and opens as a notification does.
+#[gpui::test]
+fn news_shown_in_kuvo_is_in_the_bell_and_opens_its_session(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        yours::init(None, cx);
+        cx.set_app_identity("run.kuvo.code", "Kuvo");
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let boxes = kuvo::home::stand_in_boxes(stand_in);
+    let first = boxes.nearest().expect("the nearest box");
+    let window = cx.add_window(move |window, cx| Home::new(boxes, first, false, window, cx));
+    let home = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    home.update_in(cx, |home, _, cx| {
+        home.set_now(NOW, cx);
+        home.read_at_once(cx);
+    });
+    cx.run_until_parked();
+    let notifier = home.read_with(cx, |home, _| home.notifier().clone());
+    notifier.update(cx, |notifier, cx| notifier.take_notices("", told(true, &[]), cx));
+    let news: Told = serde_json::from_value(json!({ "telling": true, "notices": [{ "id": "ntc_1", "at": 1, "notice": { "title": "Signup form", "body": "Done.", "category": "finished", "data": { "session": "ses_signup" } } }] })).unwrap();
+    notifier.update(cx, |notifier, cx| notifier.take_notices("", news, cx));
+    cx.run_until_parked();
+    assert!(cx.shown_system_notifications().is_empty(), "Kuvo is in front");
+    assert!(shown(cx, "notifications-dot"));
+    click(cx, "notifications");
+    assert!(shown(cx, "notifications-notice-ntc_1"));
+    click(cx, "notice-open-ntc_1");
+    let workspace = home.read_with(cx, |home, _| home.workspace().clone());
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)).as_deref(), Some("ses_signup"));
+    assert!(notifier.read_with(cx, |notifier, _| notifier.in_kuvo().is_empty()), "opened: it goes from the bell");
 }
 
 /// An older app's one switch, off, still means none of a session's news, for each kind not set
-/// since; set, a kind follows its own setting.
+/// since; set, a kind follows its own setting. An older app's "always" is notifications in front
+/// too.
 #[test]
 fn the_older_one_switch_reads_as_each_kind_until_one_is_set() {
     use kuvo_box::notices::NoticeKind;
     let older: yours::Notifications = serde_json::from_value(json!({ "sessions": false, "sound": true, "dock": true })).unwrap();
     for kind in [NoticeKind::Finished, NoticeKind::NeedsYou, NoticeKind::Bots] {
-        assert_eq!(older.when(kind), yours::When::Never);
+        assert_eq!(older.show(kind), yours::Show::Never);
     }
-    let set: yours::Notifications = serde_json::from_value(json!({ "sessions": false, "needsYou": "always" })).unwrap();
-    assert_eq!(set.when(NoticeKind::NeedsYou), yours::When::Always);
-    assert_eq!(serde_json::from_value::<yours::Notifications>(json!({})).unwrap().when(NoticeKind::Bots), yours::When::Background);
+    let set: yours::Notifications = serde_json::from_value(json!({ "sessions": false, "needsYou": "background" })).unwrap();
+    assert_eq!(set.show(NoticeKind::NeedsYou), yours::Show::Everywhere);
+    assert_eq!(serde_json::from_value::<yours::Notifications>(json!({})).unwrap().show(NoticeKind::Bots), yours::Show::Everywhere);
     // A kind a newer app writes that this one can't read is as the one switch says.
     let newer: yours::Notifications = serde_json::from_value(json!({ "finished": "sometimes" })).unwrap();
-    assert_eq!(newer.when(NoticeKind::Finished), yours::When::Background);
+    assert_eq!(newer.show(NoticeKind::Finished), yours::Show::Everywhere);
+    // An older app's "always": everywhere, and in front too, until that's set.
+    let (_folder, path) = kept();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{"notifications": {"needsYou": "always"}}"#).unwrap();
+    let read = next_run(&path).notifications;
+    assert_eq!(read.show(NoticeKind::NeedsYou), yours::Show::Everywhere);
+    assert!(read.in_front());
+    assert!(!yours::Notifications::default().in_front());
+    // Another change kept after it (a sound turned off) keeps it in front too.
+    let mut store = yours::Store::read(Some(path.clone()));
+    store.change(yours::Change::Sound(false));
+    assert!(next_run(&path).notifications.in_front());
 }
 
 /// Appearance's Dotted background and General's Send with are kept, and read back.
@@ -621,19 +686,31 @@ fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppCo
             let name = binding.action().name();
             let (area, title) = kuvo::settings::shortcuts::title(name).unwrap_or_else(|| panic!("Add plain words for bound action {name}"));
             if kuvo::settings::shortcuts::standard(name) { continue; }
-            let keys = binding.keystrokes().iter().map(|key| key.inner().display(gpui::OperatingSystem::Mac).to_string()).collect::<Vec<_>>().join(" ");
+            let keys = binding.keystrokes().iter().map(|key| kuvo::settings::shortcuts::glyphs(key.inner())).collect::<Vec<_>>().join(" ");
             let context = binding.predicate().map(|predicate| predicate.to_string()).unwrap_or_default();
             assert!(shortcuts.iter().any(|row| row.area == area && row.title == title && row.keys == keys && row.context == context));
         }
         shortcuts
     });
     assert_eq!(kuvo::settings::shortcuts::description("Workspace && !KuvoTextField"), "Outside text fields");
-    assert_eq!(kuvo::settings::shortcuts::description("Sidebar > KuvoTextField"), "In the sidebar");
+    assert_eq!(kuvo::settings::shortcuts::description("Sidebar > KuvoTextField"), "Sidebar");
     assert!(shortcuts.iter().any(|row| row.title == "Show or hide the sidebar" && row.keys == "⌘B"));
+    // Keys as a Mac's menus write them (#5210): glyphs, never a word for a key that has one, and
+    // never a glyph that reads as an icon.
+    let stroke = |keys: &'static str| kuvo::settings::shortcuts::glyphs(&gpui::Keystroke::parse(keys).unwrap());
+    assert_eq!([stroke("cmd-enter"), stroke("enter"), stroke("escape"), stroke("cmd-shift-k"), stroke("alt-left")], ["⌘⏎", "⏎", "esc", "⇧⌘K", "⌥←"]);
+    assert!(shortcuts.iter().all(|row| !row.keys.contains("enter") && !row.keys.contains('⎋')), "{shortcuts:?}");
+    // One line for the same keys doing the same in several places, naming each.
+    let lines = kuvo::settings::keyboard(&shortcuts, "");
+    for (n, line) in lines.iter().enumerate() {
+        assert!(!lines[n + 1..].iter().any(|other| other.title == line.title && other.keys == line.keys), "{line:?} twice");
+    }
+    assert!(lines.len() < shortcuts.len());
+    assert!(lines.iter().any(|line| line.place.contains(" · ")), "{lines:?}");
     click(cx, "rail-settings");
     click(cx, "setting-shortcuts");
-    assert!(shown(cx, "row-shortcut-search"));
-    assert!(shown(cx, "row-shortcut-0"));
+    // The search on the page itself, then one flat list: no card round it, no groups.
+    assert!(shown(cx, "row-shortcut-search") && shown(cx, "row-shortcut-0"));
     click(cx, "row-shortcut-search-field");
     cx.simulate_input("zz-no-such-shortcut");
     cx.run_until_parked();

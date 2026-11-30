@@ -19,18 +19,25 @@ updater):
    stopped, `run/previous` goes, and the update tries again later. The beta converts its setup on
    its next lease, so no uncheckpointed primary-label state (`fromPrimary`, `primary`,
    `primaryAt`) reaches a Rust resident.
-2. Outside a Mac, `kuvo-box preserve-before-rust --prepare` copies the home while the beta still
-   answers (`backups/.before-rust-stage-prepared`). A try cut short keeps that copy, and the
-   next carries on from it: the beta's updater gives the whole switch 120 seconds
-   (`update.ts`, `ran`), so a large home is never copied from scratch twice. A Mac clones in
-   step 4 instead.
+2. `kuvo-box preserve-before-rust --prepare` copies the home while the beta still answers
+   (`backups/.before-rust-stage-prepared`): a Mac clones it a folder at a time, elsewhere it's a
+   byte copy. Kuvo's temporary files and caches (`tmp`, `cache`) are left out. First it checks
+   the disk has room (the bytes of a byte copy, a block per entry of a clone, and 5% or 1 GB to
+   spare): without it, it says how much to free and stops, with nothing stopped, and the
+   update tries again. A try cut short keeps a finished prepared copy, and the next carries on
+   from it. The beta's updater gives the whole switch up to six hours (`update.ts`,
+   `SWITCH_MOST`), a limit for a keeper that never comes back rather than one the copy runs into.
 3. The beta's workers and holders stop (7.2's `switch_workers` and `halt_held`).
 4. `kuvo-box preserve-before-rust` checks again, brings the prepared copy up to date, then
    publishes `backups/before-rust`. Only what changed since the prepared copy began is copied
    again: a file whose inode change time is older than that start, with the same size and
    modification time, is the bytes the copy holds. The copy is flushed with one `syncfs` on
-   Linux rather than file by file. A published copy is kept on every retry. A copy cut short
-   leaves only its stage folder, which the next attempt removes or carries on from.
+   Linux; on a Mac each entry the round wrote is handed to the disk (`fsync`, several at once)
+   and the disk's cache emptied once (`F_FULLFSYNC`), rather than emptied for every file. A
+   published copy is kept on every retry. A copy cut short leaves only its stage folder, which
+   the next attempt removes or carries on from. If this step, or any after the beta's workers
+   began stopping (a signal too), fails, the keeper starts the beta again (`switch_failed`) and
+   the update tries again by itself after 15 minutes.
 5. `bin` names the Rust release.
 6. The beta's requests still running (an SSH request it took before step 5, its whole box in
    that process) end by their own PIDs before the Rust box starts, so one box writes
@@ -50,7 +57,11 @@ updater):
 | `stop --switch` ends this home's earlier beta request and leaves another home's and its own caller running. The copy keeps the beta's `bin` selection and work. | `switch` | — |
 | A setup the beta hasn't converted, or a layout step under way: the keeper exits 1 having stopped nothing, made no copy and selected nothing. | `switch`, `backups.rs` | — |
 | The copy is complete before publication and unchanged on retry. A stale stage is removed. | `backups.rs` | — |
-| The copy made while the beta runs is carried on by a second try, and finished with the beta stopped with only what changed (a same-size write in place, a removal, a new file, a changed link, a file made a folder): the copy is the home exactly, and an unchanged file isn't copied again. Once published, nothing is prepared again. | `backups.rs` (Mac, WSL) | — |
+| The copy made while the beta runs (a Mac's too) is carried on by a second try, and finished with the beta stopped with only what changed (a same-size write in place, a removal, a new file, a changed link, a file made a folder): the copy is the home exactly but its `tmp` and `cache`, and an unchanged file isn't copied again. Once published, nothing is prepared again. | `backups.rs` (Mac, WSL) | — |
+| A disk without room: the copy says how much to free, copies nothing; the keeper stops nothing and stays on the beta. | `backups.rs`, `switch` | — |
+| The copy fails with the beta stopped: the keeper starts the beta again, leaves `bin` on it and lets go of its lock. | `switch` | — |
+| A home of 1.1 million small files: only what changed is copied with the beta stopped, and the seconds are printed (below). | `backups.rs` (ignored; run by hand) | — |
+| The 0.7.2 and beta.1 Mac move leaves the earlier app's `tmp` and `cache` behind. | `mac_stage.rs` | — |
 | A beta.1 Mac whose move of a conversation away from it had switched: the move retires the original through the staged pinned engine, after the move's row-count check. The conversation is listed once, where it went. The earlier app's folder keeps the original. | `rehome` (stand-in and pinned engine) | Skipped: its move left the original listed. |
 | The fleet: a returning beta catches up, the deployed beta.48 takes the bridge first, mixed computers keep work placement right during the window. | 7.2: U10, U18, U19, U68, U70, U71. Rerun on this branch: `updates` returning-beta and shell-keeper cases pass. | — |
 
@@ -60,6 +71,14 @@ warm cache): the copy made whole with the beta stopped took 203.6 s, nearly all 
 each file in turn, and longer than the updater's 120 s. Now 5.6 s while the beta still answers,
 then 1.3 s with it stopped, after it changed its database, its log and 100 conversations.
 `cp -a` and `sync` of the same home took 4.9 s.
+
+On this Mac (APFS, debug build), a home of 1.1 million small files in 1,100 folders: the copy
+made while the beta still answers took 136 s (folders cloned whole, every entry flushed, 8 at
+once); with the beta stopped, after 100 new conversations and a changed file, 11.8 s, walking 8
+folders at once (53.5 s one folder at a time). Before, a Mac cloned the whole home only once the
+beta had stopped and emptied the disk's cache for every file: about 450 µs a file, 15 minutes or
+more for the Mini's 2.6 million. Undo's snapshot stores were most of those files; they are now
+packed and those of folders that have gone removed, so a real home has far fewer.
 
 Every conversation was listed about 250 ms after the first start answered. The Rust box reads
 OpenCode's history from its database as the list first fills, without starting OpenCode.

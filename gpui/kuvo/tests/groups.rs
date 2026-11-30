@@ -197,6 +197,47 @@ fn new_group_is_made_by_the_box_and_opens(cx: &mut TestAppContext) {
     assert!(shown(cx, "group-grp_new1") && shown(cx, "group-intro"));
 }
 
+/// The page scrolls under the mouse: a wheel's turn over `selector`.
+fn scroll(cx: &mut VisualTestContext, selector: &str, by: f32) {
+    let position = bounds(cx, selector).unwrap_or_else(|| panic!("{selector} isn't on screen")).center();
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    cx.simulate_event(gpui::ScrollWheelEvent { position, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-by))), ..Default::default() });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn new_group_with_more_bots_than_fit_scrolls_to_the_last_bot_and_its_create_button(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    for n in 0..24 {
+        stand_in.add_bot(&format!("bot_many{n:02}"), &format!("Helper {n:02}"), json!({}));
+    }
+    stand_in.add_bot("bot_vps", "VPS Manager", json!({}));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    cx.simulate_resize(size(px(1280.), px(720.)));
+    click(cx, "rail-bots");
+    // (The sidebar's New Group, as its + picks it: the sidebar's own scrolling isn't this test's.)
+    let bots = workspace.read_with(cx, |workspace, _| workspace.area_view(Area::Bots).cloned()).expect("Bots");
+    bots.update(cx, |bots, cx| bots.select(Some("new-group".into()), cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "group-form"), "New Group is open");
+    let window = px(720.);
+    let below = |cx: &mut VisualTestContext, selector: &str| bounds(cx, selector).is_some_and(|at| at.bottom() > window);
+    assert!(below(cx, "pick-bot_vps") && below(cx, "group-save"), "the last bot and Create Group start below the window: {:?} {:?} {:?}", bounds(cx, "pick-bot_vps"), bounds(cx, "group-save"), bounds(cx, "group-form"));
+    // Its name typed in its field (at the row's end).
+    let name = bounds(cx, "group-name").expect("the name row");
+    cx.simulate_click(gpui::point(name.right() - px(100.), name.center().y), Modifiers::default());
+    cx.simulate_input("VPS");
+    click(cx, "pick-bot_mira");
+    for _ in 0..12 {
+        scroll(cx, "group-form", 400.);
+    }
+    assert!(!below(cx, "pick-bot_vps") && !below(cx, "group-save"), "scrolled into the window");
+    click(cx, "pick-bot_vps");
+    click(cx, "group-save");
+    assert_eq!(bodies(&stand_in, "POST", "kuvo/groups").last(), Some(&json!({ "name": "VPS", "members": ["bot_mira", "bot_vps"] })));
+    assert_eq!(title(&workspace, cx).as_deref(), Some("VPS"));
+}
+
 #[gpui::test]
 fn editing_a_chat_sends_only_what_changed_and_delete_is_asked_first(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

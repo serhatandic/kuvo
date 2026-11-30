@@ -234,6 +234,7 @@ fn account(value: &Value, offset: i128, now: u64, notices: bool) -> Option<Accou
         });
     let facts = Facts {
         partial: false,
+        no_allowance: value["noAllowance"].as_bool(),
         plan: words(&value["plan"], 100),
         balance,
         extras,
@@ -427,7 +428,10 @@ impl Book {
                 other.service == account.service
                     && other.identity.as_ref() == Some(identity)
                     && other.facts.problem.is_none()
-                    && other.facts.checked.is_some_and(|at| at > 0)
+                    && other
+                        .facts
+                        .checked
+                        .is_some_and(|at| at > 0 && other.windows.iter().all(|w| w.fresh(at)))
             })
             .max_by_key(|other| other.facts.checked)
     }

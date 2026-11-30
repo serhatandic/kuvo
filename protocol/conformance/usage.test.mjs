@@ -410,7 +410,8 @@ test('the empty limits answer states every service and refresh state in the cont
   assert.deepEqual(data.accounts,[]);
   assert.deepEqual(data.rows,[]);
   const settings=await request(listener,'GET',route);assert.equal(settings.status,200,settings.text);
-  const availability=[{provider:'devin',available:false,message:'Devin alerts are unavailable because Devin is not connected to Kuvo Code’s background service.'}];
+  // (Rust says nothing of Devin, which Kuvo doesn't offer; the frozen reference still does.)
+  const availability=boxBinary().typescript?[{provider:'devin',available:false,message:'Devin alerts are unavailable because Devin is not connected to Kuvo Code’s background service.'}]:[];
   assert.deepEqual(data.notificationAvailability,availability);
   assert.deepEqual(settings.json.data.notificationAvailability,availability);
 });
@@ -836,7 +837,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   assert.deepEqual((await accountRow()).connections,[],'Accounts and live limits also agree when the CLI disappears');
 });
 
-test('a Cursor or Grok sign-in without a paid plan has no circle, and Cursor never makes up a total (Rust correction)',async t=>{
+test('a Cursor or Grok sign-in without a paid plan has no circle, and Cursor never makes up a total (Rust correction)',{timeout:120000},async t=>{
   if(boxBinary().typescript)return t.skip('The no-plan correction is Rust-only; the frozen TypeScript box still draws a full circle.');
   const http=await import('node:http');
   const fs=await import('node:fs');
@@ -856,7 +857,7 @@ test('a Cursor or Grok sign-in without a paid plan has no circle, and Cursor nev
   });
   await new Promise(resolve=>provider.listen(0,'127.0.0.1',resolve));
   t.after(()=>new Promise(resolve=>{provider.close(resolve);provider.closeAllConnections();}));
-  const {computer}=await bench(t);
+  const {computer,leases}=await bench(t);
   const billing=tier=>JSON.stringify({config:{currentPeriod:{start:new Date(now).toISOString(),end:new Date(end).toISOString()}},...tier});
   const box=await computer('No plan',undefined,folder=>{
     const env=isolated(folder);
@@ -882,8 +883,9 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
     return {...env,PATH:[bin,process.platform==='win32'?path.join(process.env.SystemRoot,'System32'):'/usr/bin:/bin'].join(path.delimiter),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+provider.address().port+'/'};
   });
   write(path.join(box.home,'agents','cursor','auth.json'),JSON.stringify({apiKey:'fixture-cursor'}));
-  const resident=box.start();
-  const call=box.connect(await resident.ready());
+  const {releasedStart}=await import('./adapter.mjs');
+  let resident=box.start(undefined,releasedStart(box.home,box.env));
+  let call=box.connect(await resident.ready());
   const refresh=async()=>{
     const reply=await call('POST','kuvo/agents/api/kuvo/limits/refresh',{});
     assert.equal(reply.status,200,reply.text);
@@ -892,6 +894,15 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
       return !view.json.data.refreshPending&&view.json.data;
     },'Standalone plans did not settle');
   };
+  const viewer=await computer('Viewer',undefined,isolated);
+  const setup=await call('GET','kuvo/setup');
+  const invite=await call('POST','kuvo/computers/add/code',{}, {'x-kuvo-from':'mac'});
+  assert.equal(invite.status,201,invite.text);
+  await until(()=>leases.leaseFor(setup.json.setup),'Reader lease missing');
+  const joined=await viewer.join(invite.json.code);assert.equal(joined.code,0,joined.log);
+  let viewerResident=viewer.start(undefined,releasedStart(viewer.home,viewer.env));
+  let remote=viewer.connect(await viewerResident.ready());
+  const remoteView=async()=> (await remote('GET','kuvo/agents/api/kuvo/limits')).json.data;
   const data=await refresh();
   const accounts=Object.fromEntries(data.accounts.map(a=>[a.provider,a]));
   // Both still signed in (named in Accounts), with nothing to draw: no circle for either.
@@ -912,6 +923,55 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   assert.equal(after.cursor.plan,'Pro');
   assert.deepEqual(after.cursor.windows.filter(w=>w.id!=='grok_bot').map(w=>[w.id,w.used]),[['auto',0.3],['api',0.1]]);
   assert.deepEqual(paid.rail.map(item=>item.key).sort(),['cursor','grok']);
+  await until(async()=>{const d=await remoteView();return d.rail.some(r=>r.key==='cursor')&&d.rail.some(r=>r.key==='grok');},'Paid readings did not reach the viewer');
+  await t.test('saved free readings are rejudged after restart',async()=>{
+    await resident.stop();await viewerResident.stop();
+    const file=path.join(box.home,'agents','usage','accepted-limits.json');
+    const saved=JSON.parse(fs.readFileSync(file,'utf8'));
+    const cursor=saved.entries.cursor,grok=saved.entries['grok-cli'];
+    cursor.facts.plan='Free';delete grok.facts.plan;delete cursor.facts.noAllowance;delete grok.facts.noAllowance;
+    for(const entry of [cursor,grok])for(const trail of Object.values(entry.trails)){
+      trail.current.used=0;
+      for(const sample of trail.samples)sample.used=0;
+    }
+    write(file,JSON.stringify(saved));
+    // The receiving computer also kept the same pre-update readings.
+    const peerFile=path.join(viewer.home,'agents','usage','accepted-limits-peers.json');
+    const peers=JSON.parse(fs.readFileSync(peerFile,'utf8'));
+    for(const peer of Object.values(peers.peers))for(const account of peer.accounts){
+      if(account.service==='cursor')account.plan='Free';else if(account.service==='grok')delete account.plan;else continue;
+      delete account.noAllowance;for(const window of account.windows)window.used=0;
+      for(const trail of Object.values(peer.trails[account.service+'#'+account.identity]??{})){
+        trail.current.used=0;for(const sample of trail.samples)sample.used=0;
+      }
+    }
+    // Stored group decisions must not revive a plan with no allowance.
+    write(peerFile,JSON.stringify(peers));
+    resident=box.start(undefined,releasedStart(box.home,box.env));call=box.connect(await resident.ready());
+    viewerResident=viewer.start(undefined,releasedStart(viewer.home,viewer.env));remote=viewer.connect(await viewerResident.ready());
+    for(const read of [()=>call('GET','kuvo/agents/api/kuvo/limits').then(r=>r.json.data),remoteView]){
+      const d=await read();assert.deepEqual(d.rows.filter(r=>['cursor','grok'].includes(r.service)),[]);
+      assert.deepEqual(d.rail,[]);
+    }
+  });
+  // Cursor can omit GetPlanInfo while returning zero plan allowance and placeholder percentages.
+  // Its usage-summary still identifies the free membership. Grok may omit the tier and percent.
+  delete replies['/cursor/GetPlanInfo'];
+  replies['/cursor/usage-summary']={membershipType:'free'};
+  replies['/cursor/GetCurrentPeriodUsage']={enabled:true,billingCycleStart:now-86400000,billingCycleEnd:end,planUsage:{limit:0,totalPercentUsed:0,autoPercentUsed:0,apiPercentUsed:0}};
+  write(path.join(box.env.GROK_HOME,'billing.json'),billing({on_demand_enabled:false}));
+  const free=await refresh();
+  assert.deepEqual(free.rows.filter(r=>['cursor','grok'].includes(r.service)),[],'No-allowance accounts must not have plan rows');
+  assert.deepEqual(free.rail,[]);
+  await until(async()=>{const d=await remoteView();return !d.rows.some(r=>['cursor','grok'].includes(r.service));},'Free plan rows remained on the receiving computer');
+  // The hidden sign-in still belongs to the reader: a manual refresh from elsewhere can discover a purchase.
+  const peerFile=path.join(viewer.home,'agents','usage','accepted-limits-peers.json');
+  await until(()=>Object.values(JSON.parse(fs.readFileSync(peerFile,'utf8')).peers).some(p=>p.accounts.some(a=>a.service==='cursor'&&a.checked===free.accounts.find(a=>a.provider==='cursor').checked)), 'The free reading did not reach the viewer');
+  replies['/cursor/GetPlanInfo']={planInfo:{planName:'pro'}};
+  replies['/cursor/GetCurrentPeriodUsage']={enabled:true,billingCycleStart:now-86400000,billingCycleEnd:end,planUsage:{limit:1000,totalPercentUsed:10}};
+  write(path.join(box.env.GROK_HOME,'billing.json'),billing({subscription_tier:'supergrok',config:{currentPeriod:{start:new Date(now).toISOString(),end:new Date(end).toISOString()},creditUsagePercent:20}}));
+  assert.equal((await remote('POST','kuvo/agents/api/kuvo/limits/refresh',{})).status,200);
+  await until(async()=>{const d=await remoteView();return d.rows.some(r=>r.service==='cursor'&&r.rings.long?.used===.1)&&d.rows.some(r=>r.service==='grok'&&r.rings.long?.used===.2);},'Manual refresh on the viewer did not discover paid plans',30000,100);
   await resident.stop();
 });
 
@@ -4011,11 +4071,11 @@ test('an accepted quota expires on the open limits feed without starting another
   let after;
   try {
     for await(const frame of line.frames()){
-      if(frame.changed){const r=await get();if(r?.rings.short?.used===0&&r.windows.some(w=>w.id==='five_hour'&&w.expired===true)){after=r;break;}}
+      if(frame.changed){const r=await get();if(!r?.rings.short&&r?.windows.some(w=>w.id==='five_hour'&&w.expired===true)){after=r;break;}}
     }
   } catch(error) {if(!after)throw new Error('The feed never published the expiry', {cause:error});}
   finally {line.close();}
-  assert.ok(after);assert.deepEqual(after.rings.short,{window:'five_hour',used:0,level:'calm'});assert.equal(after.bar,'long');assert.equal(after.rings.long.used,.75);
+  assert.ok(after);assert.equal(after.rings.short,undefined);assert.equal(after.bar,'long');assert.equal(after.rings.long.used,.75);
   const expired=after.windows.find(w=>w.id==='five_hour');assert.equal(expired.expired,true);assert.equal(expired.resetsAt,undefined);assert.equal(expired.amount,undefined);
   const tool=await request(listener,'POST','kuvo/agent-tools',{name:'plan_limits',arguments:{},session:id});assert.equal(tool.status,200,tool.text);assert.match(tool.json.text,/started over, not read since/);
   assert.equal(claude.heard().filter(r=>r.request?.subtype==='get_usage').length,1,'Expiry itself does not launch another native CLI');
@@ -4534,12 +4594,12 @@ test('Cursor account-wide history on two computers is one account even without a
   const route='kuvo/agents/api/kuvo/usage?zone=UTC', limits='kuvo/agents/api/kuvo/limits';
   const id=crypto.createHash('sha256').update('kuvo-code plan limits account v1\ncursor:'+user).digest('hex').slice(0,16);
   const read=async call=>{const r=await call('GET',route);assert.equal(r.status,200,r.text);return r.json.data.rows.filter(row=>row.provider==='cursor');};
-  const plan=async call=>{const r=await call('GET',limits);assert.equal(r.status,200,r.text);return r.json.data.rows.find(row=>row.provider==='cursor');};
+  const plan=async call=>{const r=await call('GET',limits);assert.equal(r.status,200,r.text);return r.json.data;};
   await main('POST',limits+'/refresh',{});await other('POST',limits+'/refresh',{});
-  await until(async()=>{const a=await plan(main),b=await plan(other);return a?.ended&&b?.ended&&a.id==='cursor#'+id&&b.id===a.id;},'No-subscription Cursor account identity did not converge',30000,100);
+  await until(async()=>{const a=await plan(main),b=await plan(other);return [a,b].every(d=>d.accounts.some(account=>account.provider==='cursor'&&account.identity===id&&account.windows.length===0)&&!d.rows.some(row=>row.service==='cursor'));},'No-subscription Cursor account identity did not converge',30000,100);
   await until(async()=>{const a=await read(main),b=await read(other);return a.length===1&&b.length===1&&a[0].id==='cursor#'+id&&b[0].id===a[0].id&&[a[0],b[0]].every(row=>row.accountWide&&row.days.reduce((n,d)=>n+d.tokens,0)===115);},'Account-wide history did not converge on one counted account',30000,100);
   assert.ok(asks.length>0);
-  for(const call of [main,other]){const row=await plan(call);assert.deepEqual(row.windows,[]);assert.deepEqual(row.rings,{});}
+  for(const call of [main,other]){const data=await plan(call);assert.ok(!data.rows.some(row=>row.service==='cursor'));assert.ok(!data.rail.some(item=>item.key==='cursor'));}
 });
 
 test('Cursor shares the plan and history exchange, renews a page once and holds both readers off',async t=>{
@@ -4921,4 +4981,44 @@ test('A cold yearly Insights read and a price change do not hold the resident’
     await first;
   }finally{try{busy.exec('ROLLBACK');}catch{}busy.close();}
   const finished=await call('GET',base+'?period=365&zone=UTC');assert.equal(finished.json.data.totals.processed,65852);
+});
+
+for(const viewFrom of ['current','old','manual-old','remote'])test(viewFrom==='current'?'two Codex holders rejudge saved old windows and refresh stale readings while the rail is open':viewFrom==='old'?'opening the rail on the older Codex holder refreshes the accepted week':viewFrom==='manual-old'?'manual refresh on the older Codex holder refreshes the accepted week':'opening the rail refreshes a stale Codex reading from another computer',{timeout:120000},async t=>{
+  if(boxBinary().typescript)return t.skip('Rust accepted readings and native readers.');
+  const localHolder=viewFrom!=='remote';
+  const {standInCodex}=await import('./codex.mjs');
+  const {isolatedEnv,releasedStart,openLine}=await import('./adapter.mjs');
+  const {createHash}=await import('node:crypto');
+  const {computer,leases}=await bench(t);
+  const now=Date.now(),hour=3600000,oldReset=Math.floor((now+8*hour)/1000),newReset=oldReset+3*86400;
+  const env=folder=>{
+    const env=isolatedEnv(folder),bin=standInCodex(env.HOME,{signedIn:false});
+    const auth=['e30',Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:'fixture-account',chatgpt_user_id:'fixture-user'}})).toString('base64url'),'fixture'].join('.');
+    write(path.join(env.HOME,'.codex','auth.json'),JSON.stringify({tokens:{access_token:auth,account_id:'fixture-account'}}));
+    return {...isolated(folder),CODEX_HOME:path.join(env.HOME,'.codex'),KUVO_CODEX_ROOT:env.HOME,PATH:[bin,process.platform==='win32'?path.join(env.SystemRoot,'System32'):'/usr/bin:/bin'].join(path.delimiter)};
+  };
+  const studio=await computer('OldCodex',undefined,env),lab=await computer('CurrentCodex',undefined,localHolder?env:isolated);
+  const identity=createHash('sha256').update('kuvo-code plan limits account v1\nchatgpt:fixture-account/fixture-user').digest('hex').slice(0,16);
+  const seed=(box,read,used,reset,checked=read)=>{
+    write(path.join(box.home,'agents','limits.json'),JSON.stringify({accounts:{'codex-cli':{identity,plan:'Plus',checked,next:checked+600000,windows:[{id:'primary',used:.99,read,source:'usage',minutes:300,resetsAt:(oldReset+3600)*1000},{id:'secondary',used,read,source:'usage',minutes:10080,resetsAt:reset*1000}]}},holds:{}}));
+    write(path.join(box.env.KUVO_CODEX_ROOT,'codex-limits.json'),JSON.stringify({rateLimits:{secondary:{usedPercent:used*100,windowDurationMins:10080,resetsAt:reset}}}));
+  };
+  seed(studio,now-(localHolder?22:19)*hour,localHolder?.99:.41,localHolder?oldReset:newReset,localHolder?now:now-19*hour);
+  const mainListener=await studio.start(undefined,releasedStart(studio.home,studio.env)).ready(),main=studio.connect(mainListener);
+  const setup=await main('GET','kuvo/setup'),invite=await main('POST','kuvo/computers/add/code',{}, {'x-kuvo-from':'mac'});
+  assert.equal(invite.status,201,invite.text);await until(()=>leases.leaseFor(setup.json.setup),'OldCodex lease missing');
+  const joined=await lab.join(invite.json.code);assert.equal(joined.code,0,joined.log);
+  if(localHolder)seed(lab,now-19*hour,.41,newReset);
+  const listener=await lab.start(undefined,releasedStart(lab.home,lab.env)).ready(),other=lab.connect(listener),base='kuvo/agents/api/kuvo/limits';
+  const read=async call=>{const r=await call('GET',base);assert.equal(r.status,200,r.text);return r.json.data.rows.find(r=>r.id==='codex#'+identity);};
+  for(const call of [main,other]){
+    const row=await until(async()=>{const r=await read(call);return r?.boxes.length===(localHolder?2:1)&&r;},'Both Codex holders did not join the account');
+    await t.test('the five-hour observation is more than five hours old',()=>assert.equal(row.rings.short,undefined));
+    await t.test('the newer week wins over the stale earlier week',()=>{assert.equal(row.rings.long.used,.41);assert.equal(row.card.asOf[0].at,now-19*hour);assert.equal(row.usage.updatedAt,now-19*hour);});
+  }
+  // The rail's demand must refresh an already-known stale account, even while Codex is idle.
+  if(viewFrom==='manual-old'){assert.equal((await main('POST',base+'/refresh',{})).status,200);}
+  else {const line=await openLine(viewFrom==='old'?mainListener:listener,'','kuvo/agents/api/kuvo/limits/events',{},30000);t.after(()=>line.close());}
+  await until(async()=>{const row=await read(other);return row?.windows.some(w=>w.id==='secondary'&&w.used===.41&&w.read>=now)&&row;},'The open rail did not refresh an idle stale Codex account',20000,100);
+  await until(async()=>{const row=await read(main);return row?.windows.some(w=>w.id==='secondary'&&w.used===.41&&w.read>=now);},'Fresh Codex reading did not reach the other computer',20000,100);
 });

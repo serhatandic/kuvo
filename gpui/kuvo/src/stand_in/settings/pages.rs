@@ -121,10 +121,11 @@ impl Settings {
 
     fn sections(&self) -> Value {
         let mut sections = vec![
-            json!({ "id": "clock", "title": "Clock", "group": "General", "icon": "clock", "line": "Your time zone, which bots’ wake-ups and times of day go by on all your computers.", "keywords": ["time zone", "timezone", "clock", "wake-ups", "schedule", "travel"] }),
-            json!({ "id": "instructions", "title": "Instructions for Every Session", "group": "General", "icon": "message", "line": "Given to every coding agent as a session starts, on all your computers.", "keywords": ["instructions", "system prompt", "rules", "every session", "agents.md", "claude.md"] }),
-            json!({ "id": "new-sessions", "title": "New Sessions", "group": "Agents & Tools", "icon": "sparkle", "line": "The agent, thinking and mode a new session starts with on this computer.", "keywords": ["new sessions", "default", "agent", "thinking", "effort", "reasoning", "mode"] }),
-            json!({ "id": "permissions", "title": "Permissions", "group": "Agents & Tools", "icon": "shield", "line": "What agents may do without asking, and the sandbox their commands run in.", "keywords": ["approval", "full access", "auto", "ask first", "allow", "don't allow", "sandbox", "also allowed", "other computers", "rules"] }),
+            json!({ "id": "clock", "title": "Clock", "group": "General", "icon": "clock", "line": "Your time zone, which bots’ wake-ups and times of day go by.", "keywords": ["time zone", "timezone", "clock", "wake-ups", "schedule", "travel"] }),
+            json!({ "id": "instructions", "title": "Instructions for Every Session", "group": "General", "icon": "message", "line": "Given to every coding agent as a session starts.", "keywords": ["instructions", "system prompt", "rules", "every session", "agents.md", "claude.md"] }),
+            json!({ "id": "activity", "title": "Activity Card", "group": "General", "icon": "sparkle", "line": "What the card over a conversation shows.", "keywords": ["activity", "card", "context", "wake-ups", "outputs", "subagents", "side chats", "processes"] }),
+            json!({ "id": "new-sessions", "title": "New Sessions", "group": "Agents & Tools", "icon": "sparkle", "line": "The agent and thinking a new session starts with on this computer.", "keywords": ["new sessions", "default", "agent", "thinking", "effort", "reasoning"] }),
+            json!({ "id": "permissions", "title": "Permissions", "group": "Agents & Tools", "icon": "shield", "line": "The mode new sessions start in, what agents may do without asking, and the sandbox their commands run in.", "keywords": ["mode", "new sessions", "accept edits", "approval", "full access", "auto", "ask first", "allow", "don't allow", "sandbox", "also allowed", "other computers", "rules"] }),
             json!({ "id": "browser", "title": "Browser", "group": "System", "icon": "globe", "line": "The browser’s search engine, and offering to save sign-ins.", "keywords": ["search engine", "google", "duckduckgo", "sign-ins", "passwords", "tabs", "never offered"] }),
         ];
         if self.agent_settings.on {
@@ -133,10 +134,8 @@ impl Settings {
         if self.vault.on {
             sections.push(super::vault::Vault::section());
         }
-        if self.mcp.on {
-            sections.push(super::mcp::Mcp::section());
-        }
-        sections.push(json!({ "id": "advanced", "title": "Advanced", "group": "System", "icon": "sliders", "line": "This computer’s settings file and logs, diagnostics to copy, and Reset to Defaults.", "keywords": ["advanced", "settings file", "logs", "diagnostics", "reset", "defaults"], "tab": "advanced" }));
+        // (Servers aren't listed: they're drawn in Marketplace, from `kuvo/settings/mcp`.)
+        sections.push(json!({ "id": "advanced", "title": "Advanced", "group": "System", "icon": "sliders", "line": "This computer’s logs, diagnostics to copy, and Reset to Defaults.", "keywords": ["advanced", "logs", "diagnostics", "reset", "defaults"], "tab": "advanced" }));
         sections.extend(self.more_sections.iter().map(|(section, _)| section.clone()));
         Value::Array(sections)
     }
@@ -222,15 +221,10 @@ impl Settings {
             "permissions" => Some(self.permissions(name, here)),
             "browser" => Some(self.browser_page()),
             "computer" => Some(self.computer_page(name, here)),
-            "conversations" => {
-                // (The summarize point where a test added it, and the activity card's switches.)
-                let mut page = self.more_sections.iter().find(|(section, _)| section["id"] == json!("conversations")).map(|(_, page)| stamped(page.clone()))
-                    .unwrap_or_else(|| json!({ "id": "conversations", "title": "Conversations", "groups": [] }));
-                if let Some(groups) = page["groups"].as_array_mut() {
-                    groups.push(self.activity_card());
-                }
-                Some(page)
-            }
+            // (An older box keeps the card's switches on its Conversations page, and has no Activity Card page.)
+            "activity" if self.activity_older => None,
+            "conversations" if self.activity_older => Some(json!({ "id": "conversations", "title": "Conversations", "groups": [self.activity_card()] })),
+            "activity" => Some(json!({ "id": "activity", "title": "Activity Card", "groups": [self.activity_card()] })),
             other => self.more_sections.iter().find(|(section, _)| section["id"] == json!(other)).map(|(_, page)| stamped(page.clone())),
         }
     }
@@ -246,16 +240,15 @@ impl Settings {
 
     /// As a box describes it (`kuvo_setup`'s instructions page): one text, setup-wide.
     fn instructions_page(&self) -> Value {
-        json!({ "id": "instructions", "title": "Instructions for Every Session", "groups": [{ "id": "instructions", "title": "Instructions for Every Session", "note": "Given to every coding agent as a session starts, on all your computers.",
+        json!({ "id": "instructions", "title": "Instructions for Every Session", "groups": [{ "id": "instructions", "title": "Instructions for Every Session", "note": "Given to every coding agent as a session starts.",
             "rows": [row(json!({ "id": "instructions", "title": "", "kind": "text", "value": self.instructions, "lines": { "min": 4, "max": 16 }, "placeholder": "Answer in Turkish. Use pnpm, never npm.", "can": true }))] }] })
     }
 
-    /// As a box describes it (`kuvo_services`' Advanced): files opened here, diagnostics, reset.
+    /// As a box describes it (`kuvo_services`' Advanced): logs opened here, diagnostics, reset.
     fn advanced_page(name: &str, here: bool) -> Value {
         let opens = |id: &str, title: &str, address: &str| if here { json!({ "id": id, "title": title, "opens": address }) } else { json!({ "id": id, "title": title, "can": { "why": format!("Open it on {name} itself.") } }) };
         json!({ "id": "advanced", "title": "Advanced", "groups": [
             { "id": "files", "rows": [
-                row(json!({ "id": "settings-file", "title": "Settings file", "line": "~/.kuvo-code/config/opencode/opencode.json", "kind": "actions", "actions": [opens("open", "Open Settings File", "file:///Users/sam/.kuvo-code/config/opencode/opencode.json")] })),
                 row(json!({ "id": "logs-folder", "title": "Logs", "line": "~/.kuvo-code/run", "kind": "actions", "actions": [opens("show", "Show Logs", "file:///Users/sam/.kuvo-code/run/")] })),
             ] },
             { "id": "diagnostics", "title": "When Something’s Wrong", "rows": [row(json!({ "id": "diagnostics", "title": "Diagnostics", "line": "Versions and what runs here, to send with a problem you report. Never your names, files or sessions.", "kind": "actions",
@@ -265,35 +258,25 @@ impl Settings {
         ] })
     }
 
-    /// As a box describes it (`kuvo_services`' New Sessions): agent, thinking and mode.
+    /// As a box describes it (`kuvo_services`' New Sessions): agent and thinking.
     fn new_sessions_page(&self) -> Value {
-        let full = self.approval["fullAccess"] == json!(true);
-        let mode = match self.approval["default"].as_str() {
-            Some("acceptEdits") => "acceptEdits",
-            Some("fullAccess") if full => "fullAccess",
-            _ => "askFirst",
-        };
-        let mut modes = vec![json!({ "id": "askFirst", "title": "Ask First" }), json!({ "id": "acceptEdits", "title": "Accept Edits" })];
-        if full {
-            modes.push(json!({ "id": "fullAccess", "title": "Full Access" }));
-        }
         let agents = [("automatic", "Automatic"), ("opencode", "OpenCode"), ("claude-code", "Claude Code"), ("codex-cli", "Codex"), ("cursor", "Cursor"), ("grok-cli", "Grok"), ("antigravity", "Antigravity")];
         let thinking = [("automatic", "The Model’s Own"), ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("highest", "The Most It Offers")];
         let choices = |all: &[(&str, &str)]| all.iter().map(|(id, title)| json!({ "id": id, "title": title })).collect::<Vec<_>>();
         json!({ "id": "new-sessions", "title": "New Sessions", "groups": [{ "id": "new-sessions", "title": "New Sessions", "note": "For a session started on this computer with nothing else picked. Its model is the one in Models.", "rows": [
-            row(json!({ "id": "agent", "title": "Agent", "line": "The coding agent a new session starts on, with its first model.", "kind": "choice", "value": self.new_agent, "choices": choices(&agents), "can": true })),
+            row(json!({ "id": "agent", "title": "Agent", "line": "The coding agent a new session starts on. Automatic: the one your model for new sessions runs on.", "kind": "choice", "value": self.new_agent,
+                "choices": agents.iter().map(|(id, title)| if *id == "automatic" { json!({ "id": id, "title": title }) } else { json!({ "id": id, "title": title, "mark": id }) }).collect::<Vec<_>>(), "can": true })),
             row(json!({ "id": "thinking", "title": "Thinking", "line": "How hard its model thinks, where the model offers that level.", "kind": "choice", "value": self.new_thinking, "choices": choices(&thinking), "can": true })),
-            row(json!({ "id": "mode", "title": "Mode", "line": "Picking another in a conversation’s mode menu changes it too.", "kind": "choice", "value": mode, "choices": modes, "can": true })),
         ] }] })
     }
 
     fn clock(&self, name: &str) -> Value {
         let mut choices: Vec<Value> = ZONES.iter().map(|zone| json!({ "id": zone, "title": zone_title(zone) })).collect();
         let line = match &self.zone {
-            Some(_) => "Bots’ wake-ups and times of day go by it on all your computers.".to_owned(),
+            Some(_) => "Bots’ wake-ups and times of day go by it.".to_owned(),
             None => {
                 choices.insert(0, json!({ "id": OWN_CLOCK, "title": format!("{name}’s clock ({})", zone_title("Europe/Istanbul")) }));
-                format!("None set yet: {name} goes by its own clock. Pick yours, and your other computers take it too.")
+                format!("None set yet: {name} goes by its own clock.")
             }
         };
         let value = self.zone.clone().unwrap_or_else(|| OWN_CLOCK.to_owned());
@@ -302,24 +285,20 @@ impl Settings {
 
     fn permissions(&self, name: &str, here: bool) -> Value {
         let approval = &self.approval;
+        // The mode new sessions start in, picked here or in a conversation's mode menu (Full
+        // Access offered once it's confirmed in one).
         let full = approval["fullAccess"] == json!(true);
-        let mode = match approval["default"].as_str().unwrap_or_default() {
-            "askFirst" => "Ask First",
-            "acceptEdits" => "Accept Edits",
-            "auto" => "Auto",
-            "fullAccess" => "Full Access",
-            other => other,
+        let mode = match approval["default"].as_str() {
+            Some("acceptEdits") => "acceptEdits",
+            Some("fullAccess") if full => "fullAccess",
+            _ => "askFirst",
         };
-        let mut rows = vec![row(json!({ "id": "default-mode", "title": "New sessions start in", "line": "The mode you picked last on this computer. Change it in a conversation’s mode menu.", "kind": "status", "value": mode }))];
-        let mut full_access = json!({ "id": "full-access", "title": "Full Access", "kind": "switch", "value": full,
-            "line": if full { "Conversations set to Full Access work here without asking." } else { "Asked the first time you pick it in a conversation on this computer." } });
+        let mut modes = vec![json!({ "id": "askFirst", "title": "Ask First" }), json!({ "id": "acceptEdits", "title": "Accept Edits" })];
         if full {
-            full_access["can"] = json!(true);
-            full_access["confirm"] = json!({ "title": "Turn Off Full Access?", "body": format!("Conversations on {name} in Full Access go on in Auto. You’re asked again the next time you pick it."), "button": "Turn Off" });
-        } else {
-            full_access["can"] = json!({ "why": "Turn it on in a conversation: pick Full Access in its mode menu, and confirm it there." });
+            modes.push(json!({ "id": "fullAccess", "title": "Full Access" }));
         }
-        rows.push(row(full_access));
+        let line = if full { "Picking another in a conversation’s mode menu changes it too." } else { "Picking another in a conversation’s mode menu changes it too. Full Access is offered once you’ve confirmed it in one." };
+        let mut rows = vec![row(json!({ "id": "default-mode", "title": "New sessions start in", "line": line, "kind": "choice", "value": mode, "choices": modes, "can": true }))];
         for (side, words) in [("engine", "the engine"), ("agents", "the coding agents")] {
             let held = &approval["auto"][side]["held"];
             if held.is_object() {
@@ -417,28 +396,24 @@ impl Settings {
                     self.zone = value.as_str().map(str::to_owned);
                 }
             }
-            ("new-sessions", which) if matches!(which, "agent" | "thinking" | "mode") => {
+            ("new-sessions", which) if matches!(which, "agent" | "thinking") => {
                 if !fits_choice() {
                     return Some(refused(400, "Pick one of its choices."));
                 }
                 let picked = value.as_str().unwrap_or_default().to_owned();
-                match which {
-                    "agent" => self.new_agent = picked,
-                    "thinking" => self.new_thinking = picked,
-                    _ => self.approval["default"] = json!(picked),
+                if which == "agent" { self.new_agent = picked } else { self.new_thinking = picked }
+            }
+            ("permissions", "default-mode") => {
+                if !fits_choice() {
+                    return Some(refused(400, "Pick one of its choices."));
                 }
+                self.approval["default"] = value.clone();
             }
             ("instructions", "instructions") => match value.as_str() {
                 Some(text) if text.trim().chars().count() <= 20_000 => self.instructions = text.trim().to_owned(),
                 Some(_) => return Some(refused(400, "They're too long: keep them under 20,000 characters.")),
                 None => return Some(refused(400, "Give them as text.")),
             },
-            ("permissions", "full-access") => {
-                if value != &json!(false) {
-                    return Some(refused(400, "Full Access is only turned off here."));
-                }
-                self.approval["fullAccess"] = json!(false);
-            }
             ("permissions", "other-computers") => match value.as_bool() {
                 Some(allowed) => self.approval["otherComputers"] = json!(allowed),
                 None => return Some(refused(400, "A switch is on or off.")),
@@ -467,7 +442,7 @@ impl Settings {
                 Some(on) => self.computer.devices = on,
                 None => return Some(refused(400, "A switch is on or off.")),
             },
-            ("conversations", card) if card.starts_with("activity-") => match value.as_bool() {
+            ("activity" | "conversations", card) if card.starts_with("activity-") => match value.as_bool() {
                 Some(on) => {
                     self.activity_card.insert(card["activity-".len()..].to_owned(), on);
                 }

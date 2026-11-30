@@ -501,7 +501,7 @@ impl Workspace {
             this.preview_file(&open.path, window, cx);
         }).detach();
         cx.observe(&library, |_, _, cx| cx.notify()).detach();
-        let marketplace = cx.new(|cx| crate::marketplace::MarketplaceView::new(client.clone(), window, cx));
+        let marketplace = cx.new(|cx| crate::marketplace::MarketplaceView::new(client.clone(), live, window, cx));
         // An agent added here: on to its bot's conversation, as New Bot goes.
         cx.subscribe_in(&marketplace, window, |this: &mut Self, _, made: &crate::marketplace::BotMade, window, cx| {
             if let Some(bots) = this.area_view(Area::Bots).cloned() {
@@ -512,6 +512,10 @@ impl Workspace {
         cx.observe(&marketplace, |_, _, cx| cx.notify()).detach();
         let mut area_subscriptions: Vec<Subscription> = areas.iter().map(|(_, view)| cx.subscribe_in(view, window, |this: &mut Workspace, view, _: &Picked, window, cx| this.area_picked(&view, window, cx))).collect();
         area_subscriptions.push(cx.observe(&moves, |_, _, cx| cx.notify()));
+        // (The bell lists your computers' news shown in Kuvo: drawn again as it changes.)
+        if let Some(notifier) = cx.try_global::<crate::notifications::Shared>().map(|shared| shared.0.clone()) {
+            area_subscriptions.push(cx.observe(&notifier, |_, _, cx| cx.notify()));
+        }
         area_subscriptions.push(cx.subscribe(&moves, |_: &mut Self, _, moved: &crate::moves::OpenMoved, cx| {
             cx.emit(Switch::OpenMoved { computer: moved.computer.clone(), target: moved.target.clone() });
         }));
@@ -551,6 +555,11 @@ impl Workspace {
                 Go::Session(session) => this.open_session_now(session, window, cx),
                 Go::Sessions => this.show_area(Area::Sessions, window, cx),
                 Go::Marketplace => this.show_marketplace(crate::marketplace::Section::Agents, window, cx),
+                Go::Servers(computer) => {
+                    let on = computer.as_deref().and_then(|key| this.area_view(Area::Settings)?.read(cx).settings()?.read(cx).computer_client(key));
+                    this.marketplace.update(cx, |view, cx| view.show_servers_on(on, cx));
+                    this.show_area(Area::Marketplace, window, cx);
+                }
                 Go::SearchBotsAndSessions => { this.open_quick_search(window, cx); }
                 Go::ReadComputers => {
                     if this._computers_follow.is_none() {
@@ -1484,6 +1493,9 @@ impl Workspace {
         }
         self.notifications_open = false;
         self.moves.update(cx, |moves, cx| moves.seen(cx));
+        if let Some(notifier) = cx.try_global::<crate::notifications::Shared>().map(|shared| shared.0.clone()) {
+            notifier.update(cx, |notifier, cx| notifier.seen(cx));
+        }
         cx.notify();
     }
 
@@ -2238,8 +2250,9 @@ impl Workspace {
     /// The session the box lists as `bot`'s own conversation now.
     fn bot_session(&self, bot: &str, cx: &App) -> Option<String> {
         match self.area_view(Area::Bots)?.read(cx).bots() {
-            Reading::Ready(bots) => bots.bots.iter().find(|each| each.id == bot).map(|each| each.session.clone())
-                .or_else(|| bots.elsewhere.iter().find(|each| each.id == bot && !each.unlisted && !each.session.is_empty()).map(|each| each.session.clone())),
+            // (One whose making never finished has no chat to open: its page says so.)
+            Reading::Ready(bots) => bots.bots.iter().find(|each| each.id == bot && !each.unfinished).map(|each| each.session.clone())
+                .or_else(|| bots.elsewhere.iter().find(|each| each.id == bot && !each.unlisted && !each.unfinished && !each.session.is_empty()).map(|each| each.session.clone())),
             _ => None,
         }
     }
@@ -3349,6 +3362,7 @@ impl Workspace {
             // that computer's box.
             if let Some(there) = picked.as_deref().and_then(|key| key.strip_prefix("elsewhere:")).and_then(|bot| self.elsewhere_bot(bot, cx))
                 && !there.session.is_empty()
+                && !there.unfinished
                 && self.client.peer(&there.computer_key).is_some()
             {
                 self.open_bot_chat(&there.id, &there.session, None, window, cx);

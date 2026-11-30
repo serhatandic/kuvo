@@ -916,33 +916,48 @@ pub(super) fn grok(
     body: &Value,
     now: u64,
 ) -> Result<(Vec<Window>, Facts, Option<String>), Problem> {
-    let config = &body["config"];
-    if config.as_object().is_some_and(|c| {
-        !c.keys().any(|key| {
-            ["period", "percent", "limit"]
-                .iter()
-                .any(|word| key.to_ascii_lowercase().contains(word))
-        })
-    }) {
-        return Err(Problem::new(
-            ProblemKind::Ended,
-            "Its SuperGrok plan isn't active now.",
-        ));
-    }
-    // Grok says which subscription the account has beside its billing. An account on none (no
-    // SuperGrok, only xAI's free allowance) has no plan to draw: no window, so no circle, rather
-    // than a free pool that reads as a plan with all of it left. A Grok that doesn't say keeps
-    // its window, as before.
+    let no_plan = || {
+        Ok((
+            vec![],
+            Facts {
+                no_allowance: Some(true),
+                ..Default::default()
+            },
+            None,
+        ))
+    };
+    // An explicitly free tier establishes absence even without a billing config.
     let tier = ["subscription_tier", "subscriptionTier"]
         .into_iter()
         .find_map(|key| body.get(key));
     let plan = match tier {
         None => None,
-        Some(tier) => match grok_plan(tier) {
+        Some(tier) if tier.is_null() || tier.is_string() => match grok_plan(tier) {
             Some(plan) => Some(plan),
-            None => return Ok((vec![], Facts::default(), None)),
+            None => return no_plan(),
         },
+        Some(_) => {
+            return Err(Problem::new(
+                ProblemKind::Failed,
+                "xAI's answer wasn't what Kuvo Code reads.",
+            ));
+        }
     };
+    let config = &body["config"];
+    if config["isUnifiedBillingUser"].is_boolean()
+        && config.as_object().is_some_and(|c| {
+            !c.keys().any(|key| {
+                ["period", "percent", "limit"]
+                    .iter()
+                    .any(|word| key.to_ascii_lowercase().contains(word))
+            })
+        })
+    {
+        return Err(Problem::new(
+            ProblemKind::Ended,
+            "Its SuperGrok plan isn't active now.",
+        ));
+    }
     let start = date(&config["currentPeriod"]["start"]);
     let end = date(&config["currentPeriod"]["end"]);
     let Some((start, end)) = start.zip(end).filter(|(a, b)| b > a) else {
@@ -951,10 +966,21 @@ pub(super) fn grok(
             "xAI's answer wasn't what Kuvo Code reads.",
         ));
     };
+    // In a recognizable billing period a missing percentage and missing tier are not a paid plan.
+    // A real numeric zero on its own is different from the zero the old reader invented.
+    let Some(used) = number(&config["creditUsagePercent"]) else {
+        if plan.is_none() && config["creditUsagePercent"].is_null() {
+            return no_plan();
+        }
+        return Err(Problem::new(
+            ProblemKind::Failed,
+            "xAI's answer had no usage reading.",
+        ));
+    };
     Ok((
         vec![window(
             "weekly",
-            number(&config["creditUsagePercent"]).unwrap_or(0.0) / 100.0,
+            used / 100.,
             Some(((end - start) as f64 / MIN as f64).round() as u32),
             Some(end),
             None,
@@ -964,6 +990,7 @@ pub(super) fn grok(
         )],
         Facts {
             plan,
+            no_allowance: Some(false),
             ..Default::default()
         },
         None,

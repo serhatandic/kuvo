@@ -34,6 +34,8 @@ pub struct Elsewhere {
     pub standing: Standing,
     /// What it's doing, as its computer's lists last said, where they said it of this conversation.
     pub activity: Option<BotActivity>,
+    /// Its making never finished there: there only to be deleted.
+    pub unfinished: bool,
 }
 
 /// Where a deleted bot's folder ends up on `computer`, as it said: the Finder's Trash, or Kuvo
@@ -107,6 +109,7 @@ pub fn bots_elsewhere(view: &View, run: &Path, bots: &Path, now: Millis) -> Vec<
                     .and_then(|all| all.get(id))
                     .filter(|activity| activity.session == bot.session)
                     .cloned(),
+                unfinished: bot.unfinished == Some(true),
             });
         }
     }
@@ -131,6 +134,9 @@ impl Elsewhere {
         said.insert("computer".into(), json!(self.computer));
         said.insert("kind".into(), json!(self.kind));
         said.insert("deletes".into(), json!(self.deletes));
+        if self.unfinished {
+            said.insert("unfinished".into(), json!(true));
+        }
         match self.standing {
             Standing::Away { last_seen } => {
                 said.insert("away".into(), json!(true));

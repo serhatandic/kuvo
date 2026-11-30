@@ -483,6 +483,11 @@ impl StandIn {
         self.state().settings.activity_card = chosen.iter().map(|(id, on)| ((*id).to_owned(), *on)).collect();
     }
 
+    /// Keeps the activity card's sections as an older box does, on its Conversations page.
+    pub fn activity_card_on_conversations(&self) {
+        self.state().settings.activity_older = true;
+    }
+
     /// The activity card's sections as its box keeps them now, by id (those chosen).
     pub fn activity_card(&self) -> std::collections::BTreeMap<String, bool> {
         self.state().settings.activity_card.clone()
@@ -814,11 +819,6 @@ impl StandIn {
         self.state().areas.retry_refused = Some(words.to_owned());
     }
 
-    /// Check for Updates (`POST kuvo/update {now}`) answers `status` with `value`, as a box would.
-    pub fn check_says(&self, status: u16, value: Value) {
-        self.state().areas.check_says = Some((status, value));
-    }
-
     /// It's from before it took the release its app carries itself (no `computers.update.here`).
     pub fn from_before_update_here(&self) {
         self.state().before_update_here = true;
@@ -1113,6 +1113,17 @@ impl StandIn {
         let mut state = self.state();
         let at = state.made.unwrap_or_else(now_ms);
         state.bots.refuse(bot, computer, message, at);
+    }
+
+    /// `bot`, here or on another computer, is one whose making never finished: listed only to be
+    /// deleted (`unfinished`).
+    pub fn set_bot_unfinished(&self, bot: &str) {
+        let mut state = self.state();
+        let bots = &mut state.bots;
+        for row in bots.bots.iter_mut().chain(bots.elsewhere.iter_mut()).filter(|row| row["id"] == json!(bot)) {
+            row["unfinished"] = json!(true);
+        }
+        state.sync_bots();
     }
 
     /// One more bot here, idle, in `look`.

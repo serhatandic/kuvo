@@ -136,25 +136,29 @@ impl SendWith {
     }
 }
 
-/// When one kind of news shows as a notification on this device.
+/// Where one kind of news shows on this device: in Kuvo (its bell) and as a notification, in
+/// Kuvo alone, or nowhere. (As a notification, while Kuvo is in front too where you say so:
+/// [`Notifications::in_front`].)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum When {
-    /// Even while Kuvo is in front.
-    Always,
-    /// Only while Kuvo isn't in front (the window shows it otherwise).
-    Background,
+pub enum Show {
+    /// Written as an older app's "background", which it reads the same: a notification while
+    /// Kuvo isn't in front. An older app's "always" is read as it too.
+    #[serde(rename = "background", alias = "always")]
+    Everywhere,
+    #[serde(rename = "inKuvo")]
+    InKuvo,
+    #[serde(rename = "never")]
     Never,
 }
 
-impl When {
-    pub const ALL: [When; 3] = [When::Always, When::Background, When::Never];
+impl Show {
+    pub const ALL: [Show; 3] = [Show::Everywhere, Show::InKuvo, Show::Never];
 
     pub fn title(self) -> &'static str {
         match self {
-            When::Always => "Always",
-            When::Background => "When Kuvo is in the background",
-            When::Never => "Never",
+            Show::Everywhere => "In Kuvo and as a notification",
+            Show::InKuvo => "In Kuvo only",
+            Show::Never => "Never",
         }
     }
 }
@@ -167,15 +171,19 @@ pub struct Notifications {
     /// The one switch an older app had for every kind: off, each kind not set since is never
     /// shown; on, each shows while Kuvo isn't in front.
     pub sessions: bool,
-    /// When a session finishing shows (none: as `sessions` says).
+    /// Where a session finishing shows (none: as `sessions` says).
     #[serde(deserialize_with = "or_default", skip_serializing_if = "Option::is_none")]
-    pub finished: Option<When>,
-    /// When a session asking you something shows.
+    pub finished: Option<Show>,
+    /// Where a session asking you something shows.
     #[serde(rename = "needsYou", deserialize_with = "or_default", skip_serializing_if = "Option::is_none")]
-    pub needs_you: Option<When>,
-    /// When a bot's report or a group chat's news shows.
+    pub needs_you: Option<Show>,
+    /// Where a bot's report or a group chat's news shows.
     #[serde(deserialize_with = "or_default", skip_serializing_if = "Option::is_none")]
-    pub bots: Option<When>,
+    pub bots: Option<Show>,
+    /// Notifications while Kuvo is in front too (none: not set, as with an older app, whose
+    /// "always" for a kind meant so: [`Notifications::in_front`]).
+    #[serde(rename = "inFront", deserialize_with = "or_default", skip_serializing_if = "Option::is_none")]
+    pub in_front: Option<bool>,
     pub sound: bool,
     /// What waits for you, counted on the Dock icon.
     pub dock: bool,
@@ -183,20 +191,35 @@ pub struct Notifications {
 
 impl Default for Notifications {
     fn default() -> Notifications {
-        Notifications { sessions: true, finished: None, needs_you: None, bots: None, sound: true, dock: true }
+        Notifications { sessions: true, finished: None, needs_you: None, bots: None, in_front: None, sound: true, dock: true }
     }
 }
 
 impl Notifications {
-    /// When news of `kind` shows (your accounts' limits: as a session's finishing does).
-    pub fn when(&self, kind: kuvo_box::notices::NoticeKind) -> When {
+    /// Where news of `kind` shows (your accounts' limits: as a session's finishing does).
+    pub fn show(&self, kind: kuvo_box::notices::NoticeKind) -> Show {
         use kuvo_box::notices::NoticeKind;
         let set = match kind {
             NoticeKind::Finished | NoticeKind::Usage => self.finished,
             NoticeKind::NeedsYou => self.needs_you,
             NoticeKind::Bots => self.bots,
         };
-        set.unwrap_or(if self.sessions { When::Background } else { When::Never })
+        set.unwrap_or(if self.sessions { Show::Everywhere } else { Show::Never })
+    }
+
+    /// Whether a notification shows while Kuvo is in front too.
+    pub fn in_front(&self) -> bool {
+        self.in_front.unwrap_or(false)
+    }
+
+    /// The page as kept: an older app's "always" for a kind is notifications in front too.
+    fn read(page: &Value) -> Notifications {
+        let mut read: Notifications = serde_json::from_value(page.clone()).unwrap_or_default();
+        // (Kept as set, so it outlasts the next change, whichever that is.)
+        if read.in_front.is_none() && ["finished", "needsYou", "bots"].iter().any(|kind| page.get(*kind).and_then(Value::as_str) == Some("always")) {
+            read.in_front = Some(true);
+        }
+        read
     }
 }
 
@@ -336,7 +359,9 @@ pub enum Change {
     ShareAnonymousUsage(bool),
     DottedBackground(bool),
     SendWith(SendWith),
-    Notify(kuvo_box::notices::NoticeKind, When),
+    Notify(kuvo_box::notices::NoticeKind, Show),
+    /// Notifications while Kuvo is in front too, or not.
+    InFront(bool),
     QuitNoteSeen,
     Welcomed,
     QueueOpened(String, f64, usize),
@@ -365,15 +390,18 @@ impl Change {
             Change::ShareAnonymousUsage(on) => yours.privacy.share_anonymous_usage = on,
             Change::DottedBackground(on) => yours.appearance.plain_background = !on,
             Change::SendWith(key) => yours.general.send_with = key,
-            Change::Notify(kind, when) => {
+            Change::Notify(kind, show) => {
                 use kuvo_box::notices::NoticeKind;
                 let notifications = &mut yours.notifications;
+                // (What an older app's "always" meant stays, as it's written over.)
+                notifications.in_front = Some(notifications.in_front());
                 match kind {
-                    NoticeKind::Finished | NoticeKind::Usage => notifications.finished = Some(when),
-                    NoticeKind::NeedsYou => notifications.needs_you = Some(when),
-                    NoticeKind::Bots => notifications.bots = Some(when),
+                    NoticeKind::Finished | NoticeKind::Usage => notifications.finished = Some(show),
+                    NoticeKind::NeedsYou => notifications.needs_you = Some(show),
+                    NoticeKind::Bots => notifications.bots = Some(show),
                 }
             }
+            Change::InFront(on) => yours.notifications.in_front = Some(on),
             Change::QueueOpened(computer, at, count) => { yours.queue_opened_count.insert(computer.clone(), count); yours.queue_last_opened.insert(computer, at); }
             Change::Welcomed => yours.welcomed = true,
             Change::QuitNoteSeen => yours.quit_note_seen = true,
@@ -410,7 +438,7 @@ impl Store {
         let file = file.unwrap_or_default();
         let value = Value::Object(file.clone());
         let quit_note_seen = value.get(QUIT_NOTE_SEEN).and_then(Value::as_bool).unwrap_or(false);
-        let now = Yours { welcomed: value.get("welcomed").and_then(Value::as_bool).unwrap_or(false), queue_opened_count: page(&value, "queueOpenedCount"), queue_last_opened: page(&value, "queueLastOpened"), appearance: page(&value, "appearance"), general: page(&value, "general"), panel: page(&value, "panel"), sidebar_width: page(&value, "sidebarWidth"), notifications: page(&value, "notifications"), privacy: page(&value, "privacy"), quit_note_seen };
+        let now = Yours { welcomed: value.get("welcomed").and_then(Value::as_bool).unwrap_or(false), queue_opened_count: page(&value, "queueOpenedCount"), queue_last_opened: page(&value, "queueLastOpened"), appearance: page(&value, "appearance"), general: page(&value, "general"), panel: page(&value, "panel"), sidebar_width: page(&value, "sidebarWidth"), notifications: value.get("notifications").map(Notifications::read).unwrap_or_default(), privacy: page(&value, "privacy"), quit_note_seen };
         let place: Place = page(&value, "place");
         Store { path, now, place: place.into(), file: file.into(), problem: None.into() }
     }

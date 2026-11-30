@@ -145,55 +145,7 @@ pub async fn read(ctx: &Context) -> Value {
     card["note"] = json!(format!(
         "A server on {where_} runs a command; one on the web is a URL."
     ));
-    let mut groups = vec![card];
-    if let Ok(catalog) = ctx.ask(Method::GET, "kuvo/mcp/catalog", None).await {
-        let popular = catalog["servers"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|s| !known.integrations.contains_key(str_of(&s["id"])))
-            .collect::<Vec<_>>();
-        let accesses = ["signIn", "open", "local"]
-            .into_iter()
-            .filter(|id| popular.iter().any(|p| p["access"] == *id))
-            .collect::<Vec<_>>();
-        for access in &accesses {
-            let rows=popular.iter().filter(|p|p["access"]==*access).map(|p|{
-                let mut row=json!({"id":format!("popular-{}",str_of(&p["id"])),"title":p["title"],"line":p["summary"]});
-                if p["added"]==true{row["kind"]=json!("status");row["value"]=json!("Added");}else{row["kind"]=json!("actions");row["actions"]=json!([{"id":"add","title":"Add"}]);}row
-            }).collect();
-            let mut card = group(&format!("popular-{access}"), rows);
-            card["title"] = json!(match *access {
-                "signIn" => "Popular Servers That Need an Account".into(),
-                "open" => "No Account Needed".into(),
-                _ => format!(
-                    "Run on {}{}",
-                    where_
-                        .chars()
-                        .next()
-                        .map(|c| c.to_uppercase().to_string())
-                        .unwrap_or_default(),
-                    where_.get(1..).unwrap_or_default()
-                ),
-            });
-            if accesses.last() == Some(access) {
-                card["note"] = json!(
-                    "Popular servers, each from the company behind it, as listed in the official MCP Registry. One that needs an account asks you to sign in once it's added."
-                );
-            }
-            groups.push(card);
-        }
-    }
-    let rows=[("startup","Time to start, in milliseconds","30000"),("catalog","Time to list tools, in milliseconds","30000"),("execution","Time for one tool call, in milliseconds","43200000")].into_iter().map(|(key,title,placeholder)|{
-        let value=known.config["mcp"]["timeout"].get(key);
-        let mut row=json!({"id":format!("timeout-{key}"),"title":title,"kind":"number","placeholder":placeholder,"min":1,"can":if value.is_none_or(Value::is_number){json!(true)}else{json!({"why":"This is set in the settings file as something other than a number. Change it there."})}});
-        if let Some(v)=value.filter(|v|v.is_number()){row["value"]=v.clone();}row
-    }).collect();
-    let mut card = group("timeouts", rows);
-    card["title"] = json!("Timeouts");
-    card["note"] = json!("For every server, unless one sets its own.");
-    groups.push(card);
-    page("mcp", "MCP Servers", groups)
+    page("mcp", "MCP Servers", vec![card])
 }
 struct Checked {
     answer: Value,
@@ -458,38 +410,12 @@ pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refu
         )
         .await;
     }
-    if let Some(key) = id
-        .strip_prefix("timeout-")
-        .filter(|k| matches!(*k, "startup" | "catalog" | "execution"))
-    {
-        let before = &known.config["mcp"]["timeout"][key];
-        if before != &at["value"] {
-            return Err(stale(read(ctx).await));
-        }
-        return write(
-            ctx,
-            vec!["mcp", "timeout", key],
-            json!(value.as_f64().unwrap_or_default().floor() as u64),
-            before,
-        )
-        .await;
-    }
     Err(bad("That isn't something to change."))
 }
 pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> Result<(), Refusal> {
     let known = facts(ctx).await?;
     let id = str_of(&at["id"]);
     let action = str_of(&action["id"]);
-    if let Some(name) = id.strip_prefix("popular-").filter(|_| action == "add") {
-        let route = format!(
-            "kuvo/mcp/catalog/{}",
-            percent_encoding::utf8_percent_encode(name, percent_encoding::NON_ALPHANUMERIC)
-        );
-        return match ctx.ask(Method::POST, &route, None).await {
-            Err(e) if e.status() == StatusCode::NOT_FOUND => Err(stale(read(ctx).await)),
-            other => other.map(drop),
-        };
-    }
     let name = id.strip_prefix("server-");
     let before = name
         .map(|n| &known.config["mcp"]["servers"][n])

@@ -29,7 +29,8 @@ export const DELETES = list(object({ what: string, words: string, "kept?": liter
  * (left out for a folder of its own) and when it was made, and the limits you set for its work
  * (left out for none). `machine`: the machine's name, left out on a Mac. `now`, in `kuvo/bots` and
  * its events (`bots.now`): what it's doing, its sessions at work and waiting on you. `deletes`: what
- * deleting it takes with it here (`bots.deletes`). */
+ * deleting it takes with it here (`bots.deletes`). `unfinished`: a folder its making left without
+ * its description (a box that stopped partway), listed only to be deleted. */
 export const BOT = object({
   id: string,
   session: string,
@@ -51,6 +52,7 @@ export const BOT = object({
   "allowed?": list(words("makeProject", "cloneProject")),
   "now?": BOT_NOW,
   deletes: DELETES,
+  "unfinished?": literal(true),
 });
 /** A bot that lives on another of your own computers (`bots.elsewhere`), as a client draws it: as
  * that computer last told this box, and as you left it (its `name` and `look` those a change held
@@ -61,7 +63,8 @@ export const BOT = object({
  * conversation, kind and `deletes` left out, and its `name` and `look` where this box never knew
  * them): nothing more is taken for it from here but what's held. `away` while that computer isn't
  * answering (as `kuvo/computers` says it), with when it was last heard from (`lastSeen`, ms);
- * `updating`, not away, while it only switches to a new release. */
+ * `updating`, not away, while it only switches to a new release. `unfinished`: its making never
+ * finished there, so it's there only to be deleted. */
 export const BOT_ACTIVITY = object({ session: string, now: BOT_NOW, "paused?": bool, "wakes?": number });
 
 export const BOT_ELSEWHERE = object({
@@ -81,6 +84,7 @@ export const BOT_ELSEWHERE = object({
   "lastSeen?": number,
   "updating?": literal(true),
   "now?": BOT_NOW, "paused?": bool, "wakes?": number,
+  "unfinished?": literal(true),
 });
 /** A change to a bot (or its delete) that lives on another of your computers, held here until that
  * computer answers (PROTOCOL.md, "Per area"): the bot, that computer by its key (empty for one this box

@@ -41,6 +41,10 @@ const FEED: &str = "https://github.com/serhatandic/kuvo-code/releases/latest/dow
 pub(crate) const RELEASES: &str = "https://github.com/serhatandic/kuvo-code/releases/download";
 const CHECK_EVERY_MS: i64 = 6 * 3_600_000;
 const CHECK_POLL: Duration = Duration::from_secs(10 * 60);
+/// A member's own look at the feed, and how long a release it finds there waits for the main
+/// to offer it before this computer fetches and offers it itself.
+const MEMBER_CHECK: Duration = Duration::from_secs(6 * 3600);
+const MEMBER_WAIT: Duration = Duration::from_secs(30 * 60);
 /// A preparation that met the staging files held tries again after this, doubling up to the most.
 const BUSY_FIRST: Duration = Duration::from_secs(5);
 const BUSY_MOST: Duration = Duration::from_secs(5 * 60);
@@ -215,6 +219,16 @@ pub fn start(
         last_sent: None,
         summary,
         attempted: None,
+        member_check: None,
+        next_member_check: Instant::now() + delay,
+        unoffered: None,
+        member_fetch: None,
+        // (A scratch home's as the test says.)
+        member_wait: std::env::var("KUVO_TEST_MEMBER_FEED_WAIT")
+            .ok()
+            .filter(|_| scratch)
+            .and_then(|seconds| seconds.parse().ok())
+            .map_or(MEMBER_WAIT, Duration::from_secs),
         busy: None,
         receiving: None,
         pending: None,
@@ -509,6 +523,13 @@ struct Fleet {
     last_sent: Option<Arc<UpdatePublication>>,
     summary: summary::History,
     attempted: Option<PreparedRelease>,
+    /// A member's own look at the feed (`member_feed`), when it's next due, the release it found
+    /// that its main hasn't offered and since when, and its fetch under way.
+    member_check: Option<JoinHandle<io::Result<Option<FeedRelease>>>>,
+    next_member_check: Instant,
+    unoffered: Option<(Candidate, Instant)>,
+    member_fetch: Option<JoinHandle<io::Result<()>>>,
+    member_wait: Duration,
     /// A preparation that met the staging files held waits until then (its back-off doubles).
     busy: Option<(Instant, Duration)>,
     receiving: Option<(PreparedRelease, mail::PullProgress)>,
@@ -531,6 +552,9 @@ impl Drop for Fleet {
         if let Some(server) = &self.pack_server {
             server.abort();
         }
+        for task in [&self.member_check.as_ref().map(JoinHandle::abort_handle), &self.member_fetch.as_ref().map(JoinHandle::abort_handle)].into_iter().flatten() {
+            task.abort();
+        }
     }
 }
 
@@ -544,6 +568,8 @@ impl Fleet {
         let active = self.checking.is_some()
             || self.bridge_fetch.is_some()
             || self.pending.is_some()
+            || self.member_check.is_some()
+            || self.member_fetch.is_some()
             || self
                 .last_sent
                 .as_ref()
@@ -553,7 +579,14 @@ impl Fleet {
         if active {
             return Some(now + Duration::from_secs(2));
         }
-        let check = primary.then(|| self.next_check.max(now + Duration::from_secs(30)));
+        let check = if primary {
+            Some(self.next_check.max(now + Duration::from_secs(30)))
+        } else if view.roster.main.is_some() {
+            let unoffered = self.unoffered.as_ref().map(|(_, since)| *since + self.member_wait);
+            Some(unoffered.map_or(self.next_member_check, |at| at.min(self.next_member_check)))
+        } else {
+            None
+        };
         let installed_release = self
             .last_sent
             .as_ref()
@@ -715,7 +748,7 @@ impl Fleet {
                 }
                 Ok(Err(error)) => {
                     eprintln!("Preparing Kuvo's release: {}", error.record.reason);
-                    if let Err(error) = error.save(&self.home) {
+                    if let Err(error) = error.save(&self.home, self.peers.reader().now()) {
                         eprintln!("Recording the release failure: {error}");
                     }
                     Some(error.outcome())
@@ -896,6 +929,7 @@ impl Fleet {
             self.check_now = false;
             candidate = None;
             let (away, facts) = view.peer_updates(&main, now);
+            let main_runs = (!away).then(|| facts.kuvo.clone()).flatten();
             if !away {
                 if let (Some(running), Some(envelope)) =
                     (facts.kuvo.as_deref(), facts.running_manifest)
@@ -913,6 +947,8 @@ impl Fleet {
                     self.consider(&mut candidate, envelope, &version)?;
                 }
             }
+            let main_offer = candidate.as_ref().map(|chosen| chosen.version().to_owned()).or(main_runs);
+            self.member_feed(&version, main_offer.as_deref()).await;
         }
 
         let running_manifest = working
@@ -974,6 +1010,11 @@ impl Fleet {
             let progress = &transfer.1;
             facts.candidate = Some(candidate.version().into());
             facts.release_manifest = Some(candidate.envelope().into());
+            if retry::Failure::forget_when_due(&self.home, &prepared, now)?
+                && self.attempted.as_ref() == Some(&prepared)
+            {
+                self.attempted = None;
+            }
             facts.cannot = retry::Failure::for_release(&self.home, &prepared)?;
             let failed = facts.cannot.is_some();
             if !failed && candidate.is_prepared(&self.home)? {
@@ -1228,6 +1269,68 @@ impl Fleet {
             UpdateFacts::default()
         };
         Ok(Some(BridgeUpdate { recipients, facts }))
+    }
+
+    /// A member looks at the feed too, every `MEMBER_CHECK`: a release its main hasn't offered
+    /// `member_wait` after this computer first saw it (a main that can't reach the feed, or is
+    /// away) is fetched here, checked as the main checks it, and offered to the main, which takes
+    /// it and its pack from here as it takes the app's offers.
+    async fn member_feed(&mut self, installed: &str, main_offer: Option<&str>) {
+        if self.member_check.as_ref().is_some_and(JoinHandle::is_finished)
+            && let Some(check) = self.member_check.take()
+        {
+            match check.await.map_err(io::Error::other).and_then(|result| result) {
+                Ok(Some(fetched))
+                    if fetched.newer_than(Some(installed))
+                        && (self.early_fixture || fetched.old_enough_for_automatic_check()) =>
+                {
+                    if let Ok(shared) = fetched.into_shared() {
+                        let since = self
+                            .unoffered
+                            .as_ref()
+                            .filter(|(seen, _)| seen.version() == shared.version())
+                            .map_or_else(Instant::now, |(_, since)| *since);
+                        self.unoffered = Some((shared, since));
+                    }
+                }
+                Ok(_) => self.unoffered = None,
+                Err(error) => eprintln!("Checking Kuvo's release from this computer: {error}"),
+            }
+        }
+        if self.member_fetch.as_ref().is_some_and(JoinHandle::is_finished)
+            && let Some(fetch) = self.member_fetch.take()
+            && let Err(error) = fetch.await.map_err(io::Error::other).and_then(|result| result)
+        {
+            eprintln!("Offering Kuvo's release to the main computer: {error}");
+            // (Waits again before the next try.)
+            if let Some((_, since)) = &mut self.unoffered {
+                *since = Instant::now();
+            }
+        }
+        let held = Candidate::offered(&self.home, &self.key);
+        if self.unoffered.as_ref().is_some_and(|(seen, _)| {
+            [main_offer, held.as_ref().map(Candidate::version)]
+                .into_iter()
+                .flatten()
+                .any(|offer| !seen.newer_than(Some(offer)))
+        }) {
+            self.unoffered = None;
+        }
+        if let Some((seen, since)) = &self.unoffered
+            && self.member_fetch.is_none()
+            && since.elapsed() >= self.member_wait
+        {
+            let (release, home, key, fetcher) =
+                (seen.clone(), self.home.clone(), self.key.clone(), self.fetcher.clone());
+            self.member_fetch = Some(tokio::spawn(async move {
+                release.offer_fetched(&home, &key, &fetcher).await
+            }));
+        }
+        if self.member_check.is_none() && Instant::now() >= self.next_member_check {
+            self.next_member_check = Instant::now() + MEMBER_CHECK;
+            let (fetcher, url, key) = (self.fetcher.clone(), self.url.clone(), self.key.clone());
+            self.member_check = Some(tokio::spawn(async move { fetcher.check(&url, &key).await }));
+        }
     }
 
     fn consider(

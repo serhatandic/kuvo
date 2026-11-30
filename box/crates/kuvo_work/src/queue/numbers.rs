@@ -155,13 +155,12 @@ impl Numbers {
         now: i64,
     ) -> Result<Option<Value>, Error> {
         let peers = LegacyPeers {
-            store: Store {
-                root: self
-                    .file
+            store: Store::at(
+                self.file
                     .parent()
                     .expect("number ledger under queue")
                     .to_owned(),
-            },
+            ),
             keys: self
                 .peers
                 .view()

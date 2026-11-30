@@ -49,36 +49,7 @@ where
     Fut: std::future::Future<Output = bool> + Send + 'static,
 {
     let read = Arc::new(read);
-    let inbound = service.clone();
-    let inbound_read = read.clone();
-    let mut requests = service.local_refresh.subscribe();
-    tokio::spawn(async move {
-        while let Ok(ids) = requests.recv().await {
-            let local = {
-                let state = inbound.state.lock().expect("limits lock");
-                state
-                    .entries
-                    .values()
-                    .filter(|entry| ids.contains(&entry.account.row(&inbound.key)))
-                    .map(|entry| entry.account.provider.clone())
-                    .collect::<Vec<_>>()
-            };
-            if !local.is_empty() {
-                start_read(
-                    &inbound,
-                    inbound_read.clone(),
-                    true,
-                    true,
-                    if local.len() == 1 {
-                        local.into_iter().next()
-                    } else {
-                        None
-                    },
-                    false,
-                );
-            }
-        }
-    });
+    follow_local_refreshes(service.clone(), read.clone());
     let mut clients = routes.client_activity();
     let connected_service = service.clone();
     let connected_reader = read.clone();
@@ -145,17 +116,22 @@ where
                     .filter(|(provider, at)| attempted.get(provider).is_none_or(|last| at > last))
                     .min_by_key(|(_, at)| *at)
                     .map(|(provider, at)| (Some(provider), at));
-                // A window starts over at its reset, regardless of whether the
-                // maker can be asked again yet. Publish that view without a probe.
+                // A reset or the end of an observation's lifetime withdraws its ring,
+                // whether or not the maker can be asked again yet.
                 let book = deadlines.peer_book.lock().expect("peer limits");
                 let reset = state
                     .entries
                     .values()
                     .flat_map(|entry| {
-                        entry
-                            .trails
-                            .values()
-                            .filter_map(|trail| trail.current.resets_at)
+                        entry.trails.values().flat_map(|trail| {
+                            [
+                                trail.current.resets_at,
+                                trail.current.age_deadline(),
+                                Some(trail.current.read.saturating_add(FRESH_WINDOW_MS + 1)),
+                            ]
+                            .into_iter()
+                            .flatten()
+                        })
                     })
                     .chain(
                         book.peers
@@ -167,7 +143,15 @@ where
                             })
                             .flat_map(|(_, peer)| {
                                 peer.accounts.iter().flat_map(|account| {
-                                    account.windows.iter().filter_map(|window| window.resets_at)
+                                    account.windows.iter().flat_map(|window| {
+                                        [
+                                            window.resets_at,
+                                            window.age_deadline(),
+                                            Some(window.read.saturating_add(FRESH_WINDOW_MS + 1)),
+                                        ]
+                                        .into_iter()
+                                        .flatten()
+                                    })
                                 })
                             }),
                     )
@@ -261,6 +245,44 @@ where
         }
     });
 }
+/// Reads this computer's sign-ins another computer asked to refresh (the circle it shows is
+/// held here). A listener that fell behind lost which ones were asked, so it reads them all
+/// rather than stopping: a stopped listener would leave those circles unrefreshed for good.
+pub(super) fn follow_local_refreshes<F, Fut>(service: Service, read: Arc<F>) -> tokio::task::JoinHandle<()>
+where
+    F: Fn(Option<String>, bool) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = bool> + Send + 'static,
+{
+    use tokio::sync::broadcast::error::RecvError;
+    let mut requests = service.local_refresh.subscribe();
+    tokio::spawn(async move {
+        loop {
+            let asked = match requests.recv().await {
+                Ok(ids) => Some(ids),
+                Err(RecvError::Lagged(_)) => None,
+                Err(RecvError::Closed) => return,
+            };
+            let mut local = {
+                let state = service.state.lock().expect("limits lock");
+                state
+                    .entries
+                    .values()
+                    .filter(|entry| {
+                        asked
+                            .as_ref()
+                            .is_none_or(|ids| ids.contains(&entry.account.row(&service.key)))
+                    })
+                    .map(|entry| entry.account.provider.clone())
+                    .collect::<Vec<_>>()
+            };
+            if local.is_empty() {
+                continue;
+            }
+            let provider = (local.len() == 1).then(|| local.remove(0));
+            start_read(&service, read.clone(), true, true, provider, false);
+        }
+    })
+}
 pub(super) fn start_read<F, Fut>(
     service: &Service,
     read: Arc<F>,
@@ -300,8 +322,8 @@ where
             drop(guard);
             // Only the initiating client round asks peers, after local sign-ins
             // and their readings are known. A peer asked to read never fans out.
-            if fanout {
-                let _ = service.remote_refresh.send(());
+            if fanout || !manual {
+                let _ = service.remote_refresh.send(fanout);
             }
             let _ = tokio::task::spawn_blocking({
                 let service = service.clone();
