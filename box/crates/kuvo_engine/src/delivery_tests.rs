@@ -129,25 +129,14 @@ async fn lost_handoff(id: &str) -> (tempfile::TempDir, Dispatcher, Arc<LostAnswe
     (home, dispatcher, agents, saved["operation"].as_str().unwrap().to_owned())
 }
 
-/// Asked again while its handoff is still settling (`409`).
-async fn settled(dispatcher: &Dispatcher, method: Method, path: &str, body: Value) -> (StatusCode, Value) {
-    for _ in 0..500 {
-        let answer = request(dispatcher, method.clone(), path, body.clone()).await;
-        if answer.0 != StatusCode::CONFLICT || answer.1["message"] != "The message is being handed to the agent." {
-            return answer;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    panic!("the handoff never settled");
-}
-
 #[tokio::test]
 async fn taking_back_a_draft_its_queue_has_takes_the_queues_copy_and_it_never_goes_twice() {
     let id = "msg_lostAnswer1";
     let (_home, dispatcher, agents, operation) = lost_handoff(id).await;
     // The outbox doesn't hand its words back: they'd be sent again while the queue's copy goes.
+    // (Asked while its handoff may still be out: the answer waits for it.)
     let path = format!("kuvo/sessions/{SESSION}/delivery/{id}?computer=here&receipt=msg_receiptOne");
-    let (status, answer) = settled(&dispatcher, Method::DELETE, &path, json!({})).await;
+    let (status, answer) = request(&dispatcher, Method::DELETE, &path, json!({})).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "the outbox handed back {answer}");
     // It arrived: settled, so it isn't delivered again later.
     let (_, receipt) = request(&dispatcher, Method::GET, &format!("kuvo/data/messages/{operation}"), json!({})).await;
@@ -166,7 +155,7 @@ async fn editing_a_draft_its_queue_has_edits_the_queues_copy_in_its_place() {
     let (_home, dispatcher, agents, _) = lost_handoff(id).await;
     let change = json!({ "words": "Fix the failing test, then run it twice", "revision": 0 });
     let path = format!("kuvo/sessions/{SESSION}/delivery/{id}/edit?computer=here");
-    let (status, answer) = settled(&dispatcher, Method::POST, &path, change.clone()).await;
+    let (status, answer) = request(&dispatcher, Method::POST, &path, change.clone()).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "the outbox edited its own copy: {answer}");
     let path = format!("kuvo/sessions/{SESSION}/queue/{id}/edit");
     let (status, opened) = request(&dispatcher, Method::GET, &path, json!({})).await;
@@ -201,7 +190,7 @@ impl crate::SessionOwnership for OtherComputer {
     }
     fn request(&self, _: crate::ComputerKey, _: crate::OwnedRequest, _: Duration) -> crate::PeerReply<'_> {
         self.asked.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Err(kuvo_server::Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "Not answering.")) })
+        Box::pin(async { Err(kuvo_server::Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "Not answering.").into()) })
     }
 }
 

@@ -59,8 +59,17 @@ The picker still ships. Its approved removal depends on these changes:
   queue and asks on the same line. The nearest box queues messages in its durable outbox and
   delivers them to the owner.
 - The relay saying it can't reach a computer ends a delivery attempt to it at once, rather than
-  after its 12 s wait: the outbox is one loop, so a dead attempt held up every message waiting in
-  it, and a computer back within those seconds got what waited for it only after them.
+  after its 12 s wait, so a computer back within those seconds gets what waited for it then.
+- The outbox has a lane per conversation: each conversation's messages go one at a time, in the
+  order they were saved, and a conversation whose computer is asleep, slow or away holds up no
+  other conversation's.
+- While a message is out to its conversation (here or on its computer), an edit, Steer, Send Now
+  or take-back of it waits for that try's answer, then goes to whichever has it. A message tried
+  on its computer with no answer may be there: it's kept as tried, and only the next try (which
+  that computer takes once, by its operation) settles it. Until then, changing it answers
+  `409 {busy}`. A try the relay couldn't hand on, or that its computer refused, leaves it here's.
+- The computer a message reaches keeps where it waited in its draft receipt
+  (`run/draft-receipts`): the computer it came from, when it was saved there, and when it came.
 - The nearest box keeps the newest page it carried of each such conversation
   (`run/peers/<key>/conversations/`, without inline attachments) and answers it, marked `away`,
   while that computer is restarting, updating or off. The desktop reads a remote conversation's

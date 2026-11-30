@@ -375,3 +375,146 @@ test("a message queued for a conversation on another computer stays in the queue
     line.close();
   }
 });
+
+/**
+ * A listing computer and the computers `conversations` are on (`{ name: { session, steps } }`), each
+ * joined to its setup as a computer joins, each conversation on its own computer's agent. Each
+ * owner can be frozen (as a Mac asleep with its connection still open: the relay hands it what
+ * comes, and nothing answers) and woken.
+ */
+async function fleet(t, conversations) {
+  const { computer, leases, relay } = await bench(t, { agents: true });
+  const listing = await computer("Listing");
+  const listingRecord = await listing.start().ready();
+  const primary = listing.connect(listingRecord);
+  const setup = await primary("GET", "kuvo/setup");
+  assert.equal(setup.status, 200, setup.text);
+  const owners = {};
+  for (const [name, { session, steps }] of Object.entries(conversations)) {
+    const invitation = await primary("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+    assert.equal(invitation.status, 201, invitation.text);
+    await until(() => leases.leaseFor(setup.json.setup), "The listing computer did not claim its setup.");
+    const owner = await computer(name);
+    const joined = await owner.join(invitation.json.code);
+    assert.equal(joined.code, 0, joined.log);
+    owner.agents.seed(session, { directory: owner.home });
+    for (const [text, script] of Object.entries(steps ?? {})) owner.agents.script(text, script);
+    const box = owner.start();
+    const record = await box.ready();
+    const membership = await owner.connect(record)("GET", "kuvo/setup");
+    assert.equal(membership.status, 200, membership.text);
+    const key = membership.json.you.key;
+    await until(async () => {
+      const scope = await primary("GET", `kuvo/sessions/${session}/submissions?scope=1`, undefined, headers);
+      return scope.json?.currentOwner === key && scope.json.canSubmit;
+    }, `The listing computer did not learn ${name}'s conversation.`, 30000, 50);
+    let frozen = false;
+    const wake = () => { if (frozen) process.kill(box.child.pid, "SIGCONT"); frozen = false; };
+    t.after(wake);
+    owners[name] = {
+      ...owner, key, session, record, primary,
+      route: `kuvo/sessions/${session}/delivery`,
+      send: sender({ primary, key }, session),
+      freeze() { process.kill(box.child.pid, "SIGSTOP"); frozen = true; },
+      wake,
+    };
+  }
+  return { primary, owners, listingKey: setup.json.you.key };
+}
+
+const outFor = ms => new Promise(done => setTimeout(done, ms));
+
+// One computer asleep (its Mac's lid closed, the relay still holding its connection): what you
+// send from here to a conversation on another computer goes at once, not after the asleep one's
+// try has waited out its answer. Each one's computer keeps where the message waited.
+test("a computer that's asleep holds up no message for another computer's conversation", { timeout: 120000 }, async t => {
+  const { primary, owners: { Asleep, Awake }, listingKey } = await fleet(t, {
+    Asleep: { session: "ses_asleepThere" },
+    Awake: { session: "ses_awakeThere" },
+  });
+  Asleep.freeze();
+  let waiting;
+  try {
+    waiting = await Asleep.send("msg_forAsleep", "For the one asleep");
+    const other = await Awake.send("msg_forAwake", "For the one awake");
+    await committed({ primary }, other, "A message for a computer that answers waited behind one for a computer asleep.", 5000);
+  } finally {
+    Asleep.wake();
+  }
+  await reached(Awake.agents, "For the one awake", "The message never reached the awake computer's agent.");
+  await committed({ primary }, waiting, "The message for the computer that slept never went once it woke.", 30000);
+  await reached(Asleep.agents, "For the one asleep", "The message never reached the woken computer's agent.");
+  // Where it waited: which computer it came from, saved there when, and when it came here.
+  const receipts = path.join(Awake.home, "run", "draft-receipts");
+  const kept = fs.readdirSync(receipts).map(name => readJSON(path.join(receipts, name)))
+    .find(receipt => receipt.draft?.id === "msg_forAwake");
+  assert.ok(kept, "The awake computer kept no receipt of the message.");
+  assert.equal(kept.from?.computer, listingKey, "Its receipt doesn't say which computer it came from.");
+  assert.ok(kept.from.savedAt > 0 && kept.from.savedAt <= kept.from.arrivedAt, JSON.stringify(kept.from));
+});
+
+/**
+ * Takes `id` back from the listing computer, or edits it, `after` ms into its try to its computer
+ * (asleep), and wakes that computer while it's asked (`wakeWhileAsked`) or after: what the listing
+ * computer said and what the agent heard must agree. (Its try is out within moments, and has no
+ * answer for 12 s.)
+ */
+async function racing(t, change, { after = 1500, wakeWhileAsked = false } = {}) {
+  const { primary, owners: { Owner } } = await fleet(t, { Owner: { session: "ses_racingThere" } });
+  const id = "msg_racing";
+  const item = `${Owner.route}/${id}`;
+  const ask = () => change === "take back"
+    ? primary("DELETE", `${item}?computer=${Owner.key}&receipt=race-1`, undefined, headers, 30000)
+    : primary("POST", `${item}/edit?computer=${Owner.key}`, { words: "Changed while it went", revision: 0 }, headers, 30000);
+  Owner.freeze();
+  let first;
+  try {
+    await Owner.send(id, "As first written");
+    await outFor(after);
+    const asked = ask();
+    if (wakeWhileAsked) {
+      await outFor(500);
+      Owner.wake();
+    }
+    first = await asked;
+  } finally {
+    Owner.wake();
+  }
+  // Busy while it's out (or maybe there): asked again, as the app does, until it's settled.
+  let answer = first;
+  await until(async () => {
+    if (answer.status !== 409 || answer.json?.busy !== true) return true;
+    answer = await ask();
+  }, `The ${change} stayed busy.`, 40000, 200);
+  // (A later message reaching the agent: the owner has handled what came before it.)
+  await Owner.send("msg_afterRace", "After the race");
+  await reached(Owner.agents, "After the race", "The message after the race never reached the agent.");
+  const old = heard(Owner.agents, "As first written");
+  const changed = heard(Owner.agents, "Changed while it went");
+  if (answer.status === 200) {
+    // Done here: the agent never has what was taken back, or has only the edit.
+    assert.equal(old, 0, `The listing computer said the ${change} was made (${answer.text}), and the agent had the message as first written.`);
+    if (change === "edit") {
+      await reached(Owner.agents, "Changed while it went", "The edited message never reached the agent.");
+    }
+  } else {
+    // Gone from here: it's its computer's, which has it as first written.
+    assert.equal(answer.status, 404, answer.text);
+    assert.equal(old, 1, "The message went nowhere.");
+    assert.equal(changed, 0);
+  }
+}
+
+test("taking back a message while it's on its way to a computer asleep ends the same on both", { timeout: 120000 }, async t => {
+  await racing(t, "take back", { wakeWhileAsked: true });
+});
+
+test("editing a message while it's on its way to a computer asleep ends the same on both", { timeout: 120000 }, async t => {
+  await racing(t, "edit", { wakeWhileAsked: true });
+});
+
+// Its try waited out its answer while that computer slept: the message may be there, and only
+// that computer can say, once it's back.
+test("taking back a message whose try a computer asleep never answered ends the same on both", { timeout: 120000 }, async t => {
+  await racing(t, "take back", { after: 15000 });
+});

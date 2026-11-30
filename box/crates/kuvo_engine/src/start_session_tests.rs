@@ -29,7 +29,7 @@ impl SessionOwnership for MacSetup {
         DeviceAccess::Revoked
     }
     fn request(&self, _: ComputerKey, _: OwnedRequest, _: Duration) -> PeerReply<'_> {
-        Box::pin(async { Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "No other computers here.")) })
+        Box::pin(async { Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "No other computers here.").into()) })
     }
 }
 

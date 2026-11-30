@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, time::Duration};
 use http::StatusCode;
 use kuvo_engine::{
     ComputerKey, DeviceAccess, Engine, LocalSessions, OwnedReply, OwnedRequest, OwnerScope,
-    PeerReply, SessionOwner, SessionOwnership,
+    PeerReply, SessionOwner, SessionOwnership, Unanswered,
 };
 use kuvo_peers::ownership::{
     Admission, Error, Handle, IncomingRequests, PairingState, PeerOwner, Reply,
@@ -24,6 +24,21 @@ fn refusal(error: Error) -> Refusal {
         _ => StatusCode::SERVICE_UNAVAILABLE,
     };
     Refusal::new(status, error.to_string())
+}
+
+/// A request that got no answer, by whether it may have reached the other computer: only one
+/// that went and wasn't answered in time (or whose relay failed under it) may be there.
+fn unanswered(error: Error) -> Unanswered {
+    match error {
+        Error::Timeout | Error::Relay(_) | Error::Storage(_) => Unanswered::Lost(refusal(error)),
+        Error::Offline
+        | Error::UnknownPeer
+        | Error::SetupChanged
+        | Error::Invalid
+        | Error::TooLarge
+        | Error::Unreachable
+        | Error::NeedsUpdate => Unanswered::Refused(refusal(error)),
+    }
 }
 
 fn owner(row: PeerOwner) -> SessionOwner {
@@ -80,7 +95,7 @@ impl SessionOwnership for OwnerPort {
                 .0
                 .request(target, request, wait)
                 .await
-                .map_err(refusal)?;
+                .map_err(unanswered)?;
             Ok(OwnedReply {
                 status: answer.status,
                 body: answer.body,
