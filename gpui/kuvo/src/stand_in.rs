@@ -1277,6 +1277,12 @@ impl StandIn {
         self.state().browser.running = running;
     }
 
+    /// Its box answers the live view's request plainly (`Some`: its status and words, as a box
+    /// reached a way that didn't carry the socket says them), or opens its socket again.
+    pub fn browser_refuses(&self, refused: Option<(u16, &str)>) {
+        self.state().browser.refused = refused.map(|(status, words)| (status, words.to_owned()));
+    }
+
     /// Its browser's pages are now `pages` (`{active, pages}`, as `Kuvo.pages` says them): its open
     /// socket says so.
     pub fn browser_pages(&self, pages: Value) {
@@ -3636,6 +3642,10 @@ impl Transport for StandIn {
             if !state.elsewhere {
                 let said = json!({ "message": browser::NO_VIEW_ON_MAC }).to_string();
                 return Err(kuvo_box::Error::Refused(kuvo_box::Refusal::from_answer(404, said.as_bytes())));
+            }
+            if let Some((status, words)) = &state.browser.refused {
+                let said = json!({ "message": words }).to_string();
+                return Err(kuvo_box::Error::Refused(kuvo_box::Refusal::from_answer(*status, said.as_bytes())));
             }
             if !state.browser.running {
                 let said = json!({ "message": format!("connect ENOENT {HOME}/.kuvo-code/run/browser.sock") }).to_string();

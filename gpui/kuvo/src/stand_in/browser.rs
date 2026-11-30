@@ -12,6 +12,8 @@ pub const NO_VIEW_ON_MAC: &str = "Kuvo on a Mac has no browser of its own yet: i
 pub struct Browser {
     /// Its keeper runs: the socket opens.
     pub running: bool,
+    /// Its box answers the socket's request plainly instead, with this status and these words.
+    pub refused: Option<(u16, String)>,
     /// `Kuvo.pages`'s params: `{active, pages}`.
     pub pages: Value,
     /// Each page's size, as `Kuvo.viewport` says it.
@@ -28,7 +30,7 @@ pub struct Browser {
 
 impl Default for Browser {
     fn default() -> Browser {
-        Browser { running: true, pages: json!({ "active": null, "pages": [] }), viewports: Vec::new(), socket: None, sent: Vec::new(), opened: 0, closed: false }
+        Browser { running: true, refused: None, pages: json!({ "active": null, "pages": [] }), viewports: Vec::new(), socket: None, sent: Vec::new(), opened: 0, closed: false }
     }
 }
 

@@ -12,6 +12,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - An agent's finished thinking shows as Thought and stops spinning, and finished steps stop spinning, in earlier conversations too: they kept spinning long after the turn ended.
 - Switching Codex sign-ins no longer leaves the new account's usage circles empty after a refresh.
 - Refreshing usage on one computer now sends changed usage to the others, including newly seen models and accounts removed from that computer.
+- The side panel's Browser and Terminal work for a conversation on another of your computers updated to the new Kuvo: the browser said "Couldn't Reach the Browser · Open this route as a WebSocket." When a computer's browser can't be shown, the panel now says so plainly, with its name, and Try Again.
 - A message you send to a bot or session on another of your computers goes as soon as that computer is back after a moment out of reach, instead of seconds later, and no longer holds up your messages to your other computers meanwhile.
 - A question a session asks its bot wakes the bot, also after the bot stopped that session once and set it going again: it no longer waits unseen until the bot looks.
 - A computer with thousands of conversations no longer keeps two or three processor cores busy while agents work: Kuvo looks again only at what changed, instead of at everything, many times a second.
