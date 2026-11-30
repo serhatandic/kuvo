@@ -283,3 +283,26 @@ test("a cancelled client leaves a worktree only if OpenCode created its conversa
   await until(() => readJSON(stored).worktrees.some(tree => tree.folder === folder), "the worktree with a conversation to be retained");
   assert.equal(fs.readFileSync(path.join(folder, "file"), "utf8"), "Fixture\n");
 });
+
+test("a new worktree from a folder in a project is made whatever model is named; with the project named too, a folder apart from it is refused", { timeout: 60000 }, async t => {
+  const { env, home, start, begin } = await computerFor(t, "worktree-folder-given");
+  const project = path.join(home, "project");
+  repository(env, project, "nested/file");
+  write(path.join(home, "box", "projects.json"), JSON.stringify({ version: 1, projects: [{ directory: project, name: "Fixture" }] }));
+  await start();
+  const nested = path.join(project, "nested");
+  // Its folder alone (the model named, as every start names one): the worktree is made from the
+  // project that holds it.
+  // (Making the checkout needs OpenCode's engine, which this fixture's Rust box doesn't run, so it
+  // says so there (as the case above does); what this holds is that it isn't turned down.)
+  const made = await begin({ folder: nested, worktree: true, title: "From a folder" });
+  assert.doesNotMatch(made.text, /not both/);
+  if (made.status === 200) {
+    assert.notEqual(fs.realpathSync(made.json.folder), fs.realpathSync(nested));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(home, "box/worktrees.json"), "utf8")).worktrees.length, 1);
+  } else assert.deepEqual([made.status, made.json.message], [503, "The engine isn't running."]);
+  // The project named and a folder in it besides: one or the other.
+  const both = await begin({ project: "Fixture", folder: nested, worktree: true, title: "Both" });
+  assert.equal(both.status, 400, both.text);
+  assert.match(both.json.message, /Give a folder or worktree: true, not both/);
+});
