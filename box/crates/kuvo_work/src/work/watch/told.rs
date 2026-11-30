@@ -54,6 +54,13 @@ pub struct SessionTold {
     pub unread: bool,
 }
 
+impl SessionTold {
+    /// Whether `ask` was told already (one with no id never is).
+    pub fn told_ask(&self, ask: Option<&str>) -> bool {
+        ask.is_some_and(|ask| self.asks.iter().any(|each| each == ask))
+    }
+}
+
 /// What's noted of a session as it's told (each field only where it's given).
 #[derive(Default)]
 pub struct Note {
@@ -162,6 +169,44 @@ impl Kept {
         let mut starters: Vec<String> = told.iter().map(|(starter, _)| starter.clone()).collect();
         starters.dedup();
         starters
+    }
+
+    /// Each of `asks` of `session` (its id, and its line) that wasn't told yet, kept for `starter`
+    /// and noted told (`from` as for `note_told`), as one: an ask found both as it's asked and by
+    /// a look back after events went unheard is told once. Whether any was.
+    pub fn tell_asks(
+        &self,
+        session: &str,
+        starter: &str,
+        asks: Vec<(Option<String>, String)>,
+        from: Option<&str>,
+    ) -> bool {
+        self.locked(".wakes.lock-asks", || {
+            let was = self.session_told(session);
+            let untold: Vec<_> = asks
+                .into_iter()
+                .filter(|(ask, _)| !was.told_ask(ask.as_deref()))
+                .collect();
+            if untold.is_empty() {
+                return false;
+            }
+            self.change_waiting(|all| {
+                let kept = all
+                    .get(starter)
+                    .and_then(|kept| serde_json::from_value(kept.clone()).ok());
+                let mut kept: Waiting = kept.unwrap_or(Waiting {
+                    since: now(),
+                    ..Waiting::default()
+                });
+                kept.lines.extend(untold.iter().map(|(_, line)| line.clone()));
+                kept.asks = true;
+                all.insert(starter.to_owned(), json!(kept));
+            });
+            for (ask, _) in untold {
+                self.note_told(session, Note { ask, ..Note::default() }, from);
+            }
+            true
+        })
     }
 
     /// What's been told, or none for a box that hasn't kept it yet.
@@ -337,4 +382,25 @@ pub struct Waited {
         skip_serializing_if = "Option::is_none"
     )]
     pub asked_order: Option<super::background::WorkOrder>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // An ask found twice, as it's asked and by a look back after events went unheard, is told
+    // once; another of the same session still is.
+    #[test]
+    fn an_ask_found_twice_is_told_once() {
+        let run = tempfile::tempdir().unwrap();
+        let kept = Kept::new(run.path());
+        let ask = |id: &str| vec![(Some(id.to_owned()), format!("[Session asks] {id}"))];
+        assert!(kept.tell_asks("ses_one", "ses_bot", ask("per_one"), None));
+        assert!(!kept.tell_asks("ses_one", "ses_bot", ask("per_one"), None), "told twice");
+        assert!(kept.tell_asks("ses_one", "ses_bot", ask("per_two"), None));
+        let waiting = kept.waiting_for("ses_bot").unwrap();
+        assert_eq!(waiting.lines, ["[Session asks] per_one", "[Session asks] per_two"]);
+        assert!(waiting.asks);
+        assert_eq!(kept.session_told("ses_one").asks, ["per_one", "per_two"]);
+    }
 }

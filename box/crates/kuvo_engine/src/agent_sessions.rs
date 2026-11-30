@@ -101,7 +101,8 @@ pub struct AgentEvent {
 /// then reads again what it follows. Never a gap it isn't told of.
 #[derive(Clone)]
 pub struct AgentEventHub {
-    feed: broadcast::Sender<Fed>,
+    /// (Held as each event is stamped and sent: they go in the order of their times.)
+    feed: Arc<std::sync::Mutex<broadcast::Sender<Fed>>>,
     /// Every event said missed rather than heard (`KUVO_TEST_AGENT_EVENTS_UNHEARD`): a test of
     /// what each listener reads again when it falls behind.
     unheard: bool,
@@ -109,7 +110,8 @@ pub struct AgentEventHub {
 
 #[derive(Clone)]
 enum Fed {
-    Event(AgentEvent),
+    /// An event, and when it was sent (ms).
+    Event(u64, AgentEvent),
     Missed,
 }
 
@@ -128,22 +130,24 @@ impl AgentEventHub {
 
     pub fn new() -> Self {
         Self {
-            feed: broadcast::channel(Self::KEPT).0,
+            feed: Arc::new(std::sync::Mutex::new(broadcast::channel(Self::KEPT).0)),
             unheard: std::env::var_os("KUVO_TEST_AGENT_EVENTS_UNHEARD").is_some_and(|set| set == "1"),
         }
     }
 
     pub fn send(&self, event: AgentEvent) {
-        let _ = self.feed.send(if self.unheard { Fed::Missed } else { Fed::Event(event) });
+        let feed = self.feed.lock().expect("agent events");
+        let _ = feed.send(if self.unheard { Fed::Missed } else { Fed::Event(crate::disk::now(), event) });
     }
 
     /// Events that never reached the feed: everyone hears they missed some.
     pub fn missed(&self) {
-        let _ = self.feed.send(Fed::Missed);
+        let _ = self.feed.lock().expect("agent events").send(Fed::Missed);
     }
 
     pub fn subscribe(&self) -> AgentEvents {
-        AgentEvents(self.feed.subscribe())
+        let feed = self.feed.lock().expect("agent events");
+        AgentEvents { feed: feed.subscribe(), heard: crate::disk::now() }
     }
 }
 
@@ -154,16 +158,30 @@ impl Default for AgentEventHub {
 }
 
 /// One listener's place in the coding agents' events (`AgentEventHub`).
-pub struct AgentEvents(broadcast::Receiver<Fed>);
+pub struct AgentEvents {
+    feed: broadcast::Receiver<Fed>,
+    /// When the last event it heard in order was sent (or it began listening), ms.
+    heard: u64,
+}
 
 impl AgentEvents {
-    /// The next event; or that some were missed, after which it goes on from the newest.
+    /// The next event; or that some were missed, after which it goes on from the oldest event
+    /// still kept.
     pub async fn recv(&mut self) -> Result<AgentEvent, NotHeard> {
-        match self.0.recv().await {
-            Ok(Fed::Event(event)) => Ok(event),
+        match self.feed.recv().await {
+            Ok(Fed::Event(at, event)) => {
+                self.heard = at;
+                Ok(event)
+            }
             Ok(Fed::Missed) | Err(broadcast::error::RecvError::Lagged(_)) => Err(NotHeard::Missed),
             Err(broadcast::error::RecvError::Closed) => Err(NotHeard::Closed),
         }
+    }
+
+    /// Until when (ms) it heard every event: those it missed were sent after. (As sent to the
+    /// feed: what they say was written a little before.)
+    pub fn heard_until(&self) -> u64 {
+        self.heard
     }
 }
 
@@ -351,6 +369,12 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Ok(Vec::new()) })
     }
 
+    /// Up to `limit` transcript rows before `message`, newest first; `None` where its rows can't
+    /// be read a page at a time (its whole transcript is read instead).
+    fn before<'a>(&'a self, _id: &'a str, _message: &'a str, _limit: u32) -> AgentCall<'a, Option<Vec<Value>>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// The conversation's whole transcript, oldest first; `None` for one not here. One of
     /// OpenCode's older ones not yet opened is read where OpenCode keeps it, never taken in.
     fn transcript<'a>(&'a self, _id: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
@@ -503,8 +527,8 @@ mod tests {
         AgentEvent { session: format!("ses_{n}"), kind: "session.execution.succeeded", data: Value::Null }
     }
 
-    // A listener that falls behind the feed is told it missed some, then hears on from the newest;
-    // one the feed itself fell behind for is told too. Never a gap it isn't told of.
+    // A listener that falls behind the feed is told it missed some, then hears on from the oldest
+    // still kept; one the feed itself fell behind for is told too. Never a gap it isn't told of.
     #[tokio::test]
     async fn a_listener_behind_the_feed_is_told_it_missed_events() {
         let hub = AgentEventHub::new();
@@ -525,5 +549,26 @@ mod tests {
             rest += 1;
         }
         assert_eq!(rest, 0);
+    }
+
+    // Told it missed some, a listener knows until when it heard everything: when the last event it
+    // heard in order was sent, not later (what it missed came after that).
+    #[tokio::test]
+    async fn a_listener_that_missed_events_knows_until_when_it_heard_them_all() {
+        let hub = AgentEventHub::new();
+        let mut listener = hub.subscribe();
+        let first = crate::disk::now();
+        hub.send(said(0));
+        assert_eq!(listener.recv().await.unwrap().session, "ses_0");
+        let heard = listener.heard_until();
+        assert!(heard >= first, "{heard} before {first}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let gap = crate::disk::now();
+        for n in 1..AgentEventHub::KEPT + 5 {
+            hub.send(said(n));
+        }
+        assert_eq!(listener.recv().await.err(), Some(NotHeard::Missed));
+        assert_eq!(listener.heard_until(), heard, "moved past what it missed");
+        assert!(listener.heard_until() < gap);
     }
 }
