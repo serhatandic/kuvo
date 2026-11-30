@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Activity opens as a column of its own right of the conversation, with one card at its top, instead of a tab in the side panel. The conversation narrows to make room; only Activity's button closes it, and the side panel opens beside it. Its card is quieter: how many sessions work is said once, each working session shows its agent's mark turning, there are no dark count chips or blue links, and the finished sessions' filter keeps one size.
 - An agent's finished thinking shows as Thought and stops spinning, and finished steps stop spinning, in earlier conversations too: they kept spinning long after the turn ended.
 - A message you send to a bot or session on another of your computers goes as soon as that computer is back after a moment out of reach, instead of seconds later, and no longer holds up your messages to your other computers meanwhile.
 - A question a session asks its bot wakes the bot, also after the bot stopped that session once and set it going again: it no longer waits unseen until the bot looks.
