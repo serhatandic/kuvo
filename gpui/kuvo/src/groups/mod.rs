@@ -666,20 +666,21 @@ impl GroupsView {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.form_scroll)
-            .flex()
-            .justify_center()
-            .px(space::S8)
+            // (The row that centres the form is inside what scrolls: were the scroller itself a
+            // row, it would stretch the form to the window's height and never scroll.)
             .child(
-                div()
-                    .w_full()
-                    .max_w(px(FORM_WIDTH))
-                    .pb(space::S10)
-                    .child(div().pt(space::S8).pb(space::S4).text_ui(TypeSize::Title).medium().text_color(c.text).child(title))
-                    .child(about)
-                    .child(section("Bots"))
-                    .child(bots)
-                    .child(foot)
-                    .children(delete),
+                div().w_full().flex().justify_center().px(space::S8).child(
+                    div()
+                        .w_full()
+                        .max_w(px(FORM_WIDTH))
+                        .pb(space::S10)
+                        .child(div().pt(space::S8).pb(space::S4).text_ui(TypeSize::Title).medium().text_color(c.text).child(title))
+                        .child(about)
+                        .child(section("Bots"))
+                        .child(bots)
+                        .child(foot)
+                        .children(delete),
+                ),
             )
             .into_any_element()
     }
