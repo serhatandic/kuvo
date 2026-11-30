@@ -9,7 +9,8 @@ use kuvo_store::{files, home::Home};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Candidate, ReleaseRef, installed, installed_envelope, read_record, retirement, selected,
+    Candidate, ReleaseRef, installed, installed_envelope, read_record, read_state, retirement,
+    selected,
     staging,
 };
 use crate::manifest::local_target;
@@ -201,7 +202,7 @@ fn keep(
         if let Some(previous) = index.latest.take() {
             if installed == Some(&previous) {
                 index.running = Some(previous);
-            } else if read_record::<ReleaseRef>(&home.run().join("fleet-ready.json"))?.as_ref()
+            } else if read_state::<ReleaseRef>(&home.run().join("fleet-ready.json"))?.as_ref()
                 == Some(&previous)
             {
                 index.previous = Some(previous);

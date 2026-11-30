@@ -236,7 +236,7 @@ test("the activity card shows what's live and Outputs until you choose, and keep
   const card = shown.json.groups.find(g => g.id === "activity-card");
   assert.deepEqual(card.rows.map(r => [r.id,r.kind,r.value]),[
     ["activity-context","switch",true],["activity-wake-ups","switch",true],["activity-outputs","switch",true],
-    ["activity-sessions","switch",true],["activity-subagents","switch",true],["activity-side-chats","switch",false],
+    ["activity-pictures","switch",true],["activity-sessions","switch",true],["activity-subagents","switch",true],["activity-side-chats","switch",false],
     ["activity-processes","switch",true],
   ]);
   const side = row(shown.json,"activity-side-chats");
@@ -2180,4 +2180,17 @@ test("Browser: a site said Never to is offered again by its row's Offer Again, a
   assert.equal(item(after.json, "never-example.com"), undefined);
   assert.ok(item(after.json, "never-other.org"));
   assert.equal((await ask("POST", "kuvo/settings/browser/search-engine/offer-again", { was: item(after.json, "search-engine")?.revision })).status, 404);
+});
+
+test("a computer's own page says Kuvo is running while its engine waits to be needed", { skip: !rust && "The TypeScript box reads its engine's record." }, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Running");
+  const ask = box.connect(await box.start().ready());
+  // (As on a computer this release runs: the earlier Kuvo's record of its engine isn't there.)
+  rmSync(path.join(box.home, "run", "engine.json"), { force: true });
+  const page = await ask("GET", "kuvo/settings/computer");
+  assert.equal(page.status, 200, page.text);
+  const state = row(page.json, "state");
+  assert.equal(state.title, "Running", JSON.stringify(state));
+  assert.equal(state.tone, undefined);
 });

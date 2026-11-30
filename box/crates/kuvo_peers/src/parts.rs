@@ -82,6 +82,11 @@ impl Parts {
     }
 }
 
+/// Whether `len` bytes go in parts: more than one, and no more than a whole may come in.
+pub fn fits(len: usize) -> bool {
+    (2..=MAX_PARTS).contains(&(len * 4).div_ceil(3).div_ceil(PART_BYTES))
+}
+
 pub fn split(bytes: &[u8]) -> Option<Arc<[Part]>> {
     let encoded = encode(bytes);
     let of = encoded.len().div_ceil(PART_BYTES);

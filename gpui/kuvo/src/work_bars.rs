@@ -1,12 +1,13 @@
-//! Conversation activity: a card floating over the conversation from its toolbar's button, with
-//! the sections chosen (Customize, kept by this computer's box). The activity feeds stay live while
-//! the card is closed.
+//! Conversation activity: a column beside the conversation (a tab of the side panel), opened and
+//! closed by its toolbar's button, with the sections chosen (Customize, kept by this computer's
+//! box). The chat narrows to make room for it, and it stays open while you read, scroll, type and
+//! click in the chat. The activity feeds stay live while it's closed.
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle,
     Focusable, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, WeakEntity,
     Window, div, prelude::FluentBuilder as _, px, relative,
@@ -35,6 +36,9 @@ pub type Opener = Rc<dyn Fn(&str, Option<&str>, &mut Window, &mut App)>;
 /// Opens what the side panel shows for this conversation: a process's output, its subagents, a side
 /// chat (the workspace's, handed in).
 pub type PanelOpener = Rc<dyn Fn(crate::panel::Arrival, &mut Window, &mut App)>;
+/// Opens the Activity column beside the conversation, or closes it where it shows (the
+/// workspace's, handed in).
+pub type ActivityToggle = Rc<dyn Fn(&mut Window, &mut App)>;
 pub(crate) type BotLook = Rc<dyn Fn(&str, &App) -> Option<(String, Look)>>;
 
 pub struct WorkBars {
@@ -62,7 +66,12 @@ pub struct WorkBars {
     /// The client of this computer's box, which keeps the card's sections.
     nearest: BoxClient,
     work: Option<Work>,
-    handle: PopoverMenuHandle,
+    /// Its Activity column is on screen.
+    shown: bool,
+    /// Its conversation's view: the pictures it shows, read only while its Activity column is
+    /// there, and opened among them all.
+    conversation: Option<WeakEntity<crate::conversation::ConversationView>>,
+    toggle: Option<ActivityToggle>,
     trigger_focus: FocusHandle,
     wakes: Option<wakes::Status>,
     wake_computer: String,
@@ -146,7 +155,9 @@ impl WorkBars {
             recent_rows: Rc::from([]),
             nearest,
             work: None,
-            handle: Default::default(),
+            shown: false,
+            conversation: None,
+            toggle: None,
             trigger_focus: cx.focus_handle(),
             wakes: None,
             wake_computer: String::new(),
@@ -200,6 +211,28 @@ impl WorkBars {
         self.panel = Some(opener);
     }
 
+    /// Its conversation's view, whose pictures its Activity lists.
+    pub(crate) fn set_conversation(&mut self, view: WeakEntity<crate::conversation::ConversationView>) {
+        self.conversation = Some(view);
+    }
+
+    /// How its button opens and closes the Activity column.
+    pub fn set_activity_toggle(&mut self, toggle: ActivityToggle) {
+        self.toggle = Some(toggle);
+    }
+
+    /// Its Activity column is on screen, or not (the side panel says, as its tab shows).
+    pub(crate) fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.shown != shown {
+            self.shown = shown;
+            if shown && crate::activity_sections::shown(Section::Context, cx) {
+                self.read_context(cx);
+            }
+            cx.notify();
+        }
+    }
+
+
     pub fn session(&self) -> &str {
         &self.session
     }
@@ -222,7 +255,7 @@ impl WorkBars {
     }
 
     pub(crate) fn tick_wakes(&self, cx: &mut Context<Self>) {
-        if self.wakes.is_some() && self.handle.is_open() {
+        if self.wakes.is_some() && self.shown {
             cx.notify();
         }
     }
@@ -487,9 +520,12 @@ impl WorkBars {
     }
 
     /// Opens a session's conversation (on its computer), to watch it and talk to it.
+    /// Opens `session`'s conversation, once what's under way here has ended (a row's click holds
+    /// this conversation's Activity, which opening another one tells it's no longer shown).
     pub fn open(&self, session: &str, computer: Option<&str>, window: &mut Window, cx: &mut App) {
         if let Some(opener) = self.opener.clone() {
-            opener(session, computer, window, cx);
+            let (session, computer) = (session.to_owned(), computer.map(str::to_owned));
+            window.defer(cx, move |window, cx| opener(&session, computer.as_deref(), window, cx));
         }
     }
 
@@ -548,7 +584,7 @@ impl WorkBars {
         let told = Some((running, messages));
         if self.told != told {
             self.told = told;
-            if self.handle.is_open() && crate::activity_sections::shown(Section::Context, cx) {
+            if self.shown && crate::activity_sections::shown(Section::Context, cx) {
                 self.read_context(cx);
             }
         }
@@ -624,6 +660,14 @@ impl WorkBars {
 
 }
 
+
+/// A picture its conversation shows: its id there, its name, and its small copy once read.
+#[derive(Clone)]
+pub(crate) struct Shown {
+    pub id: String,
+    pub name: Option<String>,
+    pub thumb: Option<std::sync::Arc<gpui::Image>>,
+}
 
 struct SessionRow {
     id: String,
@@ -815,9 +859,9 @@ impl Render for WorkBars {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let running = self.is_running();
         let c = cx.theme().colors.clone();
-        let this = cx.entity().downgrade();
         let dot = running.then(|| div().absolute().top(px(3.)).right(px(3.))
             .debug_selector(|| "conversation-activity-running".into()).child(status_dot(c.accent)));
+        let toggle = self.toggle.clone();
         let button = Button::icon_only(
             "conversation-activity-button", IconName::Activity,
             if running { "Activity · Work in progress" } else { "Activity" },
@@ -825,19 +869,14 @@ impl Render for WorkBars {
             .ghost()
             .size(ButtonSize::Medium)
             .icon_size(IconSize::Large)
-            .selected(self.handle.is_open())
-            .track_focus(self.trigger_focus.clone());
+            .selected(self.shown)
+            .track_focus(self.trigger_focus.clone())
+            .on_click(move |_, window, cx| if let Some(toggle) = &toggle { toggle(window, cx) });
         div()
             .debug_selector(|| "conversation-activity-button".into())
             .relative()
             .flex_none()
-            .child(PopoverMenu::button("conversation-activity-menu", button, move |_, cx| {
-                let bars = this.upgrade().expect("activity trigger is visible");
-                if crate::activity_sections::shown(Section::Context, cx) {
-                    bars.update(cx, |bars, cx| bars.read_context(cx));
-                }
-                cx.new(|cx| ActivityCard::new(&bars, false, cx))
-            }).with_handle(self.handle.clone()).align_right())
+            .child(button)
             .children(dot)
             .into_any_element()
     }
@@ -899,40 +938,9 @@ enum Drilldown {
 }
 
 impl WorkBars {
-    #[cfg(feature = "stand-in")]
-    pub fn open_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_activity_with_wakes(false, window, cx);
-    }
-
-    #[cfg(feature = "stand-in")]
-    pub fn open_activity_outputs(&mut self, kind: OutputKind, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_activity_with_wakes(false, window, cx);
-        let Some(card) = self.handle.view().and_then(|view| view.downcast::<ActivityCard>().ok()) else { return };
-        let (client, live) = (self.client.clone(), self.live);
-        card.update(cx, |card, cx| card.show_outputs_kind_with(kind, client, live, window, cx));
-    }
-
-    /// Its popover opened with the summarize point's menu open over it (shots).
-    #[cfg(feature = "stand-in")]
-    pub fn open_activity_picking_summarize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_activity_with_wakes(false, window, cx);
-        let Some(card) = self.handle.view().and_then(|view| view.downcast::<ActivityCard>().ok()) else { return };
-        let Some(summarize) = self.summarize.clone() else { return };
-        let menu = summarize_menu(summarize, cx.entity().downgrade(), cx);
-        let handle = card.read(cx).summarize_menu.clone();
-        handle.open(menu, window, cx);
-        card.update(cx, |_, cx| cx.notify());
-    }
-
-    /// Its popover opened still loading, as it shows until every section has been read (shots).
-    #[cfg(feature = "stand-in")]
-    pub fn open_activity_loading(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_activity_with_wakes(false, window, cx);
-        let Some(card) = self.handle.view().and_then(|view| view.downcast::<ActivityCard>().ok()) else { return };
-        card.update(cx, |card, cx| {
-            card.held_loading = true;
-            cx.notify();
-        });
+    /// Its Activity column's view, made for the side panel's tab: it shows while the tab does.
+    pub fn column(bars: &Entity<WorkBars>, cx: &mut App) -> Entity<ActivityCard> {
+        cx.new(|cx| ActivityCard::new(bars, cx))
     }
 
     /// A section of its card folded, as if its heading was clicked (shots).
@@ -942,37 +950,43 @@ impl WorkBars {
             self.fold(Fold::Section(section), cx);
         }
     }
+}
 
-    /// Its card opened with Customize showing (shots).
-    #[cfg(feature = "stand-in")]
-    pub fn open_activity_customizing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_activity_with_wakes(false, window, cx);
-        let Some(card) = self.handle.view().and_then(|view| view.downcast::<ActivityCard>().ok()) else { return };
-        card.update(cx, |card, cx| {
-            card.customizing = true;
-            cx.notify();
-        });
+/// How its Activity column is shown, for shots: as it opens, or with one part of it open.
+#[cfg(feature = "stand-in")]
+impl ActivityCard {
+    /// Customize showing in it.
+    pub fn customize(&mut self, cx: &mut Context<Self>) {
+        self.customizing = true;
+        cx.notify();
     }
 
-    #[cfg(feature = "stand-in")]
-    pub(crate) fn open_activity_with_wakes(&mut self, force_wakes: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // Build from the data here: the WorkBars entity is being updated by the caller.
-        let bars = cx.entity();
-        let source = self.wake_source();
-        let show_wakes = force_wakes || self.wake_label().is_some();
-        let sessions = self.active_rows.clone();
-        let recent = self.recent_rows.clone();
-        let nearest = self.nearest.clone();
-        let card = cx.new(|cx| ActivityCard::with_source(&bars, source, nearest, show_wakes, force_wakes, &sessions, &recent, cx));
-        if crate::activity_sections::shown(Section::Context, cx) {
-            self.read_context(cx);
-        }
-        self.handle.open(card, window, cx);
+    /// Held loading, as it shows until every section has been read.
+    pub fn hold_loading(&mut self, cx: &mut Context<Self>) {
+        self.held_loading = true;
         cx.notify();
+    }
+
+    /// The summarize point's menu open over it.
+    pub fn pick_summarize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bars) = self.activity.upgrade() else { return };
+        let Some(summarize) = bars.read(cx).summarize.clone() else { return };
+        let menu = summarize_menu(summarize, self.activity.clone(), cx);
+        self.summarize_menu.open(menu, window, cx);
+        cx.notify();
+    }
+
+    /// Its outputs of one kind, all of them.
+    pub fn show_outputs(&mut self, kind: OutputKind, window: &mut Window, cx: &mut Context<Self>) {
+        let (client, live) = (self.client.clone(), self.live);
+        self.show_outputs_kind_with(kind, client, live, window, cx);
     }
 }
 
 const STRIP_IMAGES: usize = 3;
+/// The most pictures the Pictures section shows before how many more, and each one's tile.
+const PICTURES_SHOWN: usize = 8;
+const PICTURE_TILE: f32 = 56.;
 /// The most subagent marks in the Subagents row, each once.
 const SUBAGENT_MARKS: usize = 4;
 const GRID_THUMB_LIMIT: usize = 24;
@@ -987,7 +1001,8 @@ enum Preview {
     Message(String),
 }
 
-struct ActivityCard {
+/// A conversation's Activity, drawn in its column beside the conversation.
+pub struct ActivityCard {
     /// Its conversation's box, the conversation, and whether it follows the box (else it reads
     /// at once: tests and shots).
     client: BoxClient,
@@ -1015,7 +1030,8 @@ struct ActivityCard {
     wake_schedule: Option<Entity<WakeSchedule>>,
     /// Draws again as its schedule is read (it waits for it before drawing).
     _wake_read: Option<Subscription>,
-    force_wakes: bool,
+    /// Where its wake-ups and watches are read: the conversation's.
+    wake_source: wakes::Source,
     _activity_subscription: Subscription,
     _outputs: Option<(Follow<Followed<Outputs>>, Task<()>)>,
     /// The conversation's side chats, followed while the popover's open.
@@ -1032,6 +1048,9 @@ struct ActivityCard {
     _sections: Subscription,
     /// Customize shows in its place: a switch a section.
     customizing: bool,
+    /// Its tab isn't on screen: it follows nothing meanwhile.
+    paused: bool,
+    _conversation: Option<Subscription>,
     /// The summarize point's menu, while it's open (the card stays open under it).
     summarize_menu: PopoverMenuHandle,
     /// Held loading, to show how it looks (shots).
@@ -1045,19 +1064,19 @@ impl Focusable for ActivityCard {
     }
 }
 
-impl EventEmitter<DismissEvent> for ActivityCard {}
-
 impl ActivityCard {
-    fn new(activity: &Entity<WorkBars>, force_wakes: bool, cx: &mut Context<Self>) -> Self {
+    fn new(activity: &Entity<WorkBars>, cx: &mut Context<Self>) -> Self {
         let bars = activity.read(cx);
-        let show_wakes = force_wakes || bars.wake_label().is_some();
         let (source, sessions, recent, nearest) = (bars.wake_source(), bars.active_rows.clone(), bars.recent_rows.clone(), bars.nearest.clone());
-        Self::with_source(activity, source, nearest, show_wakes, force_wakes, &sessions, &recent, cx)
+        Self::with_source(activity, source, nearest, &sessions, &recent, cx)
     }
 
     /// Follows what each section shown needs, and stops following what a hidden one did: a
     /// hidden section starts nothing, and showing it starts it (live; else it's read at once).
     fn follow_shown(&mut self, cx: &mut Context<Self>) {
+        if self.paused {
+            return;
+        }
         let (client, session, live) = (self.client.clone(), self.session.clone(), self.live);
         // What it made.
         if !self.shows(Section::Outputs, cx) {
@@ -1128,9 +1147,15 @@ impl ActivityCard {
             self.subagents_heard = true;
         }
         // Its wake-ups' schedule, read only while shown (or opened from its chip).
-        if !self.shows(Section::WakeUps, cx) && !self.force_wakes {
+        // Its wake-ups and watches, whether or not it's a bot's: the section shows once its box
+        // lists any.
+        if !self.shows(Section::WakeUps, cx) {
             self.wake_schedule = None;
             self._wake_read = None;
+        } else if self.wake_schedule.is_none() {
+            let schedule = cx.new(|cx| WakeSchedule::embedded(self.wake_source.clone(), cx));
+            self._wake_read = Some(cx.observe(&schedule, |_, _, cx| cx.notify()));
+            self.wake_schedule = Some(schedule);
         }
     }
 
@@ -1139,14 +1164,11 @@ impl ActivityCard {
         activity: &Entity<WorkBars>,
         source: wakes::Source,
         nearest: BoxClient,
-        show_wakes: bool,
-        force_wakes: bool,
         sessions: &[SessionRow],
         recent: &[SessionRow],
         cx: &mut Context<Self>,
     ) -> Self {
-        let show_wakes = force_wakes || (show_wakes && crate::activity_sections::shown(Section::WakeUps, cx));
-        let schedule = show_wakes.then(|| cx.new(|cx| WakeSchedule::embedded(source.clone(), cx)));
+        let wake_source = source.clone();
         let wakes::Source { client, session, live, .. } = source;
         let sections = cx.new(|cx| Sections::new(nearest, live, cx));
         let finished_search = cx.new(|cx| TextField::new(cx).bare().placeholder("Filter finished sessions…"));
@@ -1180,18 +1202,13 @@ impl ActivityCard {
             more: None,
             loaded_pages: 1,
             summarize_menu: PopoverMenuHandle::default(),
-            _wake_read: schedule.as_ref().map(|schedule| cx.observe(schedule, |_, _, cx| cx.notify())),
-            wake_schedule: schedule,
-            force_wakes,
+            _wake_read: None,
+            wake_schedule: None,
+            wake_source,
             _activity_subscription: cx.observe(activity, |this: &mut ActivityCard, activity, cx| {
                 let bars = activity.read(cx);
                 let (client, live, sessions, recent) = (bars.client.clone(), bars.live, bars.active_rows.clone(), bars.recent_rows.clone());
-                let wake_source = (this.wake_schedule.is_none() && bars.wake_label().is_some() && this.shows(Section::WakeUps, cx)).then(|| bars.wake_source());
-                if let Some(source) = wake_source {
-                    let schedule = cx.new(|cx| WakeSchedule::embedded(source, cx));
-                    this._wake_read = Some(cx.observe(&schedule, |_, _, cx| cx.notify()));
-                    this.wake_schedule = Some(schedule);
-                }
+                this.wake_source = bars.wake_source();
                 this.read_providers(client, live, &sessions, &recent, cx);
                 cx.notify();
             }),
@@ -1212,9 +1229,13 @@ impl ActivityCard {
             }),
             sections,
             customizing: false,
+            paused: false,
+            _conversation: None,
             #[cfg(feature = "stand-in")]
             held_loading: false,
         };
+        // (Its conversation's pictures, drawn again as they change, while the column is there.)
+        card._conversation = activity.read(cx).conversation.as_ref().and_then(WeakEntity::upgrade).map(|view| cx.observe(&view, |_, _, cx| cx.notify()));
         card.read_providers(client, live, sessions, recent, cx);
         card.follow_shown(cx);
         card
@@ -1255,7 +1276,6 @@ impl ActivityCard {
                 row = row.trailing(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child("Answering…"));
             }
             popover_row(row, cx).on_click(cx.listener(move |this, _, window, cx| {
-                this.dismiss(cx);
                 this.open_in_panel(crate::panel::Arrival::SideChat(id.clone()), window, cx);
             })).into_any_element()
         }).collect();
@@ -1331,7 +1351,6 @@ impl ActivityCard {
             })
             .child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_faint))
             .on_click(cx.listener(|this, _, window, cx| {
-                this.dismiss(cx);
                 this.open_in_panel(crate::panel::Arrival::Subagents(None), window, cx);
             }))
             .into_any_element();
@@ -1603,7 +1622,6 @@ impl ActivityCard {
                 }
             })
             .collect();
-        self.dismiss(cx);
         crate::image_viewer::open(
             crate::image_viewer::OpenRequest {
                 items,
@@ -1639,9 +1657,28 @@ impl ActivityCard {
         cx.notify();
     }
 
-    /// Closes the card.
-    fn dismiss(&self, cx: &mut Context<Self>) {
-        cx.emit(DismissEvent);
+    /// Whether its column is on screen: hidden, it follows nothing (shown again, what its sections
+    /// need is followed again), and its conversation's button says which.
+    pub fn set_shown(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.paused != !on {
+            self.paused = !on;
+            if on {
+                self.follow_shown(cx);
+            } else {
+                self._outputs = None;
+                self._side = None;
+                self._subagents = None;
+            }
+        }
+        self.activity.update(cx, |bars, cx| bars.set_shown(on, cx)).ok();
+    }
+
+    /// Back to its sections from a row opened in it, Customize, or a list of all (Escape).
+    fn back(&mut self, cx: &mut Context<Self>) {
+        if self.preview.take().is_none() && !std::mem::take(&mut self.customizing) {
+            self.drilldown = None;
+        }
+        cx.notify();
     }
 
     /// How full its context is, as its box says: used of its model's window (from 0 before a
@@ -2474,7 +2511,6 @@ impl ActivityCard {
                 popover_row(row, cx)
                 .flex_1()
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.dismiss(cx);
                     this.activity.update(cx, |bars, cx| bars.open(&id, computer.as_deref(), window, cx)).ok();
                 })),
             )
@@ -2636,7 +2672,6 @@ impl ActivityCard {
                     // Its output, as it prints, in its own tab in the side panel.
                     let (session, opened) = (bars.session.clone(), command.clone());
                     popover_row(row, cx).on_click(cx.listener(move |this, _, window, cx| {
-                        this.dismiss(cx);
                         let arrival = crate::panel::Arrival::Process { session: session.clone(), command: opened.clone() };
                         this.open_in_panel(arrival, window, cx);
                     })).into_any_element()
@@ -2696,9 +2731,8 @@ impl ActivityCard {
                 .into_any_element()
         } else {
             let wake_label = bars.wake_label();
-            // (Opened from its wake-up's chip, they show whatever's chosen.)
-            let show_wake = (wake_label.is_some() && self.shows(Section::WakeUps, cx)) || self.force_wakes;
-            let wake = show_wake.then(|| self.wake_schedule.clone()).flatten().map(|schedule| {
+            // (Any conversation's, a bot's or not: shown once its box lists one, or says one is due.)
+            let wake = self.wake_schedule.clone().filter(|schedule| wake_label.is_some() || schedule.read(cx).has_any()).map(|schedule| {
                 let counts = schedule.read(cx).summary_counts();
                 let header_right = wake_label
                     .as_ref()
@@ -2725,6 +2759,7 @@ impl ActivityCard {
                 self.context_strip(bars, cx).filter(|_| shows(Section::Context)),
                 wake,
                 self.outputs(bars, cx).filter(|_| shows(Section::Outputs)),
+                self.pictures(bars, cx).filter(|_| shows(Section::Pictures)),
                 self.sessions(bars, cx).filter(|_| shows(Section::Sessions)),
                 self.subagents(bars, cx).filter(|_| shows(Section::Subagents)),
                 self.side_chats(bars, cx).filter(|_| shows(Section::SideChats)),
@@ -2776,6 +2811,57 @@ impl ActivityCard {
                 .child(self.customize_row(cx))
                 .into_any_element()
         }
+    }
+
+    /// The pictures its conversation shows, the latest first, each opening the image viewer
+    /// among them all; none: no section.
+    fn pictures(&self, bars: &WorkBars, cx: &Context<Self>) -> Option<AnyElement> {
+        let view = bars.conversation.clone()?;
+        let pictures = view.upgrade()?.read(cx).activity_pictures();
+        if pictures.is_empty() {
+            return None;
+        }
+        let c = cx.theme().colors.clone();
+        let more = pictures.len().saturating_sub(PICTURES_SHOWN);
+        let tiles = pictures.iter().rev().take(PICTURES_SHOWN).map(|picture| {
+            let selector = format!("activity-picture-{}", picture.id);
+            let (id, name) = (picture.id.clone(), picture.name.clone().unwrap_or_else(|| "Picture".into()));
+            let view = view.clone();
+            let look = match &picture.thumb {
+                Some(image) => gpui::img(image.clone()).size_full().object_fit(gpui::ObjectFit::Cover).into_any_element(),
+                None => div().size_full().bg(c.sunken).flex().items_center().justify_center()
+                    .child(Icon::new(IconName::Image).size(IconSize::Medium).color(c.icon)).into_any_element(),
+            };
+            div()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector)
+                .flex_none()
+                .size(px(PICTURE_TILE))
+                .rounded(radius::NAV)
+                .overflow_hidden()
+                .border_1()
+                .border_color(c.border)
+                .cursor_pointer()
+                .tab_index(0)
+                .tooltip(move |_, cx| Tooltip::new(name.clone()).build(cx))
+                .on_click(move |_, window, cx| {
+                    view.update(cx, |view, cx| view.open_picture(&id, window, cx)).ok();
+                })
+                .child(look)
+        });
+        let count = div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(pictures.len().to_string()).into_any_element();
+        let body = div()
+            .debug_selector(|| "activity-pictures-strip".into())
+            .flex()
+            .flex_wrap()
+            .gap(space::S1_5)
+            .px(space::S1)
+            .py(space::S1)
+            .children(tiles)
+            .children((more > 0).then(|| div().debug_selector(move || format!("activity-pictures-more-{more}")).size(px(PICTURE_TILE)).rounded(radius::NAV)
+                .bg(c.sunken).flex().items_center().justify_center().text_ui(TypeSize::Caption).text_color(c.text_muted).child(format!("+{more}"))))
+            .into_any_element();
+        Some(self.section(bars, Section::Pictures, Some(count), None, vec![body], cx))
     }
 
     /// The card's last row: Customize, which shows a switch a section in its place.
@@ -2854,40 +2940,27 @@ impl ActivityCard {
 }
 
 impl Render for ActivityCard {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(activity) = self.activity.upgrade() else { return div().into_any_element() };
         let bars = activity.read(cx);
-        let theme = cx.theme().clone();
-        let c = &theme.colors;
-        // Keep the popover compact and strictly below its header trigger button so `anchor::place`
-        // never clamps upward over the button itself.
-        let cap = px(640.);
-        let max_h = cap.min((window.viewport_size().height - px(120.)).max(px(160.)));
+        let c = cx.theme().colors.clone();
         let content = self.content(bars, cx);
+        // (A column of the side panel: as tall as it is, scrolling within; nothing closes it but
+        // its button or its tab.)
         div()
             .id("conversation-activity-popover")
             .debug_selector(|| "conversation-activity-popover".into())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    this.dismiss(cx);
+                if event.keystroke.key == "escape" && (this.preview.is_some() || this.customizing || this.drilldown.is_some()) {
+                    this.back(cx);
                     cx.stop_propagation();
                 }
             }))
-            // (A click in the summarize point's menu, drawn over its edge, isn't outside it.)
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| if !this.summarize_menu.is_open() { this.dismiss(cx) }))
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .tab_group()
-            .occlude()
-            .w(px(if self.preview.is_some() { 460. } else { 396. }).min(window.viewport_size().width - px(16.)))
-            .max_h(max_h)
+            .size_full()
             .overflow_y_scroll()
             .p(space::S3)
-            .rounded(radius::POPOVER)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(theme.elevated_shadow())
             .text_ui(TypeSize::Small)
             .text_color(c.text)
             .child(content)

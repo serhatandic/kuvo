@@ -91,10 +91,24 @@ struct Handover {
     resident: ProcessIdentity,
 }
 
+/// A record this box needs as written: one it can't read is an error, naming the file.
 fn read_record<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> io::Result<Option<T>> {
     files::read(path)?
-        .map(|bytes| serde_json::from_slice(&bytes).map_err(io::Error::from))
+        .map(|bytes| {
+            serde_json::from_slice(&bytes).map_err(|error| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{} can't be read: {error}", path.display()),
+                )
+            })
+        })
         .transpose()
+}
+
+/// A state or timer file this box can start again (another Kuvo's, say): one it can't read is
+/// as good as none.
+fn read_state<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> io::Result<Option<T>> {
+    Ok(files::read(path)?.and_then(|bytes| serde_json::from_slice(&bytes).ok()))
 }
 
 enum Trial {

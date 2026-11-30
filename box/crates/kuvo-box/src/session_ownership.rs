@@ -55,6 +55,10 @@ impl SessionOwnership for OwnerPort {
         self.0.members().into_iter().map(owner).collect()
     }
 
+    fn here(&self) -> Option<SessionOwner> {
+        Some(owner(self.0.here()))
+    }
+
     fn receipt_issuers(&self) -> BTreeMap<ComputerKey, ComputerKey> {
         self.0.receipt_issuers()
     }
@@ -105,7 +109,7 @@ pub(crate) async fn serve(
         let sessions = sessions.clone();
         active.spawn(async move {
             let refused = |status, message| Reply { status, body: json!({"message": message}) };
-            let answer = match handle.admit(&incoming) {
+            let mut answer = match handle.admit(&incoming) {
                 Ok(Admission::Allowed) => match serde_json::to_value(incoming.request()).and_then(serde_json::from_value) {
                     Ok(request) => {
                         let result = engine.answer_owner_request(&sessions, incoming.peer(), request).await;
@@ -118,6 +122,19 @@ pub(crate) async fn serve(
                 Ok(Admission::Checking) => refused(503, "Checking the submitting device's access."),
                 Err(_) => refused(409, "The accepted setup changed."),
             };
+            // (The earlier Kuvo's receipt for a scoped submission names its digest.)
+            if incoming.wants_digest()
+                && let kuvo_peers::ownership::Action::Submit { draft } = &incoming.request().action
+                && let Ok(submitter) = serde_json::to_value(&incoming.request().submitter)
+                    .and_then(serde_json::from_value::<kuvo_engine::Submitter>)
+            {
+                answer.body["digest"] = kuvo_engine::submission_intent(
+                    draft,
+                    &submitter,
+                    &kuvo_wire::keys::encode(&incoming.peer()),
+                )
+                .into();
+            }
             let _ = handle.reply(&incoming, answer).await;
         });
     }

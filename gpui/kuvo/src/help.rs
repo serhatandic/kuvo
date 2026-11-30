@@ -3,7 +3,7 @@
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, img, px,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::help::{Help, Highlight};
 use kuvo_ui::{
@@ -72,7 +72,7 @@ pub fn whats_new(help: &Help, focus: &FocusHandle, cx: &mut Context<Workspace>) 
     let c = &theme.colors;
     let dark = theme.appearance.is_dark();
     let changelog = help.links.changelog.clone();
-    let items = help.news.highlights.iter().enumerate().map(|(ix, item)| highlight(ix, item, cx));
+    let items = grouped(&help.news.highlights, cx);
     div()
         .id("whats-new-scrim")
         .debug_selector(|| "whats-new".into())
@@ -152,7 +152,7 @@ pub fn whats_new(help: &Help, focus: &FocusHandle, cx: &mut Context<Workspace>) 
                         .py(space::S5)
                         .flex()
                         .flex_col()
-                        .gap(space::S4)
+                        .gap(space::S3)
                         .children(items),
                 )
                 .child(div().flex_none().h(px(1.)).w_full().bg(c.border_strong))
@@ -181,12 +181,40 @@ pub fn whats_new(help: &Help, focus: &FocusHandle, cx: &mut Context<Workspace>) 
         .into_any_element()
 }
 
+/// The highlights in the release's order, each group's heading over its first: short titled
+/// entries to scan, never a wall of lines.
+fn grouped(highlights: &[Highlight], cx: &App) -> Vec<AnyElement> {
+    let c = &cx.theme().colors;
+    let mut shown = Vec::new();
+    let mut last: Option<&str> = None;
+    for (ix, item) in highlights.iter().enumerate() {
+        let group = item.group.as_deref();
+        if let Some(name) = group.filter(|name| last != Some(*name)) {
+            let selector = format!("whats-new-group-{name}");
+            shown.push(
+                div()
+                    .debug_selector(move || selector)
+                    .when(ix > 0, |d| d.pt(space::S2))
+                    .text_ui(TypeSize::Caption)
+                    .medium()
+                    .text_color(c.text_faint)
+                    .child(SharedString::from(name.to_owned()))
+                    .into_any_element(),
+            );
+        }
+        last = group;
+        shown.push(highlight(ix, item, cx));
+    }
+    shown
+}
+
 /// One highlight: its icon where the release gave one the app has, its title, its words.
 fn highlight(ix: usize, item: &Highlight, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     let icon = item.icon.as_deref().and_then(|name| IconName::ALL.iter().copied().find(|icon| icon.name() == name));
     div()
         .id(("whats-new-highlight", ix))
+        .debug_selector(move || format!("whats-new-highlight-{ix}"))
         .flex()
         .items_start()
         .gap(space::S3)
@@ -198,7 +226,7 @@ fn highlight(ix: usize, item: &Highlight, cx: &App) -> AnyElement {
                 .flex()
                 .flex_col()
                 .gap(space::S0_5)
-                .children(item.title.clone().map(|title| div().text_ui(TypeSize::Body).medium().text_color(c.text).child(title)))
+                .children(item.title.clone().map(|title| div().debug_selector(move || format!("whats-new-title-{ix}")).text_ui(TypeSize::Body).medium().text_color(c.text).child(title)))
                 .child(
                     div()
                         .text_ui(if item.title.is_some() { TypeSize::Small } else { TypeSize::Body })

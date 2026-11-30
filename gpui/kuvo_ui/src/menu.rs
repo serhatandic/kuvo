@@ -530,6 +530,40 @@ impl OpenMenus {
     }
 }
 
+/// Where the trigger of a card it opens was drawn this frame (a bell, a chip), for the card's
+/// press outside: a press on the trigger is the trigger's own, which closes the card, not a press
+/// outside that closes it for the trigger's click to open it again. Made with the two as they're
+/// drawn: the trigger's bounds are kept as it's laid out, before any press reaches the card.
+#[derive(Clone, Default)]
+pub struct OwnTrigger(Rc<Cell<Option<Bounds<Pixels>>>>);
+
+impl OwnTrigger {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `trigger`, its bounds kept as it's drawn.
+    pub fn around(&self, trigger: impl IntoElement) -> gpui::Div {
+        let kept = self.0.clone();
+        div().relative().child(trigger).child(gpui::canvas(move |bounds, _, _| kept.set(Some(bounds)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+    }
+
+    /// Whether `at` is on the trigger.
+    pub fn holds(&self, at: Point<Pixels>) -> bool {
+        self.0.get().is_some_and(|bounds| bounds.contains(&at))
+    }
+
+    /// The card's press outside (`on_mouse_down_out`): `close`, unless it's on the trigger.
+    pub fn outside(&self, close: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static {
+        let trigger = self.clone();
+        move |event, window, cx| {
+            if !trigger.holds(event.position) {
+                close(event, window, cx);
+            }
+        }
+    }
+}
+
 type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Entity<Menu>>;
 /// Makes what a popover shows and opens it with the handle.
 type Opener = Rc<dyn Fn(&PopoverMenuHandle, &mut Window, &mut App)>;

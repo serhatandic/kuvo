@@ -404,6 +404,37 @@ test("a stopped queue shows messages in order and Edit returns carried and retai
   }
 });
 
+// (The reference's queue rows name their files only: clients drew pills for their pictures, #5155.)
+const unaddressed = boxBinary().typescript && "The reference's queue rows name their files but don't give their addresses.";
+test("queue rows give the address of each file kept on the computer, so a picture shows as one", { timeout: 45000, skip: unaddressed }, async t => {
+  const session = "ses_rowFiles";
+  const { here, record: resident } = await busyOnAgents(t, "queue-row-files", session);
+  const route = `kuvo/sessions/${session}`;
+  const call = (method, at, body) => request(resident, method, at, body, desktop);
+  // Pictures pasted on this computer go by their address; one sent with its bytes doesn't.
+  const kept = name => {
+    const at = path.join(here.home, name);
+    fs.writeFileSync(at, Buffer.from("\x89PNG\r\n\x1a\n"));
+    return { name, uri: new URL("file://" + at).href };
+  };
+  const steered = kept("Pasted Image 1.png");
+  const waiting = kept("Pasted Image 2.png");
+  const inline = { name: "inline.png", uri: "data:image/png;base64,YQ==" };
+  // One for the agent's next step, in its line; then, held, one waiting on the box.
+  assert.equal((await call("POST", route + "/send", { id: "msg_rowSteer", words: "Look [Image 1]", files: [steered], delivery: "steer" })).status, 200);
+  assert.equal((await call("POST", route + "/queue/hold")).json.paused, true);
+  const added = await call("POST", route + "/queue/add", { id: "msg_rowWaits", words: "And [Image 1]", files: [waiting, inline] });
+  assert.equal(added.status, 200, added.text);
+  const items = await until(async () => {
+    const items = await queueItems(resident, session);
+    return items?.length === 2 && items;
+  }, "the queue to show both messages");
+  const row = id => items.find(item => item.id === id);
+  assert.deepEqual(row("msg_rowSteer").attached, [steered]);
+  assert.deepEqual(row("msg_rowWaits").attached, [waiting], "only those kept on the computer: an inline one would put its bytes in every listing");
+  assert.deepEqual(row("msg_rowWaits").files, [waiting.name, inline.name]);
+});
+
 test("wake-up rows show the same saved summary in the agent's line or the resident queue", { timeout: 45000 }, async t => {
   const session = "ses_wakeSummary";
   const { record } = await busyOnAgents(t, "queue-wake-summary", session);

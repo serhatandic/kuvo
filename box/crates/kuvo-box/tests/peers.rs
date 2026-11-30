@@ -113,6 +113,18 @@ fn fixture_roster(home: &Path, url: &str, key: u8, members: &[u8]) {
 }
 
 async fn start(home: &Path) -> (Child, Value) {
+    start_with(home, None).await
+}
+
+/// A computer whose user's own folder is `user` (`HOME`), not this account's: what it reads of the
+/// coding agents' own logs (`~/.claude`, `~/.codex`) is the test's, not the real ones.
+async fn start_alone(home: &Path) -> (Child, Value) {
+    let user = home.join("user");
+    fs::create_dir_all(&user).unwrap();
+    start_with(home, Some(&user)).await
+}
+
+async fn start_with(home: &Path, user: Option<&Path>) -> (Child, Value) {
     let executable =
         std::env::var_os("KUVO_TEST_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_kuvo-box").into());
     let mut command = Command::new(executable);
@@ -122,6 +134,9 @@ async fn start(home: &Path) -> (Child, Value) {
             .unwrap();
     }
     command.env_clear().env("KUVO_HOME", home);
+    if let Some(user) = user {
+        command.env("HOME", user);
+    }
     #[cfg(windows)]
     command.env(
         "SystemRoot",
@@ -959,6 +974,202 @@ async fn computers_show_only_valid_facts_from_the_latest_announcement() {
     })
     .await
     .expect("both peer announcements reach the computer list");
+}
+
+/// The processor time a process has had so far (seconds).
+#[cfg(unix)]
+fn cpu_seconds(pid: u32) -> f64 {
+    #[cfg(target_os = "linux")]
+    {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        let fields: Vec<&str> = stat.rsplit_once(") ").unwrap().1.split_whitespace().collect();
+        (fields[11].parse::<f64>().unwrap() + fields[12].parse::<f64>().unwrap()) / 100.0
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "time=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .trim()
+            .split(':')
+            .fold(0.0, |total, part| total * 60.0 + part.parse::<f64>().unwrap())
+    }
+}
+
+/// A journal of `count` outputs made in conversations, as a computer that has worked a while
+/// keeps it (the Mini had about 49,000 on 11-29).
+fn outputs_journal(home: &Path, count: usize) {
+    let mut lines = String::new();
+    for i in 0..count {
+        let path = format!("/scratch/project/src/module_{}/file_{i}.rs", i % 97);
+        let header = json!({
+            "id": kuvo_services::artifacts::ArtifactStore::id_of(&path), "path": path,
+            "name": format!("file_{i}.rs"), "kind": "code", "type": "text/plain",
+            "where": {"bots": [], "sessions": [format!("ses_fixture{:04}", i % 300)], "groups": []},
+            "pinned": null, "gone": null, "updated": "2026-11-20T10:00:00.000Z",
+        });
+        let version = json!({
+            "n": 1, "at": "2026-11-20T10:00:00.000Z",
+            "by": {"kind": "agent", "session": format!("ses_fixture{:04}", i % 300), "agent": "claude"},
+            "via": ["patch"], "edits": 1, "status": "added", "size": 120,
+            "hash": format!("sha256:{}", hex_of(&Sha256::digest(path.as_bytes()))), "kept": false,
+        });
+        lines.push_str(&json!({"a": header, "v": version}).to_string());
+        lines.push('\n');
+    }
+    let file = home.join("artifacts/log/2026-11.jsonl");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, lines).unwrap();
+}
+
+fn hex_of(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A computer whose outputs are too many for one peer mail stays quiet while its other computers
+/// talk: the copy that can't be sent is built once, not again for every mail that arrives.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_large_outputs_copy_costs_nothing_while_peers_talk() {
+    time::timeout(Duration::from_secs(180), async {
+        let home = tempfile::tempdir().unwrap();
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        fixture(home.path(), &url, 1, Some(2));
+        outputs_journal(home.path(), 50_000);
+        let _relay = run_relay(listener);
+        let (resident, _record) = start_alone(home.path()).await;
+        let pid = resident.id().unwrap();
+        let mut peer = connecting_client(&url, 2, vec![host(1)]).await;
+        let announce = |at: i64| {
+            let mail = json!({"at": at, "agents": {"at": at, "list": [], "features": [
+                "line.setup-lists", "library", "line.merged-library", "line.merged-outputs",
+                "data.library-change-copy",
+            ]}});
+            Envelope(mail.as_object().unwrap().clone())
+        };
+        let at = system_clock();
+        peer.sender.mail(host(1), announce(at)).await.unwrap();
+        let ready = json!({"ask": "library-copy"});
+        peer.sender.mail(host(1), Envelope(ready.as_object().unwrap().clone())).await.unwrap();
+        // The first copy, built with the outputs it can't carry: the Library's arrives.
+        loop {
+            if let Some(Event::Mail { envelope, .. }) = peer.events.recv().await
+                && envelope.0.contains_key("libraryCopy")
+            {
+                break;
+            }
+        }
+        time::sleep(Duration::from_secs(3)).await;
+        let quiet = cpu_seconds(pid);
+        time::sleep(Duration::from_secs(5)).await;
+        let quiet = cpu_seconds(pid) - quiet;
+        // Its other computer talks as a busy one does: ten mails a second for ten seconds, none
+        // changing what this computer has to share.
+        let talking = cpu_seconds(pid);
+        for n in 1..=100 {
+            peer.sender.mail(host(1), announce(at + n)).await.unwrap();
+            time::sleep(Duration::from_millis(100)).await;
+        }
+        let talking = cpu_seconds(pid) - talking;
+        eprintln!("processor time: {quiet:.2}s over 5s quiet, {talking:.2}s over 10s of peer mail");
+        assert!(quiet < 0.5, "{quiet:.2}s of processor time over 5 quiet seconds");
+        assert!(talking < 1.5, "{talking:.2}s of processor time over 10 seconds of peer mail");
+    })
+    .await
+    .expect("the computer started, shared its Library and was measured");
+}
+
+/// A Library too large for one mail reaches your other computer whole, in parts: it was never
+/// sent, and the other computer showed the few items it had kept from long before (#5172).
+#[tokio::test]
+async fn a_large_library_reaches_the_other_computer_whole() {
+    time::timeout(Duration::from_secs(120), async {
+        let temp = tempfile::tempdir().unwrap();
+        let (a, b) = (temp.path().join("a"), temp.path().join("b"));
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        fixture(&a, &url, 1, Some(2));
+        fixture(&b, &url, 2, Some(1));
+        let mut log = String::new();
+        for n in 0..1300 {
+            let path = format!("/scratch/attachments/ses_fixture{:03}/{n:08x}/Pasted Image {n}.png", n % 40);
+            log.push_str(&json!({
+                "id": kuvo_services::library::LibraryStore::id_of(&path), "path": path,
+                "name": format!("Pasted Image {n}.png"), "kind": "image", "type": "image/png",
+                "how": "attached", "session": format!("ses_fixture{:03}", n % 40),
+                "at": format!("2026-11-{:02}T10:{:02}:00.000Z", 1 + n % 28, n % 60), "formatVersion": 1,
+            }).to_string());
+            log.push('\n');
+        }
+        fs::create_dir_all(a.join("library")).unwrap();
+        fs::write(a.join("library/log.jsonl"), &log).unwrap();
+        assert!(log.len() > 4 * kuvo_wire::mail::MAX_PLAINTEXT, "the Library needs several mails");
+        let _relay = run_relay(listener);
+        let (_a, _) = start_alone(&a).await;
+        let (_b, _) = start_alone(&b).await;
+        let copy = b.join(format!("run/peers/{}/library-v1.json", encode(&public(1))));
+        loop {
+            if let Ok(bytes) = fs::read(&copy)
+                && let Ok(kept) = serde_json::from_slice::<Value>(&bytes)
+                && kept["items"].as_array().is_some_and(|items| items.len() == 1300)
+            {
+                break;
+            }
+            time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the other computer keeps the whole Library");
+}
+
+/// A computer that has worked a while keeps thousands of conversations and a hundred worktrees.
+/// One conversation at work, outside them all, writes its file again and again: nothing else is
+/// read again for it, and its worktrees aren't swept for it (#5165).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_conversation_at_work_outside_the_worktrees_costs_little() {
+    time::timeout(Duration::from_secs(180), async {
+        let home = tempfile::tempdir().unwrap();
+        fixture(home.path(), "", 1, None);
+        let trees = (0..100)
+            .map(|n| json!({"project":"/scratch/project","root":format!("/scratch/trees/tree-{n}"),"branch":format!("kuvo/tree-{n}")}))
+            .collect::<Vec<_>>();
+        write(home.path(), "box/worktrees.json", json!({"formatVersion":1,"worktrees":trees,"restorable":[]}));
+        let conversation = |n: usize, title: &str| {
+            json!({"id":format!("ses_fixture{n:04}"),"title":title,"time":{"created":1_700_000_000_000u64 + n as u64},
+                "location":{"directory":"/scratch/elsewhere"}})
+        };
+        for n in 0..1500 {
+            let folder = format!("agents/sessions/ses_fixture{n:04}");
+            write(home.path(), &format!("{folder}/session.json"), conversation(n, "Fixture"));
+            write(home.path(), &format!("{folder}/messages.json"), json!([
+                {"type":"assistant","id":format!("msg_{n}"),"time":{"created":1_700_000_100_000u64,"completed":1_700_000_100_000u64 + n as u64}}
+            ]));
+        }
+        let (resident, record) = start_alone(home.path()).await;
+        let pid = resident.id().unwrap();
+        let (status, _) = request(&record, "GET", "kuvo/worktrees", None, false).await;
+        assert_eq!(status, 200);
+        time::sleep(Duration::from_secs(5)).await;
+        let busy = cpu_seconds(pid);
+        // (Once a second: the Mini's busiest conversations wrote theirs about every ten.)
+        for turn in 0..10 {
+            write(home.path(), "agents/sessions/ses_fixture0000/session.json", conversation(0, &format!("At work {turn}")));
+            time::sleep(Duration::from_secs(1)).await;
+        }
+        let busy = cpu_seconds(pid) - busy;
+        eprintln!("processor time: {busy:.2}s over 10s of one conversation at work");
+        // (Each change still lists every conversation again, once: about 0.2s each in a debug
+        // build with 1,500 of them. Sweeping the worktrees and reading each transcript again for
+        // every change cost four times that.)
+        assert!(busy < 4.0, "{busy:.2}s of processor time over 10 seconds");
+    })
+    .await
+    .expect("the computer started and was measured");
 }
 
 #[tokio::test]

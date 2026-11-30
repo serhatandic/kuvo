@@ -1,7 +1,7 @@
-//! Replying to several parts of a conversation, as 0.7 let you (its `QuoteList`): each quote over
-//! the composer with your answer to it in a field of its own, then your own words; the message
-//! goes as every app writes it (KuvoClient's `Quoting.message`), quote, answer, quote, answer, a
-//! rule, your words. Against the stand-in box; keys and clicks through the window.
+//! Replying to several parts of a conversation: each quote a chip over the composer ("With reply"
+//! where it has one), then your own words; the message goes as every app writes it (KuvoClient's
+//! `Quoting.message`), quote, reply, quote, reply, a rule, your words. Against the stand-in box;
+//! keys and clicks through the window.
 
 use gpui::{Bounds, Entity, Focusable as _, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::conversation::ConversationView;
@@ -49,19 +49,16 @@ fn quote(view: &Entity<ConversationView>, text: &str, cx: &mut VisualTestContext
 }
 
 #[gpui::test]
-fn each_quote_has_its_own_answer_and_the_message_goes_as_every_app_writes_it(cx: &mut TestAppContext) {
+fn each_quote_keeps_its_reply_and_the_message_goes_as_every_app_writes_it(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (view, cx) = open(cx, stand_in.clone());
-    // Quoted: its answer opens under it, with the keyboard.
-    quote(&view, "Lentils take 25 minutes", cx);
-    assert!(bounds(cx, "quote-answer-0").is_some());
-    cx.simulate_input("Red ones are faster");
-    quote(&view, "Rice needs 18", cx);
-    assert!(bounds(cx, "quote-answer-1").is_some(), "the next one's opens");
-    assert!(bounds(cx, "quote-answer-0").is_some(), "one with words stays open");
-    cx.simulate_input("Basmati?");
-    // Your own words, in the composer's field.
     let composer = view.read_with(cx, |view, _| view.composer().clone());
+    for (quote, reply) in [("Lentils take 25 minutes", "Red ones are faster"), ("Rice needs 18", "Basmati?")] {
+        composer.update(cx, |composer, cx| composer.add_quote(kuvo_box::quoting::Quote { text: quote.into(), response: reply.into() }, cx));
+    }
+    cx.run_until_parked();
+    assert!(bounds(cx, "quote-with-reply-0").is_some() && bounds(cx, "quote-with-reply-1").is_some(), "each says it has a reply");
+    // Your own words, in the composer's field.
     let field = composer.read_with(cx, |composer, _| composer.field().clone());
     cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
     cx.simulate_input("Plan a week of dinners");
@@ -73,20 +70,16 @@ fn each_quote_has_its_own_answer_and_the_message_goes_as_every_app_writes_it(cx:
 }
 
 #[gpui::test]
-fn an_empty_answer_closes_a_quote_opens_its_answer_when_clicked_and_quotes_go_one_or_all_at_once(cx: &mut TestAppContext) {
+fn a_quote_alone_is_answered_by_your_words_and_quotes_go_one_or_all_at_once(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (view, cx) = open(cx, stand_in);
     quote(&view, "Lentils take 25 minutes", cx);
     quote(&view, "Rice needs 18", cx);
-    // The first's answer, left empty as the keyboard went to the second's, closed.
-    assert!(bounds(cx, "quote-answer-0").is_none());
-    click(cx, "quote-0");
-    assert!(bounds(cx, "quote-answer-0").is_some(), "clicked: open, to answer");
+    assert!(bounds(cx, "quote-0").is_some() && bounds(cx, "quote-with-reply-0").is_none(), "a chip, no reply yet");
     // With two: how many, and Remove All; × takes one.
     assert!(bounds(cx, "quotes-remove-all").is_some());
+    click(cx, "unquote-1");
     let composer = view.read_with(cx, |view, _| view.composer().clone());
-    composer.update(cx, |composer, cx| composer.unquote(1, cx));
-    cx.run_until_parked();
     assert_eq!(composer.read_with(cx, |composer, cx| composer.quotes(cx).len()), 1);
     assert!(bounds(cx, "quotes-remove-all").is_none(), "one: no count");
     quote(&view, "Beans overnight", cx);
