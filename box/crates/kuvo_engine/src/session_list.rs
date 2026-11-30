@@ -497,6 +497,10 @@ struct Listed {
     /// A bot's work's or a subagent's work fields (`work::listed_work`), beside its facts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     work: Option<Value>,
+    /// Whether its own turn runs (`Facts::turn`), beside its facts: none in a list an earlier
+    /// Kuvo kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn: Option<bool>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -527,6 +531,10 @@ struct Facts {
     /// Kept beside the facts in the list (`Listed::work`), never among them.
     #[serde(skip)]
     work: Option<Value>,
+    /// Its own turn runs: `running` says it's at work, which it also is while only what it
+    /// left running goes (Background work). Kept beside the facts too (`Listed::turn`).
+    #[serde(skip)]
+    turn: bool,
 }
 
 impl Facts {
@@ -720,6 +728,7 @@ impl Snapshot {
                 id,
                 Listed {
                     work: facts.work.clone(),
+                    turn: Some(facts.turn),
                     facts,
                     seq: next,
                     place: Some(place.into()),
@@ -886,6 +895,7 @@ async fn load(home: &Path) -> Option<Snapshot> {
     .ok()?;
     for row in saved.sessions.values_mut() {
         row.facts.work.clone_from(&row.work);
+        row.facts.turn = row.turn.unwrap_or_else(|| row.facts.flag("running"));
     }
     for project in saved.projects.values_mut().filter_map(Value::as_object_mut) {
         for field in ["asking", "working"] {
@@ -1187,7 +1197,8 @@ fn measure<'a>(
                 &row.session,
                 home,
                 &filing,
-                row.running || background.contains(&row.session.id),
+                row.running,
+                background.contains(&row.session.id),
             ),
         )
     }));
@@ -1338,7 +1349,8 @@ fn measure<'a>(
 }
 
 
-fn facts(session: &Session, home: &Path, filing: &Filing<'_>, running: bool) -> Facts {
+/// `turn`: its own turn runs; `left_running`: what it left running goes on (it's at work).
+fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_running: bool) -> Facts {
     let directory = session.directory();
     let notes = session.notes();
     let note = |key| {
@@ -1381,6 +1393,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, running: bool) -> 
             .unwrap_or_default(),
         extra: BTreeMap::new(),
         work: work::listed_work(session),
+        turn,
     };
     let mut set = |key: &str, value: Value| {
         facts.extra.insert(key.to_owned(), value);
@@ -1427,7 +1440,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, running: bool) -> 
     if let Some(bot) = bot {
         set("bot", json!(bot));
     }
-    if running {
+    if turn || left_running {
         set("running", json!(true));
     }
     if session.pinned() {

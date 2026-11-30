@@ -13,6 +13,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A notification already shown isn't shown again while your computers switch to a new release.
 - A main computer that ran the earlier Kuvo goes on to switch your computers to an update, instead of stopping at the wait for the others.
 - A queued message for a conversation on another computer leaves the queue as soon as the agent has it, instead of sometimes staying listed as queued after it was delivered.
+- A conversation on another computer stops showing "Working…" and Stop when its agent's reply is done, though a command it left running goes on.
 ### Highlights
 
 #### Your computers

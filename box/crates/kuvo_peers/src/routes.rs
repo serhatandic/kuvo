@@ -351,7 +351,7 @@ pub(crate) fn location(
             Some(row) if row.facts.away != Some(true) => row.place.map(|place| {
                 (
                     place,
-                    row.facts.running == Some(true),
+                    row.turn_runs(),
                     Some(row.facts.directory.as_str()),
                 )
             }),
