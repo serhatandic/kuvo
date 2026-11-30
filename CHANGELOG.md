@@ -12,6 +12,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - On a Mac, a session started on that Mac by name starts there after the update, and its messages say the Mac's name instead of "a machine".
 - A notification already shown isn't shown again while your computers switch to a new release.
 - A main computer that ran the earlier Kuvo goes on to switch your computers to an update, instead of stopping at the wait for the others.
+- A queued message for a conversation on another computer leaves the queue as soon as the agent has it, instead of sometimes staying listed as queued after it was delivered.
 ### Highlights
 
 #### Your computers
