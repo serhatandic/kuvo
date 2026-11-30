@@ -267,8 +267,7 @@ fn model_picker_accounts_search(workspace: &mut Workspace, window: &mut Window, 
 
 fn bot_wake_list(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     bot_chat(workspace, window, cx);
-    let chat = workspace.bot_chat().unwrap().1.clone();
-    chat.update(cx, |chat, cx| chat.open_wake_schedule(window, cx));
+    workspace.show_panel(kuvo::panel::Kind::Activity, cx);
 }
 
 const SCREENS: &[Screen] = &[
@@ -488,6 +487,7 @@ const SCREENS: &[Screen] = &[
     // The Work Queue (`kuvo/src/queue`): the queue under each scope, filtered and searched, an
     // item's page and its chips' menus, New Item with each of its menus, and the labels' sheets.
     Screen { slug: "queue", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_all) },
+    Screen { slug: "queue-row-hover", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_row_hover) },
     Screen { slug: "queue-loading", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_loading) },
     Screen { slug: "queue-status", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_status) },
     Screen { slug: "queue-label", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_label) },
@@ -757,6 +757,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "session-menu-held", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // The conversation header, its activity popover, and the composer’s message queue.
     Screen { slug: "conversation-activity-popover", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
+    Screen { slug: "conversation-activity-pictures", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
     // A long command its agent waits on in the foreground, listed under Processes while it runs.
     Screen { slug: "activity-foreground-command", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
     Screen { slug: "conversation-activity-empty", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
@@ -971,20 +972,26 @@ fn show_more_once(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Wo
     workspace.show_more(&website, cx);
 }
 
-fn conversation_activity(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let activity = workspace.conversation().expect("conversation").read(cx).bars().clone();
-    activity.update(cx, |activity, cx| activity.open_activity(window, cx));
+/// The conversation's Activity column, open beside it.
+fn conversation_activity(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.show_panel(kuvo::panel::Kind::Activity, cx);
+}
+
+/// Its Activity column, with `then` done to it.
+fn activity_with(workspace: &mut Workspace, cx: &mut Context<Workspace>, then: impl FnOnce(&mut kuvo::work_bars::ActivityCard, &mut Context<kuvo::work_bars::ActivityCard>)) {
+    workspace.show_panel(kuvo::panel::Kind::Activity, cx);
+    if let Some(card) = workspace.panel().read(cx).activity() {
+        card.update(cx, then);
+    }
 }
 
 /// Its card with Customize open in it.
-fn activity_customizing(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let activity = workspace.conversation().expect("conversation").read(cx).bars().clone();
-    activity.update(cx, |activity, cx| activity.open_activity_customizing(window, cx));
+fn activity_customizing(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    activity_with(workspace, cx, |card, cx| card.customize(cx));
 }
 
 fn conversation_activity_picking(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let activity = workspace.conversation().expect("conversation").read(cx).bars().clone();
-    activity.update(cx, |activity, cx| activity.open_activity_picking_summarize(window, cx));
+    activity_with(workspace, cx, |card, cx| card.pick_summarize(window, cx));
 }
 
 fn conversation_activity_folded(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -992,26 +999,21 @@ fn conversation_activity_folded(workspace: &mut Workspace, window: &mut Window, 
     activity.update(cx, |activity, cx| {
         activity.fold_section(kuvo::activity_sections::Section::Outputs, cx);
         activity.fold_section(kuvo::activity_sections::Section::Processes, cx);
-        activity.open_activity(window, cx);
     });
+    conversation_activity(workspace, window, cx);
 }
 
-fn conversation_activity_loading(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let activity = workspace.conversation().expect("conversation").read(cx).bars().clone();
-    activity.update(cx, |activity, cx| activity.open_activity_loading(window, cx));
+fn conversation_activity_loading(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    activity_with(workspace, cx, |card, cx| card.hold_loading(cx));
 }
 
 fn conversation_activity_images(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let activity = workspace.conversation().expect("conversation").read(cx).bars().clone();
-    activity.update(cx, |activity, cx| {
-        activity.open_activity_outputs(kuvo::work_bars::OutputKind::Images, window, cx);
-    });
+    activity_with(workspace, cx, |card, cx| card.show_outputs(kuvo::work_bars::OutputKind::Images, window, cx));
 }
 
 fn bot_activity(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     bot_chat(workspace, window, cx);
-    let activity = workspace.bot_chat().expect("bot chat").1.read(cx).bars().clone();
-    activity.update(cx, |activity, cx| activity.open_activity(window, cx));
+    workspace.show_panel(kuvo::panel::Kind::Activity, cx);
 }
 
 fn activity_output(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -1131,6 +1133,11 @@ fn queue_page(workspace: &Workspace, cx: &Context<Workspace>) -> gpui::Entity<Qu
 }
 fn queue_all(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_area(Area::Queue, window, cx);
+}
+/// A row as the pointer rests on it.
+fn queue_row_hover(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    queue_all(workspace, window, cx);
+    queue_page(workspace, cx).update(cx, |page, cx| page.hover_for_shot("wqi_233", cx));
 }
 fn queue_loading(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     queue_all(workspace, window, cx);
@@ -3490,6 +3497,24 @@ fn main() -> anyhow::Result<()> {
                         }), b"notes");
                     }
                 }
+            }
+            if screen.slug == "conversation-activity-pictures" {
+                use serde_json::json;
+                let png = |r: u8, g: u8, b: u8| {
+                    let mut out = std::io::Cursor::new(Vec::new());
+                    image::RgbaImage::from_pixel(160, 100, image::Rgba([r, g, b, 255])).write_to(&mut out, image::ImageFormat::Png).expect("a picture");
+                    out.into_inner()
+                };
+                let shown = |n: usize, path: &str| json!({ "type": "tool", "id": format!("prt_{n}"), "name": "kuvo-browser_show_file", "state": { "status": "completed", "input": { "path": path }, "content": [] } });
+                stand_in.add_message("ses_signup", json!({ "type": "assistant", "id": "msg_pics", "time": { "created": NOW - 50_000.0, "completed": NOW - 40_000.0 }, "agent": "build", "finish": "stop", "content": [
+                    shown(0, "/Users/sam/Projects/website/shots/signup.png"), shown(1, "/Users/sam/Projects/website/shots/errors.png"), shown(2, "/Users/sam/Projects/website/shots/mobile.png"),
+                ] }));
+                for (name, (r, g, b)) in [("signup", (96, 140, 220)), ("errors", (220, 120, 96)), ("mobile", (110, 190, 140))] {
+                    stand_in.put_file(&format!("/Users/sam/Projects/website/shots/{name}.png"), png(r, g, b));
+                }
+                stand_in.set_session_wakes("ses_signup",
+                    vec![json!({ "id": "deploy", "due": NOW / 1000. + 1800., "summary": "Check the signup deploy", "cancelKey": "deploy" })],
+                    vec![json!({ "letters": "ci", "next": NOW / 1000. + 300., "every": "5m", "summary": "Watch the build on main" })]);
             }
             if matches!(screen.slug, "conversation-activity-popover" | "conversation-header-running") {
                 use serde_json::json;

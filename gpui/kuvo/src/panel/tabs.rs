@@ -26,6 +26,8 @@ pub enum Kind {
     Terminal(u64),
     /// A page of the computer's browser, by the tab's own number.
     Browser(u64),
+    /// The conversation's Activity: what it made, runs, schedules and started.
+    Activity,
 }
 
 impl Kind {

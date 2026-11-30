@@ -13,6 +13,7 @@ fn words(id: &str) -> (&'static str, &'static str) {
         "context" => ("Context", "How full the conversation's context is, and when it's summarized."),
         "wake-ups" => ("Wake-ups & Watches", "Its wake-ups and watches."),
         "outputs" => ("Outputs", "The images and files it made."),
+        "pictures" => ("Pictures", "The pictures shown in the conversation."),
         "sessions" => ("Sessions", "The sessions it started, at work and finished."),
         "subagents" => ("Subagents", "Its subagents at work and done."),
         "side-chats" => ("Side chats", "Its side chats."),
