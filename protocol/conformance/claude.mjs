@@ -350,6 +350,9 @@ export function streams(uuid, blocks, usage = { input: 10, read: 0, write: 0, ou
     if (block.type === "text") {
       frames.push(event({ type: "content_block_start", index, content_block: { type: "text", text: "" } }));
       frames.push(event({ type: "content_block_delta", index, delta: { type: "text_delta", text: block.text } }));
+    } else if (block.type === "thinking") {
+      frames.push(event({ type: "content_block_start", index, content_block: { type: "thinking", thinking: "", signature: "" } }));
+      frames.push(event({ type: "content_block_delta", index, delta: { type: "thinking_delta", thinking: block.thinking } }));
     } else {
       frames.push(event({ type: "content_block_start", index, content_block: { ...block, input: {} } }));
       frames.push(event({ type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: JSON.stringify(block.input) } }));

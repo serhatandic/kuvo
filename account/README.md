@@ -12,6 +12,8 @@ VPS beside the relay. It does:
   chargebacks and the billing portal;
 - **the work licence**: $12 a month or $120 a year per person, included with Pro and Max;
 - **the waitlist**: double opt-in from the website, mailed in order when room opens;
+- **release lists** (launch, Windows, Linux): double opt-in from the website, for one mail when
+  that release is out;
 - **an admin API**: capacity, pauses, flags, alerts and the numbers.
 
 The machines themselves (boat) come in slice 4: a sandbox's `state` in the database (`live` may
@@ -61,6 +63,7 @@ start, with every problem listed.
 | `CREEM_PRODUCTS` | Creem's product id for each thing sold: `starter_monthly=prod_…,…,licence_yearly=prod_…` (all eight) |
 | `CHECKOUT_SUCCESS_URL` | Where Creem sends the buyer after paying |
 | `TURNSTILE_SECRET` | Checks the website's waitlist form with Cloudflare Turnstile. Empty: no check |
+| `WEBSITE_ORIGINS` | The website's origins, whose pages may post to `POST /waitlist` (CORS). Default `https://kuvo.run,https://www.kuvo.run` |
 | `SPIKE_NEW_ACCOUNTS_PER_HOUR`, `SPIKE_CHECKOUTS_PER_HOUR` | Alert lines (20, 10) |
 | `SPIKE_ACCOUNTS_PER_IP_PER_DAY` | Flags an IP and its accounts (3) |
 | `DISPUTES_PAUSE_PER_DAY` | Pauses sales (3) |
@@ -82,7 +85,7 @@ in `src/errors.ts`, plus `Retry-After` where waiting helps.
 | `GET /availability` | anyone | Plans, prices, which fit now, the licence's price, whether sales are paused |
 | `POST /signin/start` | anyone | `{email}` + `Idempotency-Key` header: mails a code; the same answer for every email |
 | `POST /signin/verify` | anyone | `{challengeId, code, label?}`: a session token, making the account if new |
-| `POST /waitlist` | anyone | `{plan, email, turnstileToken}` from the website: mails a confirmation link, the same answer whether or not the address is on the list. Signed in: `{plan}`, joined at once |
+| `POST /waitlist` | anyone | `{plan, email, turnstileToken}` from the website (the sandbox waitlist), or `{list, email, turnstileToken}` with `list` one of `launch`, `windows`, `linux` (a release list): mails a confirmation link (or, for a release list the address is confirmed on, that it's on already), the same answer whether or not the address is on the list. Signed in: `{plan}` or `{list}`, joined at once. The one route the website's pages call (CORS for `WEBSITE_ORIGINS`) |
 | `GET`, `POST /waitlist/confirm` | the mailed link | A page with one button (so mail scanners don't confirm), then the confirmation |
 | `POST /webhooks/creem` | Creem | Its events, `creem-signature` checked |
 | `GET /me` | signed in | The account |
@@ -96,7 +99,7 @@ in `src/errors.ts`, plus `Retry-After` where waiting helps.
 | `POST /billing/portal` | signed in | `{url}`: Creem's portal (card, invoices, cancel, renew) |
 | `GET /licence` | signed in | Whether the account has the work licence, and through what |
 | `POST /licence/checkout` | signed in | `{billing}`: opens the licence's Creem checkout |
-| `GET /admin/overview` | admin | Capacity, used, held and free units, sales by plan, licences, chargebacks, waitlist, pauses, flags, alerts |
+| `GET /admin/overview` | admin | Capacity, used, held and free units, sales by plan, licences, chargebacks, waitlist, release lists, pauses, flags, alerts |
 | `PUT /admin/capacity` | admin | `{units}`: the units for sale |
 | `POST /admin/pauses`, `POST /admin/pauses/:id/end` | admin | Stops new sales with `{reason}`; ends a pause (automatic ones too) |
 | `POST /admin/flags/:id/end` | admin | Lifts a flag before its day is up |
@@ -147,6 +150,10 @@ in `src/errors.ts`, plus `Retry-After` where waiting helps.
   list changes its plan only once that link is opened; only confirmed entries are mailed when room
   opens, in order, counting each one's plan against the free units. Unconfirmed entries go after
   a week.
+- **Release lists** (`src/release-lists.ts`): the same checks and limits as the waitlist's website
+  joins (one inbox's 3 links a day are shared), one entry per address and list, never mailed when
+  room opens. Unconfirmed entries go after a week. Mailing a list when its release is out is not
+  built yet.
 - **The minute job** (`everyMinute` in `src/app.ts`, on a timer in `src/server.ts`): holds that
   ran out, subscriptions to read back, boat's alarms, and old rows.
 - **Storage** (`src/db.ts`): one SQLite file (`DATA_DIR/account.sqlite`) through Node's
@@ -227,5 +234,7 @@ rm account.sqlite
 
 Emails; account ids; hashed sessions; Creem customer and subscription ids, products and states;
 plan and sandbox states; HMACs of IPs (rate limits for 15 minutes, checkouts for the per-IP
-rule, flags for a day); waitlist emails until they buy, leave, or a week passes unconfirmed. No
+rule, flags for a day); waitlist emails until they buy, leave, or a week passes unconfirmed; release list emails until
+a week passes unconfirmed; confirmed ones stay until that release's mail is sent (not built yet:
+until then, someone asking to leave is taken off by hand). No
 card data (Creem holds it), no conversations or files.
