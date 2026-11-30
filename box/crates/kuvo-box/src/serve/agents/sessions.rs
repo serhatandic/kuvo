@@ -16,8 +16,8 @@ use kuvo_agents::{
     session_store::{MessageOrder, SessionStore},
 };
 use kuvo_engine::{
-    AgentAsk, AgentCall, AgentEdit, AgentEvent, AgentLineEdit, AgentLinePrompt, AgentPrompt,
-    AgentSessionPatch,
+    AgentAsk, AgentCall, AgentEdit, AgentEvent, AgentEventHub, AgentEvents, AgentLineEdit,
+    AgentLinePrompt, AgentPrompt, AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
     NewAgentSession,
 };
@@ -43,6 +43,9 @@ pub(crate) struct Inventory {
     pub agents: Option<ResidentAgents>,
     /// OpenCode's conversations from before it was a coding agent here.
     pub opencode: Option<OpenCodeHistory>,
+    /// The conversations' events in the engine's words, fed once for every listener (made as the
+    /// first one follows them).
+    pub events: Arc<std::sync::OnceLock<AgentEventHub>>,
 }
 
 impl Inventory {
@@ -698,6 +701,16 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn before<'a>(&'a self, id: &'a str, message: &'a str, limit: u32) -> AgentCall<'a, Option<Vec<Value>>> {
+        Box::pin(async move {
+            let page = self
+                .store
+                .message_page(id, Some(message.to_owned()), limit, MessageOrder::NewestFirst)
+                .await?;
+            Ok(page.map(|page| page.messages))
+        })
+    }
+
     fn transcript<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
         Box::pin(async move {
             let page = self
@@ -719,51 +732,10 @@ impl AgentSessionSource for Inventory {
         Some(self.store.line_changes())
     }
 
-    fn events(&self) -> Option<broadcast::Receiver<AgentEvent>> {
+    fn events(&self) -> Option<AgentEvents> {
         let runs = self.running.as_ref()?;
-        let mut line = runs.events();
-        // (What they ask too, as it's asked: `permission.asked`, and a question's `form.created`.)
-        let mut pending = runs.asks().pending();
-        let mut known: BTreeSet<AskKey> = pending.borrow().keys().cloned().collect();
-        let store = self.store.clone();
-        let (words, heard) = broadcast::channel(256);
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    event = line.recv() => match event {
-                        // (Words as they stream are for the clients showing them, on their feed.)
-                        Ok(event) if event.is_delta() => {}
-                        Ok(event) => {
-                            let (session, kind, data) = event.engine_words();
-                            let _ = words.send(AgentEvent {
-                                session: session.to_owned(),
-                                kind,
-                                data,
-                            });
-                        }
-                        Err(broadcast::error::RecvError::Lagged(_)) => {}
-                        Err(broadcast::error::RecvError::Closed) => break,
-                    },
-                    changed = pending.changed() => {
-                        if changed.is_err() {
-                            break;
-                        }
-                        let now = pending.borrow_and_update().clone();
-                        for (key, ask) in now.iter().filter(|(key, _)| !known.contains(*key)) {
-                            let mut card = super::asks::card(key, ask);
-                            super::asks::with_sources(&store, &key.session, std::slice::from_mut(&mut card)).await;
-                            let (kind, data) = match ask {
-                                Ask::Permission(_) => ("permission.asked", card),
-                                Ask::Question(_) => ("form.created", serde_json::json!({ "form": card })),
-                            };
-                            let _ = words.send(AgentEvent { session: key.session.clone(), kind, data });
-                        }
-                        known = now.keys().cloned().collect();
-                    }
-                }
-            }
-        });
-        Some(heard)
+        let hub = self.events.get_or_init(|| feed_events(runs, self.store.clone()));
+        Some(hub.subscribe())
     }
 
     fn stop_background<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
@@ -961,6 +933,50 @@ impl TranscriptQuery {
 
 /// The conversations with a run under way, one as clients read it, and its model: for every
 /// agent, from the resident's own runs.
+/// The one task that feeds the conversations' events to everyone who follows them: what their
+/// lines and turns say (not words as they stream, which are for the clients showing them), and
+/// what they ask, as it's asked (`permission.asked`, a question's `form.created`). Events the feed
+/// itself fell behind on are said missed, for every listener to read again what it follows.
+fn feed_events(runs: &SessionRuns, store: SessionStore) -> AgentEventHub {
+    let hub = AgentEventHub::new();
+    let mut line = runs.events();
+    let mut pending = runs.asks().pending();
+    let mut known: BTreeSet<AskKey> = pending.borrow().keys().cloned().collect();
+    let words = hub.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                event = line.recv() => match event {
+                    Ok(event) if event.is_delta() => {}
+                    Ok(event) => {
+                        let (session, kind, data) = event.engine_words();
+                        words.send(AgentEvent { session: session.to_owned(), kind, data });
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => words.missed(),
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+                changed = pending.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    let now = pending.borrow_and_update().clone();
+                    for (key, ask) in now.iter().filter(|(key, _)| !known.contains(*key)) {
+                        let mut card = super::asks::card(key, ask);
+                        super::asks::with_sources(&store, &key.session, std::slice::from_mut(&mut card)).await;
+                        let (kind, data) = match ask {
+                            Ask::Permission(_) => ("permission.asked", card),
+                            Ask::Question(_) => ("form.created", serde_json::json!({ "form": card })),
+                        };
+                        words.send(AgentEvent { session: key.session.clone(), kind, data });
+                    }
+                    known = now.keys().cloned().collect();
+                }
+            }
+        }
+    });
+    hub
+}
+
 pub(crate) fn register_reads(inventory: Inventory, routes: &mut Registry) {
     let running = inventory.clone();
     routes.register::<active::Spec, _, _>(Access::Any, move |call| {

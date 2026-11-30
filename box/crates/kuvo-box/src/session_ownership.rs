@@ -5,10 +5,10 @@ use std::{collections::BTreeMap, time::Duration};
 use http::StatusCode;
 use kuvo_engine::{
     ComputerKey, DeviceAccess, Engine, LocalSessions, OwnedReply, OwnedRequest, OwnerScope,
-    PeerReply, SessionOwner, SessionOwnership,
+    PeerReply, SessionOwner, SessionOwnership, Unanswered,
 };
 use kuvo_peers::ownership::{
-    Admission, Error, Handle, IncomingRequests, PairingState, PeerOwner, Reply,
+    Admission, Error, Failed, Handle, IncomingRequests, PairingState, PeerOwner, Reply,
 };
 use kuvo_server::Refusal;
 use serde_json::json;
@@ -24,6 +24,15 @@ fn refusal(error: Error) -> Refusal {
         _ => StatusCode::SERVICE_UNAVAILABLE,
     };
     Refusal::new(status, error.to_string())
+}
+
+/// A request that got no answer, by whether it may have reached the other computer: any that
+/// left here may be there, however it failed after.
+fn unanswered(failed: Failed) -> Unanswered {
+    match failed {
+        Failed::Unsent(error) => Unanswered::Refused(refusal(error)),
+        Failed::Unanswered(error) => Unanswered::Lost(refusal(error)),
+    }
 }
 
 fn owner(row: PeerOwner) -> SessionOwner {
@@ -80,7 +89,7 @@ impl SessionOwnership for OwnerPort {
                 .0
                 .request(target, request, wait)
                 .await
-                .map_err(refusal)?;
+                .map_err(unanswered)?;
             Ok(OwnedReply {
                 status: answer.status,
                 body: answer.body,

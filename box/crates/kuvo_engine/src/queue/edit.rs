@@ -36,7 +36,7 @@ impl From<NotEdited> for Refusal {
         let (status, body) = match why {
             NotEdited::Delivered => (StatusCode::NOT_FOUND, json!({ "message": "It already went to the agent.", "delivered": true })),
             NotEdited::Gone => (StatusCode::NOT_FOUND, json!({ "message": "That message isn't waiting any more." })),
-            NotEdited::Busy => (StatusCode::CONFLICT, json!({ "message": "It's being handed to the agent.", "busy": true })),
+            NotEdited::Busy => (StatusCode::CONFLICT, json!({ "message": "It's being handed to the agent. Try again in a moment.", "busy": true })),
             NotEdited::Stale(revision) => (StatusCode::CONFLICT, json!({ "message": "It was changed meanwhile.", "revision": revision })),
             NotEdited::NotYours => (StatusCode::CONFLICT, json!({ "message": "Only your own messages can be edited." })),
         };

@@ -325,6 +325,7 @@ pub async fn run(
             home: home.to_owned(),
             agents: Some(accounts.clone()),
             opencode: Some(opencode_history.clone()),
+            events: Default::default(),
         };
         let rows = kuvo_agents::account_rows::AccountRows::new(home.to_owned(), accounts.clone());
         found::register(Some(rows.clone()), engine.clone(), &mut routes);
@@ -346,6 +347,7 @@ pub async fn run(
             home: home.to_owned(),
             agents: None,
             opencode: Some(opencode_history.clone()),
+            events: Default::default(),
         }))
     };
     // The native background-stop route uses the same attached agent-session source as bot work.

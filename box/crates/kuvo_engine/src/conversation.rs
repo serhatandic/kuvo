@@ -14,7 +14,7 @@ pub(crate) use moments::{Blocked, Moments};
 /// The moments of the coding agents' conversations here (`merged`), from their turns' events,
 /// starting from those `seed` stopped.
 pub(crate) fn moments(
-    mut events: Option<tokio::sync::broadcast::Receiver<crate::AgentEvent>>,
+    mut events: Option<crate::AgentEvents>,
     seed: Vec<(String, Blocked)>,
     merged: tokio::sync::watch::Sender<Arc<Moments>>,
     stop: tokio_util::sync::CancellationToken,
@@ -39,8 +39,8 @@ pub(crate) fn moments(
                     }
                 } => match event {
                     Ok(event) => follow.hear(&event.session, event.kind, &event.data),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => follow.missed(),
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => events = None,
+                    Err(crate::NotHeard::Missed) => follow.missed(),
+                    Err(crate::NotHeard::Closed) => events = None,
                 },
                 () = async {
                     match follow.next() {

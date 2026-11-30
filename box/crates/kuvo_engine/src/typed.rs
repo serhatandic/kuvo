@@ -159,6 +159,21 @@ struct DraftReceipt {
     outcome: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     submission: Option<String>,
+    /// Where it waited before it came here, for a late one to be traced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<Waited>,
+}
+
+/// A draft held on another computer, then handed here: that computer (its key), when it was
+/// saved there, and when it came here (ms).
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Waited {
+    pub computer: String,
+    /// None from a computer on an earlier Kuvo, which doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_at: Option<u64>,
+    pub arrived_at: u64,
 }
 
 pub(crate) struct DraftContext<'a> {
@@ -167,6 +182,8 @@ pub(crate) struct DraftContext<'a> {
     pub delivery_mode: Option<crate::delivery::Mode>,
     pub submission: Option<&'a str>,
     pub request: DraftRequest,
+    /// From another computer's outbox: where it waited.
+    pub from: Option<Waited>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -220,6 +237,7 @@ pub(crate) async fn submit(
         delivery_mode,
         submission,
         request,
+        from,
     } = context;
     let key = disk::key(session, &draft.id);
     let _turn = engine.draft_turns.acquire(&format!("draft:{key}")).await;
@@ -261,6 +279,7 @@ pub(crate) async fn submit(
                 decision,
                 outcome: None,
                 submission: submission.map(str::to_owned),
+                from,
             }
         }
     };
@@ -419,6 +438,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                         delivery_mode: None,
                         submission: None,
                         request: DraftRequest::Direct,
+                        from: None,
                     },
                 )
                 .await
