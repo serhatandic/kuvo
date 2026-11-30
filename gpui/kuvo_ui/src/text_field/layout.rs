@@ -68,7 +68,9 @@ impl Layout {
     /// Shapes new text where the old was drawn, for questions asked about text that changed
     /// since the last paint (an input method placing its window, an arrow key pressed twice
     /// within a frame). The next paint replaces it.
-    pub fn reshape(&mut self, text: &str, marked: Option<&Range<usize>>, window: &Window) {
+    /// `text` is the field's; `shown`, what's drawn for it (its atoms' words in their places, as
+    /// many bytes).
+    pub fn reshape(&mut self, text: &str, shown: &str, marked: Option<&Range<usize>>, window: &Window) {
         self.blocks.clear();
         if text.is_empty() {
             self.lines = SmallVec::new();
@@ -76,7 +78,7 @@ impl Layout {
             self.tops = vec![px(0.)];
             self.content_height = self.line_height;
         } else {
-            let shown = if self.masked { dots(text) } else { text.to_owned() };
+            let shown = if self.masked { dots(text) } else { shown.to_owned() };
             let (lines, starts, tops, height) = shape(&shown, if self.masked { None } else { marked }, gpui::black(), self.wrap, self.kind, window);
             self.lines = lines;
             self.starts = starts;
@@ -226,9 +228,16 @@ pub(super) fn shape(
     shape_runs(text, marked, color, width, kind, window, &[], color)
 }
 
+/// A run of a field's text set apart: a link (underlined), or a chip's words.
+#[derive(Clone, Copy, PartialEq)]
+enum Apart {
+    Link,
+    Chip,
+}
+
 fn shape_runs(
     text: &str, marked: Option<&Range<usize>>, color: Hsla, width: Option<Pixels>,
-    kind: FieldType, window: &Window, links: &[Range<usize>], accent: Hsla,
+    kind: FieldType, window: &Window, apart: &[(Range<usize>, Apart)], accent: Hsla,
 ) -> (SmallVec<[WrappedLine; 1]>, Vec<usize>, Vec<Pixels>, Pixels) {
     let style = window.text_style();
     let mut font = gpui::Font { family: UI_FONT.into(), ..style.font() };
@@ -243,17 +252,21 @@ fn shape_runs(
         underline: None,
         strikethrough: None,
     };
-    let runs: Vec<TextRun> = if !links.is_empty() {
+    let runs: Vec<TextRun> = if !apart.is_empty() {
         let mut runs = Vec::new();
         let mut at = 0;
-        for link in links {
-            if at < link.start { runs.push(TextRun { len: link.start - at, ..run.clone() }); }
-            runs.push(TextRun {
-                len: link.len(), color: accent,
-                underline: Some(UnderlineStyle { color: Some(accent), thickness: px(1.), wavy: false }),
-                ..run.clone()
+        for (range, how) in apart {
+            if range.start < at || range.end > text.len() { continue; }
+            if at < range.start { runs.push(TextRun { len: range.start - at, ..run.clone() }); }
+            runs.push(match how {
+                Apart::Link => TextRun {
+                    len: range.len(), color: accent,
+                    underline: Some(UnderlineStyle { color: Some(accent), thickness: px(1.), wavy: false }),
+                    ..run.clone()
+                },
+                Apart::Chip => TextRun { len: range.len(), color: accent, ..run.clone() },
             });
-            at = link.end;
+            at = range.end;
         }
         if at < text.len() { runs.push(TextRun { len: text.len() - at, ..run.clone() }); }
         runs
@@ -294,7 +307,7 @@ type BlockRows = Vec<(usize, Range<usize>, Pixels)>;
 
 fn shape_editor(
     text: &str, marked: Option<&Range<usize>>, color: Hsla, width: Option<Pixels>,
-    kind: FieldType, window: &Window, blocks: &[InlineBlock], links: &[Range<usize>], accent: Hsla,
+    kind: FieldType, window: &Window, blocks: &[InlineBlock], links: &[(Range<usize>, Apart)], accent: Hsla,
 ) -> (Shaped, BlockRows) {
     if blocks.is_empty() {
         return (shape_runs(text, marked, color, width, kind, window, links, accent), Vec::new());
@@ -316,8 +329,8 @@ fn shape_editor(
             piece = piece.strip_suffix('\n').unwrap_or(piece);
         }
         if !piece.is_empty() || block.is_none() {
-            let local_links: Vec<_> = links.iter().filter(|link| link.start >= at && link.end <= at + piece.len())
-                .map(|link| link.start - at..link.end - at).collect();
+            let local_links: Vec<_> = links.iter().filter(|(link, _)| link.start >= at && link.end <= at + piece.len())
+                .map(|(link, how)| (link.start - at..link.end - at, *how)).collect();
             let local_mark = marked.filter(|mark| mark.start >= at && mark.end <= at + piece.len())
                 .map(|mark| mark.start - at..mark.end - at);
             let (part, offsets, heights, height) = shape_runs(piece, local_mark.as_ref(), color, width, kind, window, &local_links, accent);
@@ -354,6 +367,8 @@ pub(super) struct Prepainted {
     line_height: Pixels,
     tops: Vec<Pixels>,
     blocks: Vec<(usize, AnyElement)>,
+    /// The chips' pills, drawn under their words.
+    chips: Vec<Bounds<Pixels>>,
 }
 
 impl Element for TextElement {
@@ -429,13 +444,16 @@ impl Element for TextElement {
         let (mut painted, overlays) = self.field.update(cx, |field, _cx| {
             let multi = field.lines.is_some();
             let showing_placeholder = field.content.is_empty() && field.marked.is_none();
+            let atoms = if showing_placeholder { Vec::new() } else { field.atoms() };
             let (text, color) = if showing_placeholder {
                 (field.placeholder.to_string(), colors.text_faint)
             } else {
-                (if field.masked { dots(&field.content) } else { field.content.clone() }, if field.disabled { colors.text_faint } else { colors.text })
+                (if field.masked { dots(&field.content) } else { field.shown_text(&atoms) }, if field.disabled { colors.text_faint } else { colors.text })
             };
             let wrap = multi.then_some(bounds.size.width);
-            let links: Vec<_> = field.links().iter().map(|link| link.range.clone()).collect();
+            // (A chip's words after its gap, in the accent, on its pill.)
+            let mut links: Vec<_> = field.links().iter().map(|link| (link.range.clone(), Apart::Link)).chain(atoms.iter().map(|atom| (atom.range.start + 1..atom.range.end, Apart::Chip))).collect();
+            links.sort_by_key(|(range, _)| range.start);
             let ((lines, starts, tops, content_height), block_rows) =
                 shape_editor(&text, if field.masked { None } else { field.marked.as_ref() }, color, wrap, field.kind, window, field.blocks(), &links, colors.accent);
             let line_height = field.kind.size.line_height();
@@ -507,8 +525,11 @@ impl Element for TextElement {
                 (top < bounds.bottom() && top + *height > bounds.top()).then(|| (*row, top, *height, block.draw.clone()))
             }).collect::<Vec<_>>();
             let tops = layout.tops.clone();
+            let chips = atoms.iter().flat_map(|atom| layout.rects_for(&(atom.range.start + 1..atom.range.end))).map(|rect| {
+                Bounds::new(point(origin.x + rect.origin.x - px(4.), origin.y + rect.origin.y + px(1.)), size(rect.size.width + px(8.), rect.size.height - px(2.)))
+            }).collect();
             field.layout = Some(layout);
-            (Prepainted { selection, caret, origin, placeholder, line_height, tops, blocks: Vec::new() }, overlays)
+            (Prepainted { selection, caret, origin, placeholder, line_height, tops, blocks: Vec::new(), chips }, overlays)
         });
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             for (row, top, height, draw) in overlays {
@@ -540,6 +561,9 @@ impl Element for TextElement {
         let selection_color = if focus.is_focused(window) { colors.selection } else { colors.pressed };
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.field.clone()), cx);
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            for pill in prepainted.chips.drain(..) {
+                window.paint_quad(fill(pill, colors.accent.opacity(0.12)).corner_radii(px(5.)));
+            }
             for rect in prepainted.selection.drain(..) {
                 window.paint_quad(fill(rect, selection_color));
             }

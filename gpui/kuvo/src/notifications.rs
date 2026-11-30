@@ -4,7 +4,7 @@
 //! Notifications says whether, on this device; the box decides what's news and how it's said.
 //! Clicking one opens its computer, and its session where it's one's.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use gpui::{App, Context, EventEmitter, Subscription, SystemNotification, Task};
 
@@ -109,6 +109,9 @@ impl Open {
     }
 }
 
+/// How long a notice's id is kept after a newer one from its computer, in its milliseconds.
+const SEEN_FOR: f64 = 30.0 * 60_000.0;
+
 struct Following {
     client: BoxClient,
     _notices: Follow<Followed<SetupTold>>,
@@ -120,10 +123,12 @@ pub struct Notifier {
     effects: Effects,
     waiting: HashMap<String, usize>,
     following: Option<Following>,
-    /// The notices each computer has told already, by id (none until its first read, whose
-    /// notices are from before this app was there). Kept while a computer's follow comes and
-    /// goes (a drop, a new address), so what it told meanwhile still shows when it's back.
-    seen: HashMap<String, HashSet<String>>,
+    /// The notices each computer has told already, by id, with when each was told (none until
+    /// its first read, whose notices are from before this app was there). Kept while a
+    /// computer's follow comes and goes (a drop, a new address), so what it told meanwhile still
+    /// shows when it's back; and added to, never replaced, so a read through another computer
+    /// with an older copy doesn't make what was shown new again.
+    seen: HashMap<String, HashMap<String, f64>>,
     /// The Dock's count as last set.
     badge: Option<usize>,
     _yours: Subscription,
@@ -191,9 +196,15 @@ impl Notifier {
     pub fn take_notices(&mut self, computer: &str, told: Told, cx: &mut Context<Self>) {
         let fresh: Vec<ToldNotice> = match self.seen.get(computer) {
             None => Vec::new(),
-            Some(seen) => told.notices.iter().filter(|notice| !seen.contains(&notice.id)).cloned().collect(),
+            Some(seen) => told.notices.iter().filter(|notice| !seen.contains_key(&notice.id)).cloned().collect(),
         };
-        self.seen.insert(computer.to_owned(), told.notices.iter().map(|notice| notice.id.clone()).collect());
+        let seen = self.seen.entry(computer.to_owned()).or_default();
+        seen.extend(told.notices.iter().map(|notice| (notice.id.clone(), notice.at)));
+        // (A computer lists its last ten minutes of news: what's well older than its newest is
+        // never listed again.)
+        if let Some(newest) = seen.values().copied().reduce(f64::max) {
+            seen.retain(|_, at| newest - *at < SEEN_FOR);
+        }
         // (A box that isn't telling its news now has none to show.)
         if !told.telling {
             return;

@@ -393,6 +393,11 @@ impl SelectionState {
         inner.finished && !inner.pending && inner.selection.is_some()
     }
 
+    /// Puts the card over a finished selection away (a press outside it), leaving the selection.
+    pub fn put_card_away(&self) {
+        self.0.borrow_mut().finished = false;
+    }
+
     /// Where the end of the selection (in reading order) was drawn this frame: its line's height,
     /// at the end character's left edge. None if there's no selection, or its end isn't on screen.
     pub fn end_bounds(&self) -> Option<Bounds<Pixels>> {
@@ -521,11 +526,13 @@ impl SelectionState {
     }
 
     /// The button came up. (A click that selected nothing leaves only where it was, for a
-    /// shift-click to extend from.)
+    /// shift-click to extend from; a click off the text, never dragged, leaves the selection as it
+    /// was, its card put away.)
     pub fn release(&self) {
         let mut inner = self.0.borrow_mut();
         let selected = inner.selection.as_ref().is_some_and(|s| s.anchor != s.head);
-        inner.finished = inner.pending && selected;
+        let clicked_off_text = inner.deferred.is_some();
+        inner.finished = inner.pending && selected && !clicked_off_text;
         inner.pending = false;
         inner.pointer = None;
         inner.origin = None;

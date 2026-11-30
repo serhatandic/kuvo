@@ -336,6 +336,8 @@ pub(super) async fn publish_round(
         };
         if known.supports(lists::FEATURE)
             && let Some(lists) = lists
+            // (Not before this box has read its bots: one that takes them keeps the copy it has.)
+            && (lists.bots.is_some() || !known.supports(lists::BOT_FEATURE))
         {
             let content = if known.supports(lists::BOT_FEATURE) {
                 serde_json::to_value(lists.as_ref()).expect("lists serialize")

@@ -1467,6 +1467,16 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Closes the title bar's card that's open (notifications, the update's, the setup's): whether
+    /// one was.
+    fn close_title_card(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.notifications_open || self.update_card.open || self.fleet_card.open;
+        self.close_notifications(cx);
+        self.close_update_card(cx);
+        self.close_fleet_card(cx);
+        open
+    }
+
     /// Closes the notifications: what was only news has now been seen, and goes.
     pub fn close_notifications(&mut self, cx: &mut Context<Self>) {
         if !self.notifications_open {
@@ -2079,12 +2089,18 @@ impl Workspace {
                 }
             }).ok();
         });
+        // Ask in Side Chat, over what's selected: a new side chat in the panel, the words quoted.
+        let workspace = cx.entity().downgrade();
+        let ask_aside = std::rc::Rc::new(move |quote: String, _: &mut Window, cx: &mut App| {
+            workspace.update(cx, |workspace, cx| workspace.arrive(panel::Arrival::NewSideChat(quote), cx)).ok();
+        });
         let now = self.now;
         view.update(cx, |view, cx| {
             view.set_computer_key(computer_key, cx);
             view.set_preview_file(preview);
             view.set_show_changes(show_changes);
             view.set_show_in_panel(show_in_panel);
+            view.set_ask_aside(ask_aside);
             if let Some(now) = now {
                 view.set_now(now);
             }
@@ -2119,9 +2135,14 @@ impl Workspace {
         let panel: crate::work_bars::PanelOpener = std::rc::Rc::new(move |arrival: panel::Arrival, _: &mut Window, cx: &mut App| {
             workspace.update(cx, |workspace, cx| workspace.arrive(arrival, cx)).ok();
         });
+        let workspace = cx.entity().downgrade();
+        let toggle: crate::work_bars::ActivityToggle = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
+            workspace.update(cx, |workspace, cx| workspace.toggle_activity(cx)).ok();
+        });
         view.read(cx).bars().clone().update(cx, |bars, cx| {
             bars.set_opener(opener);
             bars.set_panel_opener(panel);
+            bars.set_activity_toggle(toggle);
             bars.set_bot_look(bot_look);
             bars.set_bot(bot, cx);
         });
@@ -2552,6 +2573,23 @@ impl Workspace {
         }
     }
 
+    /// The conversation's Activity column, from its header's button: opened beside the
+    /// conversation (a tab of the side panel, which narrows the chat to make room), or closed where
+    /// it shows; with nothing else open in the panel, the panel closes with it.
+    pub fn toggle_activity(&mut self, cx: &mut Context<Self>) {
+        self.place_panel(cx);
+        let showing = self.panel.read(cx).active().filter(|tab| self.panel_open && tab.kind == Kind::Activity).map(|tab| tab.id);
+        match showing {
+            Some(id) => {
+                self.panel.update(cx, |panel, cx| panel.close(id, cx));
+                if self.panel.read(cx).strip().is_some_and(panel::Strip::is_fresh) {
+                    self.toggle_panel(cx);
+                }
+            }
+            None => self.show_panel(Kind::Activity, cx),
+        }
+    }
+
     /// Opens the side panel on what the conversation sent you to (from its Outputs).
     pub fn arrive(&mut self, arrival: panel::Arrival, cx: &mut Context<Self>) {
         self.place_panel(cx);
@@ -2583,15 +2621,18 @@ impl Workspace {
             },
         };
         // (Another computer's session: its files, terminals, browser and Changes are that one's.)
-        let elsewhere = self.bot_chat().map(|(_, view)| view).or_else(|| self.conversation())
+        let view = self.bot_chat().map(|(_, view)| view).or_else(|| self.conversation());
+        let elsewhere = view
             .map(|view| view.read(cx).client())
             .filter(|client| !client.same_connection(&self.client))
             .cloned();
+        // (Its Activity, for the panel's Activity tab: none for a session not started yet.)
+        let bars = view.filter(|_| key.is_some()).map(|view| view.read(cx).bars().clone());
         let shown = key.as_ref().and_then(|key| self.panel_shown_later.remove(key));
         let bot = self.bot_chat().is_some();
         let shown_opens = shown.is_some();
         self.panel.update(cx, |panel, cx| {
-            panel.set_conversation_on(key, place, elsewhere, bot, cx);
+            panel.set_conversation_on(key, place, elsewhere, bot, bars, cx);
             if let Some(kind) = shown {
                 panel.open(kind, cx);
             }
@@ -4849,6 +4890,13 @@ impl Render for Workspace {
             .on_action(cx.listener(|_, _: &ToggleAppearance, _, cx| {
                 let next = cx.theme().appearance.toggled();
                 crate::yours::set_theme(next, cx);
+            }))
+            // Escape closes the title bar's card that's open (it never holds the keyboard), before
+            // the field that does (the composer's Escape would stop a run) hears it.
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && this.close_title_card(cx) {
+                    cx.stop_propagation();
+                }
             }))
             .flex()
             .flex_col()

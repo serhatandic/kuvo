@@ -71,11 +71,9 @@ impl Composer {
             // (One open and unchanged: let go, what was written before still kept.)
             Some(editing) => editing.kept,
             None => {
-                self.sync_answers(cx);
                 Kept { text: self.text(cx), attached: std::mem::take(&mut self.attached), quotes: std::mem::take(&mut self.quotes) }
             }
         };
-        self.answers.clear();
         self.clear_attachments(cx);
         self.field.update(cx, |field, cx| {
             field.set_text("", cx);

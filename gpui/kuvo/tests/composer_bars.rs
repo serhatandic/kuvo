@@ -51,6 +51,13 @@ fn shown(cx: &mut VisualTestContext, selector: &str) -> bool {
     bounds(cx, selector).is_some()
 }
 
+/// Closes the Activity column from its button and opens it again (read again, as it opens).
+fn reopen_activity(cx: &mut VisualTestContext) {
+    click(cx, "conversation-activity-button");
+    assert!(!shown(cx, "conversation-activity-popover"), "its button closes it");
+    click(cx, "conversation-activity-button");
+}
+
 fn click(cx: &mut VisualTestContext, selector: &str) {
     let at = bounds(cx, selector).unwrap_or_else(|| panic!("{selector} isn't on screen"));
     cx.simulate_click(at.center(), Modifiers::default());
@@ -220,7 +227,7 @@ fn a_command_running_in_the_foreground_is_listed_under_processes_and_stops_there
 }
 
 #[gpui::test]
-fn empty_activity_opens_with_keyboard_and_escape_restores_focus(cx: &mut TestAppContext) {
+fn empty_activity_opens_and_closes_from_the_keyboard(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = conversation(cx, &stand_in, "ses_recipes");
     let activity = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).bars().clone());
@@ -235,11 +242,12 @@ fn empty_activity_opens_with_keyboard_and_escape_restores_focus(cx: &mut TestApp
     for hidden in ["activity-outputs", "activity-sessions", "activity-subagents", "activity-side-chats", "activity-processes", "activity-wake-ups", "conversation-activity-running"] {
         assert!(!shown(cx, hidden), "{hidden}");
     }
-    assert!(!cx.update(|window, _| focus.is_focused(window)));
-    cx.simulate_keystrokes("escape");
+    // (A column beside the chat: the button keeps the keyboard, and Enter closes it again.)
+    assert!(cx.update(|window, _| focus.is_focused(window)));
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
     cx.run_until_parked();
     assert!(!shown(cx, "conversation-activity-popover"));
-    assert!(cx.update(|window, _| focus.is_focused(window)));
     click(cx, "conversation-activity-button");
     assert!(shown(cx, "conversation-activity-popover"));
     click(cx, "conversation-activity-button");
@@ -261,9 +269,10 @@ fn activity_lists_this_conversations_outputs_and_opens_the_recorded_version(cx: 
     click(cx, "activity-output-art_000000000000000000000001");
     assert!(shown(cx, "activity-output-preview"));
     assert_eq!(stand_in.seen_at("GET", "kuvo/artifacts/art_000000000000000000000001/versions/3").len(), 1);
+    // Escape goes back to its sections; the column stays.
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    assert!(!shown(cx, "conversation-activity-popover"));
+    assert!(shown(cx, "conversation-activity-popover") && !shown(cx, "activity-output-preview"));
 }
 
 #[gpui::test]
@@ -281,10 +290,8 @@ fn a_subagent_waiting_on_you_is_discoverable_without_a_running_dot(cx: &mut Test
     stand_in.set_background("ses_signup", json!({ "commands": [{ "id": "sh_1", "command": "sleep 180", "started": NOW }], "subagents": [] }), &[]);
     view.update(cx, |bars, cx| bars.read_at_once(cx));
     cx.run_until_parked();
-    // (Opened again: a popover read once, as tests read, keeps the subagents it read then.)
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    click(cx, "conversation-activity-button");
+    // (Opened again: a column read once, as tests read, keeps the subagents it read then.)
+    reopen_activity(cx);
     assert!(shown(cx, "conversation-activity-running") && shown(cx, "activity-processes") && !shown(cx, "activity-subagents"));
 
     stand_in.set_background("ses_signup", json!({ "commands": [], "subagents": [] }), &[]);
@@ -314,6 +321,48 @@ fn subagents_show_in_one_row_with_their_marks_and_counts(cx: &mut TestAppContext
     assert!(shown(cx, "activity-subagents-mark-codex") && shown(cx, "activity-subagents-mark-claude"));
     assert!(!shown(cx, "activity-session-ses_sub") && !shown(cx, "activity-session-ses_done0"));
     assert!(shown(cx, "activity-subagents-label-2 working · 6 done"));
+}
+
+/// Activity lists what the conversation has besides its words (#5157): the pictures shown in it,
+/// each opening the image viewer among them, and its own wake-ups and watches (when, what, and
+/// Remove) though it isn't a bot's.
+#[gpui::test]
+fn activity_lists_the_pictures_shown_and_a_conversations_own_wake_ups_and_watches(cx: &mut TestAppContext) {
+    let png = || {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(40, 30).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let show = |n: usize, path: &str| json!({ "type": "tool", "id": format!("prt_{n}"), "name": "kuvo-browser_show_file", "state": { "status": "completed", "input": { "path": path, "caption": format!("Shot {n}") }, "content": [] } });
+    stand_in.add_message("ses_signup", json!({ "type": "assistant", "id": "msg_pics", "time": { "created": NOW - 50_000.0, "completed": NOW - 40_000.0 }, "agent": "build", "finish": "stop", "content": [
+        show(0, "/home/sam/before.png"), show(1, "/home/sam/after.png"),
+    ] }));
+    for name in ["before", "after"] {
+        stand_in.put_file(&format!("/home/sam/{name}.png"), png());
+    }
+    stand_in.set_session_wakes("ses_signup",
+        vec![json!({ "id": "deploy", "due": NOW / 1000. + 600., "summary": "Check the deploy", "cancelKey": "deploy" })],
+        vec![json!({ "letters": "ci", "next": NOW / 1000. + 300., "every": "5m", "summary": "Watch the build" })]);
+    let (workspace, cx) = conversation(cx, &stand_in, "ses_signup");
+    click(cx, "conversation-activity-button");
+    assert!(shown(cx, "activity-pictures") && shown(cx, "activity-picture-msg_pics:0-shown") && shown(cx, "activity-picture-msg_pics:1-shown"));
+    assert!(shown(cx, "activity-wake-ups") && shown(cx, "wake-deploy") && shown(cx, "watch-ci"), "its own wake-ups and watches");
+
+    click(cx, "activity-picture-msg_pics:1-shown");
+    let viewing = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).viewing().map(str::to_owned));
+    assert_eq!(viewing.as_deref(), Some("msg_pics:1-shown"), "it opens in the image viewer");
+}
+
+/// With nothing of a kind, its section isn't there.
+#[gpui::test]
+fn activity_has_no_pictures_or_wake_ups_section_with_none(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    running(&stand_in);
+    let (_, cx) = conversation(cx, &stand_in, "ses_signup");
+    click(cx, "conversation-activity-button");
+    assert!(shown(cx, "activity-processes"));
+    assert!(!shown(cx, "activity-pictures") && !shown(cx, "activity-wake-ups"));
 }
 
 #[gpui::test]
@@ -490,10 +539,9 @@ fn activity_outputs_media_strip_recent_files_and_see_all_stays_bounded(cx: &mut 
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
 
-    let trigger = bounds(cx, "conversation-activity-button").unwrap();
-    let popover = bounds(cx, "conversation-activity-popover").unwrap();
-    assert!(popover.top() >= trigger.bottom(), "popover must not cover its own button");
-    assert!(popover.size.height <= px(480.), "popover height must stay bounded, got {:?}", popover.size.height);
+    let button = bounds(cx, "conversation-activity-button").unwrap();
+    let column = bounds(cx, "conversation-activity-popover").unwrap();
+    assert!(column.left() >= button.right() || column.top() >= button.bottom(), "the column never covers its own button");
 
     // Media strip: first 3 images + "+N images" tile; remaining images hidden in overview.
     assert!(shown(cx, "activity-media-strip"));
@@ -614,9 +662,8 @@ fn activity_more_images_and_docs_filter_to_their_kind_and_images_open_stage_view
     assert!(!shown(cx, "activity-output-art_doc_000000000000000000000001"));
     assert!(!shown(cx, "activity-output-art_csv_000000000000000000000001"));
 
-    // Clicking an image in the filtered grid opens the unified Stage viewer and closes the popover.
+    // Clicking an image in the filtered grid opens the unified Stage viewer over the window.
     click(cx, "activity-output-art_img_000000000000000000000002");
-    assert!(!shown(cx, "conversation-activity-popover"));
     assert!(shown(cx, "picture-viewer") && shown(cx, "picture-next") && shown(cx, "picture-prev"));
     assert!(shown(cx, "picture-dimensions-1280x640"), "Stage shows the original instead of the resized thumbnail");
     click(cx, "picture-next");
@@ -624,8 +671,8 @@ fn activity_more_images_and_docs_filter_to_their_kind_and_images_open_stage_view
     cx.run_until_parked();
     assert!(!shown(cx, "picture-viewer"));
 
-    // Reopen popover: "+N docs" pill opens Docs ONLY (no images, no CSV).
-    click(cx, "conversation-activity-button");
+    // Back in the column: "+N docs" pill opens Docs ONLY (no images, no CSV).
+    reopen_activity(cx);
     assert!(shown(cx, "activity-more-docs"));
     click(cx, "activity-more-docs");
     assert!(shown(cx, "activity-all-outputs") && !shown(cx, "activity-images-grid"));
@@ -786,9 +833,7 @@ fn a_section_folds_from_its_heading_and_stays_folded(cx: &mut TestAppContext) {
     click(cx, "activity-fold-processes");
     assert!(shown(cx, "activity-processes-header") && !shown(cx, "activity-process-sh_dev"));
     assert!(shown(cx, "activity-subagents-row"), "the others stay open");
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    click(cx, "conversation-activity-button");
+    reopen_activity(cx);
     assert!(shown(cx, "activity-processes-header") && !shown(cx, "activity-process-sh_dev"), "still folded");
     click(cx, "activity-fold-processes");
     assert!(shown(cx, "activity-process-sh_dev"));
@@ -811,8 +856,7 @@ fn activity_shows_the_boxs_context_with_its_summarize_mark(cx: &mut TestAppConte
     assert!(shown(cx, "activity-context-near"), "382k is near 400k: it says it summarizes there");
 
     // Read again as it's opened: far from the mark, it says no more than the numbers.
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
+    click(cx, "conversation-activity-button");
     stand_in.set_context("ses_signup", json!({ "used": 12_000, "window": 1_000_000, "summarizeAt": 400_000 }));
     click(cx, "conversation-activity-button");
     assert!(shown(cx, "activity-context-words-12k of 1M") && !shown(cx, "activity-context-near"));
@@ -856,28 +900,51 @@ fn made(stand_in: &StandIn) {
     }
 }
 
-/// The activity card floats over the conversation from its toolbar's button: the conversation
-/// keeps its width, and Escape or a click outside closes it.
+/// Activity is a column beside the conversation (#5120), not a card over it: its button opens it
+/// on the right and the chat narrows to make room; reading, clicking and typing in the chat leave
+/// it open, and it stays open as you go to another conversation; only its button closes it.
 #[gpui::test]
-fn the_activity_card_floats_over_the_conversation_and_closes_on_escape_or_a_click_outside(cx: &mut TestAppContext) {
+fn activity_is_a_column_beside_the_chat_that_only_its_button_closes(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     running(&stand_in);
-    let (_, cx) = conversation(cx, &stand_in, "ses_signup");
-    let before = bounds(cx, "composer-card").unwrap();
+    let (workspace, cx) = conversation(cx, &stand_in, "ses_signup");
+    let before = bounds(cx, "workspace-content").unwrap();
     click(cx, "conversation-activity-button");
-    let card = bounds(cx, "conversation-activity-popover").expect("the card opens");
-    assert_eq!(bounds(cx, "composer-card").unwrap(), before, "the conversation keeps its width");
-    let button = bounds(cx, "conversation-activity-button").unwrap();
-    assert!(card.top() >= button.bottom() && card.right() <= button.right() + px(1.), "under its button, at the right: {card:?} {button:?}");
+    let column = bounds(cx, "conversation-activity-popover").expect("the column opens");
+    let chat = bounds(cx, "workspace-content").unwrap();
+    assert!(chat.size.width < before.size.width, "the chat narrows: {before:?} to {chat:?}");
+    assert!(column.left() >= chat.right(), "beside the chat, not over it: {chat:?} {column:?}");
     assert!(!shown(cx, "activity-pin") && !shown(cx, "activity-view-Full"), "no pin, no Summary or Full");
 
+    // Clicking and typing in the chat, and Escape there, leave it open.
+    click(cx, "composer-card");
+    cx.simulate_input("Still reading");
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    assert!(!shown(cx, "conversation-activity-popover"), "Escape closes it");
+    assert!(shown(cx, "conversation-activity-popover"), "the chat's clicks and keys leave it open");
 
+    // Another conversation shows its own Activity, still open; and back again.
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_session_now("ses_dark", window, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "conversation-activity-popover"), "it stays open in the window");
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_session_now("ses_signup", window, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "conversation-activity-popover") && shown(cx, "activity-processes"));
+
+    // Its button closes it, and the chat has its width back.
     click(cx, "conversation-activity-button");
-    click(cx, "composer-card");
-    assert!(!shown(cx, "conversation-activity-popover"), "a click outside closes it");
+    assert!(!shown(cx, "conversation-activity-popover"));
+    assert_eq!(bounds(cx, "workspace-content").unwrap().size.width, before.size.width);
+
+    // Closed in another conversation, it's closed for the window: not back in the one before.
+    click(cx, "conversation-activity-button");
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_session_now("ses_dark", window, cx));
+    cx.run_until_parked();
+    click(cx, "conversation-activity-button");
+    assert!(!shown(cx, "conversation-activity-popover"));
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_session_now("ses_signup", window, cx));
+    cx.run_until_parked();
+    assert!(!shown(cx, "conversation-activity-popover"), "closed in another conversation, closed here too");
 }
 
 /// Customize switches sections off and on; the box keeps the choice, so the card in another
@@ -907,13 +974,12 @@ fn customize_chooses_the_cards_sections_and_the_box_keeps_them(cx: &mut TestAppC
     click(cx, "activity-customize-back");
     assert!(!shown(cx, "activity-outputs-header") && shown(cx, "activity-side-chats-header") && shown(cx, "activity-processes-header"));
 
-    // Another conversation's card shows the same.
-    cx.simulate_keystrokes("escape");
+    // Another conversation's Activity shows the same (the column stays open as you go).
     workspace.update_in(cx, |workspace, window, cx| workspace.open_session_now("ses_dark", window, cx));
     cx.run_until_parked();
+    assert!(!shown(cx, "activity-outputs-header") && shown(cx, "conversation-activity-popover"));
     workspace.update_in(cx, |workspace, window, cx| workspace.open_session_now("ses_signup", window, cx));
     cx.run_until_parked();
-    click(cx, "conversation-activity-button");
     assert!(!shown(cx, "activity-outputs-header") && shown(cx, "activity-side-chats-header"));
 }
 
@@ -944,9 +1010,7 @@ fn folds_stay_as_left_while_sessions_start_and_end(cx: &mut TestAppContext) {
     assert!(shown(cx, "activity-outputs-header") && !shown(cx, "activity-output-art_doc_000000000000000000000001"), "Outputs still folded");
 
     // Closed and opened again, the same.
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    click(cx, "conversation-activity-button");
+    reopen_activity(cx);
     assert!(shown(cx, "activity-session-ses_w6") && !shown(cx, "activity-output-art_doc_000000000000000000000001"));
     click(cx, "activity-fold-outputs");
     assert!(shown(cx, "activity-output-art_doc_000000000000000000000001"), "the user's click opens it");

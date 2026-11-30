@@ -262,6 +262,12 @@ pub struct QueueView {
     picker_scroll: ScrollHandle,
     /// The window's size, as last drawn: a narrow one shows less on a row.
     viewport: Size<Pixels>,
+    /// How wide the widest number in the list is drawn: its column, so each number sits right by
+    /// its status (as last drawn).
+    number_width: f32,
+    /// A row drawn as though the pointer were on it (shots).
+    #[cfg(feature = "shots")]
+    hovered_for_shot: Option<String>,
     wants_focus: Option<FocusHandle>,
     sheet_focus: FocusHandle,
     this_box: String,
@@ -378,6 +384,9 @@ impl QueueView {
             picker_focus: cx.focus_handle(),
             picker_scroll: ScrollHandle::new(),
             viewport: Size::default(),
+            number_width: 0.,
+            #[cfg(feature = "shots")]
+            hovered_for_shot: None,
             wants_focus: None,
             sheet_focus: cx.focus_handle(),
             this_box: "This Mac".into(),
@@ -731,6 +740,14 @@ impl QueueView {
             Scope::Label(id) => self.label(id).map(|label| label.name.clone()),
         }
         .unwrap_or_else(|| "Work Queue".into())
+    }
+
+    /// Draws item `id`'s row as though the pointer were on it (shots).
+    #[cfg(feature = "shots")]
+    pub fn hover_for_shot(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.hovered_for_shot = Some(id.to_owned());
+        self.list.reset(self.rows.len());
+        cx.notify();
     }
 
     /// Keep the unresolved state visible in offscreen loading-state captures.

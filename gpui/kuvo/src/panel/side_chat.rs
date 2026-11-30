@@ -48,6 +48,10 @@ pub struct SideChatView {
     failed: Option<String>,
     /// Files to go with the next question.
     attached: Vec<PathBuf>,
+    /// What the next question is about, quoted ahead of it (Ask in Side Chat over a selection).
+    quoted: Option<String>,
+    /// The keyboard to come to the field as it's next drawn.
+    focus_field: bool,
     /// What the box offers, and what it says of the conversation's model: the one a question's
     /// asked on until another's picked (`picked`).
     offered: Option<Offered>,
@@ -79,7 +83,7 @@ impl SideChatView {
         });
         SideChatView {
             client, live, session, thread, threads: Load::Loading, field, asking: false, failed: None,
-            attached: Vec::new(), offered: None, own: None, picked: None, model_menu: PopoverMenuHandle::default(), _picking: Vec::new(),
+            attached: Vec::new(), quoted: None, focus_field: false, offered: None, own: None, picked: None, model_menu: PopoverMenuHandle::default(), _picking: Vec::new(),
             on_screen: false, scroll: ScrollHandle::new(), inset: Default::default(), _field: watch, _follow: None, _task: None,
         }
     }
@@ -91,6 +95,21 @@ impl SideChatView {
 
     pub fn attached(&self) -> &[PathBuf] {
         &self.attached
+    }
+
+    /// The next question asks about `text`: quoted ahead of it, as a chip over the field, which
+    /// takes the keyboard.
+    pub fn quote(&mut self, text: &str, cx: &mut Context<Self>) {
+        let text = text.trim();
+        if !text.is_empty() {
+            self.quoted = Some(text.to_owned());
+            self.focus_field = true;
+            cx.notify();
+        }
+    }
+
+    pub fn quoted(&self) -> Option<&str> {
+        self.quoted.as_deref()
     }
 
     /// Reads what the box offers and the conversation's model, for the chips.
@@ -277,6 +296,11 @@ impl SideChatView {
         if question.is_empty() || self.asking {
             return;
         }
+        // (What it's about goes ahead of it, as every app writes a quote.)
+        let question = match &self.quoted {
+            Some(quoted) => kuvo_box::quoting::with_quote(quoted, &question),
+            None => question,
+        };
         self.asking = true;
         self.failed = None;
         let (client, session, thread, model, paths) = (self.client.clone(), self.session.clone(), self.thread.clone(), self.picked.clone(), self.attached.clone());
@@ -291,6 +315,7 @@ impl SideChatView {
                 Ok(question) => {
                     this.field.update(cx, |field, cx| field.set_text("", cx));
                     this.attached.clear();
+                    this.quoted = None;
                     if this.thread.is_none() {
                         let thread = question.thread.clone().unwrap_or_else(|| question.id.clone());
                         this.thread = Some(thread.clone());
@@ -360,7 +385,15 @@ impl SideChatView {
                                 .border_1()
                                 .border_color(glass.tile_edge)
                                 .text_ui(TypeSize::Body)
-                                .child(question.question.clone()),
+                                .flex()
+                                .flex_col()
+                                .gap(space::S1_5)
+                                // (What it asks about, quoted, over the question.)
+                                .children(kuvo_box::quoting::segments(&question.question).into_iter().flat_map(|(quoted, words)| {
+                                    let quoted = quoted.map(|quoted| div().pl(space::S2).border_l_2().border_color(glass.tile_edge).text_ui(TypeSize::Small).opacity(0.75).line_clamp(3).child(quoted).into_any_element());
+                                    let words = (!words.is_empty()).then(|| div().child(words).into_any_element());
+                                    quoted.into_iter().chain(words)
+                                })),
                         ),
                     )
                     // What went with it, by name.
@@ -383,6 +416,12 @@ impl SideChatView {
     fn composer(&self, cx: &mut Context<Self>) -> AnyElement {
         let written = !self.field.read(cx).text().trim().is_empty();
         let strip = crate::composer::attachment_strip(&self.attached, &self.client, self.field.focus_handle(cx), |this: &mut SideChatView, at, cx| this.detach(at, cx), cx);
+        let quoted = self.quoted.as_deref().map(|quoted| {
+            crate::composer::quote_chip(("side-chat-quote", 0), quoted, false, cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                this.quoted = None;
+                cx.notify();
+            }), cx)
+        });
         let held = self.client.gate().is_held();
         let model = self.chip_label().map(|name| {
             let efforts = self.efforts();
@@ -397,6 +436,7 @@ impl SideChatView {
             .child(
                 crate::composer::card(cx)
                     .debug_selector(|| "side-chat-composer".into())
+                    .children(quoted)
                     .children(strip)
                     .child(crate::composer::field_room(self.field.clone()))
                     .children(self.failed.clone().map(|why| kuvo_ui::Notice::inline("side-chat-failed", kuvo_ui::Tone::Error, "It couldn’t be asked").detail(why)))
@@ -426,7 +466,10 @@ impl Focusable for SideChatView {
 }
 
 impl Render for SideChatView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.focus_field) {
+            window.focus(&self.field.focus_handle(cx), cx);
+        }
         // The transcript fills the height and scrolls under the composer, which floats over its
         // bottom; the transcript's end is padded by the composer's height, as it's measured.
         div()
@@ -437,6 +480,7 @@ impl Render for SideChatView {
             .flex_col()
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.attach(paths.paths().to_vec(), cx)))
             .child(self.transcript(cx))
-            .child(div().absolute().left_0().right_0().bottom_0().child(kuvo_ui::chat_list::measured_height(self.inset.clone())).child(self.composer(cx)))
+            // (A wheel over the composer is its own, never the transcript's behind it.)
+            .child(div().id("side-chat-composer-stack").occlude().on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.attach(paths.paths().to_vec(), cx))).absolute().left_0().right_0().bottom_0().child(kuvo_ui::chat_list::measured_height(self.inset.clone())).child(self.composer(cx)))
     }
 }
