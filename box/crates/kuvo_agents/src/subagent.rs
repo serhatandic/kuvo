@@ -382,6 +382,13 @@ impl ChildTurn {
         let mut writer = Projection::start(store.clone(), id.clone(), agent, &input, None, None)
             .await?
             .for_child();
+        if let Some(feed) = feed.clone() {
+            let (session, place) = (id.clone(), directory.clone());
+            writer = writer.telling(Arc::new(move |told: crate::turn_told::Told| {
+                let (kind, data) = told.words(&session);
+                feed.emit_from(kind, data, Some(place.clone()));
+            }));
+        }
         let (writes, mut inbox) = mpsc::channel::<Write>(32);
         let session = id.clone();
         let child_feed = feed.clone();
@@ -401,12 +408,21 @@ impl ChildTurn {
         tokio::spawn(async move {
             let stop = activity.cancelled();
             let outcome = loop {
+                let save_at = writer.save_at();
                 tokio::select! {
                     biased;
                     () = stop.cancelled() => break Outcome::Interrupted,
+                    // (What streamed is saved a moment after, at most.)
+                    () = save_after(save_at) => {
+                        if writer.save().await.is_err() {
+                            if let Some(port) = asks.get() { let _ = port.asks.end().await; }
+                            return;
+                        }
+                    }
                     write = inbox.recv() => {
                         match write {
                             Some(Write::Detach { done }) => {
+                                let _ = writer.save().await;
                                 inbox.close();
                                 drop(activity);
                                 let _ = done.send(());
@@ -582,6 +598,15 @@ pub type ChildSender = Box<
             io::Result<oneshot::Receiver<io::Result<bool>>>,
         > + Send,
 >;
+
+/// Once what streamed is due to be saved (never, while nothing waits).
+pub(crate) async fn save_after(at: Option<tokio::time::Instant>) {
+    use kuvo_os::timer_fires::{self, Timer};
+    match at {
+        Some(at) => timer_fires::sleep_until(Timer::AgentTranscriptSave, at).await,
+        None => std::future::pending().await,
+    }
+}
 
 fn ended(outcome: Outcome) -> TurnEvent {
     TurnEvent::Finished(TurnResult {

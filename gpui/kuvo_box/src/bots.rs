@@ -137,6 +137,9 @@ pub struct Elsewhere {
     pub paused: bool,
     #[serde(default)]
     pub wakes: Option<f64>,
+    /// Its making never finished there: there only to be deleted.
+    #[serde(default)]
+    pub unfinished: bool,
 }
 
 /// What `kuvo/bots` says: the bots that live on the box, those that live on your other computers,
