@@ -672,6 +672,30 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn mark_row<'a>(
+        &'a self,
+        id: &'a str,
+        row: &'a str,
+        key: &'a str,
+        mark: Value,
+    ) -> AgentCall<'a, bool> {
+        Box::pin(async move {
+            self.taken(id).await?;
+            let Some(directory) = self.store.mark_row(id, row, key, mark).await? else {
+                return Ok(false);
+            };
+            // (Its clients read the row again.)
+            if let Some(feed) = self.feed() {
+                feed.emit_from(
+                    "session.message.updated",
+                    serde_json::json!({ "sessionID": id, "messageID": row }),
+                    directory,
+                );
+            }
+            Ok(true)
+        })
+    }
+
     fn recent<'a>(&'a self, id: &'a str, limit: u32) -> AgentCall<'a, Vec<Value>> {
         Box::pin(async move {
             self.taken(id).await?;
