@@ -28,6 +28,8 @@ pub struct BotHere {
     pub described: Map<String, Value>,
     pub session: String,
     pub agents: bool,
+    /// A folder its making left without a description (`bot.json`): there only to be deleted.
+    pub unfinished: bool,
 }
 
 impl BotHere {
@@ -54,6 +56,32 @@ impl BotHere {
             folder,
             described,
             session,
+            unfinished: false,
+        })
+    }
+
+    /// The bot `id` as `read` has it, or else a folder of one whose making never finished: no
+    /// description at all (one a newer Kuvo wrote isn't this), and not one being made now. Its
+    /// conversation is the one its folder names, if it names one.
+    pub fn read_any(bots: &Path, id: &str) -> Option<Self> {
+        if let Some(here) = Self::read(bots, id) {
+            return Some(here);
+        }
+        let folder = bots.join(id);
+        if !bot_id(id)
+            || !folder.is_dir()
+            || folder.join("bot.json").exists()
+            || super::make::being_made(&folder)
+        {
+            return None;
+        }
+        Some(Self {
+            id: id.to_owned(),
+            agents: text(&folder.join("via")).trim() == "bridge",
+            session: text(&folder.join("session")).trim().to_owned(),
+            folder,
+            described: Map::new(),
+            unfinished: true,
         })
     }
 
@@ -62,6 +90,23 @@ impl BotHere {
             .get("name")
             .and_then(Value::as_str)
             .unwrap_or_default()
+    }
+
+    /// Its name as a list shows it: an unfinished one's by the name its memory was begun with
+    /// ("# Scout's memory"), else its id.
+    pub fn listed_name(&self) -> String {
+        match self.described.get("name").and_then(Value::as_str) {
+            Some(name) => name.to_owned(),
+            None => text(&self.folder.join("MEMORY.md"))
+                .lines()
+                .next()
+                .and_then(|line| line.strip_prefix("# "))
+                .and_then(|line| line.strip_suffix("’s memory").or_else(|| line.strip_suffix("'s memory")))
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .unwrap_or(&self.id)
+                .to_owned(),
+        }
     }
 
     pub fn field(&self, name: &str) -> Option<&str> {

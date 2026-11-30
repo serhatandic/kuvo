@@ -1115,6 +1115,17 @@ impl StandIn {
         state.bots.refuse(bot, computer, message, at);
     }
 
+    /// `bot`, here or on another computer, is one whose making never finished: listed only to be
+    /// deleted (`unfinished`).
+    pub fn set_bot_unfinished(&self, bot: &str) {
+        let mut state = self.state();
+        let bots = &mut state.bots;
+        for row in bots.bots.iter_mut().chain(bots.elsewhere.iter_mut()).filter(|row| row["id"] == json!(bot)) {
+            row["unfinished"] = json!(true);
+        }
+        state.sync_bots();
+    }
+
     /// One more bot here, idle, in `look`.
     pub fn add_bot(&self, id: &str, name: &str, look: Value) {
         let mut state = self.state();
