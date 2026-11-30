@@ -207,10 +207,6 @@ pub fn guests(all: &[Message], members: &[String], bots: &[(String, String)]) ->
     )
 }
 
-pub fn outgrew(size: usize, chat: &str) -> bool {
-    size > 30_000 && size > 2 * (chat.len() / 4)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,52 +329,6 @@ mod tests {
                 "{case}"
             );
         }
-        for case in vectors["seatRules"].as_array().unwrap() {
-            let denies =
-                serde_json::from_value::<Vec<crate::approval::Rule>>(case["denies"].clone())
-                    .unwrap();
-            assert_eq!(
-                json!(seat_rules(
-                    case["folder"].as_str().unwrap(),
-                    case["askFirst"].as_bool().unwrap(),
-                    &denies
-                )),
-                case["rules"],
-                "{case}"
-            );
-        }
-        for case in vectors["seatInstructions"].as_array().unwrap() {
-            let to_bot = |raw: &Value| {
-                let mut raw = raw.clone();
-                raw["memoryFile"] = json!(format!("{}/MEMORY.md", raw["folder"].as_str().unwrap()));
-                serde_json::from_value::<SeatBot>(raw).unwrap()
-            };
-            let bot = to_bot(&case["bot"]);
-            let others: Vec<_> = case["others"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(to_bot)
-                .collect();
-            let lead = case["lead"].as_str().and_then(|id| {
-                std::iter::once(&bot)
-                    .chain(&others)
-                    .find(|bot| bot.id == id)
-            });
-            let group = serde_json::from_value(case["group"].clone()).unwrap();
-            assert_eq!(
-                seat_instructions(
-                    &bot,
-                    &group,
-                    &others,
-                    lead,
-                    case["personality"].as_str(),
-                    case["identityNote"].as_str().unwrap()
-                ),
-                case["text"].as_str().unwrap(),
-                "{case}"
-            );
-        }
         for case in vectors["turnText"].as_array().unwrap() {
             let group: Group = serde_json::from_value(case["group"].clone()).unwrap();
             let all: Vec<Message> = serde_json::from_value(case["unheard"].clone()).unwrap();
@@ -426,18 +376,19 @@ mod tests {
                 case["chat"].as_str().unwrap()
             );
             assert_eq!(
-                seat_start_text(
+                start_text(
                     bot,
                     &group,
                     &all,
                     case["wrapUp"].as_bool().unwrap(),
                     name,
-                    case["named"].as_str()
+                    case["named"].as_str(),
+                    CHAT_BUDGET
                 ),
                 case["start"].as_str().unwrap()
             );
             assert_eq!(
-                guest_text(bot, &group, &all, case["asker"].as_str(), name),
+                guest_text(bot, &group, &all, case["asker"].as_str(), name, CHAT_BUDGET),
                 case["guest"].as_str().unwrap()
             );
         }
@@ -468,15 +419,6 @@ mod tests {
             assert_eq!(
                 json!({"text":found.text,"error":found.error,"steps":ids}),
                 json!({"text":case["text"],"error":case["error"],"steps":case["steps"]})
-            );
-        }
-        for case in vectors["outgrew"].as_array().unwrap() {
-            assert_eq!(
-                outgrew(
-                    case["size"].as_u64().unwrap() as usize,
-                    case["chat"].as_str().unwrap()
-                ),
-                case["outgrew"].as_bool().unwrap()
             );
         }
         for case in vectors["guests"].as_array().unwrap() {
@@ -624,6 +566,8 @@ pub fn turn_text(
 }
 
 pub const CHAT_BUDGET: usize = 160_000;
+/// How much of a group's chat a bot's own conversation is told at once.
+pub const TOLD_BUDGET: usize = 32_000;
 
 pub fn chat_text(
     bot: &str,
@@ -673,15 +617,16 @@ pub fn chat_text(
     header + &parts[first..].concat()
 }
 
-pub fn seat_start_text(
+pub fn start_text(
     bot: &str,
     group: &Group,
     all: &[Message],
     wrap_up: bool,
     name: impl Fn(Option<&str>) -> String,
     named: Option<&str>,
+    budget: usize,
 ) -> String {
-    let mut text = chat_text(bot, group, all, &name, CHAT_BUDGET);
+    let mut text = chat_text(bot, group, all, &name, budget);
     if let Some(named) = named.filter(|s| !s.is_empty()) {
         text += &format!("\n{named}\n");
     }
@@ -694,13 +639,14 @@ pub fn guest_text(
     all: &[Message],
     asker: Option<&str>,
     name: impl Fn(Option<&str>) -> String,
+    budget: usize,
 ) -> String {
     let who = asker.map_or_else(|| "the user".into(), |asker| name(Some(asker)));
     format!(
         "You're not in \"{}\", but {who} named you there with &{}, so you answer this once, as a guest.\n\n",
         group.name,
         name(Some(bot))
-    ) + &chat_text(bot, group, all, &name, CHAT_BUDGET)
+    ) + &chat_text(bot, group, all, &name, budget)
         + &format!(
             "\nYour turn, {}. Reply to the group, or just PASS if you have nothing to add.",
             name(Some(bot))
@@ -712,10 +658,10 @@ pub struct Said {
     pub text: String,
     pub error: Option<String>,
     pub steps: Vec<serde_json::Value>,
-    pub size: Option<usize>,
 }
 
-/// A seat's final words in each segment of a steered turn, not its asides.
+/// A bot's final words in each part of its turn (a message it read partway starts a part), not
+/// its asides.
 pub fn said(messages: &[serde_json::Value]) -> Said {
     let mut result = Said::default();
     let mut part = String::new();
@@ -768,7 +714,7 @@ pub fn said(messages: &[serde_json::Value]) -> Said {
     result
 }
 
-/// The latest step in a seat transcript, newest first. Tool output is not
+/// The latest step of a bot's turn, its rows newest first. Tool output is not
 /// part of the live activity line; the full step is kept with the final words.
 pub fn latest_activity(recent: &[serde_json::Value]) -> Option<serde_json::Value> {
     use serde_json::{Value, json};
@@ -823,125 +769,82 @@ pub fn latest_activity(recent: &[serde_json::Value]) -> Option<serde_json::Value
     None::<Value>
 }
 
-/// A bot's identity as its seat is told it.
-#[derive(Clone, Debug, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SeatBot {
-    pub id: String,
-    pub name: String,
-    pub job: String,
-    pub instructions: String,
-    pub folder: String,
-    pub memory_file: String,
-}
-
-pub fn seat_instructions(
-    bot: &SeatBot,
-    group: &Group,
-    others: &[SeatBot],
-    lead: Option<&SeatBot>,
-    personality: Option<&str>,
-    identity_note: &str,
-) -> String {
-    let who = others
+/// What a bot's own conversation is told for its turn in a group: where it is and how its answer
+/// goes back, then what was said (`said`, ending with its turn).
+pub fn told(me: &str, chat: &super::peer::Context, said: &str) -> String {
+    let others = chat
+        .members
         .iter()
-        .map(|bot| {
-            if bot.job.is_empty() {
-                bot.name.clone()
+        .filter(|member| member.id != me)
+        .map(|member| {
+            if member.job.is_empty() {
+                member.name.clone()
             } else {
-                format!("{} ({})", bot.name, bot.job)
+                format!("{} ({})", member.name, member.job)
             }
         })
-        .collect::<Vec<_>>()
-        .join(", ");
-    let job = if bot.job.is_empty() {
-        String::new()
+        .collect::<Vec<_>>();
+    let with = if others.is_empty() {
+        "the user".to_owned()
     } else {
-        format!(": {}", bot.job)
+        format!("the user, {}", others.join(", "))
     };
-    let personality = personality.map_or_else(String::new, |words| format!(" {words}"));
-    let instructions = bot.instructions.trim();
-    let instructions = if instructions.is_empty() {
-        String::new()
-    } else {
-        format!("\nYour job:\n{instructions}\n")
+    let lead = chat.members.first();
+    let leads = match lead {
+        Some(lead) if lead.id == me => " You lead it.".to_owned(),
+        Some(lead) => format!(" {} leads it.", lead.name),
+        None => String::new(),
     };
-    let who = if who.is_empty() { "just you" } else { &who };
-    let leads = lead.map_or_else(String::new, |lead| {
-        if lead.id == bot.id {
-            "You lead it.".into()
-        } else {
-            format!("{} leads it.", lead.name)
-        }
-    });
-    let purpose = group
+    let purpose = chat
         .purpose
         .as_deref()
-        .filter(|s| !s.is_empty())
-        .map_or_else(String::new, |purpose| {
-            format!(" The chat is for: {purpose}")
-        });
+        .filter(|purpose| !purpose.is_empty())
+        .map_or_else(String::new, |purpose| format!(" It's for: {purpose}"));
     let mut text = format!(
-        "You are {}, one of the user's bots in Kuvo Code{job}.{personality}{instructions}\nYour memory file is \"{}\": read it when what's asked is about your work.\n\nThis conversation is your seat in \"{}\", a group chat between the user and these bots: {who}, and you. {leads}{purpose}\n\n",
-        bot.name, bot.memory_file, group.name
+        "[Group chat \"{}\", with {with} and you.{leads}{purpose}]\n\n",
+        chat.name
     );
     text += concat!(
-        "Each message you get here holds what was said in the chat since you last spoke, and means it's your turn. Your reply is posted ",
-        "to the chat as your message, so write it to the group: a few sentences, plain and to the point, like a colleague in a team ",
-        "chat. Add something new: build on what others said instead of repeating it, disagree when you do, and ask someone directly ",
-        "with &Name (an ampersand, never @Name). Write to the user as \"you\". If you have nothing new to add, reply with just PASS.\n\n",
-        "Answer from what's in the chat and what you know; look things up (read and search files, search the web, read another conversation) only when what's asked needs it, and give small talk and quick questions a straight answer. There are no commands, subagents or messages to other agents here. ",
-        "Don't change files or start the work here: the chat is for talking it through. When something needs doing, say who should ",
-        "do it. Once the user says go, each of you gets your part in your own conversation, does it there with all your tools, and ",
-        "reports back here: don't send anyone the work yourself, and don't wait on it in the chat.\n\n"
+        "Your answer to this message is posted to the group as your message, so write it to the group: a few sentences, ",
+        "plain and to the point, like a colleague in a team chat. Add something new: build on what others said instead of ",
+        "repeating it, disagree when you do, and ask someone directly with &Name (an ampersand, never @Name). Write to the ",
+        "user as \"you\". If you have nothing new to add, answer with just PASS. Talk it through first: don't change files or ",
+        "start the work until the user says go. Then each of you gets its part as a message of its own, does it with all ",
+        "its tools, and reports back.\n\n"
     );
-    text += identity_note;
-    if lead.is_some_and(|lead| lead.id == bot.id) {
+    if lead.is_some_and(|lead| lead.id == me) {
         text += concat!(
-            "\n\nYou lead this chat. When the user brings something up, you go first: frame it in a line or two and say who should ",
+            "You lead this chat. When the user brings something up, you go first: frame it in a line or two and say who should ",
             "weigh in on what. Keep it moving and short. When you're asked to wrap up, sum up what was decided, what's still open ",
-            "and who does what."
+            "and who does what.\n\n"
         );
     }
-    text
+    text + said
 }
 
-pub fn seat_rules(
-    folder: &str,
-    ask_first: bool,
-    denies: &[crate::approval::Rule],
-) -> Vec<crate::approval::Rule> {
-    use crate::approval::Rule;
-    let mut rules: Vec<_> = [
-        "edit",
-        "write",
-        "patch",
-        "question",
-        "external_directory",
-        "shell",
-        "subagent",
-        "kuvo-browser_send_message",
-        "kuvo-browser_start_session",
-        "kuvo-browser_browser_save_pdf",
-        "kuvo-browser_browser_upload",
-        "kuvo-browser_schedule_wake_up",
-        "kuvo-browser_watch_for_change",
-        "kuvo-browser_set_job",
-        "kuvo-browser_sandbox_ask",
-    ]
-    .into_iter()
-    .map(|action| Rule::new(action, "*", "deny"))
-    .collect();
-    if ask_first {
-        rules.push(Rule::new("webfetch", "*", "deny"));
+/// What the card in a bot's conversation shows of what was said in its group: the latest messages,
+/// each with who said it.
+pub fn card(messages: &[Message], name: impl Fn(Option<&str>) -> String) -> String {
+    const MOST: usize = 4000;
+    let shown: Vec<_> = messages
+        .iter()
+        .filter(|message| message.kind != Kind::Note)
+        .rev()
+        .take(10)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .map(|message| format!("{}: {}", message_label(message, &name), message.text.trim()))
+        .collect();
+    let mut text = shown.join("\n\n");
+    if text.len() > MOST {
+        let mut start = text.len() - MOST;
+        while !text.is_char_boundary(start) {
+            start += 1;
+        }
+        text = format!("…{}", &text[start..]);
     }
-    rules.push(Rule::new(
-        "external_directory",
-        &format!("{}/*", folder.trim_end_matches('/')),
-        "allow",
-    ));
-    rules.extend(denies.iter().cloned());
-    rules
+    text
 }
 
 pub fn ampersands(text: &str, names: &[String]) -> String {

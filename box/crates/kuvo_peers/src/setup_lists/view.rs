@@ -387,8 +387,9 @@ impl View {
         // (The setup's values this release reads, so a computer keeps them from one that doesn't.)
         features.extend(SETUP_VALUES);
         features.push("box.atWork");
-        // (Edits held for a bot here are taken, its effort and its job's two fields too.)
-        features.extend(["bots.held", "bots.effort", "bots.job-fields", "groups.seats"]);
+        // (Edits held for a bot here are taken, its effort and its job's two fields too; its bots
+        // answer groups elsewhere, in their own conversations.)
+        features.extend(["bots.held", "bots.effort", "bots.job-fields", "groups.seats", "groups.own"]);
         // (A paired device's change for a record kept here, sent on by another computer with its
         // grant, is decided here once for its operation.)
         features.extend(["data.queued-device-authority", "data.scoped-forward"]);

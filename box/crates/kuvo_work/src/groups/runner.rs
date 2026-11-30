@@ -1,12 +1,13 @@
-//! Each chat owns its record and transcript in one task. A seat turn runs in
-//! another task, so the owner can take Stop, Undo or a new message meanwhile.
+//! Each chat owns its record and transcript in one task. A bot's turn, in its own
+//! conversation, runs in another task, so the owner can take Stop, Undo or a new message
+//! meanwhile.
 use super::{
     changes, clock,
     discussion::{Discussion, Next, Outcome},
     rules,
-    seat::{Port, Prepared},
     store::{Kept, Kind, Message, Status, Store, Turning},
     view::{self, Member, State},
+    voice::{Port, Progress, Told, Watch},
 };
 use crate::bots::job::stamp;
 use jiff::{Timestamp, tz::TimeZone};
@@ -76,12 +77,6 @@ pub enum Request {
 
 enum Command {
     Request(Request, Answer),
-    Prepared {
-        generation: u64,
-        prepared: Prepared,
-        prompt: String,
-        admit: oneshot::Sender<PreparedPrompt>,
-    },
     RemoteState {
         generation: u64,
         state: super::peer::State,
@@ -90,9 +85,9 @@ enum Command {
         generation: u64,
         result: io::Result<super::peer::Answer>,
     },
-    Activity {
+    Progress {
         generation: u64,
-        shown: Vec<Value>,
+        progress: Progress,
     },
     Started {
         generation: u64,
@@ -116,14 +111,7 @@ enum Command {
     },
 }
 
-struct PreparedPrompt {
-    text: String,
-    heard: Option<String>,
-}
-
 struct Remote {
-    key: kuvo_peers::directory::ComputerKey,
-    id: String,
     heard: Option<String>,
 }
 
@@ -134,9 +122,6 @@ struct Turn {
     wrap_up: bool,
     split: Option<String>,
     cancel: CancellationToken,
-    seat: Option<String>,
-    prompt: Option<String>,
-    fresh: bool,
     remote: Option<Remote>,
 }
 
@@ -145,7 +130,7 @@ struct Runner {
     store: Store,
     kept: Kept,
     state: State,
-    seats: Arc<dyn Port>,
+    voices: Arc<dyn Port>,
     commands: mpsc::WeakSender<Command>,
     snapshot: watch::Sender<Arc<Snapshot>>,
     discussion: Option<Discussion>,
@@ -179,14 +164,14 @@ fn conflict(message: &str) -> changes::Error {
     }
 }
 
-pub fn start(home: PathBuf, kept: Kept, seats: Arc<dyn Port>, zone: TimeZone) -> Chat {
-    start_notifying(home, kept, seats, zone, None, None, None)
+pub fn start(home: PathBuf, kept: Kept, voices: Arc<dyn Port>, zone: TimeZone) -> Chat {
+    start_notifying(home, kept, voices, zone, None, None, None)
 }
 
 pub fn start_notifying(
     home: PathBuf,
     mut kept: Kept,
-    seats: Arc<dyn Port>,
+    voices: Arc<dyn Port>,
     zone: TimeZone,
     changed: Option<watch::Sender<u64>>,
     notices: Option<crate::notices::Notices>,
@@ -201,7 +186,7 @@ pub fn start_notifying(
     }
     let (commands, read) = mpsc::channel(32);
     // On restart an interrupted discussion waits for Keep Going; if it has a
-    // durable turning marker the old seat's result is followed, not sent again.
+    // durable turning marker the bot's answer is followed, not asked again.
     let state = State {
         paused: kept.record.paused || kept.record.talking || kept.record.restore_review,
         ..State::default()
@@ -215,7 +200,7 @@ pub fn start_notifying(
         home,
         kept,
         state,
-        seats,
+        voices,
         commands: commands.downgrade(),
         snapshot,
         discussion: None,
@@ -262,13 +247,10 @@ impl Runner {
                             let _ = answer.send(reply);
                             if done { break; }
                         }
-                        Command::Prepared {generation,prepared,prompt,admit} => self.prepared(generation,prepared,prompt,admit),
                         Command::Started {generation,heard} => self.started(generation,heard),
                         Command::RemoteState {generation,state}=>self.remote_state(generation,state),
                         Command::RemoteFinished {generation,result}=>self.remote_finished(generation,result).await,
-                        Command::Activity {generation,shown} => if self.turn.as_ref().is_some_and(|turn|turn.generation==generation && !turn.cancel.is_cancelled()) {
-                            self.state.activity=shown;self.publish_activity();
-                        },
+                        Command::Progress {generation,progress} => self.progress(generation,progress),
                         Command::Finished {generation,result} => self.finished(generation,result).await,
                         Command::Held{task,ticket,bot,stopped}=>if self.working.get(&task).is_some_and(|(current,_)|*current==ticket){self.state.stopped.retain(|id|id!=&bot);if stopped{self.state.stopped.push(bot);}self.publish();},
                         Command::Report {wrap_up,task,ticket,result} => if self.working.get(&task).is_some_and(|(current,_)|*current==ticket){self.report(&wrap_up,&task,result)},
@@ -404,16 +386,17 @@ impl Runner {
             .collect()
     }
 
-    fn discard_seat(&self, bot: String, seat: String, box_key: Option<String>) {
+    /// A seat from before bots spoke in their own conversations, deleted where it lives.
+    fn retire_seat(&self, bot: String, seat: String, box_key: Option<String>) {
         let group = self.kept.record.group.id.clone();
         if let Some(key) = box_key.and_then(|key| kuvo_wire::keys::decode_exact(&key))
             && let Some(network) = &self.network
         {
             network.drop_seat(key, seat, bot, group);
         } else {
-            let seats = self.seats.clone();
+            let voices = self.voices.clone();
             tokio::spawn(async move {
-                let _ = seats.discard(&seat, &group, &bot).await;
+                let _ = voices.retire(&seat, &group, &bot).await;
             });
         }
     }
@@ -544,7 +527,7 @@ impl Runner {
                         .as_ref()
                         .and_then(|boxes| boxes.get(&bot))
                         .cloned();
-                    self.discard_seat(bot, seat, key);
+                    self.retire_seat(bot, seat, key);
                 }
                 self.publish();
                 self.next();
@@ -561,55 +544,9 @@ impl Runner {
                 }
                 let message =
                     Self::new_message(text, Kind::Message, None, named).map_err(unavailable)?;
-                self.append(message.clone()).map_err(unavailable)?;
-                // Only steer a turn that existed before this message. A new
-                // remote turn already receives it in the initial prompt.
-                let ongoing = self.turn.as_ref().map(|turn| turn.generation);
+                self.append(message).map_err(unavailable)?;
+                // A bot answering now hears it on its next turn.
                 self.begin(false);
-                if let Some(turn) = &self.turn
-                    && ongoing == Some(turn.generation)
-                    && !turn.cancel.is_cancelled()
-                    && turn.split.is_none()
-                    && !turn.wrap_up
-                    && let Some(remote) = &turn.remote
-                    && let Some(network) = &self.network
-                {
-                    let text = rules::turn_text(
-                        &turn.bot,
-                        &self.kept.record.group,
-                        std::slice::from_ref(&message),
-                        false,
-                        |id| self.name(id),
-                        message.named.as_deref(),
-                        None,
-                    );
-                    network.steer(remote.key, &remote.id, text, message.id.clone());
-                }
-                if let Some(turn) = &self.turn
-                    && ongoing == Some(turn.generation)
-                    && !turn.cancel.is_cancelled()
-                    && turn.remote.is_none()
-                    && turn.split.is_none()
-                    && !turn.wrap_up
-                    && let Some(seat) = turn.seat.clone()
-                {
-                    let sender = self.seats.clone();
-                    let text = rules::turn_text(
-                        &turn.bot,
-                        &self.kept.record.group,
-                        std::slice::from_ref(&message),
-                        false,
-                        |id| self.name(id),
-                        message.named.as_deref(),
-                        None,
-                    );
-                    let generation = turn.generation;
-                    if let Ok(id) = sender.message_id()
-                        && sender.prompt(&seat, &id, text).await.is_ok()
-                    {
-                        self.started(generation, Some(message.id.clone()));
-                    }
-                }
                 Ok(json!({}))
             }
             Request::Stop => {
@@ -667,7 +604,7 @@ impl Runner {
                     self.cancel_turn();
                 }
                 if let Some(seat) = seat {
-                    self.discard_seat(bot, seat, key);
+                    self.retire_seat(bot, seat, key);
                 }
                 self.publish();
                 self.next();
@@ -693,7 +630,7 @@ impl Runner {
                         .as_ref()
                         .and_then(|boxes| boxes.get(bot))
                         .cloned();
-                    self.discard_seat(bot.clone(), seat.clone(), key);
+                    self.retire_seat(bot.clone(), seat.clone(), key);
                 }
                 Ok(json!({}))
             }
@@ -755,6 +692,7 @@ impl Runner {
         }
         self.kept.record.turning = None;
         self.state.speaking = None;
+        self.state.busy = false;
         self.state.activity.clear();
     }
 
@@ -833,161 +771,28 @@ impl Runner {
         }
     }
 
-    fn launch(
-        &mut self,
-        bot: String,
-        guest: bool,
-        wrap_up: bool,
-        split: Option<String>,
-        _guest_of: Option<String>,
-    ) {
-        if crate::bots::here::BotHere::read(&self.home.join("bots"), &bot).is_none()
-            && let Some(network) = self.network.clone()
-            && let Some(peer) = network.bot(&bot)
-        {
-            if !peer.takes_seats {
-                if let Ok(note) = Self::new_message(
-                    format!(
-                        "{} is on {}, which needs an update to take part.",
-                        peer.name, peer.computer
-                    ),
-                    Kind::Note,
-                    None,
-                    None,
-                ) {
-                    let _ = self.append(note);
-                }
-                if let Some(discussion) = &mut self.discussion {
-                    discussion.answered(&bot, guest, Outcome::Absent);
-                }
-                self.next();
-                return;
-            }
-            self.launch_remote(peer, guest, wrap_up, split, _guest_of, network);
-            return;
+    /// The chat as a bot is told it: its name, purpose and who's in it, the lead first.
+    fn context(&self) -> super::peer::Context {
+        let group = &self.kept.record.group;
+        super::peer::Context {
+            id: group.id.clone(),
+            name: group.name.clone(),
+            purpose: group.purpose.clone(),
+            members: self.participants(),
         }
-        let Some(commands) = self.commands.upgrade() else {
-            return;
-        };
-        self.generation += 1;
-        let generation = self.generation;
-        let cancel = CancellationToken::new();
-        let turn = Turn {
-            generation,
-            bot: bot.clone(),
-            guest,
-            wrap_up,
-            split: split.clone(),
-            cancel: cancel.clone(),
-            seat: None,
-            prompt: None,
-            fresh: false,
-            remote: None,
-        };
-        let scratch = guest || split.is_some();
-        let group = self.kept.record.group.clone();
-        let previous = if group
-            .seat_boxes
-            .as_ref()
-            .is_some_and(|boxes| boxes.contains_key(&bot))
-        {
-            None
-        } else {
-            group.seats.get(&bot).cloned()
-        };
-        if !scratch
-            && previous.is_none()
-            && let Some(seat) = group.seats.get(&bot)
-            && let Some(key) = group.seat_boxes.as_ref().and_then(|boxes| boxes.get(&bot))
-        {
-            self.discard_seat(bot.clone(), seat.clone(), Some(key.clone()));
-        }
-        let participants = self.participants();
-        let seats = self.seats.clone();
-        self.state.speaking = Some(bot.clone());
-        self.turn = Some(turn);
-        self.publish();
-        tokio::spawn(async move {
-            let run = async {
-                let prepared = seats
-                    .prepare_group(&group, &bot, previous.as_deref(), scratch, &participants)
-                    .await?;
-                let seat = prepared.id.clone();
-                let prompt = seats.message_id()?;
-                let (admit, go) = oneshot::channel();
-                commands
-                    .send(Command::Prepared {
-                        generation,
-                        prepared: prepared.clone(),
-                        prompt: prompt.clone(),
-                        admit,
-                    })
-                    .await
-                    .map_err(|_| io::ErrorKind::Interrupted)?;
-                let admitted = tokio::select! {
-                    _ = cancel.cancelled() => Err(io::ErrorKind::Interrupted.into()),
-                    go = go => go.map_err(|_|io::Error::from(io::ErrorKind::Interrupted)),
-                };
-                let result = async {
-                    let admitted = admitted?;
-                    seats.prompt(&seat, &prompt, admitted.text).await?;
-                    commands
-                        .send(Command::Started {
-                            generation,
-                            heard: admitted.heard,
-                        })
-                        .await
-                        .map_err(|_| io::ErrorKind::Interrupted)?;
-                    {
-                        let events = commands.clone();
-                        seats
-                            .answer(
-                                &seat,
-                                &prompt,
-                                &cancel,
-                                Some(Arc::new(move |shown| {
-                                    let _ =
-                                        events.try_send(Command::Activity { generation, shown });
-                                })),
-                            )
-                            .await
-                    }
-                }
-                .await;
-                if scratch || (prepared.fresh && cancel.is_cancelled()) {
-                    let _ = seats.discard(&seat, &group.id, &bot).await;
-                }
-                result
-            }
-            .await;
-            let _ = commands
-                .send(Command::Finished {
-                    generation,
-                    result: run,
-                })
-                .await;
-        });
     }
 
-    fn launch_remote(
-        &mut self,
-        peer: super::peer::PeerBot,
+    /// What `bot` is told for its turn, ending with its turn, and what the card in its own
+    /// conversation shows. A bot whose own conversation hasn't heard this chat yet (or heard it
+    /// only in a seat from before) is told all of it that fits.
+    fn turn_words(
+        &self,
+        bot: &str,
         guest: bool,
         wrap_up: bool,
-        split: Option<String>,
-        guest_of: Option<String>,
-        network: super::peer::Network,
-    ) {
-        use super::peer::{Context, Kind as TurnKind, Turn as PeerTurn};
-        let Some(commands) = self.commands.upgrade() else {
-            return;
-        };
-        let Ok(id) = super::peer::turn_id() else {
-            return;
-        };
-        self.generation += 1;
-        let generation = self.generation;
-        let cancel = CancellationToken::new();
+        split: bool,
+        asker: Option<&str>,
+    ) -> (String, String) {
         let group = &self.kept.record.group;
         let all = &self.kept.messages;
         let names: std::collections::HashMap<_, _> = self
@@ -1006,51 +811,13 @@ impl Runner {
                 },
             )
         };
-        let scratch = guest || split.is_some();
-        let key = kuvo_wire::keys::encode(&peer.key);
-        let previous = if !scratch
-            && group
-                .seat_boxes
-                .as_ref()
-                .and_then(|boxes| boxes.get(&peer.id))
-                == Some(&key)
-        {
-            group.seats.get(&peer.id).cloned()
-        } else {
-            None
-        };
-        if !scratch
-            && previous.is_none()
-            && let Some(seat) = group.seats.get(&peer.id)
-        {
-            self.discard_seat(
-                peer.id.clone(),
-                seat.clone(),
-                group
-                    .seat_boxes
-                    .as_ref()
-                    .and_then(|boxes| boxes.get(&peer.id))
-                    .cloned(),
-            );
-        }
-        let full = rules::seat_start_text(
-            &peer.id,
-            group,
-            all,
-            wrap_up,
-            &name,
-            rules::named_blocks(all).as_deref(),
-        );
-        let (text, kind) = if guest {
-            let asker = guest_of
-                .as_deref()
-                .and_then(|id| all.iter().find(|message| message.id == id))
-                .and_then(|message| message.author.as_deref());
-            (
-                rules::guest_text(&peer.id, group, all, asker, &name),
-                TurnKind::Guest,
-            )
-        } else if split.is_some() {
+        let heard = group
+            .heard
+            .get(bot)
+            .filter(|_| !group.seats.contains_key(bot))
+            .and_then(|id| all.iter().position(|message| &message.id == id))
+            .map(|at| at + 1);
+        let text = if split {
             let members = group
                 .members
                 .iter()
@@ -1061,56 +828,223 @@ impl Runner {
                 .filter(|message| message.author.is_none() && message.kind == Kind::Message)
                 .map(|message| message.text.clone())
                 .collect::<Vec<_>>();
-            (
-                rules::chat_text(&peer.id, group, all, &name, rules::CHAT_BUDGET)
-                    + "\n"
-                    + &rules::split_text(&members, &said),
-                TurnKind::Split,
+            rules::chat_text(bot, group, all, &name, rules::TOLD_BUDGET)
+                + "\n"
+                + &rules::split_text(&members, &said)
+        } else if guest {
+            let asker = asker.or_else(|| {
+                all.iter()
+                    .rev()
+                    .find(|message| message.kind != Kind::Note)
+                    .and_then(|message| message.author.as_deref())
+            });
+            rules::guest_text(bot, group, all, asker, &name, rules::TOLD_BUDGET)
+        } else if let Some(start) = heard {
+            rules::turn_text(
+                bot,
+                group,
+                &all[start..],
+                wrap_up,
+                &name,
+                rules::named_blocks(&all[start..]).as_deref(),
+                Some(rules::TOLD_BUDGET),
             )
         } else {
-            let text = if previous.is_some() {
-                let start = group
-                    .heard
-                    .get(&peer.id)
-                    .and_then(|id| all.iter().position(|message| &message.id == id))
-                    .map_or(0, |at| at + 1);
-                rules::turn_text(
-                    &peer.id,
-                    group,
-                    &all[start..],
-                    wrap_up,
-                    &name,
-                    rules::named_blocks(&all[start..]).as_deref(),
-                    Some(rules::CHAT_BUDGET),
-                )
-            } else {
-                full.clone()
-            };
-            (
-                text,
-                if wrap_up {
-                    TurnKind::WrapUp
-                } else {
-                    TurnKind::Turn
-                },
+            rules::start_text(
+                bot,
+                group,
+                all,
+                wrap_up,
+                &name,
+                rules::named_blocks(all).as_deref(),
+                rules::TOLD_BUDGET,
             )
         };
-        let seen = all.last().map(|message| message.id.clone());
+        (text, rules::card(&all[heard.unwrap_or(0)..], &name))
+    }
+
+    /// The seat `bot` had in this chat from before bots spoke in their own conversations,
+    /// retired where it lives.
+    fn retire_old_seat(&mut self, bot: &str) {
+        let group = &mut self.kept.record.group;
+        let Some(seat) = group.seats.remove(bot) else {
+            return;
+        };
+        let key = group
+            .seat_boxes
+            .as_mut()
+            .and_then(|boxes| boxes.remove(bot));
+        if let Some(seats) = &mut group.agent_seats {
+            seats.retain(|id| id != &seat);
+        }
+        let _ = self.save();
+        self.retire_seat(bot.to_owned(), seat, key);
+    }
+
+    fn launch(
+        &mut self,
+        bot: String,
+        guest: bool,
+        wrap_up: bool,
+        split: Option<String>,
+        guest_of: Option<String>,
+    ) {
+        let here = crate::bots::here::BotHere::read(&self.home.join("bots"), &bot);
+        if here.is_none()
+            && let Some(network) = self.network.clone()
+            && let Some(peer) = network.bot(&bot)
+        {
+            if !peer.own_turns {
+                if let Ok(note) = Self::new_message(
+                    format!(
+                        "{} is on {}, which needs an update to take part.",
+                        peer.name, peer.computer
+                    ),
+                    Kind::Note,
+                    None,
+                    None,
+                ) {
+                    let _ = self.append(note);
+                }
+                if let Some(discussion) = &mut self.discussion {
+                    discussion.answered(&bot, guest, Outcome::Absent);
+                }
+                self.next();
+                return;
+            }
+            self.launch_remote(peer, guest, wrap_up, split, guest_of, network);
+            return;
+        }
+        let Some(commands) = self.commands.upgrade() else {
+            return;
+        };
+        self.generation += 1;
+        let generation = self.generation;
+        let cancel = CancellationToken::new();
+        let asker = guest_of.as_deref().and_then(|id| {
+            self.kept
+                .messages
+                .iter()
+                .find(|message| message.id == id)
+                .and_then(|message| message.author.clone())
+        });
+        let (said, card) =
+            self.turn_words(&bot, guest, wrap_up, split.is_some(), asker.as_deref());
+        let told = Told {
+            from: self.kept.record.group.name.clone(),
+            text: rules::told(&bot, &self.context(), &said),
+            card: Some(card),
+        };
+        let scratch = guest || split.is_some();
+        if !scratch {
+            self.retire_old_seat(&bot);
+        }
+        let prompt = self.voices.message_id();
+        if !scratch
+            && let (Ok(prompt), Some(here)) = (&prompt, &here)
+        {
+            self.kept.record.turning = Some(Turning {
+                bot: bot.clone(),
+                session: here.session.clone(),
+                agents: true,
+                prompt: prompt.clone(),
+                sent: Timestamp::now().as_millisecond() as u64,
+                wrap_up: wrap_up.then_some(true),
+            });
+            let _ = self.save();
+        }
+        let heard = (!scratch)
+            .then(|| self.kept.messages.last().map(|message| message.id.clone()))
+            .flatten();
+        self.turn = Some(Turn {
+            generation,
+            bot: bot.clone(),
+            guest,
+            wrap_up,
+            split,
+            cancel: cancel.clone(),
+            remote: None,
+        });
+        self.state.speaking = Some(bot.clone());
+        self.state.busy = false;
+        self.publish();
+        let voices = self.voices.clone();
+        tokio::spawn(async move {
+            let result = async {
+                let prompt = prompt?;
+                if cancel.is_cancelled() {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                voices.tell(&bot, &prompt, told).await?;
+                commands
+                    .send(Command::Started { generation, heard })
+                    .await
+                    .map_err(|_| io::ErrorKind::Interrupted)?;
+                let events = commands.clone();
+                let watch = Watch::new(move |progress| {
+                    let _ = events.try_send(Command::Progress {
+                        generation,
+                        progress,
+                    });
+                })
+                .with_activity();
+                voices.follow(&bot, &prompt, &cancel, Some(watch)).await
+            }
+            .await;
+            let _ = commands
+                .send(Command::Finished { generation, result })
+                .await;
+        });
+    }
+
+    fn launch_remote(
+        &mut self,
+        peer: super::peer::PeerBot,
+        guest: bool,
+        wrap_up: bool,
+        split: Option<String>,
+        guest_of: Option<String>,
+        network: super::peer::Network,
+    ) {
+        use super::peer::{Kind as TurnKind, Turn as PeerTurn};
+        let Some(commands) = self.commands.upgrade() else {
+            return;
+        };
+        let Ok(id) = super::peer::turn_id() else {
+            return;
+        };
+        self.generation += 1;
+        let generation = self.generation;
+        let cancel = CancellationToken::new();
+        let asker = guest_of.as_deref().and_then(|id| {
+            self.kept
+                .messages
+                .iter()
+                .find(|message| message.id == id)
+                .and_then(|message| message.author.clone())
+        });
+        let (text, card) =
+            self.turn_words(&peer.id, guest, wrap_up, split.is_some(), asker.as_deref());
+        let kind = if guest {
+            TurnKind::Guest
+        } else if split.is_some() {
+            TurnKind::Split
+        } else if wrap_up {
+            TurnKind::WrapUp
+        } else {
+            TurnKind::Turn
+        };
+        if !guest && split.is_none() {
+            self.retire_old_seat(&peer.id);
+        }
+        let heard = self.kept.messages.last().map(|message| message.id.clone());
         let turn = PeerTurn {
             id: id.clone(),
-            chat: Context {
-                id: group.id.clone(),
-                name: group.name.clone(),
-                purpose: group.purpose.clone(),
-                members: self.participants(),
-            },
+            chat: self.context(),
             bot: peer.id.clone(),
             kind,
-            seat: previous.clone(),
-            agents_seat: previous.as_ref().map(|_| true),
             text,
-            fresh: previous.is_some().then_some(full.clone()),
-            chat_size: Some(full.len()),
+            card: Some(card),
         };
         self.turn = Some(Turn {
             generation,
@@ -1119,16 +1053,10 @@ impl Runner {
             wrap_up,
             split,
             cancel: cancel.clone(),
-            seat: previous,
-            prompt: None,
-            fresh: false,
-            remote: Some(Remote {
-                key: peer.key,
-                id,
-                heard: seen,
-            }),
+            remote: Some(Remote { heard }),
         });
         self.state.speaking = Some(peer.id);
+        self.state.busy = false;
         self.publish();
         tokio::spawn(async move {
             let events = commands.clone();
@@ -1147,7 +1075,7 @@ impl Runner {
         use super::peer::State as PeerState;
         let Some(turn) = self
             .turn
-            .as_mut()
+            .as_ref()
             .filter(|turn| turn.generation == generation && !turn.cancel.is_cancelled())
         else {
             return;
@@ -1155,199 +1083,47 @@ impl Runner {
         let Some(remote) = &turn.remote else {
             return;
         };
-        let scratch = turn.guest || turn.split.is_some();
         match state {
-            PeerState::Seated { seat, agents, .. } if !scratch => {
-                turn.seat = Some(seat.clone());
-                let group = &mut self.kept.record.group;
-                group.seats.insert(turn.bot.clone(), seat.clone());
-                group
-                    .seat_boxes
-                    .get_or_insert_with(BTreeMap::new)
-                    .insert(turn.bot.clone(), kuvo_wire::keys::encode(&remote.key));
-                if agents {
-                    let seats = group.agent_seats.get_or_insert_with(Vec::new);
-                    if !seats.contains(&seat) {
-                        seats.push(seat);
-                    }
-                }
-                let _ = self.save();
-            }
-            PeerState::Started if !scratch => {
+            PeerState::Started if !turn.guest && turn.split.is_none() => {
                 let heard = remote.heard.clone();
                 self.started(generation, heard);
             }
-            PeerState::Steered { message } if !scratch => {
-                let bot = turn.bot.clone();
-                let group = &mut self.kept.record.group;
-                let at = self.kept.messages.iter().position(|m| m.id == message);
-                let before = group
-                    .heard
-                    .get(&bot)
-                    .and_then(|id| self.kept.messages.iter().position(|m| &m.id == id));
-                if at.is_some() && at > before {
-                    group.heard.insert(bot, message);
-                    let _ = self.save();
-                }
-            }
+            PeerState::Busy { busy } => self.progress(generation, Progress::Busy(busy)),
             PeerState::Activity { activity } => {
-                self.state.activity = activity;
-                self.publish_activity();
-                return;
+                self.progress(generation, Progress::Activity(activity))
             }
             _ => (),
         }
-        self.publish();
     }
 
     async fn remote_finished(&mut self, generation: u64, result: io::Result<super::peer::Answer>) {
-        if result
-            .as_ref()
-            .is_ok_and(|answer| answer.outgrown == Some(true))
-            && let Some(turn) = &self.turn
-            && turn.generation == generation
-        {
-            let group = &mut self.kept.record.group;
-            if let Some(old) = group.seats.remove(&turn.bot) {
-                if let Some(seats) = &mut group.agent_seats {
-                    seats.retain(|seat| seat != &old);
-                }
-            }
-            if let Some(boxes) = &mut group.seat_boxes {
-                boxes.remove(&turn.bot);
-            }
-            let _ = self.save();
-        }
-        if let Ok(answer) = &result {
-            if let Some(seat) = &answer.seat
-                && answer.ok
-            {
-                self.remote_state(
-                    generation,
-                    super::peer::State::Seated {
-                        seat: seat.clone(),
-                        agents: answer.agents.unwrap_or(true),
-                        replaced: answer.replaced.clone(),
-                    },
-                );
-                self.remote_state(generation, super::peer::State::Started);
-            }
+        if result.as_ref().is_ok_and(|answer| answer.ok) {
+            self.remote_state(generation, super::peer::State::Started);
         }
         self.finished(generation, result.and_then(super::peer::Answer::said))
             .await;
     }
 
-    fn prepared(
-        &mut self,
-        generation: u64,
-        prepared: Prepared,
-        prompt: String,
-        admit: oneshot::Sender<PreparedPrompt>,
-    ) {
-        let Some(turn) = self
+    /// How the turn under way is going, as its bot's conversation says.
+    fn progress(&mut self, generation: u64, progress: Progress) {
+        if !self
             .turn
-            .as_mut()
-            .filter(|turn| turn.generation == generation && !turn.cancel.is_cancelled())
-        else {
-            return;
-        };
-        turn.fresh = prepared.fresh;
-        turn.seat = Some(prepared.id.clone());
-        turn.prompt = Some(prompt.clone());
-        let (bot, guest, wrap_up, split) = (
-            turn.bot.clone(),
-            turn.guest,
-            turn.wrap_up,
-            turn.split.clone(),
-        );
-        let group = &mut self.kept.record.group;
-        if !guest && split.is_none() {
-            group.seats.insert(bot.clone(), prepared.id.clone());
-            if let Some(boxes) = &mut group.seat_boxes {
-                boxes.remove(&bot);
-            }
-            let agent_seats = group.agent_seats.get_or_insert_with(Vec::new);
-            if !agent_seats.contains(&prepared.id) {
-                agent_seats.push(prepared.id.clone());
-            }
-            self.kept.record.turning = Some(Turning {
-                bot: bot.clone(),
-                seat: prepared.id,
-                prompt,
-                sent: Timestamp::now().as_millisecond() as u64,
-                agents: true,
-                wrap_up: wrap_up.then_some(true),
-            });
-        }
-        if self.save().is_err() {
+            .as_ref()
+            .is_some_and(|turn| turn.generation == generation && !turn.cancel.is_cancelled())
+        {
             return;
         }
-        let group = &self.kept.record.group;
-        let all = &self.kept.messages;
-        let names: std::collections::HashMap<_, _> = self
-            .members()
-            .into_iter()
-            .map(|member| (member.id, member.name))
-            .collect();
-        let name = |author: Option<&str>| {
-            author.map_or_else(
-                || "User".into(),
-                |id| {
-                    names
-                        .get(id)
-                        .cloned()
-                        .unwrap_or_else(|| "A bot that left".into())
-                },
-            )
-        };
-        let heard = all.last().map(|message| message.id.clone());
-        let text = if split.is_some() {
-            let names = group
-                .members
-                .iter()
-                .map(|bot| self.name(Some(bot)))
-                .collect::<Vec<_>>();
-            let said = all
-                .iter()
-                .filter(|message| message.author.is_none() && message.kind == Kind::Message)
-                .map(|message| message.text.clone())
-                .collect::<Vec<_>>();
-            rules::chat_text(&bot, group, all, &name, rules::CHAT_BUDGET)
-                + "\n"
-                + &rules::split_text(&names, &said)
-        } else if guest {
-            let asker = all
-                .iter()
-                .rev()
-                .find(|message| message.kind != Kind::Note)
-                .and_then(|message| message.author.as_deref());
-            rules::guest_text(&bot, group, all, asker, name)
-        } else if prepared.fresh {
-            rules::seat_start_text(
-                &bot,
-                group,
-                all,
-                wrap_up,
-                name,
-                rules::named_blocks(all).as_deref(),
-            )
-        } else {
-            let start = group
-                .heard
-                .get(&bot)
-                .and_then(|id| all.iter().position(|message| &message.id == id))
-                .map_or(0, |at| at + 1);
-            rules::turn_text(
-                &bot,
-                group,
-                &all[start..],
-                wrap_up,
-                name,
-                rules::named_blocks(&all[start..]).as_deref(),
-                None,
-            )
-        };
-        let _ = admit.send(PreparedPrompt { text, heard });
+        match progress {
+            Progress::Busy(busy) if busy != self.state.busy => {
+                self.state.busy = busy;
+                self.publish_activity();
+            }
+            Progress::Activity(shown) => {
+                self.state.activity = shown;
+                self.publish_activity();
+            }
+            _ => (),
+        }
     }
 
     fn started(&mut self, generation: u64, heard: Option<String>) {
@@ -1392,42 +1168,7 @@ impl Runner {
         let Some(turn) = self.turn.take() else {
             return;
         };
-        if !turn.cancel.is_cancelled()
-            && turn.remote.is_none()
-            && !turn.guest
-            && turn.split.is_none()
-            && let Some(seat) = turn.seat.as_ref()
-            && let Some(size) = result.as_ref().ok().and_then(|answer| answer.size)
-        {
-            let text = rules::seat_start_text(
-                &turn.bot,
-                &self.kept.record.group,
-                &self.kept.messages,
-                turn.wrap_up,
-                |author| self.name(author),
-                None,
-            );
-            if self.seats.outgrown(seat, size, text.len()) {
-                let _ = self
-                    .seats
-                    .discard(seat, &self.kept.record.group.id, &turn.bot)
-                    .await;
-                self.kept.record.group.seats.remove(&turn.bot);
-                if let Some(seats) = &mut self.kept.record.group.agent_seats {
-                    seats.retain(|id| id != seat);
-                }
-            }
-        }
         if turn.cancel.is_cancelled() {
-            if turn.fresh
-                && let Some(seat) = &turn.seat
-                && self.kept.record.group.seats.get(&turn.bot) == Some(seat)
-            {
-                self.kept.record.group.seats.remove(&turn.bot);
-                if let Some(agent_seats) = &mut self.kept.record.group.agent_seats {
-                    agent_seats.retain(|id| id != seat);
-                }
-            }
             let _ = self.save();
             self.publish();
             self.next();
@@ -1435,6 +1176,7 @@ impl Runner {
         }
         self.kept.record.turning = None;
         self.state.speaking = None;
+        self.state.busy = false;
         self.state.activity.clear();
         let mut outcome = Outcome::Passed;
         match result {
@@ -1761,7 +1503,7 @@ impl Runner {
         }
         let (prompt, send) = match task.prompt {
             Some(prompt) => (prompt, false),
-            None => (self.seats.message_id()?, true),
+            None => (self.voices.message_id()?, true),
         };
         if send {
             if let Some(task) = self.task_mut(wrap_up, id) {
@@ -1777,8 +1519,8 @@ impl Runner {
         self.generation += 1;
         let ticket = self.generation;
         self.working.insert(id.to_owned(), (ticket, cancel.clone()));
-        let (seats, wrap_up, id, group) = (
-            self.seats.clone(),
+        let (voices, wrap_up, id, group) = (
+            self.voices.clone(),
             wrap_up.to_owned(),
             id.to_owned(),
             self.kept.record.group.name.clone(),
@@ -1786,21 +1528,28 @@ impl Runner {
         tokio::spawn(async move {
             let result = async {
                 if send {
-                    seats.give_work(&task.bot, &prompt, text, &group).await?;
+                    let told = Told {
+                        from: group,
+                        text,
+                        card: None,
+                    };
+                    voices.tell(&task.bot, &prompt, told).await?;
                 }
                 let bot = task.bot.clone();
                 let events = commands.clone();
                 let held_task = id.clone();
-                let held: super::seat::Held = Arc::new(move |stopped| {
-                    let _ = events.try_send(Command::Held {
-                        task: held_task.clone(),
-                        ticket,
-                        bot: bot.clone(),
-                        stopped,
-                    });
+                let held = Watch::new(move |progress| {
+                    if let Progress::Stopped(stopped) = progress {
+                        let _ = events.try_send(Command::Held {
+                            task: held_task.clone(),
+                            ticket,
+                            bot: bot.clone(),
+                            stopped,
+                        });
+                    }
                 });
-                seats
-                    .follow_work(&task.bot, &prompt, &cancel, Some(held))
+                voices
+                    .follow(&task.bot, &prompt, &cancel, Some(held))
                     .await
             }
             .await;
@@ -1918,10 +1667,19 @@ impl Runner {
         self.publish();
     }
 
+    /// The answer a bot was giving when Kuvo stopped, followed in its own conversation: never
+    /// asked again. A seat's turn from before bots spoke in their own conversations is let go.
     fn recover(&mut self) {
         let Some(turning) = self.kept.record.turning.clone() else {
             return;
         };
+        let current = crate::bots::here::BotHere::read(&self.home.join("bots"), &turning.bot)
+            .map(|bot| bot.session);
+        if current.as_deref() != Some(turning.session.as_str()) {
+            self.kept.record.turning = None;
+            let _ = self.save();
+            return;
+        }
         let Some(commands) = self.commands.upgrade() else {
             return;
         };
@@ -1936,36 +1694,22 @@ impl Runner {
             wrap_up: turning.wrap_up.unwrap_or(false),
             split: None,
             cancel: cancel.clone(),
-            seat: Some(turning.seat.clone()),
-            prompt: Some(turning.prompt.clone()),
-            fresh: false,
             remote: None,
         });
-        let seats = self.seats.clone();
-        let group = self.kept.record.group.id.clone();
+        let voices = self.voices.clone();
         self.publish();
         tokio::spawn(async move {
-            let result = if seats
-                .owns(&turning.seat, &group, &turning.bot)
-                .await
-                .unwrap_or(false)
-            {
-                {
-                    let events = commands.clone();
-                    seats
-                        .answer(
-                            &turning.seat,
-                            &turning.prompt,
-                            &cancel,
-                            Some(Arc::new(move |shown| {
-                                let _ = events.try_send(Command::Activity { generation, shown });
-                            })),
-                        )
-                        .await
-                }
-            } else {
-                Err(io::ErrorKind::Interrupted.into())
-            };
+            let events = commands.clone();
+            let watch = Watch::new(move |progress| {
+                let _ = events.try_send(Command::Progress {
+                    generation,
+                    progress,
+                });
+            })
+            .with_activity();
+            let result = voices
+                .follow(&turning.bot, &turning.prompt, &cancel, Some(watch))
+                .await;
             let _ = commands
                 .send(Command::Finished { generation, result })
                 .await;
@@ -1997,7 +1741,7 @@ impl Runner {
             .map_err(io::Error::other)?
             .as_second();
         let now = Timestamp::now().as_second();
-        if let Some(zone) = self.seats.zone() {
+        if let Some(zone) = self.voices.zone() {
             self.zone = zone;
         }
         if due > now {
@@ -2016,135 +1760,75 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::groups::store::Group;
     use kuvo_engine::AgentCall;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    /// Bots that answer in their own conversations: what each was told, and their answers.
     #[derive(Default)]
-    struct FixtureSeat {
+    struct FixtureVoices {
         ids: AtomicU64,
-        prompts: std::sync::Mutex<Vec<(String, String, String)>>,
+        told: std::sync::Mutex<Vec<(String, String, Told)>>,
+        retired: std::sync::Mutex<Vec<String>>,
         hold: bool,
+        busy_until: Option<Arc<tokio::sync::Notify>>,
     }
 
-    impl Port for FixtureSeat {
-        fn prepare<'a>(
-            &'a self,
-            _: &'a Group,
-            bot: &'a str,
-            previous: Option<&'a str>,
-            scratch: bool,
-        ) -> AgentCall<'a, Prepared> {
-            Box::pin(async move {
-                Ok(Prepared {
-                    id: previous.map(str::to_owned).unwrap_or_else(|| {
-                        format!("ses_{bot}{}", if scratch { "_scratch" } else { "" })
-                    }),
-                    fresh: previous.is_none(),
-                })
-            })
+    impl FixtureVoices {
+        fn told(&self) -> Vec<(String, String, Told)> {
+            self.told.lock().unwrap().clone()
         }
-        fn owns<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> AgentCall<'a, bool> {
-            Box::pin(async { Ok(true) })
+    }
+
+    impl Port for FixtureVoices {
+        fn remember<'a>(&'a self, _: &'a str, _: Option<String>) -> AgentCall<'a, ()> {
+            Box::pin(async { Ok(()) })
         }
         fn message_id(&self) -> io::Result<String> {
             Ok(format!("msg_{}", self.ids.fetch_add(1, Ordering::Relaxed)))
         }
-        fn prompt<'a>(&'a self, seat: &'a str, id: &'a str, text: String) -> AgentCall<'a, ()> {
+        fn tell<'a>(&'a self, bot: &'a str, prompt: &'a str, told: Told) -> AgentCall<'a, ()> {
             Box::pin(async move {
-                self.prompts
+                self.told
                     .lock()
                     .unwrap()
-                    .push((seat.into(), id.into(), text));
+                    .push((bot.into(), prompt.into(), told));
                 Ok(())
             })
         }
-        fn answer<'a>(
+        fn follow<'a>(
             &'a self,
-            seat: &'a str,
+            bot: &'a str,
             _: &'a str,
             cancel: &'a CancellationToken,
-            _activity: Option<super::super::seat::Activity>,
+            watch: Option<Watch>,
         ) -> AgentCall<'a, rules::Said> {
             Box::pin(async move {
+                if let (Some(until), Some(watch)) = (&self.busy_until, &watch) {
+                    watch.tell(Progress::Busy(true));
+                    until.notified().await;
+                    watch.tell(Progress::Busy(false));
+                }
                 if self.hold {
                     cancel.cancelled().await;
                 }
                 if cancel.is_cancelled() {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
-                let text = match seat {
-                    "ses_bot_a" => "We can do that.",
-                    "ses_bot_a_scratch" => "NONE",
-                    _ => "PASS",
-                };
+                let text = if bot == "bot_a" { "We can do that." } else { "PASS" };
                 Ok(rules::Said {
                     text: text.into(),
                     ..Default::default()
                 })
             })
         }
-        fn discard<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> AgentCall<'a, ()> {
-            Box::pin(async { Ok(()) })
+        fn retire<'a>(&'a self, seat: &'a str, _: &'a str, _: &'a str) -> AgentCall<'a, ()> {
+            Box::pin(async move {
+                self.retired.lock().unwrap().push(seat.into());
+                Ok(())
+            })
         }
     }
 
-    #[tokio::test]
-    async fn a_discussion_keeps_messages_and_seats_then_undoes_them() {
-        let home = tempfile::tempdir().unwrap();
-        for (id, name) in [("bot_a", "Ada"), ("bot_b", "Ben")] {
-            let folder = home.path().join("bots").join(id);
-            std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(
-                folder.join("bot.json"),
-                serde_json::to_vec(&json!({"kuvo":1,"id":id,"name":name})).unwrap(),
-            )
-            .unwrap();
-            std::fs::write(folder.join("session"), format!("ses_own_{id}")).unwrap();
-        }
-        let members = view::local_members(home.path());
-        let kept = changes::make(
-            &json!({"name":"Plan","members":["bot_a","bot_b"]}),
-            &members,
-            &TimeZone::UTC,
-            Timestamp::now().as_second(),
-        )
-        .unwrap();
-        let group = kept.record.group.id.clone();
-        let store = Store::new(home.path());
-        store.create(&kept).unwrap();
-        let seats = Arc::new(FixtureSeat::default());
-        let chat = start(home.path().to_owned(), kept, seats.clone(), TimeZone::UTC);
-        let mut changes = chat.changes();
-        chat.ask(Request::Send {
-            text: "/compact means ordinary words".into(),
-            named: None,
-        })
-        .await
-        .unwrap();
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            changes.wait_for(|snapshot| {
-                !snapshot.state.discussing && snapshot.kept.messages.len() == 2
-            }),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        let kept = store.read(&group).unwrap().unwrap();
-        assert_eq!(kept.messages[0].text, "/compact means ordinary words");
-        assert_eq!(kept.messages[1].text, "We can do that.");
-        assert_eq!(kept.record.group.seats.len(), 2);
-        assert_eq!(seats.prompts.lock().unwrap().len(), 3);
-        let id = kept.messages[0].id.clone();
-        assert_eq!(
-            chat.ask(Request::Undo(id)).await.unwrap()["text"],
-            "/compact means ordinary words"
-        );
-        assert!(store.read(&group).unwrap().unwrap().messages.is_empty());
-        chat.ask(Request::Delete).await.unwrap();
-        assert!(store.read(&group).unwrap().is_none());
-    }
     fn kept_fixture(home: &std::path::Path) -> Kept {
         for (id, name) in [("bot_a", "Ada"), ("bot_b", "Ben")] {
             let folder = home.join("bots").join(id);
@@ -2165,32 +1849,90 @@ mod tests {
         .unwrap()
     }
 
+    async fn settled(chat: &Chat, done: impl Fn(&Snapshot) -> bool) {
+        let mut changes = chat.changes();
+        let waited = tokio::time::timeout(
+            Duration::from_secs(5),
+            changes.wait_for(|snapshot| done(snapshot)),
+        )
+        .await;
+        if waited.is_err() {
+            let snapshot = chat.snapshot();
+            panic!(
+                "never settled: {:?} {:?} {:?}",
+                snapshot.state,
+                snapshot.kept.record,
+                snapshot.kept.messages.iter().map(|message| &message.text).collect::<Vec<_>>()
+            );
+        }
+    }
+
     #[tokio::test]
-    async fn steering_is_kept_before_stop_and_a_cancelled_seat_never_posts_words() {
+    async fn each_bot_is_told_in_its_own_conversation_and_its_answer_is_posted() {
+        let home = tempfile::tempdir().unwrap();
+        let kept = kept_fixture(home.path());
+        let group = kept.record.group.id.clone();
+        let store = Store::new(home.path());
+        store.create(&kept).unwrap();
+        let voices = Arc::new(FixtureVoices::default());
+        let chat = start(home.path().to_owned(), kept, voices.clone(), TimeZone::UTC);
+        chat.ask(Request::Send {
+            text: "/compact means ordinary words".into(),
+            named: None,
+        })
+        .await
+        .unwrap();
+        settled(&chat, |snapshot| {
+            !snapshot.state.discussing && snapshot.kept.messages.len() == 2
+        })
+        .await;
+        let kept = store.read(&group).unwrap().unwrap();
+        assert_eq!(kept.messages[0].text, "/compact means ordinary words");
+        assert_eq!(kept.messages[1].text, "We can do that.");
+        assert!(kept.record.group.seats.is_empty());
+        let told = voices.told();
+        let (bot, _, first) = &told[0];
+        assert_eq!(bot, "bot_a");
+        assert_eq!(first.from, "Plan");
+        assert!(first.text.starts_with("[Group chat \"Plan\", with the user, Ben and you. You lead it.]"), "{}", first.text);
+        assert!(first.text.contains("/compact means ordinary words"));
+        assert_eq!(first.card.as_deref(), Some("User: /compact means ordinary words"));
+        let (bot, _, second) = &told[1];
+        assert_eq!(bot, "bot_b");
+        assert!(second.text.contains("Ada leads it."));
+        let id = kept.messages[0].id.clone();
+        assert_eq!(
+            chat.ask(Request::Undo(id)).await.unwrap()["text"],
+            "/compact means ordinary words"
+        );
+        assert!(store.read(&group).unwrap().unwrap().messages.is_empty());
+        chat.ask(Request::Delete).await.unwrap();
+        assert!(store.read(&group).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_message_sent_while_a_bot_answers_waits_for_its_next_turn_and_a_stopped_turn_posts_nothing()
+     {
         let home = tempfile::tempdir().unwrap();
         let kept = kept_fixture(home.path());
         let id = kept.record.group.id.clone();
         let store = Store::new(home.path());
         store.create(&kept).unwrap();
-        let seats = Arc::new(FixtureSeat {
+        let voices = Arc::new(FixtureVoices {
             hold: true,
             ..Default::default()
         });
-        let chat = start(home.path().into(), kept, seats.clone(), TimeZone::UTC);
-        let mut following = chat.changes();
+        let chat = start(home.path().into(), kept, voices.clone(), TimeZone::UTC);
         chat.ask(Request::Send {
             text: "First question".into(),
             named: None,
         })
         .await
         .unwrap();
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            following.wait_for(|snapshot| snapshot.kept.record.group.heard.contains_key("bot_a")),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        settled(&chat, |snapshot| {
+            snapshot.kept.record.group.heard.contains_key("bot_a")
+        })
+        .await;
         chat.ask(Request::Send {
             text: "New direction".into(),
             named: None,
@@ -2198,8 +1940,8 @@ mod tests {
         .await
         .unwrap();
         let saved = store.read(&id).unwrap().unwrap();
-        assert_eq!(saved.record.group.heard["bot_a"], saved.messages[1].id);
-        assert_eq!(seats.prompts.lock().unwrap().len(), 2);
+        assert_eq!(saved.record.group.heard["bot_a"], saved.messages[0].id);
+        assert_eq!(voices.told().len(), 1);
         chat.ask(Request::Stop).await.unwrap();
         let final_chat = chat.snapshot();
         assert!(!final_chat.state.discussing);
@@ -2215,14 +1957,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_saved_turn_is_followed_on_restart_without_repeating_its_prompt() {
+    async fn a_busy_bot_shows_busy_until_it_has_the_message() {
+        let home = tempfile::tempdir().unwrap();
+        let kept = kept_fixture(home.path());
+        Store::new(home.path()).create(&kept).unwrap();
+        let until = Arc::new(tokio::sync::Notify::new());
+        let voices = Arc::new(FixtureVoices {
+            busy_until: Some(until.clone()),
+            ..Default::default()
+        });
+        let chat = start(home.path().into(), kept, voices, TimeZone::UTC);
+        chat.ask(Request::Send {
+            text: "Anyone free?".into(),
+            named: None,
+        })
+        .await
+        .unwrap();
+        settled(&chat, |snapshot| snapshot.state.busy).await;
+        let shown = view::chat(&chat.snapshot().kept, &[], &chat.snapshot().state, false).unwrap();
+        assert_eq!(shown["busy"], true);
+        assert_eq!(shown["speaking"], "bot_a");
+        until.notify_one();
+        // Ada answers once she has it; Ben, next, is busy in turn.
+        settled(&chat, |snapshot| {
+            snapshot.kept.messages.len() == 2
+                && snapshot.state.speaking.as_deref() == Some("bot_b")
+        })
+        .await;
+        assert_eq!(chat.snapshot().kept.messages[1].text, "We can do that.");
+        chat.ask(Request::Stop).await.unwrap();
+        chat.ask(Request::Delete).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_saved_turn_is_followed_on_restart_without_asking_again() {
         let home = tempfile::tempdir().unwrap();
         let mut kept = kept_fixture(home.path());
         let question = Runner::new_message("Question".into(), Kind::Message, None, None).unwrap();
-        kept.record
-            .group
-            .seats
-            .insert("bot_a".into(), "ses_bot_a".into());
         kept.record
             .group
             .heard
@@ -2231,7 +2002,7 @@ mod tests {
         kept.record.talking = true;
         kept.record.turning = Some(Turning {
             bot: "bot_a".into(),
-            seat: "ses_bot_a".into(),
+            session: "ses_own_bot_a".into(),
             agents: true,
             prompt: "msg_previous".into(),
             sent: 1,
@@ -2240,22 +2011,64 @@ mod tests {
         let store = Store::new(home.path());
         store.create(&kept).unwrap();
         let id = kept.record.group.id.clone();
-        let seats = Arc::new(FixtureSeat::default());
-        let chat = start(home.path().into(), kept, seats.clone(), TimeZone::UTC);
-        let mut following = chat.changes();
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            following.wait_for(|snapshot| {
-                snapshot.kept.messages.len() == 2 && snapshot.kept.record.turning.is_none()
-            }),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert!(seats.prompts.lock().unwrap().is_empty());
+        let voices = Arc::new(FixtureVoices::default());
+        let chat = start(home.path().into(), kept, voices.clone(), TimeZone::UTC);
+        settled(&chat, |snapshot| {
+            snapshot.kept.messages.len() == 2 && snapshot.kept.record.turning.is_none()
+        })
+        .await;
+        assert!(voices.told().is_empty());
         let saved = store.read(&id).unwrap().unwrap();
         assert_eq!(saved.messages[1].text, "We can do that.");
         assert!(saved.record.paused);
+        chat.ask(Request::Delete).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_bot_that_had_a_seat_is_told_the_whole_chat_in_its_own_conversation_and_the_seat_goes()
+     {
+        let home = tempfile::tempdir().unwrap();
+        let mut kept = kept_fixture(home.path());
+        let question = Runner::new_message("Question".into(), Kind::Message, None, None).unwrap();
+        let group = &mut kept.record.group;
+        group.seats.insert("bot_a".into(), "ses_seat_a".into());
+        group.agent_seats = Some(vec!["ses_seat_a".into()]);
+        group.heard.insert("bot_a".into(), question.id.clone());
+        kept.messages.push(question);
+        kept.record.talking = true;
+        kept.record.turning = Some(Turning {
+            bot: "bot_a".into(),
+            session: "ses_seat_a".into(),
+            agents: true,
+            prompt: "msg_in_the_seat".into(),
+            sent: 1,
+            wrap_up: None,
+        });
+        let store = Store::new(home.path());
+        store.create(&kept).unwrap();
+        let id = kept.record.group.id.clone();
+        let voices = Arc::new(FixtureVoices::default());
+        let chat = start(home.path().into(), kept, voices.clone(), TimeZone::UTC);
+        settled(&chat, |snapshot| snapshot.kept.record.turning.is_none()).await;
+        assert_eq!(chat.snapshot().kept.messages.len(), 1);
+        chat.ask(Request::Send {
+            text: "And now?".into(),
+            named: None,
+        })
+        .await
+        .unwrap();
+        settled(&chat, |snapshot| {
+            !snapshot.state.discussing && snapshot.kept.messages.len() >= 3
+        })
+        .await;
+        let (bot, _, told) = &voices.told()[0];
+        assert_eq!(bot, "bot_a");
+        assert!(told.text.contains("Everything said in \"Plan\" so far"), "{}", told.text);
+        assert!(told.text.contains("Question") && told.text.contains("And now?"));
+        assert_eq!(*voices.retired.lock().unwrap(), ["ses_seat_a"]);
+        let saved = store.read(&id).unwrap().unwrap();
+        assert!(saved.record.group.seats.is_empty());
+        assert_eq!(saved.record.group.agent_seats, Some(vec![]));
         chat.ask(Request::Delete).await.unwrap();
     }
 }

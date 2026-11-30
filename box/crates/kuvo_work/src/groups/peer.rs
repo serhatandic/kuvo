@@ -1,9 +1,9 @@
-//! A group lives on its owner, but another computer runs its own bot's seat.
-//! Only the turn's words and result cross the authenticated relay.
+//! A group lives on its owner, but a bot on another computer answers it in its own conversation
+//! there. Only the turn's words and result cross the authenticated relay.
 use super::{
     rules::Said,
-    seat::{Activity, Seats},
-    store::{Group, group_id},
+    store::group_id,
+    voice::{Progress, Told, Voices, Watch},
 };
 use crate::bots::here::bot_id;
 use kuvo_peers::{
@@ -31,8 +31,10 @@ const RETRY: Duration = Duration::from_secs(15);
 const AWAY: Duration = Duration::from_secs(45);
 const HEARTBEAT: Duration = Duration::from_secs(5);
 const ACTIVITY_EVERY: Duration = Duration::from_millis(1500);
+/// What a computer whose bots answer groups in their own conversations says it does.
+pub const OWN_TURNS: &str = "groups.own";
 
-/// A busy seat can change its activity more often than the host needs it.
+/// A busy bot can change its activity more often than the host needs it.
 /// Send the first change immediately, then keep only the newest pending one.
 #[derive(Default)]
 struct ActivityPace {
@@ -59,7 +61,6 @@ impl ActivityPace {
         Some(activity)
     }
 }
-const TOTAL: Duration = Duration::from_secs(660);
 const RESULT_KEPT: i64 = 15 * 60 * 1000;
 const TURN_KEPT: i64 = 24 * 60 * 60 * 1000;
 
@@ -73,6 +74,8 @@ pub struct PeerBot {
     pub computer: String,
     pub key: ComputerKey,
     pub takes_seats: bool,
+    /// Its bots answer groups in their own conversations: older computers made separate seats.
+    pub own_turns: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -91,30 +94,6 @@ pub struct Context {
     pub members: Vec<Participant>,
 }
 
-impl Context {
-    fn group(&self) -> Group {
-        Group {
-            id: self.id.clone(),
-            name: self.name.clone(),
-            purpose: self.purpose.clone(),
-            members: self
-                .members
-                .iter()
-                .map(|member| member.id.clone())
-                .collect(),
-            seats: BTreeMap::new(),
-            seat_boxes: None,
-            heard: BTreeMap::new(),
-            agent_seats: None,
-            created: String::new(),
-            viewed: None,
-            retracted: None,
-            meeting: None,
-            other: BTreeMap::new(),
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
@@ -123,12 +102,6 @@ pub enum Kind {
     Guest,
     Split,
 }
-impl Kind {
-    fn scratch(self) -> bool {
-        matches!(self, Self::Guest | Self::Split)
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Turn {
@@ -136,15 +109,10 @@ pub struct Turn {
     pub chat: Context,
     pub bot: String,
     pub kind: Kind,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub seat: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub agents_seat: Option<bool>,
     pub text: String,
+    /// What the card in the bot's conversation shows; an older owner sends none.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub fresh: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub chat_size: Option<usize>,
+    pub card: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "camelCase")]
@@ -152,18 +120,12 @@ pub enum State {
     Taken,
     Started,
     Working,
-    Anew,
-    Seated {
-        seat: String,
-        agents: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        replaced: Option<String>,
+    /// The bot's message waits behind what it's doing (true), or it has it now (false).
+    Busy {
+        busy: bool,
     },
     Activity {
         activity: Vec<Value>,
-    },
-    Steered {
-        message: String,
     },
 }
 
@@ -176,18 +138,6 @@ pub struct Answer {
     pub why: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub steps: Option<Vec<Value>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub seat: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub agents: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub replaced: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub outgrown: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub away: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub moving: Option<bool>,
 }
 
 impl Answer {
@@ -197,15 +147,9 @@ impl Answer {
             text: None,
             why: Some(why),
             steps: None,
-            seat: None,
-            agents: None,
-            replaced: None,
-            outgrown: None,
-            away: None,
-            moving: None,
         }
     }
-    fn success(said: Said, seat: Option<String>, replaced: Option<String>) -> Self {
+    fn success(said: Said) -> Self {
         if said.text.is_empty()
             && let Some(error) = said.error
         {
@@ -216,12 +160,6 @@ impl Answer {
             text: Some(said.text),
             why: None,
             steps: Some(said.steps),
-            seat,
-            agents: Some(true),
-            replaced,
-            outgrown: None,
-            away: None,
-            moving: None,
         }
     }
     pub fn said(self) -> io::Result<Said> {
@@ -234,7 +172,6 @@ impl Answer {
             text: self.text.unwrap_or_default(),
             steps: self.steps.unwrap_or_default(),
             error: None,
-            size: None,
         })
     }
 }
@@ -252,11 +189,6 @@ pub enum Mail {
     Result {
         id: String,
         result: Answer,
-    },
-    Steer {
-        id: String,
-        text: String,
-        message: String,
     },
     Stop {
         id: String,
@@ -281,6 +213,8 @@ pub enum Mail {
     Memory {
         memory: MemoryGiven,
     },
+    /// A seat an older owner made for its group's bot, from before bots spoke in their own
+    /// conversations: retired.
     Drop {
         seat: String,
         agents: bool,
@@ -366,15 +300,8 @@ fn fit_result(id: &str, mut result: Answer) -> Answer {
     }
     result
 }
-fn fit_turn(mut turn: Turn) -> Option<Turn> {
-    if wire_size(&Mail::Turn { turn: turn.clone() }) <= SEAT_LIMIT {
-        return Some(turn);
-    }
-    turn.fresh = None;
-    if wire_size(&Mail::Turn { turn: turn.clone() }) <= SEAT_LIMIT {
-        return Some(turn);
-    }
-    None
+fn fits(turn: &Turn) -> bool {
+    wire_size(&Mail::Turn { turn: turn.clone() }) <= SEAT_LIMIT
 }
 
 pub fn turn_id() -> io::Result<String> {
@@ -394,10 +321,8 @@ fn valid_turn_id(id: &str) -> bool {
 struct KeptTurn {
     host: String,
     at: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    seat: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    agents: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bot: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     prompt: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -430,10 +355,6 @@ struct Inbound {
     host: ComputerKey,
     cancel: CancellationToken,
     states: Vec<State>,
-    seat: Option<String>,
-    started: bool,
-    steered: HashSet<String>,
-    delayed: Vec<(String, String)>,
 }
 struct Outbound {
     host: ComputerKey,
@@ -441,7 +362,7 @@ struct Outbound {
 }
 struct Inner {
     home: PathBuf,
-    seats: Arc<Seats>,
+    voices: Arc<Voices>,
     peers: Reader,
     relay: RelayHandle,
     parts: Mutex<SeatParts>,
@@ -462,10 +383,10 @@ struct Inner {
 pub struct Network(Arc<Inner>);
 
 impl Network {
-    pub fn new(home: PathBuf, seats: Arc<Seats>, peers: Reader, relay: RelayHandle) -> Self {
+    pub fn new(home: PathBuf, voices: Arc<Voices>, peers: Reader, relay: RelayHandle) -> Self {
         let network = Self(Arc::new(Inner {
             home,
-            seats,
+            voices,
             peers,
             relay: relay.clone(),
             parts: Mutex::new(SeatParts::default()),
@@ -502,6 +423,7 @@ impl Network {
             .iter()
             .flat_map(|computer| {
                 let takes = view.advertises(&computer.key, "groups.seats");
+                let own = view.advertises(&computer.key, OWN_TURNS);
                 view.told_agents(&computer.key)
                     .into_iter()
                     .filter(|agent| agent.kind == AgentKind::Bot)
@@ -515,6 +437,7 @@ impl Network {
                             computer: computer.name.clone(),
                             key: computer.key,
                             takes_seats: takes,
+                            own_turns: own,
                         })
                     })
             })
@@ -614,7 +537,6 @@ impl Network {
             }
             Mail::Turn { turn } => self.take_turn(key, turn),
             Mail::Stop { id } => self.take_stop(key, &id),
-            Mail::Steer { id, text, message } => self.take_steer(key, &id, text, message),
             Mail::Work { work } => self.take_work(key, work, letter, false),
             Mail::Held { ref task, .. } | Mail::Report { ref task, .. } => {
                 let send = self.0.outgoing.lock().ok().and_then(|out| {
@@ -643,7 +565,7 @@ impl Network {
                 let network = self.clone();
                 if group_id(&chat) && bot_id(&bot) {
                     tokio::spawn(async move {
-                        let ok = network.0.seats.discard(&seat, &chat, &bot).await.is_ok();
+                        let ok = network.0.voices.retire(&seat, &chat, &bot).await.is_ok();
                         network.receipt(key, letter, ok).await;
                     });
                 }
@@ -652,7 +574,8 @@ impl Network {
     }
 
     /// The host's one outstanding turn. The same turn id is retried; a reply
-    /// from a different authenticated computer is never taken.
+    /// from a different authenticated computer is never taken. A bot busy with
+    /// something else answers when that ends: its computer's heartbeat keeps it.
     pub async fn turn(
         &self,
         host: ComputerKey,
@@ -669,67 +592,56 @@ impl Network {
         {
             return Err(io::Error::other("Its computer can’t be reached now."));
         }
+        if !fits(&turn) {
+            return Err(io::Error::other(
+                "The chat is too long to send to its computer.",
+            ));
+        }
         let id = turn.id.clone();
-        let first = fit_turn(turn.clone())
-            .ok_or_else(|| io::Error::other("The chat is too long to send to its computer."))?;
         let (answer, mut replies) = mpsc::channel(32);
         self.0
             .outgoing
             .lock()
             .map_err(|_| io::Error::other("Group turns unavailable"))?
             .insert(id.clone(), Outbound { host, answer });
-        let result=async{
-            let mut sent=first;
-            self.send(host,Mail::Turn{turn:sent.clone()}).await;
-            let total=tokio::time::sleep(TOTAL);tokio::pin!(total);
-            let mut heard=tokio::time::Instant::now();
-            let mut retry=tokio::time::interval(RETRY);retry.tick().await;
-            loop{
-                tokio::select!{
-                    _=cancel.cancelled()=>{self.say(host,Mail::Stop{id:id.clone()});return Err(io::ErrorKind::Interrupted.into());}
-                    _=&mut total=>{self.say(host,Mail::Stop{id:id.clone()});return Err(io::Error::other("Its computer took too long to answer."));}
-                    _=retry.tick()=>{
-                        if heard.elapsed()>=AWAY{
-                            if let Ok(mut away)=self.0.away.lock(){away.insert(host,now());}
-                            self.say(host,Mail::Stop{id:id.clone()});return Err(io::Error::other("Its computer can’t be reached now."));
-                        }
-                        self.send(host,Mail::Turn{turn:sent.clone()}).await;
+        let result = async {
+            self.send(host, Mail::Turn { turn: turn.clone() }).await;
+            let mut heard = tokio::time::Instant::now();
+            let mut retry = tokio::time::interval(RETRY);
+            retry.tick().await;
+            loop {
+                tokio::select! {
+                    _ = cancel.cancelled() => {
+                        self.say(host, Mail::Stop { id: id.clone() });
+                        return Err(io::ErrorKind::Interrupted.into());
                     }
-                    reply=replies.recv()=>{
-                        let Some(reply)=reply else{return Err(io::ErrorKind::BrokenPipe.into());};
-                        heard=tokio::time::Instant::now();
-                        match reply{
-                            Mail::State{state:State::Anew,..}=>{
-                                sent=fit_turn(turn.clone()).ok_or_else(||io::Error::other("The chat is too long to send to its computer."))?;
-                                self.send(host,Mail::Turn{turn:sent.clone()}).await;
-                            }
-                            Mail::State{state:next,..}=>{
-                                if matches!(next,State::Started){sent.fresh=None;}
-                                state(next);
-                            }
-                            Mail::Result{result,..}=>return Ok(result),
-                            _=>(),
+                    _ = retry.tick() => {
+                        if heard.elapsed() >= AWAY {
+                            if let Ok(mut away) = self.0.away.lock() { away.insert(host, now()); }
+                            self.say(host, Mail::Stop { id: id.clone() });
+                            return Err(io::Error::other("Its computer can’t be reached now."));
+                        }
+                        self.send(host, Mail::Turn { turn: turn.clone() }).await;
+                    }
+                    reply = replies.recv() => {
+                        let Some(reply) = reply else { return Err(io::ErrorKind::BrokenPipe.into()); };
+                        heard = tokio::time::Instant::now();
+                        match reply {
+                            Mail::State { state: next, .. } => state(next),
+                            Mail::Result { result, .. } => return Ok(result),
+                            _ => (),
                         }
                     }
                 }
             }
-        }.await;
+        }
+        .await;
         if let Ok(mut outgoing) = self.0.outgoing.lock() {
             outgoing.remove(&id);
         }
         result
     }
 
-    pub fn steer(&self, key: ComputerKey, id: &str, text: String, message: String) {
-        self.say(
-            key,
-            Mail::Steer {
-                id: id.into(),
-                text,
-                message,
-            },
-        );
-    }
     pub fn drop_seat(&self, key: ComputerKey, seat: String, bot: String, chat: String) {
         let _ = self.durable(
             key,
@@ -893,7 +805,7 @@ impl Network {
                     // admission and recording that the prompt was sent.
                     // Follow it if it is present; never invent a new prompt.
                     if let Some(prompt) = kept.prompt.as_deref()
-                        && network.0.seats.has_work_prompt(&work.bot, prompt).await?
+                        && network.0.voices.has_prompt(&work.bot, prompt).await?
                     {
                         kept.sent = Some(true);
                         send = false;
@@ -905,53 +817,47 @@ impl Network {
                 }
                 let prompt = match kept.prompt.clone() {
                     Some(prompt) => prompt,
-                    None => network.0.seats.message_id()?,
+                    None => network.0.voices.message_id()?,
                 };
                 kept.prompt = Some(prompt.clone());
                 network.change_work(|all| all.insert(id.clone(), kept.clone()))?;
                 network.receipt(key, letter, true).await;
                 if send {
-                    network
-                        .0
-                        .seats
-                        .give_work(&work.bot, &prompt, work.text, &work.chat)
-                        .await?;
+                    let told = Told {
+                        from: work.chat.clone(),
+                        text: work.text,
+                        card: None,
+                    };
+                    network.0.voices.tell(&work.bot, &prompt, told).await?;
                     kept.sent = Some(true);
                     network.change_work(|all| all.insert(id.clone(), kept.clone()))?;
                 }
                 let sender = network.clone();
-                let task = id.clone();
-                let wrap_up = work.wrap_up.clone();
-                let chat = work.chat.clone();
-                let held: super::seat::Held = Arc::new(move |stopped| {
-                    sender.say(
-                        key,
-                        Mail::Held {
+                let (task, wrap_up, chat) = (id.clone(), work.wrap_up.clone(), work.chat.clone());
+                let held = Watch::new(move |progress| {
+                    if let Progress::Stopped(stopped) = progress {
+                        let held = Mail::Held {
                             task: task.clone(),
                             wrap_up: wrap_up.clone(),
                             chat: chat.clone(),
                             stopped,
-                        },
-                    )
+                        };
+                        sender.say(key, held);
+                    }
                 });
                 network
                     .0
-                    .seats
-                    .follow_work(&work.bot, &prompt, &CancellationToken::new(), Some(held))
+                    .voices
+                    .follow(&work.bot, &prompt, &CancellationToken::new(), Some(held))
                     .await
             }
             .await;
             let answer = match result {
-                Ok(said) => Answer::success(
-                    Said {
-                        text: cut(said.text, REPORT_LIMIT),
-                        steps: vec![],
-                        error: said.error,
-                        size: None,
-                    },
-                    None,
-                    None,
-                ),
+                Ok(said) => Answer::success(Said {
+                    text: cut(said.text, REPORT_LIMIT),
+                    steps: vec![],
+                    error: said.error,
+                }),
                 Err(error) => Answer::failed(cut(error.to_string(), 2000)),
             };
             kept.done = Some(true);
@@ -1091,7 +997,7 @@ impl Network {
         let zone = settings.zone(None);
         let clock = super::memory::Clock::new(&zone, settings.locale.as_deref());
         let text = super::memory::remember(&bot, &refs, &names, &clock)?;
-        self.0.seats.remember(&memory.bot, text).await
+        self.0.voices.remember(&memory.bot, text).await
     }
     fn letter_file(&self, id: &str) -> PathBuf {
         self.0
@@ -1260,8 +1166,7 @@ impl Network {
                 let record = all.entry(id.into()).or_insert_with(|| KeptTurn {
                     host: kuvo_wire::keys::encode(&host),
                     at: now(),
-                    seat: None,
-                    agents: None,
+                    bot: None,
                     prompt: None,
                     sent: None,
                     result: None,
@@ -1271,14 +1176,6 @@ impl Network {
             },
             true,
         )
-    }
-    fn forget(&self, id: &str) {
-        let _ = self.with_journal(
-            |all| {
-                all.remove(id);
-            },
-            true,
-        );
     }
     fn with_journal<T>(
         &self,
@@ -1308,7 +1205,7 @@ impl Network {
                 .is_some_and(|ended| at.saturating_sub(ended) > RESULT_KEPT)
             {
                 record.result = None;
-                record.seat = None;
+                record.bot = None;
                 record.prompt = None;
                 record.sent = None;
             }
@@ -1357,10 +1254,6 @@ impl Network {
                     host,
                     cancel: cancel.clone(),
                     states: vec![State::Taken],
-                    seat: None,
-                    started: false,
-                    steered: HashSet::new(),
-                    delayed: vec![],
                 },
             );
         }
@@ -1464,6 +1357,8 @@ impl Network {
         );
     }
 
+    /// The turn told to the bot's own conversation here, once, and its answer followed: a
+    /// retried turn, or one asked again after a restart, follows the message already sent.
     async fn run_inbound(
         &self,
         host: ComputerKey,
@@ -1474,143 +1369,67 @@ impl Network {
         if cancel.is_cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        self.keep(&turn.id, host, |_| {})?;
-        let group = turn.chat.group();
-        let previous = prior
-            .as_ref()
-            .and_then(|record| record.seat.as_deref())
-            .or(turn.seat.as_deref());
-        let prepared = self
-            .0
-            .seats
-            .prepare_remote(
-                &group,
-                &turn.bot,
-                previous,
-                turn.kind.scratch(),
-                &turn.chat.members,
-            )
-            .await?;
-        let seat = prepared.id.clone();
-        if cancel.is_cancelled() {
-            if prepared.fresh || turn.kind.scratch() {
-                let _ = self.0.seats.discard(&seat, &group.id, &turn.bot).await;
-            }
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        let text = if prepared.fresh && turn.seat.is_some() {
-            let Some(text) = turn.fresh.clone() else {
-                self.0.seats.discard(&seat, &group.id, &turn.bot).await?;
-                self.forget(&turn.id);
-                self.state(host, &turn.id, State::Anew);
-                return Ok(None);
-            };
-            text
-        } else {
-            turn.text.clone()
-        };
+        let voices = &self.0.voices;
         let resume = prior
-            .as_ref()
-            .filter(|record| record.seat.as_deref() == Some(seat.as_str()))
-            .and_then(|record| record.prompt.clone());
-        let prompt = resume
-            .clone()
-            .map_or_else(|| self.0.seats.message_id(), Ok)?;
-        let replaced = turn.seat.as_ref().filter(|old| *old != &seat).cloned();
+            .filter(|record| record.bot.as_deref() == Some(turn.bot.as_str()))
+            .and_then(|record| record.prompt);
+        let prompt = resume.clone().map_or_else(|| voices.message_id(), Ok)?;
         self.keep(&turn.id, host, |record| {
-            record.seat = Some(seat.clone());
-            record.agents = Some(true);
+            record.bot = Some(turn.bot.clone());
             record.prompt = Some(prompt.clone());
             record.sent = Some(now());
         })?;
-        self.state(
-            host,
-            &turn.id,
-            State::Seated {
-                seat: seat.clone(),
-                agents: true,
-                replaced: replaced.clone(),
-            },
-        );
-        if resume.is_none() || !self.0.seats.has_prompt(&seat, &prompt).await? {
-            self.0.seats.prompt(&seat, &prompt, text).await?;
-        }
-        let delayed = {
-            let mut all = self
-                .0
-                .incoming
-                .lock()
-                .map_err(|_| io::Error::other("Group turn unavailable"))?;
-            let Some(run) = all.get_mut(&turn.id) else {
-                return Err(io::ErrorKind::Interrupted.into());
+        if resume.is_none() || !voices.has_prompt(&turn.bot, &prompt).await? {
+            let told = Told {
+                from: turn.chat.name.clone(),
+                text: super::rules::told(&turn.bot, &turn.chat, &turn.text),
+                card: Some(turn.card.clone().unwrap_or_else(|| turn.text.clone())),
             };
-            run.seat = Some(seat.clone());
-            run.started = true;
-            std::mem::take(&mut run.delayed)
-        };
-        self.state(host, &turn.id, State::Started);
-        for (text, message) in delayed {
-            self.steer_inbound(host, &turn.id, &seat, text, message)
-                .await;
+            voices.tell(&turn.bot, &prompt, told).await?;
         }
+        self.state(host, &turn.id, State::Started);
         let events = self.clone();
         let id = turn.id.clone();
         let pace = Arc::new(Mutex::new(ActivityPace::default()));
         let wake = Arc::new(tokio::sync::Notify::new());
         let (pending, changed) = (pace.clone(), wake.clone());
-        let activity: Activity = Arc::new(move |activity| {
-            let ready = pending
-                .lock()
-                .ok()
-                .and_then(|mut pace| pace.offer(activity, tokio::time::Instant::now()));
-            if let Some(activity) = ready {
-                events.state(host, &id, State::Activity { activity });
-            } else {
-                changed.notify_one();
+        let watch = Watch::new(move |progress| match progress {
+            Progress::Busy(busy) => events.state(host, &id, State::Busy { busy }),
+            Progress::Activity(activity) => {
+                let ready = pending
+                    .lock()
+                    .ok()
+                    .and_then(|mut pace| pace.offer(activity, tokio::time::Instant::now()));
+                if let Some(activity) = ready {
+                    events.state(host, &id, State::Activity { activity });
+                } else {
+                    changed.notify_one();
+                }
             }
-        });
-        let follow = self.0.seats.answer(&seat, &prompt, &cancel, Some(activity));
+            Progress::Stopped(_) => (),
+        })
+        .with_activity();
+        let follow = voices.follow(&turn.bot, &prompt, &cancel, Some(watch));
         tokio::pin!(follow);
         let mut heartbeat = tokio::time::interval(HEARTBEAT);
         let said = loop {
             let due = pace.lock().ok().and_then(|pace| pace.due());
             tokio::select! {
-                result=&mut follow=>break result,
-                _=heartbeat.tick()=>self.state(host,&turn.id,State::Working),
-                _=wake.notified()=>(),
-                _=async {
-                    if let Some(due)=due { tokio::time::sleep_until(due).await; }
+                result = &mut follow => break result,
+                _ = heartbeat.tick() => self.state(host, &turn.id, State::Working),
+                _ = wake.notified() => (),
+                _ = async {
+                    if let Some(due) = due { tokio::time::sleep_until(due).await; }
                     else { std::future::pending::<()>().await; }
-                }=>{
-                    let ready=pace.lock().ok().and_then(|mut pace|pace.take(tokio::time::Instant::now()));
-                    if let Some(activity)=ready {
-                        self.state(host,&turn.id,State::Activity { activity });
+                } => {
+                    let ready = pace.lock().ok().and_then(|mut pace| pace.take(tokio::time::Instant::now()));
+                    if let Some(activity) = ready {
+                        self.state(host, &turn.id, State::Activity { activity });
                     }
                 }
             }
         };
-        if turn.kind.scratch() {
-            let _ = self.0.seats.discard(&seat, &group.id, &turn.bot).await;
-        }
-        let said = said?;
-        let outgrown = !turn.kind.scratch()
-            && said.size.is_some_and(|size| {
-                self.0
-                    .seats
-                    .outgrown(&seat, size, turn.chat_size.unwrap_or(0))
-            });
-        if outgrown {
-            let _ = self.0.seats.discard(&seat, &group.id, &turn.bot).await;
-        }
-        let mut answer = Answer::success(
-            said,
-            (!turn.kind.scratch() && !outgrown).then_some(seat.clone()),
-            replaced,
-        );
-        if outgrown {
-            answer.outgrown = Some(true);
-        }
-        Ok(Some(answer))
+        Ok(Some(Answer::success(said?)))
     }
     fn take_stop(&self, host: ComputerKey, id: &str) {
         if !valid_turn_id(id) {
@@ -1630,8 +1449,8 @@ impl Network {
             if let Some(record) = network.kept(&id).filter(|record| {
                 record.host == kuvo_wire::keys::encode(&host) && record.ended.is_none()
             }) {
-                if let Some(seat) = record.seat {
-                    let _ = network.0.seats.stop(&seat).await;
+                if let (Some(bot), Some(prompt)) = (&record.bot, &record.prompt) {
+                    let _ = network.0.voices.stop(bot, prompt).await;
                 }
                 let _ = network.keep(&id, host, |record| {
                     record.ended = Some(now());
@@ -1640,46 +1459,6 @@ impl Network {
             }
         });
     }
-    fn take_steer(&self, host: ComputerKey, id: &str, text: String, message: String) {
-        let seat = {
-            let Ok(mut all) = self.0.incoming.lock() else {
-                return;
-            };
-            let Some(run) = all.get_mut(id) else {
-                return;
-            };
-            if run.host != host || run.cancel.is_cancelled() || !run.steered.insert(message.clone())
-            {
-                return;
-            }
-            if !run.started {
-                run.delayed.push((text, message));
-                return;
-            }
-            run.seat.clone()
-        };
-        if let Some(seat) = seat {
-            let network = self.clone();
-            let id = id.to_owned();
-            tokio::spawn(async move {
-                network.steer_inbound(host, &id, &seat, text, message).await;
-            });
-        }
-    }
-    async fn steer_inbound(
-        &self,
-        host: ComputerKey,
-        id: &str,
-        seat: &str,
-        text: String,
-        message: String,
-    ) {
-        if let Ok(prompt) = self.0.seats.message_id()
-            && self.0.seats.prompt(seat, &prompt, text).await.is_ok()
-        {
-            self.state(host, id, State::Steered { message });
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1687,7 +1466,7 @@ mod activity_tests {
     use super::*;
 
     #[test]
-    fn a_busy_seat_sends_the_latest_activity_at_most_every_1500_ms() {
+    fn a_busy_bot_sends_the_latest_activity_at_most_every_1500_ms() {
         let mut pace = ActivityPace::default();
         let now = tokio::time::Instant::now();
         let one = vec![json!({"kind":"thinking","text":"one"})];

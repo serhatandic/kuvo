@@ -690,14 +690,14 @@ pub async fn run(
         });
     }));
     if let Some(source) = engine.agent_source() {
-        let seats = Arc::new(kuvo_work::groups::seat::Seats::new(
+        let voices = Arc::new(kuvo_work::groups::voice::Voices::new(
             home.to_owned(), engine.clone(), source, bots.clone(), kind == ComputerKind::Mac,
         ));
         let network = peers.relay_handle().map(|relay| kuvo_work::groups::peer::Network::new(
-            home.to_owned(), seats.clone(), peers.reader(), relay,
+            home.to_owned(), voices.clone(), peers.reader(), relay,
         ));
         let groups = kuvo_work::groups::service::Groups::open(
-            home, seats, bots.clone(), peers.reader(), work.notices.clone(), network,
+            home, voices, bots.clone(), peers.reader(), work.notices.clone(), network,
         );
         peers.bind_group_moves(Arc::new(groups.clone()));
         kuvo_work::groups::routes::register(&mut routes, groups);
