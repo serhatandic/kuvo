@@ -28,7 +28,7 @@ use crate::{
     rpc::{Failure, RpcError},
     runtime::AdapterCall,
     session::{
-        ActiveTurn, Answer, Decision, Delivery, EventEnvelope, Field, FieldKind, FormOption, Limit,
+        ActiveTurn, Answer, AskSink, Decision, Delivery, EventEnvelope, Field, FieldKind, FormOption, Limit,
         Outcome, OwnTurns, PermissionAsk, PermissionMode, Preflight, Prompt, PromptFile,
         QuestionAsk, SessionContext, Thread, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult,
         TurnSink, VendorState,
@@ -135,6 +135,7 @@ impl Conversation {
                 busy,
                 handed: handed.clone(),
                 active: None,
+                last_rules: None,
                 records,
                 own: None,
                 tasks: Vec::new(),
@@ -399,6 +400,8 @@ struct Actor {
     busy: Arc<AtomicBool>,
     handed: Arc<Plain<Vec<Arc<dyn TurnSink>>>>,
     active: Option<Active>,
+    /// The last turn's rules, for the files it reads or writes through Kuvo between turns.
+    last_rules: Option<Arc<dyn AskSink>>,
     records: Option<super::records::Records>,
     own: Option<Own>,
     /// What it keeps going in the background, with when each started and its order.
@@ -826,6 +829,7 @@ impl Actor {
     }
 
     async fn start(&mut self, input: TurnInput, sink: Arc<dyn TurnSink>) -> io::Result<()> {
+        self.last_rules = sink.after_turn();
         match &input.kind {
             TurnKind::Recover { note } => {
                 return self
@@ -1763,9 +1767,14 @@ impl Actor {
     }
 
     /// A file the agent reads or writes through Kuvo: as your rules say, asking when they ask.
+    /// Between turns it goes by the last turn's rules, with no one to ask (what they'd ask about
+    /// is refused); with no turn here yet, there are no rules to go by, and it's refused.
     fn file(&mut self, process: Arc<Process>, id: Value, method: String, params: Value) {
         let path = self.directory.join(params["path"].as_str().unwrap_or(""));
-        let sink = self.active.as_ref().map(|active| active.sink.clone());
+        let rules: Option<Arc<dyn AskSink>> = match &self.active {
+            Some(active) => Some(active.sink.clone()),
+            None => self.last_rules.clone(),
+        };
         self.asks.spawn(async move {
             let not_allowed = || RpcError::new(-32000, "Kuvo Code's settings don't allow this (Settings › Permissions, or this session's rules).");
             let resources = vec![path.to_string_lossy().into_owned()];
@@ -1783,21 +1792,26 @@ impl Actor {
             };
             let mut after = After::default();
             let answer = if method == "fs/write_text_file" {
-                match &sink {
-                    Some(sink) if matches!(sink.preflight(ask("edit"), false).await, Ok(Preflight::Deny)) => Err(not_allowed()),
-                    _ => write_file(&path, params["content"].as_str().unwrap_or("")).await.map(|()| json!({})).map_err(|error| RpcError::new(-32000, error.to_string())),
+                // (It asked before writing, as an edit: what your rules refuse still doesn't happen.)
+                let refused = match &rules {
+                    None => true,
+                    Some(rules) => matches!(rules.preflight(ask("edit"), false).await, Ok(Preflight::Deny) | Err(_)),
+                };
+                if refused {
+                    Err(not_allowed())
+                } else {
+                    write_file(&path, params["content"].as_str().unwrap_or("")).await.map(|()| json!({})).map_err(|error| RpcError::new(-32000, error.to_string()))
                 }
             } else {
-                let allowed = match &sink {
-                    // (Between turns: nothing to ask in.)
-                    None => Ok(()),
+                let allowed = match &rules {
+                    None => Err(not_allowed()),
                     Some(sink) => match sink.preflight(ask("read"), false).await {
-                        Ok(Preflight::Deny) => Err(not_allowed()),
+                        Ok(Preflight::NoOverride) => Ok(()),
+                        Ok(Preflight::Deny) | Err(_) => Err(not_allowed()),
                         Ok(Preflight::Ask) => match sink.permission(ask("read")).await {
                             Ok(Decision::Reject) | Err(_) => Err(RpcError::new(-32000, "Declined.")),
                             Ok(_) => Ok(()),
                         },
-                        _ => Ok(()),
                     },
                 };
                 match allowed {
