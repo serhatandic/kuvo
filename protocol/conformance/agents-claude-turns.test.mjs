@@ -1226,9 +1226,13 @@ describe("Claude Code's background commands", { skip }, () => {
     };
     // At work, as its row says, while the command runs...
     await until(async () => (await read("kuvo/sessions/list")).sessions?.[id]?.running === true, "Its row never said it was at work.");
-    // ...but its turn is over: where it is says nothing runs, and neither do the agents.
+    // ...but its turn is over: where it is comes to say nothing runs (once the list has taken in
+    // the turn's end), and neither do the agents.
     try {
-      assertMatch(await read(`kuvo/sessions/${id}/location`), { place: "agents", running: false });
+      let where;
+      await until(async () => (where = await read(`kuvo/sessions/${id}/location`)).running === false,
+        () => `Where it is still said its turn ran: ${JSON.stringify(where)}`);
+      assert.equal(where.place, "agents");
       assert.equal((await read("kuvo/agents/api/session/active")).data[id], undefined);
     } finally {
       box.claude.go("preview-ends");

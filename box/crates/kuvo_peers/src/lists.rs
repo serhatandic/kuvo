@@ -1116,3 +1116,23 @@ fn peer_projects(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::LocalSession;
+
+    fn row(more: serde_json::Value) -> LocalSession {
+        let mut row = serde_json::json!({ "facts": { "kind": "project", "directory": "/work", "created": 1, "updated": 2, "running": true }, "place": "bridge" });
+        row.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        serde_json::from_value(row).unwrap()
+    }
+
+    /// At work while only a command it left runs, its turn over: where it is says no turn runs
+    /// (#5087); a list an earlier Kuvo kept, which doesn't say, goes by its being at work.
+    #[test]
+    fn a_turn_runs_as_the_list_says_beside_its_facts() {
+        assert!(!row(serde_json::json!({ "turn": false })).turn_runs());
+        assert!(row(serde_json::json!({ "turn": true })).turn_runs());
+        assert!(row(serde_json::json!({})).turn_runs());
+    }
+}
