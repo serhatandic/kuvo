@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A message to a bot or session on one of your computers goes at once while another of your computers is asleep or slow: it no longer waits behind a message for that one. Taking back or editing a message just as it goes to another computer now does what it says: before, the message could still reach the agent as first written.
 - A message you send to a bot or session on another of your computers goes as soon as that computer is back after a moment out of reach, instead of seconds later, and no longer holds up your messages to your other computers meanwhile.
 - A question a session asks its bot wakes the bot, also after the bot stopped that session once and set it going again: it no longer waits unseen until the bot looks.
 - Updating a computer to the new Kuvo keeps it reachable: the copy kept for going back is made while it still runs, leaves out temporary files and caches, and the computer is unreachable only while the last changes are copied. Without room on its disk, the update says how much to free and waits; if the copy fails, the computer goes on as it was.

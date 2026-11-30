@@ -376,6 +376,8 @@ async fn claim(
             delivery_mode: None,
             submission: Some(&handle.text),
             request: typed::DraftRequest::Durable,
+            // (Its claim says which computer it came through.)
+            from: None,
         },
     )
     .await;
