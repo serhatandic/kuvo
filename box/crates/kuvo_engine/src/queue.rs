@@ -1513,7 +1513,8 @@ fn not_waiting() -> Refusal {
     )
 }
 
-fn follow_files(home: &Path) -> kuvo_os::watch::FileSet {
+/// The files whose change changes what a conversation's queue here shows.
+pub(crate) fn follow_files(home: &Path) -> kuvo_os::watch::FileSet {
     let run = home.join("run");
     let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
     files.set_targets(vec![run.join("queues.json"), run.join("fleet-engine-hold.json"),

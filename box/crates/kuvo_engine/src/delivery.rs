@@ -1860,10 +1860,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
             let mut reach = (target.owner != "here").then(|| here.ownership.as_ref().and_then(|authority| authority.changes())).flatten();
             let mut queue_changes = here.queues.changes();
             let mut states = here.states();
-            let mut queue_files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
-            let run = here.home.join("run");
-            queue_files.set_targets(vec![run.join("queues.json"), run.join("fleet-engine-hold.json"),
-                here.home.join("wakes/timezone"), here.home.join("box/time-zone.json")], vec![(run.join("waiting"), false)]);
+            let mut queue_files = queue::follow_files(&here.home);
             // Another computer's conversation: its own queue too, while this follow lasts.
             let following = call.cancel.child_token();
             let mut owner = (target.owner != "here").then(|| owner_queue::follow(call.dispatcher(), call.request.caller.clone(), &target.owner, &session, following.clone()));
