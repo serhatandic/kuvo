@@ -207,7 +207,6 @@ pub async fn run(
     let engine = engine
         .with_session_ownership(Arc::new(super::session_ownership::OwnerPort(
             owners.clone(),
-            peers.reach_again(),
         )))
         .with_model_stars(Arc::new(super::model_stars::SetupStars(setup.handle())))
         .with_peer_waiting(waiting_source)

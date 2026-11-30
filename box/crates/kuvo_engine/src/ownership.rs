@@ -192,9 +192,6 @@ pub trait SessionOwnership: Send + Sync {
     }
     fn current_pairing(&self, key: &ComputerKey, pairing: &str) -> DeviceAccess;
     fn request(&self, target: ComputerKey, request: OwnedRequest, wait: Duration) -> PeerReply<'_>;
-    /// Asks a computer taken for away to answer, without waiting: its answer, if it's there, says
-    /// so, as a reach change. A small mail; nothing waiting for it is sent meanwhile.
-    fn reach_again(&self, _computer: ComputerKey) {}
 }
 
 impl crate::Engine {

@@ -13,7 +13,7 @@ use kuvo_peers::ownership::{
 use kuvo_server::Refusal;
 use serde_json::json;
 
-pub(crate) struct OwnerPort(pub Handle, pub kuvo_peers::setup_lists::ReachAgain);
+pub(crate) struct OwnerPort(pub Handle);
 
 fn refusal(error: Error) -> Refusal {
     let status = match error {
@@ -69,10 +69,6 @@ impl SessionOwnership for OwnerPort {
             PairingState::Revoked => DeviceAccess::Revoked,
             PairingState::Checking => DeviceAccess::Checking,
         }
-    }
-
-    fn reach_again(&self, computer: ComputerKey) {
-        self.1.ask(computer);
     }
 
     fn request(&self, target: ComputerKey, request: OwnedRequest, wait: Duration) -> PeerReply<'_> {
