@@ -1,5 +1,5 @@
-//! Which sections the activity card shows: a setting this computer's box keeps (its Conversations
-//! page, "Activity Card", a switch a section), so the card is the same in every conversation and
+//! Which sections the activity card shows: a setting this computer's box keeps (its Activity Card
+//! page, a switch a section; an older box's Conversations page), so the card is the same in every conversation and
 //! in every app reading that box, and Settings shows the same switches. The card follows the page
 //! while it's open; between openings the last word heard is drawn at once.
 use std::collections::HashMap;
@@ -11,7 +11,9 @@ use kuvo_box::{BoxClient, Follow};
 use serde_json::Value;
 
 /// The box's page the switches are on.
-const PAGE: &str = "conversations";
+const PAGE: &str = "activity";
+/// Where an older box keeps them, on its Conversations page.
+const OLDER_PAGE: &str = "conversations";
 
 /// A section of the card, in the order the card draws them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -81,6 +83,10 @@ pub fn shown(section: Section, cx: &App) -> bool {
 pub struct Sections {
     client: BoxClient,
     live: bool,
+    /// The page the switches are read from ([`PAGE`], or an older box's).
+    page: &'static str,
+    /// The box said it has no [`PAGE`].
+    older: bool,
     /// Each switch's revision, as last read; none: its box doesn't keep them (an older box), and
     /// a choice holds only while the app runs.
     revisions: HashMap<Section, String>,
@@ -95,9 +101,16 @@ pub struct Sections {
 impl Sections {
     /// Follows `client`'s switches (`live`; else reads them at once: tests and shots).
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> Sections {
-        let mut sections = Sections { client: client.clone(), live, revisions: HashMap::new(), heard: false, failure: None, _follow: None, tasks: Vec::new() };
-        if live {
-            let follow = client.follow_settings_page(PAGE);
+        let mut sections = Sections { client, live, page: PAGE, older: false, revisions: HashMap::new(), heard: false, failure: None, _follow: None, tasks: Vec::new() };
+        sections.read(cx);
+        sections
+    }
+
+    /// Follows the page (`live`; else reads it at once).
+    fn read(&mut self, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        if self.live {
+            let follow = client.follow_settings_page(self.page);
             let updates = follow.updates().clone();
             let task = cx.spawn(async move |this, cx| {
                 while let Ok(update) = updates.recv().await {
@@ -106,12 +119,20 @@ impl Sections {
                     }
                 }
             });
-            sections._follow = Some((follow, task));
+            self._follow = Some((follow, task));
         } else {
-            let read = client.settings_page(PAGE);
-            sections.take_now(read.map_or_else(Followed::Failed, Followed::Now), cx);
+            let read = client.settings_page(self.page);
+            self.take_now(read.map_or_else(Followed::Failed, Followed::Now), cx);
+            self.read_older(cx);
         }
-        sections
+    }
+
+    /// An older box has no Activity Card page: its Conversations page then.
+    fn read_older(&mut self, cx: &mut Context<Self>) {
+        if self.page == PAGE && self.older {
+            self.page = OLDER_PAGE;
+            self.read(cx);
+        }
     }
 
     /// Whether the card shows `section`.
@@ -130,12 +151,20 @@ impl Sections {
 
     fn take(&mut self, update: Followed<Page>, cx: &mut Context<Self>) {
         self.take_now(update, cx);
+        self.read_older(cx);
         cx.notify();
     }
 
     fn take_now(&mut self, update: Followed<Page>, cx: &mut App) {
         self.heard = true;
-        let Followed::Now(page) = update else { return };
+        let page = match update {
+            Followed::Now(page) => page,
+            Followed::Failed(kuvo_box::Error::Refused(refusal)) if refusal.status == 404 => {
+                self.older = true;
+                return;
+            }
+            Followed::Failed(_) => return,
+        };
         self.revisions.clear();
         let heard = &mut cx.default_global::<Heard>().0;
         for section in Section::ALL {
@@ -153,7 +182,8 @@ impl Sections {
         cx.notify();
         let Some(was) = self.revisions.get(&section).cloned() else { return };
         let client = self.client.clone();
-        let work = move || client.change_setting_at(PAGE, &section.row(), &was, Value::Bool(on));
+        let page = self.page;
+        let work = move || client.change_setting_at(page, &section.row(), &was, Value::Bool(on));
         let then = move |this: &mut Sections, result: kuvo_box::Result<Changed>, cx: &mut Context<Self>| {
             match result {
                 Ok(Changed::Done(page)) => this.take_now(Followed::Now(page), cx),

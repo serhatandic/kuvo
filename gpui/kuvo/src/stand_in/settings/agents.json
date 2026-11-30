@@ -2577,14 +2577,6 @@
     "note": "Agents in ~/.claude/agents on this Mac, brought over as subagents with their description and instructions. They use the session's model and the permissions here, not the tools and model Claude Code gives them.",
     "rows": [
      {
-      "id": "claude-security-auditor",
-      "title": "Security Auditor",
-      "line": "Checks a change for security problems.",
-      "kind": "status",
-      "value": "Imported",
-      "revision": "zM99tkKj328EJEoA"
-     },
-     {
       "id": "claude-test-writer",
       "title": "Test Writer",
       "line": "Writes the tests a change is missing.",

@@ -477,6 +477,9 @@ pub struct Choice {
     /// The model it is, where it's one: a client draws its model picker for the field.
     #[serde(default)]
     pub model: Option<crate::models::Starred>,
+    /// The service it is, where it's one (a coding agent): a client draws its mark beside it.
+    #[serde(default)]
+    pub mark: Option<String>,
 }
 
 /// One of a `meter` row's windows.

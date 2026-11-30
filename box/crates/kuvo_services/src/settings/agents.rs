@@ -399,13 +399,15 @@ pub async fn read(ctx: &Context) -> Value {
         "Plan is what /plan turns on. Your own agents work when you name one in a message, or when an agent hands one part of a task; Claude Code, Codex, Cursor, Grok and Antigravity get your subagents too."
     );
     let mut groups = vec![card];
+    // Claude Code's own agents not brought over yet, each to import (one imported is among the
+    // agents above).
     if let Ok(claude) = ctx.ask(Method::GET, "kuvo/claude-code", None).await
-        && let Some(agents) = claude["agents"].as_array().filter(|a| !a.is_empty())
+        && let Some(agents) = claude["agents"].as_array().map(|a| a.iter().filter(|each| each["imported"] != true).collect::<Vec<_>>()).filter(|a| !a.is_empty())
     {
         let mut card=group("claude-code",agents.iter().map(|each|{
-            let mut row=json!({"id":format!("claude-{}",text(&each["path"][1])),"title":each["name"]});
+            let mut row=json!({"id":format!("claude-{}",text(&each["path"][1])),"title":each["name"],"kind":"actions"});
             if let Some(line)=each["description"].as_str().and_then(|s|s.lines().next()).filter(|s|!s.is_empty()){row["line"]=json!(line);}
-            if each["imported"]==true{row["kind"]=json!("status");row["value"]=json!("Imported");}else{row["kind"]=json!("actions");let mut action=json!({"id":"import","title":"Import"});if !editable{action["can"]=json!({"why":NOT_LIST});}row["actions"]=json!([action]);}row
+            let mut action=json!({"id":"import","title":"Import"});if !editable{action["can"]=json!({"why":NOT_LIST});}row["actions"]=json!([action]);row
         }).collect());
         card["title"] = json!("From Claude Code");
         card["note"] = json!(format!(

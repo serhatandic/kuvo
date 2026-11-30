@@ -168,7 +168,9 @@ fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElem
     let c = &theme.colors;
     let open = workspace.notifications_open();
     let moves = workspace.moves().clone();
-    let count = moves.read(cx).notice_count();
+    // Your computers' news set to show in Kuvo (Settings › Notifications), after what moved.
+    let notifier = cx.try_global::<crate::notifications::Shared>().map(|shared| shared.0.clone());
+    let count = moves.read(cx).notice_count() + notifier.as_ref().map_or(0, |notifier| notifier.read(cx).unseen());
     let bell = Button::icon_only("notifications", IconName::Bell, "Notifications")
         .ghost()
         .size(ButtonSize::Medium)
@@ -179,7 +181,24 @@ fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElem
     let dot = (count > 0).then(|| div().debug_selector(|| "notifications-dot".into()).absolute().top(px(4.)).right(px(4.)).child(status_dot(c.accent)));
     let trigger = OwnTrigger::new();
     let card = open.then(|| {
-        let rows = crate::moves::MovesView::listed(&moves, cx);
+        let mut rows = crate::moves::MovesView::listed(&moves, cx);
+        if let Some(notifier) = &notifier {
+            rows.extend(notifier.read(cx).in_kuvo().iter().map(|notice| {
+                let (id, notifier) = (notice.id.clone(), notifier.clone());
+                let selector = format!("notifications-notice-{id}");
+                div()
+                    .debug_selector(move || selector)
+                    .child(
+                        kuvo_ui::Notice::listed(SharedString::from(format!("notice-{id}")), kuvo_ui::Tone::Info, notice.title.clone())
+                            .icon(IconName::Bell)
+                            .detail(notice.body.clone())
+                            .trailing(Button::new(SharedString::from(format!("notice-open-{id}")), "Open").ghost().size(ButtonSize::Small).on_click(move |_, _, cx| {
+                                notifier.update(cx, |notifier, cx| notifier.open_in_kuvo(&id, cx));
+                            })),
+                    )
+                    .into_any_element()
+            }));
+        }
         let empty = rows.is_empty().then(|| div().px(space::S2).py(px(7.)).text_ui(TypeSize::Small).text_color(c.text_muted).child("Nothing needs you."));
         let card = div()
             .id("notifications-card")

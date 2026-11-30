@@ -483,6 +483,11 @@ impl StandIn {
         self.state().settings.activity_card = chosen.iter().map(|(id, on)| ((*id).to_owned(), *on)).collect();
     }
 
+    /// Keeps the activity card's sections as an older box does, on its Conversations page.
+    pub fn activity_card_on_conversations(&self) {
+        self.state().settings.activity_older = true;
+    }
+
     /// The activity card's sections as its box keeps them now, by id (those chosen).
     pub fn activity_card(&self) -> std::collections::BTreeMap<String, bool> {
         self.state().settings.activity_card.clone()
@@ -812,11 +817,6 @@ impl StandIn {
     /// Try Again for a computer is refused with `words`, as a box whose release moved on says.
     pub fn retry_refused(&self, words: &str) {
         self.state().areas.retry_refused = Some(words.to_owned());
-    }
-
-    /// Check for Updates (`POST kuvo/update {now}`) answers `status` with `value`, as a box would.
-    pub fn check_says(&self, status: u16, value: Value) {
-        self.state().areas.check_says = Some((status, value));
     }
 
     /// It's from before it took the release its app carries itself (no `computers.update.here`).

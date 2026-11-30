@@ -1,8 +1,9 @@
 //! This device's notifications: what each of your computers tells (`kuvo/notices`, worded and
-//! picked by its box) shown as macOS notifications while Kuvo isn't in front, with its sound, and
-//! what waits for you on every computer (`kuvo/waiting`) counted on the Dock icon. Your settings ›
-//! Notifications says whether, on this device; the box decides what's news and how it's said.
-//! Clicking one opens its computer, and its session where it's one's.
+//! picked by its box) listed in Kuvo's bell and shown as macOS notifications (while Kuvo isn't in
+//! front, unless you say), with its sound, and what waits for you on every computer
+//! (`kuvo/waiting`) counted on the Dock icon. Your settings › Notifications says where each kind
+//! shows, on this device; the box decides what's news and how it's said. Clicking one opens its
+//! computer, and its session where it's one's.
 
 use std::collections::HashMap;
 
@@ -112,6 +113,23 @@ impl Open {
 /// How long a notice's id is kept after a newer one from its computer, in its milliseconds.
 const SEEN_FOR: f64 = 30.0 * 60_000.0;
 
+/// The most notices the bell lists, newest first.
+const BELL_HOLDS: usize = 20;
+
+/// A notice in Kuvo's bell: its id, where it opens, and its words.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InKuvo {
+    pub id: String,
+    pub open: Open,
+    pub title: String,
+    pub body: String,
+}
+
+/// The notifier, for every window's bell (set by the window that keeps it).
+pub struct Shared(pub gpui::Entity<Notifier>);
+
+impl gpui::Global for Shared {}
+
 struct Following {
     client: BoxClient,
     _notices: Follow<Followed<SetupTold>>,
@@ -131,6 +149,9 @@ pub struct Notifier {
     seen: HashMap<String, HashMap<String, f64>>,
     /// The Dock's count as last set.
     badge: Option<usize>,
+    /// What the bell lists, newest first, and how many of them came since it was last opened.
+    in_kuvo: Vec<InKuvo>,
+    unseen: usize,
     _yours: Subscription,
 }
 
@@ -140,7 +161,7 @@ impl Notifier {
     pub fn new(effects: Effects, cx: &mut Context<Self>) -> Notifier {
         // The Dock's switch turned: its count goes, or comes back.
         let yours = cx.observe_global::<yours::Store>(|this: &mut Notifier, cx| this.update_badge(cx));
-        Notifier { effects, waiting: HashMap::new(), following: None, seen: HashMap::new(), badge: None, _yours: yours }
+        Notifier { effects, waiting: HashMap::new(), following: None, seen: HashMap::new(), badge: None, in_kuvo: Vec::new(), unseen: 0, _yours: yours }
     }
 
     /// Follows the setup through its nearest box. The Dock gets one total from that box.
@@ -222,14 +243,14 @@ impl Notifier {
 
     fn show(&mut self, computer: &str, told: ToldNotice, cx: &mut Context<Self>) {
         let settings = yours::now(cx).notifications;
-        // Your accounts' limits are set on each computer's Accounts tab, shown while Kuvo isn't in
-        // front; the rest as you set their kind. In front, the window shows it already (its
-        // sidebar, its rail), unless you want it always.
-        let when = if told.notice.is_usage() { yours::When::Background } else { settings.when(told.notice.kind()) };
-        match when {
-            yours::When::Never => return,
-            yours::When::Background if (self.effects.in_front)(cx) => return,
-            _ => {}
+        // Your accounts' limits are set on each computer's Accounts tab, in Kuvo and as a
+        // notification while it isn't in front; the rest as you set their kind. In front, a
+        // notification only where you say so (the window shows it already: its sidebar, its
+        // rail, its bell).
+        let usage = told.notice.is_usage();
+        let show = if usage { yours::Show::Everywhere } else { settings.show(told.notice.kind()) };
+        if show == yours::Show::Never {
+            return;
         }
         let notice = &told.notice;
         let title = notice.title.clone().unwrap_or_else(|| "Kuvo".to_owned());
@@ -237,9 +258,44 @@ impl Notifier {
             Some(subtitle) => format!("{title} · {subtitle}"),
             None => title,
         };
-        let tag = Open { computer: computer.to_owned(), session: notice.session().map(str::to_owned), item: None }.tag(&told.id);
-        let post = Post { tag, title, body: notice.body.clone().unwrap_or_default(), sound: settings.sound && !notice.quiet() };
-        (self.effects.post)(post, cx);
+        let open = Open { computer: computer.to_owned(), session: notice.session().map(str::to_owned), item: None };
+        let body = notice.body.clone().unwrap_or_default();
+        self.in_kuvo.retain(|each| each.id != told.id);
+        self.in_kuvo.insert(0, InKuvo { id: told.id.clone(), open: open.clone(), title: title.clone(), body: body.clone() });
+        self.in_kuvo.truncate(BELL_HOLDS);
+        self.unseen = (self.unseen + 1).min(BELL_HOLDS);
+        cx.notify();
+        let in_front = (self.effects.in_front)(cx);
+        if show == yours::Show::Everywhere && (!in_front || settings.in_front() && !usage) {
+            let post = Post { tag: open.tag(&told.id), title, body, sound: settings.sound && !notice.quiet() };
+            (self.effects.post)(post, cx);
+        }
+    }
+
+    /// What the bell lists, newest first.
+    pub fn in_kuvo(&self) -> &[InKuvo] {
+        &self.in_kuvo
+    }
+
+    /// How many of the bell's came since it was last opened.
+    pub fn unseen(&self) -> usize {
+        self.unseen
+    }
+
+    /// The bell was opened, and closed: what it lists is seen.
+    pub fn seen(&mut self, cx: &mut Context<Self>) {
+        if self.unseen > 0 {
+            self.unseen = 0;
+            cx.notify();
+        }
+    }
+
+    /// One of the bell's clicked: it's opened, as a notification clicked is, and goes from it.
+    pub fn open_in_kuvo(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(at) = self.in_kuvo.iter().position(|each| each.id == id) else { return };
+        let notice = self.in_kuvo.remove(at);
+        cx.notify();
+        cx.emit(notice.open);
     }
 
     /// A notification clicked: where it opens, said to the window.

@@ -751,7 +751,7 @@ impl FormSheet {
                     PopoverMenu::new(SharedString::from(format!("settings-form-{id}-popover")), trigger, move |_, cx| {
                         let (choices, this, id, chosen) = (choices.clone(), this.clone(), id.clone(), chosen.clone());
                         cx.new(|cx| {
-                            let mut menu = Menu::new(cx).width(px(if wide { 360. } else { 240. }));
+                            let mut menu = Menu::new(cx).width(px(if wide { 360. } else { 240. })).check_at_end();
                             for choice in choices {
                                 let (this, id, pick) = (this.clone(), id.clone(), choice.id.clone());
                                 let mut entry = MenuEntry::new(choice.title.clone()).checked(choice.id == chosen).on_select(move |_, cx| {
