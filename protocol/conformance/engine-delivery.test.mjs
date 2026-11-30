@@ -45,11 +45,12 @@ async function committedTogether(two, operations, at, why) {
 }
 
 /**
- * Two computers in one setup, the conversation on the owner's agent (seeded once it joined: a
+ * Two computers in one setup, the conversations on the owner's agents (seeded once it joined: a
  * computer with conversations of its own can't join). Drafts sent from the listing computer while
- * the owner is away wait there.
+ * the owner is away wait there. The caller may name one conversation or several.
  */
 async function pair(t, session, steps) {
+  const sessions = Array.isArray(session) ? session : [session];
   const { computer, leases, relay } = await bench(t, { agents: true });
   const listing = await computer("Listing");
   const owner = await computer("Owner");
@@ -63,7 +64,7 @@ async function pair(t, session, steps) {
   await until(() => leases.leaseFor(setup.json.setup), "The listing computer did not claim its setup.");
   const joined = await owner.join(invitation.json.code);
   assert.equal(joined.code, 0, joined.log);
-  owner.agents.seed(session, { directory: owner.home });
+  for (const id of sessions) owner.agents.seed(id, { directory: owner.home });
   for (const [text, script] of Object.entries(steps ?? {})) owner.agents.script(text, script);
   let ownerBox = owner.start();
   let ownerRecord = await ownerBox.ready();
@@ -73,10 +74,12 @@ async function pair(t, session, steps) {
   const key = membership.json.you.key;
   const local = await target("GET", "kuvo/sessions/list");
   assert.equal(local.status, 200, local.text);
-  await until(async () => {
-    const scope = await primary("GET", `kuvo/sessions/${session}/submissions?scope=1`, undefined, headers);
-    return scope.json?.currentOwner === key && scope.json.canSubmit;
-  }, "The listing computer did not learn the conversation's owner.", 30000, 50);
+  for (const id of sessions) {
+    await until(async () => {
+      const scope = await primary("GET", `kuvo/sessions/${id}/submissions?scope=1`, undefined, headers);
+      return scope.json?.currentOwner === key && scope.json.canSubmit;
+    }, `The listing computer did not learn the owner of ${id}.`, 30000, 50);
+  }
   return {
     listing, owner, key, relay, setup: setup.json.setup,
     get primary() { return primary; },
@@ -400,15 +403,21 @@ test("an earlier unreachable answer does not hold a message for a computer now a
 
 // The sender's process, not just the network, sleeps during relay backoff. Brief relay
 // connections never count as healthy (60 s), so three drops grow the reconnect delay. Restore
-// connectivity while the sender is frozen: only a resume-triggered reconnect can beat that delay.
-test("all waiting messages go when their sending computer resumes", {
+// connectivity while the sender is frozen. Both conversations must receive all their drafts
+// within the same few seconds, even with the old reconnect delay still outstanding.
+test("all waiting messages in every conversation go when their sending computer resumes", {
   skip: frozen || process.platform === "win32" && "Native Windows has no SIGSTOP/SIGCONT.", timeout: 120000,
 }, async t => {
-  const session = "ses_resumeBurst";
-  const two = await pair(t, session, { "Keep working": [words("On it"), { until: "turn-go" }, words("Done")] });
-  const send = sender(two, session);
-  await committed(two, await send("msg_working", "Keep working"), "The first message was never accepted.", 22000);
-  await reached(two.owner.agents, "Keep working", "The first message never reached the agent.");
+  const lanes = ["First", "Second"].map(name => ({ name, session: "ses_resume" + name }));
+  const steps = Object.fromEntries(lanes.map(({ name }) =>
+    ["Warm " + name + " lane", [words("On it"), { until: "turn-go" }, words("Done")]]));
+  const two = await pair(t, lanes.map(lane => lane.session), steps);
+  for (const lane of lanes) {
+    lane.send = sender(two, lane.session);
+    const text = "Warm " + lane.name + " lane";
+    await committed(two, await lane.send("msg_working" + lane.name, text), "The warm-up message was never accepted.", 22000);
+    await reached(two.owner.agents, text, "The warm-up message never reached the agent.");
+  }
   const address = addressOf(two.listing.home);
   for (let n = 0; n < 3; n++) {
     const back = two.relay.disconnect(address);
@@ -424,7 +433,11 @@ test("all waiting messages go when their sending computer resumes", {
   let stopped = false;
   try {
     await until(() => !two.relay.has(address), "The relay did not observe the sender's final drop.");
-    for (let n = 1; n <= 4; n++) operations.push(await send("msg_resume" + n, "Resume burst " + n));
+    for (let n = 1; n <= 2; n++) {
+      for (const lane of lanes) {
+        operations.push(await lane.send("msg_resume" + lane.name + n, `Resume ${lane.name} lane ${n}`));
+      }
+    }
     assert.equal(two.relay.has(address), false);
     for (const operation of operations) {
       const receipt = await two.primary("GET", "kuvo/data/messages/" + operation, undefined, headers);
@@ -442,12 +455,15 @@ test("all waiting messages go when their sending computer resumes", {
   const at = performance.now();
   await committedTogether(two, operations, at, "Not every waiting message went within five seconds of resume.");
   two.owner.agents.go("turn-go");
-  for (let n = 1; n <= 4; n++) {
-    await reached(two.owner.agents, "Resume burst " + n, "A message accepted after resume never reached the agent.");
-    assert.equal(heard(two.owner.agents, "Resume burst " + n), 1);
+  for (const lane of lanes) {
+    for (let n = 1; n <= 2; n++) {
+      const text = `Resume ${lane.name} lane ${n}`;
+      await reached(two.owner.agents, text, "A message accepted after resume never reached the agent.");
+      assert.equal(heard(two.owner.agents, text), 1);
+    }
+    assert.deepEqual(await two.owner.agents.users(two.ownerRecord, lane.session),
+      ["msg_working" + lane.name, "msg_resume" + lane.name + "1", "msg_resume" + lane.name + "2"]);
   }
-  assert.deepEqual(await two.owner.agents.users(two.ownerRecord, session),
-    ["msg_working", "msg_resume1", "msg_resume2", "msg_resume3", "msg_resume4"]);
 });
 
 // The relay's TCP connection can remain open as a computer sleeps. If the box was halfway
