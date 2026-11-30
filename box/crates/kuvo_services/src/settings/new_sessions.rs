@@ -1,6 +1,5 @@
-//! New sessions on this computer, where nothing else says: the coding agent they start on, how
-//! hard its model thinks, and the mode they start in (the one picked last in a conversation's mode
-//! menu, changed here too). The model is Models' own.
+//! New sessions on this computer, where nothing else says: the coding agent they start on and how
+//! hard its model thinks. The model is Models' own; the mode they start in is on Permissions.
 
 use super::*;
 use kuvo_store::new_sessions::{self as kept, NewSessions, OPENCODE, THINKING};
@@ -8,16 +7,34 @@ use kuvo_store::new_sessions::{self as kept, NewSessions, OPENCODE, THINKING};
 /// No choice made: as the model for new sessions says.
 const AUTOMATIC: &str = "automatic";
 
-/// The modes a new session can start in, as approvals name them.
-const MODES: [(&str, &str); 3] = [("askFirst", "Ask First"), ("acceptEdits", "Accept Edits"), ("fullAccess", "Full Access")];
-
-fn thinking_title(level: &str) -> &'static str {
+/// A level's name, as model pickers say it.
+fn thinking_title(level: &str) -> String {
     match level {
-        "low" => "Low",
-        "medium" => "Medium",
-        "high" => "High",
-        _ => "The Most It Offers",
+        "highest" => "The Most It Offers".into(),
+        "xhigh" => "Extra".into(),
+        "none" => "Off".into(),
+        _ => {
+            let mut chars = level.chars();
+            chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+        }
     }
+}
+
+/// The levels the model for new sessions offers here, least first (none: it isn't set, isn't
+/// offered here, or has none).
+fn model_levels(offered: &Value, config: &Value, agent: Option<&str>) -> Option<Vec<String>> {
+    let models = offered["models"].as_array()?;
+    // (A coding agent picked starts on its first model, as a new session does; else the model for
+    // new sessions.)
+    let model = match agent.filter(|agent| *agent != OPENCODE) {
+        Some(agent) => models.iter().find(|model| model["providerID"] == agent && model["side"] == "agents")?,
+        None => {
+            let (provider, id) = config["model"].as_str()?.split_once('/')?;
+            models.iter().find(|model| model["providerID"] == provider && model["id"] == id)?
+        }
+    };
+    let levels: Vec<String> = model["efforts"].as_array()?.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+    (!levels.is_empty()).then_some(levels)
 }
 
 /// The coding agents that run here, by provider and name (OpenCode first, where its models are).
@@ -49,48 +66,36 @@ fn agents_offered(offered: &Value) -> Vec<(String, String)> {
 pub async fn read(ctx: &Context) -> Value {
     let chosen = kept::read(&ctx.settings.home);
     let mut notes = Vec::new();
-    let agents = match ctx.ask(Method::GET, "kuvo/models/offered", None).await {
-        Ok(offered) => agents_offered(&offered),
+    let offered = ctx.ask(Method::GET, "kuvo/models/offered", None).await;
+    let agents = match &offered {
+        Ok(offered) => agents_offered(offered),
         Err(_) => {
             notes.push(json!({"words": "The agents here couldn't be read now.", "tone": "warning"}));
             Vec::new()
         }
     };
-    let mut agent_choices = vec![json!({"id": AUTOMATIC, "title": "Automatic", "line": "The one the model for new sessions is on."})];
-    agent_choices.extend(agents.iter().map(|(id, name)| json!({"id": id, "title": name})));
+    let config = ctx.ask(Method::GET, "kuvo/config", None).await.unwrap_or_default();
+    let levels = offered.as_ref().ok().and_then(|offered| model_levels(offered, &config, chosen.agent.as_deref()));
+    // (Short choices, each with its agent's mark; the row says what Automatic is.)
+    let mut agent_choices = vec![json!({"id": AUTOMATIC, "title": "Automatic"})];
+    agent_choices.extend(agents.iter().map(|(id, name)| json!({"id": id, "title": name, "mark": id})));
     if let Some(agent) = chosen.agent.as_deref().filter(|agent| !agents.iter().any(|(id, _)| id == agent)) {
         agent_choices.push(json!({"id": agent, "title": format!("{agent} (not here now)")}));
     }
+    // The model for new sessions' own levels where it's known here (as its picker shows them),
+    // else the ones every model is asked for by; the one kept stays offered either way.
     let mut thinking_choices = vec![json!({"id": AUTOMATIC, "title": "The Model's Own"})];
-    thinking_choices.extend(THINKING.iter().map(|level| json!({"id": level, "title": thinking_title(level)})));
-    let mut rows = vec![
-        row(json!({"id": "agent", "title": "Agent", "line": "The coding agent a new session starts on, with its first model.", "kind": "choice",
+    let listed: Vec<String> = levels.clone().unwrap_or_else(|| THINKING.iter().map(|level| (*level).to_owned()).collect());
+    thinking_choices.extend(listed.iter().map(|level| json!({"id": level, "title": thinking_title(level)})));
+    if let Some(level) = chosen.thinking.as_deref().filter(|level| !listed.iter().any(|each| each == level)) {
+        thinking_choices.push(json!({"id": level, "title": thinking_title(level)}));
+    }
+    let rows = vec![
+        row(json!({"id": "agent", "title": "Agent", "line": "The coding agent a new session starts on. Automatic: the one your model for new sessions runs on.", "kind": "choice",
             "value": chosen.agent.as_deref().unwrap_or(AUTOMATIC), "choices": agent_choices, "can": true})),
-        row(json!({"id": "thinking", "title": "Thinking", "line": "How hard its model thinks, where the model offers that level.", "kind": "choice",
+        row(json!({"id": "thinking", "title": "Thinking", "line": if levels.is_some() { "How hard the model for new sessions thinks." } else { "How hard its model thinks, where the model offers that level." }, "kind": "choice",
             "value": chosen.thinking.as_deref().unwrap_or(AUTOMATIC), "choices": thinking_choices, "can": true})),
     ];
-    match ctx.ask(Method::GET, "kuvo/approval", None).await {
-        Ok(approval) => {
-            let confirmed = approval["fullAccess"] == true;
-            let value = match approval["default"].as_str() {
-                Some("acceptEdits") => "acceptEdits",
-                Some("fullAccess") if confirmed => "fullAccess",
-                _ => "askFirst",
-            };
-            let choices: Vec<Value> = MODES
-                .iter()
-                .filter(|(id, _)| *id != "fullAccess" || confirmed)
-                .map(|(id, title)| json!({"id": id, "title": title}))
-                .collect();
-            let line = if confirmed {
-                "Picking another in a conversation's mode menu changes it too."
-            } else {
-                "Picking another in a conversation's mode menu changes it too. Full Access is offered once you've confirmed it in one."
-            };
-            rows.push(row(json!({"id": "mode", "title": "Mode", "line": line, "kind": "choice", "value": value, "choices": choices, "can": true})));
-        }
-        Err(_) => notes.push(json!({"words": "The mode new sessions start in couldn't be read now.", "tone": "warning"})),
-    }
     json!({"id": "new-sessions", "title": "New Sessions", "groups": [{"id": "new-sessions", "title": "New Sessions",
         "note": "For a session started on this computer with nothing else picked. Its model is the one in Models.", "rows": rows}], "notes": notes})
 }
@@ -106,9 +111,6 @@ pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refu
     match at["id"].as_str() {
         Some("agent") => kept::write(home, &NewSessions { agent: chosen(picked), ..kept::read(home) }).map_err(saved),
         Some("thinking") => kept::write(home, &NewSessions { thinking: chosen(picked), ..kept::read(home) }).map_err(saved),
-        Some("mode") => {
-            kept::keep_approvals(home, serde_json::Map::from_iter([("last".to_owned(), json!(picked))])).map_err(saved)
-        }
         _ => Err(bad("That isn't something to change.")),
     }
 }
@@ -130,5 +132,23 @@ mod tests {
             "providers": [{"id": "claude-code", "name": "Claude Code"}, {"id": "codex-cli", "name": "Codex"}],
         });
         assert_eq!(agents_offered(&offered), [("opencode", "OpenCode"), ("claude-code", "Claude Code"), ("codex-cli", "Codex")].map(|(id, name)| (id.to_owned(), name.to_owned())));
+    }
+
+    #[test]
+    fn the_levels_are_the_model_for_new_sessions_own_where_its_offered_here() {
+        let offered = json!({"models": [
+            {"providerID": "openai", "id": "gpt-6", "efforts": ["low", "medium", "high", "xhigh"]},
+            {"providerID": "deepseek", "id": "flash", "efforts": []},
+            {"providerID": "claude-code", "id": "sonnet", "side": "agents", "efforts": ["low", "high"]},
+            {"providerID": "claude-code", "id": "opus", "side": "agents", "efforts": ["max"]},
+        ]});
+        assert_eq!(model_levels(&offered, &json!({"model": "openai/gpt-6"}), None), Some(["low", "medium", "high", "xhigh"].map(str::to_owned).to_vec()));
+        assert_eq!(model_levels(&offered, &json!({"model": "openai/gpt-6"}), Some(OPENCODE)), Some(["low", "medium", "high", "xhigh"].map(str::to_owned).to_vec()));
+        assert_eq!(model_levels(&offered, &json!({"model": "deepseek/flash"}), None), None, "none of its own");
+        assert_eq!(model_levels(&offered, &json!({"model": "gone/model"}), None), None, "not offered here");
+        assert_eq!(model_levels(&offered, &json!({}), None), None, "none set");
+        // An agent picked: its first model's, as a new session starts on it.
+        assert_eq!(model_levels(&offered, &json!({"model": "openai/gpt-6"}), Some("claude-code")), Some(["low", "high"].map(str::to_owned).to_vec()));
+        assert_eq!([thinking_title("xhigh"), thinking_title("highest"), thinking_title("minimal")], ["Extra", "The Most It Offers", "Minimal"]);
     }
 }

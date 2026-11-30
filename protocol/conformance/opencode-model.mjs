@@ -80,7 +80,11 @@ export async function standInModel(script = []) {
       }] })));
       send(chunk({}, "tool_calls"));
     } else {
-      for (const word of String(step.text).split(/(?<= )/)) send(chunk({ content: word }));
+      // (`text` may be pieces with waits between: `["Hello ", { wait: "rest" }, "there."]`.)
+      for (const piece of [step.text].flat()) {
+        if (piece?.wait) await gate(piece.wait).opened;
+        else for (const word of String(piece).split(/(?<= )/)) send(chunk({ content: word }));
+      }
       send(chunk({}, "stop"));
     }
     send({ ...chunk({}), choices: [], usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 } });

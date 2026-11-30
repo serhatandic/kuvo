@@ -39,7 +39,19 @@ export function recordReady(release: ReleaseRef): void {
 }
 
 export function recordCannot(release: ReleaseRef, reason: string, fixable: boolean): void {
-  writeDurablePrivate(CANNOT_FILE, JSON.stringify({ ...release, reason, fixable }));
+  writeDurablePrivate(CANNOT_FILE, JSON.stringify({ ...release, reason, fixable, at: Date.now() }));
+}
+
+/** How long a failure that can be fixed waits before it's tried again by itself. */
+export const RETRY_AFTER = 15 * 60_000;
+
+/** A failure that can be fixed, once it has waited: forgotten, so the update tries again. */
+export function retryWhenDue(release: ReleaseRef, now: number): void {
+  const kept = parsed(textOf(CANNOT_FILE));
+  const cannot = cannotFact(kept);
+  if (!cannot?.fixable || !sameRelease(cannot, release)) return;
+  const at = isObject(kept) && typeof kept.at === "number" ? kept.at : 0;
+  if (now - at >= RETRY_AFTER) fs.rmSync(CANNOT_FILE, { force: true });
 }
 
 export const localCannot = (): CannotUpdate | undefined => cannotFact(parsed(textOf(CANNOT_FILE)));

@@ -200,6 +200,9 @@ pub struct Bot {
     /// What deleting it takes with it, in its box's words (`bots.deletes`).
     #[serde(default, deserialize_with = "readable")]
     pub deletes: Vec<DeleteLine>,
+    /// Its making never finished (no description in its folder): there only to be deleted.
+    #[serde(default)]
+    pub unfinished: bool,
 }
 
 /// One thing deleting a bot does, in the words of the box that says it: by what it is (a word a
@@ -1251,14 +1254,6 @@ impl BoxClient {
     /// `computers.update.here`: its own row's `update-here`), whatever is at work on it.
     pub fn update_here(&self) -> Result<()> {
         self.value::<serde_json::Value>(&Request::post("kuvo/update", serde_json::json!({ "now": true }))).map(|_| ())
-    }
-
-    /// Check for Updates (`kuvo/update {now}`): your main computer looks for a new version now.
-    /// The box's words for what happens (`message`: a member's main checks now, or once it's back);
-    /// none from the main itself, which is checking.
-    pub fn check_for_updates(&self) -> Result<Option<String>> {
-        let answer = self.value::<serde_json::Value>(&Request::post("kuvo/update", serde_json::json!({ "now": true })))?;
-        Ok(answer.get("message").and_then(serde_json::Value::as_str).map(str::to_owned))
     }
 
     /// Uninstalls Kuvo Code from a machine this box added over SSH, and removes it.

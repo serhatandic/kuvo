@@ -1,5 +1,4 @@
-//! The activity card's sections on the Conversations page: which ones the card over a conversation
-//! shows, a switch a section. Kept with the setup's display settings, so every computer in the
+//! The activity card's sections: which ones the card over a conversation shows, a switch a section. Kept with the setup's display settings, so every computer in the
 //! setup (and every app reading any of them) shows the same card.
 use kuvo_setup::activity_card::SECTIONS;
 use kuvo_server::Refusal;
@@ -39,20 +38,15 @@ pub(super) fn rows(usage: &crate::usage::settings::Service) -> Value {
         .collect();
     let mut card = group("activity-card", rows);
     card["title"] = json!("Activity Card");
-    card["note"] = json!("What the card over a conversation shows, on all your computers.");
+    card["note"] = json!("What the card over a conversation shows.");
     card
-}
-
-/// Whether `row` is one of the card's switches.
-pub(super) fn is_row(row: &Value) -> bool {
-    row["id"].as_str().is_some_and(|id| id.starts_with(PREFIX))
 }
 
 /// Keeps a section's switch (the value is already checked to be true or false), with the others
 /// as they're kept.
 pub(super) async fn change(usage: &crate::usage::settings::Service, row: &Value, shown: bool) -> Result<(), Refusal> {
     let Some(id) = row["id"].as_str().and_then(|id| id.strip_prefix(PREFIX)) else {
-        return Ok(());
+        return Err(super::bad("That isn't something to change."));
     };
     let mut chosen = usage.activity_card();
     chosen.insert(id.to_owned(), json!(shown));

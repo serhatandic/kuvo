@@ -182,10 +182,18 @@ pub struct MarketplaceView {
     /// Where its page and its categories are scrolled: kept while it's hidden.
     page_scroll: gpui::ScrollHandle,
     categories_scroll: gpui::ScrollHandle,
+    /// Whether this app's reads wait for the box (not in tests and shots).
+    live: bool,
+    /// Your Servers (under Apps) open: the window's computer's own servers, as its box describes
+    /// them (`kuvo/settings/mcp`), drawn as Settings draws a section; made as it's first opened.
+    servers_open: bool,
+    /// Another computer's, where it was asked from its Settings (its box and name).
+    servers_on: Option<(BoxClient, String)>,
+    servers: Option<Entity<crate::settings::SettingsView>>,
 }
 
 impl MarketplaceView {
-    pub fn new(client: BoxClient, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(client: BoxClient, live: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| TextField::new(cx).bare().submits_on_enter(true).placeholder("Search"));
         cx.subscribe_in(&search, window, |this, field, event: &TextFieldEvent, window, cx| match event {
             TextFieldEvent::Changed => {
@@ -225,6 +233,10 @@ impl MarketplaceView {
             following: None,
             confirming: None,
             confirm_focus: cx.focus_handle(),
+            live,
+            servers_open: false,
+            servers_on: None,
+            servers: None,
         }
     }
 
@@ -238,9 +250,56 @@ impl MarketplaceView {
             return;
         }
         self.visible = visible;
+        if !visible {
+            // (Not followed while hidden: made again as it's shown.)
+            self.servers = None;
+        }
         if visible {
             self.read_now(cx);
+            if self.servers_open {
+                self.read_servers(cx);
+            }
         }
+    }
+
+    /// Apps › Your Servers: the window's computer's own servers.
+    pub fn show_servers(&mut self, cx: &mut Context<Self>) {
+        self.show_servers_on(None, cx);
+    }
+
+    /// Your Servers of the computer `on` (its box and name; none: the window's).
+    pub fn show_servers_on(&mut self, on: Option<(BoxClient, String)>, cx: &mut Context<Self>) {
+        self.pick_section(Section::Apps, cx);
+        // (Another computer's page in place of the one shown.)
+        if self.servers_on.as_ref().map(|(_, name)| name) != on.as_ref().map(|(_, name)| name) {
+            self.servers = None;
+        }
+        self.servers_on = on;
+        self.servers_open = true;
+        self.read_servers(cx);
+        cx.notify();
+    }
+
+    /// The name of the computer whose servers are shown (none: the window's).
+    pub fn servers_computer(&self) -> Option<&str> {
+        self.servers_on.as_ref().map(|(_, name)| name.as_str())
+    }
+
+    pub fn servers_open(&self) -> bool {
+        self.servers_open && self.section == Section::Apps
+    }
+
+    /// Your Servers' page, once it's been opened.
+    pub fn servers(&self) -> Option<&Entity<crate::settings::SettingsView>> {
+        self.servers.as_ref()
+    }
+
+    /// Your Servers' page (made as it's first opened), read again as it's shown.
+    fn read_servers(&mut self, cx: &mut Context<Self>) {
+        let client = self.servers_on.as_ref().map_or_else(|| self.client.clone(), |(client, _)| client.clone());
+        let live = self.live;
+        let view = self.servers.get_or_insert_with(|| cx.new(|cx| crate::settings::SettingsView::one_section(client, live, "mcp", cx))).clone();
+        view.update(cx, |view, cx| view.shown(cx));
     }
 
     pub fn read_again(&mut self, cx: &mut Context<Self>) {
@@ -316,7 +375,16 @@ impl MarketplaceView {
     }
 
     fn pick_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        let was_servers = std::mem::replace(&mut self.servers_open, false);
+        if was_servers {
+            // (Left: no longer followed, nor another computer's.)
+            self.servers = None;
+            self.servers_on = None;
+        }
         if self.section == section && self.category.is_none() {
+            if was_servers {
+                cx.notify();
+            }
             return;
         }
         self.section = section;
@@ -330,7 +398,16 @@ impl MarketplaceView {
     }
 
     fn pick_category(&mut self, category: Option<String>, cx: &mut Context<Self>) {
+        let was_servers = std::mem::replace(&mut self.servers_open, false);
+        if was_servers {
+            // (Left: no longer followed, nor another computer's.)
+            self.servers = None;
+            self.servers_on = None;
+        }
         if self.category == category {
+            if was_servers {
+                cx.notify();
+            }
             return;
         }
         self.category = category;
@@ -991,11 +1068,12 @@ impl MarketplaceView {
             .collect();
         let categories: Vec<(String, usize)> = self.area().map(|area| area.categories.iter().map(|category| (category.title.clone(), category.count)).collect()).unwrap_or_default();
         let total = self.area().map(|area| area.count);
+        let servers = self.servers_open();
         let mut picks: Vec<AnyElement> = Vec::new();
         if let Some(total) = total.filter(|_| !categories.is_empty()) {
-            picks.push(row("market-category-all".into(), None, "All".into(), Some(total), self.category.is_none(), cx).on_click(cx.listener(|this, _, _, cx| this.pick_category(None, cx))).into_any_element());
+            picks.push(row("market-category-all".into(), None, "All".into(), Some(total), self.category.is_none() && !servers, cx).on_click(cx.listener(|this, _, _, cx| this.pick_category(None, cx))).into_any_element());
             for (title, count) in categories {
-                let selected = self.category.as_deref() == Some(title.as_str());
+                let selected = self.category.as_deref() == Some(title.as_str()) && !servers;
                 let picked = title.clone();
                 picks.push(
                     row(format!("market-category-{}", slug(&title)).into(), None, title, Some(count), selected, cx)
@@ -1003,6 +1081,10 @@ impl MarketplaceView {
                         .into_any_element(),
                 );
             }
+        }
+        // Apps' own: the servers this computer runs for its agents (each computer has its own).
+        if self.section == Section::Apps {
+            picks.push(row("market-servers".into(), Some(IconName::Terminal), "Your Servers".into(), None, servers, cx).on_click(cx.listener(|this, _, _, cx| this.show_servers(cx))).into_any_element());
         }
         div()
             .id("market-sidebar")
@@ -2159,6 +2241,21 @@ impl MarketplaceView {
 impl Render for MarketplaceView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = cx.theme().colors.clone();
+        if let Some(servers) = self.servers.clone().filter(|_| self.servers_open()) {
+            return div().debug_selector(|| "marketplace".into()).relative().size_full().min_w_0().bg(c.surface).flex().flex_col()
+                .child(
+                    // (In the settings page's own column, so the title and its card line up.)
+                    div().flex_none().flex().justify_center().px(space::S8).pt(space::S6).child(
+                        div().w_full().max_w(px(crate::settings::PAGE_WIDTH)).flex().flex_col().gap(space::S1)
+                            .child(div().debug_selector(|| "market-title".into()).text_ui(TypeSize::Title).medium().text_color(c.text).child("Your Servers"))
+                            .child(div().debug_selector(|| "market-line".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(match self.servers_computer() {
+                                Some(name) => format!("Programs and web services that give {name}’s agents more tools. Each computer has its own."),
+                                None => "Programs and web services that give this computer’s agents more tools. Each computer has its own.".to_owned(),
+                            })),
+                    ),
+                )
+                .child(div().flex_1().min_h_0().child(servers));
+        }
         let header = self.header(cx);
         let problem = self.problem.clone();
         let catalog = self.catalog(cx);

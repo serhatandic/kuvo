@@ -114,6 +114,13 @@ impl Problem {
 }
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct Facts {
+    /// A confirmed absence or presence of allowance, versus an older reading without that evidence.
+    #[serde(
+        default,
+        rename = "noAllowance",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub no_allowance: Option<bool>,
     /// A completed maker read that could not contain every pool.
     #[serde(default, skip_serializing_if = "false_value")]
     pub partial: bool,
@@ -140,6 +147,11 @@ impl Facts {
     }
 }
 
+/// Free subscriptions, including Cursor's Hobby name, carry no paid plan allowance.
+pub(super) fn free_plan(plan: Option<&str>) -> bool {
+    plan.map(|s| s.trim().to_ascii_lowercase())
+        .is_some_and(|s| matches!(s.as_str(), "free" | "hobby" | "free plan" | "hobby plan"))
+}
 fn false_value(value: &bool) -> bool {
     !*value
 }

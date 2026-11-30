@@ -5,15 +5,19 @@ impl Service {
     /// Read only the compact usage projection of the new transcript format. Legacy JSON rows
     /// are consumed one conversation at a time. No prompt or reply words enter the index.
     pub fn scan(&self, db: &mut Connection, now: i64) -> Result<()> {
-        self.scan_changed(db, now, None).map(|_| ())
+        self.scan_changed(db, now, None, true).map(|_| ())
     }
     /// Whether the index changed: a usage event saved or revised, or a conversation's line.
-    /// A conversation only read, or written again as it was, changes nothing.
+    /// A conversation only read, or written again as it was, changes nothing. `changed` names the
+    /// conversations to look at (all when `None`); `repair` also writes every listed
+    /// conversation's line into its events again, as a catch-up does, whether its line changed
+    /// or not.
     pub(super) fn scan_changed(
         &self,
         db: &mut Connection,
         now: i64,
         changed: Option<&BTreeSet<String>>,
+        repair: bool,
     ) -> Result<bool> {
         let root = self.home.join("agents/sessions");
         let pricing = self.pricing()?;
@@ -69,7 +73,7 @@ impl Service {
             })
             .collect::<BTreeMap<_, _>>();
         let bots = lineage::Bots::read(&self.home);
-        let lines_changed = lineage::take(&tx, 1, &nodes, &bots, &mut seq, changed.is_none())?;
+        let lines_changed = lineage::take(&tx, 1, &nodes, &bots, &mut seq, repair)?;
         for (id, (folder, session)) in &headers {
             if changed.is_some_and(|selected| !selected.contains(id)) {
                 continue;

@@ -331,24 +331,16 @@ pub async fn read(ctx: &Context) -> Value {
         }
     };
     let lists = &known.shown.lists;
-    let items=lists.iter().enumerate().map(|(i,list)|{
-        let mut actions=vec![json!({"id":"edit","title":"Edit…","form":name_form(Some(&list.name))})];
+    // One card: each list (its name, then its models in order, then Add Model), then New List.
+    let mut rows = Vec::new();
+    for (i, list) in lists.iter().enumerate() {
+        let mut actions=vec![json!({"id":"edit","title":"Rename…","form":name_form(Some(&list.name))})];
         actions.extend(moves(i,lists.len()));
-        let mut remove=json!({"id":"remove","title":"Delete List","style":"destructive","confirm":{"title":format!("Delete {}?",list.name),"body":"This list will no longer be available in the model picker.","button":"Delete List"}});
-        if lists.len()==1{remove["can"]=json!({"why":"Keep one list at least."});}actions.push(remove);
-        json!({"id":format!("list-{}",list.id),"title":list.name,"kind":"actions","value":{"revision":list.revision,"index":i},"actions":actions})
-    }).collect::<Vec<_>>();
-    let mut card = group(
-        "auto-lists",
-        vec![
-            json!({"id":"lists","title":"Lists","kind":"list","empty":"None yet.","add":{"id":"add","title":"New List","form":name_form(None)},"items":items}),
-        ],
-    );
-    card["title"] = json!("Custom Auto");
-    card["note"] = json!(NOTE);
-    let mut groups = vec![card];
-    for list in lists {
-        let items=list.entries.iter().enumerate().map(|(i,entry)|{
+        // (The last list stays: there's always one to pick.)
+        if lists.len()>1{actions.push(json!({"id":"remove","title":"Delete List…","style":"destructive","confirm":{"title":format!("Delete {}?",list.name),"body":"This list will no longer be available in the model picker.","button":"Delete List"}}));}
+        let line = if list.entries.is_empty() { EMPTY.to_owned() } else { "Tried in order, from the top. Pick it in a session's model picker to use it.".to_owned() };
+        rows.push(json!({"id":format!("list-{}",list.id),"title":list.name,"line":line,"kind":"actions","value":{"revision":list.revision,"index":i},"actions":actions}));
+        for (i, entry) in list.entries.iter().enumerate() {
             let model=known.models.iter().find(|m|m.provider==entry.provider&&m.id==entry.model);
             let name=model.map(|m|m.name.as_str()).unwrap_or(&entry.model);
             let mut actions=vec![json!({"id":"edit-model","title":"Change the model or its effort","form":entry_form(&known.models,Some(entry))})];
@@ -360,17 +352,15 @@ pub async fn read(ctx: &Context) -> Value {
                 row["badge"]=json!({"words":if matches!(limit.scope,Scope::Provider){"Its account is at its limit"}else{"At its limit"},"tone":"warning"});
                 row["notice"]=json!({"words":reset_words(ctx,limit),"tone":"quiet"});
             }else if model.is_none(){row["notice"]=json!({"words":if known.signed_out.contains(&entry.provider){"Not signed in: Custom Auto passes it by"}else{"Not available now: Custom Auto passes it by"},"tone":"quiet"});}
-            row
-        }).collect::<Vec<_>>();
-        let mut card = group(
-            &format!("entries-{}", list.id),
-            vec![
-                json!({"id":format!("models-{}",list.id),"title":list.name,"kind":"list","empty":EMPTY,"add":{"id":"add-model","title":"Add Model","form":entry_form(&known.models,None)},"items":items}),
-            ],
-        );
-        card["title"] = json!(list.name);
-        groups.push(card);
+            rows.push(row);
+        }
+        rows.push(json!({"id":format!("models-{}",list.id),"title":"","kind":"actions","value":{"revision":list.revision},"actions":[{"id":"add-model","title":"Add Model","form":entry_form(&known.models,None)}]}));
     }
+    rows.push(json!({"id":"lists","title":"","line":"Another list, with models of its own.","kind":"actions","actions":[{"id":"add","title":"New List","form":name_form(None)}]}));
+    let mut card = group("custom-auto", rows);
+    card["title"] = json!("Custom Auto");
+    card["note"] = json!(NOTE);
+    let mut groups = vec![card];
     if !known.shown.limits.is_empty() {
         let mut card = group(
             "auto-limits",
