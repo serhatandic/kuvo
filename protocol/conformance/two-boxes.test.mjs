@@ -314,6 +314,25 @@ test("a multi-megabyte conversation page arrives whole with the same output as i
   } finally { unwatch(); }
 });
 
+test("the other computer reads the owning computer's plain tool words", { timeout: 120000, skip: boxBinary().typescript }, async t => {
+  const calls = [
+    ["agent_closeAgent", "Closed a subagent", "Closing a subagent"],
+    ["functions.exec", "Ran code", "Running code"],
+    ["kuvo-browser_sandbox_ask", "Asked to run a command", "Asking to run a command"],
+  ];
+  const messages = [{ type: "assistant", id: "msg_words", time: { created: 1, completed: 2 }, agent: "build",
+    model: { providerID: codexProvider, id: "gpt-test" },
+    content: calls.map(([name], index) => ({ type: "tool", id: `part_${index}`, name,
+      state: { status: "completed", input: {}, content: [] } })) }];
+  const pair = await conversationPair(t, messages);
+  const { session, member, desktop, read } = pair;
+  const far = await livePage(read);
+  const own = await member("GET", `kuvo/peer-session/here/${session}/messages?limit=10`, undefined, desktop);
+  assert.equal(own.status, 200, own.text);
+  assert.deepEqual(far.json.data, own.json.data);
+  assert.deepEqual(far.json.data[0].content.map(part => [part.name, part.title, part.doing]), calls);
+});
+
 test("a saved Codex conversation with large tool outputs opens on another computer", { timeout: 120000 }, async t => {
   // Mostly repetitive logs, plus distinct lines which don't fit in one compressed block.
   const output = "Saved command output: ü字\n".repeat(100000) + Array.from({ length: 1500 }, (_, index) =>

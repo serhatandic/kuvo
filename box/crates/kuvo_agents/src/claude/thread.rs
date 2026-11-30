@@ -1897,6 +1897,7 @@ impl Actor {
                 mark_child_background(&mut self.children, &mut self.child_tasks, &id);
             }
             for mut event in events {
+                self.tasks.describe_tool(&mut event);
                 if let TurnEvent::Tool {
                     id, name, state, ..
                 } = &mut event
@@ -2156,6 +2157,7 @@ impl Actor {
             .unwrap_or(&turn.model.id)
             .to_owned();
         for event in &mut events {
+            self.tasks.describe_tool(event);
             match event {
                 TurnEvent::Context {
                     window: Some(size), ..
