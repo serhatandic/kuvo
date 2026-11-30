@@ -41,6 +41,12 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Work Queue rows: the highlight under the pointer sits inset, as far from the row above as from the one below, and each item's number sits right by its status.
 - What's New after an update shows short titled highlights in groups.
 - A Windows PC counts as updated once it runs the release it was installed with, instead of showing as still to switch until the next release.
+- Scrolling over the composer no longer scrolls the conversation behind it, and the conversation no longer shows through the gap under the composer.
+- A picture you attach shows as an "Image 1" chip where you're writing, not as "[Image 1]" text; one Backspace removes the chip and its picture.
+- Selecting words in a reply offers "Ask in side chat" and "Quote". Quote opens a small reply box under what you selected, which takes pictures too; your reply joins your message as a quote you can remove. Quotes stack, and work in group chats too.
+- Pictures in a message you sent from the queue, or from another device, show as pictures, not as file names.
+- The notification bell and the update chips close their card when clicked again, and the card over a selection goes away with a click outside it.
+
 - Computers and Settings no longer say every computer needs an update, or that a computer's Kuvo is older than this app, after the update to the new Kuvo, when they're up to date.
 - Kuvo no longer stops as it starts on a computer with a project kept without a name, as projects brought over from Kuvo 0.7.2 can be.
 - Kuvo no longer keeps two processor cores busy all the time on a computer that has worked a while, after the update to the new Kuvo. It shares what changed with your other computers when it changes, not again and again.

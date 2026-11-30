@@ -1216,6 +1216,10 @@ impl Delivery {
             if saved.revision > 0 {
                 item["revision"] = json!(saved.revision);
             }
+            let carried = crate::queue::sendable(op.body["message"]["files"].as_array().map_or(&[], Vec::as_slice));
+            if let Some(kept) = crate::queue::listed(carried) {
+                item["attached"] = kept;
+            }
             items.push(item);
             waiting_here = true;
         }

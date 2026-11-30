@@ -45,6 +45,7 @@ pub mod pictures;
 pub mod permissions;
 pub mod queue;
 pub mod quit_note;
+pub mod quote_reply;
 pub mod reduce_motion;
 pub mod rail;
 pub mod session_menu;

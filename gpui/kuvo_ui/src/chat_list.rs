@@ -170,6 +170,13 @@ impl ChatListState {
     }
 }
 
+/// Put inside what floats over a chat's bottom (its composer, `gap` above the bottom edge): the gap
+/// under the composer, across the page, in the page's own ground, so no message shows through
+/// there, cut off. The sides and what's above the composer stay the chat's.
+pub fn composer_floor(gap: Pixels, cx: &App) -> impl IntoElement {
+    div().debug_selector(|| "composer-floor".into()).absolute().left_0().right_0().bottom_0().h(gap).bg(cx.theme().colors.surface)
+}
+
 /// Put inside what floats over something's bottom, filling it: keeps its height in `height` as it's
 /// laid out, and draws the window again where it changed (so what's padded by it follows at once).
 pub fn measured_height(height: Rc<Cell<Pixels>>) -> impl IntoElement {
