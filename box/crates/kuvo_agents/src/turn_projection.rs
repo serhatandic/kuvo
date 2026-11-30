@@ -538,6 +538,7 @@ impl Projection {
             | TurnEvent::ContextCleared
             | TurnEvent::RanOn(_)
             | TurnEvent::Titled(_)
+            | TurnEvent::Retrying(_)
             | TurnEvent::ReplayCaughtUp => Vec::new(),
         }
     }
