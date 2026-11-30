@@ -1976,6 +1976,32 @@ test("the main can ask a reachable member to retry its failed fleet download", {
   assert.equal(initial(mainFailure), oldMain);
 });
 
+test("the main can ask a member whose new release didn't start there to try it again", { timeout: 60000 }, async t => {
+  const binary = boxBinary();
+  if (binary.typescript) return t.skip("Uses the Rust fleet worker.");
+  const { main, member } = await pairedUpdateComputers(t);
+  const { version, hash, updateEnv, downloaded } = await fixtureReleaseFeed(t);
+  for (const peer of [main, member]) write(path.join(peer.home, "bin/box-version"), "0.8.0-beta.1\n");
+  // The member's keeper refused this release a minute ago: it didn't start there.
+  const refusal = path.join(member.home, "run/update-cannot");
+  write(refusal, `${Math.floor(Date.now() / 1000) - 60} ${version} ${hash.slice(0, 12)}\n`);
+  const [first, second] = await Promise.all([main.start(binary, updateEnv).ready(), member.start(binary, updateEnv).ready()]);
+  const key = (await request(second, "GET", "kuvo/setup")).json.you.key;
+  const reason = `${version} didn't start here`;
+  const row = await until(async () => {
+    const answer = await request(first, "GET", "kuvo/computers");
+    const update = answer.json?.computers?.find(row => row.key === key)?.fleetUpdate;
+    return answer.status === 200 && update?.state === "cannot" && update.reason === reason && update;
+  }, "the main must show the member's refused release, with Try Again");
+  assert.deepEqual([row.target, row.targetSha256, row.fixable, row.canRetry, row.line],
+    [version, hash, true, true, { words: `beta.1 · ${reason}`, tone: "warning", short: "Can’t update" }]);
+  const before = downloaded();
+  const retry = await request(first, "POST", "kuvo/update/retry", { target: version, targetSha256: hash, key });
+  assert.equal(retry.status, 202, retry.text);
+  await until(() => !fs.existsSync(refusal) && downloaded() > before,
+    "the member must forget its refusal and try the release again");
+});
+
 // A computer that comes back on runs its release repair as it starts; a release it prepares in the
 // same moment meets the repair's hold on the staging files. That's no failure: it waits, then goes on.
 test("a release prepared while the staging files are held is tried again by itself, not left failed", {
