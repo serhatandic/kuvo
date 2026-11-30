@@ -84,15 +84,15 @@ test("a making a stopped box cut short is cleared as the next one starts; a bot 
   const cut = ["bot_cutshort1", "ses_cutshort1"];
   const whole = ["bot_madewhole1", "ses_madewhole1"];
   return withBox((home) => {
-    // Cut short after its conversation was made (by a box that's gone: another process).
+    // Cut short after its conversation was made, by a box that's gone.
     const folder = unfinished(home, cut[0], cut[1], "Half");
-    write(path.join(folder, ".making"), JSON.stringify({ pid: 999999, session: cut[1] }));
+    write(path.join(folder, ".making"), JSON.stringify({ by: "a box that stopped", session: cut[1] }));
     // Whole, its marker left behind as its box stopped right after.
     const made = path.join(home, "bots", whole[0]);
     fs.mkdirSync(path.join(made, "workspace"), { recursive: true });
     write(path.join(made, "session"), whole[1]);
     write(path.join(made, "bot.json"), JSON.stringify({ kuvo: 1, id: whole[0], name: "Whole", look: { color: "sky", shape: "gem", face: "happy" }, job: "", created: "2026-11-30T09:00:00Z" }));
-    write(path.join(made, ".making"), JSON.stringify({ pid: 999999, session: whole[1] }));
+    write(path.join(made, ".making"), JSON.stringify({ by: "a box that stopped", session: whole[1] }));
     conversation(home, whole[1], path.join(made, "workspace"), "Whole", whole[0]);
   }, async (home, ask) => {
     await until(() => !fs.existsSync(path.join(home, "bots", cut[0])), "What the cut-short making left stayed.");

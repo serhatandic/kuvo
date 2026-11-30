@@ -41,6 +41,8 @@ for (const [name, providerID, id, scripted] of agents) {
       assert.equal(bot.model.providerID, providerID);
       const folder = path.join(harness.home, "bots", bot.id);
       assert.equal(fs.readFileSync(path.join(folder, "via"), "utf8"), "bridge");
+      // Made whole: nothing says it's still being made.
+      if (!boxBinary().typescript) assert.ok(!fs.existsSync(path.join(folder, ".making")), "its making's marker stayed");
       const session = fs.readFileSync(path.join(folder, "session"), "utf8").trim();
       assert.equal(session, bot.session);
       // Its conversation: a bot's, with its rules for its folder.

@@ -64,8 +64,10 @@ pub enum Tool {
     InputEnded { text: String },
     Called { input: Value },
     Progress { metadata: Value },
-    Succeeded { state: Value },
-    Failed { state: Value },
+    /// (With its name and input too, as it was called: a listener that missed its start still
+    /// knows what made what it gave back.)
+    Succeeded { name: String, state: Value },
+    Failed { name: String, state: Value },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -143,12 +145,14 @@ impl Told {
                         data["metadata"] = metadata.clone();
                         "session.tool.progress"
                     }
-                    Tool::Succeeded { state } => {
-                        copy(&mut data, state, &["content", "metadata"]);
+                    Tool::Succeeded { name, state } => {
+                        data["name"] = json!(name);
+                        copy(&mut data, state, &["input", "content", "metadata"]);
                         "session.tool.success"
                     }
-                    Tool::Failed { state } => {
-                        copy(&mut data, state, &["error", "content", "metadata"]);
+                    Tool::Failed { name, state } => {
+                        data["name"] = json!(name);
+                        copy(&mut data, state, &["input", "error", "content", "metadata"]);
                         "session.tool.failed"
                     }
                 };
@@ -219,9 +223,9 @@ pub(crate) fn tool_changes(before: Option<&Value>, after: &Value) -> Vec<Tool> {
             if was == "streaming" {
                 changes.extend(streamed());
             }
-            changes.push(Tool::Succeeded { state: state.clone() });
+            changes.push(Tool::Succeeded { name: name.to_owned(), state: state.clone() });
         }
-        Some("error") => changes.push(Tool::Failed { state: state.clone() }),
+        Some("error") => changes.push(Tool::Failed { name: name.to_owned(), state: state.clone() }),
         _ => {}
     }
     changes
