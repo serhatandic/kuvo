@@ -198,6 +198,7 @@ impl SessionStore {
     }
 
     pub async fn headers(&self) -> io::Result<Vec<SessionHeader>> {
+        self.listed.follow(&self.root).await;
         let store = self.clone();
         tokio::task::spawn_blocking(move || {
             let entries = match fs::read_dir(&store.root) {
@@ -525,12 +526,15 @@ impl SessionStore {
         };
         let lock = self.root.join(format!(".{id}.lock"));
         let id = id.to_owned();
+        let listed = self.listed.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = OwnedLock::acquire(&lock, Duration::from_secs(1))?;
             if read_header(&folder, &id)?.is_none() {
                 return Ok(None);
             }
-            change(&folder).map(Some)
+            let changed = change(&folder).map(Some);
+            listed.written(&id);
+            changed
         })
         .await?
     }
