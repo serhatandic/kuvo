@@ -58,8 +58,9 @@ pub(super) struct Follow {
     retries: BTreeMap<String, (Instant, Blocked)>,
     /// Running, each with whether its turn began with a wake-up.
     turns: BTreeMap<String, bool>,
-    /// The message the next turn begins with was a wake-up.
-    next_wakes: BTreeSet<String>,
+    /// Whether the first message delivered for the turn about to start was a wake-up (one
+    /// delivered after it, as it starts, goes into that turn).
+    next: BTreeMap<String, bool>,
 }
 
 impl Follow {
@@ -76,21 +77,21 @@ impl Follow {
                 let message = &data["message"];
                 let wakes = message["type"] == "user"
                     && message["text"].as_str().is_some_and(|text| text.starts_with(crate::WAKE_MARKER));
-                if wakes {
-                    self.next_wakes.insert(session.to_owned());
-                } else {
-                    self.next_wakes.remove(session);
-                }
+                self.next.entry(session.to_owned()).or_insert(wakes);
             }
             "session.execution.started" => {
                 self.stopped.remove(session);
-                let wakes = self.next_wakes.remove(session);
+                let wakes = self.next.remove(session).unwrap_or(false);
                 self.turns.insert(session.to_owned(), wakes);
+            }
+            // (Nothing runs and nothing's about to: what was to start a turn didn't.)
+            "session.idle" => {
+                self.next.remove(session);
             }
             "session.deleted" => {
                 self.stopped.remove(session);
                 self.turns.remove(session);
-                self.next_wakes.remove(session);
+                self.next.remove(session);
             }
             "session.execution.failed" => {
                 self.stopped.insert(session.to_owned(), Blocked::of(&data["error"]));
@@ -104,8 +105,11 @@ impl Follow {
             }
             _ => {}
         }
-        if run_ends {
-            self.turns.remove(session);
+        if run_ends && let Some(wakes) = self.turns.remove(session)
+            && data["reason"] == "superseded"
+        {
+            // (It goes on in the turn that takes its place.)
+            self.next.insert(session.to_owned(), wakes);
         }
         // (A step begun, or the run over: it isn't retrying.)
         if run_ends
@@ -114,6 +118,12 @@ impl Follow {
         {
             self.retries.remove(session);
         }
+    }
+
+    /// Events were missed: what's running and about to is known again only from the next.
+    pub(super) fn missed(&mut self) {
+        self.turns.clear();
+        self.next.clear();
     }
 
     pub(super) fn advance(&mut self) {
@@ -181,6 +191,33 @@ mod tests {
         follow.hear("ses_bot", "session.execution.started", &json!({}));
         // (A wake-up steered into the turn under way doesn't make it a wake-up's.)
         follow.hear("ses_bot", "session.inbox.delivered", &wake);
+        assert!(follow.moments().waking.is_empty());
+    }
+
+    #[test]
+    fn the_first_message_delivered_before_a_turn_starts_says_whose_turn_it_is() {
+        let wake = json!({ "message": { "type": "user", "text": "[Wake-up] check the build" } });
+        let yours = json!({ "message": { "type": "user", "text": "And the tests" } });
+        let mut follow = Follow::default();
+        // (Yours taken in as the wake-up's turn starts: still the wake-up's.)
+        follow.hear("ses_bot", "session.inbox.delivered", &wake);
+        follow.hear("ses_bot", "session.inbox.delivered", &yours);
+        follow.hear("ses_bot", "session.execution.started", &json!({}));
+        assert!(follow.moments().waking.contains("ses_bot"));
+        // (It goes on in a turn that takes its place.)
+        follow.hear("ses_bot", "session.execution.interrupted", &json!({ "reason": "superseded" }));
+        follow.hear("ses_bot", "session.execution.started", &json!({}));
+        assert!(follow.moments().waking.contains("ses_bot"));
+        follow.hear("ses_bot", "session.execution.succeeded", &json!({}));
+        // A wake-up whose turn never started doesn't mark a later one.
+        follow.hear("ses_bot", "session.inbox.delivered", &wake);
+        follow.hear("ses_bot", "session.idle", &json!({}));
+        follow.hear("ses_bot", "session.execution.started", &json!({}));
+        assert!(follow.moments().waking.is_empty());
+        let mut follow = Follow::default();
+        follow.hear("ses_bot", "session.inbox.delivered", &yours);
+        follow.hear("ses_bot", "session.inbox.delivered", &wake);
+        follow.hear("ses_bot", "session.execution.started", &json!({}));
         assert!(follow.moments().waking.is_empty());
     }
 }
