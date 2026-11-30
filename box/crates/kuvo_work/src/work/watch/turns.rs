@@ -269,10 +269,19 @@ pub async fn newest(engine: &BotEngine, session: &str, limit: usize) -> Option<V
 pub(crate) const TURN_READ: u32 = 400;
 
 /// A session's messages, newest first, back as far as its latest turn begins (a long one is many
-/// steps, each a message); none when they can't be read.
+/// steps, each a message); none when they can't be read. A turn longer than `TURN_READ` is read
+/// back to its start in the whole conversation: what began it is never guessed.
 async fn latest_messages(engine: &BotEngine, session: &str) -> Option<Vec<Value>> {
+    let ids = |rows: Vec<Value>| -> Vec<Value> {
+        rows.into_iter().filter(|message| message["id"].is_string()).collect()
+    };
     let rows = engine.agent_recent(session, TURN_READ).await?;
-    Some(rows.into_iter().filter(|message| message["id"].is_string()).collect())
+    let all_read = rows.len() < TURN_READ as usize;
+    let rows = ids(rows);
+    if all_read || turn_in(&past_summaries(&rows)).1.is_some() {
+        return Some(rows);
+    }
+    Some(ids(engine.agent_transcript(session).await?))
 }
 
 fn said_in(message: &Value, separator: &str) -> String {
@@ -438,6 +447,64 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// A conversation whose latest turn is `steps` messages long, begun by a message at `began`.
+    struct LongTurn {
+        rows: Vec<Value>,
+    }
+
+    impl LongTurn {
+        fn new(steps: usize, began: u64) -> Self {
+            let at = |time: u64| json!({ "created": time });
+            let mut rows = vec![
+                json!({ "id": "msg_earlier", "type": "user", "text": "Earlier", "time": at(1) }),
+                json!({ "id": "msg_earlierReply", "type": "assistant", "content": [], "time": at(2) }),
+                json!({ "id": "idl_earlier", "type": "idle", "outcome": "interrupted", "time": at(3) }),
+                json!({ "id": "msg_began", "type": "user", "text": "[Message from Foreman] Carry on", "time": at(began) }),
+            ];
+            rows.extend((0..steps).map(|step| {
+                json!({ "id": format!("msg_step{step}"), "type": "assistant",
+                    "content": [{ "type": "text", "text": format!("Step {step}") }], "time": at(began + 1 + step as u64) })
+            }));
+            Self { rows }
+        }
+    }
+
+    impl kuvo_engine::AgentSessionSource for LongTurn {
+        fn inventory(&self) -> kuvo_engine::AgentSessionRead<'_> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn session<'a>(&'a self, id: &'a str) -> kuvo_engine::AgentCall<'a, Option<serde_json::Map<String, Value>>> {
+            Box::pin(async move { Ok(json!({ "id": id }).as_object().cloned()) })
+        }
+        fn recent<'a>(&'a self, _: &'a str, limit: u32) -> kuvo_engine::AgentCall<'a, Vec<Value>> {
+            Box::pin(async move { Ok(self.rows.iter().rev().take(limit as usize).cloned().collect()) })
+        }
+        fn transcript<'a>(&'a self, _: &'a str) -> kuvo_engine::AgentCall<'a, Option<Vec<Value>>> {
+            Box::pin(async move { Ok(Some(self.rows.clone())) })
+        }
+    }
+
+    // A turn longer than the last messages read first: what began it, and when, is read from the
+    // whole conversation, not taken for unknown (a long turn of a session its bot stopped and set
+    // going again had its end dropped as still stopped).
+    #[tokio::test]
+    async fn a_turn_longer_than_the_messages_read_first_is_read_back_to_its_start() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = kuvo_engine::Engine::new(home.path().to_owned(), Default::default())
+            .unwrap()
+            .with_agent_sessions(std::sync::Arc::new(LongTurn::new(TURN_READ as usize + 50, 5_000)));
+        let bots = engine.bot_engine().unwrap();
+        let last = last_reply(&bots, "ses_long").await.unwrap();
+        assert_eq!((last.began.kind, last.began.at), (BeganBy::Asked, Some(5_000)));
+        assert!(!last.began.ask_went_with_stop(4_000), "a stop before it began goes with it");
+        // A short one is read as it was.
+        let engine = kuvo_engine::Engine::new(home.path().to_owned(), Default::default())
+            .unwrap()
+            .with_agent_sessions(std::sync::Arc::new(LongTurn::new(10, 5_000)));
+        let last = last_reply(&engine.bot_engine().unwrap(), "ses_long").await.unwrap();
+        assert_eq!(last.began.at, Some(5_000));
+    }
 
     #[test]
     fn an_ask_after_a_stop_went_with_it_only_from_the_turn_it_ended_or_one_no_one_asked_for() {
