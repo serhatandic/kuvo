@@ -275,3 +275,197 @@ async fn a_message_leaving_the_line_after_it_was_said_delivered_has_the_queues_r
     let told = tokio::time::timeout(Duration::from_secs(2), queues.changed()).await;
     assert!(matches!(told, Ok(Ok(()))), "the queues weren't read again as the message left the line");
 }
+
+/// How the conversation's computer answers one try.
+#[derive(Clone, Copy)]
+enum Answers {
+    /// Stopped before anything went (or refused for now): it isn't there.
+    NotNow,
+    /// It went, and the answer was lost: it may be there.
+    Lost,
+    /// No answer yet: the try stays out.
+    Never,
+    /// It took it.
+    Takes,
+}
+
+/// The conversation's computer, answering each try as it's told (the last answer from then on),
+/// and keeping which message each try was for.
+struct Answering {
+    answers: Mutex<std::collections::VecDeque<Answers>>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl Answering {
+    fn new(answers: &[Answers]) -> Arc<Self> {
+        Arc::new(Self { answers: Mutex::new(answers.iter().copied().collect()), asked: Mutex::new(Vec::new()) })
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    fn owner(&self) -> crate::SessionOwner {
+        crate::SessionOwner { key: Some([9; 32]), name: "mini-local".into(), local: false, reachable: true, features: Vec::new() }
+    }
+}
+
+impl crate::SessionOwnership for Answering {
+    fn scope(&self, _: &str, _: Option<crate::ComputerKey>) -> Result<crate::OwnerScope, kuvo_server::Refusal> {
+        Ok(crate::OwnerScope { setup: Some("set_one".into()), here: Some([1; 32]), owner: Some(self.owner()), receipt_issuer: None, held: false })
+    }
+    fn members(&self) -> Vec<crate::SessionOwner> {
+        vec![self.owner()]
+    }
+    fn current_pairing(&self, _: &crate::ComputerKey, _: &str) -> crate::DeviceAccess {
+        crate::DeviceAccess::Allowed
+    }
+    fn request(&self, _: crate::ComputerKey, request: crate::OwnedRequest, _: Duration) -> crate::PeerReply<'_> {
+        let crate::OwnerAction::Deliver { message } = &request.action else { panic!("not a held message") };
+        let id = message["draft"]["id"].as_str().unwrap_or_default().to_owned();
+        self.asked.lock().unwrap().push(id.clone());
+        let answer = {
+            let mut answers = self.answers.lock().unwrap();
+            if answers.len() > 1 { answers.pop_front().unwrap() } else { answers[0] }
+        };
+        let refusal = || kuvo_server::Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "Not answering.");
+        Box::pin(async move {
+            match answer {
+                Answers::NotNow => Err(crate::Unanswered::Refused(refusal())),
+                Answers::Lost => Err(crate::Unanswered::Lost(refusal())),
+                Answers::Never => std::future::pending().await,
+                Answers::Takes => Ok(crate::OwnedReply { status: 200, body: json!({ "message": id }) }),
+            }
+        })
+    }
+}
+
+/// This box, its messages' conversation on `other`.
+fn held_for(other: Arc<Answering>) -> (tempfile::TempDir, Dispatcher) {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_agent_sessions(Arc::new(LostAnswers::default()))
+        .with_session_ownership(other);
+    let mut routes = Registry::new();
+    engine.register(&mut routes);
+    (home, routes.build(LineTiming::default()))
+}
+
+fn other_key() -> String {
+    kuvo_wire::keys::encode(&[9; 32])
+}
+
+async fn hold(dispatcher: &Dispatcher, id: &str, text: &str) -> String {
+    let draft = json!({ "id": id, "text": text, "message": {} });
+    let (status, saved) = request(dispatcher, Method::POST, &format!("kuvo/sessions/{SESSION}/delivery?computer={}", other_key()), draft).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{saved}");
+    saved["operation"].as_str().unwrap().to_owned()
+}
+
+async fn until_asked(other: &Answering, times: usize) {
+    for _ in 0..400 {
+        if other.asked().len() >= times {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("asked {:?}, not {times} times", other.asked());
+}
+
+/// A try its computer refused for now waits before the next: the outbox's own writes as it
+/// tries (marking it tried, then not) don't start the next at once.
+#[tokio::test]
+async fn a_message_refused_for_now_is_tried_again_only_after_a_wait() {
+    let other = Answering::new(&[Answers::NotNow]);
+    let (_home, dispatcher) = held_for(other.clone());
+    hold(&dispatcher, "msg_notNow", "For later").await;
+    until_asked(&other, 1).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(other.asked().len(), 1, "tried again at once: {:?}", other.asked());
+}
+
+/// It went to its computer, and the answer was lost (the relay or that computer gone before it
+/// answered): it may be there, so this computer neither changes nor takes it back, and says
+/// it's waiting for that computer, by its name (#5271).
+#[tokio::test]
+async fn a_message_whose_answer_was_lost_is_neither_changed_nor_taken_back_here() {
+    let other = Answering::new(&[Answers::Lost]);
+    let (_home, dispatcher) = held_for(other.clone());
+    let operation = hold(&dispatcher, "msg_lostThere", "As first written").await;
+    until_asked(&other, 1).await;
+    let item = format!("kuvo/sessions/{SESSION}/delivery/msg_lostThere");
+    let waiting = json!({ "message": "Waiting for mini-local to answer before this can change.", "busy": true });
+    let change = json!({ "words": "Changed meanwhile", "revision": 0 });
+    let (status, edited) = request(&dispatcher, Method::POST, &format!("{item}/edit?computer={}", other_key()), change).await;
+    assert_eq!((status, &edited), (StatusCode::CONFLICT, &waiting));
+    let (status, taken) = request(&dispatcher, Method::DELETE, &format!("{item}?computer={}&receipt=lost-1", other_key()), json!({})).await;
+    assert_eq!((status, &taken), (StatusCode::CONFLICT, &waiting));
+    // Still waiting here as first written, for its computer to settle.
+    let (_, receipt) = request(&dispatcher, Method::GET, &format!("kuvo/data/messages/{operation}"), json!({})).await;
+    assert_eq!(receipt["status"], "pending", "{receipt}");
+    let (status, opened) = request(&dispatcher, Method::GET, &format!("{item}/edit?computer={}", other_key()), json!({})).await;
+    assert_eq!((status, &opened["words"]), (StatusCode::OK, &json!("As first written")), "{opened}");
+}
+
+/// Opening a message for Edit while its try is out reads its words at once: opening changes
+/// nothing, so it doesn't wait for that try's answer.
+#[tokio::test]
+async fn opening_a_message_whose_try_is_out_answers_at_once() {
+    let other = Answering::new(&[Answers::Never]);
+    let (_home, dispatcher) = held_for(other.clone());
+    hold(&dispatcher, "msg_outNow", "On its way").await;
+    until_asked(&other, 1).await;
+    let path = format!("kuvo/sessions/{SESSION}/delivery/msg_outNow/edit?computer={}", other_key());
+    let opened = tokio::time::timeout(Duration::from_secs(2), request(&dispatcher, Method::GET, &path, json!({}))).await;
+    let (status, opened) = opened.expect("Open waited for the try's answer");
+    assert_eq!((status, &opened["words"]), (StatusCode::OK, &json!("On its way")), "{opened}");
+}
+
+/// A conversation's messages go in the order they were sent, the first held back by its
+/// computer (refused for now) holding back those after it.
+#[tokio::test]
+async fn a_conversations_messages_go_in_order_through_its_lane() {
+    let other = Answering::new(&[Answers::NotNow, Answers::Takes]);
+    let (_home, dispatcher) = held_for(other.clone());
+    let mut operations = Vec::new();
+    for (id, text) in [("msg_first", "First"), ("msg_second", "Second"), ("msg_third", "Third")] {
+        operations.push(hold(&dispatcher, id, text).await);
+    }
+    until_asked(&other, 1).await;
+    for _ in 0..1600 {
+        if other.asked().len() >= 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(other.asked(), ["msg_first", "msg_first", "msg_second", "msg_third"]);
+    for operation in operations {
+        let (_, receipt) = request(&dispatcher, Method::GET, &format!("kuvo/data/messages/{operation}"), json!({})).await;
+        assert_eq!(receipt["status"], "committed", "{receipt}");
+    }
+}
+
+/// A lane is woken when its messages change; not by the outbox's other writes (its lanes' own,
+/// as they try). One that ended (failed) is started again.
+#[test]
+fn a_lane_wakes_when_its_messages_change_and_one_that_ended_starts_again() {
+    use super::Board;
+    let mut board = Board::default();
+    let mut started = Vec::new();
+    let one = |keys: &[&str]| std::collections::HashMap::from([("ses_one".to_owned(), keys.iter().map(|key| key.to_string()).collect::<Vec<_>>())]);
+    board.hand(one(&["a"]), |work| started.push(work));
+    assert_eq!(started.len(), 1);
+    let lane = &mut started[0];
+    lane.borrow_and_update();
+    board.hand(one(&["a"]), |_| panic!("started twice"));
+    assert!(!lane.has_changed().unwrap(), "woken by a change to none of its messages");
+    board.hand(one(&["a", "b"]), |_| panic!("started twice"));
+    assert!(lane.has_changed().unwrap(), "not woken when its messages changed");
+    // Its task ended.
+    started.clear();
+    board.hand(one(&["a", "b"]), |work| started.push(work));
+    assert_eq!(started.len(), 1, "a lane that ended wasn't started again");
+    assert_eq!(*started[0].borrow(), ["a", "b"]);
+}

@@ -190,12 +190,37 @@ pub enum Error {
     Timeout,
     #[error("The other computer isn’t reachable.")]
     Unreachable,
+    #[error("The other computer went away before it answered.")]
+    Gone,
     #[error("The other computer needs the update before it can take this.")]
     NeedsUpdate,
     #[error("Checking ownership: {0}")]
     Storage(#[from] io::Error),
     #[error(transparent)]
     Relay(#[from] crate::relay::Error),
+}
+
+/// A request to another computer that got no answer, by whether any of it left here.
+#[derive(Debug, thiserror::Error)]
+pub enum Failed {
+    /// Stopped here, before any of it was handed on: none of it is on that computer.
+    #[error(transparent)]
+    Unsent(Error),
+    /// Handed on, and no answer came (none in time, or that computer or the relay went away
+    /// before one did): it may have arrived, and only that computer can say.
+    #[error(transparent)]
+    Unanswered(Error),
+}
+
+/// The answer a request sent waits for.
+enum Awaited {
+    /// An earlier Kuvo's receipt of what it was given.
+    Receipt { kind: earlier::Kind, request: Request },
+    /// The reply to this packet, from the computer it went to, addressed `here`.
+    Reply {
+        packet: RequestPacket,
+        here: ComputerKey,
+    },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -436,17 +461,67 @@ impl Handle {
         })
     }
 
+    /// `request` asked of `peer`, waiting at most `wait` for its answer. A failure says whether
+    /// any of it left here (see [`Failed`]).
     pub async fn request(
         &self,
         peer: ComputerKey,
         request: Request,
         wait: Duration,
-    ) -> Result<Reply, Error> {
+    ) -> Result<Reply, Failed> {
+        let (relay, mut events, host, mails, awaited) =
+            self.outgoing(peer, request).map_err(Failed::Unsent)?;
+        let to = host.address;
+        let answered = async {
+            let mut mails = mails.into_iter();
+            // (Refused by a relay that isn't connected: nothing was written.)
+            if let Some(first) = mails.next() {
+                match relay.sender.mail(host.clone(), first).await {
+                    Err(crate::relay::Error::Offline) => return Err(Failed::Unsent(Error::Offline)),
+                    sent => sent.map_err(|error| Failed::Unanswered(error.into()))?,
+                }
+            }
+            for mail in mails {
+                relay.sender.mail(host.clone(), mail).await.map_err(|error| Failed::Unanswered(error.into()))?;
+            }
+            loop {
+                let event = next(&mut events).await.map_err(Failed::Unanswered)?;
+                undelivered(&event, to)?;
+                let RelayEvent::Mail { key, envelope, .. } = event.as_ref() else {
+                    continue;
+                };
+                if *key == peer
+                    && let Some(reply) = self.answer(&awaited, peer, envelope).map_err(Failed::Unanswered)?
+                {
+                    return Ok(reply);
+                }
+            }
+        };
+        tokio::time::timeout(wait, answered)
+            .await
+            .map_err(|_| Failed::Unanswered(Error::Timeout))?
+    }
+
+    /// What goes to `peer` for `request`, and the answer it waits for: anything that stops it
+    /// here, before any of it leaves.
+    fn outgoing(
+        &self,
+        peer: ComputerKey,
+        request: Request,
+    ) -> Result<
+        (
+            &RelayHandle,
+            broadcast::Receiver<Arc<RelayEvent>>,
+            kuvo_wire::keys::Host,
+            Vec<Envelope>,
+            Awaited,
+        ),
+        Error,
+    > {
         request.validate()?;
         let relay = self.relay.as_ref().ok_or(Error::Offline)?;
-        let mut events = relay.subscribe().ok_or(Error::Offline)?;
+        let events = relay.subscribe().ok_or(Error::Offline)?;
         let (here, host) = self.address(peer, &request.setup)?;
-        let to = host.address;
         let features = self
             .reader
             .view()
@@ -454,70 +529,61 @@ impl Handle {
             .get(&encode(&peer))
             .and_then(|said| said.features.clone())
             .unwrap_or_default();
-        match kuvo_engine::OwnerMail::of(&features) {
-            kuvo_engine::OwnerMail::Requests => {}
+        let mail = |field: &str, packet: Value| {
+            work_queue_mails(json!({ (field): packet }), self.reader.now()).ok_or(Error::TooLarge)
+        };
+        let (mails, awaited) = match kuvo_engine::OwnerMail::of(&features) {
             kuvo_engine::OwnerMail::Neither => return Err(Error::NeedsUpdate),
             kuvo_engine::OwnerMail::Scoped => {
                 let (kind, given) = earlier::mail(&request, &peer)?;
-                let wait_receipt = async {
-                    send(relay, host, kind.field(), &given, self.reader.now()).await?;
-                    loop {
-                        let event = next(&mut events).await?;
-                        undelivered(&event, to)?;
-                        let RelayEvent::Mail { key, envelope, .. } = event.as_ref() else {
-                            continue;
-                        };
-                        if *key != peer {
-                            continue;
-                        }
-                        if let Some(reply) = decode::<earlier::Receipt>(envelope, kind.receipt())
-                            .and_then(|receipt| receipt.reply(&request, &peer))
-                        {
-                            return Ok(reply);
-                        }
-                    }
+                (mail(kind.field(), given)?, Awaited::Receipt { kind, request })
+            }
+            kuvo_engine::OwnerMail::Requests => {
+                let mut random = [0; 16];
+                getrandom::fill(&mut random).map_err(io::Error::other)?;
+                let packet = RequestPacket {
+                    nonce: encode(&random),
+                    to: peer,
+                    request,
                 };
-                return tokio::time::timeout(wait, wait_receipt)
-                    .await
-                    .map_err(|_| Error::Timeout)?;
+                let mails = mail(
+                    "ownerRequest",
+                    serde_json::to_value(&packet).map_err(|_| Error::Invalid)?,
+                )?;
+                (mails, Awaited::Reply { packet, here })
+            }
+        };
+        Ok((relay, events, host, mails, awaited))
+    }
+
+    /// `envelope` from `peer`, if it's the answer `awaited`.
+    fn answer(
+        &self,
+        awaited: &Awaited,
+        peer: ComputerKey,
+        envelope: &Envelope,
+    ) -> Result<Option<Reply>, Error> {
+        match awaited {
+            Awaited::Receipt { kind, request } => {
+                Ok(decode::<earlier::Receipt>(envelope, kind.receipt())
+                    .and_then(|receipt| receipt.reply(request, &peer)))
+            }
+            Awaited::Reply { packet, here } => {
+                let Some(answer) = decode::<ReplyPacket>(envelope, "ownerReply") else {
+                    return Ok(None);
+                };
+                if answer.nonce != packet.nonce
+                    || answer.to != *here
+                    || answer.setup != packet.request.setup
+                    || answer.operation != packet.request.operation
+                    || !status(answer.reply.status)
+                {
+                    return Ok(None);
+                }
+                self.address(peer, &packet.request.setup)?;
+                Ok(Some(answer.reply))
             }
         }
-        let mut random = [0; 16];
-        getrandom::fill(&mut random).map_err(io::Error::other)?;
-        let nonce = encode(&random);
-        let packet = RequestPacket {
-            nonce: nonce.clone(),
-            to: peer,
-            request,
-        };
-        let wait_reply = async {
-            send(relay, host, "ownerRequest", &packet, self.reader.now()).await?;
-            loop {
-                let event = next(&mut events).await?;
-                undelivered(&event, to)?;
-                let RelayEvent::Mail { key, envelope, .. } = event.as_ref() else {
-                    continue;
-                };
-                if *key != peer {
-                    continue;
-                }
-                let Some(answer) = decode::<ReplyPacket>(envelope, "ownerReply") else {
-                    continue;
-                };
-                if answer.nonce == nonce
-                    && answer.to == here
-                    && answer.setup == packet.request.setup
-                    && answer.operation == packet.request.operation
-                    && status(answer.reply.status)
-                {
-                    self.address(peer, &packet.request.setup)?;
-                    return Ok(answer.reply);
-                }
-            }
-        };
-        tokio::time::timeout(wait, wait_reply)
-            .await
-            .map_err(|_| Error::Timeout)?
     }
 
     pub fn incoming(&self) -> Result<IncomingRequests, Error> {
@@ -729,12 +795,19 @@ fn status(status: u16) -> bool {
 /// (Another mail of this computer's to it, sent while it was gone, can say so just after it's
 /// back: then a request that did arrive fails too, and its sender's next try, which the owner
 /// takes once by its operation, gets the answer.)
-fn undelivered(event: &RelayEvent, to: kuvo_wire::keys::Address) -> Result<(), Error> {
+/// The relay's word that what was sent to `to` didn't get there, or may not be answered: an
+/// "unreachable" (it couldn't hand the packet on: that computer isn't connected) means none of it
+/// arrived; a "gone" (it left, after taking what came before) means it may have.
+///
+/// (An "unreachable" names no packet: in a rare case it answers a packet sent to `to` before
+/// this one, and that computer connected again in between and took this one. That message is
+/// then taken here as not there, and its next try, which its computer takes once by its
+/// operation, settles it; an edit or take-back made meanwhile can disagree with what arrived.)
+fn undelivered(event: &RelayEvent, to: kuvo_wire::keys::Address) -> Result<(), Failed> {
     match event {
-        RelayEvent::Unreachable(address) | RelayEvent::Gone { address, replaced: false }
-            if *address == to =>
-        {
-            Err(Error::Unreachable)
+        RelayEvent::Unreachable(address) if *address == to => Err(Failed::Unsent(Error::Unreachable)),
+        RelayEvent::Gone { address, replaced: false } if *address == to => {
+            Err(Failed::Unanswered(Error::Gone))
         }
         _ => Ok(()),
     }

@@ -107,8 +107,9 @@ pub enum NotEdited {
     Delivered,
     /// It isn't waiting any more (taken back elsewhere).
     Gone,
-    /// Being handed to the agent: asked again in a moment, it's settled.
-    Busy,
+    /// Being handed on (to the agent, or to its conversation's computer, which hasn't answered
+    /// yet): asked again later, it's settled. The box's words for why.
+    Busy(String),
     /// Changed meanwhile, now at this revision.
     Stale(u32),
     /// Its box couldn't be asked, or said no for another reason.
@@ -122,7 +123,7 @@ impl NotEdited {
         match status {
             404 if said["delivered"] == true => NotEdited::Delivered,
             404 if said["message"].is_string() => NotEdited::Gone,
-            409 if said["busy"] == true => NotEdited::Busy,
+            409 if said["busy"] == true => NotEdited::Busy(said["message"].as_str().unwrap_or("It’s being handed to the agent.").to_owned()),
             409 if said["revision"].is_u64() => NotEdited::Stale(said["revision"].as_u64().unwrap_or_default() as u32),
             _ => NotEdited::Failed(Error::Refused(Refusal::from_answer(status, body))),
         }
@@ -335,5 +336,19 @@ impl DeliveryBox {
         let action = if now { "now" } else { "steer" };
         let path = self.path(session, &format!("/{}/{action}", paths::segment(item)));
         self.client.done(&Request::post(path, serde_json::json!({})))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NotEdited;
+
+    // Busy, the box says why in its own words (waiting for the computer the message went to), and
+    // those are what's shown; a box that gives none is shown as before.
+    #[test]
+    fn a_busy_answer_carries_the_boxs_words() {
+        let said = br#"{"message":"Waiting for mini-local to answer before this can change.","busy":true}"#;
+        assert_eq!(NotEdited::read(409, said), NotEdited::Busy("Waiting for mini-local to answer before this can change.".into()));
+        assert_eq!(NotEdited::read(409, br#"{"busy":true}"#), NotEdited::Busy("It’s being handed to the agent.".into()));
     }
 }

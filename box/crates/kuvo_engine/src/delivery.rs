@@ -518,9 +518,9 @@ async fn finish(
 enum Try {
     /// It went, or was refused for good: its receipt says which.
     Settled,
-    /// It isn't there: not taken (refused for now, or its computer couldn't be reached).
+    /// It isn't there: refused for now, or stopped here before any of it went.
     NotTaken,
-    /// No answer, or one that can't say: it may be there.
+    /// It went, and no answer came (or one that can't say): it may be there.
     MaybeThere,
 }
 
@@ -540,6 +540,18 @@ fn checking() -> Refusal {
         StatusCode::CONFLICT,
         json!({ "message": "Kuvo is checking whether the conversation has it.", "busy": true }),
     )
+}
+
+/// Busy while the conversation's computer may have the message: only it can say, once it
+/// answers.
+fn awaiting(target: &Target) -> Refusal {
+    match target.name.as_deref().filter(|name| target.owner != "here" && !name.is_empty()) {
+        Some(name) => Refusal::json(
+            StatusCode::CONFLICT,
+            json!({ "message": format!("Waiting for {name} to answer before this can change."), "busy": true }),
+        ),
+        None => checking(),
+    }
 }
 
 /// The current authority can say an attempt cannot yet do anything. A changed
@@ -837,6 +849,41 @@ impl Drop for Out {
     }
 }
 
+/// Each conversation's lane, by its record: the messages it has to try, in order.
+#[derive(Default)]
+struct Board(HashMap<String, watch::Sender<Vec<String>>>);
+
+impl Board {
+    /// Hands each conversation in `each` its messages, waking its lane only if they changed;
+    /// `start` starts a lane for one that has none, or whose lane ended (failed). A conversation
+    /// with nothing waiting has its lane let go of.
+    fn hand(
+        &mut self,
+        each: HashMap<String, Vec<String>>,
+        mut start: impl FnMut(watch::Receiver<Vec<String>>),
+    ) {
+        self.0.retain(|record, _| each.contains_key(record));
+        for (record, keys) in each {
+            match self.0.get(&record).filter(|lane| !lane.is_closed()) {
+                Some(lane) => {
+                    lane.send_if_modified(|had| {
+                        let changed = *had != keys;
+                        if changed {
+                            *had = keys;
+                        }
+                        changed
+                    });
+                }
+                None => {
+                    let (lane, work) = watch::channel(keys);
+                    start(work);
+                    self.0.insert(record, lane);
+                }
+            }
+        }
+    }
+}
+
 /// What the outbox's lanes share.
 #[derive(Clone)]
 struct Lanes {
@@ -848,6 +895,13 @@ struct Lanes {
     /// Whether this computer hears its setup's computers change: one away is waited for until it
     /// does, rather than tried.
     hears_owners: bool,
+    /// Told when the setup's computers changed (one may be back) or a lane is asked to look again:
+    /// a lane waiting to try again, or waiting for its computer, tries now.
+    reach: watch::Sender<u64>,
+    /// Told when where conversations are, this computer's conversations or its engine changed:
+    /// what a lane waiting for its computer (or its conversation held here) may wait on too. (Not
+    /// a lane that's only waiting to try again: its own tries can fire these.)
+    here: watch::Sender<u64>,
 }
 
 impl Lanes {
@@ -867,18 +921,15 @@ impl Lanes {
         let mut states = self.engine.states();
         // (Each lane's task ends with this one: a lane let go of ends once it's done.)
         let mut running = tokio::task::JoinSet::new();
-        let mut lanes: HashMap<String, watch::Sender<Vec<String>>> = HashMap::new();
-        let mut queued = true;
+        let mut lanes = Board::default();
         let mut retry = None;
-        let mut changed = true;
+        let mut read = true;
         let bump = |updates: &watch::Sender<u64>| updates.send_modify(|change| *change = change.wrapping_add(1));
         loop {
-            while running.try_join_next().is_some() {}
-            if changed {
+            if read {
                 retry = None;
                 match pending_with_retry(&self.root).await {
                     Ok((waiting, unreadable)) => {
-                        queued = unreadable || !waiting.is_empty();
                         if unreadable {
                             retry = Some(Instant::now() + AGAIN);
                         }
@@ -886,34 +937,33 @@ impl Lanes {
                         for (_, op) in waiting {
                             each.entry(op.record).or_default().push(op.operation);
                         }
-                        // (A conversation with nothing waiting: its lane is let go of.)
-                        lanes.retain(|record, _| each.contains_key(record));
-                        for (record, keys) in each {
-                            // (Handed again even unchanged: what it waited for may have.)
-                            if let Some(lane) = lanes.get(&record) {
-                                lane.send_replace(keys);
-                                continue;
-                            }
-                            let (lane, work) = watch::channel(keys);
+                        lanes.hand(each, |work| {
                             running.spawn(self.clone().lane(work));
-                            lanes.insert(record, lane);
-                        }
+                        });
                     }
-                    Err(_) => {
-                        // A real unreadable durable outbox may recover later.
-                        queued = true;
-                        retry = Some(Instant::now() + AGAIN);
-                    }
+                    // A real unreadable durable outbox may recover later.
+                    Err(_) => retry = Some(Instant::now() + AGAIN),
                 }
             }
-            changed = tokio::select! {
+            // (Each lane waits on its own: its messages changing, its computer's reach, or its
+            // next try's time. The outbox's own writes change none of them, whatever else they
+            // fire.)
+            read = tokio::select! {
                 _ = retry_delivery(retry) => true,
                 _ = files.changed() => { bump(&self.updates); true }
-                _ = routing.changed() => { bump(&self.updates); queued }
-                _ = next_owner_change(&mut owner) => { bump(&self.updates); queued }
-                received = nudge.recv() => if received.is_none() { break; } else { true },
-                result = sessions.changed() => if !result { break; } else { queued },
-                result = states.changed() => if result.is_err() { break; } else { queued },
+                _ = routing.changed() => { bump(&self.updates); bump(&self.here); false }
+                _ = next_owner_change(&mut owner) => { bump(&self.updates); bump(&self.reach); false }
+                received = nudge.recv() => if received.is_none() { break; } else { bump(&self.reach); true },
+                result = sessions.changed() => if !result { break; } else { bump(&self.here); false },
+                result = states.changed() => if result.is_err() { break; } else { bump(&self.here); false },
+                // A lane that failed: started again when the outbox is read next, a little later
+                // (not at once: it may fail the same way).
+                Some(ended) = running.join_next(), if !running.is_empty() => {
+                    if ended.is_err() {
+                        retry = Some(Instant::now() + AGAIN);
+                    }
+                    false
+                }
             };
         }
     }
@@ -922,14 +972,21 @@ impl Lanes {
     /// now holds back those after it (they go in order), and is tried again a little later, or
     /// as soon as what it waits for changes.
     async fn lane(self, mut work: watch::Receiver<Vec<String>>) {
+        let (mut reach, mut here) = (self.reach.subscribe(), self.here.subscribe());
         loop {
             let keys = work.borrow_and_update().clone();
-            let mut retry = None;
+            // (A change while it tries is heard after.)
+            reach.borrow_and_update();
+            here.borrow_and_update();
+            let (mut retry, mut waiting) = (None, false);
             for key in keys {
                 match self.try_one(&key).await {
                     Tried::Gone => {}
                     Tried::Sent => self.updates.send_modify(|change| *change = change.wrapping_add(1)),
-                    Tried::Waiting => break,
+                    Tried::Waiting => {
+                        waiting = true;
+                        break;
+                    }
                     Tried::Again => {
                         retry = Some(Instant::now() + AGAIN);
                         break;
@@ -938,6 +995,8 @@ impl Lanes {
             }
             tokio::select! {
                 changed = work.changed() => if changed.is_err() { return; },
+                changed = reach.changed(), if waiting || retry.is_some() => if changed.is_err() { return; },
+                changed = here.changed(), if waiting => if changed.is_err() { return; },
                 () = retry_delivery(retry) => {}
             }
         }
@@ -1018,6 +1077,8 @@ impl Delivery {
         let sending = Sending::default();
         let lanes = Lanes {
             hears_owners: false,
+            reach: watch::channel(0).0,
+            here: watch::channel(0).0,
             engine,
             list,
             root: store.clone(),
@@ -1177,16 +1238,17 @@ impl Delivery {
         let key = operation(&target.setup, &session, id);
         let token = crate::query(&call.request.path, "receipt");
         // Out to its conversation now, here or on its computer: what it becomes is that try's to
-        // say (it arrived, and its conversation's queue has it; or it waits here still), so the
-        // edit waits for its answer, and goes to whichever has it.
+        // say (it arrived, and its conversation's queue has it; or it waits here still), so a
+        // change waits for its answer, and goes to whichever has it. (Opening it changes
+        // nothing: its words are read as they are.)
         let _writer = loop {
             let writer = engine.decision_writer.acquire().await.expect("the decision writer stays open");
-            if !self.sending.has(&key) {
+            if matches!(edit, Edit::Open) || !self.sending.has(&key) {
                 break writer;
             }
             drop(writer);
             if !self.sending.ended(&key, OWNER_WAIT + AGAIN).await {
-                return Err(checking());
+                return Err(awaiting(&target));
             }
         };
         let mut saved = lookup(&self.store, &key)
@@ -1216,7 +1278,7 @@ impl Delivery {
         }
         // Tried on its computer without an answer: it may be there, and its next try settles it.
         if saved.tried && !matches!(edit, Edit::Open) {
-            return Err(checking());
+            return Err(awaiting(&target));
         }
         // One its conversation here has already is that conversation's: this record is settled
         // (it arrived), and what's asked goes to its queue (the client takes a 404 there).
