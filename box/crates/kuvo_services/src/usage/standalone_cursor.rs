@@ -174,10 +174,32 @@ impl Readers {
             .cursor_optional(&mut state, "GetPlanInfo", &access, at)
             .await?;
         let name = str_at(&info["planInfo"]["planName"]);
+        // The dashboard can omit GetPlanInfo while still reporting percentage placeholders.
+        // In that case use its membership answer before treating percentages as allowance.
+        let summary = if name.is_none() && usage["enabled"] != false {
+            if let Some(user) = user.as_deref() {
+                self.cursor_website(&mut state, "/api/usage-summary", user, &access, at, false)
+                    .await?
+            } else {
+                Value::Null
+            }
+        } else {
+            Value::Null
+        };
+        let mut facts = Facts {
+            plan: cursor_plan_label(name, str_at(&summary["membershipType"])),
+            ..Default::default()
+        };
+        if free_plan(facts.plan.as_deref()) {
+            facts.no_allowance = Some(true);
+            return Ok((vec![], facts, who));
+        }
         if usage["enabled"] == false {
             return Ok((
                 vec![],
                 Facts {
+                    no_allowance: facts.plan.is_none().then_some(true),
+                    plan: facts.plan,
                     problem: Some(problem(
                         ProblemKind::Ended,
                         "Its Cursor plan isn't active now.",
@@ -187,17 +209,20 @@ impl Readers {
                 who,
             ));
         }
-        let mut facts = Facts {
-            plan: name.map(|s| title(&json!(s)).unwrap_or_else(|| s.into())),
-            ..Default::default()
-        };
-        // On Cursor's free plan there is no subscription to draw: no window, so no circle,
-        // rather than an allowance that reads as a plan with all of it left.
-        if cursor_free(facts.plan.as_deref()) {
-            return Ok((vec![], facts, who));
-        }
         let p = &usage["planUsage"];
         let limit = number(&p["limit"]);
+        // An explicitly zero cap with no named plan or positive model usage is not a plan.
+        if facts.plan.is_none()
+            && limit == Some(0.)
+            && positive(&usage["spendLimitUsage"]["individualLimit"]).is_none()
+            && positive(&usage["spendLimitUsage"]["pooledLimit"]).is_none()
+            && ["totalPercentUsed", "autoPercentUsed", "apiPercentUsed"]
+                .iter()
+                .all(|key| number(&p[*key]).unwrap_or(0.) == 0.)
+        {
+            facts.no_allowance = Some(true);
+            return Ok((vec![], facts, who));
+        }
         let total = number(&p["totalPercentUsed"]);
         let auto = number(&p["autoPercentUsed"]);
         let api = number(&p["apiPercentUsed"]);
@@ -226,9 +251,12 @@ impl Readers {
         if missing_usage || request_based_team {
             let unavailable = cursor_request_words(name, missing_usage);
             if let Some(user) = user.as_deref() {
-                let summary = self
-                    .cursor_website(&mut state, "/api/usage-summary", user, &access, at, false)
-                    .await?;
+                let summary = if name.is_none() {
+                    summary
+                } else {
+                    self.cursor_website(&mut state, "/api/usage-summary", user, &access, at, false)
+                        .await?
+                };
                 let requests = self
                     .cursor_website(&mut state, "/api/usage", user, &access, at, true)
                     .await?;
@@ -343,11 +371,12 @@ impl Readers {
                 });
             }
         }
-        if cursor_free(facts.plan.as_deref()) {
+        if free_plan(facts.plan.as_deref()) {
             return Ok((
                 vec![],
                 Facts {
                     plan: facts.plan,
+                    no_allowance: Some(true),
                     ..Default::default()
                 },
                 who,
@@ -379,11 +408,6 @@ impl Readers {
     }
 }
 
-/// Cursor's free plan (Hobby), by the name Cursor gives it.
-pub(super) fn cursor_free(plan: Option<&str>) -> bool {
-    plan.map(|s| s.trim().to_ascii_lowercase())
-        .is_some_and(|s| matches!(s.as_str(), "free" | "hobby" | "free plan" | "hobby plan"))
-}
 pub(super) fn cursor_request_words(name: Option<&str>, missing: bool) -> &'static str {
     match name.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
         Some("enterprise") if missing => "Enterprise usage data unavailable. Try again later.",
@@ -479,6 +503,9 @@ pub(super) fn cursor_summary(
     }
     summary_on_demand(summary, &mut windows, facts, minutes, reset, at);
     facts.plan = cursor_plan_label(facts.plan.as_deref(), str_at(&summary["membershipType"]));
+    if free_plan(facts.plan.as_deref()) {
+        return Ok(vec![]);
+    }
     if windows.is_empty() && facts.extras.is_empty() {
         return Err(problem(ProblemKind::Failed, unavailable));
     }

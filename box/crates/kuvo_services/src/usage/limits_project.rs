@@ -30,6 +30,7 @@ impl Service {
             order: Vec<String>,
             reset_members: Vec<(Value, super::super::plan_facts::Extra, Option<u64>, bool)>,
             members: Vec<view::Member>,
+            no_allowance: bool,
         }
         let mut groups = Vec::<Group>::new();
         let mut group_ids = BTreeMap::<String, usize>::new();
@@ -73,12 +74,17 @@ impl Service {
                         json!(
                             peer.windows
                                 .iter()
+                                .filter(
+                                    |w| !w.aged_out(now) && peer.facts.no_allowance != Some(true)
+                                )
                                 .map(|w| shown(w, now))
                                 .collect::<Vec<_>>()
                         ),
                     );
                     if let Some(plan) = &peer.facts.plan {
                         fields.insert("plan".into(), json!(plan));
+                    } else if peer.facts.no_allowance == Some(true) {
+                        fields.shift_remove("plan");
                     }
                     if let Some(balance) = &peer.facts.balance {
                         fields.insert("balance".into(), json!(balance));
@@ -118,6 +124,7 @@ impl Service {
                     order: vec![],
                     reset_members: vec![],
                     members: vec![],
+                    no_allowance: false,
                 });
                 groups.last_mut().expect("group")
             };
@@ -157,7 +164,10 @@ impl Service {
                 group.entry.account = entry.account.clone();
             }
             group.entry.account.label = label;
-            for trail in ordered_trails(entry) {
+            for trail in ordered_trails(entry)
+                .into_iter()
+                .filter(|_| !entry.no_allowance())
+            {
                 let key = trail.current.limit_key();
                 if !group.order.contains(&key) {
                     group.order.push(key.clone());
@@ -165,7 +175,11 @@ impl Service {
                 updated = updated.max(trail.current.read);
                 group.candidates.entry(key).or_default().push(trail.clone());
             }
-            for fact in entry.notices.iter().filter(|n| n.current(now)) {
+            for fact in entry
+                .notices
+                .iter()
+                .filter(|n| !entry.no_allowance() && n.current(now))
+            {
                 if !notices.iter().any(|n| n.id == fact.id) {
                     notices.push(fact.clone());
                 }
@@ -234,6 +248,38 @@ impl Service {
         book.groups.retain(|id, _| group_ids.contains_key(id));
         for (id, index) in group_ids {
             let group = &mut groups[index];
+            group.no_allowance = group
+                .members
+                .iter()
+                .filter(|m| {
+                    m.entry.no_allowance()
+                        || !m.entry.trails.is_empty()
+                        || m.entry.facts.balance.is_some()
+                        || !m.entry.facts.extras.is_empty()
+                })
+                .max_by_key(|m| {
+                    let facts = &m.entry.facts;
+                    let no_allowance = m.entry.no_allowance();
+                    let actual = m.entry.trails.values().map(|t| t.current.read).max();
+                    let observed =
+                        if no_allowance {
+                            if facts.problem.as_ref().is_none_or(|p| {
+                                p.kind == super::super::plan_facts::ProblemKind::Ended
+                            }) {
+                                facts.meter_read().or(actual)
+                            } else {
+                                facts.values_read.or(actual)
+                            }
+                        } else {
+                            actual.or_else(|| facts.meter_read())
+                        };
+                    (observed, no_allowance)
+                })
+                .is_some_and(|m| m.entry.no_allowance());
+            if group.no_allowance {
+                book.groups.remove(&id);
+                continue;
+            }
             let had = book.groups.contains_key(&id);
             if paired
                 || group.boxes.len() > 1
@@ -263,6 +309,11 @@ impl Service {
         drop(book);
         let mut row_entries = vec![];
         for mut group in groups {
+            // A newer confirmed absence beats old windows another computer retained.
+            if group.no_allowance {
+                continue;
+            }
+            group.members.retain(|m| !m.entry.no_allowance());
             group.entry.facts = view::merged_facts(&group.members);
             let first = &group.boxes[0];
             let key = first["key"].as_str().unwrap_or_default();
@@ -509,7 +560,11 @@ pub(super) fn ring_spans<'a>(
 pub(super) fn project(entry: &Entry, key: &str, name: &str, now: u64) -> (Value, Value) {
     let acc = &entry.account;
     let title = acc.title();
-    let mut local = json!({"provider":acc.provider,"service":acc.service,"title":title,"windows":ordered_trails(entry).into_iter().map(|t|shown(&t.current,now)).collect::<Vec<_>>()});
+    let ordered = ordered_trails(entry)
+        .into_iter()
+        .filter(|t| !entry.no_allowance() && !t.current.aged_out(now))
+        .collect::<Vec<_>>();
+    let mut local = json!({"provider":acc.provider,"service":acc.service,"title":title,"windows":ordered.iter().map(|t| shown(&t.current, now)).collect::<Vec<_>>()});
     if let Ok(Value::Object(mut facts)) = serde_json::to_value(&entry.facts) {
         facts.shift_remove("partial");
         facts.shift_remove("valuesRead");
@@ -529,8 +584,11 @@ pub(super) fn project(entry: &Entry, key: &str, name: &str, now: u64) -> (Value,
     if let Some(identity) = &acc.identity {
         local["identity"] = json!(identity);
     }
-    let ordered = ordered_trails(entry);
-    let current: Vec<_> = ordered.iter().map(|t| &t.current).collect();
+    let current: Vec<_> = ordered
+        .iter()
+        .map(|t| &t.current)
+        .filter(|w| !w.expired(now))
+        .collect();
     let (short, long) = ring_spans(&current, &acc.service, now);
     let mut row = local.clone();
     let mut rings = Map::new();

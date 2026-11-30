@@ -128,7 +128,7 @@ mod parity_corpus {
     }
     /// Grok's billing for an account with no SuperGrok (xAI's free allowance, nothing used, which
     /// Grok leaves out) is no plan: no window, so no circle with all of it left. A subscription is
-    /// drawn with its name, and a Grok that doesn't say keeps its window.
+    /// drawn with its name; a Grok without a tier or usage reading has no known allowance.
     #[test]
     pub(super) fn grok_without_a_subscription_has_no_window() {
         let config =
@@ -149,7 +149,21 @@ mod parity_corpus {
         assert_eq!(windows.len(), 1);
         assert_eq!(windows[0].used, 0.3);
         assert_eq!(facts.plan.as_deref(), Some("SuperGrok Heavy"));
-        let (windows, _, _) = grok(&json!({"config":config}), 0).unwrap();
-        assert_eq!(windows.len(), 1);
+        let (windows, facts, _) = grok(&json!({"config":config}), 0).unwrap();
+        assert!(windows.is_empty());
+        assert_eq!(facts.no_allowance, Some(true));
+        let (windows, facts, _) = grok(
+            &json!({"config":{"isUnifiedBillingUser":true},"subscription_tier":"free"}),
+            0,
+        )
+        .unwrap();
+        assert!(windows.is_empty());
+        assert_eq!(facts.no_allowance, Some(true));
+        assert_eq!(grok(&json!({}), 0).unwrap_err().kind, ProblemKind::Failed);
+        let mut zero = config.clone();
+        zero["creditUsagePercent"] = json!(0);
+        let (windows, facts, _) = grok(&json!({"config":zero}), 0).unwrap();
+        assert_eq!(windows[0].used, 0.0);
+        assert_eq!(facts.no_allowance, Some(false));
     }
 }
