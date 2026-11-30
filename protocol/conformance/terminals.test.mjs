@@ -268,8 +268,18 @@ describe("Terminals", { skip }, () => {
     const laptop = await relayDesktop(t, relay, { home, env }, ask, Buffer.alloc(32, 77), 418, "Laptop");
     const socket = await laptop.socket(`api/pty/${made.id}/connect`, inFolder(work));
     assert.equal(socket.status, 101, socket.text);
-    socket.send("echo relayed-$((40+2))\r");
+    // What it printed so far, then its note, marked binary as the socket sent it.
     let printed = "";
+    for (;;) {
+      const message = await socket.next();
+      assert.ok(!message.end, "The socket ended before its note.");
+      if (message.text) printed += message.text;
+      if (message.binary) {
+        assert.equal(cursorOf(message.binary), printed.length);
+        break;
+      }
+    }
+    socket.send("echo relayed-$((40+2))\r");
     while (!printed.includes("relayed-42")) {
       const message = await socket.next();
       assert.ok(!message.end, `The socket ended; it printed ${JSON.stringify(printed)}`);
@@ -277,14 +287,15 @@ describe("Terminals", { skip }, () => {
     }
     // Closed from the laptop, the shell runs on; removed, its socket ends there too.
     socket.close();
-    assert.equal((await call("GET", `api/pty/${made.id}`)).json.data.status, "running");
     const again = await laptop.socket(`api/pty/${made.id}/connect`, inFolder(work));
     assert.equal(again.status, 101, again.text);
+    assert.equal((await call("GET", `api/pty/${made.id}`)).json.data.status, "running");
     assert.equal((await call("DELETE", `api/pty/${made.id}`)).status, 204);
     for (;;) if ((await again.next()).end) break;
-    // A terminal that isn't there: its socket doesn't open, and the laptop is told.
+    // A terminal that isn't there: its socket doesn't open, and the laptop is told why.
     const gone = await laptop.socket("api/pty/pty_gone/connect", inFolder(work));
     assert.equal(gone.status, 502, gone.text);
+    assert.match(gone.text, /terminal isn’t on this computer/);
   });
 
   test("A terminal's socket is refused without serve's password, only for a terminal and a known route version", async () => {

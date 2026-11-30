@@ -5,10 +5,13 @@
 use std::collections::HashMap;
 use std::future::Future;
 
+use http::StatusCode;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use http_body_util::BodyExt;
 use kuvo_server::socket::{Message as Ws, Socket};
-use kuvo_server::{Caller, DispatchRequest, Dispatcher, Pairing, Reply, Transport, ssh::Pairings};
+use kuvo_server::{
+    Caller, DispatchRequest, Dispatcher, Pairing, Refusal, Reply, Transport, ssh::Pairings,
+};
 use kuvo_wire::frames;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,6 +28,8 @@ use crate::{
 const MAX_REQUESTS: usize = 64;
 const MAX_BODY: usize = 16 * 1024 * 1024;
 const CHUNK: usize = 48_000;
+const TOO_MANY: &str =
+    "Too much is open on this computer from here. Close something and try again.";
 
 #[derive(Default)]
 pub(crate) struct Routes {
@@ -181,8 +186,9 @@ impl Routes {
             return;
         };
         if matches!(head.request, Input::Cancel) {
-            // (A socket's sender goes with it: its task closes it.)
-            if let Some(Request::Running(cancel)) = session.requests.remove(&head.id) {
+            if let Some(Request::Running(cancel) | Request::Socket(_, cancel)) =
+                session.requests.remove(&head.id)
+            {
                 cancel.cancel();
             }
             return;
@@ -194,8 +200,16 @@ impl Routes {
                 headers,
                 end,
             } => {
-                if session.requests.len() >= MAX_REQUESTS || session.requests.contains_key(&head.id)
-                {
+                if session.requests.contains_key(&head.id) {
+                    return;
+                }
+                if session.requests.len() >= MAX_REQUESTS {
+                    // (Answered, so what waits on it isn't left waiting.)
+                    let busy = Refusal::new(StatusCode::SERVICE_UNAVAILABLE, TOO_MANY).reply();
+                    let relay = relay.clone();
+                    let request_id = head.id;
+                    self.jobs
+                        .spawn(async move { answer(id, request_id, busy, &relay).await });
                     return;
                 }
                 let Ok(method) = Method::from_bytes(method.as_bytes()) else {
@@ -266,6 +280,7 @@ impl Routes {
                         let _ = typed.send(socket_message(&headers, message.body));
                     }
                     if end == Some(true) {
+                        // (Its sender gone, its task closes it on the box's side.)
                         session.requests.remove(&head.id);
                     }
                     return;
@@ -374,57 +389,51 @@ async fn open(
     {
         return;
     }
+    // What the client sends goes to the box's side; once the client closes it, the box's side is
+    // closed too. (That side gone, the client's messages wait no more: what it still had to say is
+    // passed on first.)
     let client = async {
         while let Some(message) = from_client.recv().await {
             if to_box.send(message).await.is_err() {
-                // The box's side went: it's ended.
-                return false;
+                std::future::pending::<()>().await;
             }
         }
         let _ = to_box.send(Ws::Close(None)).await;
-        true
     };
+    // What the box's side says goes to the client, a message each: one too long for a relay
+    // message whole goes in pieces if it's text, and doesn't go if it's binary (the browser's view
+    // makes its pictures fit for a viewer over the relay). False once the session's gone.
     let boxed = async {
         while let Some(message) = from_box.recv().await {
-            let sent = match message {
-                Ws::Text(text) => {
-                    let mut sent = Ok(());
-                    for piece in text.as_bytes().chunks(CHUNK) {
-                        sent = send(
-                            &relay,
-                            id,
-                            json!({"t":"data","id":request_id}),
-                            piece.to_vec(),
-                        )
-                        .await;
-                        if sent.is_err() {
-                            break;
-                        }
-                    }
-                    sent
-                }
-                Ws::Binary(bytes) => {
-                    // One too long for a relay message whole doesn't go (the browser's view makes its
-                    // pictures fit for a viewer over the relay).
-                    let head = json!({"t":"data","id":request_id,"h":{"type":"binary"}});
-                    if bytes.len() + frames::sorted_json(&head).len() + 2 > frames::MAX_MESSAGE {
-                        continue;
-                    }
-                    send(&relay, id, head, bytes.to_vec()).await
-                }
+            let (binary, bytes) = match message {
+                Ws::Text(text) => (false, text.as_bytes().to_vec()),
+                Ws::Binary(bytes) => (true, bytes.to_vec()),
                 Ws::Close(_) => break,
                 _ => continue,
             };
-            if sent.is_err() {
-                // The session went: there's no one to tell.
-                return false;
+            let head = if binary {
+                json!({"t":"data","id":request_id,"h":{"type":"binary"}})
+            } else {
+                json!({"t":"data","id":request_id})
+            };
+            let room = frames::MAX_MESSAGE - frames::sorted_json(&head).len() - 2;
+            if binary && bytes.len() > room {
+                continue;
+            }
+            for piece in bytes.chunks(room.max(1)) {
+                if send(&relay, id, head.clone(), piece.to_vec())
+                    .await
+                    .is_err()
+                {
+                    return false;
+                }
             }
         }
         true
     };
+    // Closed by the client, nothing's said back; ended on the box's side, the client is told.
     let tell = tokio::select! {
-        // Closed by the client, nothing's said back; the box's side gone, the client is told.
-        closed_here = client => !closed_here,
+        () = client => false,
         told = boxed => told,
     };
     if tell {
