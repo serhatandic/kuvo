@@ -168,6 +168,6 @@ fn auto_says_windows_only_on_windows() {
     if cfg!(windows) {
         assert_eq!((not.reason, not.why), ("windows", "Coming soon on Windows."));
     } else {
-        assert_eq!((not.reason, not.why), ("sandbox", "Auto needs the sandbox, which isn't running on this computer."));
+        assert_eq!((not.reason, not.why), ("sandbox", "Auto isn't available in this version."));
     }
 }

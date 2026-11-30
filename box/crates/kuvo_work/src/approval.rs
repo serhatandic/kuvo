@@ -175,8 +175,8 @@ pub struct Unavailable {
 }
 
 const WINDOWS: &str = "Coming soon on Windows.";
-/// Why Auto can't be had elsewhere: this box runs no sandbox (the reference's words for one off).
-const NO_SANDBOX: &str = "Auto needs the sandbox, which isn't running on this computer.";
+/// Why Auto can't be had elsewhere: it's left out of this version.
+const NOT_IN_THIS_VERSION: &str = "Auto isn't available in this version.";
 const FULL_ACCESS_OFF: &str = "Full Access isn't confirmed on this computer yet: confirm it first.";
 
 /// A conversation's approval as it's kept: the one kept with it (`stored`), what its rules are
@@ -304,7 +304,7 @@ impl Approvals {
             }),
             Approval::Auto => Some(Unavailable {
                 reason: "sandbox",
-                why: NO_SANDBOX,
+                why: NOT_IN_THIS_VERSION,
             }),
             _ => None,
         }

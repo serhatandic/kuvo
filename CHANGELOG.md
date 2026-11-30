@@ -7,7 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - A bot whose making never finished shows as Unfinished with only Delete, and Delete removes it whole, its conversation too; before, Delete did nothing. Making a bot can't leave half of one behind any more, and a delete another computer turns down says why on the bot's page.
-- Starting a session in a new worktree from a folder in one of your projects works again on a computer updated to the new Kuvo: it was turned down as giving a folder and a worktree both. Asking for Auto on a Mac or Linux computer no longer says "Coming soon on Windows."
+- Starting a session in a new worktree from a folder in one of your projects works again on a computer updated to the new Kuvo: it was turned down as giving a folder and a worktree both. Asking for Auto on a Mac or Linux computer says it isn't available in this version, not "Coming soon on Windows."
 - A coding agent's reply shows word by word as it writes again, with its thinking, its tool calls and "Summarizing…" as they happen, on a computer updated to the new Kuvo: replies appeared in jumps or only once they were whole.
 - A file Antigravity writes or reads after its turn has ended goes by that turn's permissions: in Ask First or Accept Edits it was written without asking. With no one to ask then, what would be asked is refused.
 - When a command Claude Code left running ends after its turn, what Claude Code does next shows in the conversation, and its tools run as your settings say, instead of every one being refused with "Kuvo Code's settings don't allow this" until your next message.
