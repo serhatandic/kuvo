@@ -144,8 +144,10 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
     let mut why = why;
     let busy = described.busy.clone().or_else(|| drawing.busy.iter().find(|(busy, _)| *busy == key).map(|(_, words)| words.clone()));
     // (A field keeps what's typed while its change goes, and a whole by its parts its bar: each
-    // says it's busy in itself.)
-    let keeps = matches!(described.kind, Kind::Text | Kind::Number | Kind::Folder | Kind::Secret | Kind::Meter) && (described.can == Some(Can::Yes) || described.kind == Kind::Meter);
+    // says it's busy in itself. A choice or a switch stays as it is until the box answers: drawn
+    // as a spinner meanwhile, the row would flicker at each pick.)
+    let keeps = matches!(described.kind, Kind::Text | Kind::Number | Kind::Folder | Kind::Secret | Kind::Meter | Kind::Choice) && (described.can == Some(Can::Yes) || described.kind == Kind::Meter)
+        || described.kind == Kind::Switch && described.actions.is_empty() && described.can == Some(Can::Yes);
     let control = if let Some(words) = busy.clone().filter(|_| !keeps) {
         Control::Busy(words)
     } else {
@@ -167,7 +169,7 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
                 if can && segmented(described) {
                     Control::Segments(described.choices.iter().map(|choice| (choice.title.clone(), Some(change(json!(choice.id))), Some(choice.id.as_str()) == described.words())).collect())
                 } else if can {
-                    Control::Menu { shown: Some(shown), choices: described.choices.iter().map(|choice| (choice.title.clone(), choice.line.clone(), Some(change(json!(choice.id))), Some(choice.id.as_str()) == described.words())).collect() }
+                    Control::Menu { shown: Some(shown), choices: described.choices.iter().map(|choice| (choice.title.clone(), choice.line.clone(), choice.mark.clone(), Some(change(json!(choice.id))), Some(choice.id.as_str()) == described.words())).collect() }
                 } else {
                     Control::Text(shown)
                 }
@@ -225,7 +227,7 @@ fn row(described: &Described, drawing: &Drawing) -> Row {
                     // from here is still listed, and can't be picked.
                     1 | 2 => Control::Buttons(pushes),
                     3 if answers => Control::Buttons(pushes),
-                    _ => Control::Menu { shown: None, choices: pushes.into_iter().map(|push| (push.label, None, push.act, false)).collect() },
+                    _ => Control::Menu { shown: None, choices: pushes.into_iter().map(|push| (push.label, None, None, push.act, false)).collect() },
                 }
             }
             Kind::Meter if !described.windows.is_empty() => Control::Windows(
@@ -355,6 +357,24 @@ mod tests {
             Some(Block::Group(_, _, mut rows)) => rows.remove(0).control,
             _ => panic!("no group"),
         }
+    }
+
+    /// A choice or a switch keeps its control while its change goes (#5210: the whole row went
+    /// to a spinner and back, a flicker, each time Summarize long conversations at was picked).
+    #[test]
+    fn a_choice_or_a_switch_keeps_its_control_while_its_change_goes() {
+        let page: Page = serde_json::from_value(json!({ "id": "conversations", "title": "Conversations", "groups": [{ "id": "context", "rows": [
+            { "id": "compaction", "title": "Summarize long conversations at", "kind": "choice", "revision": "r1", "value": "400000", "can": true,
+              "choices": [{ "id": "200000", "title": "200k tokens" }, { "id": "400000", "title": "400k tokens" }, { "id": "600000", "title": "600k tokens" }, { "id": "never", "title": "Never (large windows)" }] },
+            { "id": "tidies", "title": "Close agents’ tabs", "kind": "switch", "revision": "r2", "value": true, "can": true }
+        ] }] }))
+        .unwrap();
+        let filters = std::collections::HashMap::new();
+        let busy = [("row-compaction".to_owned(), "Saving…".to_owned()), ("row-tidies".to_owned(), "Saving…".to_owned())];
+        let drawing = Drawing { section: "conversations", busy: &busy, replacing: &[], here: true, filters: &filters, expanded: &[], confirms: false };
+        let Some(Block::Group(_, _, rows)) = blocks(&page, &drawing).into_iter().next() else { panic!("no group") };
+        assert!(matches!(&rows[0].control, Control::Menu { shown: Some(shown), .. } if shown == "400k tokens"), "{:?}", rows[0].control);
+        assert!(matches!(rows[1].control, Control::Switch { on: true, .. }), "{:?}", rows[1].control);
     }
 
     #[test]

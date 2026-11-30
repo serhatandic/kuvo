@@ -68,6 +68,8 @@ pub struct Settings {
     more_sections: Vec<(Value, Value)>,
     /// The activity card's switches chosen (Conversations, "Activity Card"), by section id.
     pub activity_card: BTreeMap<String, bool>,
+    /// Keeps them as an older box does, on its Conversations page.
+    pub activity_older: bool,
     /// The anonymous usage switch, for all your computers (`kuvo/analytics`): on unless turned off.
     pub analytics_off: bool,
     /// Its sections can't be read now (`503`).
@@ -307,6 +309,7 @@ impl Default for Settings {
             when: BTreeMap::new(),
             more_sections: Vec::new(),
             activity_card: BTreeMap::new(),
+            activity_older: false,
             analytics_off: false,
             pages_down: false,
             computer: Computer::default(),
@@ -759,7 +762,7 @@ impl Settings {
             "versions": { "notifications": self.usage_version() },
             "imported": true,
             "stale": stale,
-            "notificationAvailability": [{ "provider": "devin", "available": false, "message": "Devin doesn’t share its limits, so it can’t warn you before they run out." }],
+            "notificationAvailability": [],
         } })
     }
 

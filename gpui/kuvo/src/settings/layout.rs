@@ -24,8 +24,8 @@ const fn tab(id: &'static str, title: &'static str, icon: IconName, sections: &'
 pub const TABS: &[Tab] = &[
     tab("overview", "Overview", IconName::Computer, &["computer"], "running restart version devices connect macos allows helper"),
     tab("accounts", "Accounts", IconName::User, &["accounts", "usage"], "sign in plan provider api key coding agents limits notices"),
-    tab("agents", "Agents", IconName::Bot, &["models", "new-sessions", "conversations", "custom-auto", "agents", "mcp"], "default model thinking mode subagents titles summarize mcp servers tools"),
-    tab("permissions", "Permissions", IconName::Shield, &["permissions"], "full access sandbox ask allow"),
+    tab("agents", "Agents", IconName::Bot, &["models", "new-sessions", "conversations", "custom-auto", "agents"], "default model thinking subagents titles summarize mcp servers tools marketplace"),
+    tab("permissions", "Permissions", IconName::Shield, &["permissions"], "mode new sessions full access sandbox ask allow"),
     tab("projects", "Projects", IconName::Folder, &["git", "worktrees"], "branch commit pull request worktree folder"),
     tab("browser", "Browser", IconName::Globe, &["browser"], "search engine tabs sign-ins"),
     tab("vault", "Vault", IconName::Hand, &["vault"], "keys passwords secrets"),
@@ -38,11 +38,11 @@ pub const FIRST_TAB: &str = "overview";
 
 /// A computer's box sections drawn on one of the topics instead: the same on all your
 /// computers (the topic, then the section).
-pub const SHARED: &[(&str, &str)] = &[("general", "clock"), ("agents", "instructions")];
+pub const SHARED: &[(&str, &str)] = &[("general", "clock"), ("appearance", "activity"), ("agents", "instructions")];
 
 /// A computer's box sections drawn elsewhere in the app, not in Settings: archived sessions are
-/// the sessions list's filter; skills are in Marketplace.
-pub const ELSEWHERE: &[&str] = &["archived", "skills"];
+/// the sessions list's filter; skills and servers are in Marketplace (the Agents tab points there).
+pub const ELSEWHERE: &[&str] = &["archived", "skills", "mcp"];
 
 /// The tab that draws `section` (a tab's own id is its own): the one its box names (`given`), else
 /// this table's, for an older box or a section this app draws itself; Advanced for one it can't

@@ -39,6 +39,27 @@ pub(super) fn engine_default(action: &str) -> &'static str {
         "allow"
     }
 }
+/// The modes a new session can start in, as approvals name them.
+const MODES: [(&str, &str); 3] = [("askFirst", "Ask First"), ("acceptEdits", "Accept Edits"), ("fullAccess", "Full Access")];
+
+/// The mode a new session starts in here: the one picked last, here or in a conversation's mode
+/// menu. Full Access is offered once it's been confirmed in a conversation.
+fn mode_row(approval: &Value) -> Value {
+    let confirmed = approval["fullAccess"] == true;
+    let value = match approval["default"].as_str() {
+        Some("acceptEdits") => "acceptEdits",
+        Some("fullAccess") if confirmed => "fullAccess",
+        _ => "askFirst",
+    };
+    let choices: Vec<Value> = MODES.iter().filter(|(id, _)| *id != "fullAccess" || confirmed).map(|(id, title)| json!({"id": id, "title": title})).collect();
+    let line = if confirmed {
+        "Picking another in a conversation's mode menu changes it too."
+    } else {
+        "Picking another in a conversation's mode menu changes it too. Full Access is offered once you've confirmed it in one."
+    };
+    json!({"id": "default-mode", "title": "New sessions start in", "line": line, "kind": "choice", "value": value, "choices": choices, "can": true})
+}
+
 pub(super) fn choice<'a>(rules: &'a Value, action: &str) -> Option<&'a str> {
     rules
         .as_array()?
@@ -58,20 +79,7 @@ pub async fn read(ctx: &Context) -> Value {
     let mut notes = Vec::new();
     match ctx.ask(Method::GET,"kuvo/approval",None).await {
         Ok(approval) => {
-            let mode = approval["default"].as_str().unwrap_or("undefined");
-            let mode_name = match mode { "askFirst"|"auto"=>"Ask First", "acceptEdits"=>"Accept Edits","fullAccess"=>"Full Access",_=>mode };
-            let full = approval["fullAccess"] == true;
-            // How Full Access stands: on, with Turn Off; off, a status (it's turned on in a
-            // conversation, where it's confirmed).
-            let access = if full {
-                json!({"id":"full-access","title":"Full Access","kind":"actions","value":"On","tone":"warning",
-                    "line":"Conversations set to Full Access work here without asking.",
-                    "actions":[{"id":"turn-off","title":"Turn Off…","confirm":{"title":"Turn Off Full Access?","body":format!("Conversations on {name} in Full Access go on in Auto. You're asked again the next time you pick it."),"button":"Turn Off"}}]})
-            } else {
-                json!({"id":"full-access","title":"Full Access","kind":"status","value":"Off",
-                    "line":"Asked the first time you pick it in a conversation's mode menu on this computer."})
-            };
-            let mut rows = vec![json!({"id":"default-mode","title":"New sessions start in","line":"The mode you picked last on this computer. Change it in a conversation's mode menu.","kind":"status","value":mode_name}),access];
+            let mut rows = vec![mode_row(&approval)];
             if let Some(value) = approval["otherComputers"].as_bool() {
                 rows.push(json!({"id":"other-computers","title":"Let your other computers start work here","line":format!("Their bots and agents can start sessions on {name}."),"kind":"switch","value":value,"can":true}));
             }
@@ -113,30 +121,13 @@ pub async fn read(ctx: &Context) -> Value {
     json!({"id":"permissions","title":"Permissions","groups":groups,"notes":notes})
 }
 
-/// Full Access's Turn Off.
-pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusal> {
-    match (at["id"].as_str(), action["id"].as_str()) {
-        (Some("full-access"), Some("turn-off")) => {
-            ctx.ask(Method::PATCH, "kuvo/approval", Some(json!({"fullAccess":false})))
-                .await?;
-            Ok(())
-        }
-        _ => Err(no_action()),
-    }
-}
-
 pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refusal> {
     match at["id"].as_str().unwrap_or_default() {
-        "full-access" => {
-            if value != false {
-                return Err(bad("Full Access is only turned off here."));
-            }
-            ctx.ask(
-                Method::PATCH,
-                "kuvo/approval",
-                Some(json!({"fullAccess":false})),
-            )
-            .await?;
+        "default-mode" => {
+            let picked = value.as_str().filter(|picked| at["choices"].as_array().is_some_and(|choices| choices.iter().any(|choice| choice["id"] == *picked)));
+            let picked = picked.ok_or_else(|| bad("Pick one of its choices."))?;
+            kuvo_store::new_sessions::keep_approvals(&ctx.settings.home, serde_json::Map::from_iter([("last".to_owned(), json!(picked))]))
+                .map_err(|error| refused(StatusCode::INTERNAL_SERVER_ERROR, format!("It couldn't be saved: {error}")))?;
         }
         "other-computers" => {
             ctx.ask(

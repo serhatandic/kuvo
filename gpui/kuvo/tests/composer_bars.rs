@@ -947,6 +947,24 @@ fn activity_is_a_column_beside_the_chat_that_only_its_button_closes(cx: &mut Tes
     assert!(!shown(cx, "conversation-activity-popover"), "closed in another conversation, closed here too");
 }
 
+/// An older box keeps the card's switches on its Conversations page: the card reads and keeps
+/// them there.
+#[gpui::test]
+fn an_older_boxs_card_sections_are_kept_on_its_conversations_page(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    running(&stand_in);
+    made(&stand_in);
+    stand_in.activity_card_on_conversations();
+    stand_in.set_activity_card(&[("outputs", false)]);
+    let (_workspace, cx) = conversation(cx, &stand_in, "ses_signup");
+    click(cx, "conversation-activity-button");
+    assert!(!shown(cx, "activity-outputs-header") && shown(cx, "activity-processes-header"), "what that box keeps");
+    click(cx, "activity-customize");
+    click(cx, "activity-switch-outputs");
+    assert_eq!(stand_in.activity_card().get("outputs"), Some(&true), "kept there");
+    assert!(!stand_in.seen_at("PATCH", "kuvo/settings/conversations").is_empty());
+}
+
 /// Customize switches sections off and on; the box keeps the choice, so the card in another
 /// conversation (and Settings) shows the same.
 #[gpui::test]

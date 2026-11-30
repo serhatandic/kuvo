@@ -1,4 +1,4 @@
-//! Advanced: this computer's settings file and logs (opened on the computer itself), its
+//! Advanced: this computer's logs (opened on the computer itself), its
 //! diagnostics to copy (versions and what runs, never your names, files or sessions), and Reset
 //! to Defaults for what these pages keep for it alone.
 
@@ -63,11 +63,8 @@ pub async fn read(ctx: &Context) -> Value {
         Some(address) if here => json!({"id": id, "title": words, "opens": address}),
         _ => json!({"id": id, "title": words, "can": {"why": format!("Open it on {title} itself.")}}),
     };
-    let settings_file = &ctx.settings.config_file;
     let logs = ctx.settings.home.join("run");
     let files = group("files", vec![
-        json!({"id": "settings-file", "title": "Settings file", "line": crate::config::shown_root(settings_file), "kind": "actions",
-            "actions": [opens("open", "Open Settings File", settings_file)]}),
         json!({"id": "logs-folder", "title": "Logs", "line": crate::config::shown_root(&logs), "kind": "actions",
             "actions": [opens("show", "Show Logs", &logs)]}),
     ]);
