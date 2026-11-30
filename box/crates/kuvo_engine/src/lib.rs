@@ -17,6 +17,7 @@ mod launch;
 mod lifetime;
 mod model_preferences;
 mod model_refresh;
+pub mod model_name;
 mod models;
 mod naming;
 mod notes;

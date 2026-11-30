@@ -7,12 +7,26 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - When a command Claude Code left running ends after its turn, what Claude Code does next shows in the conversation, and its tools run as your settings say, instead of every one being refused with "Kuvo Code's settings don't allow this" until your next message.
+- A conversation on another of your computers says that computer isn't answering as soon as it stops, and stops saying so once it's back, while you have it open.
+- Giving an agent an item from the vault after the item was deleted, or with the vault locked, says so, instead of "Answer reject."
+- Settings › Browser › Offer Again works on a computer updated to the new Kuvo: the site stayed listed with an error.
+- Adding, renaming or removing a coding agent's account, or signing out of one, shows in every window and on your other computers at once, on a computer updated to the new Kuvo: they kept the old accounts and models until they looked again.
+- The model picker names a coding agent's plan again (Claude Code · Max), on a computer updated to the new Kuvo.
+- Linux and Windows computers updated to the new Kuvo send their notifications again (a session finished, a question, a permission): the app had skipped them.
+- A bot's work bar shows its new limits as soon as you change them, and its work updates when one of its sessions is archived, on a computer updated to the new Kuvo.
+- A lead's note of its sessions' news shows as a card for each session again, and a wake-up as its card, on a computer updated to the new Kuvo: they showed as plain text.
+- A coding agent's subagent says it works with the approval of the conversation that started it, as that one's, on a computer updated to the new Kuvo: it showed Ask First and let you change it to no effect.
+- Signing in to a coding agent from the app works again on a computer updated to the new Kuvo: pasting Claude Code's sign-in code, adding an agent's API key, using the computer's credentials and cancelling a sign-in all failed.
+- A coding agent's subagent shows the model it runs on, on a computer updated to the new Kuvo, instead of offering a model to pick that it wouldn't use.
 - A computer's settings say Kuvo is running while it is, instead of "Not running" whenever no agent had needed its engine yet; on a Mac, "Let my devices connect" shows the Mac's own setting instead of saying there's no relay.
 - A message you send to a conversation on one of your computers that hasn't switched to the new Kuvo yet reaches it, and the other way round, instead of waiting with Send doing nothing. One whose Kuvo is too old to take it says that computer needs the update first.
 - Your other computers' bots stay in Bots while your computers restart into an update, instead of disappearing for about a minute.
 - On a Mac, a session started on that Mac by name starts there after the update, and its messages say the Mac's name instead of "a machine".
 - A notification already shown isn't shown again while your computers switch to a new release.
 - A main computer that ran the earlier Kuvo goes on to switch your computers to an update, instead of stopping at the wait for the others.
+- A queued message for a conversation on another computer leaves the queue as soon as the agent has it, instead of sometimes staying listed as queued after it was delivered.
+- A conversation on another computer stops showing "Working…" and Stop when its agent's reply is done, though a command it left running goes on.
+- Bots show "Waking up…" while a wake-up runs, "Hit a usage limit" or "Stopped on an error" when their last turn stopped, and that they're retrying when their model keeps failing; a conversation whose only work left is its subagent's no longer counts as working itself in Background work.
 ### Highlights
 
 #### Your computers

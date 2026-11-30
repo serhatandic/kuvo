@@ -168,6 +168,20 @@ impl Resident {
         .map_err(Into::into)
     }
 
+    /// Why `item`, which an ask's card no longer offers, can't be given: the vault locked
+    /// meanwhile, or the item's gone. None where it could be (the card's answers then say why not).
+    pub fn item_refusal(&self, item: &str) -> Option<Refusal> {
+        self.block(|local| {
+            if local.vault.locked() {
+                return Err(Error::refused(StatusCode::LOCKED.as_u16(), LOCKED));
+            }
+            // (One it can't read is as good as gone.)
+            local.vault.item(item).ok().flatten().ok_or_else(missing).map(drop)
+        })
+        .err()
+        .map(Into::into)
+    }
+
     /// Use when the owning session ends, in addition to the originating
     /// tool's ordinary cancellation. An ask from another session stays open.
     pub fn cancel_session_ask(&self, session: &str, id: &str) -> bool {
