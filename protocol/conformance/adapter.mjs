@@ -266,9 +266,11 @@ $acl.SetSecurityDescriptorSddlForm("O:$($sid.Value)D:P(A;OICI;FA;;;$($sid.Value)
 function assertOwnUserFolder(env) {
   const key = process.platform === "win32" ? "USERPROFILE" : "HOME";
   assert.ok(env[key], `A box was started with no ${key}: it would take this account's own folder.`);
-  const real = path.resolve(os.homedir()), given = path.resolve(env[key]);
-  assert.ok(given !== real && !real.startsWith(given + path.sep),
-    `A box was started with ${key}=${env[key]}, this account's own folder.`);
+  // (Folder names don't tell case apart on Windows and, as it's set up, a Mac.)
+  const fold = folder => ["win32", "darwin"].includes(process.platform) ? folder.toLowerCase() : folder;
+  const within = path.relative(fold(path.resolve(env[key])), fold(path.resolve(os.homedir())));
+  assert.ok(within.startsWith("..") || path.isAbsolute(within),
+    `A box was started with ${key}=${env[key]}, this account's own folder or one holding it.`);
 }
 
 export function boxCommand(binary, home, env, relay, args, extra = {}, stdout = "ignore") {
