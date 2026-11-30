@@ -450,7 +450,7 @@ impl Service {
         }))
     }
     pub fn follow(&self, hub: kuvo_os::watch::WatchHub) -> tokio::task::JoinHandle<()> {
-        use kuvo_os::watch::{Notice, Options};
+        use kuvo_os::watch::Options;
         let service = self.clone();
         tokio::spawn(async move {
             // Subscribe before the initial catch-up: writes concurrent with it are not lost.
@@ -471,62 +471,132 @@ impl Service {
                     return;
                 }
             };
-            while let Some(notice) = watch.recv().await {
-                let mut changed = BTreeSet::new();
-                let mut rescan = false;
-                let mut add = |notice| match notice {
-                    Notice::Changed { paths } => {
-                        // (SQLite's shared memory beside a transcript changes as it's read.)
-                        for path in paths.iter().filter(|path| !is_shared_memory(path)) {
-                            if let Some(id) = path.iter().next().and_then(|part| part.to_str()) {
-                                changed.insert(id.to_owned());
-                            }
-                        }
+            // (Taken from the watch as they come: left waiting in it while a scan runs, they
+            // overflowed it, and an overflow means looking at everything again, which took
+            // longer still, #5165.)
+            let (notices, taken) = tokio::sync::mpsc::unbounded_channel();
+            let mut forward = tokio::task::JoinSet::new();
+            forward.spawn(async move {
+                while let Some(notice) = watch.recv().await {
+                    if notices.send(notice).is_err() {
+                        break;
                     }
-                    Notice::Rescan => rescan = true,
-                    Notice::Failed(error) => {
-                        eprintln!("Insights file watch: {error}");
-                        rescan = true;
+                }
+            });
+            // (The forwarding ends with this task, aborted or not: the set aborts it on drop.)
+            service.fold_notices(taken).await;
+        })
+    }
+
+    /// The conversations' changes, as the folder watch tells them, folded into the index.
+    pub(super) async fn fold_notices(
+        self,
+        mut notices: tokio::sync::mpsc::UnboundedReceiver<kuvo_os::watch::Notice>,
+    ) {
+        let service = self;
+        {
+            // What's come in since the last scan. Notices keep being taken while a scan runs:
+            // left waiting they overflow the watch's buffer, and an overflow means looking at
+            // everything again, which took longer still (#5165).
+            let mut pending = Batch::default();
+            let mut open = true;
+            while open {
+                if pending.is_empty() {
+                    match notices.recv().await {
+                        Some(notice) => pending.add(notice),
+                        None => break,
                     }
-                };
-                add(notice);
+                }
                 // File writes arrive in bursts (SQLite WALs and metadata). Batch a burst,
                 // not a timed full-history walk. Access-only events never reach this watcher.
                 let until = tokio::time::Instant::now() + std::time::Duration::from_millis(250);
-                while let Ok(Some(next)) = tokio::time::timeout_at(until, watch.recv()).await {
-                    add(next);
+                while let Ok(notice) = tokio::time::timeout_at(until, notices.recv()).await {
+                    match notice {
+                        Some(notice) => pending.add(notice),
+                        None => {
+                            open = false;
+                            break;
+                        }
+                    }
                 }
-                if !rescan && changed.is_empty() {
+                if pending.is_empty() {
                     continue;
                 }
+                let Batch { changed, rescan } = std::mem::take(&mut pending);
                 let service = service.clone();
-                let result = tokio::task::spawn_blocking(move || {
+                let scan = tokio::task::spawn_blocking(move || {
                     let _gate = service.gate.lock().expect("insights gate");
                     let mut db = service.open().map_err(|e| e.to_string())?;
                     let now = jiff::Timestamp::now().as_millisecond();
                     let selected = (!rescan).then_some(&changed);
+                    // (Only the first look at everything writes every conversation's line into
+                    // its events again: a line and its events change together after that.)
+                    let catching_up =
+                        rescan && !service.caught_up.load(std::sync::atomic::Ordering::Acquire);
                     let index_changed = service
-                        .scan_changed(&mut db, now, selected)
+                        .scan_changed(&mut db, now, selected, catching_up)
                         .map_err(|e| e.to_string())?;
                     if rescan {
                         service
                             .caught_up
                             .store(true, std::sync::atomic::Ordering::Release);
                     }
-                    // (Only what changed it is news: a transcript just read isn't.)
-                    if rescan || index_changed {
+                    // (Only what changed it is news: a transcript just read isn't, nor a look
+                    // at everything that found nothing new.)
+                    if catching_up || index_changed {
                         service.changed_index();
                     }
                     Ok::<_, String>(())
-                })
-                .await;
+                });
+                tokio::pin!(scan);
+                let result = loop {
+                    tokio::select! {
+                        result = &mut scan => break result,
+                        notice = notices.recv(), if open => match notice {
+                            Some(notice) => pending.add(notice),
+                            None => open = false,
+                        },
+                    }
+                };
                 if !matches!(result, Ok(Ok(()))) {
                     eprintln!("Couldn't fold Insights updates: {result:?}");
                 }
             }
-        })
+        }
     }
 }
+/// The conversations whose files changed, or whether everything is to be looked at again.
+#[derive(Default)]
+struct Batch {
+    changed: BTreeSet<String>,
+    rescan: bool,
+}
+
+impl Batch {
+    fn add(&mut self, notice: kuvo_os::watch::Notice) {
+        use kuvo_os::watch::Notice;
+        match notice {
+            Notice::Changed { paths } => {
+                // (SQLite's shared memory beside a transcript changes as it's read.)
+                for path in paths.iter().filter(|path| !is_shared_memory(path)) {
+                    if let Some(id) = path.iter().next().and_then(|part| part.to_str()) {
+                        self.changed.insert(id.to_owned());
+                    }
+                }
+            }
+            Notice::Rescan => self.rescan = true,
+            Notice::Failed(error) => {
+                eprintln!("Insights file watch: {error}");
+                self.rescan = true;
+            }
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        !self.rescan && self.changed.is_empty()
+    }
+}
+
 fn is_shared_memory(path: &std::path::Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
