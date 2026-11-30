@@ -34,7 +34,7 @@ use crate::groups::{GroupsEvent, GroupsView};
 use crate::moves::RemoteSource;
 use crate::queue::marks::{label_dot, status_mark};
 use crate::queue::{Act as QueueAct, QueueEvent, QueueView};
-use crate::settings::{AddMachine, Opened, Pick, SettingsView};
+use crate::settings::{AddMachine, OpenMarketplace, Opened, Pick, SettingsView};
 use crate::time;
 use kuvo_box::follow::Followed;
 
@@ -119,6 +119,9 @@ pub enum Go {
     Reinstall,
     /// Marketplace › Agents (from New Bot).
     Marketplace,
+    /// Marketplace › Apps › Your Servers (from a computer's Agents tab in Settings): that
+    /// computer's (its key; none: the window's).
+    Servers(Option<String>),
     /// A place in Settings or in a computer's settings (`yours/…`, `box/…`) picked from the other.
     Setting(String),
 }
@@ -158,6 +161,7 @@ pub struct AreaView {
     _settings_picks: Option<gpui::Subscription>,
     _settings_adds: Option<gpui::Subscription>,
     _settings_opens: Option<gpui::Subscription>,
+    _settings_servers: Option<gpui::Subscription>,
     /// Settings' sidebar is drawn here: redrawn as Settings changes (a search, a reading, a sheet).
     _settings_changes: Option<gpui::Subscription>,
     /// Bots' main view: a bot's page and New Bot.
@@ -216,6 +220,7 @@ impl AreaView {
         });
         let adds = settings.as_ref().map(|settings| cx.subscribe(settings, |_: &mut AreaView, _, _: &AddMachine, cx| cx.emit(Go::AddMachine)));
         let opens = settings.as_ref().map(|settings| cx.subscribe(settings, |_: &mut AreaView, _, opened: &Opened, cx| cx.emit(Go::Opened(opened.address.clone()))));
+        let servers = settings.as_ref().map(|settings| cx.subscribe(settings, |_: &mut AreaView, _, asked: &OpenMarketplace, cx| cx.emit(Go::Servers(asked.computer.clone()))));
         let changes = settings.as_ref().map(|settings| cx.observe(settings, |_, _, cx| cx.notify()));
         let page = (area == Area::Bots).then(|| cx.new(|cx| BotsView::new(client.clone(), live, cx)));
         let page_subscriptions = page
@@ -330,7 +335,7 @@ impl AreaView {
             });
             (follow, task)
         });
-        AreaView { moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, queue: Reading::NotYet, computers: Reading::NotYet, this_box: "This Mac".into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_adds: adds, _settings_opens: opens, _settings_changes: changes, list_scroll: gpui::ScrollHandle::new(), strip_scroll: gpui::ScrollHandle::new() }
+        AreaView { moves: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, shown: true, chat_open: None, seen_told: None, followed_meanwhile: None, _groups_follow: groups_follow, groups, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, sidebar_mode: SidebarMode::Full, client, live, bots: Reading::NotYet, queue: Reading::NotYet, computers: Reading::NotYet, this_box: "This Mac".into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_adds: adds, _settings_opens: opens, _settings_servers: servers, _settings_changes: changes, list_scroll: gpui::ScrollHandle::new(), strip_scroll: gpui::ScrollHandle::new() }
     }
 
     /// Settings' view, in the Settings area; a computer's settings, in Computers while they're

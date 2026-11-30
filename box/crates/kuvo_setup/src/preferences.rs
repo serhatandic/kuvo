@@ -677,15 +677,9 @@ pub(crate) fn clock(files: &Files, link: &Link, computer: &str) -> Result<Value,
         Some(_) if missing_rules => format!(
             "{name} has no rules for this time zone, so its wake-ups go by UTC. Install its time zone data (tzdata) to fix it."
         ),
-        None => format!(
-            "None set yet: {name} goes by its own clock. Pick yours, and your other computers take it too."
-        ),
-        Some(zone) if zone.carried => format!(
-            "Kept from what your Mac last gave {name}: its bots' wake-ups go by it. Pick it, or another, to set it on all your computers."
-        ),
-        Some(_) => format!(
-            "Bots' wake-ups and times of day go by it on all your computers. It's {offset} now."
-        ),
+        None => format!("None set yet: {name} goes by its own clock."),
+        Some(zone) if zone.carried => "Bots' wake-ups and times of day go by it.".to_owned(),
+        Some(_) => format!("Bots' wake-ups and times of day go by it. It's {offset} now."),
     };
     let value = if kept.is_some() {
         selected

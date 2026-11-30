@@ -14,6 +14,21 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A coding agent's reply shows word by word as it writes again, with its thinking, its tool calls and "Summarizing…" as they happen, on a computer updated to the new Kuvo: replies appeared in jumps or only once they were whole.
 - A file Antigravity writes or reads after its turn has ended goes by that turn's permissions: in Ask First or Accept Edits it was written without asking. With no one to ask then, what would be asked is refused.
 - When a command Claude Code left running ends after its turn, what Claude Code does next shows in the conversation, and its tools run as your settings say, instead of every one being refused with "Kuvo Code's settings don't allow this" until your next message.
+- A switch or a menu in Settings stays as it is while its change is saved, instead of flickering.
+- Settings › Model for New Sessions offers that model's thinking levels to pick, as a conversation's model picker does.
+- Settings › New Sessions › Agent's menu names each agent in full with its mark, and every Settings menu shows its check at the end of the picked line.
+- The Activity Card's choices are in Settings › Appearance.
+- Your MCP servers are in Marketplace › Apps › Your Servers, where you add, edit, switch and remove them; Settings › Agents points there, and its server timeouts are gone.
+- Each kind of notification can show in Kuvo and as a notification, in Kuvo only, or never; what shows in Kuvo is listed under the bell at the window's top right.
+- Settings › Keyboard is one list you can search, with each shortcut's keys.
+- Settings › Updates shows one version.
+- Settings › Accounts no longer has Open Insights, nor a note about Devin.
+- Settings › Permissions picks the mode new sessions start in on its first row; Full Access is offered there once you've confirmed it in a conversation.
+- Custom Auto in Settings is one card: each list with its models in order, then New List.
+- Settings › Agents lists only the Claude Code agents not imported yet.
+- Settings › Advanced no longer lists the engine's opencode.json as your settings file.
+- Settings › Accounts lists a coding agent's second account right under its first, instead of at the end.
+- Bots › New Group scrolls when its bots run past the window, so the last bots and Create Group can be reached.
 - A conversation on another of your computers says that computer isn't answering as soon as it stops, and stops saying so once it's back, while you have it open.
 - Giving an agent an item from the vault after the item was deleted, or with the vault locked, says so, instead of "Answer reject."
 - Settings › Browser › Offer Again works on a computer updated to the new Kuvo: the site stayed listed with an error.

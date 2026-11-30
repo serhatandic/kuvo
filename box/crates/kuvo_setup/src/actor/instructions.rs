@@ -49,7 +49,7 @@ fn checked(text: &str) -> Result<String, &'static str> {
 /// The settings page: the one field, its revision the text it shows.
 pub fn page(text: &str, setup_wide: bool) -> Value {
     let line = if setup_wide {
-        "Given to every coding agent as a session starts, on all your computers."
+        "Given to every coding agent as a session starts."
     } else {
         "Given to every coding agent as a session starts on this computer."
     };
@@ -171,7 +171,7 @@ mod tests {
         assert_eq!(row["value"], "Use pnpm.");
         assert_eq!(row["revision"], revision("Use pnpm."));
         assert_ne!(revision("Use pnpm."), revision("Use npm."));
-        assert!(page["groups"][0]["note"].as_str().unwrap().contains("all your computers"));
+        assert_eq!(page["groups"][0]["note"], "Given to every coding agent as a session starts.");
     }
 
     #[test]

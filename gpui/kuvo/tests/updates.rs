@@ -154,34 +154,16 @@ fn a_build_that_doesnt_update_itself_says_so_and_offers_nothing(cx: &mut TestApp
     }
 }
 
+/// One version and one Check Now: Kuvo on your computers updates with the app, so there's no second
+/// row for it (#5210).
 #[gpui::test]
-fn check_for_updates_asks_your_main_computer_and_says_what_happens(cx: &mut TestAppContext) {
+fn updates_has_one_version_and_one_check_now(cx: &mut TestAppContext) {
     let (updater, _tell, changes) = updater("0.8.0");
     let stand_in = StandIn::at(Replies::Never, NOW);
-    // (A member's box: its main checks, in the box's words.)
-    stand_in.check_says(202, serde_json::json!({ "message": "main-linux is checking for updates." }));
-    let mut opened = open_on(cx, Some((updater, changes)), stand_in.clone());
-    assert_eq!(detail(&mut opened, "row-update-computer").as_deref(), Some("Updates by itself, together with your other computers."));
-    click(opened.cx, "row-update-computer-check-for-updates");
-    let asked = stand_in.seen_at("POST", "kuvo/update");
-    assert_eq!(asked.len(), 1, "the window's box is asked");
-    assert_eq!(asked[0].body.as_ref().unwrap()["now"], serde_json::json!(true));
-    assert_eq!(detail(&mut opened, "row-update-computer").as_deref(), Some("main-linux is checking for updates."));
-    // The main off: the box says when it will, and the one button still works.
-    stand_in.check_says(202, serde_json::json!({ "message": "beta.39 is ready. It installs on all your computers when main-linux (your main computer) is back." }));
-    click(opened.cx, "row-update-computer-check-for-updates");
-    assert_eq!(stand_in.seen_at("POST", "kuvo/update").len(), 2);
-    assert_eq!(detail(&mut opened, "row-update-computer").as_deref(), Some("beta.39 is ready. It installs on all your computers when main-linux (your main computer) is back."));
-}
-
-#[gpui::test]
-fn check_for_updates_on_the_main_says_it_is_checking(cx: &mut TestAppContext) {
-    let (updater, _tell, changes) = updater("0.8.0");
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.check_says(202, serde_json::json!({ "setUp": true, "version": "0.8.0", "engine": null, "latest": null, "last": null, "updating": "checking", "blocked": null }));
-    let mut opened = open_on(cx, Some((updater, changes)), stand_in);
-    click(opened.cx, "row-update-computer-check-for-updates");
-    assert_eq!(detail(&mut opened, "row-update-computer").as_deref(), Some("Checking for updates. Your computers update together if there’s a new version."));
+    let opened = open_on(cx, Some((updater, changes)), stand_in.clone());
+    assert!(shown(opened.cx, "row-version") && shown(opened.cx, "row-version-check-now"));
+    assert!(!shown(opened.cx, "row-update-computer") && !shown(opened.cx, "row-update-computer-check-for-updates"));
+    assert!(stand_in.seen_at("POST", "kuvo/update").is_empty());
 }
 
 #[gpui::test]
