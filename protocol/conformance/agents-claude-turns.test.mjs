@@ -1268,6 +1268,35 @@ describe("Claude Code's background commands", { skip }, () => {
     assert.equal((await box.claude.session(id)).revert?.messageID, messageID);
   });
 
+  // (claude.test.ts: "a turn of its own answered before your message: your turn ends with the
+  // result that answers yours".)
+  test("a turn of its own still ending as your message goes doesn't end yours", async () => {
+    const { id } = box.next();
+    const said = (call, text, uuids) => ({ type: "assistant", message: { id: `m_${call}`, role: "assistant", model: "opus", content: [{ type: "text", text }] }, parent_tool_use_id: null, session_id: "$SESSION", user_message_uuids: uuids });
+    box.claude.script(`go ${id}`, [bash("tool_late", "cargo build"), started("t_late", "tool_late"), live(["t_late"]), result(["$UUID"]),
+      { until: "late-ends" }, ended("t_late", "tool_late"), live([]), said("late_own", "About the build.", []),
+      { wait: "interrupt" }, { until: "late-result" }, result([], "error_during_execution")]);
+    box.claude.script(`next ${id}`, [said("late_next", "Here's the next step.", ["$UUID"]), result(["$UUID"])]);
+    await box.claude.prompt(id, `go ${id}`);
+    const rows = await box.claude.idles(id, 1);
+    const messageID = rows.find(row => row.type === "user").id;
+    // (Staged, the turn it begins is turned away: it's still ending as your next message goes.)
+    const staged = await request(box.claude.listener, "POST", `${box.claude.route(id)}/revert/stage`, { messageID }, headers, 45000);
+    assert.equal(staged.status, 200, staged.text);
+    box.claude.go("late-ends");
+    await until(() => box.claude.heard().some(line => line.type === "control_request" && line.request?.subtype === "interrupt"), "It was never stopped.");
+    await box.claude.prompt(id, `next ${id}`);
+    await until(() => heardUser(box.claude, `next ${id}`).length, "Claude Code never got the next message.");
+    box.claude.go("late-result");
+    // (Your message made the Undo final: the rows are its turn's on.)
+    const after = await until(async () => {
+      const rows = await box.claude.rows(id);
+      return rows.at(-1)?.type === "idle" && texts(rows).includes("Here's the next step.") && rows;
+    }, () => ["Your turn never ended with its answer.", box.claude.log()].join("\n"));
+    // (Before, the end of its own turn ended yours, failed, before Claude Code read your message.)
+    assert.deepEqual(idles(after).map(idle => idle.outcome).filter(outcome => outcome !== "succeeded"), [], JSON.stringify(after));
+  });
+
   test("Stop on what it left running ends it, through Claude Code", async () => {
     const { id } = box.next();
     box.claude.script(`go ${id}`, [bash("tool_watch", "npm run watch"), started("t_watch", "tool_watch"), live(["t_watch"]), result(["$UUID"])]);

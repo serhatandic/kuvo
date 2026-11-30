@@ -208,7 +208,7 @@ impl AskSink for AskPort {
         }))
     }
     fn after_turn(&self) -> Option<Arc<dyn AskSink>> {
-        Some(Arc::new(AfterTurn(self.policy.clone())))
+        Some(Arc::new(AfterTurn(Some(self.policy.clone()))))
     }
     fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight> {
         if self.asks.is_ended() {
@@ -259,15 +259,25 @@ impl AskSink for AskPort {
         Box::pin(self.asks.cancel_all())
     }
 }
-/// A turn's rules once it's over: nothing is asked, so what they'd ask about is refused.
-struct AfterTurn(Arc<dyn TurnPolicy>);
+/// A turn's rules once it's over: nothing is asked, so what they'd ask about is refused. With
+/// no turn before it here (an agent taken up from an earlier start), nothing overrides its own.
+struct AfterTurn(Option<Arc<dyn TurnPolicy>>);
+
+/// What an agent's hooks go by between turns when no turn ran here before them.
+pub(crate) fn no_turn_yet() -> Arc<dyn AskSink> {
+    Arc::new(AfterTurn(None))
+}
+
 impl AskSink for AfterTurn {
     fn for_role(&self, rules: Vec<crate::permissions::Rule>) -> Option<Arc<dyn AskSink>> {
-        Some(Arc::new(Self(self.0.for_role(rules)?)))
+        Some(Arc::new(Self(Some(self.0.as_ref()?.for_role(rules)?))))
     }
     fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight> {
         Box::pin(async move {
-            Ok(match self.0.preflight(ask, native_plan).await? {
+            let Some(policy) = &self.0 else {
+                return Ok(Preflight::NoOverride);
+            };
+            Ok(match policy.preflight(ask, native_plan).await? {
                 Preflight::Ask => Preflight::Deny,
                 verdict => verdict,
             })

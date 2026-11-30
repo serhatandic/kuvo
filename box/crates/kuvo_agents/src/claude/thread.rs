@@ -57,6 +57,8 @@ const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Each conversation's hold on the tools relay (its own range beside the other agents').
 static HOLDERS: AtomicU64 = AtomicU64::new(2 << 40);
 const MISSED_TIMEOUT: Duration = Duration::from_secs(5);
+/// A turn it began on its own that was turned away and then says nothing this long is over.
+const OWN_QUIET: Duration = Duration::from_secs(20);
 
 struct Pipe {
     input: ControllerInput,
@@ -179,6 +181,9 @@ impl Pipe {
                                 request_id,
                                 request,
                             }) => self.deferred.push((request_id, request)),
+                            Ok(wire::Frame::ControlCancelRequest { request_id }) => {
+                                self.deferred.retain(|(id, _)| *id != request_id);
+                            }
                             _ => {}
                         }
                     }
@@ -467,6 +472,7 @@ impl Conversation {
                 own_turns: context.own_turns,
                 own: None,
                 offered: JoinSet::new(),
+                owns: 0,
                 last_ended: None,
                 last_rules: None,
             }
@@ -653,7 +659,9 @@ struct Actor {
     /// Where it offers a turn it began on its own, and that turn until it's taken.
     own_turns: OwnTurns,
     own: Option<Own>,
-    offered: JoinSet<bool>,
+    /// Each offer's answer, by the number of the turn it was made for.
+    offered: JoinSet<(u64, bool)>,
+    owns: u64,
     /// What the last command or task it had going did as it ended, for a turn it begins after.
     last_ended: Option<String>,
     /// The last turn's rules, for its hooks between turns.
@@ -663,15 +671,27 @@ struct Actor {
 /// A turn Claude Code began on its own between turns here (a command it left running ended, and
 /// it carries on): what it said and asked, in order, until a turn here takes it; or turned away.
 struct Own {
+    /// Which of the turns it began on its own this is, for the answer to its offer.
+    number: u64,
     said: Vec<OwnFrame>,
     turned_away: bool,
     /// The holder sequence just before it began.
     from: u64,
+    /// Turned away: let go of once quiet this long.
+    forget_at: Option<Instant>,
 }
 
 enum OwnFrame {
     Message(u64, Value),
     Ask(String, Value),
+}
+
+impl OwnFrame {
+    /// Its main conversation's result: the turn's end.
+    fn ends(&self) -> bool {
+        matches!(self, Self::Message(_, message)
+            if message["type"] == "result" && !message["parent_tool_use_id"].is_string())
+    }
 }
 
 struct Ask {
@@ -697,6 +717,11 @@ struct Running {
     auto: bool,
     /// The instructions said ahead of its message, kept as told once it took it.
     told: Option<String>,
+    /// Its message's UUID, as Claude Code acknowledges it.
+    prompt: Option<String>,
+    /// Claude Code was still finishing a turn of its own as this one started: that turn's end
+    /// isn't this one's.
+    after_own: bool,
 }
 
 enum StopRequest {
@@ -818,6 +843,13 @@ impl Actor {
                     None => pending().await,
                 }
             };
+            let quiet = self.own.as_ref().and_then(|own| own.forget_at);
+            let forget = async {
+                match quiet {
+                    Some(at) => timer_fires::sleep_until(Timer::AgentTurnDeadline, at).await,
+                    None => pending().await,
+                }
+            };
             let output = tokio::select! {
                 command = commands.recv() => match command {
                     Some(command) => self.command(command).await,
@@ -831,11 +863,17 @@ impl Actor {
                     Ok((id, body)) => self.answer(id, body).await,
                     Err(_) => Ok(()),
                 },
-                Some(taken) = self.offered.join_next() => match taken {
-                    Ok(true) => Ok(()),
+                Some(answer) = self.offered.join_next() => match answer {
+                    Ok((_, true)) => Ok(()),
+                    // (One for a turn of its own that's gone already says nothing of the next.)
+                    Ok((number, false)) if self.own.as_ref().is_none_or(|own| own.number != number) => Ok(()),
                     _ => self.turn_away().await,
                 },
                 () = timer => self.expired().await,
+                () = forget => {
+                    self.own = None;
+                    Ok(())
+                },
             };
             if output.is_err() {
                 let _ = self.ended().await;
@@ -928,6 +966,11 @@ impl Actor {
                 let _ = reply.send(Ok(()));
             }
             Command::Prepare(reply) => {
+                // A turn of its own waiting to be taken doesn't go with it: it's stopped, and
+                // what it asked is answered here (by the last turn's rules) before this goes.
+                for (id, request) in self.stop_own().await? {
+                    self.answer_now(id, request).await?;
+                }
                 let children = self
                     .children
                     .iter()
@@ -1029,16 +1072,20 @@ impl Actor {
             self.passed.clear();
         }
         self.last_ended = None;
-        // One it began on its own that nobody took: what it asked is asked in this turn.
-        if let Some(own) = self.own.take()
-            && let Some(pipe) = &mut self.pipe
-        {
-            pipe.deferred
-                .extend(own.said.into_iter().filter_map(|said| match said {
-                    OwnFrame::Ask(id, request) => Some((id, request)),
-                    OwnFrame::Message(..) => None,
-                }));
-        }
+        // One it began on its own that nobody took: what it asked is asked in this turn, and its
+        // end, if it's still to come, isn't this turn's.
+        let after_own = match (self.own.take(), &mut self.pipe) {
+            (Some(own), Some(pipe)) => {
+                let unfinished = own.turned_away || !own.said.iter().any(OwnFrame::ends);
+                pipe.deferred
+                    .extend(own.said.into_iter().filter_map(|said| match said {
+                        OwnFrame::Ask(id, request) => Some((id, request)),
+                        OwnFrame::Message(..) => None,
+                    }));
+                unfinished
+            }
+            _ => false,
+        };
         let id = input.id;
         let model = input.model;
         let plan = input.plan;
@@ -1101,6 +1148,8 @@ impl Actor {
                 stop: StopRequest::Running,
                 auto: input.auto,
                 told: None,
+                prompt: None,
+                after_own: false,
             });
             return Ok(());
         }
@@ -1225,6 +1274,7 @@ impl Actor {
         if self.state != state_before {
             sink.save_state(self.state.clone()).await?;
         }
+        let prompt = message["uuid"].as_str().map(str::to_owned);
         let pipe = self.pipe.as_mut().expect("Claude process created above");
         let note = TurnNote {
             session: self.session.clone(),
@@ -1255,6 +1305,8 @@ impl Actor {
             stop: StopRequest::Running,
             auto: input.auto,
             told,
+            prompt,
+            after_own,
         });
         if let Err(error) = pipe.input.write(message.to_string()).await {
             self.running.take();
@@ -1316,6 +1368,8 @@ impl Actor {
             stop: StopRequest::Running,
             auto: input.auto,
             told: None,
+            prompt: None,
+            after_own: false,
         });
         // (What it said after that turn's end begins another of its own, offered in turn.)
         for said in own.said {
@@ -1338,6 +1392,8 @@ impl Actor {
                 own.said.push(OwnFrame::Message(sequence, message.clone()));
             } else if main && message["type"] == "result" {
                 self.own = None;
+            } else {
+                own.forget_at = Some(Instant::now() + OWN_QUIET);
             }
             return;
         }
@@ -1350,10 +1406,14 @@ impl Actor {
         if !begins {
             return;
         }
+        self.owns += 1;
+        let number = self.owns;
         self.own = Some(Own {
+            number,
             said: vec![OwnFrame::Message(sequence, message.clone())],
             turned_away: false,
             from: sequence.saturating_sub(1),
+            forget_at: None,
         });
         let text = self
             .last_ended
@@ -1364,38 +1424,44 @@ impl Actor {
             self.session.clone(),
             self.provider.clone(),
         );
-        self.offered
-            .spawn(async move { own_turns.offer(&session, &provider, text).await });
+        self.offered.spawn(async move {
+            let taken = own_turns.offer(&session, &provider, text).await;
+            (number, taken)
+        });
     }
 
     /// A turn it began on its own that isn't taken: it stops (nothing would show what it does),
     /// and what it asked goes by the last turn's rules.
     async fn turn_away(&mut self) -> io::Result<()> {
+        for (id, request) in self.stop_own().await? {
+            self.ask(id, request).await?;
+        }
+        Ok(())
+    }
+
+    /// Stops the turn it began on its own, if one waits: what it asked, still to be answered.
+    async fn stop_own(&mut self) -> io::Result<Vec<(String, Value)>> {
         let Some(own) = self.own.as_mut().filter(|own| !own.turned_away) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         own.turned_away = true;
-        let mut over = false;
-        let mut asks = Vec::new();
-        for said in own.said.drain(..) {
-            match said {
-                OwnFrame::Message(_, message) => {
-                    over |=
-                        message["type"] == "result" && !message["parent_tool_use_id"].is_string()
-                }
-                OwnFrame::Ask(id, request) => asks.push((id, request)),
-            }
-        }
+        own.forget_at = Some(Instant::now() + OWN_QUIET);
+        let over = own.said.iter().any(OwnFrame::ends);
+        let asks = own
+            .said
+            .drain(..)
+            .filter_map(|said| match said {
+                OwnFrame::Ask(id, request) => Some((id, request)),
+                OwnFrame::Message(..) => None,
+            })
+            .collect();
         if over {
             // Over already: nothing to stop, and what it says next begins another.
             self.own = None;
         } else if let Some(pipe) = &mut self.pipe {
             pipe.send(json!({ "subtype":"interrupt" })).await?;
         }
-        for (id, request) in asks {
-            self.ask(id, request).await?;
-        }
-        Ok(())
+        Ok(asks)
     }
 
     async fn compact_at(&mut self, model: &str) -> io::Result<Option<u64>> {
@@ -2012,6 +2078,18 @@ impl Actor {
         if replay && sequence <= turn.note.from {
             return Ok(());
         }
+        if turn.after_own && !message["parent_tool_use_id"].is_string() {
+            let ours = message["user_message_uuids"]
+                .as_array()
+                .zip(turn.prompt.as_deref())
+                .is_some_and(|(uuids, prompt)| uuids.iter().any(|uuid| uuid == prompt));
+            if ours {
+                turn.after_own = false;
+            } else if message["type"] == "result" {
+                turn.after_own = false;
+                return Ok(());
+            }
+        }
         let delivery = if replay {
             Delivery::Replay
         } else {
@@ -2229,8 +2307,7 @@ impl Actor {
             return Ok(());
         } else {
             // Between turns, its hooks go by the last turn's rules, never refused for want of one.
-            let rules = self.last_rules.clone().filter(|_| request.is_hook());
-            (rules, false, false)
+            (self.between_turns(&request), false, false)
         };
         let role = request
             .agent_type()
@@ -2272,6 +2349,36 @@ impl Actor {
                 stopped,
             },
         );
+        Ok(())
+    }
+
+    /// What its hooks go by between turns: the last turn's rules (its questions have no one to
+    /// ask).
+    fn between_turns(&self, request: &Request) -> Option<Arc<dyn crate::session::AskSink>> {
+        request.is_hook().then(|| {
+            self.last_rules
+                .clone()
+                .unwrap_or_else(crate::turn_sink::no_turn_yet)
+        })
+    }
+
+    /// An ask answered before anything else: by the last turn's rules, with no turn here.
+    async fn answer_now(&mut self, id: String, request: Value) -> io::Result<()> {
+        if self.answered.contains(&id) {
+            return Ok(());
+        }
+        let request = serde_json::from_value::<Request>(request)?;
+        let rules = self.between_turns(&request);
+        let body = request.answer(rules, id.clone(), false).await;
+        if let Some(pipe) = &mut self.pipe {
+            wire::reply(
+                &mut pipe.input,
+                &id,
+                body.map_err(|_| "Kuvo could not complete this tool request."),
+            )
+            .await?;
+        }
+        self.answered.insert(id);
         Ok(())
     }
 

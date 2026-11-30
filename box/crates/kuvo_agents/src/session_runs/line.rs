@@ -251,36 +251,35 @@ impl Service {
     }
 
     /// The turn an agent began on its own, on the conversation's model, if that's still its
-    /// agent's: shown as what it carried on with.
+    /// agent's: shown as what it carried on with. One that can't start here is stopped (nothing
+    /// would show what it does), its asks with it.
     async fn start_own(&self, state: &mut State, session: &str, own: OwnStart) {
-        let Ok(Some(header)) = self.store.read(session).await else {
-            return;
-        };
-        let Some(folder) = header.directory().map(PathBuf::from) else {
-            return;
-        };
+        let provider = own.model.provider.clone();
+        if self.begin_own(state, session, own).await.is_none() {
+            self.discard_own(session, &provider).await;
+        }
+    }
+
+    async fn begin_own(&self, state: &mut State, session: &str, own: OwnStart) -> Option<()> {
+        let header = self.store.read(session).await.ok()??;
+        let folder = header.directory().map(PathBuf::from)?;
         let mut fields = header.into_fields();
         if fields.get("revert").is_some_and(|value| !value.is_null()) {
-            self.discard_own(session, &own.model.provider).await;
-            return;
+            return None;
         }
         fields.insert(
             "model".into(),
             serde_json::to_value(&own.model).unwrap_or(Value::Null),
         );
-        let Ok(id) = crate::session_store::SessionStore::make_id("msg") else {
-            return;
-        };
-        let setup = turn_setup(
+        let id = crate::session_store::SessionStore::make_id("msg").ok()?;
+        let (mut turn, policy) = turn_setup(
             &self.settings.home,
             folder,
             &fields,
             &id,
             TurnKind::AgentStarted,
-        );
-        let Ok((mut turn, policy)) = setup else {
-            return;
-        };
+        )
+        .ok()?;
         turn.instructions = with_yours(&self.settings.home, self.store.instructions(session).await.unwrap_or_default());
         let shown = crate::session::Prompt {
             id: id.clone(),
@@ -311,6 +310,7 @@ impl Service {
             Some(shown),
             None,
         );
+        Some(())
     }
 
     /// A summary of the conversation, first in line: it goes now, or once the
