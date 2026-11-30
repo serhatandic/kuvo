@@ -59,6 +59,8 @@ static HOLDERS: AtomicU64 = AtomicU64::new(2 << 40);
 const MISSED_TIMEOUT: Duration = Duration::from_secs(5);
 /// A turn it began on its own that was turned away and then says nothing this long is over.
 const OWN_QUIET: Duration = Duration::from_secs(20);
+/// One the conversation said it takes but no turn took this long after is stopped.
+const OWN_TAKEN: Duration = Duration::from_secs(60);
 
 struct Pipe {
     input: ControllerInput,
@@ -677,7 +679,7 @@ struct Own {
     turned_away: bool,
     /// The holder sequence just before it began.
     from: u64,
-    /// Turned away: let go of once quiet this long.
+    /// Turned away: let go of once quiet this long; taken: stopped if no turn took it by then.
     forget_at: Option<Instant>,
 }
 
@@ -686,11 +688,21 @@ enum OwnFrame {
     Ask(String, Value),
 }
 
-impl OwnFrame {
-    /// Its main conversation's result: the turn's end.
-    fn ends(&self) -> bool {
-        matches!(self, Self::Message(_, message)
-            if message["type"] == "result" && !message["parent_tool_use_id"].is_string())
+impl Own {
+    /// Whether its last turn is still under way: one began (its main conversation spoke) after
+    /// the last that ended.
+    fn unfinished(&self) -> bool {
+        let main = self.said.iter().filter_map(|said| match said {
+            OwnFrame::Message(_, message) if !message["parent_tool_use_id"].is_string() => {
+                message["type"].as_str()
+            }
+            _ => None,
+        });
+        main.fold(false, |open, kind| match kind {
+            "result" => false,
+            "assistant" | "stream_event" => true,
+            _ => open,
+        })
     }
 }
 
@@ -864,15 +876,23 @@ impl Actor {
                     Err(_) => Ok(()),
                 },
                 Some(answer) = self.offered.join_next() => match answer {
-                    Ok((_, true)) => Ok(()),
+                    Ok((number, true)) => {
+                        if let Some(own) = self.own.as_mut().filter(|own| own.number == number && !own.turned_away) {
+                            own.forget_at = Some(Instant::now() + OWN_TAKEN);
+                        }
+                        Ok(())
+                    }
                     // (One for a turn of its own that's gone already says nothing of the next.)
                     Ok((number, false)) if self.own.as_ref().is_none_or(|own| own.number != number) => Ok(()),
                     _ => self.turn_away().await,
                 },
                 () = timer => self.expired().await,
-                () = forget => {
-                    self.own = None;
-                    Ok(())
+                () = forget => match &self.own {
+                    Some(own) if !own.turned_away => self.turn_away().await,
+                    _ => {
+                        self.own = None;
+                        Ok(())
+                    }
                 },
             };
             if output.is_err() {
@@ -1072,20 +1092,6 @@ impl Actor {
             self.passed.clear();
         }
         self.last_ended = None;
-        // One it began on its own that nobody took: what it asked is asked in this turn, and its
-        // end, if it's still to come, isn't this turn's.
-        let after_own = match (self.own.take(), &mut self.pipe) {
-            (Some(own), Some(pipe)) => {
-                let unfinished = own.turned_away || !own.said.iter().any(OwnFrame::ends);
-                pipe.deferred
-                    .extend(own.said.into_iter().filter_map(|said| match said {
-                        OwnFrame::Ask(id, request) => Some((id, request)),
-                        OwnFrame::Message(..) => None,
-                    }));
-                unfinished
-            }
-            _ => false,
-        };
         let id = input.id;
         let model = input.model;
         let plan = input.plan;
@@ -1203,6 +1209,8 @@ impl Actor {
         {
             let _ = pipe.stop().await;
             self.tasks.gone();
+            // (Any turn of its own went with it.)
+            self.own = None;
         }
         if self.pipe.is_none() {
             self.pipe = Some(
@@ -1291,6 +1299,17 @@ impl Actor {
             }),
         };
         pipe.input.note(turn_note(Some(&note))?).await?;
+        // One it began on its own that nobody took: what it asked is asked in this turn, and its
+        // end, if it's still to come, isn't this turn's.
+        let after_own = self.own.take().is_some_and(|own| {
+            let unfinished = own.turned_away || own.unfinished();
+            pipe.deferred
+                .extend(own.said.into_iter().filter_map(|said| match said {
+                    OwnFrame::Ask(id, request) => Some((id, request)),
+                    OwnFrame::Message(..) => None,
+                }));
+            unfinished
+        });
         self.answered.clear();
         self.running = Some(Running {
             id,
@@ -1446,7 +1465,7 @@ impl Actor {
         };
         own.turned_away = true;
         own.forget_at = Some(Instant::now() + OWN_QUIET);
-        let over = own.said.iter().any(OwnFrame::ends);
+        let over = !own.unfinished();
         let asks = own
             .said
             .drain(..)
@@ -2079,15 +2098,21 @@ impl Actor {
             return Ok(());
         }
         if turn.after_own && !message["parent_tool_use_id"].is_string() {
-            let ours = message["user_message_uuids"]
-                .as_array()
-                .zip(turn.prompt.as_deref())
-                .is_some_and(|(uuids, prompt)| uuids.iter().any(|uuid| uuid == prompt));
-            if ours {
-                turn.after_own = false;
-            } else if message["type"] == "result" {
-                turn.after_own = false;
-                return Ok(());
+            // (Only a result that says which messages it answered, and not this one, is the
+            // other turn's: one that doesn't say may be this one's.)
+            let ours = message["user_message_uuids"].as_array().map(|uuids| {
+                turn.prompt
+                    .as_deref()
+                    .is_some_and(|prompt| uuids.iter().any(|uuid| uuid == prompt))
+            });
+            match ours {
+                Some(true) => turn.after_own = false,
+                Some(false) if message["type"] == "result" => {
+                    turn.after_own = false;
+                    return Ok(());
+                }
+                None if message["type"] == "result" => turn.after_own = false,
+                _ => {}
             }
         }
         let delivery = if replay {
@@ -2237,7 +2262,8 @@ impl Actor {
             turn.steered
                 .retain(|sent| !uuids.iter().any(|uuid| uuid.as_str() == Some(&sent.native)));
         }
-        if message["type"] == "assistant" || message["type"] == "stream_event" {
+        if !turn.after_own && (message["type"] == "assistant" || message["type"] == "stream_event")
+        {
             turn.took_prompt = true;
         }
         if message["type"] != "result" {
