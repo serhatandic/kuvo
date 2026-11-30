@@ -431,13 +431,18 @@ mod notice_and_peer_tests {
                 tokio::task::yield_now().await;
             }
         };
+        // The asks for this computer's sign-in overflow; the ones kept name one held elsewhere,
+        // so only the read for what was lost can read here.
         for _ in 0..32 {
             service.local_refresh.send(vec![row.clone()]).unwrap();
+        }
+        for _ in 0..8 {
+            service.local_refresh.send(vec!["claude#elsewhere".into()]).unwrap();
         }
         settle().await;
         assert!(!listener.is_finished(), "the listener survives falling behind");
         let after_overflow = reads.load(SeqCst);
-        assert!(after_overflow >= 1, "the overflowed asks still read");
+        assert!(after_overflow >= 1, "the lost asks still read");
         service.local_refresh.send(vec![row.clone()]).unwrap();
         settle().await;
         assert!(reads.load(SeqCst) > after_overflow, "a later ask is still heard");
