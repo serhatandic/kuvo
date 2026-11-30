@@ -2357,7 +2357,7 @@ impl ActivityCard {
             row = row.trailing(div().debug_selector(move || format!("activity-session-status-{status}")).text_ui(TypeSize::Caption).text_color(color).child(status));
         }
         let group: SharedString = format!("activity-session-{id}-group").into();
-        div().group(group.clone()).w_full().min_w_0().flex().items_center().gap(space::S1)
+        div().group(group.clone()).relative().w_full().min_w_0().flex().items_center()
             .child(
                 popover_row(row, cx)
                 .flex_1()
@@ -2365,8 +2365,10 @@ impl ActivityCard {
                     this.activity.update(cx, |bars, cx| bars.open(&id, computer.as_deref(), window, cx)).ok();
                 })),
             )
-            // (Its stop shows as you point at its row; drawn all along, so the keyboard reaches it.)
-            .children((active && local).then(|| div().opacity(0.).group_hover(group, |d| d.opacity(1.)).child(
+            // (Its stop shows over the row's end as you point at the row, taking no room otherwise,
+            // so the rows' details end on one line; drawn all along, so the keyboard reaches it.)
+            .children((active && local).then(|| div().absolute().top_0().bottom_0().right(px(2.)).flex().items_center()
+                .rounded(radius::NAV).bg(c.elevated).opacity(0.).group_hover(group, |d| d.opacity(1.)).child(
                 Button::icon_only(SharedString::from(format!("activity-stop-{stop}")), IconName::Stop, "Stop session").ghost().quiet()
                 .size(ButtonSize::Small).disabled(bars.stopping_all || bars.stopping.contains(&stop))
                 .on_click(cx.listener(move |this, _, _, cx| {
