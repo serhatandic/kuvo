@@ -382,6 +382,13 @@ impl ChildTurn {
         let mut writer = Projection::start(store.clone(), id.clone(), agent, &input, None, None)
             .await?
             .for_child();
+        if let Some(feed) = feed.clone() {
+            let (session, place) = (id.clone(), directory.clone());
+            writer = writer.telling(Arc::new(move |told: crate::turn_told::Told| {
+                let (kind, data) = told.words(&session);
+                feed.emit_from(kind, data, Some(place.clone()));
+            }));
+        }
         let (writes, mut inbox) = mpsc::channel::<Write>(32);
         let session = id.clone();
         let child_feed = feed.clone();

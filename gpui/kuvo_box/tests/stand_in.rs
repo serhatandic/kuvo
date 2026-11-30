@@ -419,6 +419,60 @@ fn a_running_conversation_keeps_delivery_and_live_steps_across_reconnect() {
     }
 }
 
+/// A coding agent's reply as the box tells it on the agents' feed (the events and fields the
+/// conformance case `agents-streaming` holds both boxes to): its words show piece by piece while
+/// the agent writes them, each from its event alone, with no read of the conversation between.
+#[test]
+fn a_reply_grows_as_its_agent_writes_it() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let session = "ses_grows";
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counted = reads.clone();
+    let stand_in = StandInBox::start(move |seen| match seen.route() {
+        "kuvo/info" => Answer::json(200, mac_info(current_features())),
+        "kuvo/sessions/ses_grows/location" => Answer::json(200, json!({ "place": "agents", "running": true })),
+        "kuvo/agents/api/session/active" => Answer::json(200, json!({ "data": { "ses_grows": { "type": "busy" } } })),
+        "kuvo/agents/api/session/ses_grows/message" => {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Answer::json(200, json!({ "data": [user("msg_ask", "Say hello slowly.", 1.0)] }))
+        }
+        _ => Answer::json(404, json!({})),
+    });
+    let events = stand_in.stream_for(&Where::Agents.events_route());
+    let (_home, _serve, client) = this_mac(&stand_in);
+    let chat = client.follow_conversation(session, at_once());
+    let shown = |wanted: &dyn Fn(&ConversationUpdate) -> bool| loop {
+        let update = chat.next_blocking().expect("the conversation followed");
+        if wanted(&update) {
+            return update;
+        }
+    };
+    shown(&|update| matches!(update, ConversationUpdate::Conversation(now) if now.messages.len() == 1));
+    let fire = |kind: &str, data: Value| events.send(event(kind, session, data)).unwrap();
+    let step = "msg_turn_1";
+    fire("session.step.started", json!({ "assistantMessageID": step, "agent": "build", "model": { "providerID": "codex", "id": "gpt-test" }, "started": 2 }));
+    fire("session.text.started", json!({ "assistantMessageID": step, "ordinal": 0 }));
+    let before = reads.load(Ordering::SeqCst);
+
+    let mut written = String::new();
+    for piece in ["Hello ", "from the agent, ", "still writing."] {
+        fire("session.text.delta", json!({ "assistantMessageID": step, "ordinal": 0, "delta": piece, "at": written.encode_utf16().count() }));
+        written.push_str(piece);
+        let now = shown(&|update| last_words(update).is_some_and(|words| words.len() >= written.len()));
+        assert_eq!(last_words(&now).as_deref(), Some(written.as_str()), "each piece shows as it comes, once");
+        let ConversationUpdate::Conversation(now) = now else { unreachable!() };
+        assert!(now.running, "still writing");
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), before, "the words came from the feed, not from reading the conversation again");
+
+    fire("session.text.ended", json!({ "assistantMessageID": step, "ordinal": 0, "text": written }));
+    fire("session.step.ended", json!({ "assistantMessageID": step, "finish": "stop" }));
+    fire("session.execution.succeeded", json!({}));
+    shown(&|update| matches!(update, ConversationUpdate::Conversation(now) if !now.running));
+}
+
 #[test]
 fn a_coding_agents_conversation_is_read_from_its_bridge() {
     let stand_in = StandInBox::start(|seen| match seen.route() {

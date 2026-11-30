@@ -1556,12 +1556,16 @@ names its folder (`location`).
 
 The rest go with the open rows that bring their sources:
 
-- A turn's steps as they stream (`session.step.started`, `session.step.ended`,
-  `session.tool.*`, `session.usage.updated`, `session.synthetic`,
-  `session.compaction.started`, `.ended` and `.failed`, `session.shell.started`
-  and `.ended`, `shell.created`, `shell.exited`): Rust writes them to the
-  transcript as they come, and the app reads conversations on the engine side.
-  The feed's copy goes with transcripts, 4.6.
+- A turn's steps as they stream: done (#5221). The transcript writer
+  (`turn_projection.rs`, `turn_told.rs`) tells `session.step.started` and
+  `.ended`, `session.text.*` and `session.reasoning.*` (with `ordinal` and
+  `at`), `session.tool.input.*`, `.called`, `.progress`, `.success` and
+  `.failed`, `session.synthetic`, `session.compaction.started`, `.ended` and
+  `.failed`, `session.usage.updated` and `session.metadata.updated` once each
+  is written, for every agent and for subagents on the bridge's feed
+  (conformance `agents-streaming`, and OpenCode's in `agents-opencode`). A feed
+  that falls behind ends, so its client reads again. Still to come:
+  `session.shell.started` and `.ended`, `shell.created`, `shell.exited`.
 - `session.updated` (a conversation carried in), `session.viewed`,
   `session.revert.*`, `kuvo.review.updated`, `kuvo.btw.*` and `kuvo.handoff`:
   4.6.

@@ -717,6 +717,8 @@ impl AgentSessionSource for Inventory {
             loop {
                 tokio::select! {
                     event = line.recv() => match event {
+                        // (Words as they stream are for the clients showing them, on their feed.)
+                        Ok(event) if event.is_delta() => {}
                         Ok(event) => {
                             let (session, kind, data) = event.engine_words();
                             let _ = words.send(AgentEvent {
