@@ -637,6 +637,11 @@ pub trait AskSink: Send + Sync {
     fn for_role(&self, _rules: Vec<crate::permissions::Rule>) -> Option<Arc<dyn AskSink>> {
         None
     }
+    /// This turn's rules for its agent's work once the turn is over (a hook it runs between
+    /// turns): what they let go, goes; with no one to ask then, what they'd ask about is refused.
+    fn after_turn(&self) -> Option<Arc<dyn AskSink>> {
+        None
+    }
     /// Apply resident policy before the adapter applies its native policy.
     /// This never creates an interactive ask. Set `native_plan` if the
     /// adapter enforces plan mode on its own.

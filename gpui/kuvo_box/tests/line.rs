@@ -501,9 +501,14 @@ fn the_desktop_reads_and_resumes_a_real_residents_line() {
     }
 
     let binary = std::env::var_os("KUVO_BOX_BIN").expect("path to kuvo-box");
-    let home = tempfile::tempdir().unwrap();
+    // Its home, and a user folder of its own beside it: never this account's ~/.claude or ~/.codex.
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    let user = scratch.path().join("user");
+    std::fs::create_dir(&user).unwrap();
     let mut server = Resident(Command::new(binary).arg("serve").env_clear()
-        .env("KUVO_HOME", home.path()).stdin(Stdio::null()).stdout(Stdio::piped()).spawn().unwrap());
+        .env("KUVO_HOME", &home).env("HOME", &user).env("USERPROFILE", &user)
+        .stdin(Stdio::null()).stdout(Stdio::piped()).spawn().unwrap());
     let (sent, ready) = channel();
     let mut stdout = BufReader::new(server.0.stdout.take().unwrap());
     std::thread::spawn(move || {
@@ -514,7 +519,7 @@ fn the_desktop_reads_and_resumes_a_real_residents_line() {
     let ready: Value = serde_json::from_str(&ready.recv_timeout(Duration::from_secs(10)).unwrap()).unwrap();
     assert!(ready["url"].as_str().unwrap().starts_with("http://127.0.0.1:"));
 
-    let local = LocalServer::recorded(home.path(), Speaker::Mac, "fixture");
+    let local = LocalServer::recorded(home.as_path(), Speaker::Mac, "fixture");
     let topics = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(br#"{"info":"kuvo/info"}"#);
     let mut stream = local.open(&Request::get(format!("kuvo/line?watch={topics}")), &|_| true).unwrap();
     let read = |stream: &mut Stream| -> Value {
