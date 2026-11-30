@@ -116,6 +116,45 @@ impl WakeEngine {
             .is_ok_and(|queue| queue.waits_from(WAKE_FROM, note))
     }
 
+    /// Whether the box's message `id` still waits for its turn: in the line its coding agent keeps,
+    /// or on the box while you stopped the conversation.
+    pub async fn waits(&self, session: &str, id: &str) -> bool {
+        if self
+            .engine
+            .queues
+            .get(session)
+            .await
+            .is_ok_and(|queue| queue.contains(id))
+        {
+            return true;
+        }
+        let Ok(Some(source)) = self.theirs(session).await else {
+            return false;
+        };
+        queue::inbox(&self.engine, Target(source.as_ref()), session)
+            .await
+            .is_ok_and(|inbox| inbox.iter().any(|item| item.id == id))
+    }
+
+    /// The box's message `id` taken back before its conversation read it: out of its agent's line
+    /// and off the box. False once it's being read.
+    pub async fn withdraw(&self, session: &str, id: &str) -> Result<bool, Unreachable> {
+        if let Some(source) = self.theirs(session).await? {
+            let target = Target(source.as_ref());
+            if let Err(error) = target.take_back(&self.engine, session, id).await
+                && !error.missing()
+            {
+                return Ok(false);
+            }
+        }
+        self.engine
+            .queues
+            .clear(session, id)
+            .await
+            .map_err(|error| Unreachable(error.to_string()))?;
+        Ok(!self.waits(session, id).await)
+    }
+
     /// Sends a wake-up's note to its conversation, marked with its summary (what its card shows),
     /// as one message the box makes; kept waiting on the box while you stopped the conversation.
     pub async fn deliver(
