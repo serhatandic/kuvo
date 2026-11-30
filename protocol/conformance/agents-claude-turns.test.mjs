@@ -1211,6 +1211,21 @@ describe("Claude Code's background commands", { skip }, () => {
     }, "Its end never showed."), { command: { command: "npm run dev" }, state: "ended" });
   });
 
+  test("stopping a background command uses its own description in the conversation", { skip: boxBinary().typescript }, async () => {
+    const { id } = await box.begin([
+      bash("tool_build", "npm run build"),
+      started("t_build", "tool_build", { description: "Build the project" }),
+      ...streams("$UUID", [{ type: "tool_use", id: "tool_stop", name: "TaskStop", input: { task_id: "t_build" } }]),
+      toolResult("tool_stop", "Stopped."),
+      ended("t_build", "tool_build", { status: "stopped" }), live([]),
+      result(["$UUID"]),
+    ]);
+    await box.claude.idles(id, 1);
+    const stopped = toolCalls(await box.claude.rows(id)).find(tool => tool.name === "taskstop");
+    assertMatch(stopped, { title: "Stopped a background command", doing: "Stopping a background command",
+      state: { input: { title: "Build the project" } } });
+  });
+
   // (claude.test.ts: "a command it leaves running shows in the bar; when it ends, the turn it starts
   // on its own shows too"; #5205: every tool of that turn was refused, "Kuvo Code's settings don't
   // allow this", in a conversation with nothing asked first.)
