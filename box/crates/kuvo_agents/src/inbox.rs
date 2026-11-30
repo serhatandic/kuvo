@@ -283,6 +283,11 @@ pub enum InboxEvent {
     Idle {
         session: String,
     },
+    /// Its model didn't answer and its agent tries again, with what it failed with.
+    Retrying {
+        session: String,
+        error: Value,
+    },
     /// What its turn does now, in the engine's words (`session.reasoning.started`, …).
     Moment {
         session: String,
@@ -345,6 +350,11 @@ impl InboxEvent {
                 json!({"sessionID": session, "inboxID": id, "revision": revision}),
             ),
             Self::Moment { session, kind } => (session, kind, json!({"sessionID": session})),
+            Self::Retrying { session, error } => (
+                session,
+                "session.retry.scheduled",
+                json!({"sessionID": session, "error": error}),
+            ),
             Self::Started { session } => (
                 session,
                 "session.execution.started",

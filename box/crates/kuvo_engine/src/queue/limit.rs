@@ -69,6 +69,12 @@ impl Classifier {
     }
 }
 
+/// Whether a turn's `error` is a usage limit (an account's or a model's), as its stop would be.
+pub(crate) fn is_limit(error: &Value) -> bool {
+    static CLASSIFIER: std::sync::LazyLock<Classifier> = std::sync::LazyLock::new(Classifier::new);
+    CLASSIFIER.classify(error, 0).is_some()
+}
+
 pub(super) fn line(home: &Path, stop: &LimitStop) -> String {
     match stop.resets_at.and_then(|at| reset_time(home, at)) {
         Some(time) => format!("{} It resets at {time}.", stop.message),

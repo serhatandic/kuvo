@@ -14,6 +14,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A main computer that ran the earlier Kuvo goes on to switch your computers to an update, instead of stopping at the wait for the others.
 - A queued message for a conversation on another computer leaves the queue as soon as the agent has it, instead of sometimes staying listed as queued after it was delivered.
 - A conversation on another computer stops showing "Working…" and Stop when its agent's reply is done, though a command it left running goes on.
+- Bots show "Waking up…" while a wake-up runs, "Hit a usage limit" or "Stopped on an error" when their last turn stopped, and that they're retrying when their model keeps failing; a conversation whose only work left is its subagent's no longer counts as working itself in Background work.
 ### Highlights
 
 #### Your computers

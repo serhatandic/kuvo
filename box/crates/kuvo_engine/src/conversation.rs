@@ -1,21 +1,35 @@
 //! Shared treatment of stored and streaming conversation summaries.
 
+mod moments;
 mod reasoning;
 pub(crate) mod tool_words;
 
 use kuvo_os::timer_fires::{self, Timer};
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-type Thinking = tokio::sync::watch::Sender<Arc<BTreeSet<String>>>;
+pub(crate) use moments::{Blocked, Moments};
 
-/// What's thinking here (`merged`): the coding agents' conversations, from their turns' moments.
-pub(crate) fn thinking(engine: crate::Engine, merged: Thinking, stop: tokio_util::sync::CancellationToken) {
-    let mut events = engine.agent_sessions.get().and_then(|source| source.events());
+/// The moments of the coding agents' conversations here (`merged`), from their turns' events,
+/// starting from those `seed` stopped.
+pub(crate) fn moments(
+    mut events: Option<tokio::sync::broadcast::Receiver<crate::AgentEvent>>,
+    seed: Vec<(String, Blocked)>,
+    merged: tokio::sync::watch::Sender<Arc<Moments>>,
+    stop: tokio_util::sync::CancellationToken,
+) {
     tokio::spawn(async move {
-        let mut agents = reasoning::Reasoning::default();
+        let mut follow = moments::Follow::seeded(seed);
         loop {
+            merged.send_if_modified(|current| {
+                let now = follow.moments();
+                let changed = **current != now;
+                if changed {
+                    *current = Arc::new(now);
+                }
+                changed
+            });
             tokio::select! {
                 () = stop.cancelled() => break,
                 event = async {
@@ -24,27 +38,17 @@ pub(crate) fn thinking(engine: crate::Engine, merged: Thinking, stop: tokio_util
                         None => std::future::pending().await,
                     }
                 } => match event {
-                    Ok(event) => {
-                        agents.hear(&event.session, event.kind);
-                    }
+                    Ok(event) => follow.hear(&event.session, event.kind, &event.data),
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => events = None,
                 },
                 () = async {
-                    match agents.next() {
+                    match follow.next() {
                         Some(deadline) => timer_fires::sleep_until(Timer::EngineReconnect, deadline).await,
                         None => std::future::pending().await,
                     }
-                } => agents.advance(),
+                } => follow.advance(),
             }
-            let all = agents.visible();
-            merged.send_if_modified(|current| {
-                let changed = **current != all;
-                if changed {
-                    *current = Arc::new(all);
-                }
-                changed
-            });
         }
     });
 }
