@@ -60,6 +60,8 @@ pub enum ReleaseState {
 pub struct Reach {
     away: BTreeMap<String, Number>,
     checked: BTreeMap<String, Number>,
+    /// How long each computer's last switch to a new release took, as heard here (ms).
+    switches: BTreeMap<String, Number>,
 }
 
 impl Reach {
@@ -67,7 +69,34 @@ impl Reach {
         Self {
             away: read_times(&run.join("peer-reach.json")),
             checked: read_times(&run.join("peer-reach-checked.json")),
+            switches: read_times(&run.join("peer-switches.json")),
         }
+    }
+
+    /// A computer that went quiet ready for, or switching to, a new release answers again: how long
+    /// it was quiet is kept as its last switch, for when it should be back from the next. Quiet
+    /// past the switch grace wasn't a switch, and isn't kept.
+    pub fn switched(&mut self, run: &Path, key: &str, seen: Option<Millis>, now: Millis) -> io::Result<()> {
+        let Some(away) = self.away_since(key) else {
+            return Ok(());
+        };
+        let took = now.saturating_sub(seen.unwrap_or_default().max(away));
+        if !(1..SWITCH_GRACE).contains(&took) {
+            return Ok(());
+        }
+        let mut next = read_times(&run.join("peer-switches.json"));
+        next.insert(key.into(), took.into());
+        kept::write(&run.join("peer-switches.json"), &next)?;
+        self.switches = next;
+        Ok(())
+    }
+
+    /// When a computer switching now should be back: as long after it went quiet as its last
+    /// switch took. None where none was heard here.
+    pub fn back_at(&self, key: &str, seen: Option<Millis>) -> Option<Millis> {
+        let took = observed_at(self.switches.get(key)?)?;
+        let since = seen.unwrap_or_default().max(self.away_since(key).unwrap_or_default());
+        (since != 0).then(|| since.saturating_add(took))
     }
 
     pub fn unreachable(&mut self, run: &Path, key: &str, now: Millis) -> io::Result<()> {
@@ -272,6 +301,31 @@ mod tests {
         assert_eq!(reach.activity_away_at("peer", heard, None, dropped), Some(dropped + LIVE_FOR));
         assert_eq!(reach.activity_away_at("peer", heard, Some(ReleaseState::Updating), dropped), Some(dropped + SWITCH_GRACE));
         assert_eq!(reach.activity_away_at("peer", heard, None, dropped + LIVE_FOR), None);
+    }
+
+    #[test]
+    fn a_computers_last_switch_says_when_its_next_should_be_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path();
+        let mut reach = Reach::default();
+        let seen = 1_000_000;
+        // Never heard switching: no estimate.
+        reach.unreachable(run, "peer", seen + 5_000).unwrap();
+        assert_eq!(reach.back_at("peer", Some(seen)), None);
+        // It answers 40 s after going quiet: kept, from the later of its last copy and the drop.
+        reach.switched(run, "peer", Some(seen), seen + 45_000).unwrap();
+        reach.heard(run, "peer").unwrap();
+        // The next switch: back 40 s after it goes quiet, kept across a restart of this box.
+        let next = seen + 3_600_000;
+        reach.unreachable(run, "peer", next).unwrap();
+        assert_eq!(Reach::load(run).back_at("peer", Some(next - 1_000)), Some(next + 40_000));
+        // Quiet past the switch grace wasn't a switch: the last one stays.
+        reach.switched(run, "peer", None, next + SWITCH_GRACE).unwrap();
+        assert_eq!(reach.back_at("peer", None), Some(next + 40_000));
+        // Nor is a computer that went quiet without the relay saying so.
+        reach.heard(run, "peer").unwrap();
+        reach.switched(run, "peer", Some(next), next + 10_000).unwrap();
+        assert_eq!(Reach::load(run).back_at("peer", Some(next)), Some(next + 40_000));
     }
 
     #[test]

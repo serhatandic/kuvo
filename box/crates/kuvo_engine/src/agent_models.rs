@@ -70,11 +70,6 @@ struct OfferedAccount<'a> {
 }
 
 impl AgentCatalog {
-    /// Whether `provider` is one of the coding agents' own accounts.
-    pub(crate) fn has_account(&self, provider: &str) -> bool {
-        self.account(provider).is_some()
-    }
-
     fn account(&self, provider: &str) -> Option<&ModelAccount> {
         self.accounts
             .iter()
@@ -138,25 +133,79 @@ impl AgentCatalog {
         (!self.complete(account) || self.unavailable.contains(&wanted.provider)).then_some(wanted)
     }
 
-    /// Why `model` can't run now, in the words the engine's catalog uses for its own (`refusal`,
-    /// `action`); none when it runs, or it isn't one of the coding agents'.
+    /// What a conversation on `model`, one of the coding agents' own (or a Custom Auto list), can
+    /// do now, as `kuvo/sessions/models` says it: its name and whether it runs, and where it can't,
+    /// why and what fixes it (`refusal`, `action`, in the engine's catalog's words). None where it
+    /// isn't one of theirs, or can't be said yet (its agent's models still being listed).
     pub(crate) fn readiness(&self, model: &ModelRef) -> Option<Value> {
-        let account = self.account(&model.provider)?;
-        if !account.installed || account.signed_in {
-            return None;
+        let (name, missing) = if model.provider == "auto" {
+            // A list deleted runs on the first, as the agents run it.
+            let lists = self.auto.as_ref()?;
+            match lists.iter().find(|list| list.id == model.id).or_else(|| lists.first()) {
+                Some(list) if list.entry_count > 0 => (Some(list.name.as_str()), None),
+                Some(list) => (Some(list.name.as_str()), Some(Missing::Gone(None))),
+                None => (None, Some(Missing::Gone(None))),
+            }
+        } else {
+            let listed = self
+                .models
+                .iter()
+                .filter(|entry| entry.provider == model.provider)
+                .find(|entry| entry.id == model.id || entry.aliases.contains(&model.id));
+            let name = listed.map(|entry| entry.name.as_str());
+            match self.account(&model.provider) {
+                // An account you removed: its models went with it.
+                None => (name, Some(Missing::Gone(None))),
+                Some(account) if !account.installed => (name, Some(Missing::Install(account))),
+                Some(account) if !account.signed_in => (name, Some(Missing::SignIn(account))),
+                Some(_) if listed.is_some() => (name, None),
+                // Signed in with none listed, or only its agent's usual ones, or from an agent
+                // that can't say its list is all it runs: one missing may still run.
+                Some(account) if self.unavailable.contains(&model.provider) || !self.complete(account) => return None,
+                Some(account) => (name, Some(Missing::Gone(Some(account)))),
+            }
+        };
+        let mut answer = json!({ "model": model });
+        if let Some(name) = name {
+            answer["name"] = json!(name);
         }
-        let name = self
-            .models
-            .iter()
-            .filter(|entry| entry.provider == model.provider)
-            .find(|entry| entry.id == model.id || entry.aliases.contains(&model.id))
-            .map_or(model.id.as_str(), |entry| entry.name.as_str());
-        let provider = &account.name;
-        Some(json!({
-            "model": model, "runs": false, "missing": "signIn",
-            "refusal": format!("{name} needs a sign-in to {provider}: sign in, or choose another model."),
-            "action": crate::models::action("signIn", "Sign In", format!("Sign in to {provider}")),
-        }))
+        let Some(missing) = missing else {
+            answer["runs"] = json!(true);
+            return Some(answer);
+        };
+        answer["runs"] = json!(false);
+        let named = name.unwrap_or(&model.id);
+        let account = missing.account();
+        if let Some(account) = account {
+            answer["account"] = json!({ "id": account.provider, "name": account.name });
+            if let Some(label) = &account.label {
+                answer["account"]["label"] = json!(label);
+            }
+        }
+        let (kind, refusal, action) = match missing {
+            Missing::SignIn(account) => (
+                "signIn",
+                format!("{named} needs a sign-in to {}: sign in, or choose another model.", account.name),
+                crate::models::action("signIn", "Sign In", format!("Sign in to {}", account.name)),
+            ),
+            Missing::Install(account) => (
+                "install",
+                format!("{named} needs {} installed: install it, or choose another model.", account.name),
+                crate::models::action("install", "Install", format!("Install {}", account.name)),
+            ),
+            Missing::Gone(account) => {
+                answer["choose"] = json!(true);
+                let refusal = match account {
+                    Some(account) => format!("{named} is no longer among {}’s models: choose another model.", account.name),
+                    None => format!("{named} is no longer available: choose another model."),
+                };
+                ("gone", refusal, crate::models::action("choose", "Choose a Model", "Choose another model"))
+            }
+        };
+        answer["missing"] = json!(kind);
+        answer["refusal"] = json!(refusal);
+        answer["action"] = action;
+        Some(answer)
     }
 
     /// The first model `provider` runs here now (none: it doesn't run here).
@@ -238,6 +287,23 @@ impl AgentCatalog {
             provider["label"] = json!(label);
         }
         provider
+    }
+}
+
+/// What a coding agent's own model lacks to run here.
+enum Missing<'a> {
+    SignIn(&'a ModelAccount),
+    Install(&'a ModelAccount),
+    /// No longer among its account's models (none: the account itself is gone).
+    Gone(Option<&'a ModelAccount>),
+}
+
+impl<'a> Missing<'a> {
+    fn account(&self) -> Option<&'a ModelAccount> {
+        match *self {
+            Missing::SignIn(account) | Missing::Install(account) => Some(account),
+            Missing::Gone(account) => account,
+        }
     }
 }
 

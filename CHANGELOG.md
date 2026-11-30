@@ -8,6 +8,77 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Updating a computer to the new Kuvo keeps it reachable: the copy kept for going back is made while it still runs, leaves out temporary files and caches, and the computer is unreachable only while the last changes are copied. Without room on its disk, the update says how much to free and waits; if the copy fails, the computer goes on as it was.
 - An update that failed on a computer is tried again by itself after a while, and Try Again always works, also after a new version didn't start there.
+- When a command Claude Code left running ends after its turn, what Claude Code does next shows in the conversation, and its tools run as your settings say, instead of every one being refused with "Kuvo Code's settings don't allow this" until your next message.
+- A conversation on another of your computers says that computer isn't answering as soon as it stops, and stops saying so once it's back, while you have it open.
+- Giving an agent an item from the vault after the item was deleted, or with the vault locked, says so, instead of "Answer reject."
+- Settings › Browser › Offer Again works on a computer updated to the new Kuvo: the site stayed listed with an error.
+- Adding, renaming or removing a coding agent's account, or signing out of one, shows in every window and on your other computers at once, on a computer updated to the new Kuvo: they kept the old accounts and models until they looked again.
+- The model picker names a coding agent's plan again (Claude Code · Max), on a computer updated to the new Kuvo.
+- Linux and Windows computers updated to the new Kuvo send their notifications again (a session finished, a question, a permission): the app had skipped them.
+- A bot's work bar shows its new limits as soon as you change them, and its work updates when one of its sessions is archived, on a computer updated to the new Kuvo.
+- A lead's note of its sessions' news shows as a card for each session again, and a wake-up as its card, on a computer updated to the new Kuvo: they showed as plain text.
+- A coding agent's subagent says it works with the approval of the conversation that started it, as that one's, on a computer updated to the new Kuvo: it showed Ask First and let you change it to no effect.
+- Signing in to a coding agent from the app works again on a computer updated to the new Kuvo: pasting Claude Code's sign-in code, adding an agent's API key, using the computer's credentials and cancelling a sign-in all failed.
+- A coding agent's subagent shows the model it runs on, on a computer updated to the new Kuvo, instead of offering a model to pick that it wouldn't use.
+- A computer's settings say Kuvo is running while it is, instead of "Not running" whenever no agent had needed its engine yet; on a Mac, "Let my devices connect" shows the Mac's own setting instead of saying there's no relay.
+- A message you send to a conversation on one of your computers that hasn't switched to the new Kuvo yet reaches it, and the other way round, instead of waiting with Send doing nothing. One whose Kuvo is too old to take it says that computer needs the update first.
+- Your other computers' bots stay in Bots while your computers restart into an update, instead of disappearing for about a minute.
+- On a Mac, a session started on that Mac by name starts there after the update, and its messages say the Mac's name instead of "a machine".
+- A notification already shown isn't shown again while your computers switch to a new release.
+- A main computer that ran the earlier Kuvo goes on to switch your computers to an update, instead of stopping at the wait for the others.
+- A queued message for a conversation on another computer leaves the queue as soon as the agent has it, instead of sometimes staying listed as queued after it was delivered.
+- A conversation on another computer stops showing "Working…" and Stop when its agent's reply is done, though a command it left running goes on.
+- Bots show "Waking up…" while a wake-up runs, "Hit a usage limit" or "Stopped on an error" when their last turn stopped, and that they're retrying when their model keeps failing; a conversation whose only work left is its subagent's no longer counts as working itself in Background work.
+### Highlights
+
+#### Your computers
+
+- **One window for all your computers**: Sessions, bots and projects from every computer show together, each row naming its computer. <!-- icon: computer -->
+- **Updates move together**: Every computer gets ready, then all switch at once, and one that was off catches up by itself.
+- **Add a computer over SSH**: A Linux machine, an Intel Mac or a Windows PC joins from this one, even when it runs another system.
+
+#### Conversations
+
+- **Messages while the agent works**: What you send shows at once with a quiet line until the agent has it, and editing a waiting one never sends it twice. <!-- icon: message -->
+- **Pictures at their own shape**: Pictures shown in a conversation are drawn as large as it allows, with nothing around them.
+
+#### Work Queue
+
+- **Items like an issue tracker's**: Edit the title and description in place, with sub-items, links between items and an Activity timeline with comments.
+
+#### Settings and agents
+
+- **One Settings sidebar**: Your topics first, then each of your computers by name, with instructions and defaults for every coding agent.
+- **Quieter marks**: A small blue dot for something new and an amber one for what waits on you, cleared as soon as you open it.
+
+### All Changes
+
+- A conversation's Activity no longer closes when you click in the chat: the chat narrows to make room for it, and it stays open as you read, type and go to another conversation, until you close it from its button or its tab.
+- Activity lists the pictures shown in a conversation (each opens in the image viewer) and a conversation's own wake-ups and watches, not only a bot's; a section with nothing in it isn't shown.
+- Work Queue rows: the highlight under the pointer sits inset, as far from the row above as from the one below, and each item's number sits right by its status.
+- What's New after an update shows short titled highlights in groups.
+- A Windows PC counts as updated once it runs the release it was installed with, instead of showing as still to switch until the next release.
+- Scrolling over the composer no longer scrolls the conversation behind it, and the conversation no longer shows through the gap under the composer.
+- A picture you attach shows as an "Image 1" chip where you're writing, not as "[Image 1]" text; one Backspace removes the chip and its picture.
+- Selecting words in a reply offers "Ask in side chat" and "Quote". Quote opens a small reply box under what you selected, which takes pictures too; your reply joins your message as a quote you can remove. Quotes stack, and work in group chats too.
+- Pictures in a message you sent from the queue, or from another device, show as pictures, not as file names.
+- The notification bell and the update chips close their card when clicked again, and the card over a selection goes away with a click outside it.
+
+- Computers and Settings no longer say every computer needs an update, or that a computer's Kuvo is older than this app, after the update to the new Kuvo, when they're up to date.
+- Kuvo no longer stops as it starts on a computer with a project kept without a name, as projects brought over from Kuvo 0.7.2 can be.
+- Kuvo no longer keeps two processor cores busy all the time on a computer that has worked a while, after the update to the new Kuvo. It shares what changed with your other computers when it changes, not again and again.
+- Your Library shows everything on your other computers again: a large Library now arrives whole, where another computer kept showing only the few items it had from long before.
+- OpenCode sessions have Kuvo's tools (the Work Queue, sessions, wake-ups) on a computer updated to the new Kuvo: they were missing from them.
+- Agents can make sub-items in the Work Queue and link items to each other (blocks, blocked by, duplicate of, related), or take a link away, as you can in the app. The item's history says which agent did it.
+- Codex sessions can run commands again on a computer updated to the new Kuvo, with Codex installed by its own installer: every command had failed with "codex-code-mode-host executable is missing". When a newer agent program can't be set up whole, the one already working keeps running.
+- While your computers update, one counts as updated only once it runs the new Kuvo, not while it's still on the step before it under the same version: the update no longer says "All 4 on beta.53" too soon.
+- A coding agent's conversation shows its model and thinking level in the composer again, and a model or level picked in the model picker takes, on a computer updated to the new Kuvo: the chip had said just "Model" and Reasoning asked you to pick a model first.
+- A message you queue while an agent works on another of your computers waits in the queue under the composer until the agent has it, instead of showing in the conversation as sent; messages show in the order the agent gets them.
+- The side panel offers the browser of the computer a conversation runs on, from a window on any of your computers.
+- A file an agent shows in the side panel opens there beside its conversation, whichever of your computers runs it, and a bot's side panel starts on its files rather than Changes.
+- A coding agent's usage circle counts its accounts on all your computers: a second Claude Code account signed in only on another computer now joins the circle from every computer, named by the computer it's on.
+- While one of your computers switches to a new Kuvo, its conversations say it's updating and, once it has updated before, about when it'll be back, instead of "isn't answering".
+- Usage circles show the real numbers: Codex no longer sticks at an old week's reading (1% left when 59% was) or flips between the two, an account keeps this computer's name for it instead of another computer's "Earlier sign-in", and Cursor on its free plan or Grok without SuperGrok no longer shows a circle with all of it left.
 - Coding agents can use Kuvo's tools again (the Work Queue, sessions, wake-ups) on a computer updated to the new Kuvo: every call had failed with "Kuvo Code on this machine didn't answer".
 - On a Mac, Bots lists your other computers' bots again after the update to the new Kuvo, instead of only that Mac's own.
 - Claude Code has Kuvo's tools again (the Work Queue, sessions, wake-ups, the browser) and your MCP servers, on a computer updated to the new Kuvo: they were missing from its sessions after the switch.
@@ -48,7 +119,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A bot hears each session it started in full: the session's whole report when its turn ends, every part of a question it asks (answered part by part), and, when the session's turn ends with something still running, that it's still working. Sessions no longer report to their bot by message.
 - Back returns exactly where you were: after opening a Work Queue item from a bot's conversation (also one on another of your computers), a session or a group chat, Back takes you to that conversation, scrolled as you left it, and Forward to the item again.
 - Web pages Kuvo Code opens in your browser say they came from the app (`utm_source=kuvo`), so the site can tell. Sign-in pages, signed links and links to this computer open exactly as given.
-- A conversation's Activity is one card that floats over the chat from its toolbar button, so the chat keeps its full width. Pin, Summary and Full are gone. **Customize** in the card picks its sections (Context, Wake-ups, Outputs, Sessions, Subagents, Side chats, Processes). Your choice follows you to all your computers, and it also appears in Settings › Conversations.
+- A conversation's Activity is one column beside the chat, opened from its toolbar button. Pin, Summary and Full are gone. **Customize** in it picks its sections (Context, Wake-ups, Outputs, Pictures, Sessions, Subagents, Side chats, Processes). Your choice follows you to all your computers, and it also appears in Settings › Conversations.
 - A section you fold in the Activity card, or a sessions list you open with Show all, stays that way as sessions start and end.
 - A file reached two ways (through a link to its project, for example) shows once in Outputs.
 - Outputs now show what Claude Code, Codex, OpenCode and the other coding agents make in a conversation: images they make, look at or show you, and files they write.

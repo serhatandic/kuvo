@@ -1010,23 +1010,78 @@ pub(crate) async fn readiness(engine: &Engine, lease: Option<&Lease>, session: &
     Some(answer)
 }
 
-/// A coding agent's conversation on one of OpenCode's models: what its model needs, as OpenCode
-/// lists it (live where it runs, else its kept list); `Some(None)` for one on a coding agent's own
-/// model (its agent answers for it); `None` where it isn't a coding agent's conversation.
+/// A coding agent's own subagent runs on what its agent gives it, with no model to choose: the one
+/// its agent confirmed it ran on, then the one its parent asked for, then the conversation's own.
+async fn subagent_model(
+    engine: &Engine,
+    header: &serde_json::Map<String, Value>,
+    own: Option<ModelRef>,
+) -> Option<Value> {
+    let said = |key: &str| {
+        header
+            .get("metadata")
+            .and_then(|metadata| metadata.get("kuvo"))
+            .and_then(|kuvo| kuvo.get(key))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+    };
+    let provider = own.as_ref().map(|own| own.provider.clone()).unwrap_or_default();
+    let fixed = |id: String, name: String| {
+        json!({ "model": { "providerID": provider, "id": id }, "name": name, "runs": true, "fixed": true })
+    };
+    let named = |id: &str| crate::model_name::model_name(Some(id)).1;
+    if let Some(ran) = said("ranOn") {
+        let name = named(&ran);
+        return Some(fixed(ran, name));
+    }
+    if let Some(requested) = said("requestedModel") {
+        let name = format!("{} (requested)", named(&requested));
+        return Some(fixed(requested, name));
+    }
+    let own = own?;
+    // (Named as its agent lists it, else as it was last named here, else from its id.)
+    let listed = match (agent_provider(&own.provider), &engine.agent_models) {
+        (true, Some(source)) => source.catalog(false).await.ok().and_then(|catalog| {
+            catalog.readiness(&own)?["name"].as_str().map(str::to_owned)
+        }),
+        _ => None,
+    };
+    let name = match listed {
+        Some(name) => name,
+        None => {
+            let names = disk::read::<Names>(&engine.home.join("box/model-names.json"))
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            names.get(&own).map_or_else(|| named(&own.id), str::to_owned)
+        }
+    };
+    Some(fixed(own.id, name))
+}
+
+/// What a coding agent's conversation's model is and needs: on one of the agents' own models, as
+/// they list it; on one of OpenCode's, as OpenCode lists it (live where it runs, else its kept
+/// list). `Some(None)` where that can't be said now; `None` where it isn't a coding agent's
+/// conversation.
 pub(crate) async fn agent_readiness(engine: &Engine, id: &str) -> Option<Option<Value>> {
     let (_, header) = engine.agent_session(id).await.ok()??;
     let model = header
         .get("model")
         .and_then(|model| serde_json::from_value::<ModelRef>(model.clone()).ok());
-    let theirs = match (&model, &engine.agent_models) {
-        (Some(model), Some(source)) => source
-            .catalog(false)
-            .await
-            .is_ok_and(|catalog| catalog.has_account(&model.provider)),
-        _ => false,
-    };
-    if theirs || model.is_none() {
+    if header.get("parentID").and_then(Value::as_str).is_some_and(|parent| !parent.is_empty()) {
+        return Some(subagent_model(engine, &header, model).await);
+    }
+    let Some(model) = model else {
         return Some(None);
+    };
+    if agent_provider(&model.provider) {
+        let Some(source) = &engine.agent_models else {
+            return Some(None);
+        };
+        return Some(source.catalog(false).await.ok().and_then(|catalog| catalog.readiness(&model)));
     }
     let session: Session = serde_json::from_value(Value::Object(header)).ok()?;
     let lease = engine.opencode(Demand::Passive).await;

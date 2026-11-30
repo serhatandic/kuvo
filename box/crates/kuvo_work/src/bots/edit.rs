@@ -372,6 +372,7 @@ impl Bots {
                 return no(503, format!("The bot couldn’t be changed: {error}"));
             }
             self.changed();
+            crate::work::Records::new(&self.inner.run).note_changed(id);
             note_edited(&here.folder, &["work"], as_of.map(|as_of| as_of.times));
             return Ok(json!({ "bot": self.listed_one(id) }));
         }
@@ -438,6 +439,9 @@ impl Bots {
                 Self::tell_bot(&engine, &here, &here.session, &text).await;
             }
             self.changed();
+            if limits_changed {
+                crate::work::Records::new(&self.inner.run).note_changed(id);
+            }
         }
         let fields: Vec<&str> = EDITED_FIELDS
             .iter()

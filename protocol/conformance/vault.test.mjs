@@ -254,6 +254,9 @@ test("a conversation lists and answers its child's vault ask through the live ho
   assert.equal(refused.status, 403, refused.text);
   const outside = await ask("POST", `kuvo/sessions/${other.id}/asks/${card.id}`, { answer: "once", item: item.id }, header);
   assert.equal(outside.status, 404, outside.text);
+  // (An item the card no longer offers, gone from the vault meanwhile: said so.)
+  const gone = await ask("POST", route + "/" + card.id, { answer: "once", item: "itm_goneMeanwhile" }, header);
+  assert.deepEqual([gone.status, gone.json?.message], [404, "That item isn't in this vault."]);
   const granted = await ask("POST", route + "/" + card.id, { answer: "once", item: item.id }, header);
   assert.equal(granted.status, 200, granted.text);
   assert.equal((await pending).json.isError, false);

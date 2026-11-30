@@ -20,6 +20,9 @@ pub(super) struct Programs {
 /// The record of the release the programs came from, at the root of its pack and beside a
 /// Windows home's `bin`: the installation there is named by it.
 pub(super) const RECORD: &str = "box.json";
+/// The release's signed record, beside a Windows home's `bin` too: its first release keeps it, and
+/// it says which pack that computer runs.
+pub(super) const SIGNED: &str = staging::SIGNED;
 
 /// A program: its place in a pack, its name on the other computer, and whether it must be there.
 type Program = (&'static str, &'static str, bool);
@@ -80,9 +83,26 @@ pub(super) fn own(home: &Path, target: Target) -> Option<Programs> {
             None => {}
         }
     }
+    // (A Windows computer's signed record, as its running release keeps it, in a private folder
+    // of its own while it's copied: only where it's the release of the programs given, which stay
+    // those it was installed with as it updates. Without one, it's given its programs all the same.)
+    let given = files::read(&home.join(RECORD)).ok().flatten()
+        .and_then(|record| serde_json::from_slice::<serde_json::Value>(&record).ok())
+        .and_then(|record| record["version"].as_str().map(str::to_owned));
+    let mut unpacked = None;
+    if target.os == "windows"
+        && let Ok(home) = Home::new(home.to_owned())
+        && let Some(signed) = fleet::installed(&home).ok().and_then(|(_, selected)| fleet::installed_envelope(&home, &selected?))
+        && given.is_some() && manifest::claimed_version(signed.as_bytes()) == given
+        && let Ok(folder) = files::create_private_dirs(&home.run()).and_then(|()| tempfile::Builder::new().prefix(".ssh-add-").tempdir_in(home.run()))
+        && files::write_secret(&folder.path().join(SIGNED), signed.as_bytes()).is_ok()
+    {
+        files.push((SIGNED, folder.path().join(SIGNED)));
+        unpacked = Some(folder);
+    }
     Some(Programs {
         files,
-        _unpacked: None,
+        _unpacked: unpacked,
     })
 }
 
@@ -93,7 +113,7 @@ pub(super) async fn find(home: &Path, target: Target, name: &str) -> Result<Prog
     }
     let verified = pack(home, target, name).await?;
     let home = Home::new(home.to_owned()).map_err(|_| no_files(name))?;
-    tokio::task::spawn_blocking(move || unpack(&home, target, &verified.bytes))
+    tokio::task::spawn_blocking(move || unpack(&home, target, &verified))
         .await
         .map_err(|_| no_files(name))?
         .map_err(|error| said(error, target, name))
@@ -134,10 +154,10 @@ fn said(error: PackError, target: Target, name: &str) -> String {
 }
 
 /// The programs of a verified pack, in a private folder of their own while they're copied.
-fn unpack(home: &Home, target: Target, bytes: &[u8]) -> Result<Programs, PackError> {
+fn unpack(home: &Home, target: Target, verified: &VerifiedPack) -> Result<Programs, PackError> {
     let programs = target.programs();
     let packed: Vec<_> = programs.iter().map(|(packed, ..)| *packed).collect();
-    let found = staging::pack_files(bytes, &packed).map_err(|_| PackError::Refused)?;
+    let found = staging::pack_files(&verified.bytes, &packed).map_err(|_| PackError::Refused)?;
     let run = home.run();
     let folder = files::create_private_dirs(&run)
         .and_then(|()| {
@@ -157,6 +177,12 @@ fn unpack(home: &Home, target: Target, bytes: &[u8]) -> Result<Programs, PackErr
             None if *required => return Err(PackError::Refused),
             None => {}
         }
+    }
+    // (A Windows computer keeps the signed record its pack was checked against.)
+    if target.os == "windows" {
+        let path = folder.path().join(SIGNED);
+        files::write_secret(&path, verified.envelope.as_bytes()).map_err(|_| PackError::NoRelease)?;
+        files.push((SIGNED, path));
     }
     Ok(Programs {
         files,

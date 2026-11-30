@@ -38,6 +38,35 @@ pub struct SessionOwner {
     pub features: Vec<String>,
 }
 
+/// How a computer takes the messages held for its conversations, as its features say.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnerMail {
+    /// Owner requests and replies, as on this release.
+    Requests,
+    /// The earlier Kuvo's scoped mail, which it answers with receipts.
+    Scoped,
+    /// Neither: it needs the update first.
+    Neither,
+}
+
+/// What a computer on this release says of itself: it takes owner requests.
+pub const OWNER_REQUESTS: &str = "data.owner-request";
+
+impl OwnerMail {
+    pub fn of(features: &[String]) -> Self {
+        let has = |name: &str| features.iter().any(|each| each == name);
+        // (One not heard from yet is taken as on this release; each computer on it from before
+        // it said so says `data.library-change-copy`.)
+        if features.is_empty() || has(OWNER_REQUESTS) || has("data.library-change-copy") {
+            Self::Requests
+        } else if has("typed.delivery") && has("data.queued-device-authority") {
+            Self::Scoped
+        } else {
+            Self::Neither
+        }
+    }
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub enum DeviceAccess {
     Allowed,
@@ -153,6 +182,10 @@ pub trait SessionOwnership: Send + Sync {
     fn changes(&self) -> Option<OwnershipChanges> { None }
     fn members(&self) -> Vec<SessionOwner> {
         Vec::new()
+    }
+    /// This computer as its setup knows it (on a Mac, its key and name are never in a file).
+    fn here(&self) -> Option<SessionOwner> {
+        None
     }
     fn receipt_issuers(&self) -> BTreeMap<ComputerKey, ComputerKey> {
         BTreeMap::new()

@@ -441,7 +441,7 @@ pub struct Actions {
     pub copied: bool,
     /// Copies its text, as Markdown.
     pub copy: Rc<dyn Fn(&mut Window, &mut App)>,
-    /// Quotes it into the composer, as Add to Chat does.
+    /// Quotes it into the composer, as the menu's Reply does.
     pub quote: Rc<dyn Fn(&mut Window, &mut App)>,
 }
 
@@ -527,7 +527,7 @@ fn actions_row(key: &str, yours: bool, actions: &Actions, cx: &App) -> AnyElemen
                 .icon_size(IconSize::Nav)
                 .on_click(move |_, window, cx| copy(window, cx)),
         )
-        .child(Button::icon_only(id("message-quote"), IconName::Quote, "Add to Chat").ghost().size(ButtonSize::Small).icon_size(IconSize::Nav).on_click(move |_, window, cx| quote(window, cx)))
+        .child(Button::icon_only(id("message-quote"), IconName::Quote, "Quote").ghost().size(ButtonSize::Small).icon_size(IconSize::Nav).on_click(move |_, window, cx| quote(window, cx)))
         .into_any_element()
 }
 

@@ -85,6 +85,10 @@ impl ExternalAsks for VaultAsks {
     fn waiting(&self) -> watch::Receiver<Arc<Vec<ExternalWaiting>>> {
         self.waiting.clone()
     }
+
+    fn item_refusal(&self, item: &str) -> Option<Refusal> {
+        self.vault.item_refusal(item)
+    }
 }
 
 fn waiting_rows(rows: &[VaultWaiting]) -> Arc<Vec<ExternalWaiting>> {

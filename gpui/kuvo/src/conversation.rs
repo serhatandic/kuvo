@@ -20,7 +20,6 @@ use kuvo_box::BoxClient;
 use kuvo_box::error::Offered;
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, Notice, StyledType, Tone, TypeSize,
-    anchor::{Placement, Popover},
     chat_list::{ChatListState, chat_list},
     menu::{ContextMenuArea, Menu, MenuEntry, PopoverMenu},
     selection::{self, SelectionArea, SelectionState},
@@ -173,6 +172,9 @@ pub struct ConversationView {
     /// Each row's pictures, found as it changed (its revision, and which of its steps were open),
     /// not at each drawing: finding them copies what a message carries.
     row_pictures: HashMap<String, (u64, Vec<(String, usize)>, Vec<Picture>)>,
+    /// The pictures it shows in its flow, in order, whichever steps are opened: what its Activity
+    /// lists.
+    flow_pictures: Vec<Picture>,
     /// The pictures of yours sent from here whose copy came without them, by message: drawn from
     /// here until it has them.
     sent_pictures: HashMap<String, Vec<Picture>>,
@@ -184,6 +186,14 @@ pub struct ConversationView {
     preview_file: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
     /// Opens the folder's changes in the side panel (a step's lines added and removed).
     show_changes: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    /// Opens what an agent showed in the side panel (`show_in_panel`, #5162), and the calls
+    /// already opened or passed over (none before the first read).
+    show_in_panel: Option<Rc<dyn Fn(&kuvo_box::shown_files::PanelShow, &mut App)>>,
+    /// Asks about what's selected in a new side chat (Ask in Side Chat), where the window offers it.
+    ask_aside: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    /// Quote over a selection, and its reply box.
+    quoting: crate::quote_reply::Quoting,
+    panel_shows: Option<HashSet<String>>,
     /// Each row's extracted `kuvo-browser_show_file` calls, cached by row revision.
     row_shown_files: HashMap<String, (u64, Vec<kuvo_box::shown_files::ShownFile>)>,
     /// Metadata fetched via `BoxClient::file_info` for non-picture shown files, by `ShownFile::id`.
@@ -266,11 +276,16 @@ impl ConversationView {
             pictures: HashMap::new(),
             read_from: HashMap::new(),
             row_pictures: HashMap::new(),
+            flow_pictures: Vec::new(),
             sent_pictures: HashMap::new(),
             viewing: None,
             computer_key: None,
             preview_file: None,
             show_changes: None,
+            show_in_panel: None,
+            ask_aside: None,
+            quoting: Default::default(),
+            panel_shows: None,
             row_shown_files: HashMap::new(),
             shown_info: HashMap::new(),
             shown_open: HashMap::new(),
@@ -330,6 +345,9 @@ impl ConversationView {
                 }
             }));
         }
+        // (Its Activity lists the pictures it shows, read from here while its column is there.)
+        let me = cx.entity().downgrade();
+        view.bars.update(cx, |bars, _| bars.set_conversation(me));
         view
     }
 
@@ -352,7 +370,12 @@ impl ConversationView {
         let away = self.away.as_ref()?;
         let name = &away.computer.name;
         Some(if away.updating {
-            format!("{name} is updating")
+            // (When it should be back, as its box reckons from its last switch; past that, said so.)
+            match away.back_at {
+                Some(back) if back > self.now() => format!("{name} is updating · back in about {}", crate::time::until(back, self.now())),
+                Some(_) => format!("{name} is updating · taking longer than last time"),
+                None => format!("{name} is updating"),
+            }
         } else {
             match away.last_seen {
                 Some(seen) => format!("{name} isn’t answering · seen {}", crate::time::ago(seen, self.now())),
@@ -393,17 +416,63 @@ impl ConversationView {
         self.preview_file = Some(preview);
     }
 
+    /// How Ask in Side Chat reaches the window's side panel.
+    pub fn set_ask_aside(&mut self, ask: Rc<dyn Fn(String, &mut Window, &mut App)>) {
+        self.ask_aside = Some(ask);
+    }
+
+    pub fn set_show_in_panel(&mut self, show: Rc<dyn Fn(&kuvo_box::shown_files::PanelShow, &mut App)>) {
+        self.show_in_panel = Some(show);
+    }
+
+    /// What an agent showed in the side panel, opened: one shown while the conversation is open,
+    /// at once; on its first read, the last one shown in the turn under way or just ended (since
+    /// your last message), as the user comes back to it.
+    fn open_panel_shows(&mut self, cx: &mut App) {
+        let mut shows = Vec::new();
+        let mut since_yours = 0;
+        let mut steps = HashSet::new();
+        for entry in &self.entries {
+            let step = match entry {
+                Entry::Message(message) => match &**message {
+                    Message::User(_) => {
+                        since_yours = shows.len();
+                        continue;
+                    }
+                    Message::Assistant(step) => Some(step),
+                    _ => None,
+                },
+                Entry::Steps { items, .. } => {
+                    for (step, _) in items {
+                        if steps.insert(step.id.clone()) {
+                            shows.extend(kuvo_box::shown_files::panel_shows(step));
+                        }
+                    }
+                    None
+                }
+                _ => None,
+            };
+            if let Some(step) = step.filter(|step| steps.insert(step.id.clone())) {
+                shows.extend(kuvo_box::shown_files::panel_shows(step));
+            }
+        }
+        let opened = match self.panel_shows.as_mut() {
+            Some(seen) => shows.iter().rev().find(|show| !seen.contains(&show.id)).cloned(),
+            None => shows[since_yours.min(shows.len())..].last().cloned(),
+        };
+        self.panel_shows.get_or_insert_with(HashSet::new).extend(shows.into_iter().map(|show| show.id));
+        // (Once this view's update is done: opening it reads the conversation in view.)
+        if let (Some(show), Some(open)) = (opened, self.show_in_panel.clone()) {
+            cx.defer(move |cx| open(&show, cx));
+        }
+    }
+
     pub(crate) fn set_wakes(&mut self, wakes: Option<crate::wakes::Status>, computer: String, now: Option<f64>, cx: &mut Context<Self>) {
         self.bars.update(cx, |bars, cx| bars.set_wakes(wakes, computer, now, cx));
     }
 
     pub(crate) fn tick_wakes(&self, cx: &mut Context<Self>) {
         self.bars.update(cx, |bars, cx| bars.tick_wakes(cx));
-    }
-
-    #[cfg(feature = "stand-in")]
-    pub fn open_wake_schedule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.bars.update(cx, |bars, cx| bars.open_activity_with_wakes(true, window, cx));
     }
 
     pub fn composer(&self) -> &Entity<Composer> {
@@ -557,42 +626,29 @@ impl ConversationView {
         self.quote(&text, window, cx);
     }
 
-    /// Adds what's selected to the composer as a quote (the menu's Add to Chat), and lets go of the
-    /// selection.
-    fn add_selection_to_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Quote, over what's selected: a reply box opens under it, the keyboard in it; what's written
+    /// there joins the message with the quote (the composer's `commit_reply`).
+    pub fn quote_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.selected_text();
-        if text.is_empty() {
-            return;
-        }
-        self.quote(&text, window, cx);
-        self.selection.clear();
+        self.quoting.open(&self.selection, &self.composer, &text, window, cx);
         cx.notify();
     }
 
-    /// The "Add to Chat" card over the end of a selection just finished (the button came up on it):
-    /// above it, flipping at the window's edges by the app's one rule. It takes no keyboard, so
-    /// ⌘C still copies; it goes with the selection, a press elsewhere, Escape, or its use.
+    /// Ask in Side Chat, over what's selected: a new side chat asks about it, quoted.
+    pub fn ask_selection_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.selected_text();
+        let Some(ask) = self.ask_aside.clone().filter(|_| !text.is_empty()) else { return };
+        self.selection.clear();
+        // (After this view's update: the window reads it as it opens the side chat.)
+        window.defer(cx, move |window, cx| ask(text, window, cx));
+        cx.notify();
+    }
+
+    /// The bar over a selection just finished (Ask in side chat, where the window has side chats,
+    /// and Quote).
     fn selection_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let area = self.selection.card_anchor()?;
-        let theme = cx.theme().clone();
-        let c = &theme.colors;
-        let card = div()
-            .id("add-to-chat-card")
-            .debug_selector(|| "add-to-chat-card".into())
-            .occlude()
-            .p(space::S1)
-            .rounded(radius::NAV)
-            .bg(c.elevated)
-            .border_1()
-            .border_color(c.border)
-            .shadow(theme.elevated_shadow())
-            // (A press here is the card's: it neither starts a selection nor takes the keyboard.)
-            .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-            })
-            .child(Button::new("add-to-chat", "Add to Chat").icon(IconName::Quote).ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, window, cx| this.add_selection_to_chat(window, cx))));
-        Some(Popover::from_area("add-to-chat-motion", area, Placement::above(), card).into_any_element())
+        let aside: Option<crate::quote_reply::OnBar<Self>> = self.ask_aside.is_some().then(|| Rc::new(|this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.ask_selection_aside(window, cx)) as crate::quote_reply::OnBar<Self>);
+        self.quoting.bar(&self.selection, &self.composer, aside, Rc::new(|this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.quote_selection(window, cx)), cx)
     }
 
     fn copy(&mut self, _: &selection::Copy, _: &mut Window, cx: &mut Context<Self>) {
@@ -616,24 +672,30 @@ impl ConversationView {
         // (Nothing selected: the message under the pointer is what's quoted.)
         let under = if has_selection { None } else { view.read(cx).message_at(window.mouse_position()) };
         let quotes = has_selection || under.is_some();
-        let (copy_view, all_view, quote_view) = (view.clone(), view.clone(), view.clone());
+        let asks_aside = view.read(cx).ask_aside.is_some();
+        let (copy_view, all_view, quote_view, aside_view) = (view.clone(), view.clone(), view.clone(), view.clone());
         cx.new(|cx| {
             let mut menu = Menu::new(cx);
             if let Some(link) = link {
                 menu = menu.entry(MenuEntry::new("Copy Link").on_select(move |_, cx| selection::copy_to_clipboard(link.clone(), cx))).separator();
             }
-            menu.entry(MenuEntry::new("Copy").shortcut(selection::COPY_KEYS).disabled(!has_selection).on_select(move |_, cx| {
+            let menu = menu.entry(MenuEntry::new("Copy").shortcut(selection::COPY_KEYS).disabled(!has_selection).on_select(move |_, cx| {
                 let text = copy_view.read(cx).selected_text();
                 selection::copy_to_clipboard(text, cx);
             }))
-            .entry(MenuEntry::new(if has_selection { "Add to Chat" } else { "Reply" }).disabled(!quotes).on_select(move |window, cx| {
-                let text = match under {
-                    Some(ix) => quote_view.read(cx).message_text(ix),
-                    None => quote_view.read(cx).selected_text(),
-                };
-                quote_view.update(cx, |this, cx| this.quote(&text, window, cx));
-            }))
-            .entry(MenuEntry::new("Select All").shortcut(selection::SELECT_ALL_KEYS).on_select(move |window, cx| {
+            .entry(MenuEntry::new(if has_selection { "Quote" } else { "Reply" }).disabled(!quotes).on_select(move |window, cx| match under {
+                Some(ix) => {
+                    let text = quote_view.read(cx).message_text(ix);
+                    quote_view.update(cx, |this, cx| this.quote(&text, window, cx));
+                }
+                None => quote_view.update(cx, |this, cx| this.quote_selection(window, cx)),
+            }));
+            let menu = if has_selection && asks_aside {
+                menu.entry(MenuEntry::new("Ask in Side Chat").on_select(move |window, cx| aside_view.update(cx, |this, cx| this.ask_selection_aside(window, cx))))
+            } else {
+                menu
+            };
+            menu.entry(MenuEntry::new("Select All").shortcut(selection::SELECT_ALL_KEYS).on_select(move |window, cx| {
                 all_view.update(cx, |this, cx| this.select_all(&selection::SelectAll, window, cx));
             }))
         })
@@ -642,9 +704,7 @@ impl ConversationView {
     /// Replies to `text`: it goes into the composer as a quote, the keyboard there to answer it.
     pub fn quote(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.composer.update(cx, |composer, cx| composer.quote(text, cx));
-        // (Into its answer, under it, as 0.7's.)
-        let composer = self.composer.read(cx);
-        let focus = composer.answer_focus(cx).unwrap_or_else(|| composer.focus_handle(cx));
+        let focus = self.composer.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
     }
 
@@ -809,11 +869,11 @@ impl ConversationView {
     fn pending_queued(&self, cx: &App) -> Vec<Item> {
         let listed: HashSet<&str> = self.queued().iter().map(|item| item.id.as_str()).collect();
         self.composer.read(cx).outgoing().iter()
-            .filter(|outgoing| outgoing.is_queued() && !outgoing.arrived && outgoing.failed.is_none() && !outgoing.has_owner_receipt() && !listed.contains(outgoing.id.as_str()))
+            .filter(|outgoing| outgoing.is_queued() && !outgoing.arrived && outgoing.failed.is_none() && outgoing.interruption().is_none() && !listed.contains(outgoing.id.as_str()))
             .map(|outgoing| Item {
                 id: outgoing.id.clone(), words: outgoing.words.clone(),
                 files: outgoing.files.iter().filter_map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned())).collect(),
-                keyword: None, from: None, on: "sending".into(), delivery: "queue".into(), held: false, revision: 0,
+                keyword: None, from: None, on: "sending".into(), delivery: "queue".into(), held: false, revision: 0, attached: Vec::new(),
             })
             .collect()
     }
@@ -830,7 +890,7 @@ impl ConversationView {
         // Each message on its way is drawn in one place, by its id, from the moment it's sent until
         // the conversation has it: where its box's queue says it waits (its rows over the
         // composer, or here for the agent's next step), else where sending it put it (a send here,
-        // Send After in the queue), and here once handed to the agent. Failures and unconfirmed
+        // Send After in the queue), and here once handed to the agent. Failures and interrupted
         // owner receipts stay here, saying so.
         let listed: HashMap<&str, &Item> = self.queued().iter().map(|item| (item.id.as_str(), item)).collect();
         let mine = self.composer.read(cx).outgoing();
@@ -839,7 +899,8 @@ impl ConversationView {
             .filter_map(|outgoing| match listed.get(outgoing.id.as_str()) {
                 Some(item) if self.for_next_step(item) => Some(Entry::outgoing(outgoing, running)),
                 Some(_) => None,
-                None if outgoing.is_queued() && outgoing.failed.is_none() && !outgoing.has_owner_receipt() => None,
+                // (Queued and on its way, its receipt still to come: in the queue, never here as if sent.)
+                None if outgoing.is_queued() && outgoing.failed.is_none() && outgoing.interruption().is_none() => None,
                 // (Its box said it took it, for the agent's next step: it says so at once.)
                 None => Some(Entry::outgoing(outgoing, running && outgoing.taken && outgoing.at_box == AtBox::Unseen && !outgoing.is_for_queue())),
             })
@@ -847,8 +908,15 @@ impl ConversationView {
         // For its next step from elsewhere (another device, a Steer from the queue): here too.
         drawn.extend(self.queued().iter()
             .filter(|item| self.for_next_step(item) && !present.contains(item.id.as_str()) && !mine.iter().any(|outgoing| outgoing.id == item.id))
-            .map(|item| (Entry::Outgoing {
-                id: item.id.clone(), words: item.words.clone(), files: item.files.clone(), pictures: Vec::new(),
+            .map(|item| {
+                // (Its pictures as pictures, where its box says where they are; the rest by name.)
+                let pictures = kuvo_box::pictures::of_queued(&item.id, &item.attached);
+                let shown: HashSet<&str> = pictures.iter().filter_map(|picture| picture.name.as_deref()).collect();
+                let files = item.files.iter().filter(|name| !shown.contains(name.as_str())).cloned().collect();
+                (item, files, pictures)
+            })
+            .map(|(item, files, pictures)| (Entry::Outgoing {
+                id: item.id.clone(), words: item.words.clone(), files, pictures,
                 failed: None, interruption: None, waits: running, held: false, editing: false,
             }, if running { u64::MAX - 2 } else { u64::MAX })));
         // (The one the composer holds to change says so where it's drawn.)
@@ -1196,6 +1264,7 @@ impl ConversationView {
                 self.read_pictures(cx);
                 self.find_shown_files();
                 self.read_shown_files(cx);
+                self.open_panel_shows(cx);
                 self.composer.update(cx, |composer, cx| {
                     composer.set_running(running, cx);
                     composer.set_place(place, cx);
@@ -1456,6 +1525,11 @@ impl ConversationView {
             let row = kept.unwrap_or_else(|| (*revision, opened, Self::pictures_of(entry, &self.open, &self.sent_pictures)));
             found.insert(key, row);
         }
+        // (A row with a step opened shows what that step brought back for itself too: not in the flow.)
+        self.flow_pictures = self.entries.iter().filter_map(|entry| {
+            let (_, opened, pictures) = found.get(entry.key())?;
+            Some(if opened.is_empty() { pictures.clone() } else { Self::pictures_of(entry, &HashSet::new(), &self.sent_pictures) })
+        }).flatten().collect();
         self.row_pictures = found;
     }
 
@@ -1466,6 +1540,19 @@ impl ConversationView {
                 self.list.changed(ix);
             }
         }
+    }
+
+    /// The pictures it shows in its flow, each with its small copy once read: what its Activity
+    /// lists (read only while its column is there).
+    pub(crate) fn activity_pictures(&self) -> Vec<crate::work_bars::Shown> {
+        self.flow_pictures.iter().cloned().map(|picture| crate::work_bars::Shown {
+            thumb: match self.pictures.get(&picture.id) {
+                Some(Read::Shown { thumb, .. }) => Some(thumb.clone()),
+                _ => None,
+            },
+            id: picture.id,
+            name: picture.name,
+        }).collect()
     }
 
     /// Reads the pictures shown that aren't read yet, each once, off the UI thread: from the
@@ -1891,12 +1978,17 @@ impl ConversationView {
     /// (who it's from, when it isn't yours), with what can be done with it as 0.7 offered it: Steer
     /// (into the run under way) or Send, Send Now for one already for the agent's next step, and
     /// Edit (yours) and Remove under the pointer; Resume while a Stop holds it.
-    fn queue_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// What the queue over the composer draws, in order: its box's rows, then yours on their way
+    /// to it, drawn at once where its box's rows will be.
+    pub fn queue_shown(&self, cx: &App) -> Vec<Item> {
         let mut items: Vec<Item> = self.queue_items().into_iter().cloned().collect();
-        // Yours on their way to it, drawn at once where its box's rows will be.
-        let pending = self.pending_queued(cx);
-        let sending: HashSet<String> = pending.iter().map(|item| item.id.clone()).collect();
-        items.extend(pending);
+        items.extend(self.pending_queued(cx));
+        items
+    }
+
+    fn queue_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let mut items = self.queue_shown(cx);
+        let sending: HashSet<String> = self.pending_queued(cx).into_iter().map(|item| item.id).collect();
         if items.is_empty() && self.queue.line.is_none() {
             return None;
         }
@@ -2279,6 +2371,7 @@ impl Render for ConversationView {
         // (Words in the list's place sit centred above the composer.)
         let (listed, inset) = (self.read && !self.entries.is_empty(), self.list.bottom_inset());
         div()
+            .debug_selector(|| "conversation-page".into())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && this.queue_dragging.is_some() && cx.has_active_drag() {
@@ -2305,7 +2398,10 @@ impl Render for ConversationView {
                     .px(space::S6)
                     .pb(space::S5)
                     .child(self.list.floating())
-                    .child(div().id("conversation-composer-stack").block_mouse_except_scroll().w_full().max_w(px(COLUMN)).flex().flex_col().items_center()
+                    .child(kuvo_ui::chat_list::composer_floor(space::S5, cx))
+                    // A wheel over the composer is its own (its text, its queue), never the
+                    // conversation's behind it.
+                    .child(div().id("conversation-composer-stack").occlude().w_full().max_w(px(COLUMN)).flex().flex_col().items_center()
                     // What's wrong with it, said once over the composer as the one notice; it goes as
                     // soon as it's read again.
                     .children(banner.map(|(why, tone)| {
@@ -2337,6 +2433,7 @@ impl Render for ConversationView {
                     })),
             ))
             .children(self.selection_card(cx))
+            .children(self.quoting.reply_box(&self.selection, &self.composer, cx))
     }
 }
 

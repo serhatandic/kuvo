@@ -663,7 +663,8 @@ impl Inner {
         };
         if let (Some(tools), Ok(program)) = (tools, std::env::current_exe()) {
             let timeout = tools.timeout.as_millis();
-            config["mcp"] = serde_json::json!({crate::tool_relay::TOOL_SERVER_NAME: {
+            // (Its settings keep MCP servers under `mcp.servers`, as `opencode mcp add` writes them.)
+            config["mcp"] = serde_json::json!({"servers": {crate::tool_relay::TOOL_SERVER_NAME: {
                 "type": "local", "command": [program, "mcp"], "codemode": false,
                 "environment": {
                     "KUVO_TOOL_RELAY": tools.url,
@@ -671,7 +672,7 @@ impl Inner {
                     "KUVO_TOOL_TIMEOUT": timeout.to_string(),
                 },
                 "timeout": {"execution": timeout},
-            }});
+            }}});
         }
         config
     }

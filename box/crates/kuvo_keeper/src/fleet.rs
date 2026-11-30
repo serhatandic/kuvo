@@ -15,7 +15,7 @@ use crate::{
     Command, Release, SELECTOR, execute,
     manifest::{ReleaseRef, SignedRelease, local_target, sha256},
     prepare_command::version_order,
-    read_record, retirement, staging, update_status,
+    read_record, read_state, retirement, staging, update_status,
 };
 
 mod offer;
@@ -94,6 +94,30 @@ impl Candidate {
     }
     pub fn newer_than(&self, version: Option<&str>) -> bool {
         version_order(self.version()) > version.and_then(version_order)
+    }
+
+    /// Whether a computer runs this release, judged by the build it runs and not its version's
+    /// name: on a later version it does; on this one only from this release's pack for it (the
+    /// compatibility step a TypeScript box takes first carries the same version).
+    pub fn runs_on(
+        &self,
+        version: Option<&str>,
+        target: Option<&str>,
+        installed: Option<&str>,
+    ) -> bool {
+        let (Some(running), Some(chosen)) = (
+            version.and_then(version_order),
+            version_order(self.version()),
+        ) else {
+            return false;
+        };
+        running > chosen
+            || running == chosen
+                && installed.is_some_and(|installed| {
+                    self.signed
+                        .pack_running(target)
+                        .is_some_and(|pack| pack.sha256 == installed)
+                })
     }
 
     pub fn matches_pack(&self, target: &str, digest: &str) -> bool {
@@ -216,7 +240,7 @@ impl Candidate {
     pub fn is_prepared(&self, home: &Home) -> io::Result<bool> {
         let release = self.local()?;
         let target = release.target()?;
-        if read_record::<ReleaseRef>(&home.run().join("fleet-ready.json"))?.as_ref()
+        if read_state::<ReleaseRef>(&home.run().join("fleet-ready.json"))?.as_ref()
             != Some(&release)
         {
             return Ok(false);
@@ -371,7 +395,8 @@ impl Candidate {
         if !local && ready_count == 0 {
             return Ok(false);
         }
-        let clock = match read_record::<Clock>(&path)? {
+        // (A TypeScript main computer kept its wait under the release's version and pack.)
+        let clock = match read_state::<Clock>(&path)? {
             Some(clock) if clock.release == release => clock,
             _ => {
                 let clock = Clock { release, at: now };
@@ -1011,6 +1036,39 @@ mod tests {
     }
 
     #[test]
+    fn a_computer_runs_a_release_by_its_build_not_its_version_name() {
+        let signer = SigningKey::from_bytes(&[7; 32]);
+        let key = STANDARD.encode(signer.verifying_key().as_bytes());
+        let digest = |byte: &str| byte.repeat(32);
+        let pack = |name: &str, byte: &str| json!({"url": format!("http://127.0.0.1:9/{name}.tar.gz"), "sha256": digest(byte)});
+        let linux = "x86_64-unknown-linux-musl";
+        let rust = json!({"kuvo": "box/1", "version": "0.8.0-beta.53", "engine": "2.2.6", "spreads": true,
+            "launch": "rust", "pack": pack("box", "c0"), "packs": {linux: pack(linux, "a1")}});
+        let rust = Candidate::verify(signed(&signer, &rust), &key).unwrap();
+        let same = Some("0.8.0-beta.53");
+        // The TypeScript box on the compatibility step names the same version: not there yet.
+        assert!(!rust.runs_on(same, None, Some(&digest("c0"))));
+        assert!(rust.runs_on(same, Some(linux), Some(&digest("a1"))));
+        // Another build under the same name, or one that doesn't say what it runs.
+        assert!(!rust.runs_on(same, Some(linux), Some(&digest("0f"))));
+        assert!(!rust.runs_on(same, Some(linux), None));
+        assert!(!rust.runs_on(
+            same,
+            Some("aarch64-unknown-linux-musl"),
+            Some(&digest("a1"))
+        ));
+        assert!(rust.runs_on(Some("0.8.0-beta.54"), None, None));
+        assert!(!rust.runs_on(Some("0.8.0-beta.52"), Some(linux), Some(&digest("a1"))));
+        assert!(!rust.runs_on(None, Some(linux), Some(&digest("a1"))));
+        // An earlier release has one pack, whatever runs it.
+        let typescript = json!({"kuvo": "box/1", "version": "0.8.0-beta.49", "engine": "2.2.6",
+            "spreads": true, "pack": pack("box", "c0")});
+        let typescript = Candidate::verify(signed(&signer, &typescript), &key).unwrap();
+        assert!(typescript.runs_on(Some("0.8.0-beta.49"), None, Some(&digest("c0"))));
+        assert!(!typescript.runs_on(Some("0.8.0-beta.49"), None, Some(&digest("a1"))));
+    }
+
+    #[test]
     fn an_update_keeps_the_typescript_bridge_only_where_it_runs() {
         let signer = SigningKey::from_bytes(&[7; 32]);
         let key = STANDARD.encode(signer.verifying_key().as_bytes());
@@ -1045,5 +1103,25 @@ mod tests {
                 .expect("the bridge runs there");
             assert_eq!(kept.version(), "0.8.0-beta.49");
         }
+    }
+
+    #[test]
+    fn a_main_computers_wait_survives_the_clock_the_typescript_box_left() {
+        let signer = SigningKey::from_bytes(&[7; 32]);
+        let key = STANDARD.encode(signer.verifying_key().as_bytes());
+        let here = crate::manifest::local_target().unwrap();
+        let release = json!({"kuvo": "box/1", "version": "0.8.0", "engine": "2.2.6", "spreads": true,
+            "launch": "rust", "pack": pack("box"), "packs": {here: pack(here)}});
+        let candidate = Candidate::verify(signed(&signer, &release), &key).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let home = kuvo_store::home::Home::new(folder.path().join(".kuvo-code")).unwrap();
+        std::fs::create_dir_all(home.run()).unwrap();
+        // A TypeScript main computer kept its wait under the release's version and pack.
+        let clock = home.run().join("fleet-stage-clock.json");
+        std::fs::write(&clock, r#"{"version":"0.8.0","sha256":"ab","at":1000}"#).unwrap();
+        // Not ready here, one other computer ready: the round goes on, waiting.
+        assert!(!candidate.primary_may_switch(&home, 5_000, 1, 2).unwrap());
+        let kept: Value = serde_json::from_slice(&std::fs::read(&clock).unwrap()).unwrap();
+        assert_eq!(kept["at"], 5_000, "the wait starts again from this round");
     }
 }

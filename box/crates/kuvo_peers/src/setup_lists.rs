@@ -246,9 +246,11 @@ impl ResidentPeers {
         telling: bool,
         clock: Clock,
     ) -> io::Result<Self> {
-        Self::start_with_bridge(home, roster, relay, devices, telling, clock, None).await
+        Self::start_with_bridge(home, roster, relay, devices, telling, clock, None, &[]).await
     }
 
+    /// `served`: what this computer's `kuvo/info` serves, which its other computers judge it by.
+    #[allow(clippy::too_many_arguments)]
     pub async fn start_with_bridge(
         home: &Path,
         roster: Roster,
@@ -257,6 +259,7 @@ impl ResidentPeers {
         telling: bool,
         clock: Clock,
         bridge: Option<BridgeAdmission>,
+        served: &[&'static str],
     ) -> io::Result<Self> {
         let run = home.join("run");
         let files = Arc::new(run.clone());
@@ -265,6 +268,7 @@ impl ResidentPeers {
             tokio::task::spawn_blocking(move || Resident::load(run, roster, telling, endpoint))
                 .await?;
         resident.view.bridge = bridge.map(Arc::new);
+        resident.view.served = served.into();
         let (publish, views) = watch::channel(Arc::new(resident.view.clone()));
         let (sent_agents, agent_mail) = watch::channel(AgentMail::new());
         let (changes, change_rx) = mpsc::channel(16);
@@ -497,7 +501,7 @@ impl Resident {
             local_archives: None,
             archive_copies,
             activities,
-            announced: Arc::new(kept::read(&run.join("peer-agents.json")).unwrap_or_default()),
+            announced: Arc::new(read_announced(&run)),
             notices: Arc::new(notices::load(&run, telling)),
             move_notices: Arc::new(crate::moves::Notices::load(&run)),
             move_waiting: Arc::default(),
@@ -510,6 +514,7 @@ impl Resident {
             submission_recovery: false,
             conversation_search: false,
             backup_receiver: false,
+            served: Arc::default(),
             endpoint,
             system: system_name(),
             versions: LocalVersions::default(),
@@ -866,6 +871,11 @@ impl Resident {
                     return Ok(Received::default());
                 }
                 let id = encode(&key);
+                // (Back from a switch to a new release: how long it took says when the next is.)
+                if self.view.announced.get(&id).and_then(Announcement::release).is_some() {
+                    let seen = self.view.lists.get(&key).map(|copy| copy.seen);
+                    Arc::make_mut(&mut self.view.reach).switched(&self.run, &id, seen, now)?;
+                }
                 let back = Arc::make_mut(&mut self.view.reach).heard(&self.run, &id)?;
                 let before = self.view.announced.get(&id);
                 let was_quiet = before
@@ -1014,6 +1024,22 @@ fn copy_path(run: &Path, key: &ComputerKey, file: &str) -> PathBuf {
     run.join("peers").join(encode(key)).join(file)
 }
 
+/// What your other computers last told this one of their agents (`run/peer-agents.json`), by
+/// computer: one this box can't read (as an earlier Kuvo wrote it) leaves the others' as they are.
+fn read_announced(run: &Path) -> Announcements {
+    kept::read::<BTreeMap<String, Value>>(&run.join("peer-agents.json"))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(key, told)| match serde_json::from_value(told) {
+            Ok(told) => Some((key, told)),
+            Err(error) => {
+                eprintln!("Kuvo couldn't read what {key} last said of its agents: {error}");
+                None
+            }
+        })
+        .collect()
+}
+
 fn read_copies<T: DeserializeOwned>(
     run: &Path,
     roster: &Roster,
@@ -1099,5 +1125,36 @@ mod refresh_batch_tests {
         assert_eq!(batch.peers.len(), 1);
         batch.merge(Refresh::All);
         assert!(batch.forced(&other));
+    }
+}
+
+#[cfg(test)]
+mod announced_tests {
+    use super::*;
+
+    #[test]
+    fn one_computer_this_box_cant_read_leaves_the_others_bots() {
+        let run = tempfile::tempdir().unwrap();
+        let bot = json!({"session": "ses_one", "name": "Helper", "kind": "bot", "id": "bot_one"});
+        std::fs::write(run.path().join("peer-agents.json"), json!({
+            "kept": {"at": 5, "kind": "machine", "list": [bot]},
+            "unreadable": {"at": "yesterday", "list": {}},
+        }).to_string()).unwrap();
+        let roster = Roster { here: None, name: "Here".into(), main: None, members: vec![] };
+        let told = Resident::load(run.path().to_owned(), roster, false, None).view.announced;
+        assert_eq!(told.keys().collect::<Vec<_>>(), ["kept"]);
+        assert_eq!(told["kept"].list[0].id.as_deref(), Some("bot_one"));
+    }
+
+    /// A box just restarted, its own bots not read yet: it still says it takes your other
+    /// computers' bots with their lists, or they'd send theirs without them and its copies of
+    /// them would lose them (their bots gone for a while after each switch, #5142).
+    #[test]
+    fn a_restarted_box_takes_the_others_bots_before_its_own_are_read() {
+        let run = tempfile::tempdir().unwrap();
+        let roster = Roster { here: None, name: "Here".into(), main: None, members: vec![] };
+        let resident = Resident::load(run.path().to_owned(), roster, false, None);
+        assert!(resident.view.local.bots.is_none());
+        assert!(resident.view.features().contains(&lists::BOT_FEATURE));
     }
 }

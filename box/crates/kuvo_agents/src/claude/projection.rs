@@ -765,6 +765,12 @@ impl Projection {
                     }
                 );
                 notice_once(noticed, format!("retry:{}", model.id), text, out);
+                let kind = match frame["error_status"].as_u64() {
+                    Some(429) => "provider.rate-limit",
+                    _ if overloaded => "provider.overloaded",
+                    _ => "provider.unknown",
+                };
+                out.push(TurnEvent::Retrying(json!({ "type": kind, "message": frame["error"].as_str().unwrap_or_default() })));
             }
             "local_command_output" => {
                 // What a command you typed for Claude Code itself printed (/cost, /usage).

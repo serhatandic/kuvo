@@ -136,14 +136,12 @@ pub async fn run(
         agents::tools::take_up(&tools, runtime).await;
     }
     steps.push(("agents", std::time::Instant::now()));
-    let info = info(
-        home,
-        &roster.name,
-        kind,
+    let served = features::advertised(
+        kind == ComputerKind::Mac,
         devices.permits_local_pairing(),
         resident_agents.is_some(),
-        generation.to_string(),
-    )?;
+    );
+    let info = info(home, &roster.name, kind, &served, generation.to_string())?;
     let vault_machine = (kind != ComputerKind::Mac).then(|| roster.name.clone());
     let bot_name = roster.name.clone();
     let identity = kuvo_os::platform::Account::current()?;
@@ -158,9 +156,10 @@ pub async fn run(
         roster,
         relay,
         Some(devices.clone()),
-        kind == ComputerKind::Mac,
+        true,
         Arc::new(system_clock),
         bridge,
+        &served,
     )
     .await?;
     let authority = setup.handle();
@@ -336,6 +335,7 @@ pub async fn run(
             .with_agent_model_source(Arc::new(agents::Models {
                 runtime,
                 agents: accounts,
+                limits: Some(limits.clone()),
             }))
             .with_agent_sessions(Arc::new(inventory))
     } else {
@@ -682,10 +682,10 @@ pub async fn run(
     let (told_peers, told_run) = (peers.clone(), home.join("run"));
     work.notices.attach_told(Arc::new(move || {
         let (peers, run) = (told_peers.clone(), told_run.clone());
-        let telling = kind == ComputerKind::Mac;
+        // (Every computer's box tells its news: there's no separate bridge to wait for.)
         tokio::spawn(async move {
             peers
-                .notices(kuvo_peers::notices::load(&run, telling))
+                .notices(kuvo_peers::notices::load(&run, true))
                 .await
         });
     }));
@@ -1246,21 +1246,19 @@ fn info(
     home: &Path,
     name: &str,
     kind: ComputerKind,
-    permits_pairing: bool,
-    agent_accounts: bool,
+    features: &[&str],
     generation: String,
 ) -> Result<info::Status200, Box<dyn std::error::Error>> {
     let chats = home.join("chats");
     fs::create_dir_all(&chats)?;
     let is_mac = kind == ComputerKind::Mac;
-    let features = features::advertised(is_mac, permits_pairing, agent_accounts);
     let mut answer = json!({
         "kind": if is_mac { "mac" } else { "machine" },
         "serverGeneration": generation,
         "serverBuild": VERSION,
         "name": name,
         "features": features,
-        "compatibility": compatibility(&features),
+        "compatibility": compatibility(features),
         "agents": false,
         "started": null,
         "engineState": "idle",

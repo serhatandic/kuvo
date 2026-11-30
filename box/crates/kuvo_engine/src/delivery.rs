@@ -38,9 +38,11 @@ use tokio::{
 };
 
 use crate::{
-    Engine, LocalSessions, OwnedRequest, OwnerAction, Submitter, disk, queue, sessions,
+    Engine, LocalSessions, OwnedRequest, OwnerAction, OwnerMail, Submitter, disk, queue, sessions,
     typed::{self, Draft},
 };
+
+mod owner_queue;
 
 const MAX_PENDING: usize = 200;
 
@@ -249,6 +251,10 @@ struct Target {
     setup: String,
     owner: String,
     name: Option<String>,
+    /// How the conversation's computer takes what's held for it.
+    mail: OwnerMail,
+    /// Its computer isn't answering now (what waits here for it says so).
+    away: bool,
     submitter: Submitter,
 }
 
@@ -276,10 +282,14 @@ impl Target {
                 .and_then(|scope| scope.here)
                 .is_some_and(|key| encode(&key) == computer)
         {
+            // (This computer by the name its setup has: a Mac's link file holds none.)
+            let name = engine.ownership.as_ref().and_then(|ownership| ownership.here());
             return Ok(Self {
                 setup,
                 owner: "here".into(),
-                name: None,
+                name: name.map(|here| here.name).filter(|name| !name.is_empty()),
+                mail: OwnerMail::Requests,
+                away: false,
                 submitter,
             });
         }
@@ -310,6 +320,8 @@ impl Target {
         Ok(Self {
             setup,
             owner: computer,
+            mail: OwnerMail::of(&owner.features),
+            away: !owner.reachable,
             name: Some(owner.name),
             submitter,
         })
@@ -562,6 +574,19 @@ async fn contact_owner(engine: &Engine, op: Operation) -> Result<Value, Refusal>
             "The conversation’s owner changed.",
         ));
     }
+    // (One that needs the update first is waited for: it's said so in the receipt.)
+    let owner_features = match &scope.owner {
+        Some(owner) => owner.features.clone(),
+        None => authority
+            .members()
+            .into_iter()
+            .find(|owner| owner.key == Some(key))
+            .map(|owner| owner.features)
+            .unwrap_or_default(),
+    };
+    if OwnerMail::of(&owner_features) == OwnerMail::Neither {
+        return Err(unavailable());
+    }
     let awaiting_announcement = op.delivery && scope.owner.is_none();
     let request = OwnedRequest {
         setup: op.setup,
@@ -597,6 +622,7 @@ async fn contact_owner(engine: &Engine, op: Operation) -> Result<Value, Refusal>
 pub(crate) async fn receive(
     engine: &Engine,
     list: &LocalSessions,
+    peer: crate::ComputerKey,
     request: OwnedRequest,
     message: Value,
 ) -> Result<Value, Refusal> {
@@ -628,7 +654,11 @@ pub(crate) async fn receive(
             .and_then(Value::as_str)
             .filter(|id| crate::send::valid_id(id))
             .ok_or_else(bad)?;
+        // (The earlier Kuvo names one by who sent it, to a computer it doesn't know takes
+        // operations of its own, as it takes them itself.)
+        let sent_as = hash(json!([request.setup, encode(&peer), request.session, id]));
         if request.operation != message_operation(&request.setup, &request.session, id)
+            && request.operation != sent_as
             || !valid_addressed(&message["prompt"])
         {
             return Err(bad());
@@ -833,7 +863,9 @@ impl Delivery {
             setup,
             owner,
             name,
+            mail,
             submitter,
+            ..
         } = target;
         let id = body["id"].as_str().ok_or_else(gone)?;
         let (key, digest, submission) = match kind {
@@ -887,10 +919,12 @@ impl Delivery {
             operation: key.clone(),
             owner: owner.clone(),
             outcome: Outcome::Pending {
-                message: format!(
-                    "Unsent. Delivered when {} accepts it.",
-                    name.as_deref().unwrap_or(&self.name)
-                ),
+                message: match (mail, name.as_deref().unwrap_or(&self.name)) {
+                    (OwnerMail::Neither, name) => format!(
+                        "Unsent. {name} needs the update to the new Kuvo before it can take messages held here."
+                    ),
+                    (_, name) => format!("Unsent. Delivered when {name} accepts it."),
+                },
             },
             submission: None,
             session: None,
@@ -1153,6 +1187,7 @@ impl Delivery {
             .iter()
             .filter_map(|row| row["id"].as_str().map(str::to_owned))
             .collect::<std::collections::BTreeSet<_>>();
+        let mut waiting_here = false;
         for (saved, op) in pending(&self.store)
             .await
             .map_err(store_error)?
@@ -1181,9 +1216,20 @@ impl Delivery {
             if saved.revision > 0 {
                 item["revision"] = json!(saved.revision);
             }
+            let carried = crate::queue::sendable(op.body["message"]["files"].as_array().map_or(&[], Vec::as_slice));
+            if let Some(kept) = crate::queue::listed(carried) {
+                item["attached"] = kept;
+            }
             items.push(item);
+            waiting_here = true;
         }
         shown["items"] = json!(items);
+        if waiting_here
+            && target.away
+            && let Some(name) = &target.name
+        {
+            shown["deliveryLine"] = json!(format!("{name} isn’t answering · your messages will go when it’s back"));
+        }
         Ok(shown)
     }
 }
@@ -1408,6 +1454,8 @@ impl Delivery {
             setup,
             owner: origin.into(),
             name: Some(owner.name.clone()),
+            mail: OwnerMail::of(&owner.features),
+            away: !owner.reachable,
             submitter,
         };
         if !body["id"].as_str().is_some_and(crate::send::valid_id)
@@ -1615,14 +1663,20 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
         let here = here.clone();
         async move {
             let session = sessions::id(&call)?;
-            let target = Target::for_session(&here, &call, &session)?;
+            let mut target = Target::for_session(&here, &call, &session)?;
+            // (Another computer's conversation: whether that computer answers, said again as it changes.)
+            let mut reach = (target.owner != "here").then(|| here.ownership.as_ref().and_then(|authority| authority.changes())).flatten();
             let mut queue_changes = here.queues.changes();
             let mut states = here.states();
             let mut queue_files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
             let run = here.home.join("run");
             queue_files.set_targets(vec![run.join("queues.json"), run.join("fleet-engine-hold.json"),
                 here.home.join("wakes/timezone"), here.home.join("box/time-zone.json")], vec![(run.join("waiting"), false)]);
+            // Another computer's conversation: its own queue too, while this follow lasts.
+            let following = call.cancel.child_token();
+            let mut owner = (target.owner != "here").then(|| owner_queue::follow(call.dispatcher(), call.request.caller.clone(), &target.owner, &session, following.clone()));
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
+                let _following = following.drop_guard();
                 let mut fresh = store.queue(None, &session, &target).await.map_err(|error| io::Error::other(error.reply().status.to_string()))?;
                 let mut last = Value::Null;
                 // The first line remains the durable queue, then the current local engine queue.
@@ -1645,11 +1699,25 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                                 None => std::future::pending().await,
                             } } => {},
                             _ = timer_fires::sleep(Timer::DeliveryFollow, Duration::from_secs(2)), if retry => {},
+                            changed = async { match owner.as_mut() {
+                                Some(owner) => owner.changed().await,
+                                None => std::future::pending().await,
+                            } } => if changed.is_err() { owner = None; },
+                            changed = async { match reach.as_mut() {
+                                Some(reach) => reach.next().await,
+                                None => std::future::pending().await,
+                            } } => match changed {
+                                None => reach = None,
+                                Some(()) => if let Ok(now) = Target::for_session(&here, &call, &session) { target = now; },
+                            },
                             () = call.cancel.cancelled() => break,
                         }
                     }
                     match store.queue(Some(&here), &session, &target).await {
-                        Ok(queue) => { fresh = queue; retry = false; },
+                        Ok(queue) => {
+                            fresh = owner_queue::merged(queue, owner.as_ref().and_then(|owner| owner.borrow().clone()).as_ref());
+                            retry = false;
+                        },
                         Err(_) => { retry = true; },
                     }
                 }

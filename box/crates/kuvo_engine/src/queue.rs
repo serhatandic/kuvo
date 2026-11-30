@@ -695,6 +695,12 @@ async fn with_items(
             if waiting.revision > 0 {
                 item["revision"] = json!(waiting.revision);
             }
+            if let Some(message) = &payload {
+                let files = attached(engine, id, &message.text, &waiting.text, &message.files, message.metadata.as_ref()).await;
+                if let Some(kept) = listed(files) {
+                    item["attached"] = kept;
+                }
+            }
             items.push(item);
         } else if let Some(item) = inbox.iter().find(|row| row.id == id) {
             let (words, from) = item.shown();
@@ -710,6 +716,10 @@ async fn with_items(
                 "from": from, "on": "engine", "delivery": item.delivery, "held": held });
             if item.revision > 0 {
                 row["revision"] = json!(item.revision);
+            }
+            let files = attached(engine, id, item.text().unwrap_or_default(), &words, item.files(), item.metadata()).await;
+            if let Some(kept) = listed(files) {
+                row["attached"] = kept;
             }
             items.push(row);
         }
@@ -2109,6 +2119,30 @@ async fn remove_reply(
     Ok(RouteReply::json::<200>(sessions::typed(shown)?))
 }
 
+/// Every file a waiting message went with, by address: those it carries, then those kept beside
+/// it on this computer (`attachments::for_edit`), as Edit and Remove give them back.
+async fn attached(
+    engine: &Engine,
+    id: &str,
+    text: &str,
+    words: &str,
+    files: &[Value],
+    metadata: Option<&Value>,
+) -> Vec<Value> {
+    let whole = removed_value(id, text, words, Delivery::Queue, files, metadata);
+    crate::attachments::for_edit(&engine.home, &whole, sendable(files)).await
+}
+
+/// Its row's `attached`: those of `files` kept on a computer's disk (`file://`), so a client can
+/// draw its pictures; inline ones are left out, which would put their bytes in every listing.
+pub(crate) fn listed(files: Vec<Value>) -> Option<Value> {
+    let kept: Vec<Value> = files
+        .into_iter()
+        .filter(|file| file["uri"].as_str().is_some_and(|uri| uri.starts_with("file://")))
+        .collect();
+    (!kept.is_empty()).then(|| json!(kept))
+}
+
 fn removed_value(
     id: &str,
     text: &str,
@@ -2221,6 +2255,8 @@ pub type WorkStopped<'a> =
 /// told. None for a session that isn't someone's work, which stops as any other.
 pub trait WorkStops: Send + Sync {
     fn stop<'a>(&'a self, session: &'a str, items: Vec<String>) -> WorkStopped<'a>;
+    /// A change to `bot`'s work made here (one of its sessions archived, say), for its clients.
+    fn note_changed(&self, bot: &str);
 }
 
 /// The event reader owns delayed Stops and drains. A new turn can cancel
@@ -2242,10 +2278,12 @@ impl Drop for QueueEvents {
 }
 
 /// Follow the coding agents' conversations as the engine's: their line and
-/// turn events, in the engine's words, drive the same queue reactions.
+/// turn events, in the engine's words, drive the same queue reactions, and each
+/// saved change to a line has what the queues list read again.
 pub(crate) fn follow_agents(
     engine: Engine,
     mut events: tokio::sync::broadcast::Receiver<crate::AgentEvent>,
+    mut lines: Option<watch::Receiver<u64>>,
 ) {
     tokio::spawn(async move {
         let stop = tokio_util::sync::CancellationToken::new();
@@ -2253,18 +2291,29 @@ pub(crate) fn follow_agents(
         let mut queues = QueueEvents::default();
         scan_agents(&engine).await;
         loop {
-            match events.recv().await {
-                Ok(event) => queues.hear(
-                    &engine,
-                    &event.session,
-                    event.kind,
-                    &event.data,
-                    stop.clone(),
-                ),
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    engine.queues.notify();
+            // (A message leaves the line after the agent's said it's delivered, once its row is
+            // written: only the line itself says when it's gone.)
+            let line_changed = async {
+                match lines.as_mut() {
+                    Some(lines) => lines.changed().await.is_ok(),
+                    None => std::future::pending().await,
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            };
+            tokio::select! {
+                event = events.recv() => match event {
+                    Ok(event) => queues.hear(
+                        &engine,
+                        &event.session,
+                        event.kind,
+                        &event.data,
+                        stop.clone(),
+                    ),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        engine.queues.notify();
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                },
+                open = line_changed => if open { engine.queues.notify(); } else { lines = None; },
             }
         }
     });
@@ -2279,9 +2328,6 @@ impl QueueEvents {
         data: &Value,
         stop: tokio_util::sync::CancellationToken,
     ) {
-        if kind.starts_with("session.inbox.") {
-            engine.queues.notify();
-        }
         let now = tokio::time::Instant::now();
         self.stops.retain(|_, (expires, _)| *expires > now);
         self.drains.retain(|_, (expires, _)| *expires > now);

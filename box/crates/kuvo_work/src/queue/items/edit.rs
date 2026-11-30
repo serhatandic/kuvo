@@ -77,7 +77,7 @@ impl Writer {
             refuse_handing(item)?;
             let people = Assignees::read(&writer.store);
             let answer = if let Some(relation) = fields.get("itemRelation") {
-                writer.relate(&all, item, relation, now, &people)?
+                writer.relate(&all, item, relation, now, &people, &json!({"user":true}))?
             } else {
                 if item.removed.is_some() {
                     return Err(bad("It's deleted: bring it back first."));
@@ -110,13 +110,15 @@ impl Writer {
         .map_err(internal)?
     }
 
-    fn relate(
+    /// Links `item` to the item `directive` names, as `kind` (none: no longer linked), by `who`.
+    pub(super) fn relate(
         &self,
         all: &[Item],
         item: &Item,
         directive: &Value,
         now: i64,
         people: &Assignees,
+        who: &Value,
     ) -> Result<Value, Refusal> {
         let other = directive["item"]
             .as_str()
@@ -180,8 +182,8 @@ impl Writer {
             saved["relations"] = links.into();
         }
         let event = match kind {
-            Some(kind) => json!({"at":now,"by":{"user":true},"kind":"related","item":other.id,"relation":kind}),
-            None => json!({"at":now,"by":{"user":true},"kind":"unrelated","item":other.id}),
+            Some(kind) => json!({"at":now,"by":who,"kind":"related","item":other.id,"relation":kind}),
+            None => json!({"at":now,"by":who,"kind":"unrelated","item":other.id}),
         };
         let mut elsewhere = (item.owner != holder.owner).then(|| self.read_owner(&item.owner, now)).transpose()?;
         let kept = elsewhere.as_mut().unwrap_or(&mut document);

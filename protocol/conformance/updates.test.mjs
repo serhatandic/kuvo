@@ -840,6 +840,62 @@ test("a legacy bridge recipient gets only the signed bridge facts, not the selec
   assert.equal(current.releaseTarget, target);
 });
 
+test("the computers list counts a computer on the chosen release only once it runs that build", { timeout: 45000 }, async t => {
+  const binary = boxBinary();
+  // (The frozen TypeScript box judges by version name: a computer on the compatibility step,
+  // which names the release's version, shows up to date there.)
+  if (binary.typescript) return t.skip("The Rust fleet worker judges each computer by the build it runs.");
+  const { computer, relay } = await bench(t);
+  const here = await computer("Main");
+  const { main } = seedPeerSetup(here.home, relay.url);
+  const { body, key } = box(t);
+  const feed = createServer((_req, res) => res.writeHead(404).end());
+  feed.listen(0, "127.0.0.1");
+  await once(feed, "listening");
+  t.after(() => { feed.close(); feed.closeAllConnections(); });
+  const url = `http://127.0.0.1:${feed.address().port}`;
+  const other = target === "x86_64-unknown-linux-musl" ? "aarch64-apple-darwin" : "x86_64-unknown-linux-musl";
+  const compatibility = { url: `${url}/box.tar.gz`, sha256: digest("fixture compatibility pack") };
+  const packs = {
+    [target]: { url: `${url}/here.tar.gz`, sha256: digest("this computer's Rust pack") },
+    [other]: { url: `${url}/other.tar.gz`, sha256: digest("the other computer's Rust pack") },
+  };
+  const signed = encode(envelope({ ...body, pack: compatibility, launch: "rust", packs }, key));
+  const selected = `versions/${body.version}-${packs[target].sha256.slice(0, 12)}`;
+  write(path.join(here.home, "active-release"), selected + "/bin");
+  write(path.join(here.home, selected, "boxes.json"), signed);
+  const peer = await releaseMailPeer(t, relay, main, 2);
+  const resident = await here.start(binary, { KUVO_TEST_RELEASE_FEED: `${url}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key }).ready();
+  await peer.ready();
+  let seen;
+  const listed = state => until(async () => {
+    const answer = await request(resident, "GET", "kuvo/computers");
+    const row = seen = answer.json?.computers?.find(computer => !computer.here)?.fleetUpdate;
+    return row?.state === state && row.current === body.version && { row, summary: answer.json.fleetUpdate };
+  }, `the other computer must be listed ${state}`).catch(error => {
+    throw new Error(`${error.message}; it was listed ${JSON.stringify(seen)}`);
+  });
+
+  // The TypeScript box on the compatibility step: the release's version, not its build.
+  peer.announce({ kuvo: body.version, installedSha256: compatibility.sha256 });
+  const { row: stepping, summary: switching } = await listed("getting-ready");
+  assert.equal(stepping.currentSha256, compatibility.sha256);
+  assert.deepEqual([switching.phase, switching.done, switching.title, switching.detail],
+    ["switching", 1, `Switching to ${body.version} · 1 of 2 done`, "1 still to switch."]);
+
+  // Another build under the same version is not the chosen one either.
+  peer.announce({ kuvo: body.version, releaseTarget: other, installedSha256: digest("another build") });
+  await until(async () => {
+    const answer = await request(resident, "GET", "kuvo/computers");
+    const row = answer.json?.computers?.find(computer => !computer.here)?.fleetUpdate;
+    return row?.currentSha256 === digest("another build") && row;
+  }, "the other computer's build must be listed").then(row => assert.notEqual(row.state, "up-to-date"));
+
+  peer.announce({ kuvo: body.version, releaseTarget: other, installedSha256: packs[other].sha256 });
+  const { summary: done } = await listed("up-to-date");
+  assert.deepEqual([done.phase, done.done, done.title], ["done", 2, `All 2 on ${body.version}`]);
+});
+
 test("a Mac app-owned home refuses the own-home app registration", async t => {
   if (process.platform !== "darwin") return t.skip("A Mac app-owned folder.");
   const binary = boxBinary();

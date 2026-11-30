@@ -207,6 +207,9 @@ impl AskSink for AskPort {
             policy: self.policy.for_role(rules)?,
         }))
     }
+    fn after_turn(&self) -> Option<Arc<dyn AskSink>> {
+        Some(Arc::new(AfterTurn(Some(self.policy.clone()))))
+    }
     fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight> {
         if self.asks.is_ended() {
             Box::pin(async { Ok(Preflight::Deny) })
@@ -256,9 +259,47 @@ impl AskSink for AskPort {
         Box::pin(self.asks.cancel_all())
     }
 }
+/// A turn's rules once it's over: nothing is asked, so what they'd ask about is refused. With
+/// no turn before it here (an agent taken up from an earlier start), nothing overrides its own.
+struct AfterTurn(Option<Arc<dyn TurnPolicy>>);
+
+/// What an agent's hooks go by between turns when no turn ran here before them.
+pub(crate) fn no_turn_yet() -> Arc<dyn AskSink> {
+    Arc::new(AfterTurn(None))
+}
+
+impl AskSink for AfterTurn {
+    fn for_role(&self, rules: Vec<crate::permissions::Rule>) -> Option<Arc<dyn AskSink>> {
+        Some(Arc::new(Self(Some(self.0.as_ref()?.for_role(rules)?))))
+    }
+    fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight> {
+        Box::pin(async move {
+            let Some(policy) = &self.0 else {
+                return Ok(Preflight::NoOverride);
+            };
+            Ok(match policy.preflight(ask, native_plan).await? {
+                Preflight::Ask => Preflight::Deny,
+                verdict => verdict,
+            })
+        })
+    }
+    fn permission(&self, _: PermissionAsk) -> AdapterCall<'_, Decision> {
+        Box::pin(async { Ok(Decision::Reject) })
+    }
+    fn question(&self, _: QuestionAsk) -> AdapterCall<'_, Answer> {
+        Box::pin(async { Ok(Answer::Dismissed { reason: None }) })
+    }
+    fn cancel_ask<'a>(&'a self, _: &'a str) -> AdapterCall<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
 impl AskSink for ResidentSink {
     fn for_role(&self, rules: Vec<crate::permissions::Rule>) -> Option<Arc<dyn AskSink>> {
         self.port.for_role(rules)
+    }
+    fn after_turn(&self) -> Option<Arc<dyn AskSink>> {
+        self.port.after_turn()
     }
     fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight> {
         self.port.preflight(ask, native_plan)
