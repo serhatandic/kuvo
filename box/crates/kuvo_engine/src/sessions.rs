@@ -402,6 +402,12 @@ async fn change_info(
             .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "That conversation isn't here."))?;
         // (A rename is answered with the saved header; notes are written onto the conversation as
         // it was read.)
+        // (A bot's work session archived or back: its work changed, for its clients to read again.)
+        let by = header.get("metadata").and_then(|metadata| metadata.pointer("/kuvo/by"));
+        let bot = by
+            .filter(|by| by["name"].is_string())
+            .and_then(|by| by["bot"].as_str())
+            .map(str::to_owned);
         let updated = match change {
             Change::Rename => Value::Object(header),
             Change::Archive | Change::Pin => Value::Null,
@@ -417,6 +423,9 @@ async fn change_info(
             hold_wakes(engine, &id, value == true).await;
             if value == true {
                 let _ = source.stop_if_waiting(&id).await;
+            }
+            if let (Some(bot), Some(work)) = (&bot, engine.work_stops.get()) {
+                work.note_changed(bot);
             }
         }
     }

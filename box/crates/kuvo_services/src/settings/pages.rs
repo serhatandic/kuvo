@@ -601,6 +601,16 @@ pub async fn act(
     if section == Section::Advanced {
         return advanced::act(ctx, row, action).await;
     }
+    if section == Section::Browser {
+        // A site said Never to, offered again (that one alone: one said Never to meanwhile stays).
+        let site = row["id"].as_str().and_then(|id| id.strip_prefix("never-"));
+        let (Some(site), "offer-again") = (site, action["id"].as_str().unwrap_or_default()) else {
+            return Err(no_action());
+        };
+        let site = percent_encoding::utf8_percent_encode(site, percent_encoding::NON_ALPHANUMERIC);
+        ctx.ask(Method::DELETE, &format!("kuvo/browser/settings/never/{site}"), None).await?;
+        return Ok(());
+    }
     Err(no_action())
 }
 
