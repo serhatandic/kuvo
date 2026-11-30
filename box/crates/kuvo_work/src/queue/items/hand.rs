@@ -157,13 +157,13 @@ impl Writer {
             return Ok(None);
         };
         let store = self.store.clone();
-        let items = tokio::task::spawn_blocking(move || store.items())
+        let items = tokio::task::spawn_blocking(move || store.shared_items())
             .await
             .map_err(io::Error::other)??;
         let setup = self.setup.queue_setup();
         let checkpointed = setup.as_ref().is_some_and(|setup| setup.checkpointed);
         let mut next = None;
-        for item in items.into_iter().filter(|item| item.removed.is_none()) {
+        for item in items.iter().filter(|item| item.removed.is_none()) {
             let Some(hand) = Handing::read(&item) else {
                 continue;
             };
