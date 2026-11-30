@@ -175,12 +175,12 @@ pub(super) fn equivalent_trail(
 enum Projection {
     Unknown,
     Lasts { close: bool },
-    RunsOut { at: f64 },
+    RunsOut { at: f64, reset: u64 },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardPrediction {
     UsedUp,
-    RunsOut { at: u64 },
+    RunsOut { at: u64, reset: u64 },
     Lasts,
 }
 impl Trail {
@@ -211,10 +211,11 @@ impl Trail {
         match self.projection() {
             Projection::Unknown => None,
             Projection::Lasts { .. } => Some(CardPrediction::Lasts),
-            Projection::RunsOut { at } => {
+            Projection::RunsOut { at, reset } => {
                 let rounded = (at / (5 * MINUTE) as f64).round() as u64 * (5 * MINUTE);
                 Some(CardPrediction::RunsOut {
                     at: rounded.max(now),
+                    reset,
                 })
             }
         }
@@ -488,6 +489,7 @@ impl Trail {
         if window.used >= 0.995 {
             return Projection::RunsOut {
                 at: window.read as f64,
+                reset,
             };
         }
         // Estimate only from real samples of this accepted window, never previous windows
@@ -508,6 +510,7 @@ impl Trail {
         if projected >= 1.0 {
             Projection::RunsOut {
                 at: window.read as f64 + (1. - window.used) / slope,
+                reset,
             }
         } else {
             Projection::Lasts {

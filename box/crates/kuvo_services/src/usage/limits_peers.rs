@@ -48,6 +48,7 @@ impl AccountMail {
             label: self.label.clone(),
             identity: self.identity.clone(),
             sign_in: String::new(),
+            login: None,
             notice_card: None,
         }
     }

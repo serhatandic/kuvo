@@ -3993,7 +3993,8 @@ test('Codex uses each account’s own folder and only ChatGPT sign-ins have plan
   assert.equal(held.problem?.kind,'failed',JSON.stringify(held));assert.deepEqual(held.windows,rows['codex-cli@a1'].windows);assert.deepEqual(held.extras,rows['codex-cli@a1'].extras);
   assert.equal(byProvider(partial)['codex-cli'].problem,undefined);fs.unlinkSync(unavailable);
   signIn(work,'new-member');limits(work,3,4,30,5);
-  const switched=byProvider(await read())['codex-cli@a1'];assert.equal(switched.identity,identity('new-member'));assert.equal(switched.windows.find(w=>w.id==='primary').used,.03);
+  const switched=byProvider(await read())['codex-cli@a1'];assert.equal(switched.identity,identity('new-member'));
+  const primary=switched.windows.find(w=>w.id==='primary');assert.ok(primary,JSON.stringify({account:switched,requests:codex.sent('account/rateLimits/read'),log:codex.log()}));assert.equal(primary.used,.03);
   fs.unlinkSync(path.join(work,'auth.json'));assert.ok(!byProvider(await get())['codex-cli@a1']);
 });
 
@@ -5022,3 +5023,6 @@ for(const viewFrom of ['current','old','manual-old','remote'])test(viewFrom==='c
   await until(async()=>{const row=await read(other);return row?.windows.some(w=>w.id==='secondary'&&w.used===.41&&w.read>=now)&&row;},'The open rail did not refresh an idle stale Codex account',20000,100);
   await until(async()=>{const row=await read(main);return row?.windows.some(w=>w.id==='secondary'&&w.used===.41&&w.read>=now);},'Fresh Codex reading did not reach the other computer',20000,100);
 });
+
+// Usage-card presentation regressions use the same area and real limits route.
+import "./usage-cards.test.mjs";
