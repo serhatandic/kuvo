@@ -264,7 +264,9 @@ place of the areas). A box with no `compatibility` is used as it answers. A targ
 refuses work by itself. Older builds may still answer `503` or `426`
 (`computer-update-required`, `client-update-required`), or refuse in the SSH hello. Peers judge
 each other only by the `features` they advertise.
-Legacy computers may advertise command isolation capabilities. A client still accepts those capability names for compatibility; current computers do not advertise them.
+Kuvo's own command sandbox is gone. Older computers may still advertise its names
+(`sandbox.needsYou`, `sandbox.opens`, `sandbox.report`, `sandbox.words`) and send its cards; no
+computer is behind without them, and a client draws them only from a computer that sends them.
 
 ## Mail between computers
 
@@ -599,8 +601,8 @@ Bots lead sessions; this is how the box keeps that work.
 - **Homes.** The box remembers where each departed conversation lives now, by the newest word: its
   own moves, peers' `moved`, a letter's `lives`. A conversation the box still has always beats a
   home.
-- **Answering asks.** A bot allows only what its own conversation could do without asking. In the
-  current version, **a session in Ask First always asks you**, whatever the bot's mode, on every computer.
+- **Answering asks.** A bot allows only what its own conversation could do without asking. **A
+  session in Ask First always asks you**, whatever the bot's mode, on every computer.
 - **Limits you set** (`atOnce`, `perDay`, `depth`, `tokensPerDay`). Each start is noted before the
   check, so starts at the same moment count each other.
 - **Background work** is one fact, worked out on the box. `[Session finished]` waits while anything
@@ -732,7 +734,7 @@ The plan is in [windows.md](../docs/architecture/windows.md).
   `run/socket.key`, of `kuvo-local-ipc-v1`, NUL, the user SID, NUL, and `ssh` or `holder:<id>`.
   Pipes are made with a user-only DACL and `PIPE_REJECT_REMOTE_CLIENTS`. The client checks the
   server's SID before it sends a key. Framing and keys are as on Unix.
-- Auto is not available in this version: older Windows answers can use `reason: "windows"`.
+- Auto isn't on Windows yet: it says `reason: "windows"`, in the box's words.
 
 ## This computer's box
 
@@ -778,8 +780,10 @@ What a client must know that the routes don't say.
   change and stays noted; otherwise the change counted highest wins, then the words that sort last
   (`vectors/personalities.json`).
 - **Approval.** Kept on the box with the conversation: `askFirst`, `acceptEdits`, or
-  `fullAccess` (only once confirmed on that computer). A saved legacy `auto` mode asks first
-  and cannot be newly picked in this version. The client draws the available modes from the box.
+  `fullAccess` (only once confirmed on that computer). It fails closed: Full Access works as Ask
+  First while it isn't confirmed. Auto isn't offered in this version; a conversation saved in Auto
+  keeps it and works as Ask First. It stays set to what you picked, and comes back to that once it
+  can. A client draws the modes its box offers.
 - **Working outside the project** is Ask by default on every box. Your settings' rules still win.
 - **Git.** A repository's own settings never start a program when the box runs git there. Every
   client asks the box a folder is on, and no client runs git for it. A discard sends the `stamp` from
