@@ -293,7 +293,7 @@ fn model_picker_accounts_search(workspace: &mut Workspace, window: &mut Window, 
 
 fn bot_wake_list(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     bot_chat(workspace, window, cx);
-    workspace.show_panel(kuvo::panel::Kind::Activity, cx);
+    open_activity(workspace, cx);
 }
 
 const SCREENS: &[Screen] = &[
@@ -833,6 +833,12 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "activity1127-few", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
     Screen { slug: "activity1127-customize", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_customizing) },
     Screen { slug: "activity1127-folded", width: 1280., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity_folded) },
+    // Activity as its own column right of the chat (#5120, D1's quiet list): a busy conversation
+    // and a quiet one, with the side panel closed and then open beside it.
+    Screen { slug: "activity1130-busy", width: 1440., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
+    Screen { slug: "activity1130-busy-panel", width: 1440., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_and_panel) },
+    Screen { slug: "activity1130-quiet", width: 1440., height: 900., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
+    Screen { slug: "activity1130-quiet-panel", width: 1440., height: 900., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_and_panel) },
     Screen { slug: "activity-context-quiet", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
     // The summarize point picked in Activity (2026-11-23, option B): early, its menu open, near
     // it, and before anything's measured.
@@ -1016,15 +1022,30 @@ fn show_more_once(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Wo
     workspace.show_more(&website, cx);
 }
 
+/// The Activity column open right of the chat, from its header button.
+fn open_activity(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    if workspace.activity().is_none() {
+        workspace.toggle_activity(cx);
+    }
+}
+
 /// The conversation's Activity column, open beside it.
 fn conversation_activity(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
-    workspace.show_panel(kuvo::panel::Kind::Activity, cx);
+    open_activity(workspace, cx);
+}
+
+/// The Activity column open, and the side panel opened after it from its own button.
+fn activity_and_panel(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    open_activity(workspace, cx);
+    if !workspace.is_panel_open() {
+        workspace.toggle_panel(cx);
+    }
 }
 
 /// Its Activity column, with `then` done to it.
 fn activity_with(workspace: &mut Workspace, cx: &mut Context<Workspace>, then: impl FnOnce(&mut kuvo::work_bars::ActivityCard, &mut Context<kuvo::work_bars::ActivityCard>)) {
-    workspace.show_panel(kuvo::panel::Kind::Activity, cx);
-    if let Some(card) = workspace.panel().read(cx).activity() {
+    open_activity(workspace, cx);
+    if let Some(card) = workspace.activity().cloned() {
         card.update(cx, then);
     }
 }
@@ -1057,7 +1078,7 @@ fn conversation_activity_images(workspace: &mut Workspace, window: &mut Window, 
 
 fn bot_activity(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     bot_chat(workspace, window, cx);
-    workspace.show_panel(kuvo::panel::Kind::Activity, cx);
+    open_activity(workspace, cx);
 }
 
 fn activity_output(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -3588,10 +3609,21 @@ fn main() -> anyhow::Result<()> {
                 let used = match screen.slug { "activity-summarize-near" => 372_000, "activity-summarize-unmeasured" => 0, _ => 89_000 };
                 stand_in.set_context(session, json!({ "used": used, "window": 1_000_000, "summarizeAt": 400_000 }));
             }
-            if screen.slug.starts_with("activity-context") || screen.slug.starts_with("activity1127-") {
+            if screen.slug.starts_with("activity-context") || screen.slug.starts_with("activity1127-") || screen.slug.starts_with("activity1130-") {
                 use serde_json::json;
-                let busy = screen.slug.starts_with("activity1127-");
-                let (used, session) = match screen.slug { "activity-context-quiet" => (12_000, "ses_recipes"), _ if busy => (182_000, "ses_signup"), _ => (184_000, "ses_signup") };
+                let busy = screen.slug.starts_with("activity1127-") || screen.slug.starts_with("activity1130-busy");
+                let quiet = screen.slug == "activity-context-quiet" || screen.slug.starts_with("activity1130-quiet");
+                let (used, session) = match screen.slug { _ if quiet => (if screen.slug == "activity-context-quiet" { 12_000 } else { 48_000 }, "ses_recipes"), _ if busy => (182_000, "ses_signup"), _ => (184_000, "ses_signup") };
+                if screen.slug.starts_with("activity1130-quiet") {
+                    for (id, name, kind, mime) in [("art_q01", "drafts-1130/index.html", "document", "text/html"), ("art_q02", "usage.png", "image", "image/png")] {
+                        let bytes = if kind == "image" {
+                            let mut out = std::io::Cursor::new(Vec::new());
+                            image::RgbImage::from_pixel(240, 152, image::Rgb([96, 140, 220])).write_to(&mut out, image::ImageFormat::Png).expect("png");
+                            out.into_inner()
+                        } else { b"<!doctype html>".to_vec() };
+                        stand_in.add_output("ses_recipes", json!({ "id": id, "path": format!("/Users/sam/Projects/recipes/{name}"), "name": name, "kind": kind, "type": mime, "latest": { "n": 1 } }), &bytes);
+                    }
+                }
                 stand_in.set_context(session, json!({ "used": used, "window": 1_000_000, "summarizeAt": 400_000 }));
                 if session == "ses_signup" && !busy {
                     let titles: &[(&str, &str)] = &[("Check the signup forms", "working"), ("Run the browser tests", "working")];
@@ -3719,7 +3751,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.add_bot("bot_ops", "Ops Watcher", json!({ "color": "orange", "shape": "capsule", "face": "bright" }));
                 stand_in.set_bot_now("bot_ops", json!({ "working": 0, "asking": 0, "blocked": 1, "blockedBy": "limit", "state": "blocked", "since": NOW - 120_000. }));
             }
-            if screen.slug.starts_with("activity1127-") {
+            if screen.slug.starts_with("activity1127-") || screen.slug.starts_with("activity1130-busy") {
                 use serde_json::json;
                 // A busy conversation: images and files it made, sessions at work and finished,
                 // subagents at work and done, side chats, and commands left running.
@@ -3765,7 +3797,7 @@ fn main() -> anyhow::Result<()> {
                     json!({ "id": "q2", "question": "Is the rate limit per address or per IP?", "asked": NOW - 120_000.0, "answered": NOW - 110_000.0, "state": "answered", "answer": "Per address." }),
                 ]);
                 match screen.slug {
-                    "activity1127-all" | "activity1127-customize" => stand_in.set_activity_card(&[("side-chats", true)]),
+                    "activity1127-all" | "activity1127-customize" | "activity1130-busy" | "activity1130-busy-panel" => stand_in.set_activity_card(&[("side-chats", true)]),
                     "activity1127-few" => stand_in.set_activity_card(&[("outputs", false), ("subagents", false), ("wake-ups", false)]),
                     _ => {}
                 }
