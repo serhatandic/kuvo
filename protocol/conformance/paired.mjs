@@ -92,8 +92,14 @@ export async function relayDesktop(t, relay, computer, ask, secret, session, nam
       }
     };
     const opened = await message();
+    // (Refused: its words come with its end.)
+    const words = [opened.body];
+    for (let said = opened; opened.head.s !== 101 && said.head.end !== true;) {
+      said = await message();
+      words.push(said.body);
+    }
     return {
-      status: opened.head.s, text: opened.body.toString(),
+      status: opened.head.s, text: Buffer.concat(words).toString(),
       async next() {
         const said = await message();
         if (said.head.end === true) return { end: true };
