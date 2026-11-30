@@ -72,7 +72,8 @@ enum End {
 /// What a bot's turn said for its part: its words, or why it gave none, in plain words.
 fn answer(rows: &[Value], end: End) -> io::Result<Said> {
     let said = rules::said(rows);
-    if !said.text.is_empty() {
+    // (Cut in on, its words so far are no answer: it goes on in its own conversation.)
+    if !said.text.is_empty() && !matches!(end, End::CutIn) {
         return Ok(said);
     }
     let why = match (said.error, end) {
@@ -280,7 +281,9 @@ impl Voices {
             }
         } else if agents.waits(session, prompt).await {
             seen.missing = 0;
-            if seen.busy != Some(true) {
+            // (Busy only behind a turn of its own, or its conversation you stopped: an idle
+            // conversation is about to read it.)
+            if (active || stopped) && seen.busy != Some(true) {
                 seen.busy = Some(true);
                 tell(Progress::Busy(true));
             }
@@ -367,7 +370,7 @@ impl Voices {
             .has_message(session, prompt)
             .await
             .unwrap_or(false)
-            && matches!(self.part(session, prompt, true).await, Ok(None))
+            && !matches!(self.part(session, prompt, true).await, Ok(Some(_)))
         {
             let _ = self.source.interrupt(session, false).await;
         }

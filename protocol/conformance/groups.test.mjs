@@ -706,7 +706,7 @@ test("a bot's group answer given while Kuvo was stopped is posted as it starts, 
   await seedBot(here,"bot_ada","Ada",{messages:[
     {type:"user",id:prompt,text:'[Group chat "Team", with the user, Ben and you. You lead it.]\n\nWhat now?',time:{created:1}},
     {type:"assistant",id:"msg_groupanswerkept",content:[{type:"text",text:"We ship on Friday."}],time:{created:2,completed:3}},
-    {type:"idle",id:"msg_groupidlekept",outcome:"done",time:{created:4}},
+    {type:"idle",id:"msg_groupidlekept",outcome:"succeeded",time:{created:4}},
   ]});
   await seedBot(here,"bot_ben","Ben");
   write(path.join(here.home,"groups",group,"group.json"),JSON.stringify({kuvo:1,status:"active",talking:true,turning:{bot:"bot_ada",seat:"ses_ada",agents:true,prompt,sent:1},group:{id:group,name:"Team",members:["bot_ada","bot_ben"],seats:{},heard:{bot_ada:"gm_whatnow"},created:at}}));
