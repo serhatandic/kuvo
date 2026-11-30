@@ -232,3 +232,57 @@ async fn a_message_held_for_a_computer_that_needs_the_update_says_so() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(other.asked.load(Ordering::SeqCst), 0, "it was sent to a computer that can't take it");
 }
+
+/// A conversation's line as the coding agents keep it: it says a message is delivered before the
+/// message leaves the line (its row written first), and tells each saved change to the line.
+struct Delivering {
+    line: Mutex<Vec<Value>>,
+    events: tokio::sync::broadcast::Sender<crate::AgentEvent>,
+    lines: tokio::sync::watch::Sender<u64>,
+}
+
+impl AgentSessionSource for Delivering {
+    fn inventory(&self) -> AgentSessionRead<'_> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async move { Ok((id == SESSION).then(|| json!({ "id": id }).as_object().cloned().unwrap())) })
+    }
+
+    fn line<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
+        Box::pin(async move { Ok((id == SESSION).then(|| self.line.lock().unwrap().clone())) })
+    }
+
+    fn events(&self) -> Option<tokio::sync::broadcast::Receiver<crate::AgentEvent>> {
+        Some(self.events.subscribe())
+    }
+
+    fn line_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.lines.subscribe())
+    }
+}
+
+/// A message leaves the agents' line after they said it was delivered, with nothing more said:
+/// the line's own change has every queue a client follows read again, so it doesn't stay listed
+/// as waiting (#5233, a delivered message left showing as queued).
+#[tokio::test]
+async fn a_message_leaving_the_line_after_it_was_said_delivered_has_the_queues_read_again() {
+    let home = tempfile::tempdir().unwrap();
+    let item = json!({ "id": "msg_afterRun", "type": "user", "delivery": "queue", "payload": { "text": "After this run", "files": [] } });
+    let agents = Arc::new(Delivering {
+        line: Mutex::new(vec![item]),
+        events: tokio::sync::broadcast::channel(16).0,
+        lines: tokio::sync::watch::channel(0).0,
+    });
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+    let delivered = json!({ "sessionID": SESSION, "inboxID": "msg_afterRun" });
+    let _ = agents.events.send(crate::AgentEvent { session: SESSION.into(), kind: "session.inbox.delivered", data: delivered });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut queues = engine.queues.changes();
+    queues.borrow_and_update();
+    agents.line.lock().unwrap().clear();
+    agents.lines.send_modify(|count| *count += 1);
+    let told = tokio::time::timeout(Duration::from_secs(2), queues.changed()).await;
+    assert!(matches!(told, Ok(Ok(()))), "the queues weren't read again as the message left the line");
+}
