@@ -57,6 +57,8 @@ struct Script {
     opening: Option<Arc<Notify>>,
     resolve: Option<bool>,
     fails_to_open: bool,
+    /// Where its agents offer turns they begin on their own, once a thread opened.
+    own_turns: Option<kuvo_agents::session::OwnTurns>,
     runs: Vec<String>,
     steered: Vec<String>,
     /// Steers asked for, answered or not yet.
@@ -75,6 +77,7 @@ fn script() -> Shared {
         opening: None,
         resolve: None,
         fails_to_open: false,
+        own_turns: None,
         runs: Vec::new(),
         steered: Vec::new(),
         asked: 0,
@@ -119,8 +122,9 @@ impl Agent for StandAgent {
         Box::pin(async { Ok(Models::default()) })
     }
 
-    fn open_thread(&self, _: SessionContext) -> AdapterCall<'_, Arc<dyn Thread>> {
+    fn open_thread(&self, context: SessionContext) -> AdapterCall<'_, Arc<dyn Thread>> {
         let script = self.0.clone();
+        script.lock().unwrap().own_turns = Some(context.own_turns.clone());
         Box::pin(async move {
             let opening = script.lock().unwrap().opening.clone();
             if let Some(opening) = opening {
@@ -1421,4 +1425,58 @@ async fn a_message_is_said_delivered_once_it_left_the_line_and_not_before() {
     assert_eq!(said, message);
     assert!(case.inbox(&id).await.is_empty(), "said delivered, it was still in the line");
     assert!(case.store.has_message(&id, &message).await.unwrap(), "said delivered, it wasn't in its conversation");
+}
+
+// #5271: a turn its agent began on its own, whose start fails once its row is written, is said
+// delivered all the same (it's in no line to leave): whoever follows the conversation reads it.
+#[tokio::test]
+async fn a_turn_its_agent_began_that_failed_to_start_is_said_delivered() {
+    let mut case = Case::new().await;
+    let first = case.create("ses_opened");
+    case.send(&first, "hello", Delivery::Steer).await;
+    case.settled(&first, 1).await;
+    let own_turns = case.with(|script| script.own_turns.clone()).expect("no thread opened");
+    let id = case.create("ses_ownFails");
+    case.with(|script| script.fails_to_open = true);
+    let mut events = case.runs.events();
+    assert!(own_turns.offer(&id, "codex-cli", "Picked up where it left off".into()).await, "its own turn wasn't taken");
+    let said = tokio::time::timeout(Duration::from_secs(5), said_delivered(&mut events))
+        .await
+        .expect("its turn was never said delivered");
+    let rows = case.rows(&id).await;
+    assert!(rows.iter().any(|row| row["id"] == said.as_str()), "said delivered, it wasn't in its conversation: {rows:?}");
+}
+
+
+// #5236: a message steered into the turn under way is said delivered once its agent took it and it
+// left the line, not while its agent is still being asked: whoever hears it reads the line without
+// it and the conversation with it.
+#[tokio::test]
+async fn a_steer_taken_mid_turn_is_said_delivered_once_its_agent_took_it() {
+    let mut case = Case::new().await;
+    let gate = Arc::new(Notify::new());
+    case.with(|script| {
+        script.mode = Mode::Works;
+        script.steering = Steering::Takes;
+        script.gate = Some(gate.clone());
+    });
+    let id = case.create("ses_steerTiming");
+    case.send(&id, "first", Delivery::Steer).await;
+    until("the first turn", || case.runs().len() == 1).await;
+    let mut events = case.runs.events();
+    let steered = case.send(&id, "and this too", Delivery::Steer).await;
+    until("its agent is asked", || case.with(|script| script.asked) == 1).await;
+    let early = tokio::time::timeout(Duration::from_millis(300), said_delivered(&mut events)).await;
+    assert!(early.is_err(), "it was said delivered while its agent was still being asked");
+    assert_eq!(case.inbox(&id).await.len(), 1, "it waits in the line meanwhile");
+    gate.notify_one();
+    let said = tokio::time::timeout(Duration::from_secs(5), said_delivered(&mut events))
+        .await
+        .expect("the steer was never said delivered");
+    assert_eq!(said, steered);
+    assert!(case.inbox(&id).await.is_empty(), "said delivered, it was still in the line");
+    assert!(case.store.has_message(&id, &steered).await.unwrap(), "said delivered, it wasn't in its conversation");
+    assert_eq!(case.with(|script| script.steered.clone()), ["and this too"]);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
 }
