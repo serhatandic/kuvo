@@ -171,11 +171,6 @@ struct Slot {
     release_at: Option<Instant>,
 }
 
-pub(super) enum RetireFor {
-    SignIn,
-    Program,
-}
-
 pub(super) struct Shared {
     pub program: Program,
     slot: Mutex<Slot>,
@@ -251,6 +246,8 @@ impl Shared {
         }
         let compaction = self.program.compaction();
         let identity = self.program.identity().await;
+        self.retire_active(|server| *lock(&server.signed_in_as) != identity)
+            .await;
         let stops = {
             let mut slot = self.slot.lock().await;
             slot.release_at = None;
@@ -258,13 +255,9 @@ impl Shared {
                 if server.compaction != compaction {
                     mark(&mut slot, server.id, "compaction");
                 }
-                if *lock(&server.signed_in_as) != identity {
-                    mark(&mut slot, server.id, "account");
-                }
             }
             drop(slot);
-            self.restart_if_quiet(Some(&compaction), identity.as_ref())
-                .await;
+            self.restart_if_quiet(Some(&compaction)).await;
             let slot = self.slot.lock().await;
             if let Some(server) = slot.server.clone().filter(|server| !server.closed()) {
                 self.note_activity();
@@ -669,7 +662,7 @@ impl Shared {
     }
 
     /// Restarts an outdated app-server when nothing uses it.
-    async fn restart_if_quiet(&self, compaction: Option<&str>, identity: Option<&String>) {
+    async fn restart_if_quiet(&self, compaction: Option<&str>) {
         let mut slot = self.slot.lock().await;
         let Some((id, mut changed)) = slot.outdated.take() else {
             return;
@@ -683,9 +676,6 @@ impl Shared {
         };
         if compaction.is_some_and(|now| now == server.compaction) {
             changed.remove("compaction");
-        }
-        if identity.is_some_and(|now| lock(&server.signed_in_as).as_ref() == Some(now)) {
-            changed.remove("account");
         }
         if changed.is_empty() {
             return;
@@ -740,7 +730,7 @@ impl Shared {
                 let Some(here) = shared.upgrade() else {
                     return;
                 };
-                here.restart_if_quiet(None, None).await;
+                here.restart_if_quiet(None).await;
                 here.stop_quiet_retired().await;
                 let (due, stop) = {
                     let mut slot = here.slot.lock().await;
@@ -854,29 +844,31 @@ impl Shared {
         Ok(())
     }
 
-    /// Its program or its sign-in changed: the active app-server, on the old one, is retired so new
-    /// turns start on the new one at once while running turns finish undisturbed, and idle ones
-    /// stop immediately.
-    pub async fn retire_server(&self, reason: RetireFor) {
-        self.account.forget_models();
-        let starting = self.starting.lock().await;
-        // The file watcher can arrive after an explicit request has already started the server
-        // for the new sign-in. Judge its identity under the same lock as server selection; a
-        // delayed notification must not retire that replacement. An unknown identity (API key
-        // or sign-out) still retires as before, as does a program update.
-        let identity = match reason {
-            RetireFor::SignIn => self.program.identity().await,
-            RetireFor::Program => None,
-        };
+    /// Both the file watcher and a demand start reconcile the same identity
+    /// under the launch lock. A late notification cannot retire the server
+    /// that has already started with the new sign-in.
+    pub async fn reconcile_sign_in(&self) {
+        let _starting = self.starting.lock().await;
+        let identity = self.program.identity().await;
+        self.retire_active(|server| *lock(&server.signed_in_as) != identity)
+            .await;
+    }
+
+    /// A program update needs a new app-server even with the same sign-in.
+    pub async fn retire_server(&self) {
+        let _starting = self.starting.lock().await;
+        if !self.retire_active(|_| true).await {
+            self.account.forget_models();
+        }
+    }
+
+    /// Called only with the launch lock. New work starts on the new server,
+    /// while the old one's turns can finish undisturbed.
+    async fn retire_active(&self, outdated: impl FnOnce(&Server) -> bool) -> bool {
         {
             let mut slot = self.slot.lock().await;
-            if let Some(identity) = identity.as_ref()
-                && slot
-                    .server
-                    .as_ref()
-                    .is_some_and(|server| lock(&server.signed_in_as).as_ref() == Some(identity))
-            {
-                return;
+            if !slot.server.as_ref().is_some_and(|server| outdated(server)) {
+                return false;
             }
             slot.outdated = None;
             if let Some(server) = slot.server.take() {
@@ -884,9 +876,10 @@ impl Shared {
                 slot.retired.push(server);
             }
         }
-        drop(starting);
+        self.account.forget_models();
         self.stop_quiet_retired().await;
         self.note_activity();
+        true
     }
 
     /// Lets go of the app-server (and any retired servers) for the next resident, as they are.
