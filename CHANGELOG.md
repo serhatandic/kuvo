@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The side panel's Browser and Terminal work for a conversation on another of your computers updated to the new Kuvo: the browser said "Couldn't Reach the Browser · Open this route as a WebSocket." When a computer's browser can't be shown, the panel now says so plainly, with its name, and Try Again.
 - Updating a computer to the new Kuvo keeps it reachable: the copy kept for going back is made while it still runs, leaves out temporary files and caches, and the computer is unreachable only while the last changes are copied. Without room on its disk, the update says how much to free and waits; if the copy fails, the computer goes on as it was.
 - An update that failed on a computer is tried again by itself after a while, and Try Again always works, also after a new version didn't start there.
 - Usage circles no longer show free Cursor or Grok plans, or a window that has ended without a new reading. Opening the circles refreshes stale Codex readings, including on your other computers, and a computer asked to refresh its accounts no longer stops answering after a busy moment.

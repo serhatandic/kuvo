@@ -248,6 +248,25 @@ fn a_browser_that_isnt_running_says_so_and_is_tried_again(cx: &mut TestAppContex
     assert_eq!(address(&view, cx), "example.com/agent");
 }
 
+/// A box that answered the live view's request plainly (a way that didn't carry its socket, as
+/// another computer's did, #5240): its computer's browser can't be shown, said plainly with its name,
+/// never in the route's own words; Try Again opens it once its box takes the socket.
+#[gpui::test]
+fn a_box_that_answers_the_view_plainly_is_said_in_plain_words_and_tried_again(cx: &mut TestAppContext) {
+    let stand_in = machine();
+    stand_in.browser_refuses(Some((426, "Open this route as a WebSocket.")));
+    let (view, cx) = open(cx, &stand_in);
+    let plainly = format!("{}’s browser can’t be shown here right now.", kuvo::stand_in::NAME);
+    assert_eq!(state(&view, cx), BrowserState::Failed(plainly));
+    assert!(cx.debug_bounds("browser-failed").is_some());
+    assert!(cx.debug_bounds("browser-bar").is_none());
+
+    stand_in.browser_refuses(None);
+    click(cx, "browser-try-again");
+    assert_eq!(state(&view, cx), BrowserState::Open);
+    assert_eq!(address(&view, cx), "example.com/agent");
+}
+
 #[gpui::test]
 fn a_connection_that_ends_says_so_and_reconnects(cx: &mut TestAppContext) {
     let stand_in = machine();
