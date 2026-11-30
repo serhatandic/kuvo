@@ -128,9 +128,10 @@ impl Request {
                     None,
                 );
                 let edit = ask.action == "edit";
-                // (None only for a turn being stopped: your settings had no say in it.)
+                // (None for a turn being stopped, or a subagent's that ended: your settings had no
+                // say in it.)
                 let Some(sink) = sink else {
-                    return Ok(refused("This turn was stopped in Kuvo Code."));
+                    return Ok(refused("Kuvo Code stopped this."));
                 };
                 let verdict = sink.preflight(ask, native_plan).await?;
                 // In plan mode its edits are its own to weigh: its plan, to its file, goes; any
