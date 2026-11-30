@@ -206,8 +206,16 @@ impl Watcher {
         let was = self.kept().session_told(id);
         let mut unread_asks = false;
         if wakes_of(data).contains(&"asks") {
-            let (permissions, questions, whole) = asks_in(engine, id).await;
+            let (mut permissions, mut questions, whole) = asks_in(engine, id).await;
             unread_asks = !whole;
+            // (One stopped tells only what didn't go with its stop, as while the box runs.)
+            let untold = |each: &Value| !was.asks.iter().any(|ask| each["id"] == ask.as_str());
+            if (permissions.iter().any(untold) || questions.iter().any(untold))
+                && !self.asks_anew(engine, id).await
+            {
+                permissions.clear();
+                questions.clear();
+            }
             for permission in permissions
                 .iter()
                 .filter(|each| !was.asks.iter().any(|ask| each["id"] == ask.as_str()))

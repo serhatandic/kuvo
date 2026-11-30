@@ -120,6 +120,26 @@ describe("a bot and the sessions it starts", { skip }, () => {
     assert.doesNotMatch((await tool("list_sessions", {})).text, /waiting on what it left running/);
   });
 
+  // The bot stopped it once, then set it going again with a message: what it asks after that is
+  // news, though it hasn't finished a turn since (11-29: an ask sat unseen all night).
+  test("a question from a session its bot stopped and set going again reaches the bot", async () => {
+    const session = await start("Work, then wait", [say("First part done."), result(["$UUID"])]);
+    await until(() => wakes(session).find(text => text.startsWith("[Session finished]")), "Its first turn's end never reached the bot.", 30000, 100);
+    assert.equal((await tool("stop_session", { session })).isError, false);
+    claude.script("Carry on, then ask", [
+      say("Carrying on."),
+      canUse("askAgain", "AskUserQuestion", { questions: [{ question: "Which lane?", header: "Lane", options: [{ label: "Wait" }, { label: "Report" }], multiSelect: false }] }, "toolu_askAgain"),
+      { reply: "askAgain" }, say("Asked."), result(["$UUID"]),
+    ]);
+    assert.equal((await tool("send_message", { to: session, text: "Carry on, then ask" })).isError, false);
+    const wake = await until(() => wakes(session).find(text => text.startsWith("[Session asks]")),
+      () => `The bot was never woken by its ask.\n${wakes(session).join("\n---\n")}`, 20000, 100);
+    assert.match(wake, /Which lane\?/);
+    const id = /\(ask (\S+?)\)/.exec(wake)[1];
+    assert.equal((await tool("answer_ask", { session, ask: id, reason: "Go on", answer: "Wait" })).isError, false);
+    assert.deepEqual((await answered("askAgain")).response.updatedInput.answers, { "Which lane?": "Wait" });
+  });
+
   test("its turn's end reaches the bot with its whole final message", async () => {
     const report = ["# Report", "", ...Array.from({ length: 60 }, (_, at) => `- Step ${at + 1}: done, with its tests and notes on what changed.`), "", "Nothing left."].join("\n");
     const session = await start("Write the long report", [say("Working on it."), say(report), result(["$UUID"])]);
