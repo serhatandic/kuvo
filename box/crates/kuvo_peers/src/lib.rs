@@ -19,7 +19,7 @@ pub mod notices;
 pub mod outbox;
 pub mod owner_read;
 pub mod ownership;
-mod parts;
+pub mod parts;
 pub mod reach;
 pub mod relay;
 mod relay_routes;

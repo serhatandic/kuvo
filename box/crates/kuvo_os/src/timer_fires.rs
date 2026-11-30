@@ -46,7 +46,7 @@ timers! {
     AgentHolderLiveness => "agents.holder-liveness",
     AgentBackground => "agents.background",
     AgentOutputFollow => "agents.output-follow",
-    LibraryLegacyCopy => "library.legacy-copy",
+    LibraryPeerCopy => "library.peer-copy",
     LibraryFollow => "library.follow",
     ArtifactsFollow => "artifacts.follow",
     MarketplaceRecovery => "marketplace.recovery",

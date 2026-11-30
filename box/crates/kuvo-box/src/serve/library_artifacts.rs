@@ -423,8 +423,10 @@ async fn sync_peer_snapshots(
     let mut art_rx = match &artifacts { ArtifactHandle::Ready(s) => Some(s.subscribe()), _ => None };
     let mut lib_rx = match &library { LibraryHandle::Ready(s) => Some(s.store().subscribe()), _ => None };
     let mut copies = Copies::new();
+    // Copies on their way in parts, by computer and stream.
+    let mut arriving = HashMap::<([u8; 32], &'static str), kuvo_peers::parts::Parts>::new();
     loop {
-        let next_legacy = push_snapshot(&peers, &relay, &artifacts, &library, &mut copies).await;
+        let next = push_snapshot(&peers, &relay, &artifacts, &library, &mut copies).await;
 
         tokio::select! {
             res = events.recv() => match res {
@@ -439,7 +441,14 @@ async fn sync_peer_snapshots(
                         let mut updated = false;
                         for (field, file) in [("libraryCopy", LIBRARY_FILE), ("outputCopy", OUTPUTS_FILE)] {
                             if let Some(copy) = envelope.0.get(field).and_then(Value::as_object) {
-                                let mut doc = copy.clone();
+                                // (A copy too large for one mail comes in parts: kept until it's whole.)
+                                let whole = match copy.get("part") {
+                                    Some(part) => serde_json::from_value(part.clone()).ok()
+                                        .and_then(|part| arriving.entry((*key, field)).or_default().add(part))
+                                        .and_then(|bytes| serde_json::from_slice::<Map<String, Value>>(&bytes).ok()),
+                                    None => Some(copy.clone()),
+                                };
+                                let Some(mut doc) = whole else { continue };
                                 doc.insert("at".into(), Value::from(now));
                                 doc.insert("seen".into(), Value::from(now));
                                 if let Ok(bytes) = serde_json::to_vec(&Value::Object(doc)) {
@@ -471,21 +480,21 @@ async fn sync_peer_snapshots(
                     }
                     _ => {}
                 },
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => { copies.sent.clear(); copies.requested.clear(); copies.ready.clear(); copies.cached = None; }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => { copies.sent.clear(); copies.requested.clear(); copies.ready.clear(); copies.stale = true; }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             },
-            _ = recv_broadcast(&mut art_rx) => copies.cached = None,
-            _ = recv_broadcast(&mut lib_rx) => copies.cached = None,
+            _ = recv_broadcast(&mut art_rx) => copies.stale = true,
+            _ = recv_broadcast(&mut lib_rx) => copies.stale = true,
             _ = copies.source_watches.changed() => {
                 if let LibraryHandle::Ready(service) = &library { service.clear_bot_descriptions(); }
-                copies.cached = None;
+                copies.stale = true;
                 seq = seq.wrapping_add(1); let _ = notify.send(seq);
             },
             result = peers.changed() => {
                 if result.is_err() { break; }
                 seq = seq.wrapping_add(1); let _ = notify.send(seq);
             },
-            _ = legacy_due(next_legacy) => {},
+            _ = due(next) => {},
         }
     }
 }
@@ -502,7 +511,54 @@ struct SentCopy {
     at: tokio::time::Instant,
 }
 
-type Content = Vec<(&'static str, Value, [u8; 32])>;
+/// How soon after the copies were built a change builds them again: ten times as long as building
+/// them took, and at least a second. A small Library goes again almost at once; tens of thousands
+/// of outputs, changing all the time while agents work, are built a tenth of the time at most.
+fn rebuild_spacing(took: Duration) -> Duration {
+    (took * 10).max(Duration::from_secs(1))
+}
+
+/// One stream of what this computer shares (its Library, its outputs), as built after a change:
+/// serialised and measured once. One too large for a mail goes in parts, as the TypeScript box
+/// sends it; one too large for that isn't shared.
+struct Stream {
+    field: &'static str,
+    value: Value,
+    digest: [u8; 32],
+    in_parts: bool,
+}
+
+impl Stream {
+    /// The stream, or how large it is when it can't be shared.
+    fn prepare(field: &'static str, value: Value) -> Result<Self, usize> {
+        let bytes = serde_json::to_vec(&value).map_err(|_| 0usize)?;
+        let digest = Sha256::digest(&bytes).into();
+        // (Measured with the widest clock a mail could carry.)
+        let room = bytes.len() + ",\"at\":".len() + i64::MAX.to_string().len();
+        let mut stream = Self { field, value, digest, in_parts: false };
+        if bytes.len() <= kuvo_wire::mail::MAX_PLAINTEXT
+            && stream.mails(i64::MAX).is_some_and(|mails| mails[0].encode().len() <= kuvo_wire::mail::MAX_PLAINTEXT)
+        {
+            return Ok(stream);
+        }
+        stream.in_parts = true;
+        if kuvo_peers::parts::fits(room) { Ok(stream) } else { Err(bytes.len()) }
+    }
+
+    /// Its mails, its clock `at`: the copy itself, or each of its parts.
+    fn mails(&self, at: i64) -> Option<Vec<Envelope>> {
+        let mut doc = self.value.clone();
+        doc["at"] = json!(at);
+        if !self.in_parts {
+            return Some(vec![Envelope(Map::from_iter([(self.field.into(), doc)]))]);
+        }
+        let parts = kuvo_peers::parts::split(&serde_json::to_vec(&doc).ok()?)?;
+        parts.iter().map(|part| {
+            let part = json!({ "part": part });
+            Some(Envelope(Map::from_iter([(self.field.into(), part), ("at".into(), json!(at))])))
+        }).collect()
+    }
+}
 
 struct Copies {
     sent: HashMap<([u8; 32], &'static str), SentCopy>,
@@ -510,7 +566,13 @@ struct Copies {
     // recipients explicitly say they are ready, so an initial copy cannot be lost.
     requested: HashSet<[u8; 32]>,
     ready: HashSet<[u8; 32]>,
-    cached: Option<Content>,
+    /// The streams as last built, each that can be shared, when, and how long that took; `None`
+    /// until needed.
+    built: Option<(Vec<Stream>, tokio::time::Instant, Duration)>,
+    /// What they're built from changed since.
+    stale: bool,
+    /// The streams too large to share, said once each time one becomes so.
+    too_large: HashSet<&'static str>,
     source_watches: FileSet,
 }
 
@@ -518,64 +580,26 @@ impl Copies {
     fn new() -> Self {
         Self {
             sent: HashMap::new(), requested: HashSet::new(), ready: HashSet::new(),
-            cached: None, source_watches: FileSet::new(WatchHub::default()),
+            built: None, stale: false, too_large: HashSet::new(),
+            source_watches: FileSet::new(WatchHub::default()),
         }
     }
-}
 
-async fn legacy_due(at: Option<tokio::time::Instant>) {
-    match at {
-        Some(at) => timer_fires::sleep_until(Timer::LibraryLegacyCopy, at).await,
-        None => std::future::pending().await,
+    /// The streams built again if they're due: only after a change, and then no sooner than
+    /// `rebuild_spacing` allows. When they're due again while a change waits.
+    fn refresh(&mut self, artifacts: &ArtifactHandle, library: &LibraryHandle) -> Option<tokio::time::Instant> {
+        let now = tokio::time::Instant::now();
+        let due = self.built.as_ref().map(|(_, at, took)| *at + rebuild_spacing(*took));
+        if due.is_none_or(|at| self.stale && at <= now) {
+            let streams = self.build(artifacts, library);
+            self.built = Some((streams, now, now.elapsed()));
+            self.stale = false;
+        }
+        self.stale.then_some(due).flatten()
     }
-}
 
-/// Build a snapshot only after a real store/source change. Each stream has its own digest and
-/// recipient ledger: an unrelated artifact change doesn't send Library data again. A legacy
-/// recipient expects a periodic copy for its standing; only while such a peer is connected is
-/// there a timer at all.
-async fn push_snapshot(
-    peers: &Reader, relay: &RelayHandle, artifacts: &ArtifactHandle, library: &LibraryHandle,
-    copies: &mut Copies,
-) -> Option<tokio::time::Instant> {
-    let Copies { cached, sent, requested, ready, source_watches: sources } = copies;
-    let view = peers.view();
-    let recipients = view.roster.members.iter().filter(|member| member.address.is_some() && !view.away(&member.key)).collect::<Vec<_>>();
-    sent.retain(|(key, _), _| recipients.iter().any(|member| member.key == *key));
-    requested.retain(|key| recipients.iter().any(|member| member.key == *key));
-    // Relay mail and the peer projection are independently scheduled. A ready
-    // request may precede the new roster or Connected view; keep it until a
-    // real disconnect/unreachable rather than dropping it on a stale view.
-    if !view.relay_connected || recipients.is_empty() {
-        *cached = None;
-        sources.clear();
-        return None;
-    }
-    for member in &recipients {
-        if view.advertises(&member.key, CHANGES_FEATURE) && !requested.contains(&member.key) {
-            let payload = Map::from_iter([("ask".into(), json!("library-copy"))]);
-            if relay.sender.mail(Host { address: member.address.expect("filtered"), key: member.key }, Envelope(payload)).await.is_ok() {
-                requested.insert(member.key);
-            }
-        }
-    }
-    let recipients = recipients.into_iter().filter(|member| {
-        if view.advertises(&member.key, CHANGES_FEATURE) {
-            ready.contains(&member.key)
-        } else {
-            // An unknown peer may be modern; wait for its first announcement
-            // instead of treating startup as an old client and mailing too early.
-            view.has_announcement(&member.key) || ready.contains(&member.key)
-        }
-    }).collect::<Vec<_>>();
-    if recipients.is_empty() { return None; }
-    let content = cached.get_or_insert_with(|| {
-        let mut content = Vec::new();
-        let mut add = |field, value: Value| {
-            if let Ok(bytes) = serde_json::to_vec(&value) {
-                content.push((field, value, Sha256::digest(bytes).into()));
-            }
-        };
+    fn build(&mut self, artifacts: &ArtifactHandle, library: &LibraryHandle) -> Vec<Stream> {
+        let mut values = Vec::new();
         if let LibraryHandle::Ready(service) = library && service.artifacts_ready() {
             let copy = service.peer_copy_json();
             let paths = copy["items"].as_array().into_iter().flatten().flat_map(|item| {
@@ -584,36 +608,93 @@ async fn push_snapshot(
                 file.into_iter().chain(bot)
             }).collect();
             let roots = if cfg!(windows) { vec![service.bots_folder().to_owned()] } else { Vec::new() };
-            sources.set_files_at_roots(paths, roots);
-            add("libraryCopy", copy);
+            self.source_watches.set_files_at_roots(paths, roots);
+            values.push(("libraryCopy", copy));
         }
         if let ArtifactHandle::Ready(store) = artifacts && store.ensure_history().is_ok() {
-            add("outputCopy", json!({ "artifacts": local_output_copy(store, None) }));
+            values.push(("outputCopy", json!({ "artifacts": local_output_copy(store, None) })));
         }
-        content
-    });
+        values.into_iter().filter_map(|(field, value)| match Stream::prepare(field, value) {
+            Ok(stream) => { self.too_large.remove(field); Some(stream) }
+            Err(size) => {
+                if self.too_large.insert(field) { eprintln!("{field} is too large to share with peers ({size} bytes)."); }
+                None
+            }
+        }).collect()
+    }
+}
+
+async fn due(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => timer_fires::sleep_until(Timer::LibraryPeerCopy, at).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Build a snapshot only after a real store/source change. Each stream has its own digest and
+/// recipient ledger: an unrelated artifact change doesn't send Library data again. A stream too
+/// large for one mail isn't shared, and isn't built again for every mail that arrives. A legacy
+/// recipient expects a periodic copy for its standing; only while such a peer is connected, or
+/// a change waits to be built, is there a timer at all.
+async fn push_snapshot(
+    peers: &Reader, relay: &RelayHandle, artifacts: &ArtifactHandle, library: &LibraryHandle,
+    copies: &mut Copies,
+) -> Option<tokio::time::Instant> {
+    let view = peers.view();
+    let recipients = view.roster.members.iter().filter(|member| member.address.is_some() && !view.away(&member.key)).collect::<Vec<_>>();
+    copies.sent.retain(|(key, _), _| recipients.iter().any(|member| member.key == *key));
+    copies.requested.retain(|key| recipients.iter().any(|member| member.key == *key));
+    // Relay mail and the peer projection are independently scheduled. A ready
+    // request may precede the new roster or Connected view; keep it until a
+    // real disconnect/unreachable rather than dropping it on a stale view.
+    if !view.relay_connected || recipients.is_empty() {
+        copies.built = None;
+        copies.stale = false;
+        copies.source_watches.clear();
+        return None;
+    }
+    for member in &recipients {
+        if view.advertises(&member.key, CHANGES_FEATURE) && !copies.requested.contains(&member.key) {
+            let payload = Map::from_iter([("ask".into(), json!("library-copy"))]);
+            if relay.sender.mail(Host { address: member.address.expect("filtered"), key: member.key }, Envelope(payload)).await.is_ok() {
+                copies.requested.insert(member.key);
+            }
+        }
+    }
+    let recipients = recipients.into_iter().filter(|member| {
+        if view.advertises(&member.key, CHANGES_FEATURE) {
+            copies.ready.contains(&member.key)
+        } else {
+            // An unknown peer may be modern; wait for its first announcement
+            // instead of treating startup as an old client and mailing too early.
+            view.has_announcement(&member.key) || copies.ready.contains(&member.key)
+        }
+    }).collect::<Vec<_>>();
+    if recipients.is_empty() { return None; }
+    let mut next = copies.refresh(artifacts, library);
+    let Copies { built, sent, .. } = copies;
+    let streams = built.as_ref().map_or(&[][..], |(streams, _, _)| streams.as_slice());
     let now = tokio::time::Instant::now();
-    let mut next = None;
     for member in recipients {
         let legacy = !view.advertises(&member.key, CHANGES_FEATURE);
-        for (field, value, digest) in content.iter() {
-            let key = (member.key, *field);
+        for stream in streams {
+            let key = (member.key, stream.field);
             let previous = sent.get(&key);
             let due = previous.map(|copy| copy.at + Duration::from_secs(60));
-            if previous.is_none_or(|copy| copy.digest != *digest) || legacy && due.is_some_and(|at| at <= now) {
-                let mut doc = value.clone();
-                doc["at"] = json!(peers.now());
-                let payload = Map::from_iter([((*field).into(), doc)]);
-                if serde_json::to_vec(&payload).map_or(true, |bytes| bytes.len() > kuvo_wire::mail::MAX_PLAINTEXT) {
-                    continue;
+            if previous.is_none_or(|copy| copy.digest != stream.digest) || legacy && due.is_some_and(|at| at <= now) {
+                let host = Host { address: member.address.expect("filtered"), key: member.key };
+                let mut told = false;
+                for mail in stream.mails(peers.now()).unwrap_or_default() {
+                    told = relay.sender.mail(host.clone(), mail).await.is_ok();
+                    if !told { break; }
                 }
-                if relay.sender.mail(Host { address: member.address.expect("filtered"), key: member.key }, Envelope(payload)).await.is_ok() {
-                    sent.insert(key, SentCopy { digest: *digest, at: now });
+                if told {
+                    sent.insert(key, SentCopy { digest: stream.digest, at: now });
                 }
             }
             if legacy {
                 let at = sent.get(&key).map_or(now, |copy| copy.at) + Duration::from_secs(60);
-                next = Some(next.map_or(at, |prior: tokio::time::Instant| prior.min(at)));
+                next = Some(next.map_or(at, |prior| prior.min(at)));
             }
         }
     }

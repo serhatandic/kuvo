@@ -723,12 +723,11 @@ pub(super) fn named(rows: &mut [Value]) {
         row["title"] = json!(name);
     }
 }
+/// The rail's accounts: every account signed in on any of your computers (an account held only on
+/// another one joins its agent's circle, its name saying where), with a plan that hasn't ended,
+/// once there are numbers of it (never an empty ring).
 pub(super) fn railed(row: &Value) -> bool {
-    row["ended"] != true
-        && row["windows"].as_array().is_some_and(|w| !w.is_empty())
-        && row["boxes"]
-            .as_array()
-            .is_some_and(|b| b.iter().any(|b| b["here"] == true))
+    row["ended"] != true && row["windows"].as_array().is_some_and(|w| !w.is_empty())
 }
 pub(super) fn rail_key(row: &Value) -> &str {
     row["agent"]

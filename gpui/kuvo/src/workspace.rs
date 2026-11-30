@@ -369,6 +369,9 @@ pub struct Workspace {
     /// closed), and where a drag of its edge started (the pointer's x and the width then).
     panel: Entity<SidePanel>,
     panel_open: bool,
+    /// What an agent showed in the side panel for a conversation not in view yet, by its session:
+    /// opened as it comes into view.
+    panel_shown_later: HashMap<String, Kind>,
     panel_width: Pixels,
     /// Where the conversations open were read up to as last kept (`keep_place`), by session, and
     /// what follows their scrolling to keep it again as it moves on.
@@ -643,6 +646,7 @@ impl Workspace {
             session_menu: SessionMenu::default(),
             panel: side_panel,
             panel_open: false,
+            panel_shown_later: HashMap::new(),
             panel_width: panel::WIDTH,
             reading_kept: Default::default(),
             _open_reading: None,
@@ -2061,11 +2065,26 @@ impl Workspace {
         let show_changes = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
             workspace.update(cx, |workspace, cx| workspace.show_panel(Kind::Changes, cx)).ok();
         });
+        // What its agent shows in the side panel (`show_in_panel`, #5162), whichever computer runs
+        // it: opened where the conversation is in view (else when it's read again, coming back).
+        let workspace = cx.entity().downgrade();
+        let session = view.read(cx).session().to_owned();
+        let show_in_panel = std::rc::Rc::new(move |show: &kuvo_box::shown_files::PanelShow, cx: &mut App| {
+            let kind = if show.folder { Kind::Files } else { Kind::File(show.path.clone()) };
+            workspace.update(cx, |workspace, cx| {
+                if workspace.panel_session() == Some(session.as_str()) {
+                    workspace.show_panel(kind, cx);
+                } else {
+                    workspace.panel_shown_later.insert(session.clone(), kind);
+                }
+            }).ok();
+        });
         let now = self.now;
         view.update(cx, |view, cx| {
             view.set_computer_key(computer_key, cx);
             view.set_preview_file(preview);
             view.set_show_changes(show_changes);
+            view.set_show_in_panel(show_in_panel);
             if let Some(now) = now {
                 view.set_now(now);
             }
@@ -2593,7 +2612,18 @@ impl Workspace {
             .cloned();
         // (Its Activity, for the panel's Activity tab: none for a session not started yet.)
         let bars = view.filter(|_| key.is_some()).map(|view| view.read(cx).bars().clone());
-        self.panel.update(cx, |panel, cx| panel.set_conversation_on(key, place, elsewhere, bars, cx));
+        let shown = key.as_ref().and_then(|key| self.panel_shown_later.remove(key));
+        let bot = self.bot_chat().is_some();
+        let shown_opens = shown.is_some();
+        self.panel.update(cx, |panel, cx| {
+            panel.set_conversation_on(key, place, elsewhere, bot, bars, cx);
+            if let Some(kind) = shown {
+                panel.open(kind, cx);
+            }
+        });
+        if shown_opens && !self.panel_open {
+            self.toggle_panel(cx);
+        }
     }
 
     /// A drag of the panel's edge started at `x`.

@@ -942,6 +942,66 @@ fn a_macs_box_offers_no_browser_tab_until_it_has_a_browser_of_its_own(cx: &mut T
 }
 
 #[gpui::test]
+fn a_conversation_on_a_machine_offers_that_machines_browser_from_a_macs_window(cx: &mut TestAppContext) {
+    // This Mac's box has no browser to show; the conversation runs on a machine whose box has.
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let machine = stand_in.peer_box("key_devbox").expect("the machine");
+    machine.set_elsewhere(true);
+    machine.browser_pages(json!({ "active": "P", "pages": [{ "targetId": "P", "url": "http://localhost:3000/signup", "title": "", "loading": false, "canGoBack": false, "canGoForward": false, "working": false }] }));
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_releases");
+    cx.simulate_keystrokes("cmd-alt-0");
+    cx.run_until_parked();
+    click(cx, "tile-browser");
+    assert!(matches!(showing(&workspace, cx), Some(Kind::Browser(_))));
+    let title = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).browser().unwrap().read(cx).title());
+    assert_eq!(title.as_ref(), "localhost:3000", "the machine's browser, as its agents left it");
+}
+
+/// The agent's reply on `machine`'s conversation `session`, showing `path` in the side panel, taken
+/// as the conversation's follow would hand it over.
+fn agent_shows(workspace: &Entity<Workspace>, machine: &StandIn, session: &str, id: &str, path: &str, cx: &mut VisualTestContext) {
+    machine.add_message(session, json!({ "type": "assistant", "id": format!("msg_{id}"), "time": { "created": NOW, "completed": NOW + 1000.0 }, "agent": "build", "finish": "stop", "content": [
+        { "type": "tool", "id": id, "name": "kuvo-browser_show_in_panel", "state": { "status": "completed", "input": { "path": path },
+            "content": [{ "type": "text", "text": format!("Sent: the file {path} opens in Kuvo Code's side panel beside this conversation, at once if the user is looking at it, or else when they come back to it.") }] } },
+    ] }));
+    let conversation = kuvo::conversation::read_now(&BoxClient::new(machine.clone()), session).expect("the conversation");
+    let view = workspace.read_with(cx, |workspace, _| workspace.bot_chat().map(|(_, view)| view.clone()).or_else(|| workspace.conversation().cloned())).expect("in view");
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(conversation), cx));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_file_its_agent_shows_in_the_panel_opens_beside_a_conversation_on_another_computer(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let machine = stand_in.peer_box("key_devbox").expect("the machine");
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_releases");
+    assert!(bounds(cx, "side-panel").is_none(), "closed until something's shown");
+    agent_shows(&workspace, &machine, "ses_releases", "prt_notes", "/home/sam/releases/notes.md", cx);
+    assert!(bounds(cx, "side-panel").is_some(), "it opens at once");
+    assert_eq!(showing(&workspace, cx), Some(Kind::File("/home/sam/releases/notes.md".into())));
+    // Read again (nothing new shown since): it isn't opened again over what you picked.
+    click(cx, "toggle-panel");
+    agent_shows(&workspace, &machine, "ses_releases", "prt_notes", "/home/sam/releases/notes.md", cx);
+    assert!(bounds(cx, "side-panel").is_none(), "shown once");
+}
+
+#[gpui::test]
+fn a_bots_panel_starts_on_its_files_not_on_changes(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+    cx.update(|_, cx| kuvo::yours::change(kuvo::yours::Change::PanelStart(kuvo::yours::PanelStart::Changes), cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.show_area(kuvo::area::Area::Bots, window, cx);
+        workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx);
+    });
+    cx.run_until_parked();
+    click(cx, "toggle-panel");
+    assert_eq!(showing(&workspace, cx), Some(Kind::Files), "a bot's work isn't a project's changes");
+}
+
+#[gpui::test]
 fn a_machines_browser_opens_as_a_tab_named_after_its_page(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_elsewhere(true);

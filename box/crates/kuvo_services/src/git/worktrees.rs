@@ -1044,58 +1044,104 @@ impl Owner {
     }
 }
 
+/// Sweeps as this computer's conversations change in a way that can change its worktrees. What
+/// comes while a sweep runs is told by one sweep after it: a slow sweep never falls behind the
+/// agents' feed, which then lost events and swept again at once, all the time (#5165).
 fn watch(owner: Owner) {
-    let mut states = owner.engine.states();
-    let mut agents = owner.engine.agent_events();
+    let (due, mut sweeps) = tokio::sync::watch::channel(());
+    tokio::spawn(listen(owner.clone(), due));
     tokio::spawn(async move {
-        use kuvo_os::watch::{Notice, Options, WatchHub};
-        // (A conversation archived, brought back or deleted changes only its file in the agents'
-        // store: their events say nothing of it.)
-        let files = WatchHub::default();
-        let mut conversations = files
-            .subscribe(owner.home.join("agents/sessions"), Options { create: true, recursive: true })
-            .await
-            .ok();
         loop {
             let _ = owner.sweep().await;
-            loop {
-                let kind = tokio::select! {
-                    change = states.changed() => { if change.is_err() { return; } break; },
-                    notice = async {
-                        match &mut conversations { Some(notices) => notices.recv().await, None => std::future::pending().await }
-                    } => match notice {
-                        Some(Notice::Changed { paths }) if paths.iter().any(|path| path.file_name().is_some_and(|name| name == "session.json")) => break,
-                        Some(Notice::Rescan | Notice::Failed(_)) => break,
-                        Some(_) => continue,
-                        None => { conversations = None; continue; }
-                    },
-                    event = async {
-                        match &mut agents { Some(events) => events.recv().await, None => std::future::pending().await }
-                    } => match event {
-                        Ok(event) => {
-                            if event.kind == "session.created" { let _ = owner.engine.tell_worktree(&event.session).await; }
-                            event.kind.to_owned()
-                        }, Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break, Err(_) => { agents = None; continue; }
-                    },
-                };
-                if matches!(
-                    kind.as_str(),
-                    "server.connected"
-                        | "session.created"
-                        | "session.deleted"
-                        | "session.updated"
-                        | "session.metadata.updated"
-                        | "session.renamed"
-                        | "session.execution.succeeded"
-                        | "session.execution.failed"
-                        | "session.execution.cancelled"
-                        | "session.execution.interrupted"
-                ) {
-                    break;
-                }
+            if sweeps.changed().await.is_err() {
+                return;
             }
         }
     });
+}
+
+/// What the agents and their files say, turned into "sweep": a conversation made, renamed,
+/// archived, brought back or deleted, a run ended, the engine back.
+async fn listen(owner: Owner, due: tokio::sync::watch::Sender<()>) {
+    use kuvo_os::watch::{Notice, Options, WatchHub};
+    let mut states = owner.engine.states();
+    let mut agents = owner.engine.agent_events();
+    // (A conversation archived, brought back or deleted changes only its file in the agents'
+    // store: their events say nothing of it.)
+    let files = WatchHub::default();
+    let mut conversations = files
+        .subscribe(owner.home.join("agents/sessions"), Options { create: true, recursive: true })
+        .await
+        .ok();
+    loop {
+        let wanted = tokio::select! {
+            change = states.changed() => { if change.is_err() { return; } true },
+            notice = async {
+                match &mut conversations { Some(notices) => notices.recv().await, None => std::future::pending().await }
+            } => match notice {
+                Some(Notice::Changed { paths }) => {
+                    let ids = paths.iter()
+                        .filter(|path| path.file_name().is_some_and(|name| name == "session.json"))
+                        .filter_map(|path| path.parent()?.file_name()?.to_str())
+                        .collect::<std::collections::BTreeSet<_>>();
+                    owner.concerns(ids).await
+                }
+                Some(Notice::Rescan | Notice::Failed(_)) => true,
+                None => { conversations = None; false }
+            },
+            event = async {
+                match &mut agents { Some(events) => events.recv().await, None => std::future::pending().await }
+            } => match event {
+                Ok(event) => {
+                    if event.kind == "session.created" { let _ = owner.engine.tell_worktree(&event.session).await; }
+                    matches!(
+                        event.kind,
+                        "server.connected"
+                            | "session.created"
+                            | "session.deleted"
+                            | "session.updated"
+                            | "session.metadata.updated"
+                            | "session.renamed"
+                            | "session.execution.succeeded"
+                            | "session.execution.failed"
+                            | "session.execution.cancelled"
+                            | "session.execution.interrupted"
+                    )
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
+                Err(_) => { agents = None; false }
+            },
+        };
+        if wanted && due.send(()).is_err() {
+            return;
+        }
+    }
+}
+
+impl Owner {
+    /// Whether a change to these conversations' files can change a worktree: one works in a
+    /// worktree this computer keeps (or kept), or it's gone and may have.
+    async fn concerns(&self, ids: std::collections::BTreeSet<&str>) -> bool {
+        if ids.is_empty() {
+            return false;
+        }
+        let Ok(records) = read(&self.home) else { return true };
+        let trees = records
+            .worktrees
+            .iter()
+            .chain(records.restorable.iter().map(|saved| &saved.tree))
+            .collect::<Vec<_>>();
+        if trees.is_empty() {
+            return false;
+        }
+        for id in ids {
+            let Some(folder) = self.engine.conversation_folder(id).await else { return true };
+            if trees.iter().any(|tree| folder.starts_with(&tree.root)) {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 pub(super) fn register(registry: &mut Registry, home: PathBuf, engine: Engine) {

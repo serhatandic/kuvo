@@ -435,3 +435,37 @@ fn a_pause_in_steady_use_does_not_warn_of_running_out_again() {
     assert!(used > 0.7 && used < 0.9, "{used}");
     assert_eq!(warned, 1);
 }
+#[test]
+fn an_older_window_read_first_gives_way_to_two_matching_readings_of_the_current_one() {
+    // A weekly limit read once from a sign-in still on the window before a reset was used (99%
+    // used, resetting tomorrow), then the account's current window (41% used, resetting in four
+    // days, begun before that first reading) read twice: the current one is taken, not refused
+    // until the older window's reset.
+    let week = 7 * 24 * 60 * MIN;
+    let weekly = |at, used, reset| Window {
+        minutes: Some(10080),
+        ..reading(at, used, reset)
+    };
+    let older = START + week;
+    let current = older + 3 * 24 * 60 * MIN;
+    let first = START + 6 * 24 * 60 * MIN;
+    let mut trail = Trail::new(weekly(first, 0.99, older)).unwrap();
+    assert_eq!(trail.observe(weekly(first + MIN / 2, 0.41, current), &toggles()), None);
+    assert_eq!(trail.current.used, 0.99);
+    assert_eq!(
+        trail.observe(weekly(first + 5 * MIN, 0.41, current), &toggles()),
+        Some(vec![])
+    );
+    assert_eq!(trail.current.used, 0.41);
+    assert_eq!(trail.current.resets_at, Some(current));
+    // The older window's reading comes again: it never takes the place of the current one.
+    assert_eq!(trail.observe(weekly(first + 6 * MIN, 0.99, older), &toggles()), None);
+    assert_eq!(trail.current.used, 0.41);
+    // Once the older window's reset has passed, a later window is taken at its first reading.
+    let mut trail = Trail::new(weekly(first, 0.99, older)).unwrap();
+    assert_eq!(
+        trail.observe(weekly(older + MIN, 0.45, current), &toggles()),
+        Some(vec![])
+    );
+    assert_eq!(trail.current.used, 0.45);
+}
