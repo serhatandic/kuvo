@@ -1255,6 +1255,7 @@ impl Network {
                 record.bot = None;
                 record.prompt = None;
                 record.sent = None;
+                record.rows.clear();
             }
         }
         let result = change(all);
