@@ -243,6 +243,22 @@ impl Tasks {
         }
     }
 
+    /// What the conversation says of a task that ended (its `task_notification`), for a turn
+    /// Claude Code begins after it: None for one it never said it had.
+    pub fn ended(&self, message: &Value) -> Option<String> {
+        let known = self.known();
+        let task = known.tasks.get(message["task_id"].as_str()?)?;
+        let how = match message["status"].as_str() {
+            Some("completed") | None => "finished",
+            Some(status) => status,
+        };
+        Some(if task.kind == "local_bash" {
+            format!("A command left running in the background {how}.")
+        } else {
+            format!("A task it had going {how}.")
+        })
+    }
+
     fn changed(&self, message: &Value) {
         let listed: Vec<&Value> = message["tasks"]
             .as_array()
