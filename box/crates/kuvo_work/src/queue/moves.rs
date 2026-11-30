@@ -143,6 +143,7 @@ impl QueueKeeper {
                 ("items".into(), items.into()),
             ]);
             let bytes = serde_json::to_vec(&QUEUE.encode(fields))?;
+            super::store::wrote();
             files::write_atomic_through(&path, &bytes, self.run())
         }
     }

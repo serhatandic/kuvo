@@ -9,6 +9,7 @@ use std::{
     collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 use thiserror::Error;
 
@@ -46,13 +47,29 @@ pub(super) fn exclusive(
 #[derive(Clone)]
 pub(super) struct Store {
     pub root: PathBuf,
+    /// The items as last read, with the stamps of the files they were read from: read again only
+    /// after one of them changed. A busy coordinator's queue of a thousand items
+    /// was parsed again five times for each change in the conversation list (#5165). (A
+    /// stopgap: the items are to have one owner in memory, and rounds to run for their own
+    /// inputs, #5264.)
+    parsed: Arc<Mutex<Option<Parsed>>>,
 }
+
+/// All the items as `items` gives them, with the Work Queue writes made here and the stamps of the
+/// files when they were read. (The count catches a file written again within one tick of the
+/// file system's clock into an inode just freed, with its old size: a stamp alone can't.)
+type Parsed = ((u64, Vec<(PathBuf, files::FileStamp)>), Arc<Vec<Item>>);
+
+/// The Work Queue writes this program made.
+static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl Store {
     pub fn new(home: &Path) -> Self {
-        Self {
-            root: home.join("run").join("work-queue"),
-        }
+        Self::at(home.join("run").join("work-queue"))
+    }
+
+    pub fn at(root: PathBuf) -> Self {
+        Self { root, parsed: Arc::default() }
     }
 
     pub fn move_fences(&self) -> Result<kuvo_peers::moves::BackupFences, Error> {
@@ -62,6 +79,12 @@ impl Store {
     }
 
     pub fn items(&self) -> Result<Vec<Item>, Error> {
+        self.shared_items().map(|items| items.as_ref().clone())
+    }
+
+    /// `items`, shared: for reading only, without a copy of each. Read again only after a queue
+    /// file changed.
+    pub fn shared_items(&self) -> Result<Arc<Vec<Item>>, Error> {
         match migration::migrate(&self.root) {
             Err(error @ Error::Format(format::Error::Unsupported { .. })) => return Err(error),
             Err(error) => eprintln!(
@@ -72,7 +95,19 @@ impl Store {
         let queues = self.root.join("queues");
         let mut items: Vec<Option<Item>> = Vec::new();
         let mut positions: HashMap<String, usize> = HashMap::new();
-        for file in queue_files(&queues) {
+        let files = queue_files(&queues);
+        // (Stamped before they're read: a change while reading shows as a new stamp next time.)
+        let writes = WRITES.load(std::sync::atomic::Ordering::Acquire);
+        let stamps = files.iter()
+            .map(|file| Some((file.clone(), files::file_stamp(file).ok().flatten()?)))
+            .collect::<Option<Vec<_>>>()
+            .map(|stamps| (writes, stamps));
+        if let (Some(stamps), Some((kept, all))) = (&stamps, &*self.parsed.lock().expect("Work Queue items"))
+            && stamps == kept
+        {
+            return Ok(all.clone());
+        }
+        for file in files {
             let Some(owner) = file
                 .file_stem()
                 .and_then(|name| name.to_str())
@@ -104,7 +139,9 @@ impl Store {
                 items.push(Some(item));
             }
         }
-        Ok(items.into_iter().flatten().collect())
+        let all = Arc::new(items.into_iter().flatten().collect::<Vec<_>>());
+        *self.parsed.lock().expect("Work Queue items") = stamps.map(|stamps| (stamps, all.clone()));
+        Ok(all)
     }
 }
 
@@ -454,5 +491,11 @@ pub(super) fn read(path: &Path, schema: ObjectFormat) -> Result<Option<Fields>, 
 }
 
 pub(super) fn write(path: &Path, schema: ObjectFormat, fields: Fields) -> io::Result<()> {
+    wrote();
     files::write_atomic(path, &serde_json::to_vec(&schema.encode(fields))?)
+}
+
+/// A queue file is written here: items are read again.
+pub(super) fn wrote() {
+    WRITES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }
