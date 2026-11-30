@@ -66,15 +66,15 @@ impl Approval {
         match self {
             Approval::AskFirst => "Asks before it acts",
             Approval::AcceptEdits => "Asks before commands",
-            Approval::Auto => "Sandbox, then review",
-            Approval::FullAccess => "No sandbox, no asks",
+            Approval::Auto => "Asks first in this version",
+            Approval::FullAccess => "Runs everything, no asks",
             Approval::Other(_) => "",
         }
     }
 }
 
-/// Why a mode does less than picked for now, or can't be picked: `sandbox` (Auto without the whole
-/// sandbox), `fullAccessOff` (not confirmed on this computer yet), and the box's words.
+/// Why a mode does less than picked for now, or can't be picked: the box's words and reason.
+/// COMPAT (2026-11-30): legacy Auto answers use the `sandbox` reason code.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Why {
     pub reason: String,
@@ -125,7 +125,7 @@ pub struct Shown {
 }
 
 impl Shown {
-    /// Why it does less than picked for now (Auto asking first without the sandbox).
+    /// Why it does less than picked for now.
     pub fn holding(&self) -> Option<&Why> {
         (self.effective != self.approval).then_some(self.held.as_ref()).flatten()
     }
@@ -256,6 +256,13 @@ mod tests {
         assert_eq!(shown.effective, Approval::AskFirst, "Auto asks first while the box holds it");
         assert_eq!(shown.choice(&Approval::FullAccess).and_then(|choice| choice.unavailable.as_ref()).map(|why| why.reason.as_str()), Some("fullAccessOff"));
         assert_eq!(here.shown(Approval::AskFirst).effective, Approval::AskFirst);
+    }
+
+    #[test]
+    fn legacy_mode_fallbacks_do_not_describe_a_command_sandbox() {
+        for mode in Approval::ALL {
+            assert!(!mode.detail().to_lowercase().contains("sandbox"));
+        }
     }
 
     #[test]

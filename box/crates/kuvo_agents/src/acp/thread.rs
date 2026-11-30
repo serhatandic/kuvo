@@ -1721,7 +1721,6 @@ impl Actor {
             save: Vec::new(),
             message: Some(tools::title(&call).to_owned()).filter(|title| !title.is_empty()),
             metadata,
-            sandboxed: None,
             already_weighed: false,
         };
         self.asks.spawn(async move {
@@ -1786,7 +1785,6 @@ impl Actor {
                 save: Vec::new(),
                 message: None,
                 metadata: Map::new(),
-                sandboxed: None,
                 already_weighed: false,
                 unclassified: false,
             };

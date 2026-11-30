@@ -632,7 +632,7 @@ pub async fn read(ctx: &Context) -> Value {
         notes.push(json!({"words":"Its files were changed outside Kuvo, so it uses none of them, and every agent’s use is paused. Add its items again.","tone":"warning"}));
     }
     if !state.agents {
-        notes.push(json!({"words":if state.agents_waiting{"Locked for now: some agents started before the sandbox was on. The vault opens when they finish.".into()}else{format!("Agents can’t use keys, files and notes from {computer}’s vault yet. Sign-ins you let them use on their own still fill.")},"tone":"quiet"}));
+        notes.push(json!({"words":if state.agents_waiting{"Locked for now: the vault opens when the agents that are still working finish.".into()}else{format!("Agents can’t use keys, files and notes from {computer}’s vault yet. Sign-ins you let them use on their own still fill.")},"tone":"quiet"}));
     }
     let confirms = confirms(ctx);
     if !known.asks.is_empty() {

@@ -275,7 +275,6 @@ pub enum Admission {
 pub struct Permission {
     pub title: String,
     pub ask_first: bool,
-    pub sandboxed: bool,
     pub checks: Vec<Resource>,
     pub local_rules: Vec<Rule>,
 }
@@ -315,7 +314,7 @@ impl Permission {
                         | "glob"
                         | "grep"
                 );
-                (shell && !lead.free && !self.sandboxed)
+                (shell && !lead.free)
                     || (file && check.value.contains('\\'))
                     || !allows(&lead.rules, check)
                     || !allows(&self.local_rules, check)

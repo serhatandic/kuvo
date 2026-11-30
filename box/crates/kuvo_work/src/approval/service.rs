@@ -40,7 +40,7 @@ fn words(approval: Approval) -> (&'static str, &'static str) {
         Approval::Auto => unreachable!("unavailable approval is not offered"),
         Approval::FullAccess => (
             "Full Access",
-            "Runs everything outside the sandbox and never asks.",
+            "Runs everything and never asks.",
         ),
     }
 }
@@ -555,4 +555,18 @@ async fn newest_first(engine: &BotEngine) -> Vec<Value> {
     let updated = |data: &Value| data["time"]["updated"].as_f64().unwrap_or(0.0);
     listed.sort_by(|a, b| updated(b).total_cmp(&updated(a)));
     listed
+}
+
+#[cfg(test)]
+mod words_tests {
+    use super::*;
+
+    #[test]
+    fn offered_modes_do_not_describe_a_command_sandbox() {
+        for mode in ALL {
+            let (title, detail) = words(mode);
+            assert!(!format!("{title} {detail}").to_lowercase().contains("sandbox"));
+        }
+        assert_eq!(words(Approval::FullAccess).1, "Runs everything and never asks.");
+    }
 }
