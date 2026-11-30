@@ -6,7 +6,8 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { boxBinary, write } from "./adapter.mjs";
+import { boxBinary, until, write } from "./adapter.mjs";
+import { bench } from "./bench.mjs";
 import { feedOf, first, rest, whole, wordsGrow } from "./agent-feed.mjs";
 import { result, scriptedClaude, streams, toolResult } from "./claude.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
@@ -184,4 +185,53 @@ describe("Cursor's reply on the feed", { skip }, () => {
     });
     await promptAndWatch(cursor, id, "write slowly", "cursor-rest");
   });
+});
+
+// Two computers joined as a real setup: the conversation on Owner, its agent there; the app on
+// Listing follows it as it does one on another computer (`kuvo/peer-session/<owner>/<id>/events`,
+// on Listing's line) and sends to it through Listing's box.
+test("a conversation on another of your computers streams its words to the app on this one, as they're written", { skip, timeout: 120000 }, async (t) => {
+  const session = "ses_streamElsewhere";
+  const { computer, leases } = await bench(t, { agents: true });
+  const listing = await computer("Listing");
+  const owner = await computer("Owner");
+  const listingRecord = await listing.start().ready();
+  const primary = listing.connect(listingRecord);
+  const setup = await primary("GET", "kuvo/setup");
+  assert.equal(setup.status, 200, setup.text);
+  const invitation = await primary("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invitation.status, 201, invitation.text);
+  await until(() => leases.leaseFor(setup.json.setup), "The listing computer did not claim its setup.");
+  const joined = await owner.join(invitation.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  owner.agents.seed(session, { directory: owner.home });
+  const words = (text) => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
+  owner.agents.script("write slowly from there", [words(first), { until: "elsewhere-rest" }, words(rest)]);
+  for (let n = 1; n <= 6; n++) owner.agents.script(`warm up ${n}`, [words("Ready.")]);
+  const target = owner.connect(await owner.start().ready());
+  const key = (await target("GET", "kuvo/setup")).json.you.key;
+  const app = { "x-kuvo-from": "app" };
+  await until(async () => {
+    const scope = await primary("GET", `kuvo/sessions/${session}/submissions?scope=1`, undefined, app);
+    return scope.json?.currentOwner === key && scope.json.canSubmit;
+  }, "Listing never learned where the conversation lives.", 30000, 50);
+
+  const feed = await feedOf(listingRecord, session, `kuvo/peer-session/${key}/${session}/events`, { connected: false });
+  const send = (id, text) => primary("POST", `kuvo/sessions/${session}/delivery?computer=${key}`, { id, text, message: {} }, app);
+  try {
+    // Followed once a turn's end shows (its follow across the relay takes a moment to open).
+    for (let n = 1; ; n++) {
+      assert.equal((await send(`msg_warmUp${n}`, `warm up ${n}`)).status, 202);
+      const ended = await feed.next((event) => event.type === "session.execution.succeeded", `warm-up ${n}`, 8000).catch((error) => {
+        if (n === 6) throw error;
+      });
+      if (ended) break;
+    }
+    feed.seen.length = 0;
+    const sent = await send("msg_streamElsewhere", "write slowly from there");
+    assert.equal(sent.status, 202, sent.text);
+    await wordsGrow(feed, () => owner.agents.go("elsewhere-rest"));
+  } finally {
+    feed.close();
+  }
 });

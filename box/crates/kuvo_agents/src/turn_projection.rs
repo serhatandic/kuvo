@@ -242,10 +242,22 @@ impl Projection {
     }
 
     async fn write(&mut self, rows: Vec<Value>) -> io::Result<()> {
-        if rows.is_empty() || self.store.write_messages(&self.session, rows).await? {
+        let written = match rows.is_empty() {
+            true => true,
+            false => match self.store.write_messages(&self.session, rows).await {
+                Ok(written) => written,
+                Err(error) => {
+                    self.told.clear();
+                    return Err(error);
+                }
+            },
+        };
+        if written {
             self.tell();
             Ok(())
         } else {
+            // (What wasn't written isn't told.)
+            self.told.clear();
             Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 "The coding-agent session has ended.",
@@ -439,7 +451,7 @@ impl Projection {
             body["state"] = stopped;
             body["time"]["completed"] = json!(now());
             let (call, state) = (body["id"].as_str().unwrap_or_default().to_owned(), body["state"].clone());
-            let change = turn_told::Tool::Failed { state };
+            let change = turn_told::Tool::Failed { name: body["name"].as_str().unwrap_or_default().to_owned(), state };
             tell_tool(&mut self.told, &self.steps[step].id, &call, vec![change]);
             touched.insert(step);
         }
@@ -490,6 +502,8 @@ impl Projection {
                 rows.push(self.steps[step].render(&self.agent));
                 rows
             }
+            // (An empty piece opens nothing, as the reference ignores one.)
+            TurnEvent::TextDelta { delta, .. } if delta.is_empty() => Vec::new(),
             TurnEvent::TextDelta { kind, block, delta } => {
                 vec![self.text(*kind, block.clone(), delta)]
             }
@@ -882,7 +896,9 @@ impl Projection {
                 _ => {}
             })
             .await?;
-        self.told.extend(told.try_iter());
+        if kept {
+            self.told.extend(told.try_iter());
+        }
         self.tell();
         if kept {
             Ok(())

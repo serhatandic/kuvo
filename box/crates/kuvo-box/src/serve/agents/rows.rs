@@ -187,6 +187,8 @@ pub(crate) fn register(
                 "text/event-stream",
                 async_stream::stream! {
                     yield Ok(said("server.connected", json!({}), None));
+                    // (Each conversation's folder, read once: streamed pieces come many to a turn.)
+                    let mut folders: std::collections::HashMap<String, Option<String>> = Default::default();
                     let mut beat = timer_fires::interval_at(Timer::WireSse,
                         tokio::time::Instant::now() + HEARTBEAT,
                         HEARTBEAT,
@@ -205,7 +207,15 @@ pub(crate) fn register(
                                 match event {
                                     Some(event) => {
                                         let (session, kind, data) = event.engine_words();
-                                        Some(said(kind, data, directory(&store, session).await))
+                                        let folder = match folders.get(session) {
+                                            Some(folder) => folder.clone(),
+                                            None => {
+                                                let folder = directory(&store, session).await;
+                                                folders.insert(session.to_owned(), folder.clone());
+                                                folder
+                                            }
+                                        };
+                                        Some(said(kind, data, folder))
                                     }
                                     None => break,
                                 }
