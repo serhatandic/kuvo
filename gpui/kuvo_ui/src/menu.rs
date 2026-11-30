@@ -57,6 +57,8 @@ pub struct MenuEntry {
     detail: Option<SharedString>,
     description: Option<SharedString>,
     icon: Option<IconName>,
+    /// A service's mark (a provider's), drawn bare where an icon goes.
+    mark: Option<SharedString>,
     shortcut: Option<SharedString>,
     checked: bool,
     disabled: bool,
@@ -73,6 +75,7 @@ impl MenuEntry {
             detail: None,
             description: None,
             icon: None,
+            mark: None,
             shortcut: None,
             checked: false,
             disabled: false,
@@ -85,6 +88,12 @@ impl MenuEntry {
 
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// The mark of `service` (a provider's), bare where an icon goes; none if Kuvo has no mark for it.
+    pub fn mark(mut self, service: impl Into<SharedString>) -> Self {
+        self.mark = Some(service.into());
         self
     }
 
@@ -157,6 +166,8 @@ pub struct Menu {
     selected_by_pointer: bool,
     focus: FocusHandle,
     width: Pixels,
+    /// The check at the row's end rather than its start (Settings' menus).
+    check_at_end: bool,
     scroll: ScrollHandle,
     _source: Option<Subscription>,
 }
@@ -171,7 +182,7 @@ impl Focusable for Menu {
 
 impl Menu {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        Self { items: Vec::new(), selected: None, selected_by_pointer: false, focus: cx.focus_handle(), width: px(240.), scroll: ScrollHandle::new(), _source: None }
+        Self { items: Vec::new(), selected: None, selected_by_pointer: false, focus: cx.focus_handle(), width: px(240.), check_at_end: false, scroll: ScrollHandle::new(), _source: None }
     }
 
     pub fn entry(mut self, entry: MenuEntry) -> Self {
@@ -191,6 +202,12 @@ impl Menu {
 
     pub fn width(mut self, width: Pixels) -> Self {
         self.width = width;
+        self
+    }
+
+    /// Draws the check of the current choice at the end of its row.
+    pub fn check_at_end(mut self) -> Self {
+        self.check_at_end = true;
         self
     }
 
@@ -297,7 +314,15 @@ impl Render for Menu {
         let c = &theme.colors;
         // One leading column, shared by checks and icons (as in macOS menus), so every label in
         // a menu starts at the same place.
-        let has_leading = self.items.iter().any(|i| matches!(i, MenuItem::Entry(e) if e.checked || e.icon.is_some() || e.loading));
+        let check_at_end = self.check_at_end;
+        let mark = |entry: &MenuEntry| entry.mark.as_deref().and_then(crate::icon::provider_mark).map(|(service, path)| {
+            let mark = crate::icon::Mark::new(path).icon_size(IconSize::Nav);
+            match crate::icon::mark_color(service) {
+                Some(color) => mark.color(color),
+                None => mark,
+            }
+        });
+        let has_leading = self.items.iter().any(|i| matches!(i, MenuItem::Entry(e) if (e.checked && !check_at_end) || e.icon.is_some() || mark(e).is_some() || e.loading));
         let rows = self.items.iter().enumerate().map(|(ix, item)| -> AnyElement {
             match item {
                 MenuItem::Separator => div().h(px(1.)).mx(space::S2).my(space::S1).bg(c.border_strong).into_any_element(),
@@ -325,6 +350,7 @@ impl Render for Menu {
                     let icon_color = if entry.disabled { c.text_faint } else if entry.destructive { c.danger } else { c.text_muted };
                     let selector = format!("menu-item-{}", entry.label);
                     let description_selector = format!("{selector}-description");
+                    let (check_selector, mark_selector) = (format!("{selector}-check"), format!("{selector}-mark"));
                     div()
                         .debug_selector(move || selector)
                         .id(ix)
@@ -353,10 +379,12 @@ impl Render for Menu {
                                 .on_click(cx.listener(move |this, _, window, cx| this.choose(ix, window, cx)))
                         })
                         .when(has_leading, |d| {
-                            let leading = if entry.checked {
-                                Some(Icon::new(IconName::Check).size(IconSize::Nav).color(c.accent))
+                            let leading: Option<AnyElement> = if entry.checked && !check_at_end {
+                                Some(Icon::new(IconName::Check).size(IconSize::Nav).color(c.accent).into_any_element())
+                            } else if let Some(mark) = mark(entry) {
+                                Some(div().debug_selector(move || mark_selector).child(mark).into_any_element())
                             } else {
-                                entry.icon.map(|i| Icon::new(i).size(IconSize::Nav).color(icon_color))
+                                entry.icon.map(|i| Icon::new(i).size(IconSize::Nav).color(icon_color).into_any_element())
                             };
                             d.child(div().flex().w(IconSize::Nav.pixels()).flex_none()
                                 .children(entry.loading.then(|| spinner(("menu-loading", ix), IconSize::Nav, c.text_muted)))
@@ -372,6 +400,12 @@ impl Render for Menu {
                         .children(entry.shortcut.clone().map(|k| {
                             div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(crate::button::keys_said(k))
                         }))
+                        // (A column at the end, so the labels keep their width whichever is checked.)
+                        .when(check_at_end, |d| {
+                            d.child(div().flex().w(IconSize::Nav.pixels()).flex_none().children(entry.checked.then(|| {
+                                div().debug_selector(move || check_selector).child(Icon::new(IconName::Check).size(IconSize::Nav).color(c.accent))
+                            })))
+                        })
                         .into_any_element()
                 }
             }

@@ -291,8 +291,9 @@ fn preserving(name: &str, mut value: Value, previous: &Value, knows: &Value) -> 
     value
 }
 
+/// Alerts a service can't send from here, each with why: none (every service Kuvo reads sends its).
 pub fn notification_availability() -> Value {
-    json!([{"provider":"devin","available":false,"message":"Devin alerts are unavailable because Devin is not connected to Kuvo Code’s background service."}])
+    json!([])
 }
 
 #[derive(Clone)]

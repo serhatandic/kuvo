@@ -45,6 +45,7 @@ enum Section {
     Clock,
     Instructions,
     Conversations,
+    Activity,
     Git,
     Worktrees,
     Browser,
@@ -62,9 +63,10 @@ enum Section {
 }
 
 impl Section {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 18] = [
         Self::Clock,
         Self::Instructions,
+        Self::Activity,
         Self::Conversations,
         Self::Permissions,
         Self::Browser,
@@ -87,6 +89,7 @@ impl Section {
             Self::Clock => "clock",
             Self::Instructions => "instructions",
             Self::Conversations => "conversations",
+            Self::Activity => "activity",
             Self::Git => "git",
             Self::Worktrees => "worktrees",
             Self::Browser => "browser",
@@ -105,18 +108,18 @@ impl Section {
     }
 
     /// The computer's tab a client draws it on; none for what's the setup's (drawn on a topic) or
-    /// what a client draws elsewhere (archived sessions, skills).
+    /// what a client draws elsewhere (archived sessions; skills and servers, in Marketplace).
     fn tab(self) -> Option<&'static str> {
         Some(match self {
             Self::Computer => "overview",
-            Self::NewSessions | Self::Conversations | Self::CustomAuto | Self::Agents | Self::Mcp => "agents",
+            Self::NewSessions | Self::Conversations | Self::CustomAuto | Self::Agents => "agents",
             Self::Permissions => "permissions",
             Self::Git | Self::Worktrees => "projects",
             Self::Browser => "browser",
             Self::Vault => "vault",
             Self::Storage => "storage",
             Self::Advanced => "advanced",
-            Self::Clock | Self::Instructions | Self::Archived | Self::Skills => return None,
+            Self::Clock | Self::Instructions | Self::Activity | Self::Archived | Self::Skills | Self::Mcp => return None,
         })
     }
 
@@ -157,10 +160,11 @@ impl Settings {
             Section::Clock => vec![],
             Section::Instructions => vec![kuvo_store::your_instructions::FILE],
             Section::Conversations => vec!["box/conversation-compaction.json"],
+            Section::Activity => vec![],
             Section::Git => vec![],
             Section::Permissions => vec!["box/approval.json", "box/sandbox.json"],
             Section::Advanced => vec![],
-            Section::NewSessions => vec![kuvo_store::new_sessions::FILE, kuvo_store::new_sessions::APPROVALS, "run/engine.json"],
+            Section::NewSessions => vec![kuvo_store::new_sessions::FILE, "run/engine.json"],
             Section::Agents => vec!["run/engine.json"],
             Section::Browser => vec!["browser/settings.json", "browser/keeps-agent-tabs"],
             Section::Worktrees => vec![
@@ -206,6 +210,7 @@ impl Settings {
             section,
             Section::Git
                 | Section::Permissions
+                | Section::NewSessions
                 | Section::Agents
                 | Section::Worktrees
                 | Section::Mcp
@@ -213,7 +218,7 @@ impl Settings {
         ) {
             files.push(self.config_file.clone());
         }
-        if section == Section::Conversations {
+        if section == Section::Activity {
             // (The activity card's switches, kept here where this computer has no setup.)
             files.push(self.usage.file().to_owned());
         }
@@ -319,8 +324,7 @@ impl Context {
     }
 
     async fn ask(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
-        let receipt = (method == Method::PATCH && path == "kuvo/config")
-            || (method == Method::POST && path.starts_with("kuvo/mcp/catalog/"));
+        let receipt = method == Method::PATCH && path == "kuvo/config";
         let request = DispatchRequest {
             method,
             path: if receipt {
@@ -676,7 +680,7 @@ pub fn register(
             let mut changed = ctx.settings.changed.subscribe();
             let mut files = FileSet::new(ctx.settings.watches.clone());
             let mut peer = matches!(section, Section::Archived | Section::Computer | Section::CustomAuto | Section::Vault).then(|| ctx.settings.peers.clone());
-            let mut setup = matches!(section, Section::Clock | Section::Instructions | Section::Conversations | Section::Archived | Section::Computer | Section::Mcp).then(|| ctx.settings.setup.clone());
+            let mut setup = matches!(section, Section::Clock | Section::Instructions | Section::Activity | Section::Archived | Section::Computer | Section::Mcp).then(|| ctx.settings.setup.clone());
             let mut sessions = matches!(section, Section::Archived | Section::Worktrees).then(|| ctx.settings.sessions.clone());
             let mut engine = matches!(section, Section::Agents | Section::Computer | Section::Worktrees | Section::Mcp | Section::CustomAuto).then(|| ctx.settings.engine.states());
             let mut agent = matches!(section, Section::CustomAuto | Section::Agents | Section::NewSessions).then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();

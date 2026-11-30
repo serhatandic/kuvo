@@ -18,7 +18,7 @@ use kuvo_ui::{
     theme::{radius, space},
 };
 
-use super::rows::{Act, Control, FlowDrawn, Layout, Leading, Meter, Part, Push, Row, Tone};
+use super::rows::{Act, Control, FlowDrawn, Layout, Leading, Levels, Meter, Part, Push, Row, Tone};
 use kuvo_box::settings_pages::{BadgeTone, FlowState};
 use super::{AddMachine, Item, PAGE_WIDTH, Pick, SettingsView, Side, box_key, yours_key};
 use crate::areas::Reading;
@@ -128,20 +128,17 @@ impl SettingsView {
         let Some(item) = self.items.get(ix).cloned() else { return div().into_any_element() };
         let body: AnyElement = match item {
             Item::Title(title) => div().debug_selector(|| "settings-title".into()).pt(space::S8).text_ui(TypeSize::Title).medium().text_color(c.text).child(title).into_any_element(),
-            Item::Insights => div().pt(space::S2).debug_selector(|| "settings-open-insights".into())
-                .child(Button::new("open-insights", "Open Insights").icon(IconName::Chart).ghost()
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::area::ShowUsage), cx)))
-                .into_any_element(),
-            Item::Group { label, words, shared } => div()
+            Item::Group { label, words } => div()
                 .pt(space::S6)
                 .pb(space::S2)
                 .flex()
                 .flex_col()
                 .gap(space::S1)
-                .when(!label.is_empty() || shared, |d| d.child(div().flex().items_center().justify_between().gap(space::S3).child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(label)).when(shared, |d| d.child(shared_mark(cx)))))
+                .when(!label.is_empty(), |d| d.child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(label)))
                 .when(!words.is_empty(), |d| d.child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words)))
                 .into_any_element(),
             Item::Row { row, first, last } => self.row(*row, first, last, cx),
+            Item::Keys(shortcut) => keys_line(shortcut, cx),
             Item::Note { key, words, busy: true, .. } => {
                 let first = self.items.iter().find_map(|item| match item { Item::Note { key, busy: true, .. } => Some(key), _ => None });
                 if first == Some(&key) {
@@ -328,23 +325,25 @@ impl SettingsView {
                     Control::Field { lines, .. } => *lines,
                     _ => None,
                 };
+                let search = matches!(&control, Control::Field { save: Act::Filter, .. });
                 match field {
                     Some(field) => div()
                         .debug_selector({ let key = key.clone(); move || format!("{key}-field") })
+                        .when(search, |d| d.flex().items_center().gap(space::S2).child(Icon::new(IconName::Search).size(IconSize::Nav).color(c.text_faint)))
                         .on_mouse_down_out({
                             let leave = field.focus_handle(cx);
                             move |_, window, cx| if leave.is_focused(window) { window.blur(cx) }
                         })
                         .relative()
                         .w_full()
-                        .min_h(px(lines.map_or(32., |(min, _)| min as f32 * 22. + 24.)))
-                        .px(space::S4)
-                        .py(space::S3)
-                        .rounded(radius::POPOVER)
+                        .min_h(px(lines.map_or(if search { 36. } else { 32. }, |(min, _)| min as f32 * 22. + 24.)))
+                        .px(if search { space::S3 } else { space::S4 })
+                        .py(if search { space::S2 } else { space::S3 })
+                        .rounded(if search { radius::NAV } else { radius::POPOVER })
                         .border_1()
                         .border_color(c.border_strong)
                         .bg(c.card)
-                        .child(field)
+                        .child(div().flex_1().min_w_0().child(field))
                         .children(busy.map(|_| div().absolute().top(space::S3).right(space::S3).child(spinner(SharedString::from(format!("{key}-busy")), IconSize::Nav, c.text_muted))))
                         .into_any_element(),
                     None => self.control(&key, control, cx),
@@ -459,7 +458,7 @@ impl SettingsView {
                     None => switch.into_any_element(),
                 }
             }
-            Control::Model { shown, current, unset, path, was } => {
+            Control::Model { shown, current, unset, path, was, levels } => {
                 let (this, kept) = (cx.entity().downgrade(), cx.entity().downgrade());
                 let client = self.client.clone();
                 crate::model_picker::setting_button(
@@ -476,8 +475,10 @@ impl SettingsView {
                             .unwrap_or_default();
                         let catalog = crate::model_picker::Catalog::new(&offered, |_| true).with_unset(unset.clone(), "", current.is_none());
                         let (this, kept, client, current, starred, was) = (this.clone(), kept.clone(), client.clone(), current.clone(), offered.starred.clone(), was.clone());
+                        let levels = levels.clone();
+                        let leveled = this.clone();
                         cx.new(|cx| {
-                            crate::model_picker::ModelPicker::new(
+                            let picker = crate::model_picker::ModelPicker::new(
                                 std::sync::Arc::new(catalog),
                                 starred,
                                 current,
@@ -491,8 +492,17 @@ impl SettingsView {
                                 window,
                                 cx,
                             )
-                            .refresh_when_opened(Some(offered), crate::model_picker::RefreshModels::Defaults, window, cx)
-                            .on_starred(std::rc::Rc::new(move |starred, cx| {
+                            .refresh_when_opened(Some(offered), crate::model_picker::RefreshModels::Defaults, window, cx);
+                            // The box's levels for this one (the model for new sessions'), picked
+                            // as New Sessions' Thinking.
+                            let picker = match levels {
+                                Some(Levels { choices, held, at }) => picker.levels(choices, held, std::rc::Rc::new(move |picked: Option<String>, _, cx| {
+                                    let Some(picked) = picked else { return };
+                                    leveled.update(cx, |this, cx| this.act(Act::Change { at: at.clone(), value: serde_json::json!(picked), asked: false }, cx)).ok();
+                                })),
+                                None => picker,
+                            };
+                            picker.on_starred(std::rc::Rc::new(move |starred, cx| {
                                 kept.update(cx, |this, _| {
                                     if let Reading::Ready(offered) = &mut this.offered {
                                         offered.starred = Some(starred);
@@ -610,14 +620,17 @@ impl SettingsView {
                         .child(div().flex().flex_none().flex_col().child(Icon::new(IconName::ChevronUp).size(IconSize::Indicator).color(c.icon)).child(Icon::new(IconName::ChevronDown).size(IconSize::Indicator).color(c.icon)))
                         .into_any_element(),
                 };
-                let wide = choices.iter().any(|(_, line, _, _)| line.is_some());
+                let wide = choices.iter().any(|(_, line, ..)| line.is_some());
                 PopoverMenu::new(SharedString::from(format!("{key}-popover")), trigger, move |_, cx| {
                     let (choices, this) = (choices.clone(), this.clone());
                     cx.new(|cx| {
-                        let mut menu = Menu::new(cx).width(px(if wide { 420. } else { 240. }));
-                        for (label, line, act, checked) in choices {
+                        let mut menu = Menu::new(cx).width(px(if wide { 420. } else { 240. })).check_at_end();
+                        for (label, line, mark, act, checked) in choices {
                             let this = this.clone();
                             let mut entry = MenuEntry::new(label).checked(checked);
+                            if let Some(mark) = mark {
+                                entry = entry.mark(mark);
+                            }
                             entry = match act {
                                 Some(act) => entry.on_select(move |_, cx| {
                                     this.update(cx, |this, cx| this.act(act.clone(), cx)).ok();
@@ -637,7 +650,7 @@ impl SettingsView {
             }
             Control::Windows(meters) => windows(key, &meters, self.now.unwrap_or_else(time::now_ms), cx),
             Control::Thing { buttons, menu, switch, busy } => {
-                let menu = (!menu.is_empty()).then(|| self.control(key, Control::Menu { shown: None, choices: menu.into_iter().map(|push| (push.label, None, push.act, false)).collect() }, cx));
+                let menu = (!menu.is_empty()).then(|| self.control(key, Control::Menu { shown: None, choices: menu.into_iter().map(|push| (push.label, None, None, push.act, false)).collect() }, cx));
                 let switch = switch.map(|(on, act)| self.control(key, Control::Switch { on, act }, cx));
                 let busy = busy.map(|words| self.control(key, Control::Busy(words), cx));
                 div().flex().items_center().gap(space::S2).children(busy).children(self.buttons(key, buttons, cx)).children(menu).children(switch).into_any_element()
@@ -1037,7 +1050,8 @@ impl Render for SettingsView {
             .debug_selector(|| "settings-page".into())
             .relative()
             .size_full()
-            .bg(c.sidebar)
+            // (A section drawn alone sits on the page of the area it's in.)
+            .bg(if self.only.is_some() { c.surface } else { c.sidebar })
             .child(div().size_full().flex().flex_col().children(problem).children(head).child(div().flex_1().min_h_0().child(page)))
             .children(confirm)
             .children(rename)
@@ -1151,24 +1165,22 @@ fn computer_head(head: super::Head, computer: Option<String>, cx: &mut Context<S
         .into_any_element()
 }
 
-/// The mark on what's the same on all your computers.
-fn shared_mark(cx: &App) -> AnyElement {
+/// One of Keyboard's bindings as a dense line of the flat list: what it does, where, and its
+/// keys, each keystroke a cap of glyphs.
+fn keys_line(shortcut: super::rows::Shortcut, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
+    let super::rows::Shortcut { key, title, place, keys } = shortcut;
+    let caps = keys.into_iter().map(|keys| kuvo_ui::button::keycap(keys.into(), c.border_strong, c.text_muted));
     div()
-        .debug_selector(|| "settings-shared".into())
+        .debug_selector(move || key)
+        .h(px(32.))
         .flex()
-        .flex_none()
         .items_center()
-        .gap(space::S1_5)
-        .h(px(24.))
-        .px(px(10.))
-        .rounded(radius::PILL)
-        .border_1()
+        .gap(space::S3)
+        .border_b_1()
         .border_color(c.border)
-        .bg(c.card)
-        .text_ui(TypeSize::Caption)
-        .text_color(c.text_muted)
-        .child(Icon::new(IconName::Globe).size(IconSize::Indicator).color(c.icon))
-        .child("All your computers")
+        .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).text_color(c.text).child(title))
+        .child(div().w(px(200.)).flex_none().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(place))
+        .child(div().w(px(140.)).flex_none().flex().justify_end().gap(space::S1).children(caps))
         .into_any_element()
 }

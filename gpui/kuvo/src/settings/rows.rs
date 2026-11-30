@@ -36,7 +36,7 @@ const fn listed(id: &'static str, title: &'static str, icon: IconName, group: &'
 pub const YOURS: &[Listed] = &[
     listed("general", "General", IconName::Settings, "", "open files editor code text side panel start browser history terminal time zone clock wake-ups"),
     listed("appearance", "Appearance", IconName::Sun, "", "theme light dark system auto colours colors text size font bigger smaller larger zoom"),
-    listed("notifications", "Notifications", IconName::Bell, "", "sound badge dock finished waits asks alerts"),
+    listed("notifications", "Notifications", IconName::Bell, "", "sound badge dock finished waits asks alerts in app bell in front"),
     listed("shortcuts", "Keyboard", IconName::Grid, "", "keys shortcuts"),
     listed("privacy", "Privacy", IconName::Eye, "", "crash reports anonymous usage analytics"),
     listed("updates", "Updates", IconName::Refresh, "", "version beta check new release automatic download install sparkle"),
@@ -133,18 +133,8 @@ pub enum Act {
     Code { at: At, action: String },
     /// What the box offered beside the coding agents' state (Try Again), then the page read again.
     TakeAction(Offered),
-    /// Check for Updates for Kuvo on your computers: the window's box asks your main computer.
-    CheckComputers,
-}
-
-/// How Check for Updates for Kuvo on your computers stands: not asked, on its way, or what the
-/// box answered (in its words, or the app's for the main checking).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub enum ComputersCheck {
-    #[default]
-    Idle,
-    Checking,
-    Said(String),
+    /// Marketplace › Apps, where agents' servers and apps are.
+    Marketplace,
 }
 
 /// What Settings › Updates asks of the app's updater.
@@ -240,11 +230,13 @@ pub enum Control {
     /// A menu: what it shows now (none: a menu of things to do, under "…"), and its choices
     /// (words, a quieter line, what picking one does, or none where it can't be picked from here,
     /// and whether it's it).
-    Menu { shown: Option<String>, choices: Vec<(String, Option<String>, Option<Act>, bool)> },
+    /// Each choice: its title, a line under it, the mark of the service it's for, what picking it
+    /// does, and whether it's the one picked.
+    Menu { shown: Option<String>, choices: Vec<(String, Option<String>, Option<String>, Option<Act>, bool)> },
     /// A model, from the model picker (the engine's models, which the engine's settings name as
     /// `provider/model`): what's shown, the model now, what leaving it unset means, and where it's
     /// set.
-    Model { shown: String, current: Option<kuvo_box::typed::ModelRef>, unset: String, path: &'static [&'static str], was: Option<String> },
+    Model { shown: String, current: Option<kuvo_box::typed::ModelRef>, unset: String, path: &'static [&'static str], was: Option<String>, levels: Option<Levels> },
     /// Buttons, in order.
     Buttons(Vec<Push>),
     /// A field (kept by the view under the row's key), saved as Return is pressed or it's left
@@ -267,6 +259,15 @@ pub enum Control {
     /// A thing in a list: what it offers now (buttons), what asks first (a "…" menu), and its
     /// switch, last, at the edge.
     Thing { buttons: Vec<Push>, menu: Vec<Push>, switch: Option<(bool, Option<Act>)>, busy: Option<String> },
+}
+
+/// How hard a setting's model thinks, as its box gives the levels (New Sessions' Thinking): each
+/// one's id and name, the one it holds, and where a pick goes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Levels {
+    pub choices: Vec<(String, String)>,
+    pub held: Option<String>,
+    pub at: At,
 }
 
 /// One part of a whole, as drawn: its name, its words, its share of the whole (0 to 1), and what
@@ -368,11 +369,30 @@ impl Row {
     }
 }
 
+/// A key binding as Keyboard lists it: its row's key, what it does, where, and its keys (each
+/// keystroke's glyphs).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shortcut {
+    pub key: String,
+    pub title: String,
+    pub place: String,
+    pub keys: Vec<String>,
+}
+
+impl Shortcut {
+    /// Whether `query` (lowercase) is in what it does or where.
+    pub fn matches(&self, query: &str) -> bool {
+        self.title.to_lowercase().contains(query) || self.place.to_lowercase().contains(query)
+    }
+}
+
 /// A page's piece: a group of rows in one card, or a line of its own.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {
     /// A quiet label over a card (with words under it, where there are any), and the card's rows.
     Group(String, String, Vec<Row>),
+    /// A flat list of key bindings, on the page itself.
+    Keys(Vec<Shortcut>),
     /// A quiet line on the page: loading, a reason, what isn't here yet.
     Note { key: String, words: String, busy: bool, warning: bool },
 }
@@ -389,6 +409,8 @@ pub struct Facts<'a> {
     pub config: &'a Reading<Config>,
     pub offered: &'a Reading<OfferedModels>,
     pub usage: &'a Reading<UsageSettings>,
+    /// The computer's New Sessions as its box describes them (their Thinking is the model's).
+    pub new_sessions: Option<&'a kuvo_box::settings_pages::Page>,
     /// Rows with a change on its way, by key, and what they say meanwhile.
     pub busy: &'a [(String, String)],
     /// The computer's name.
@@ -438,10 +460,6 @@ pub struct YoursFacts<'a> {
     /// How the app stands with updating itself (none: this app has no updater, as in tests that
     /// set none). Sparkle keeps these settings itself, so they aren't in `yours`.
     pub updates: Option<&'a UpdateFacts>,
-    /// The window's computer is this one, and its name ("This Mac").
-    pub here: Option<&'a str>,
-    /// Check for Updates for Kuvo on your computers.
-    pub computers_check: &'a ComputersCheck,
     pub now: f64,
 }
 
@@ -457,8 +475,8 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
         "general" => {
             let picked = facts.yours.general.editor.as_deref().and_then(|id| facts.editors.iter().find(|editor| editor.id == id));
             let default = "Default text editor";
-            let mut choices = vec![(default.to_owned(), None, Some(Act::Yours(Change::Editor(None))), picked.is_none())];
-            choices.extend(facts.editors.iter().map(|editor| (editor.name.clone(), None, Some(Act::Yours(Change::Editor(Some(editor.id.clone())))), picked == Some(editor))));
+            let mut choices = vec![(default.to_owned(), None, None, Some(Act::Yours(Change::Editor(None))), picked.is_none())];
+            choices.extend(facts.editors.iter().map(|editor| (editor.name.clone(), None, None, Some(Act::Yours(Change::Editor(Some(editor.id.clone())))), picked == Some(editor))));
             let editor = Row::new("row-editor", "Open code and text in", "From Files, for a file on this Mac.", Control::Menu { shown: Some(picked.map_or(default, |editor| &editor.name).to_owned()), choices });
             use crate::yours::PanelStart;
             let start = facts.yours.panel.starts_with;
@@ -466,14 +484,14 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
                 "row-panel-start", "Side panel starts with", "When the side panel opens.",
                 Control::Menu {
                     shown: Some(start.title().into()),
-                    choices: PanelStart::ALL.iter().map(|each| (each.title().into(), None, Some(Act::Yours(Change::PanelStart(*each))), *each == start)).collect(),
+                    choices: PanelStart::ALL.iter().map(|each| (each.title().into(), None, None, Some(Act::Yours(Change::PanelStart(*each))), *each == start)).collect(),
                 },
             );
             use crate::yours::SendWith;
             let key = facts.yours.general.send_with;
             let send = Row::new(
                 "row-send-with", "Send with", "The other one adds a line. ⇧Return adds one too.",
-                Control::Menu { shown: Some(key.title().into()), choices: SendWith::ALL.iter().map(|each| (each.title().into(), None, Some(Act::Yours(Change::SendWith(*each))), *each == key)).collect() },
+                Control::Menu { shown: Some(key.title().into()), choices: SendWith::ALL.iter().map(|each| (each.title().into(), None, None, Some(Act::Yours(Change::SendWith(*each))), *each == key)).collect() },
             );
             vec![Block::Group("Writing".into(), String::new(), vec![send]), Block::Group("Opening".into(), String::new(), vec![editor, panel])]
         }
@@ -488,7 +506,7 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
                 "System follows this Mac’s light or dark as it changes. ⌘⇧L switches between light and dark.",
                 Control::Menu {
                     shown: themes.iter().find(|(theme, _)| *theme == picked).map(|(_, label)| (*label).to_owned()),
-                    choices: themes.iter().map(|(theme, label)| ((*label).to_owned(), None, Some(Act::Yours(Change::Theme(*theme))), *theme == picked)).collect(),
+                    choices: themes.iter().map(|(theme, label)| ((*label).to_owned(), None, None, Some(Act::Yours(Change::Theme(*theme))), *theme == picked)).collect(),
                 },
             );
             let size = Row::new(
@@ -497,21 +515,16 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
                 "",
                 Control::Menu {
                     shown: Some(now.text_size.ui().label().to_owned()),
-                    choices: TextSize::ALL.iter().map(|size| (size.ui().label().to_owned(), None, Some(Act::Yours(Change::TextSize(*size))), *size == now.text_size)).collect(),
+                    choices: TextSize::ALL.iter().map(|size| (size.ui().label().to_owned(), None, None, Some(Act::Yours(Change::TextSize(*size))), *size == now.text_size)).collect(),
                 },
             );
             let dots = Row::new("row-dotted-background", "Dotted background", "The dotted sky behind a new session.", yours_switch(!now.plain_background, Change::DottedBackground));
             vec![Block::Group(String::new(), String::new(), vec![theme, size, dots])]
         }
         "shortcuts" => shortcuts(facts),
-        // (Instructions for every session are drawn after, from your computers' setup.)
-        "agents" => vec![Block::Group("On each computer".into(), String::new(), vec![Row::new(
-            "row-agents-each", "Agent, model, thinking and mode for new sessions", "Each computer has its own sign-ins, so each keeps its own: on its Agents tab.",
-            Control::Opens(Act::Section("new-sessions".into())),
-        )])],
         "updates" => updates(facts),
         "privacy" => {
-            let line = "Which parts of Kuvo are used and how often, from all your computers. Never what you write, your files or your names.";
+            let line = "Which parts of Kuvo are used and how often. Never what you write, your files or your names.";
             let usage = match facts.analytics {
                 Reading::Ready(analytics) => {
                     let why = match analytics.why.as_deref() {
@@ -533,12 +546,12 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
             vec![Block::Group(String::new(), String::new(), rows)]
         }
         "notifications" => {
-            use crate::yours::When;
+            use crate::yours::Show;
             use kuvo_box::notices::NoticeKind;
             let now = &facts.yours.notifications;
             let kind = |key: &str, title: &str, detail: &str, kind: NoticeKind| {
-                let picked = now.when(kind);
-                Row::new(key, title, detail, Control::Menu { shown: Some(picked.title().into()), choices: When::ALL.iter().map(|when| (when.title().into(), None, Some(Act::Yours(Change::Notify(kind, *when))), *when == picked)).collect() })
+                let picked = now.show(kind);
+                Row::new(key, title, detail, Control::Menu { shown: Some(picked.title().into()), choices: Show::ALL.iter().map(|show| (show.title().into(), None, None, Some(Act::Yours(Change::Notify(kind, *show))), *show == picked)).collect() })
             };
             let kinds = vec![
                 kind("row-notify-finished", "A session finishes", "Or stops on an error.", NoticeKind::Finished),
@@ -546,11 +559,12 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
                 kind("row-notify-bots", "Bots and group chats", "A bot’s report, or news in a group chat.", NoticeKind::Bots),
             ];
             let how = vec![
+                Row::new("row-notify-in-front", "Notify while Kuvo is in front", "Off: in Kuvo’s bell alone while you’re using it.", yours_switch(now.in_front(), Change::InFront)),
                 Row::new("row-notify-sound", "Play a sound", "", yours_switch(now.sound, Change::Sound)),
-                Row::new("row-notify-dock", "Count on the Dock icon", "What waits for you, on all your computers.", yours_switch(now.dock, Change::Dock)),
+                Row::new("row-notify-dock", "Count on the Dock icon", "What waits for you.", yours_switch(now.dock, Change::Dock)),
                 Row::new("row-notify-system", "System notification settings", "How they look, or to allow them again.", Control::Buttons(vec![Push::new("Open", Act::Open(facts.notification_settings.to_owned()))])),
             ];
-            vec![Block::Group("Tell me when".into(), String::new(), kinds), Block::Group("How".into(), String::new(), how)]
+            vec![Block::Group("Tell me when".into(), "In Kuvo is the bell at the window’s top right.".into(), kinds), Block::Group("How".into(), String::new(), how)]
         }
         _ => Vec::new(),
     };
@@ -562,8 +576,7 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
 
 // MARK: Updates
 
-/// The app's version and its updates. Kuvo on this computer isn't updated here: it updates itself,
-/// taking the release each new app brings, and its version is under its own settings.
+/// The app's version and its updates: one version, as Kuvo on your computers updates with the app.
 fn updates(yours: &YoursFacts) -> Vec<Block> {
     let without = UpdateFacts::without(crate::updates::version(), crate::updates::NOT_THIS_BUILD);
     let facts = yours.updates.unwrap_or(&without);
@@ -580,18 +593,7 @@ fn updates(yours: &YoursFacts) -> Vec<Block> {
     if crate::updates::is_beta(&facts.version) {
         version.badge = Some(("Beta".into(), BadgeTone::Quiet));
     }
-    let mut rows = vec![version];
-    // (Kuvo on your computers updates together, when your main computer has a new version: Check
-    // for Updates asks it to look now, through this computer's box, which says what happens.)
-    if let Some(name) = yours.here {
-        let check = || Control::Buttons(vec![Push { label: "Check for Updates".into(), act: Some(Act::CheckComputers) }]);
-        let (detail, control) = match yours.computers_check {
-            ComputersCheck::Idle => ("Updates by itself, together with your other computers.".to_owned(), check()),
-            ComputersCheck::Checking => ("Asking your main computer to check for updates.".to_owned(), Control::Busy("Checking…".into())),
-            ComputersCheck::Said(words) => (words.clone(), check()),
-        };
-        rows.push(Row::new("row-update-computer", format!("Kuvo on {name}"), detail, control));
-    }
+    let rows = vec![version];
     let mut blocks = vec![Block::Group("Version".into(), String::new(), rows)];
     if facts.updates() {
         let switch = |on: bool, act: fn(bool) -> UpdateAct| Control::Switch { on, act: Some(Act::Update(act(!on))) };
@@ -795,14 +797,24 @@ fn models(facts: &Facts) -> Vec<Block> {
         .map(|(ix, (path, title, detail, none))| {
             let key = format!("model-{ix}");
             let now = config.model_at(path);
+            // How hard the model for new sessions thinks: New Sessions' Thinking, as the box offers
+            // its levels for it (#5208).
+            let levels = (*path == ["model"]).then(|| facts.new_sessions.and_then(|page| page.row("thinking"))).flatten().map(|row| Levels {
+                choices: row.choices.iter().map(|choice| (choice.id.clone(), choice.title.clone())).collect(),
+                held: row.words().map(str::to_owned),
+                at: At::of("new-sessions", row),
+            });
             let control = facts.busy(&key).unwrap_or_else(|| {
                 let shown = now.as_ref().map(|now| offered.iter().find(|(id, _)| id == now).map_or_else(|| now.clone(), |(_, name)| name.clone())).unwrap_or_else(|| (*none).to_owned());
+                // (The level beside it, where one is picked.)
+                let level = levels.as_ref().filter(|levels| levels.choices.first().map(|(id, _)| id) != levels.held.as_ref()).and_then(|levels| levels.choices.iter().find(|(id, _)| Some(id) == levels.held.as_ref())).map(|(_, title)| title.clone());
+                let shown = match level.filter(|_| now.is_some()) { Some(level) => format!("{shown} · {level}"), None => shown };
                 if !ready {
                     // (The models not read yet, or not readable: only leaving it to the engine.)
-                    return Control::Menu { shown: Some(shown), choices: vec![((*none).to_owned(), None, Some(Act::SetModel { path, model: None, was: now.clone() }), now.is_none())] };
+                    return Control::Menu { shown: Some(shown), choices: vec![((*none).to_owned(), None, None, Some(Act::SetModel { path, model: None, was: now.clone() }), now.is_none())] };
                 }
                 let current = now.as_deref().and_then(|now| now.split_once('/')).map(|(provider, id)| kuvo_box::typed::ModelRef { provider_id: provider.to_owned(), id: id.to_owned(), variant: None });
-                Control::Model { shown, current, unset: (*none).to_owned(), path, was: now.clone() }
+                Control::Model { shown, current, unset: (*none).to_owned(), path, was: now.clone(), levels: levels.clone() }
             });
             Row::new(key, *title, *detail, control)
         })
@@ -827,6 +839,10 @@ pub fn found(whole: bool, blocks: Vec<Block>, query: &str) -> Vec<Block> {
             Block::Group(label, note, rows) => {
                 let rows: Vec<Row> = rows.into_iter().filter(|row| row.matches(query)).collect();
                 (!rows.is_empty()).then_some(Block::Group(label, note, rows))
+            }
+            Block::Keys(keys) => {
+                let keys: Vec<Shortcut> = keys.into_iter().filter(|shortcut| shortcut.matches(query)).collect();
+                (!keys.is_empty()).then_some(Block::Keys(keys))
             }
             Block::Note { .. } => None,
         })
@@ -868,16 +884,32 @@ mod storage_unit_tests {
 }
 
 fn shortcuts(facts: &YoursFacts) -> Vec<Block> {
-    let mut blocks = vec![Block::Group(String::new(), String::new(), vec![Row::new("row-shortcut-search", "Search shortcuts", "Read-only. These are Kuvo’s current key bindings.", Control::Field { unit: None, lines: None, masked: false, value: facts.shortcut_filter.into(), placeholder: "Search actions or keys".into(), revision: String::new(), save: Act::Filter, more: vec![], browse: None, picks: vec![], busy: None })])];
+    // The search on the page itself, then one flat list (the user's pick, #5210): what each does,
+    // where, and its keys.
+    let mut search = Row::new("row-shortcut-search", "", "", Control::Field { unit: None, lines: None, masked: false, value: facts.shortcut_filter.into(), placeholder: "Search actions or keys".into(), revision: String::new(), save: Act::Filter, more: vec![], browse: None, picks: vec![], busy: None });
+    search.layout = Layout::Bare;
     let query = facts.shortcut_filter.to_lowercase();
-    for (index, shortcut) in facts.shortcuts.iter().enumerate() {
-        if !format!("{} {} {} {}", shortcut.area, shortcut.title, shortcut.keys, shortcut.context).to_lowercase().contains(&query) { continue; }
-        let row = Row::new(format!("row-shortcut-{index}"), &shortcut.title, super::shortcuts::description(&shortcut.context), Control::Text(shortcut.keys.clone()));
-        match blocks.last_mut() {
-            Some(Block::Group(area, _, rows)) if area == &shortcut.area => rows.push(row),
-            _ => blocks.push(Block::Group(shortcut.area.clone(), String::new(), vec![row])),
+    let keys = keyboard(facts.shortcuts, &query);
+    let mut blocks = vec![Block::Group(String::new(), String::new(), vec![search])];
+    if keys.is_empty() {
+        blocks.push(note("shortcuts-empty", "No shortcuts found.", false));
+    } else {
+        blocks.push(Block::Keys(keys));
+    }
+    blocks
+}
+
+/// Keyboard's lines for `shortcuts`, those `query` (lowercase) finds: the same keys doing the same
+/// in several places are one line, naming each place.
+pub fn keyboard(shortcuts: &[super::shortcuts::Shortcut], query: &str) -> Vec<Shortcut> {
+    let mut merged: Vec<Shortcut> = Vec::new();
+    for shortcut in shortcuts {
+        let (place, keys): (&str, Vec<String>) = (super::shortcuts::description(&shortcut.context), shortcut.keys.split(' ').map(str::to_owned).collect());
+        match merged.iter_mut().find(|each| each.title == shortcut.title && each.keys == keys) {
+            Some(each) if !each.place.split(" · ").any(|said| said == place) => each.place = format!("{} · {place}", each.place),
+            Some(_) => {}
+            None => merged.push(Shortcut { key: format!("row-shortcut-{}", merged.len()), title: shortcut.title.clone(), place: place.to_owned(), keys }),
         }
     }
-    if blocks.len() == 1 { blocks.push(note("shortcuts-empty", "No shortcuts found.", false)); }
-    blocks
+    merged.into_iter().filter(|shortcut| shortcut.matches(query) || shortcut.keys.join(" ").to_lowercase().contains(query)).collect()
 }

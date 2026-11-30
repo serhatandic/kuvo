@@ -56,9 +56,6 @@ pub struct Areas {
     /// and each computer's progress by key (one not given reports none, as an older Kuvo).
     pub fleet: Option<Value>,
     pub fleet_rows: Vec<(String, Value)>,
-    /// What Check for Updates (`POST kuvo/update {now}`) answers, where a test says (none: as
-    /// before, unanswered here).
-    pub check_says: Option<(u16, Value)>,
     /// The release its app carries, waiting for it (`computers.update.here`): its own row says how
     /// that stands, with Update Now.
     pub here_update: Option<Updating>,
@@ -879,9 +876,6 @@ pub fn joining(name: &str, state: &str, reason: &str) -> Value {
 
 /// The retry route accepts a fixable failure for the current target.
 pub fn fleet(areas: &mut Areas, method: &str, route: &str, body: &Value) -> Option<(u16, Value)> {
-    if method == "POST" && route == "kuvo/update" && body["now"] == json!(true) {
-        return areas.check_says.clone();
-    }
     // Try Again on a machine still joining: its next try at once, as the box then lists it.
     if method == "POST" && route == "kuvo/computers/joining/retry" {
         let waiting = areas.joining.iter_mut().find(|row| row["id"] == body["id"] && row["joining"]["state"] == "waiting");
