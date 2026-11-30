@@ -441,7 +441,14 @@ where
     tokio::pin!(start);
     let mut started = false;
     loop {
+        let save_at = writer.save_at();
         tokio::select! {
+            // (What streamed is saved a moment after, at most.)
+            () = crate::subagent::save_after(save_at) => {
+                if let Err(error) = writer.save().await {
+                    return End::Unwritable(shared_error(&error));
+                }
+            }
             reply = &mut start, if !started => {
                 match reply {
                     Ok(turn) => {

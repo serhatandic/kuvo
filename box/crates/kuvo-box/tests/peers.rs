@@ -29,6 +29,8 @@ use tokio::{
 };
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
+mod support;
+
 const SESSION: &str = "ses_peers";
 const ROOT_SESSION: &str = "ses_root";
 
@@ -112,37 +114,15 @@ fn fixture_roster(home: &Path, url: &str, key: u8, members: &[u8]) {
     write(home, "run/link.json", link);
 }
 
+/// A computer in `home`, with a user folder of its own (`support::box_command`): what it reads of
+/// the coding agents' own logs (`~/.claude`, `~/.codex`) is the test's, never this account's.
 async fn start(home: &Path) -> (Child, Value) {
-    start_with(home, None).await
-}
-
-/// A computer whose user's own folder is `user` (`HOME`), not this account's: what it reads of the
-/// coding agents' own logs (`~/.claude`, `~/.codex`) is the test's, not the real ones.
-async fn start_alone(home: &Path) -> (Child, Value) {
-    let user = home.join("user");
-    fs::create_dir_all(&user).unwrap();
-    start_with(home, Some(&user)).await
-}
-
-async fn start_with(home: &Path, user: Option<&Path>) -> (Child, Value) {
-    let executable =
-        std::env::var_os("KUVO_TEST_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_kuvo-box").into());
-    let mut command = Command::new(executable);
     let marker = home.join(kuvo_store::layout::FILE);
     if !marker.exists() {
         kuvo_store::layout::publish(&kuvo_store::home::Home::new(home.to_path_buf()).unwrap())
             .unwrap();
     }
-    command.env_clear().env("KUVO_HOME", home);
-    if let Some(user) = user {
-        command.env("HOME", user);
-    }
-    #[cfg(windows)]
-    command.env(
-        "SystemRoot",
-        std::env::var_os("SystemRoot").expect("Windows directory"),
-    );
-    let mut child = command
+    let mut child = Command::from(support::box_command(home))
         .arg("serve")
         .kill_on_drop(true)
         .stdin(Stdio::null())
@@ -159,6 +139,9 @@ async fn start_with(home: &Path, user: Option<&Path>) -> (Child, Value) {
     let ready: Value = serde_json::from_str(&line).unwrap();
     let record = read(home, "run/serve.json");
     assert_eq!(ready["url"], format!("http://127.0.0.1:{}", record["port"]));
+    let (status, suggested) = request(&record, "GET", "kuvo/folders/suggested", None, true).await;
+    assert_eq!(status, 200, "{suggested}");
+    support::assert_own_user_folder(&support::user_folder(home), &suggested);
     (child, record)
 }
 
@@ -1041,7 +1024,7 @@ async fn a_large_outputs_copy_costs_nothing_while_peers_talk() {
         fixture(home.path(), &url, 1, Some(2));
         outputs_journal(home.path(), 50_000);
         let _relay = run_relay(listener);
-        let (resident, _record) = start_alone(home.path()).await;
+        let (resident, _record) = start(home.path()).await;
         let pid = resident.id().unwrap();
         let mut peer = connecting_client(&url, 2, vec![host(1)]).await;
         let announce = |at: i64| {
@@ -1109,8 +1092,8 @@ async fn a_large_library_reaches_the_other_computer_whole() {
         fs::write(a.join("library/log.jsonl"), &log).unwrap();
         assert!(log.len() > 4 * kuvo_wire::mail::MAX_PLAINTEXT, "the Library needs several mails");
         let _relay = run_relay(listener);
-        let (_a, _) = start_alone(&a).await;
-        let (_b, _) = start_alone(&b).await;
+        let (_a, _) = start(&a).await;
+        let (_b, _) = start(&b).await;
         let copy = b.join(format!("run/peers/{}/library-v1.json", encode(&public(1))));
         loop {
             if let Ok(bytes) = fs::read(&copy)
@@ -1150,7 +1133,7 @@ async fn a_conversation_at_work_outside_the_worktrees_costs_little() {
                 {"type":"assistant","id":format!("msg_{n}"),"time":{"created":1_700_000_100_000u64,"completed":1_700_000_100_000u64 + n as u64}}
             ]));
         }
-        let (resident, record) = start_alone(home.path()).await;
+        let (resident, record) = start(home.path()).await;
         let pid = resident.id().unwrap();
         let (status, _) = request(&record, "GET", "kuvo/worktrees", None, false).await;
         assert_eq!(status, 200);

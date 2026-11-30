@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { relayStandIn } from "../../box/bridge-tests/relay-stand-in.js";
+import { watchTestProcesses } from "../../box/bridge-tests/test-home-processes.js";
 import { createHash } from "node:crypto";
 
 export function scratch() {
@@ -17,7 +18,10 @@ export function scratch() {
   assert.match(prefix, /^[a-z0-9-]{1,12}$/i, "Use a short scratch-folder prefix");
   const folder = process.env.KUVO_CONFORMANCE_TMP
     ?? (process.platform === "win32" ? os.tmpdir() : "/tmp");
-  return fs.mkdtempSync(path.join(folder, prefix));
+  const made = fs.mkdtempSync(path.join(folder, prefix));
+  // (What runs from it goes with this run too, whatever its environment says.)
+  tiedLifetime()?.addRoot(fs.realpathSync(made));
+  return made;
 }
 
 /** A box's home made private before anything's written in it: on Windows the Rust box takes only a
@@ -50,6 +54,23 @@ export function readJSON(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
+// Every process a test or script starts through these helpers goes when that test or script does,
+// even killed with -9 (#5235: two boxes a script started ran on for 33 hours): the bridge tests'
+// monitor, which a pipe from this process keeps waiting, marks them, and stops what's left of them
+// once the pipe closes. (Not on Windows: there only the checks' runner, scripts/windows-checks/job.ps1,
+// does it, with a Job Object; a script started there on its own still leaves its boxes.)
+let lifetime;
+function tiedLifetime() {
+  if (process.platform === "win32") return undefined;
+  // (Under node --test, a test file runs in a process of its own: the runner going stops it too. Only
+  // the test file's own process: a script it starts inherits NODE_TEST_CONTEXT.)
+  const testFile = process.env.NODE_TEST_CONTEXT && /\.test\.m?js$/.test(process.argv[1] ?? "");
+  lifetime ??= watchTestProcesses(testFile ? [process.ppid] : []);
+  return lifetime;
+}
+/** `env`, marked as this run's: what's started with it goes when this process does. */
+export const tied = (env) => tiedLifetime()?.env(env) ?? env;
+
 export function isolatedEnv(root) {
   const env = {};
   for (const name of ["PATH", "SystemRoot", "WINDIR", "PATHEXT"]) {
@@ -62,7 +83,7 @@ export function isolatedEnv(root) {
   const gitConfig = path.join(account, "gitconfig");
   write(gitConfig, "");
   return {
-    ...env, HOME: account, USERPROFILE: account, TMPDIR: tmp, TEMP: tmp, TMP: tmp, TZ: "UTC",
+    ...tied(env), HOME: account, USERPROFILE: account, TMPDIR: tmp, TEMP: tmp, TMP: tmp, TZ: "UTC",
     ...(process.platform === "win32" ? { APPDATA: appdata, LOCALAPPDATA: localappdata } : {}),
     GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0",
     GIT_AUTHOR_NAME: "Tests", GIT_AUTHOR_EMAIL: "tests@example.com",
@@ -161,7 +182,7 @@ export async function callKuvoTool(server, name, args = {}) {
 
 // Only the child we started is ever signalled. Keep its exit promise even if it exits early.
 export function launch(command, args, env, cwd, stdout = "ignore") {
-  const child = spawn(command, args, { env, cwd, stdio: ["pipe", stdout, "pipe"] });
+  const child = spawn(command, args, { env: tied(env), cwd, stdio: ["pipe", stdout, "pipe"] });
   let log = "";
   child.stderr.on("data", chunk => { log = (log + chunk).slice(-16000); });
   child.stdin.on("error", () => {});
@@ -259,7 +280,22 @@ $acl.SetSecurityDescriptorSddlForm("O:$($sid.Value)D:P(A;OICI;FA;;;$($sid.Value)
     { env: { ...env, KUVO_FIXTURE_HOME: home }, windowsHide: true, timeout: 10000 });
 }
 
+/**
+ * A box is never started with this account's own folder for its user's, nor with none (which it
+ * takes as that): it would read the real ~/.claude and ~/.codex logs (#5225).
+ */
+function assertOwnUserFolder(env) {
+  const key = process.platform === "win32" ? "USERPROFILE" : "HOME";
+  assert.ok(env[key], `A box was started with no ${key}: it would take this account's own folder.`);
+  // (Folder names don't tell case apart on Windows and, as it's set up, a Mac.)
+  const fold = folder => ["win32", "darwin"].includes(process.platform) ? folder.toLowerCase() : folder;
+  const within = path.relative(fold(path.resolve(env[key])), fold(path.resolve(os.homedir())));
+  assert.ok(within.startsWith("..") || path.isAbsolute(within),
+    `A box was started with ${key}=${env[key]}, this account's own folder or one holding it.`);
+}
+
 export function boxCommand(binary, home, env, relay, args, extra = {}, stdout = "ignore") {
+  assertOwnUserFolder({ ...env, ...extra });
   const ts = binary.typescript;
   if (process.platform === "win32" && !ts && args[0] !== "here"
       && !(args[0] === "install" && args.includes("--status"))) {

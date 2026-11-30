@@ -9,6 +9,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A bot whose making never finished shows as Unfinished with only Delete, and Delete removes it whole, its conversation too; before, Delete did nothing. Making a bot can't leave half of one behind any more, and a delete another computer turns down says why on the bot's page.
 - Starting a session in a new worktree from a folder in one of your projects works again on a computer updated to the new Kuvo: it was turned down as giving a folder and a worktree both. Asking for Auto on a Mac or Linux computer no longer says "Coming soon on Windows."
 - A coding agent's reply shows word by word as it writes again, with its thinking, its tool calls and "Summarizing…" as they happen, on a computer updated to the new Kuvo: replies appeared in jumps or only once they were whole.
+- A file Antigravity writes or reads after its turn has ended goes by that turn's permissions: in Ask First or Accept Edits it was written without asking. With no one to ask then, what would be asked is refused.
+- When a command Claude Code left running ends after its turn, what Claude Code does next shows in the conversation, and its tools run as your settings say, instead of every one being refused with "Kuvo Code's settings don't allow this" until your next message.
 - A conversation on another of your computers says that computer isn't answering as soon as it stops, and stops saying so once it's back, while you have it open.
 - Giving an agent an item from the vault after the item was deleted, or with the vault locked, says so, instead of "Answer reject."
 - Settings › Browser › Offer Again works on a computer updated to the new Kuvo: the site stayed listed with an error.
@@ -26,6 +28,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - On a Mac, a session started on that Mac by name starts there after the update, and its messages say the Mac's name instead of "a machine".
 - A notification already shown isn't shown again while your computers switch to a new release.
 - A main computer that ran the earlier Kuvo goes on to switch your computers to an update, instead of stopping at the wait for the others.
+- A queued message for a conversation on another computer leaves the queue as soon as the agent has it, instead of sometimes staying listed as queued after it was delivered.
+- A conversation on another computer stops showing "Working…" and Stop when its agent's reply is done, though a command it left running goes on.
+- Bots show "Waking up…" while a wake-up runs, "Hit a usage limit" or "Stopped on an error" when their last turn stopped, and that they're retrying when their model keeps failing; a conversation whose only work left is its subagent's no longer counts as working itself in Background work.
 ### Highlights
 
 #### Your computers
