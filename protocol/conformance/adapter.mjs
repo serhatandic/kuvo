@@ -57,12 +57,15 @@ export function readJSON(file) {
 // Every process a test or script starts through these helpers goes when that test or script does,
 // even killed with -9 (#5235: two boxes a script started ran on for 33 hours): the bridge tests'
 // monitor, which a pipe from this process keeps waiting, marks them, and stops what's left of them
-// once the pipe closes. (On Windows the runner's Job Object does it.)
+// once the pipe closes. (Not on Windows: there only the checks' runner, scripts/windows-checks/job.ps1,
+// does it, with a Job Object; a script started there on its own still leaves its boxes.)
 let lifetime;
 function tiedLifetime() {
   if (process.platform === "win32") return undefined;
-  // (Under node --test, a file runs in a process of its own: the runner going stops it too.)
-  lifetime ??= watchTestProcesses(process.env.NODE_TEST_CONTEXT && process.argv[1] ? [process.ppid] : []);
+  // (Under node --test, a test file runs in a process of its own: the runner going stops it too. Only
+  // the test file's own process: a script it starts inherits NODE_TEST_CONTEXT.)
+  const testFile = process.env.NODE_TEST_CONTEXT && /\.test\.m?js$/.test(process.argv[1] ?? "");
+  lifetime ??= watchTestProcesses(testFile ? [process.ppid] : []);
   return lifetime;
 }
 /** `env`, marked as this run's: what's started with it goes when this process does. */
