@@ -691,6 +691,16 @@ impl AgentSessionSource for Inventory {
         Box::pin(self.store.hold_line(id, held, in_turn))
     }
 
+    fn after<'a>(&'a self, id: &'a str, message: &'a str, limit: u32) -> AgentCall<'a, Vec<Value>> {
+        Box::pin(async move {
+            let page = self
+                .store
+                .message_page(id, Some(message.to_owned()), limit, MessageOrder::OldestFirst)
+                .await?;
+            Ok(page.map(|page| page.messages).unwrap_or_default())
+        })
+    }
+
     fn transcript<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
         Box::pin(async move {
             let page = self
@@ -736,45 +746,6 @@ impl AgentSessionSource for Inventory {
 
     fn left_running_changes(&self) -> Option<watch::Receiver<u64>> {
         Some(self.store.background().changes())
-    }
-
-    fn decline_seat_asks<'a>(&'a self, id: &'a str) -> AgentCall<'a, ()> {
-        Box::pin(async move {
-            use kuvo_agents::{
-                live_asks::Reply,
-                session::{Answer, Decision},
-            };
-            let Some(runs) = &self.running else {
-                return Err(io::ErrorKind::NotConnected.into());
-            };
-            let pending: Vec<_> = runs
-                .asks()
-                .pending()
-                .borrow()
-                .iter()
-                .filter(|(key, _)| key.session == id)
-                .map(|(key, ask)| {
-                    (
-                        key.clone(),
-                        match ask {
-                            Ask::Permission(_) => Reply::Permission(Decision::Reject),
-                            Ask::Question(_) => Reply::Question(Answer::Dismissed {
-                                reason: Some("No one is here to answer in a group chat.".into()),
-                            }),
-                        },
-                    )
-                })
-                .collect();
-            for (key, answer) in pending {
-                // It may have been withdrawn as the turn ended.
-                if let Err(error) = runs.asks().reply(key, answer).await
-                    && error.kind() != io::ErrorKind::NotFound
-                {
-                    return Err(error);
-                }
-            }
-            Ok(())
-        })
     }
 
     fn stop_if_waiting<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
