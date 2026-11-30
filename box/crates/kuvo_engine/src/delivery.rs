@@ -2,6 +2,7 @@
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
+    collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -38,7 +39,8 @@ use tokio::{
 };
 
 use crate::{
-    Engine, LocalSessions, OwnedRequest, OwnerAction, OwnerMail, Submitter, disk, queue, sessions,
+    Engine, LocalSessions, OwnedRequest, OwnerAction, OwnerMail, Submitter, Unanswered, disk, queue,
+    sessions,
     typed::{self, Draft},
 };
 
@@ -177,6 +179,11 @@ struct Saved {
     /// How many times it was edited while it waited here.
     #[serde(default, skip_serializing_if = "is_zero")]
     revision: u32,
+    /// Handed to its conversation's computer once with no answer yet: it may be there. Only that
+    /// computer can say now, so it's that computer's to settle (the next try, which it takes once
+    /// by its operation), not here's to change or take back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    tried: bool,
 }
 
 fn is_zero(revision: &u32) -> bool {
@@ -341,7 +348,7 @@ pub(crate) struct Delivery {
     wake: mpsc::Sender<()>,
     changes: watch::Receiver<u64>,
     updates: watch::Sender<u64>,
-    handing_off: watch::Receiver<Option<String>>,
+    sending: Sending,
     _task: Arc<Task>,
 }
 
@@ -437,21 +444,22 @@ async fn finish(
     root: &Path,
     mut saved: Saved,
     op: Operation,
-) -> io::Result<bool> {
+) -> io::Result<Try> {
     let Some(id) = op.body["id"].as_str().map(str::to_owned) else {
-        return Ok(false);
+        return Ok(Try::NotTaken);
     };
     let result = if op.owner == "here" {
-        apply_delivery(engine, list, op).await
+        apply_delivery(engine, list, op, None).await.map_err(Unanswered::Refused)
     } else {
-        contact_owner(engine, op).await
+        contact_owner(engine, op, saved.at).await
     };
     let (status, response) = match result {
         Ok(response) => (StatusCode::OK, response),
-        Err(error) => {
+        Err(Unanswered::Lost(_)) => return Ok(Try::MaybeThere),
+        Err(Unanswered::Refused(error)) => {
             let response = error.reply();
             if response.status.is_server_error() {
-                return Ok(false);
+                return Ok(Try::NotTaken);
             }
             let status = response.status;
             let body = response
@@ -464,8 +472,11 @@ async fn finish(
             (status, body)
         }
     };
-    if response["ambiguous"] == true || crate::session_move::refused(status, &response) {
-        return Ok(false);
+    if response["ambiguous"] == true {
+        return Ok(Try::MaybeThere);
+    }
+    if crate::session_move::refused(status, &response) {
+        return Ok(Try::NotTaken);
     }
     saved.receipt.outcome =
         if status == StatusCode::OK && (!saved.draft || response["message"] == id) {
@@ -496,11 +507,21 @@ async fn finish(
         .await?
         .is_some_and(|current| !current.removed && current.queued().is_some())
     {
-        return Ok(true);
+        return Ok(Try::Settled);
     }
     disk::durable(file(root, "message-receipts", key), saved.clone()).await?;
     let _ = tokio::fs::remove_file(file(root, "outbox", key)).await;
-    Ok(true)
+    Ok(Try::Settled)
+}
+
+/// How one try of a message ended.
+enum Try {
+    /// It went, or was refused for good: its receipt says which.
+    Settled,
+    /// It isn't there: refused for now, or stopped here before any of it went.
+    NotTaken,
+    /// It went, and no answer came (or one that can't say): it may be there.
+    MaybeThere,
 }
 
 /// Whether its conversation here has the message, waiting in its queue or delivered. Unknown
@@ -519,6 +540,18 @@ fn checking() -> Refusal {
         StatusCode::CONFLICT,
         json!({ "message": "Kuvo is checking whether the conversation has it.", "busy": true }),
     )
+}
+
+/// Busy while the conversation's computer may have the message: only it can say, once it
+/// answers.
+fn awaiting(target: &Target) -> Refusal {
+    match target.name.as_deref().filter(|name| target.owner != "here" && !name.is_empty()) {
+        Some(name) => Refusal::json(
+            StatusCode::CONFLICT,
+            json!({ "message": format!("Waiting for {name} to answer before this can change."), "busy": true }),
+        ),
+        None => checking(),
+    }
 }
 
 /// The current authority can say an attempt cannot yet do anything. A changed
@@ -549,7 +582,8 @@ async fn retry_delivery(at: Option<Instant>) {
     }
 }
 
-async fn contact_owner(engine: &Engine, op: Operation) -> Result<Value, Refusal> {
+/// `saved_at`: when it was saved here, for its computer to keep where it waited.
+async fn contact_owner(engine: &Engine, op: Operation, saved_at: u64) -> Result<Value, Unanswered> {
     let unavailable = || {
         Refusal::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -560,7 +594,7 @@ async fn contact_owner(engine: &Engine, op: Operation) -> Result<Value, Refusal>
     let key = decode_exact(&op.owner).ok_or_else(unavailable)?;
     let scope = authority.scope(&op.record, None)?;
     if scope.held {
-        return Err(unavailable());
+        return Err(unavailable().into());
     }
     if scope.setup.as_deref() != Some(&op.setup)
         || scope
@@ -572,7 +606,8 @@ async fn contact_owner(engine: &Engine, op: Operation) -> Result<Value, Refusal>
         return Err(Refusal::new(
             StatusCode::CONFLICT,
             "The conversation’s owner changed.",
-        ));
+        )
+        .into());
     }
     // (One that needs the update first is waited for: it's said so in the receipt.)
     let owner_features = match &scope.owner {
@@ -585,7 +620,7 @@ async fn contact_owner(engine: &Engine, op: Operation) -> Result<Value, Refusal>
             .unwrap_or_default(),
     };
     if OwnerMail::of(&owner_features) == OwnerMail::Neither {
-        return Err(unavailable());
+        return Err(unavailable().into());
     }
     let awaiting_announcement = op.delivery && scope.owner.is_none();
     let request = OwnedRequest {
@@ -597,7 +632,7 @@ async fn contact_owner(engine: &Engine, op: Operation) -> Result<Value, Refusal>
             OwnerAction::Submit { draft: op.body }
         } else if op.delivery {
             OwnerAction::Deliver {
-                message: json!({"draft":op.body,"deliveryMode":op.delivery_mode}),
+                message: json!({"draft":op.body,"deliveryMode":op.delivery_mode,"savedAt":saved_at}),
             }
         } else {
             OwnerAction::Deliver {
@@ -606,16 +641,17 @@ async fn contact_owner(engine: &Engine, op: Operation) -> Result<Value, Refusal>
         },
     };
     let answer = authority
-        .request(key, request, Duration::from_secs(12))
+        .request(key, request, OWNER_WAIT)
         .await?;
-    let status = StatusCode::from_u16(answer.status).map_err(|_| unavailable())?;
+    // (An answer that can't be read can't say whether it took it.)
+    let status = StatusCode::from_u16(answer.status).map_err(|_| Unanswered::Lost(unavailable()))?;
     if awaiting_announcement && status == StatusCode::CONFLICT {
-        return Err(unavailable());
+        return Err(unavailable().into());
     }
     if status.is_success() {
         Ok(answer.body)
     } else {
-        Err(Refusal::json(status, answer.body))
+        Err(Refusal::json(status, answer.body).into())
     }
 }
 
@@ -677,6 +713,11 @@ pub(crate) async fn receive(
     }
     let delivery_mode =
         serde_json::from_value(message["deliveryMode"].clone()).map_err(|_| bad())?;
+    let from = typed::Waited {
+        computer: encode(&peer),
+        saved_at: message["savedAt"].as_u64(),
+        arrived_at: disk::now(),
+    };
     apply_delivery(
         engine,
         list,
@@ -692,14 +733,17 @@ pub(crate) async fn receive(
             submitter: request.submitter,
             delivery_mode,
         },
+        Some(from),
     )
     .await
 }
 
+/// `from`: the computer it waited on, for one sent from another.
 async fn apply_delivery(
     engine: &Engine,
     list: &LocalSessions,
     op: Operation,
+    from: Option<typed::Waited>,
 ) -> Result<Value, Refusal> {
     let caller = if let Some(authority) = &engine.ownership {
         let scope = authority.scope(&op.record, None)?;
@@ -749,104 +793,306 @@ async fn apply_delivery(
             delivery_mode: op.delivery_mode,
             submission: None,
             request: typed::DraftRequest::Durable,
+            from,
         },
     )
     .await
 }
 
+/// How long a try that couldn't be made, or wasn't answered, waits before the next.
+const AGAIN: Duration = Duration::from_secs(5);
+/// How long a try waits for its conversation's computer to answer.
+const OWNER_WAIT: Duration = Duration::from_secs(12);
+
+/// The messages being handed to their conversation (here, or on its computer) now, by their
+/// operation. Until that try is answered, the message is neither here's to change nor its
+/// conversation's yet: an edit of it waits for the answer.
+#[derive(Clone, Default)]
+struct Sending(Arc<(std::sync::Mutex<HashSet<String>>, tokio::sync::Notify)>);
+
+/// One message out, for as long as it lives.
+struct Out(Sending, String);
+
+impl Sending {
+    fn begin(&self, key: &str) -> Out {
+        self.0.0.lock().expect("sending").insert(key.to_owned());
+        Out(self.clone(), key.to_owned())
+    }
+
+    fn has(&self, key: &str) -> bool {
+        self.0.0.lock().expect("sending").contains(key)
+    }
+
+    /// Waits, at most `most`, for `key`'s try to end; whether it did.
+    async fn ended(&self, key: &str, most: Duration) -> bool {
+        let ended = async {
+            loop {
+                // (Heard from the moment it's made, though not waited on yet.)
+                let next = self.0.1.notified();
+                if !self.has(key) {
+                    return;
+                }
+                next.await;
+            }
+        };
+        tokio::select! {
+            () = ended => true,
+            () = timer_fires::sleep(Timer::DeliveryRecovery, most) => false,
+        }
+    }
+}
+
+impl Drop for Out {
+    fn drop(&mut self) {
+        self.0.0.0.lock().expect("sending").remove(&self.1);
+        self.0.0.1.notify_waiters();
+    }
+}
+
+/// Each conversation's lane, by its record: the messages it has to try, in order.
+#[derive(Default)]
+struct Board(HashMap<String, watch::Sender<Vec<String>>>);
+
+impl Board {
+    /// Hands each conversation in `each` its messages, waking its lane only if they changed;
+    /// `start` starts a lane for one that has none, or whose lane ended (failed). A conversation
+    /// with nothing waiting has its lane let go of.
+    fn hand(
+        &mut self,
+        each: HashMap<String, Vec<String>>,
+        mut start: impl FnMut(watch::Receiver<Vec<String>>),
+    ) {
+        self.0.retain(|record, _| each.contains_key(record));
+        for (record, keys) in each {
+            match self.0.get(&record).filter(|lane| !lane.is_closed()) {
+                Some(lane) => {
+                    lane.send_if_modified(|had| {
+                        let changed = *had != keys;
+                        if changed {
+                            *had = keys;
+                        }
+                        changed
+                    });
+                }
+                None => {
+                    let (lane, work) = watch::channel(keys);
+                    start(work);
+                    self.0.insert(record, lane);
+                }
+            }
+        }
+    }
+}
+
+/// What the outbox's lanes share.
+#[derive(Clone)]
+struct Lanes {
+    engine: Engine,
+    list: LocalSessions,
+    root: PathBuf,
+    sending: Sending,
+    updates: watch::Sender<u64>,
+    /// Whether this computer hears its setup's computers change: one away is waited for until it
+    /// does, rather than tried.
+    hears_owners: bool,
+    /// Told when the setup's computers changed (one may be back) or a lane is asked to look again:
+    /// a lane waiting to try again, or waiting for its computer, tries now.
+    reach: watch::Sender<u64>,
+    /// Told when where conversations are, this computer's conversations or its engine changed:
+    /// what a lane waiting for its computer (or its conversation held here) may wait on too. (Not
+    /// a lane that's only waiting to try again: its own tries can fire these.)
+    here: watch::Sender<u64>,
+}
+
+impl Lanes {
+    /// The outbox read as it changes, and each conversation's messages handed to that
+    /// conversation's own lane, in the order they were saved: one conversation (its computer
+    /// asleep, slow or away) never holds up another's.
+    async fn dispatch(mut self, mut nudge: mpsc::Receiver<()>) {
+        let hub = kuvo_os::watch::WatchHub::default();
+        let mut files = kuvo_os::watch::FileSet::new(hub.clone());
+        files.set_targets(Vec::new(), vec![(self.root.join("outbox"), false), (self.root.join("message-receipts"), false)]);
+        let run = self.engine.home.join("run");
+        let mut routing = kuvo_os::watch::FileSet::new(hub);
+        routing.set_targets(vec![run.join("link.json")], vec![(run.join("moves"), false), (run.join("moves/decisions"), false)]);
+        let mut owner = self.engine.ownership.as_ref().and_then(|authority| authority.changes());
+        self.hears_owners = owner.is_some();
+        let mut sessions = self.list.clone();
+        let mut states = self.engine.states();
+        // (Each lane's task ends with this one: a lane let go of ends once it's done.)
+        let mut running = tokio::task::JoinSet::new();
+        let mut lanes = Board::default();
+        let mut retry = None;
+        let mut read = true;
+        let bump = |updates: &watch::Sender<u64>| updates.send_modify(|change| *change = change.wrapping_add(1));
+        loop {
+            if read {
+                retry = None;
+                match pending_with_retry(&self.root).await {
+                    Ok((waiting, unreadable)) => {
+                        if unreadable {
+                            retry = Some(Instant::now() + AGAIN);
+                        }
+                        let mut each = HashMap::<String, Vec<String>>::new();
+                        for (_, op) in waiting {
+                            each.entry(op.record).or_default().push(op.operation);
+                        }
+                        lanes.hand(each, |work| {
+                            running.spawn(self.clone().lane(work));
+                        });
+                    }
+                    // A real unreadable durable outbox may recover later.
+                    Err(_) => retry = Some(Instant::now() + AGAIN),
+                }
+            }
+            // (Each lane waits on its own: its messages changing, its computer's reach, or its
+            // next try's time. The outbox's own writes change none of them, whatever else they
+            // fire.)
+            read = tokio::select! {
+                _ = retry_delivery(retry) => true,
+                _ = files.changed() => { bump(&self.updates); true }
+                _ = routing.changed() => { bump(&self.updates); bump(&self.here); false }
+                _ = next_owner_change(&mut owner) => { bump(&self.updates); bump(&self.reach); false }
+                received = nudge.recv() => if received.is_none() { break; } else { bump(&self.reach); true },
+                result = sessions.changed() => if !result { break; } else { bump(&self.here); false },
+                result = states.changed() => if result.is_err() { break; } else { bump(&self.here); false },
+                // A lane that failed: started again when the outbox is read next, a little later
+                // (not at once: it may fail the same way).
+                Some(ended) = running.join_next(), if !running.is_empty() => {
+                    if ended.is_err() {
+                        retry = Some(Instant::now() + AGAIN);
+                    }
+                    false
+                }
+            };
+        }
+    }
+
+    /// One conversation's lane: its messages tried one at a time, in order. One that can't go
+    /// now holds back those after it (they go in order), and is tried again a little later, or
+    /// as soon as what it waits for changes.
+    async fn lane(self, mut work: watch::Receiver<Vec<String>>) {
+        let (mut reach, mut here) = (self.reach.subscribe(), self.here.subscribe());
+        loop {
+            let keys = work.borrow_and_update().clone();
+            // (A change while it tries is heard after.)
+            reach.borrow_and_update();
+            here.borrow_and_update();
+            let (mut retry, mut waiting) = (None, false);
+            for key in keys {
+                match self.try_one(&key).await {
+                    Tried::Gone => {}
+                    Tried::Sent => self.updates.send_modify(|change| *change = change.wrapping_add(1)),
+                    Tried::Waiting => {
+                        waiting = true;
+                        break;
+                    }
+                    Tried::Again => {
+                        retry = Some(Instant::now() + AGAIN);
+                        break;
+                    }
+                }
+            }
+            tokio::select! {
+                changed = work.changed() => if changed.is_err() { return; },
+                changed = reach.changed(), if waiting || retry.is_some() => if changed.is_err() { return; },
+                changed = here.changed(), if waiting => if changed.is_err() { return; },
+                () = retry_delivery(retry) => {}
+            }
+        }
+    }
+
+    async fn try_one(&self, key: &str) -> Tried {
+        let (saved, op, first, _out) = {
+            let _writer = self.engine.decision_writer.acquire().await.expect("the decision writer stays open");
+            let (saved, op) = match lookup(&self.root, key).await {
+                Ok(Some(saved)) => match saved.queued().cloned() {
+                    Some(op) => (saved, op),
+                    None => return Tried::Gone,
+                },
+                Ok(None) => return Tried::Gone,
+                Err(_) => return Tried::Again,
+            };
+            if self.hears_owners && waiting_for_owner(&self.engine, &op) {
+                return Tried::Waiting;
+            }
+            // (Still out from a lane let go of while its outbox couldn't be read.)
+            if self.sending.has(key) {
+                return Tried::Again;
+            }
+            // (Kept as tried before it goes: a try cut short by a restart may have reached it too.)
+            let first = op.owner != "here" && !saved.tried;
+            let mut saved = saved;
+            if first {
+                saved.tried = true;
+                if disk::durable(file(&self.root, "outbox", key), saved.clone()).await.is_err() {
+                    return Tried::Again;
+                }
+            }
+            // (Marked out while the writer is held: an edit sees it out, or done.)
+            let out = self.sending.begin(key);
+            (saved, op, first, out)
+        };
+        match finish(&self.engine, &self.list, &self.root, saved, op).await {
+            Ok(Try::Settled) => Tried::Sent,
+            // (Known not there: it's here's again, to change or take back.)
+            Ok(Try::NotTaken) if first => {
+                self.untried(key).await;
+                Tried::Again
+            }
+            _ => Tried::Again,
+        }
+    }
+
+    /// A message whose only try didn't reach its computer, no longer taken as maybe there.
+    async fn untried(&self, key: &str) {
+        let _writer = self.engine.decision_writer.acquire().await.expect("the decision writer stays open");
+        if let Ok(Some(mut saved)) = lookup(&self.root, key).await
+            && saved.queued().is_some()
+            && saved.tried
+        {
+            saved.tried = false;
+            let _ = disk::durable(file(&self.root, "outbox", key), saved).await;
+        }
+    }
+}
+
+/// How one try of a message went.
+enum Tried {
+    /// It went (or was refused for good): its receipt says how.
+    Sent,
+    /// It isn't waiting any more (taken back, or settled meanwhile).
+    Gone,
+    /// Its conversation's computer is away: tried as soon as that changes.
+    Waiting,
+    /// It couldn't go now (no answer, or its record couldn't be read): tried again soon.
+    Again,
+}
+
 impl Delivery {
     fn start(engine: Engine, list: LocalSessions, name: String) -> Self {
         let store = engine.home.join("run/owned-data");
-        let root = store.clone();
-        let (wake, mut nudge) = mpsc::channel::<()>(1);
+        let (wake, nudge) = mpsc::channel::<()>(1);
         let (updates, changes) = watch::channel(0u64);
-        let worker_updates = updates.clone();
-        let (active, handing_off) = watch::channel(None);
-        let task = tokio::spawn(async move {
-            let hub = kuvo_os::watch::WatchHub::default();
-            let mut files = kuvo_os::watch::FileSet::new(hub.clone());
-            files.set_targets(Vec::new(), vec![(root.join("outbox"), false), (root.join("message-receipts"), false)]);
-            let run = engine.home.join("run");
-            let mut routing = kuvo_os::watch::FileSet::new(hub);
-            routing.set_targets(vec![run.join("link.json")], vec![(run.join("moves"), false), (run.join("moves/decisions"), false)]);
-            let mut owner = engine.ownership.as_ref().and_then(|authority| authority.changes());
-            let mut sessions = list.clone();
-            let mut states = engine.states();
-            let mut queued = true;
-            let mut retry = None;
-            let mut changed = true;
-            loop {
-                if changed {
-                    retry = None;
-                    match pending_with_retry(&root).await {
-                        Ok((waiting, unreadable)) => {
-                            queued = unreadable || !waiting.is_empty();
-                            if unreadable { retry = Some(Instant::now() + Duration::from_secs(5)); }
-                            let mut deferred = std::collections::BTreeSet::new();
-                            for (_, candidate) in waiting {
-                                if deferred.contains(&candidate.record) { continue; }
-                                if owner.is_some() && waiting_for_owner(&engine, &candidate) {
-                                    deferred.insert(candidate.record);
-                                    continue;
-                                }
-                                let current = {
-                                    let _writer = engine.decision_writer.acquire().await.expect("the decision writer stays open");
-                                    match lookup(&root, &candidate.operation).await {
-                                        Ok(Some(saved)) => saved.queued().cloned().map(|op| {
-                                            active.send_replace(Some(op.operation.clone()));
-                                            (saved, op)
-                                        }),
-                                        Ok(None) => None,
-                                        Err(_) => {
-                                            deferred.insert(candidate.record.clone());
-                                            retry = Some(Instant::now() + Duration::from_secs(5));
-                                            None
-                                        }
-                                    }
-                                };
-                                let Some((saved, op)) = current else { continue; };
-                                let result = finish(&engine, &list, &root, saved, op).await;
-                                active.send_replace(None);
-                                match result {
-                                    Ok(true) => worker_updates.send_modify(|change| *change = change.wrapping_add(1)),
-                                    _ => {
-                                        deferred.insert(candidate.record);
-                                        retry = Some(Instant::now() + Duration::from_secs(5));
-                                    }
-                                }
-                            }
-                        }
-                        Err(_) => {
-                            // A real unreadable durable outbox may recover later.
-                            queued = true;
-                            retry = Some(Instant::now() + Duration::from_secs(5));
-                        }
-                    }
-                }
-                changed = tokio::select! {
-                    _ = retry_delivery(retry) => true,
-                    _ = files.changed() => {
-                        worker_updates.send_modify(|change| *change = change.wrapping_add(1)); true
-                    }
-                    _ = routing.changed() => {
-                        worker_updates.send_modify(|change| *change = change.wrapping_add(1)); queued
-                    }
-                    _ = next_owner_change(&mut owner) => {
-                        worker_updates.send_modify(|change| *change = change.wrapping_add(1)); queued
-                    }
-                    received = nudge.recv() => if received.is_none() { break; } else { true },
-                    result = sessions.changed() => if !result { break; } else { queued },
-                    result = states.changed() => if result.is_err() { break; } else { queued },
-                };
-            }
-        });
+        let sending = Sending::default();
+        let lanes = Lanes {
+            hears_owners: false,
+            reach: watch::channel(0).0,
+            here: watch::channel(0).0,
+            engine,
+            list,
+            root: store.clone(),
+            sending: sending.clone(),
+            updates: updates.clone(),
+        };
+        let task = tokio::spawn(lanes.dispatch(nudge));
         Self {
             store,
             name,
             wake,
             changes,
             updates,
-            handing_off,
+            sending,
             _task: Arc::new(Task(task)),
         }
     }
@@ -964,6 +1210,7 @@ impl Delivery {
             removal_token: None,
             removed_delivery: None,
             revision: 0,
+            tried: false,
         };
         disk::durable(file(&self.store, "outbox", &key), saved.clone())
             .await
@@ -990,11 +1237,20 @@ impl Delivery {
         let id = call.param("message").ok_or_else(missing)?;
         let key = operation(&target.setup, &session, id);
         let token = crate::query(&call.request.path, "receipt");
-        let _writer = engine
-            .decision_writer
-            .acquire()
-            .await
-            .expect("the decision writer stays open");
+        // Out to its conversation now, here or on its computer: what it becomes is that try's to
+        // say (it arrived, and its conversation's queue has it; or it waits here still), so a
+        // change waits for its answer, and goes to whichever has it. (Opening it changes
+        // nothing: its words are read as they are.)
+        let _writer = loop {
+            let writer = engine.decision_writer.acquire().await.expect("the decision writer stays open");
+            if matches!(edit, Edit::Open) || !self.sending.has(&key) {
+                break writer;
+            }
+            drop(writer);
+            if !self.sending.ended(&key, OWNER_WAIT + AGAIN).await {
+                return Err(awaiting(&target));
+            }
+        };
         let mut saved = lookup(&self.store, &key)
             .await
             .map_err(store_error)?
@@ -1020,11 +1276,9 @@ impl Delivery {
         if saved.removed || saved.queued_delivery.is_none() {
             return Err(missing());
         }
-        if target.owner == "here" && self.handing_off.borrow().as_deref() == Some(&key) {
-            return Err(Refusal::new(
-                StatusCode::CONFLICT,
-                "The message is being handed to the agent.",
-            ));
+        // Tried on its computer without an answer: it may be there, and its next try settles it.
+        if saved.tried && !matches!(edit, Edit::Open) {
+            return Err(awaiting(&target));
         }
         // One its conversation here has already is that conversation's: this record is settled
         // (it arrived), and what's asked goes to its queue (the client takes a 404 there).
@@ -1668,10 +1922,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
             let mut reach = (target.owner != "here").then(|| here.ownership.as_ref().and_then(|authority| authority.changes())).flatten();
             let mut queue_changes = here.queues.changes();
             let mut states = here.states();
-            let mut queue_files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
-            let run = here.home.join("run");
-            queue_files.set_targets(vec![run.join("queues.json"), run.join("fleet-engine-hold.json"),
-                here.home.join("wakes/timezone"), here.home.join("box/time-zone.json")], vec![(run.join("waiting"), false)]);
+            let mut queue_files = queue::follow_files(&here.home);
             // Another computer's conversation: its own queue too, while this follow lasts.
             let following = call.cancel.child_token();
             let mut owner = (target.owner != "here").then(|| owner_queue::follow(call.dispatcher(), call.request.caller.clone(), &target.owner, &session, following.clone()));
