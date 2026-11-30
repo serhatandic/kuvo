@@ -1806,8 +1806,8 @@ fn a_command_taken_back_to_edit_comes_back_as_its_box_says(cx: &mut TestAppConte
 }
 
 /// Runs the window until `done`, waiting (on no clock) for what the follows' own threads hand on:
-/// each time it's still not done, until the conversation is told something again.
-fn until(cx: &mut VisualTestContext, view: &Entity<kuvo::conversation::ConversationView>, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+/// each time it's still not done, until `view` is told something again.
+fn until<T: 'static>(cx: &mut VisualTestContext, view: &Entity<T>, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
     use futures::StreamExt as _;
     cx.executor().allow_parking();
     let mut told = cx.notifications(view);
@@ -1832,6 +1832,10 @@ fn until(cx: &mut VisualTestContext, view: &Entity<kuvo::conversation::Conversat
 
 #[gpui::test]
 fn followed_live_an_ask_takes_the_keyboard_as_it_comes_and_the_queue_shows_as_it_changes(cx: &mut TestAppContext) {
+    // The follows run on threads of their own from the moment the window opens: what they hand on
+    // is let in from then, not only from the first wait (#5217: a follow that handed something on
+    // before it failed the run as not deterministic, about one run in four).
+    cx.executor().allow_parking();
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
@@ -1846,12 +1850,8 @@ fn followed_live_an_ask_takes_the_keyboard_as_it_comes_and_the_queue_shows_as_it
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.simulate_resize(size(px(1200.), px(800.)));
     workspace.update_in(cx, |workspace, window, cx| workspace.open_session("ses_limits", window, cx));
-    // (Opened once its box says where it runs, read on a thread of its own.)
-    for _ in 0..400 {
-        cx.run_until_parked();
-        if workspace.read_with(cx, |workspace, _| workspace.conversation().is_some()) { break; }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    // (Opened once its box says where it runs.)
+    until(cx, &workspace, |cx| workspace.read_with(cx, |workspace, _| workspace.conversation().is_some()));
     let view = workspace.read_with(cx, |workspace, _| workspace.conversation().expect("its conversation, once its place is read").clone());
     let card = view.read_with(cx, |view, _| view.asks().clone());
     let field = view.read_with(cx, |view, cx| view.composer().read(cx).field().clone());
