@@ -536,6 +536,9 @@ pub enum TurnEvent {
     PlanLimit(PlanLimitReading),
     RanOn(String),
     Notice(String),
+    /// Its model didn't answer, and its agent tries again: what it failed with, in the engine's
+    /// words (`{type, message, limit?}`).
+    Retrying(Value),
     CompactionStarted,
     CompactionEnded {
         succeeded: bool,
