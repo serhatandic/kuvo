@@ -76,5 +76,32 @@ export async function relayDesktop(t, relay, computer, ask, secret, session, nam
       }
     }
   };
-  return { key, pairing: paired.json.pairing, ask: request, refusedSocket: (route) => request("GET", route, undefined, { upgrade: "websocket" }, true), post: (route, body, headers) => request("POST", route, body, headers) };
+  /** A socket through the relay (PROTOCOL.md, "Sockets"): its status (and words, where it's refused),
+   * each message as it comes (`{ text }`, `{ binary }`, or `{ end: true }`), what's sent on it, and its
+   * close. One socket at a time, with nothing else asked meanwhile. */
+  const socket = async (route, headers = {}) => {
+    const id = ++requestId;
+    for (const part of wire.pieces({ t: "req", id, m: "GET", p: route, h: { ...headers, upgrade: "websocket" } }, Buffer.alloc(0), true)) {
+      send(wire.Frame.transport, transport.seal(part));
+    }
+    const message = async () => {
+      for (;;) {
+        const said = wire.decodeMessage(transport.open(await receive(wire.Frame.transport)));
+        // (What an earlier socket sent before it heard it was closed is passed over.)
+        if (said.head.id === id) return said;
+      }
+    };
+    const opened = await message();
+    return {
+      status: opened.head.s, text: opened.body.toString(),
+      async next() {
+        const said = await message();
+        if (said.head.end === true) return { end: true };
+        return said.head.h?.type === "binary" ? { binary: said.body } : { text: said.body.toString() };
+      },
+      send: (text) => send(wire.Frame.transport, transport.seal(wire.encodeMessage({ t: "data", id }, Buffer.from(text)))),
+      close: () => send(wire.Frame.transport, transport.seal(wire.encodeMessage({ t: "cancel", id }))),
+    };
+  };
+  return { key, pairing: paired.json.pairing, ask: request, socket, refusedSocket: (route) => request("GET", route, undefined, { upgrade: "websocket" }, true), post: (route, body, headers) => request("POST", route, body, headers) };
 }

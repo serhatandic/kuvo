@@ -1,12 +1,18 @@
-//! Authenticated relay sessions use the same dispatcher as HTTP and addressed SSH.
+//! Authenticated relay sessions use the same dispatcher as HTTP and addressed SSH: requests, and
+//! sockets (PROTOCOL.md, "Sockets") opened through the dispatcher's one socket entry, as the box's
+//! own server opens them, so every socket route reaches this computer from your others.
 
 use std::collections::HashMap;
+use std::future::Future;
 
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use http_body_util::BodyExt;
-use kuvo_server::{Caller, DispatchRequest, Dispatcher, Pairing, Transport, ssh::Pairings};
+use kuvo_server::socket::{Message as Ws, Socket};
+use kuvo_server::{Caller, DispatchRequest, Dispatcher, Pairing, Reply, Transport, ssh::Pairings};
+use kuvo_wire::frames;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -43,6 +49,18 @@ struct Session {
 enum Request {
     Reading(Box<Pending>),
     Running(CancellationToken),
+    /// A socket: what the client sends on it goes to the task that owns it. Dropped (the client
+    /// closed or cancelled it), the task closes the socket.
+    Socket(mpsc::UnboundedSender<Ws>, CancellationToken),
+}
+
+impl Request {
+    fn ended(&self) -> bool {
+        match self {
+            Request::Reading(_) => false,
+            Request::Running(cancel) | Request::Socket(_, cancel) => cancel.is_cancelled(),
+        }
+    }
 }
 
 struct Pending {
@@ -70,9 +88,27 @@ enum Input {
         end: Option<bool>,
     },
     Data {
+        #[serde(rename = "h", default)]
+        headers: HashMap<String, String>,
         end: Option<bool>,
     },
     Cancel,
+}
+
+/// Whether a request asks for a socket (`upgrade: websocket`).
+fn upgrades(headers: &HeaderMap) -> bool {
+    headers
+        .get(http::header::UPGRADE)
+        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"websocket"))
+}
+
+/// A socket's message, as a `data` message carries it: binary where its head says so.
+fn socket_message(headers: &HashMap<String, String>, body: Vec<u8>) -> Ws {
+    if headers.get("type").is_some_and(|kind| kind == "binary") {
+        Ws::Binary(body.into())
+    } else {
+        Ws::Text(String::from_utf8_lossy(&body).into_owned().into())
+    }
 }
 
 fn get() -> String {
@@ -140,14 +176,12 @@ impl Routes {
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
-        session.requests.retain(|_, request| match request {
-            Request::Running(cancel) => !cancel.is_cancelled(),
-            Request::Reading(_) => true,
-        });
+        session.requests.retain(|_, request| !request.ended());
         let Ok(head) = serde_json::from_value::<Head>(message.head) else {
             return;
         };
         if matches!(head.request, Input::Cancel) {
+            // (A socket's sender goes with it: its task closes it.)
             if let Some(Request::Running(cancel)) = session.requests.remove(&head.id) {
                 cancel.cancel();
             }
@@ -177,6 +211,7 @@ impl Routes {
                     };
                     map.append(name, value);
                 }
+                let socket = upgrades(&map);
                 let request = DispatchRequest {
                     method,
                     path,
@@ -187,6 +222,29 @@ impl Routes {
                         pairing: session.grant.clone(),
                     },
                 };
+                if socket {
+                    // (Its body, which a socket's request never has, is refused with it.)
+                    let request = DispatchRequest {
+                        body: message.body.into(),
+                        ..request
+                    };
+                    let (typed, from_client) = mpsc::unbounded_channel();
+                    let cancel = session.cancel.child_token();
+                    let opened = open(
+                        id,
+                        head.id,
+                        request,
+                        dispatcher.clone(),
+                        relay.clone(),
+                        cancel.clone(),
+                        from_client,
+                    );
+                    spawn(&mut self.jobs, cancel.clone(), opened);
+                    session
+                        .requests
+                        .insert(head.id, Request::Socket(typed, cancel));
+                    return;
+                }
                 if end == Some(false) {
                     session.requests.insert(
                         head.id,
@@ -202,7 +260,16 @@ impl Routes {
                     ..request
                 }
             }
-            Input::Data { end } => {
+            Input::Data { headers, end } => {
+                if let Some(Request::Socket(typed, _)) = session.requests.get(&head.id) {
+                    if !message.body.is_empty() {
+                        let _ = typed.send(socket_message(&headers, message.body));
+                    }
+                    if end == Some(true) {
+                        session.requests.remove(&head.id);
+                    }
+                    return;
+                }
                 if !matches!(session.requests.get(&head.id), Some(Request::Reading(_))) {
                     return;
                 }
@@ -225,16 +292,15 @@ impl Routes {
             Input::Cancel => unreachable!(),
         };
         let cancel = session.cancel.child_token();
-        let dispatcher = dispatcher.clone();
-        let relay = relay.clone();
-        let stop = cancel.clone();
-        self.jobs.spawn(async move {
-            let _guard = stop.clone().drop_guard();
-            tokio::select! {
-                _ = run(id, head.id, request, dispatcher, relay, stop.clone()) => {}
-                _ = stop.cancelled() => {}
-            }
-        });
+        let running = run(
+            id,
+            head.id,
+            request,
+            dispatcher.clone(),
+            relay.clone(),
+            cancel.clone(),
+        );
+        spawn(&mut self.jobs, cancel.clone(), running);
         session.requests.insert(head.id, Request::Running(cancel));
     }
 
@@ -246,6 +312,21 @@ impl Routes {
     }
 }
 
+/// Runs `job` until it ends or `cancel` is, which it marks once it's over.
+fn spawn(
+    jobs: &mut JoinSet<()>,
+    cancel: CancellationToken,
+    job: impl Future<Output = ()> + Send + 'static,
+) {
+    jobs.spawn(async move {
+        let _guard = cancel.clone().drop_guard();
+        tokio::select! {
+            () = job => {}
+            () = cancel.cancelled() => {}
+        }
+    });
+}
+
 async fn run(
     id: Id,
     request_id: u64,
@@ -254,19 +335,123 @@ async fn run(
     relay: relay::Sender,
     cancel: CancellationToken,
 ) {
-    let mut reply = dispatcher.dispatch(request, cancel).await;
+    answer(
+        id,
+        request_id,
+        dispatcher.dispatch(request, cancel).await,
+        &relay,
+    )
+    .await;
+}
+
+/// A socket on a relay session: answered `101` once it's open (another status, with why, and its
+/// end if it won't), then each `data` message is one message on it, both ways, until either side
+/// ends it: the client by `data` `end` or `cancel` (nothing's said back), the box by its end.
+async fn open(
+    id: Id,
+    request_id: u64,
+    request: DispatchRequest,
+    dispatcher: Dispatcher,
+    relay: relay::Sender,
+    cancel: CancellationToken,
+    mut from_client: mpsc::UnboundedReceiver<Ws>,
+) {
+    let Socket {
+        send: to_box,
+        receive: mut from_box,
+    } = match dispatcher.open_socket(request, cancel).await {
+        Ok(socket) => socket,
+        Err(refusal) => return answer(id, request_id, refusal.reply(), &relay).await,
+    };
+    if send(
+        &relay,
+        id,
+        json!({"t":"res","id":request_id,"s":101}),
+        vec![],
+    )
+    .await
+    .is_err()
+    {
+        return;
+    }
+    let client = async {
+        while let Some(message) = from_client.recv().await {
+            if to_box.send(message).await.is_err() {
+                // The box's side went: it's ended.
+                return false;
+            }
+        }
+        let _ = to_box.send(Ws::Close(None)).await;
+        true
+    };
+    let boxed = async {
+        while let Some(message) = from_box.recv().await {
+            let sent = match message {
+                Ws::Text(text) => {
+                    let mut sent = Ok(());
+                    for piece in text.as_bytes().chunks(CHUNK) {
+                        sent = send(
+                            &relay,
+                            id,
+                            json!({"t":"data","id":request_id}),
+                            piece.to_vec(),
+                        )
+                        .await;
+                        if sent.is_err() {
+                            break;
+                        }
+                    }
+                    sent
+                }
+                Ws::Binary(bytes) => {
+                    // One too long for a relay message whole doesn't go (the browser's view makes its
+                    // pictures fit for a viewer over the relay).
+                    let head = json!({"t":"data","id":request_id,"h":{"type":"binary"}});
+                    if bytes.len() + frames::sorted_json(&head).len() + 2 > frames::MAX_MESSAGE {
+                        continue;
+                    }
+                    send(&relay, id, head, bytes.to_vec()).await
+                }
+                Ws::Close(_) => break,
+                _ => continue,
+            };
+            if sent.is_err() {
+                // The session went: there's no one to tell.
+                return false;
+            }
+        }
+        true
+    };
+    let tell = tokio::select! {
+        // Closed by the client, nothing's said back; the box's side gone, the client is told.
+        closed_here = client => !closed_here,
+        told = boxed => told,
+    };
+    if tell {
+        let _ = send(
+            &relay,
+            id,
+            json!({"t":"data","id":request_id,"end":true}),
+            vec![],
+        )
+        .await;
+    }
+}
+
+/// Sends `reply` as the answer to request `request_id`: its head with its first piece, then the rest.
+async fn answer(id: Id, request_id: u64, mut reply: Reply, relay: &relay::Sender) {
     let headers: HashMap<_, _> = reply
         .headers
         .iter()
         .filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?)))
         .collect();
     let head = json!({"t":"res","id":request_id,"s":reply.status.as_u16(),"h":headers});
-    if send(&relay, id, head, vec![]).await.is_err() {
+    if send(relay, id, head, vec![]).await.is_err() {
         return;
     }
     while let Some(frame) = reply.body.frame().await {
         let Ok(frame) = frame else {
-            let _ = send(&relay, id, json!({"t":"cancel","id":request_id}), vec![]).await;
+            let _ = send(relay, id, json!({"t":"cancel","id":request_id}), vec![]).await;
             return;
         };
         let Ok(data) = frame.into_data() else {
@@ -274,7 +459,7 @@ async fn run(
         };
         for chunk in data.chunks(CHUNK) {
             if send(
-                &relay,
+                relay,
                 id,
                 json!({"t":"data","id":request_id}),
                 chunk.to_vec(),
@@ -287,7 +472,7 @@ async fn run(
         }
     }
     let _ = send(
-        &relay,
+        relay,
         id,
         json!({"t":"data","id":request_id,"end":true}),
         vec![],
