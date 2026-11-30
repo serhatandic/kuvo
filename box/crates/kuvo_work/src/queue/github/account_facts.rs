@@ -18,7 +18,7 @@ const AGENT_SERVICES: &[&str] = &["claude", "codex", "grok", "cursor", "antigrav
 /// What each listed account is to Accounts, with its facts: `(account, facts)`, in their order.
 /// `agents`: the coding agents' accounts. `computer`: this box's computer, as named in a sentence.
 pub fn describe(listed: &[Value], agents: bool, computer: &str) -> Vec<(Value, Value)> {
-    listed
+    let mut described: Vec<(Value, Value)> = listed
         .iter()
         .filter(|account| account["id"].is_string())
         .map(|account| {
@@ -40,7 +40,19 @@ pub fn describe(listed: &[Value], agents: bool, computer: &str) -> Vec<(Value, V
             }
             (account.clone(), Value::Object(facts))
         })
-        .collect()
+        .collect();
+    if agents {
+        // A coding agent's other accounts right under its first, its agents in their order.
+        let first = |facts: &Value, described: &[(Value, Value)]| {
+            let service = &facts["service"];
+            described.iter().position(|(_, each)| !service.is_null() && each["service"] == *service)
+        };
+        let order: Vec<Option<usize>> = described.iter().map(|(_, facts)| first(facts, &described)).collect();
+        let mut indexed: Vec<(usize, (Value, Value))> = described.into_iter().enumerate().collect();
+        indexed.sort_by_key(|(at, _)| order[*at].unwrap_or(*at));
+        described = indexed.into_iter().map(|(_, each)| each).collect();
+    }
+    described
 }
 
 /// Plans whose current sign-in needs attention during first run. Reuse the same account
@@ -423,6 +435,18 @@ mod tests {
 
     fn vectors() -> Value {
         serde_json::from_str(include_str!("../../../../../../protocol/vectors/sign-in.json")).unwrap()
+    }
+
+    #[test]
+    fn a_coding_agents_second_account_is_right_under_its_first() {
+        let listed = [
+            json!({"id": "claude-code", "name": "Claude Code"}),
+            json!({"id": "codex-cli", "name": "Codex"}),
+            json!({"id": "antigravity", "name": "Antigravity"}),
+            json!({"id": "claude-code@w0rk", "name": "Claude Code"}),
+        ];
+        let ids: Vec<_> = describe(&listed, true, "lokum").into_iter().map(|(account, _)| account["id"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(ids, ["claude-code", "claude-code@w0rk", "codex-cli", "antigravity"]);
     }
 
     #[test]

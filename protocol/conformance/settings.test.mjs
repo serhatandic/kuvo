@@ -96,8 +96,8 @@ test("your instructions changed on a member are the setup's: the main computer k
   const member = lab.connect(await lab.start().ready());
   const shown = await until(async () => {
     const page = await member("GET", "kuvo/settings/instructions");
-    return page.status === 200 && /all your computers/.test(page.json.groups[0].note) && page.json;
-  }, "The member doesn't say they're for all your computers.", 30000);
+    return page.status === 200 && !/this computer/.test(page.json.groups[0].note) && page.json;
+  }, "The member says they're for itself alone, not the setup's.", 30000);
   const at = row(shown, "instructions");
   const saved = await member("PATCH", "kuvo/settings/instructions", { row: at.id, was: at.revision, value: "Use pnpm, never npm." });
   assert.equal(saved.status, 200, saved.text);
@@ -106,6 +106,80 @@ test("your instructions changed on a member are the setup's: the main computer k
   await until(() => kept(studio.home) === "Use pnpm, never npm.", "The main computer didn't keep them.", 30000);
   const there = await main("GET", "kuvo/settings/instructions");
   assert.equal(row(there.json, "instructions").value, "Use pnpm, never npm.");
+});
+
+// Two computers joined as a real setup, each in its own temp home: Studio (the main) and Lab. The
+// app reads a computer's pages, its servers and its news from that computer itself.
+async function joined(t, options) {
+  const { computer, leases } = await bench(t, options);
+  const studio = await computer("Studio");
+  const lab = await computer("Lab");
+  const main = studio.connect(await studio.start().ready());
+  const setup = await main("GET", "kuvo/setup");
+  const invite = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
+  const done = await lab.join(invite.json.code);
+  assert.equal(done.code, 0, done.log);
+  const member = lab.connect(await lab.start().ready());
+  await until(async () => ((await member("GET", "kuvo/setup")).json.computers ?? []).length === 2, "Lab never joined Studio's setup.", 30000);
+  return { studio, lab, main, member };
+}
+
+test("another computer's Permissions, Agents and Accounts are its own: what's changed there stays there", { timeout: 120000, skip: !rust && "The Rust box's pages." }, async t => {
+  const { studio, lab, main, member } = await joined(t);
+  write(path.join(lab.home, "box/opencode.json"), JSON.stringify({ agents: { Reviewer: { description: "Reviews changes on Lab.", mode: "subagent" } } }));
+  // Permissions: the mode Lab's new sessions start in, picked on Lab's page.
+  const mode = row((await member("GET", "kuvo/settings/permissions")).json, "default-mode");
+  const picked = await member("PATCH", "kuvo/settings/permissions", { row: mode.id, was: mode.revision, value: "acceptEdits" });
+  assert.equal(picked.status, 200, picked.text);
+  assert.equal((await member("GET", "kuvo/approval")).json.default, "acceptEdits");
+  assert.equal(row((await main("GET", "kuvo/settings/permissions")).json, "default-mode").value, "askFirst", "Studio's own stays");
+  assert.equal((await main("GET", "kuvo/approval")).json.default, "askFirst");
+  // Agents: Lab's own agents on Lab's page alone.
+  const agents = await until(async () => { const page = await member("GET", "kuvo/settings/agents"); return page.status === 200 && JSON.stringify(page.json).includes("Reviews changes on Lab.") && page.json; }, "Lab's page never listed its agent.", 30000);
+  assert.ok(agents);
+  const there = await main("GET", "kuvo/settings/agents");
+  assert.equal(there.status, 200, there.text);
+  assert.ok(!JSON.stringify(there.json).includes("Reviews changes on Lab."), "Studio's page lists Studio's agents");
+  // Accounts: each computer answers its own catalog.
+  for (const ask of [member, main]) {
+    const catalog = await ask("GET", "kuvo/accounts/catalog");
+    assert.equal(catalog.status, 200, catalog.text);
+    assert.ok(Array.isArray(catalog.json.agents) && Array.isArray(catalog.json.engine), catalog.text);
+  }
+  assert.ok(existsSync(path.join(studio.home, "box")) && existsSync(path.join(lab.home, "box")));
+});
+
+test("Your Servers are each computer's own: one added on another computer is there, not here", { timeout: 120000, skip: !rust && "The Rust box's page." }, async t => {
+  const { studio, lab, main, member } = await joined(t);
+  for (const each of [studio, lab]) write(path.join(each.home, "box/opencode.json"), "{}");
+  const list = row((await member("GET", "kuvo/settings/mcp")).json, "servers");
+  const values = { name: "lab-files", runs: "remote", url: "mcp.example.test/mcp", oauth: false, headers: [], codemode: false };
+  const added = await member("POST", "kuvo/settings/mcp/servers/add", { was: list.add.form.revision, values });
+  assert.equal(added.status, 200, added.text);
+  assert.ok(row(added.json, "servers").items.some(i => i.id === "server-lab-files"));
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(path.join(lab.home, "box/opencode.json"), "utf8")).mcp.servers), ["lab-files"]);
+  const here = await main("GET", "kuvo/settings/mcp");
+  assert.equal(here.status, 200, here.text);
+  assert.ok(!row(here.json, "servers").items.some(i => i.id === "server-lab-files"), "Studio's servers are Studio's");
+  assert.equal(JSON.parse(readFileSync(path.join(studio.home, "box/opencode.json"), "utf8")).mcp, undefined);
+});
+
+test("news on another computer is told by that computer, for the bell: once, and not by this one", { timeout: 120000, skip: !rust && "The Rust box's coding agents." }, async t => {
+  const { lab, main, member } = await joined(t, { agents: true });
+  const session = "ses_labNews";
+  lab.agents.seed(session, { directory: lab.home });
+  lab.agents.script("Fix the test", [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Fixed the flaky test." } } }]);
+  const app = { "x-kuvo-from": "app" };
+  assert.equal((await member("GET", "kuvo/notices", undefined, app)).status, 200);
+  const sent = await member("POST", `kuvo/sessions/${session}/send`, { id: "msg_labNews", words: "Fix the test", delivery: "steer" }, app);
+  assert.equal(sent.status, 200, sent.text);
+  const told = await until(async () => (await member("GET", "kuvo/notices", undefined, app)).json.notices?.find(n => n.notice.data?.session === session), "Lab never told its news.", 30000, 200);
+  assert.equal(told.notice.category, "finished");
+  const here = await main("GET", "kuvo/notices", undefined, app);
+  assert.equal(here.status, 200, here.text);
+  assert.ok(!here.json.notices.some(n => n.notice.data?.session === session), "Studio tells only its own news");
 });
 
 test("the analytics switch turned off on a member is off for the setup: the main computer keeps it", { timeout: 90000, skip: !rust && "The Rust box keeps it for the setup." }, async t => {
@@ -133,32 +207,34 @@ test("the analytics switch turned off on a member is off for the setup: the main
   assert.equal((await main("GET", "kuvo/analytics")).json.setupWide, true);
 });
 
-test("new sessions: the agent and thinking level kept here, and the mode they start in kept with the approvals", { skip: !rust && "The Rust box keeps them." }, async t => {
+test("new sessions: the agent and thinking level kept here, and the mode they start in picked on Permissions and kept with the approvals", { skip: !rust && "The Rust box keeps them." }, async t => {
   const { computer } = await bench(t);
   const box = await computer("NewSessions");
   const ask = box.connect(await box.start().ready());
   const shown = await ask("GET", "kuvo/settings/new-sessions");
   assert.equal(shown.status, 200, shown.text);
-  assert.deepEqual(["agent", "thinking", "mode"].map(id => row(shown.json, id).value), ["automatic", "automatic", "askFirst"]);
-  assert.ok(!row(shown.json, "mode").choices.some(choice => choice.id === "fullAccess"), "Full Access isn't offered before it's confirmed here.");
-  const pick = async (id, value) => {
-    const page = await ask("GET", "kuvo/settings/new-sessions");
-    return ask("PATCH", "kuvo/settings/new-sessions", { row: id, was: row(page.json, id).revision, value });
+  assert.deepEqual(["agent", "thinking"].map(id => row(shown.json, id).value), ["automatic", "automatic"]);
+  assert.ok(!shown.json.groups.flatMap(g => g.rows).some(r => r.id === "mode"), "The mode is picked on Permissions.");
+  const permissions = (await ask("GET", "kuvo/settings/permissions")).json;
+  assert.ok(!row(permissions, "default-mode").choices.some(choice => choice.id === "fullAccess"), "Full Access isn't offered before it's confirmed here.");
+  const pick = async (id, value, section = "new-sessions") => {
+    const page = await ask("GET", `kuvo/settings/${section}`);
+    return ask("PATCH", `kuvo/settings/${section}`, { row: id, was: row(page.json, id).revision, value });
   };
   const high = await pick("thinking", "high");
   assert.equal(high.status, 200, high.text);
   assert.deepEqual(JSON.parse(readFileSync(path.join(box.home, "box", "new-sessions.json"), "utf8")), { thinking: "high" });
-  const mode = await pick("mode", "acceptEdits");
+  const mode = await pick("default-mode", "acceptEdits", "permissions");
   assert.equal(mode.status, 200, mode.text);
-  assert.equal(row(mode.json, "mode").value, "acceptEdits");
+  assert.equal(row(mode.json, "default-mode").value, "acceptEdits");
   assert.equal((await ask("GET", "kuvo/approval")).json.default, "acceptEdits");
-  assert.equal((await pick("mode", "fullAccess")).status, 400);
+  assert.equal((await pick("default-mode", "fullAccess", "permissions")).status, 400);
   assert.equal((await pick("agent", "not-an-agent")).status, 400);
   assert.equal((await pick("thinking", "automatic")).status, 200);
   assert.ok(!existsSync(path.join(box.home, "box", "new-sessions.json")), "Nothing chosen, nothing kept.");
 });
 
-test("Advanced: the settings file and logs opened on the computer itself, diagnostics to copy, and Reset to Defaults for this computer's own", { skip: !rust && "The Rust box has it." }, async t => {
+test("Advanced: the logs opened on the computer itself, diagnostics to copy, and Reset to Defaults for this computer's own", { skip: !rust && "The Rust box has it." }, async t => {
   const { computer } = await bench(t);
   const box = await computer("Advanced");
   const ask = box.connect(await box.start().ready());
@@ -169,10 +245,10 @@ test("Advanced: the settings file and logs opened on the computer itself, diagno
     return page.json;
   };
   const far = await read({});
-  assert.match(row(far, "settings-file").actions[0].can.why, /itself\.$/);
-  assert.equal(row(far, "settings-file").actions[0].opens, undefined);
+  assert.match(row(far, "logs-folder").actions[0].can.why, /itself\.$/);
+  assert.equal(row(far, "logs-folder").actions[0].opens, undefined);
+  assert.ok(!far.groups.flatMap(g => g.rows).some(r => r.id === "settings-file"), "The engine's file isn't Kuvo's settings file.");
   const near = await read(app);
-  assert.match(row(near, "settings-file").actions[0].opens, /^file:\/\/.*opencode\.json$/);
   assert.match(row(near, "logs-folder").actions[0].opens, /^file:\/\/.*\/run\/?$/);
   const diagnostics = row(near, "diagnostics").actions[0].copies;
   assert.match(diagnostics, /^Kuvo Code .*\nMachine · /);
@@ -200,10 +276,11 @@ test("settings lists sections and keeps the conversation threshold with its own 
   for (const feature of ["settings","settings.vault","auto.lists"]) assert.ok(features.includes(feature));
   const index = await ask("GET","kuvo/settings");
   assert.equal(index.status,200,index.text);
-  assert.deepEqual(index.json.sections.map(s => s.id),["clock",...(rust?["instructions"]:[]),"conversations","permissions","browser","computer","git","worktrees","storage","archived",...(rust?["new-sessions"]:[]),"agents","vault","mcp","custom-auto",...(rust?["advanced"]:[])]);
+  // (Rust: the Activity Card its own section, MCP drawn in Marketplace rather than listed.)
+  assert.deepEqual(index.json.sections.map(s => s.id),["clock",...(rust?["instructions","activity"]:[]),"conversations","permissions","browser","computer","git","worktrees","storage","archived",...(rust?["new-sessions"]:[]),"agents","vault",...(rust?[]:["mcp"]),"custom-auto",...(rust?["advanced"]:[])]);
   if (rust) {
     // Each says the computer's tab it's drawn on; none for the setup's or what's drawn elsewhere.
-    assert.deepEqual(Object.fromEntries(index.json.sections.map(s=>[s.id,s.tab??null])),{clock:null,instructions:null,conversations:"agents",permissions:"permissions",browser:"browser",computer:"overview",git:"projects",worktrees:"projects",storage:"storage",archived:null,"new-sessions":"agents",agents:"agents",vault:"vault",mcp:"agents","custom-auto":"agents",advanced:"advanced"});
+    assert.deepEqual(Object.fromEntries(index.json.sections.map(s=>[s.id,s.tab??null])),{clock:null,instructions:null,activity:null,conversations:"agents",permissions:"permissions",browser:"browser",computer:"overview",git:"projects",worktrees:"projects",storage:"storage",archived:null,"new-sessions":"agents",agents:"agents",vault:"vault","custom-auto":"agents",advanced:"advanced"});
   }
   const shown = await ask("GET","kuvo/settings/conversations");
   assert.equal(shown.status,200,shown.text);
@@ -231,7 +308,7 @@ test("the activity card shows what's live and Outputs until you choose, and keep
   const box = await computer("Settings");
   const record = await box.start().ready();
   const ask = box.connect(record);
-  const shown = await ask("GET","kuvo/settings/conversations");
+  const shown = await ask("GET","kuvo/settings/activity");
   assert.equal(shown.status,200,shown.text);
   const card = shown.json.groups.find(g => g.id === "activity-card");
   assert.deepEqual(card.rows.map(r => [r.id,r.kind,r.value]),[
@@ -240,22 +317,22 @@ test("the activity card shows what's live and Outputs until you choose, and keep
     ["activity-processes","switch",true],
   ]);
   const side = row(shown.json,"activity-side-chats");
-  const saved = await ask("PATCH","kuvo/settings/conversations",{row:side.id,was:side.revision,value:true});
+  const saved = await ask("PATCH","kuvo/settings/activity",{row:side.id,was:side.revision,value:true});
   assert.equal(saved.status,200,saved.text);
   assert.equal(row(saved.json,"activity-side-chats").value,true);
   const outputs = row(saved.json,"activity-outputs");
-  const hidden = await ask("PATCH","kuvo/settings/conversations",{row:outputs.id,was:outputs.revision,value:false});
+  const hidden = await ask("PATCH","kuvo/settings/activity",{row:outputs.id,was:outputs.revision,value:false});
   assert.equal(hidden.status,200,hidden.text);
   assert.equal(row(hidden.json,"activity-side-chats").value,true,"the other choice stays");
-  // The summarize point keeps its own revision beside them.
-  assert.equal(row(hidden.json,"compaction").revision,row(shown.json,"compaction").revision);
-  const stale = await ask("PATCH","kuvo/settings/conversations",{row:side.id,was:side.revision,value:false});
+  // The summarize point is a conversation's, on a computer's own page.
+  assert.equal(row(hidden.json,"compaction"),undefined);
+  const stale = await ask("PATCH","kuvo/settings/activity",{row:side.id,was:side.revision,value:false});
   assert.equal(stale.status,409,stale.text);
-  const invalid = await ask("PATCH","kuvo/settings/conversations",{row:outputs.id,was:row(hidden.json,outputs.id).revision,value:"off"});
+  const invalid = await ask("PATCH","kuvo/settings/activity",{row:outputs.id,was:row(hidden.json,outputs.id).revision,value:"off"});
   assert.equal(invalid.status,400,invalid.text);
   assert.equal(invalid.json.message,"Send true or false.");
   // Read again, the page says what's kept.
-  const again = await ask("GET","kuvo/settings/conversations");
+  const again = await ask("GET","kuvo/settings/activity");
   assert.equal(row(again.json,"activity-outputs").value,false);
 });
 
@@ -270,17 +347,17 @@ test("the activity card's sections chosen on one computer show on another in the
   const joined = await lab.join(invite.json.code);
   assert.equal(joined.code,0,joined.log);
   const member = lab.connect(await lab.start().ready());
-  const shows = async (ask,id) => row((await ask("GET","kuvo/settings/conversations")).json,id).value;
+  const shows = async (ask,id) => row((await ask("GET","kuvo/settings/activity")).json,id).value;
 
   // Chosen on the main computer, the other computer shows it.
-  const outputs = row((await main("GET","kuvo/settings/conversations")).json,"activity-outputs");
-  const hidden = await main("PATCH","kuvo/settings/conversations",{row:outputs.id,was:outputs.revision,value:false});
+  const outputs = row((await main("GET","kuvo/settings/activity")).json,"activity-outputs");
+  const hidden = await main("PATCH","kuvo/settings/activity",{row:outputs.id,was:outputs.revision,value:false});
   assert.equal(hidden.status,200,hidden.text);
   await until(async()=>await shows(member,"activity-outputs")===false,"CardLab did not take the choice",30000,100);
 
   // Chosen on the other computer, it goes to the main computer, and both show it.
-  const side = row((await member("GET","kuvo/settings/conversations")).json,"activity-side-chats");
-  const shown = await member("PATCH","kuvo/settings/conversations",{row:side.id,was:side.revision,value:true});
+  const side = row((await member("GET","kuvo/settings/activity")).json,"activity-side-chats");
+  const shown = await member("PATCH","kuvo/settings/activity",{row:side.id,was:side.revision,value:true});
   assert.equal(shown.status,200,shown.text);
   assert.equal(row(shown.json,"activity-side-chats").value,true,"shown at once where it was chosen");
   await until(async()=>await shows(main,"activity-side-chats")===true,"CardStudio did not take the choice",30000,100);
@@ -391,11 +468,11 @@ test("Permissions keeps a rule without rewriting an unrelated rule, and refuses 
   const ask = box.connect(await box.start().ready());
   const shown = await ask("GET","kuvo/settings/permissions");
   assert.equal(shown.status,200,shown.text);
-  const full = row(shown.json,"full-access");
-  // (The user's pick, 2026-11-29: Rust shows Full Access as how it stands, with Turn Off.)
-  if (rust) assert.deepEqual([full.kind,full.value],["status","Off"]);
+  // (Rust: Full Access is a mode the first row offers once it's confirmed here, not a row of its own.)
+  const full = row(shown.json,rust?"default-mode":"full-access");
+  if (rust) assert.ok(!full.choices.some(choice=>choice.id==="fullAccess"));
   else assert.equal(full.value,false);
-  const denied = await ask("PATCH","kuvo/settings/permissions",{row:full.id,was:full.revision,value:true});
+  const denied = await ask("PATCH","kuvo/settings/permissions",{row:full.id,was:full.revision,value:rust?"fullAccess":true});
   assert.ok([400,403].includes(denied.status),denied.text);
   const edit = row(shown.json,"when-edit");
   const saved = await ask("PATCH","kuvo/settings/permissions",{row:edit.id,was:edit.revision,value:"deny"});
@@ -419,7 +496,7 @@ test("a saved Auto session reads as Ask First without changing its saved mode", 
   assert.deepEqual(here.json.options.agents.map(o=>o.approval),["askFirst","acceptEdits","fullAccess"]);
   const settings=await ask("GET","kuvo/settings/permissions");
   assert.equal(settings.status,200,settings.text);
-  assert.equal(row(settings.json,"default-mode").value,"Ask First");
+  assert.equal(row(settings.json,"default-mode").value,"askFirst");
   assert.equal(settings.json.groups.some(g=>["sandbox","allowed"].includes(g.id)),false);
   assert.equal(settings.json.groups.flatMap(g=>g.rows).some(r=>r.id.startsWith("auto-held-")),false);
   const saved=await ask("GET","kuvo/sessions/ses_oldAuto/approval");
@@ -443,7 +520,7 @@ test("a saved Auto session reads as Ask First without changing its saved mode", 
   assert.equal((await ask("DELETE","kuvo/sandbox/allowed/missing")).status,404);
 });
 
-test("MCP forms check and save a remote server, with independent timeout changes", async t => {
+test("MCP forms check and save a remote server, with independent timeout changes where they're kept", async t => {
   const { computer } = await bench(t);
   const box = await computer("MCP");
   write(path.join(box.home,"box","opencode.json"),'{}');
@@ -463,10 +540,13 @@ test("MCP forms check and save a remote server, with independent timeout changes
   const server=row(added.json,"servers").items.find(i=>i.id==="server-Example-Server");
   assert.equal(server.value,true);
   assert.deepEqual((await ask("GET","kuvo/config")).json.mcp.servers["Example-Server"],{type:"remote",oauth:false,url:"https://mcp.example.test/mcp",codemode:false});
-  const timeout=row(shown.json,"timeout-startup");
-  const saved=await ask("PATCH","kuvo/settings/mcp",{row:timeout.id,was:timeout.revision,value:1234});
-  assert.equal(saved.status,200,saved.text);
-  assert.equal(row(saved.json,"timeout-startup").value,1234);
+  // (Rust has no timeouts to set: the engine's own stand.)
+  if (!rust) {
+    const timeout=row(shown.json,"timeout-startup");
+    const saved=await ask("PATCH","kuvo/settings/mcp",{row:timeout.id,was:timeout.revision,value:1234});
+    assert.equal(saved.status,200,saved.text);
+    assert.equal(row(saved.json,"timeout-startup").value,1234);
+  }
   const off=await ask("PATCH","kuvo/settings/mcp",{row:server.id,was:server.revision,value:false});
   assert.equal(off.status,200,off.text);
   assert.equal(row(off.json,"servers").items.find(i=>i.id===server.id).value,false);
@@ -589,13 +669,16 @@ test("Custom Auto keeps list revisions, form checks, order and limits in its own
   assert.equal(answer.status,200,answer.text);
   const page=await ask("GET","kuvo/settings/custom-auto");
   assert.equal(page.status,200,page.text);
+  // (Rust: one card, each list's row followed by its models' and its Add Model; TypeScript: lists of items.)
+  const listRows=page=>rust?allRows(page).filter(r=>r.id.startsWith("list-")):row(page,"lists").items;
+  const entryModels=(page,id)=>(rust?allRows(page).filter(r=>r.id.startsWith(`entry-${id}-`)):row(page,"models-"+id).items).map(r=>r.value.entry.modelID);
   const lists=row(page.json,"lists");
   const invalid=await perform(ask,"custom-auto",lists,"add",{name:42},undefined,true);
   assert.equal(invalid.status,200,invalid.text);
   assert.equal(invalid.json.ready,false);
   const added=await perform(ask,"custom-auto",lists,"add",{name:"Features"});
   assert.equal(added.status,200,added.text);
-  const list=row(added.json,"lists").items.find(r=>r.title==="Features");
+  const list=listRows(added.json).find(r=>r.title==="Features");
   assert.ok(list);
   const edited=await perform(ask,"custom-auto",list,"edit",{name:"Build"});
   assert.equal(edited.status,200,edited.text);
@@ -603,7 +686,7 @@ test("Custom Auto keeps list revisions, form checks, order and limits in its own
   assert.equal(stale.status,409,stale.text);
   const moved=await perform(ask,"custom-auto",item(edited.json,list.id),"up");
   assert.equal(moved.status,200,moved.text);
-  assert.equal(row(moved.json,"lists").items[0].title,"Build");
+  assert.equal(listRows(moved.json)[0].title,"Build");
   const id=list.id.slice("list-".length);
   const modelRow=row(moved.json,"models-"+id);
   const wrong={model:JSON.stringify(["opencode","small"]),variant:"high"};
@@ -619,7 +702,7 @@ test("Custom Auto keeps list revisions, form checks, order and limits in its own
   assert.equal(two.status,200,two.text);
   const reordered=await perform(ask,"custom-auto",item(two.json,"entry-"+id+"-1"),"up");
   assert.equal(reordered.status,200,reordered.text);
-  assert.deepEqual(row(reordered.json,"models-"+id).items.map(r=>r.value.entry.modelID),["small","fast"]);
+  assert.deepEqual(entryModels(reordered.json,id),["small","fast"]);
   if (!boxBinary().typescript) {
     const picker=await ask("GET","kuvo/models/offered");
     assert.ok(!picker.json.models.some(model=>model.providerID==="auto"));
@@ -979,8 +1062,10 @@ const mcpBox = async (t,name,settings={mcp:{servers:mcpServers}}) => {
 test("MCP lists your servers with how each is doing, and Try Again connects a failed one", async t => {
   const {box,ask,page,submit}=await mcpBox(t,"MCP List");
   box.engine.mcpServers=[{name:"files",status:{status:"failed",error:"spawn serve ENOENT"}},{name:"tracker",status:{status:"needs_auth"}}];
+  // (Rust: drawn in Marketplace, so not in Settings' list.)
   const listed=(await ask("GET","kuvo/settings")).json.sections.find(s=>s.id==="mcp");
-  assert.deepEqual([listed.title,listed.group,listed.icon],["MCP Servers","Agents & Tools","sliders"]);
+  if (rust) assert.equal(listed,undefined);
+  else assert.deepEqual([listed.title,listed.group,listed.icon],["MCP Servers","Agents & Tools","sliders"]);
   const shown=await page();
   const servers=row(shown,"servers");
   assert.deepEqual(servers.items.map(i=>i.id),["server-files","server-tracker"]);
@@ -997,7 +1082,7 @@ test("MCP lists your servers with how each is doing, and Try Again connects a fa
     assert.deepEqual([files.actions[1].style,files.actions[1].confirm],["destructive",{title:"Remove files?",body:"The agent loses its tools.",button:"Remove"}]);
     const tracker=item(shown,"server-tracker");
     assert.deepEqual([tracker.line,tracker.badge],["https://tracker.example.com/mcp",undefined]);
-    assert.deepEqual([row(shown,"timeout-startup").title,shown.groups.at(-1).title],["Time to start, in milliseconds","Timeouts"]);
+    assert.deepEqual(shown.groups.map(g=>g.id),["servers"],"No timeouts or popular servers: Marketplace has the catalog.");
     assert.equal(shown.notes,undefined);
     assert.deepEqual(openCodeUnder(box.pid),[],"Settings started no OpenCode");
     return;
@@ -1122,7 +1207,7 @@ test("MCP Edit keeps what its form doesn't show and goes stale, Remove keeps the
   } finally { lines.close(); }
 });
 
-test("MCP adds a popular server from its row, and keeps a timeout as a number unless set by hand otherwise", async t => {
+test("MCP adds a popular server from its row, and keeps a timeout as a number unless set by hand otherwise", {skip:rust&&"Rust: Marketplace has the catalog, and the engine's own timeouts stand."}, async t => {
   const {box,page,config,change,submit}=await mcpBox(t,"MCP Popular");
   write(path.join(box.home,"bin/mcp-catalog.json"),JSON.stringify({servers:[{id:"context7",title:"Context7",summary:"Docs for libraries.",access:"open",settings:{type:"remote",url:"https://mcp.context7.com/mcp"}}]}));
   const shown=await page();
@@ -1339,7 +1424,9 @@ test("Agents offers Claude Code's agents, and one by a built-in one's name comes
   assert.deepEqual([security.title,security.line,security.kind],["Security Auditor","Checks for security problems","actions"]);
   const after=(await submit(security,"import")).json;
   assert.deepEqual(config().agents["security-auditor"],{mode:"subagent",description:"Checks for security problems",system:"Look for injection."});
-  assert.deepEqual([item(after,"claude-security-auditor").kind,item(after,"claude-security-auditor").value],["status","Imported"]);
+  // (Rust: one imported is among your agents, so it leaves the card rather than staying with nothing to do.)
+  if (rust) assert.equal(item(after,"claude-security-auditor"),undefined);
+  else assert.deepEqual([item(after,"claude-security-auditor").kind,item(after,"claude-security-auditor").value],["status","Imported"]);
   assert.equal(item(after,"claude-plan-claude").title,"plan");
   assert.equal(item(after,"agent-security-auditor").line,"A subagent · Checks for security problems");
 });
@@ -1884,14 +1971,15 @@ const permissionsBox=async(t,name)=>{
   return {box,record,ask,page,change,rules,file,approval,kept};
 };
 
-test("Permissions Full Access can't be turned on here and says why, but turns off as kuvo/approval does; other computers keep the old route's file", async t => {
+test("Permissions Full Access can't be turned on here and says why; once confirmed it's a mode new sessions can start in (TypeScript: it turns off as kuvo/approval does); other computers keep the old route's file", async t => {
   const {ask,page,change,kept,approval}=await permissionsBox(t,"Full Access");
-  const off=row(await page(),"full-access");
-  // (The user's pick, 2026-11-29: Rust shows Full Access as how it stands, with Turn Off.)
+  // (Rust: Full Access is one of the modes new sessions start in, on the first row, once it's confirmed in a conversation.)
+  const off=row(await page(),rust?"default-mode":"full-access");
   if (rust) {
-    assert.deepEqual([off.kind,off.value],["status","Off"]);
+    assert.equal(row(await page(),"full-access"),undefined);
+    assert.deepEqual([off.kind,off.value,off.choices.map(c=>c.id)],["choice","askFirst",["askFirst","acceptEdits"]]);
     assert.match(off.line,/mode menu/);
-    assert.ok([400,403].includes((await change(off,true)).status));
+    assert.equal((await change(off,"fullAccess")).status,400);
   } else {
     assert.deepEqual([off.kind,off.value],["switch",false]);
     assert.match(off.can.why,/pick Full Access in its mode menu/);
@@ -1904,16 +1992,18 @@ test("Permissions Full Access can't be turned on here and says why, but turns of
   await ask("PATCH","kuvo/approval",{fullAccess:false});
   const byRoute=kept();
   await ask("PATCH","kuvo/approval",{fullAccess:true});
-  const on=row(await page(),"full-access");
   if (rust) {
-    assert.deepEqual([on.kind,on.value,on.actions[0].id,on.actions[0].confirm.button],["actions","On","turn-off","Turn Off"]);
-    const turned=await ask("POST",`kuvo/settings/permissions/${on.id}/turn-off`,{was:on.revision});
-    assert.equal(turned.status,200,turned.text);
+    const on=row(await page(),"default-mode");
+    assert.ok(on.choices.some(c=>c.id==="fullAccess"),"Offered once it's confirmed.");
+    const picked=await change(on,"fullAccess");
+    assert.equal(picked.status,200,picked.text);
+    assert.equal((await ask("GET","kuvo/approval")).json.default,"fullAccess");
   } else {
+    const on=row(await page(),"full-access");
     assert.deepEqual([on.value,on.can,on.confirm.button],[true,true,"Turn Off"]);
     assert.equal((await change(on,false)).status,200);
+    assert.equal(kept(),byRoute);
   }
-  assert.equal(kept(),byRoute);
   rmSync(approval,{force:true});
   await ask("PATCH","kuvo/approval",{otherComputers:false});
   const otherByRoute=kept();
@@ -2102,16 +2192,18 @@ test("Custom Auto's words, list moves only where they go, its last list kept, ed
   const ask=box.connect(record);
   assert.equal((await ask("GET","kuvo/agents/api/kuvo/auto")).status,200);
   const page=async()=>{const r=await ask("GET","kuvo/settings/custom-auto");assert.equal(r.status,200,r.text);return r.json;};
+  // (Rust: one card, each list's row followed by its models and its Add Model; TypeScript: lists of items.)
+  const listRows=page=>rust?allRows(page).filter(r=>r.id.startsWith("list-")):row(page,"lists").items;
   let lists=row(await page(),"lists");
   assert.equal((await perform(ask,"custom-auto",lists,"add",{name:"Features"})).status,200);
   // (The list a computer starts with goes; the last one left stays.)
-  for (const each of row(await page(),"lists").items.filter(i=>i.title!=="Features"))
+  for (const each of listRows(await page()).filter(i=>i.title!=="Features"))
     assert.equal((await perform(ask,"custom-auto",item(await page(),each.id),"remove")).status,200);
-  const only=row(await page(),"lists").items[0];
+  const only=listRows(await page())[0];
   assert.equal(only.title,"Features");
-  const refused=await perform(ask,"custom-auto",only,"remove");
-  assert.equal(refused.status,403,refused.text);
-  assert.equal(row(await page(),"lists").items.length,1);
+  if (rust) assert.equal(action(only,"remove"),undefined,"The last list has no Delete.");
+  else assert.equal((await perform(ask,"custom-auto",only,"remove")).status,403);
+  assert.equal(listRows(await page()).length,1);
   lists=row(await page(),"lists");
   const events=await openLine(record,"","kuvo/settings/custom-auto/events");
   try {
@@ -2119,18 +2211,18 @@ test("Custom Auto's words, list moves only where they go, its last list kept, ed
     await frames.next();
     assert.equal((await perform(ask,"custom-auto",lists,"add",{name:"Bugs"})).status,200);
     let next;
-    do { next=(await frames.next()).value; } while(!row(next,"lists").items.some(i=>i.title==="Bugs"));
+    do { next=(await frames.next()).value; } while(!listRows(next).some(i=>i.title==="Bugs"));
   } finally { events.close(); }
   const shown=await page();
   assert.equal(shown.title,"Custom Auto");
   assert.equal(shown.groups[0].note,"A model at its limit is skipped until the limit resets; an account at its limit skips all its models.");
-  const [first,second]=row(shown,"lists").items;
-  assert.deepEqual(row(shown,"lists").items.map(i=>i.title),["Features","Bugs"]);
+  const [first,second]=listRows(shown);
+  assert.deepEqual(listRows(shown).map(i=>i.title),["Features","Bugs"]);
   const firstId=first.id.slice("list-".length),secondId=second.id.slice("list-".length);
-  assert.equal(row(shown,"models-"+secondId).empty,"Add the models to go through, in the order you want them. Pick this list in a session's model picker to use it.");
+  assert.equal(rust?second.line:row(shown,"models-"+secondId).empty,"Add the models to go through, in the order you want them. Pick this list in a session's model picker to use it.");
   const name=action(row(shown,"lists"),"add").form.fields[0];
   assert.deepEqual([name.title,name.line],["Name","Its name, as the model picker shows it"]);
-  assert.deepEqual(first.actions.map(a=>a.title),["Edit…","Move Down","Delete List"]);
+  assert.deepEqual(first.actions.map(a=>a.title),rust?["Rename…","Move Down","Delete List…"]:["Edit…","Move Down","Delete List"]);
   assert.equal(second.actions.some(a=>a.id==="down"),false);
   assert.equal(first.actions.some(a=>a.id==="up"),false);
   const one=await perform(ask,"custom-auto",row(shown,"models-"+firstId),"add-model",{model:JSON.stringify(["opencode","fast"]),variant:"high"});

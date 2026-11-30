@@ -17,7 +17,7 @@ fn description(
             "Clock",
             "General",
             "clock",
-            "Your time zone, which bots' wake-ups and times of day go by on all your computers.",
+            "Your time zone, which bots' wake-ups and times of day go by.",
             &[
                 "time zone",
                 "timezone",
@@ -31,22 +31,22 @@ fn description(
             "Instructions for Every Session",
             "General",
             "message",
-            "What every coding agent is told as a session starts, on all your computers.",
+            "What every coding agent is told as a session starts.",
             &["instructions", "rules", "agents.md", "claude.md", "prompt", "every session"],
         ),
         Section::Advanced => (
             "Advanced",
             "System",
             "sliders",
-            "This computer's settings file and logs, diagnostics to copy, and Reset to Defaults.",
-            &["advanced", "settings file", "logs", "diagnostics", "reset", "defaults", "troubleshoot"],
+            "This computer's logs, diagnostics to copy, and Reset to Defaults.",
+            &["advanced", "logs", "diagnostics", "reset", "defaults", "troubleshoot"],
         ),
         Section::NewSessions => (
             "New Sessions",
             "Agents & Tools",
             "sparkle",
-            "The agent, thinking and mode a new session starts with on this computer.",
-            &["new sessions", "default", "agent", "thinking", "effort", "reasoning", "mode", "ask first", "accept edits"],
+            "The agent and thinking a new session starts with on this computer.",
+            &["new sessions", "default", "agent", "thinking", "effort", "reasoning"],
         ),
         Section::Conversations => (
             "Conversations",
@@ -55,12 +55,22 @@ fn description(
             "When supported agents summarize long conversations on this computer.",
             &["context", "tokens", "compact", "summarize"],
         ),
+        Section::Activity => (
+            "Activity Card",
+            "General",
+            "sparkle",
+            "What the card over a conversation shows.",
+            &["activity", "card", "context", "wake-ups", "outputs", "subagents", "side chats", "processes"],
+        ),
         Section::Permissions => (
             "Permissions",
             "Agents & Tools",
             "shield",
-            "What agents may do without asking, and the sandbox their commands run in.",
+            "The mode new sessions start in, what agents may do without asking, and the sandbox their commands run in.",
             &[
+                "mode",
+                "new sessions",
+                "accept edits",
                 "approval",
                 "full access",
                 "ask first",
@@ -204,7 +214,6 @@ fn description(
                 "oauth",
                 "command",
                 "url",
-                "timeout",
             ],
         ),
         Section::CustomAuto => (
@@ -232,7 +241,7 @@ fn description(
 
 pub async fn sections(ctx: &Context) -> Value {
     let computer = computer_title(ctx).await;
-    json!({"sections":Section::ALL.into_iter().filter(|s| *s != Section::Skills).map(|s| {
+    json!({"sections":Section::ALL.into_iter().filter(|s| !matches!(s, Section::Skills | Section::Mcp)).map(|s| {
         let (title, group, icon, line, keywords) = description(s);
         let mut section = json!({"id":s.id(),"title":if s == Section::Computer { &computer } else { title },"group":group,"icon":icon,"line":line,"keywords":keywords});
         if let Some(tab) = s.tab() {
@@ -297,11 +306,7 @@ fn conversations(ctx: &Context) -> Value {
         })],
     );
     card["title"] = json!("Context");
-    page(
-        "conversations",
-        "Conversations",
-        vec![card, activity::rows(&ctx.settings.usage)],
-    )
+    page("conversations", "Conversations", vec![card])
 }
 
 struct GitRow {
@@ -441,6 +446,7 @@ pub async fn read(ctx: &Context, section: Section) -> Value {
         Section::Clock => ctx.settings.setup.clock_page(),
         Section::Instructions => ctx.settings.setup.instructions_page(),
         Section::Conversations => conversations(ctx),
+        Section::Activity => page("activity", "Activity Card", vec![activity::rows(&ctx.settings.usage)]),
         Section::Git => git(ctx).await,
         Section::Browser => browser(ctx).await,
         Section::Permissions => permissions::read(ctx).await,
@@ -490,8 +496,8 @@ pub async fn change(
                 .await
                 .map(Some);
         }
-        Section::Conversations if activity::is_row(at) => {
-            activity::change(&ctx.settings.usage, at, value.as_bool().unwrap_or_default()).await?;
+        Section::Activity => {
+            activity::change(&ctx.settings.usage, at, value.as_bool().ok_or_else(|| bad("Give it as on or off."))?).await?;
         }
         Section::Conversations => {
             let choice = CHOICES
@@ -594,9 +600,6 @@ pub async fn act(
     }
     if section == Section::Skills {
         return skills::act(ctx, row, action, _values).await;
-    }
-    if section == Section::Permissions {
-        return permissions::act(ctx, row, action).await;
     }
     if section == Section::Advanced {
         return advanced::act(ctx, row, action).await;

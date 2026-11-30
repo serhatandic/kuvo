@@ -410,7 +410,8 @@ test('the empty limits answer states every service and refresh state in the cont
   assert.deepEqual(data.accounts,[]);
   assert.deepEqual(data.rows,[]);
   const settings=await request(listener,'GET',route);assert.equal(settings.status,200,settings.text);
-  const availability=[{provider:'devin',available:false,message:'Devin alerts are unavailable because Devin is not connected to Kuvo Code’s background service.'}];
+  // (Rust says nothing of Devin, which Kuvo doesn't offer; the frozen reference still does.)
+  const availability=boxBinary().typescript?[{provider:'devin',available:false,message:'Devin alerts are unavailable because Devin is not connected to Kuvo Code’s background service.'}]:[];
   assert.deepEqual(data.notificationAvailability,availability);
   assert.deepEqual(settings.json.data.notificationAvailability,availability);
 });
