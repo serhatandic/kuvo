@@ -374,7 +374,7 @@ mod tests {
     }
 
     tool_words!(task_stop, "taskstop", "Stopped a background command");
-    tool_words!(task_output, "taskoutput", "Read background task output");
+    tool_words!(task_output, "taskoutput", "Read a background task's output");
     tool_words!(monitor, "monitor", "Watched a background command");
     tool_words!(tool_search, "toolsearch", "Looked up tools");
     tool_words!(workflow, "workflow", "Ran a workflow");
@@ -384,12 +384,12 @@ mod tests {
     tool_words!(report_findings, "reportfindings", "Reported findings");
     tool_words!(enter_worktree, "enterworktree", "Entered a worktree");
     tool_words!(exit_worktree, "exitworktree", "Left a worktree");
-    tool_words!(enter_plan_mode, "enterplanmode", "Entered planning mode");
+    tool_words!(enter_plan_mode, "enterplanmode", "Started planning");
     tool_words!(cron_create, "croncreate", "Scheduled a recurring task");
     tool_words!(cron_delete, "crondelete", "Canceled a recurring task");
     tool_words!(cron_list, "cronlist", "Listed recurring tasks");
-    tool_words!(remote_trigger, "remotetrigger", "Triggered remote work");
-    tool_words!(push_notification, "pushnotification", "Sent a notification");
+    tool_words!(remote_trigger, "remotetrigger", "Managed a scheduled cloud task");
+    tool_words!(push_notification, "pushnotification", "Sent you a notification");
     tool_words!(codex_send_input, "agent_sendInput", "Wrote to a subagent");
     tool_words!(
         codex_resume_agent,

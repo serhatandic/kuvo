@@ -86,8 +86,8 @@ pub(super) const BRIDGE: &[(&str, &str, &str)] = &[
     ),
     (
         "subagenthandback",
-        "Returned a subagent report",
-        "Returning a subagent report",
+        "Handed back its report",
+        "Handing back its report",
     ),
     (
         "suggestplugininstall",
@@ -100,13 +100,11 @@ pub(super) const BRIDGE: &[(&str, &str, &str)] = &[
         "Waited for tools to connect",
         "Waiting for tools to connect",
     ),
-    ("send_message", "Sent a message", "Sending a message"),
     (
         "followup_task",
         "Gave a subagent another task",
         "Giving a subagent another task",
     ),
-    ("list_agents", "Listed the agents", "Listing the agents"),
     ("create_channel", "Created a channel", "Creating a channel"),
     ("get_channels", "Listed channels", "Listing channels"),
     ("list_threads", "Listed threads", "Listing threads"),
@@ -125,7 +123,7 @@ pub(super) const BRIDGE: &[(&str, &str, &str)] = &[
     ),
     ("post", "Published a post", "Publishing a post"),
     ("exec", "Ran code", "Running code"),
-    ("functions.wait", "Waited for code", "Waiting for code"),
+    ("functions.wait", "Waited for code to finish", "Waiting for code to finish"),
     (
         "request_user_input_async",
         "Asked a question",
@@ -138,8 +136,8 @@ pub(super) const BRIDGE: &[(&str, &str, &str)] = &[
     ),
     (
         "spawn_agents_on_csv",
-        "Started subagent tasks",
-        "Starting subagent tasks",
+        "Started subagents",
+        "Starting subagents",
     ),
     (
         "report_agent_job_result",
@@ -164,8 +162,8 @@ pub(super) const BRIDGE: &[(&str, &str, &str)] = &[
     ),
     (
         "taskoutput",
-        "Read background task output",
-        "Reading background task output",
+        "Read a background task's output",
+        "Reading a background task's output",
     ),
     (
         "monitor",
@@ -186,8 +184,8 @@ pub(super) const BRIDGE: &[(&str, &str, &str)] = &[
     ("exitworktree", "Left a worktree", "Leaving a worktree"),
     (
         "enterplanmode",
-        "Entered planning mode",
-        "Entering planning mode",
+        "Started planning",
+        "Starting to plan",
     ),
     (
         "croncreate",
@@ -206,13 +204,13 @@ pub(super) const BRIDGE: &[(&str, &str, &str)] = &[
     ),
     (
         "remotetrigger",
-        "Triggered remote work",
-        "Triggering remote work",
+        "Managed a scheduled cloud task",
+        "Managing a scheduled cloud task",
     ),
     (
         "pushnotification",
-        "Sent a notification",
-        "Sending a notification",
+        "Sent you a notification",
+        "Sending you a notification",
     ),
     ("taskcreate", "Created a task", "Creating a task"),
     ("taskupdate", "Updated a task", "Updating a task"),
@@ -291,8 +289,8 @@ pub(super) const BRIDGE: &[(&str, &str, &str)] = &[
     ),
     (
         "multi_tool_use.parallel",
-        "Used tools together",
-        "Using tools together",
+        "Used several tools at once",
+        "Using several tools at once",
     ),
     ("image_gen", "Made an image", "Making an image"),
     ("file_search", "Searched files", "Searching files"),
