@@ -168,6 +168,8 @@ enum View {
 /// One conversation's side of the panel: its tabs, its folder, and their views.
 struct Conversation {
     strip: Strip,
+    /// A bot's own conversation: its panel starts on Files, not Changes.
+    bot: bool,
     /// Its panel has shown, or been asked for something.
     started: bool,
     place: Option<Place>,
@@ -238,7 +240,7 @@ impl SidePanel {
     fn conversation(&mut self, _cx: &mut Context<Self>) -> &mut Conversation {
         if !self.conversations.contains_key(&self.key) {
             let strip = Strip::new(&mut self.next);
-            self.conversations.insert(self.key.clone(), Conversation { strip, started: false, place: None, client: None, files: None, bars: None, views: HashMap::new(), subscriptions: Vec::new() });
+            self.conversations.insert(self.key.clone(), Conversation { strip, bot: false, started: false, place: None, client: None, files: None, bars: None, views: HashMap::new(), subscriptions: Vec::new() });
         }
         self.conversations.get_mut(&self.key).expect("made above")
     }
@@ -251,12 +253,14 @@ impl SidePanel {
         }
         let start = crate::yours::now(cx).panel.starts_with;
         let next = &mut self.next;
-        let conversation = self.conversations.entry(self.key.clone()).or_insert_with(|| Conversation { strip: Strip::new(next), started: false, place: None, client: None, files: None, bars: None, views: HashMap::new(), subscriptions: Vec::new() });
+        let conversation = self.conversations.entry(self.key.clone()).or_insert_with(|| Conversation { strip: Strip::new(next), bot: false, started: false, place: None, client: None, files: None, bars: None, views: HashMap::new(), subscriptions: Vec::new() });
         if std::mem::replace(&mut conversation.started, true) || !conversation.strip.is_fresh() {
             return;
         }
         let kind = match start {
             crate::yours::PanelStart::NewTab => return,
+            // (A bot's work isn't a project's changes: its files, #5162.)
+            crate::yours::PanelStart::Changes if conversation.bot => Kind::Files,
             crate::yours::PanelStart::Changes => Kind::Changes,
             crate::yours::PanelStart::Files => Kind::Files,
             crate::yours::PanelStart::Branches => Kind::Branches,
@@ -333,10 +337,10 @@ impl SidePanel {
 
     /// The conversation in view, and its folder (none: a session with no folder, or none open),
     /// on whichever of your computers it is: its tabs use `client`, that computer's box (none:
-    /// this window's own).
-    /// `bars`: its Activity, which its Activity tab shows; while Activity shows, it stays showing
-    /// as you go to another conversation (the window's Activity column stays open).
-    pub fn set_conversation_on(&mut self, key: Option<String>, place: Option<Place>, client: Option<BoxClient>, bars: Option<Entity<crate::work_bars::WorkBars>>, cx: &mut Context<Self>) {
+    /// this window's own); `bot`: a bot's own conversation. `bars`: its Activity, which its
+    /// Activity tab shows; while Activity shows, it stays showing as you go to another
+    /// conversation (the window's Activity column stays open).
+    pub fn set_conversation_on(&mut self, key: Option<String>, place: Option<Place>, client: Option<BoxClient>, bot: bool, bars: Option<Entity<crate::work_bars::WorkBars>>, cx: &mut Context<Self>) {
         let bars = bars.map(|bars| bars.downgrade());
         let same_bars = self.current().and_then(|conversation| conversation.bars.as_ref()) == bars.as_ref();
         let same_client = |conversation: Option<&Conversation>| match (conversation.and_then(|conversation| conversation.client.as_ref()), client.as_ref()) {
@@ -359,7 +363,22 @@ impl SidePanel {
             }
         }
         self.key = key;
+        // (What that computer can do, read where it isn't yet: the New tab page offers it.)
+        if let Some(client) = client.clone().filter(|client| client.gate() == kuvo_box::gate::Gate::Unknown) {
+            if self.live {
+                let read = cx.background_executor().spawn(async move { client.connect().is_ok() });
+                cx.spawn(async move |this, cx| {
+                    if read.await {
+                        this.update(cx, |_, cx| cx.notify()).ok();
+                    }
+                })
+                .detach();
+            } else {
+                let _ = client.connect();
+            }
+        }
         self.conversation(cx).client = client;
+        self.conversation(cx).bot = bot;
         let conversation = self.conversation(cx);
         if conversation.bars != bars {
             // (Another conversation's Activity: its tab's view made again for this one.)
@@ -904,7 +923,7 @@ impl SidePanel {
     fn body(&self, conversation: &Conversation, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let tab = conversation.strip.active();
         match (&tab.kind, conversation.views.get(&tab.id)) {
-            (Kind::New, _) => new_tab::render(self, conversation.place.as_ref(), window, cx),
+            (Kind::New, _) => new_tab::render(self, conversation.client.as_ref().unwrap_or(&self.client), conversation.place.as_ref(), window, cx),
             (Kind::Files, _) => match (&conversation.place, &conversation.files) {
                 (Some(_), Some(files)) => files.clone().into_any_element(),
                 _ => no_folder(cx),
@@ -919,7 +938,7 @@ impl SidePanel {
             (_, Some(View::Changes(view))) => view.clone().into_any_element(),
             (_, Some(View::Branches(view))) => view.clone().into_any_element(),
             (_, Some(View::Activity(view))) => view.clone().into_any_element(),
-            _ => new_tab::render(self, conversation.place.as_ref(), window, cx),
+            _ => new_tab::render(self, conversation.client.as_ref().unwrap_or(&self.client), conversation.place.as_ref(), window, cx),
         }
     }
 }

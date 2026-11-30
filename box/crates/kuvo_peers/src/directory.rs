@@ -365,6 +365,20 @@ impl CannotUpdate {
 }
 
 impl ComputerFacts {
+    /// How its update stands, for whether its going quiet is only a switch: running a release on
+    /// trial (`switching`) or holding one prepared (`staged`), as a Rust computer says it, else
+    /// the setup update state a TypeScript one says (`fleetUpdate`).
+    pub(crate) fn release_state(&self) -> Option<ReleaseState> {
+        let has = |field| self.extra.get(field).is_some_and(Value::is_object);
+        if has("switching") {
+            Some(ReleaseState::Updating)
+        } else if has("staged") {
+            Some(ReleaseState::Ready)
+        } else {
+            Some(self.release.as_ref()?.state)
+        }
+    }
+
     pub(crate) fn in_bridge_handoff(&self, bridge: &PreparedRelease) -> bool {
         let Some(version) = self.kuvo.as_deref() else {
             return false;
@@ -593,7 +607,7 @@ pub type Announcements = BTreeMap<String, Announcement>;
 
 impl Announcement {
     pub fn release(&self) -> Option<ReleaseState> {
-        Some(self.computer.as_ref()?.release.as_ref()?.state)
+        self.computer.as_ref()?.release_state()
     }
 
     pub fn supports(&self, feature: &str) -> bool {

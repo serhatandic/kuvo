@@ -37,10 +37,19 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A Windows PC counts as updated once it runs the release it was installed with, instead of showing as still to switch until the next release.
 - Computers and Settings no longer say every computer needs an update, or that a computer's Kuvo is older than this app, after the update to the new Kuvo, when they're up to date.
 - Kuvo no longer stops as it starts on a computer with a project kept without a name, as projects brought over from Kuvo 0.7.2 can be.
+- Kuvo no longer keeps two processor cores busy all the time on a computer that has worked a while, after the update to the new Kuvo. It shares what changed with your other computers when it changes, not again and again.
+- Your Library shows everything on your other computers again: a large Library now arrives whole, where another computer kept showing only the few items it had from long before.
 - OpenCode sessions have Kuvo's tools (the Work Queue, sessions, wake-ups) on a computer updated to the new Kuvo: they were missing from them.
 - Agents can make sub-items in the Work Queue and link items to each other (blocks, blocked by, duplicate of, related), or take a link away, as you can in the app. The item's history says which agent did it.
 - Codex sessions can run commands again on a computer updated to the new Kuvo, with Codex installed by its own installer: every command had failed with "codex-code-mode-host executable is missing". When a newer agent program can't be set up whole, the one already working keeps running.
 - While your computers update, one counts as updated only once it runs the new Kuvo, not while it's still on the step before it under the same version: the update no longer says "All 4 on beta.53" too soon.
+- A coding agent's conversation shows its model and thinking level in the composer again, and a model or level picked in the model picker takes, on a computer updated to the new Kuvo: the chip had said just "Model" and Reasoning asked you to pick a model first.
+- A message you queue while an agent works on another of your computers waits in the queue under the composer until the agent has it, instead of showing in the conversation as sent; messages show in the order the agent gets them.
+- The side panel offers the browser of the computer a conversation runs on, from a window on any of your computers.
+- A file an agent shows in the side panel opens there beside its conversation, whichever of your computers runs it, and a bot's side panel starts on its files rather than Changes.
+- A coding agent's usage circle counts its accounts on all your computers: a second Claude Code account signed in only on another computer now joins the circle from every computer, named by the computer it's on.
+- While one of your computers switches to a new Kuvo, its conversations say it's updating and, once it has updated before, about when it'll be back, instead of "isn't answering".
+- Usage circles show the real numbers: Codex no longer sticks at an old week's reading (1% left when 59% was) or flips between the two, an account keeps this computer's name for it instead of another computer's "Earlier sign-in", and Cursor on its free plan or Grok without SuperGrok no longer shows a circle with all of it left.
 - Coding agents can use Kuvo's tools again (the Work Queue, sessions, wake-ups) on a computer updated to the new Kuvo: every call had failed with "Kuvo Code on this machine didn't answer".
 - On a Mac, Bots lists your other computers' bots again after the update to the new Kuvo, instead of only that Mac's own.
 - Claude Code has Kuvo's tools again (the Work Queue, sessions, wake-ups, the browser) and your MCP servers, on a computer updated to the new Kuvo: they were missing from its sessions after the switch.
