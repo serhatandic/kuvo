@@ -354,10 +354,6 @@ impl View {
     /// What this computer offers, as its other computers and its own Computers row judge it:
     /// everything its `kuvo/info` serves, with the peer capabilities only once they're ready.
     pub(crate) fn features(&self) -> Vec<&'static str> {
-        let bots_kept = self
-            .local_lists
-            .as_ref()
-            .is_some_and(|lists| lists.bots.is_some());
         let gated: [(&[&'static str], bool); 7] = [
             (&["box.backups.relay"], self.backup_receiver),
             (&[crate::calls::FEATURE, "work.elsewhere.start"], self.work_calls),
@@ -382,7 +378,9 @@ impl View {
                 ],
                 self.conversation_search,
             ),
-            (&[lists::BOT_FEATURE], bots_kept),
+            // (Its lists carry its bots, read or not yet: a computer told otherwise sends its
+            // own without theirs, and this one's copy of them loses them.)
+            (&[lists::BOT_FEATURE], true),
         ];
         let mut features = self.served.to_vec();
         features.extend(crate::routes::FEATURES);
@@ -394,6 +392,9 @@ impl View {
         // (A paired device's change for a record kept here, sent on by another computer with its
         // grant, is decided here once for its operation.)
         features.extend(["data.queued-device-authority", "data.scoped-forward"]);
+        // (Messages held for a conversation here are taken as owner requests, and as the
+        // earlier Kuvo sends them: its drafts and the messages it holds.)
+        features.extend([kuvo_engine::OWNER_REQUESTS, "typed.delivery", "typed.draft"]);
         // Peer-only capability: this computer keeps Library and Outputs copies until a change,
         // and marks them away from reach, not from the age of their content.
         features.extend([
