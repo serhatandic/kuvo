@@ -272,3 +272,45 @@ for (const [kind, setup, layout] of [
     assert.equal(alive(earlier.child.pid), true, "nothing of the beta's was stopped");
   });
 }
+
+test("a beta computer without room for the switch's copy stays on the beta, nothing stopped, and says what to free", { skip, timeout: 60000 }, async t => {
+  const root = fs.realpathSync(scratch());
+  const { env, home } = betaComputer(root);
+  const earlier = requestOf(path.join(home, "bin", "kuvo-link.js"), env);
+  t.after(async () => {
+    await earlier.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  // (A scratch home's free space as the test says: 100 MB.)
+  const ran = await switchTo(home, { ...env, KUVO_TEST_DISK_FREE: String(100 << 20) });
+  assert.equal(ran.status, 1, ran.out);
+  assert.match(ran.out, /There isn’t room on this computer to update Kuvo: it needs about \d+ GB free, and 0 GB is\. Free some space/);
+  assert.match(ran.out, /carries on by itself/);
+  assert.equal(fs.readlinkSync(path.join(home, "bin")), betaBin);
+  assert.equal(fs.existsSync(path.join(home, "run", "previous")), false, "the updater tries again later");
+  assert.equal(fs.existsSync(path.join(home, "backups", "before-rust")), false);
+  assert.equal(alive(earlier.child.pid), true, "nothing of the beta's was stopped");
+});
+
+test("a switch whose copy fails once the beta stopped starts the beta again and stays on it", { skip, timeout: 60000 }, async t => {
+  const root = fs.realpathSync(scratch());
+  const { env, home } = betaComputer(root);
+  // The beta's own keeper, as far as this case goes: it notes what it's asked to do.
+  const asked = path.join(root, "asked");
+  write(path.join(home, betaBin, "kuvo-start"), `printf '%s\\n' "$*" >>'${asked}'\n`, { mode: 0o700 });
+  // The Rust box's copy fails with the beta stopped (a disk that filled meanwhile, say).
+  const program = path.join(home, rustBin, "kuvo-box");
+  fs.rmSync(program);
+  write(program, `#!/bin/sh\n[ "$*" = preserve-before-rust ] && { echo "No space left on device" >&2; exit 1; }\nexec '${rust.file}' "$@"\n`, { mode: 0o700 });
+  const earlier = requestOf(path.join(home, "bin", "kuvo-link.js"), env);
+  t.after(async () => {
+    await earlier.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const ran = await switchTo(home, env);
+  assert.equal(ran.status, 1, ran.out);
+  assert.equal(fs.readlinkSync(path.join(home, "bin")), betaBin, "the beta stays selected");
+  assert.equal(fs.existsSync(path.join(home, "run", "previous")), false, "the updater tries again later");
+  assert.deepEqual(fs.readFileSync(asked, "utf8").trim().split("\n"), ["start"], "the beta is started again");
+  assert.equal(fs.existsSync(path.join(home, "run", ".launching")), false, "the keeper's lock is let go");
+});

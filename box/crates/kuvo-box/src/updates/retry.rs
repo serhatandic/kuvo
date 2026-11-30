@@ -18,6 +18,22 @@ use super::{Check, Fleet};
 pub(super) type Request = route::Request;
 pub(super) type Answer = route::Status202;
 const RECORD: &str = "fleet-cannot.json";
+/// The keeper's refusal of a release that didn't start here.
+const REFUSAL: &str = "update-cannot";
+/// How long a failure waits before it's tried again by itself. A trial's waits longer: trying
+/// it restarts the computer's box.
+const PREPARE_WAIT: i64 = 15 * 60_000;
+const TRIAL_WAIT: i64 = 60 * 60_000;
+
+/// A failure as this computer keeps it: when, so it's tried again by itself.
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Kept {
+    #[serde(flatten)]
+    failure: CannotUpdate,
+    /// (Unix milliseconds; none from an earlier release: due at once.)
+    #[serde(default)]
+    at: i64,
+}
 
 pub(super) struct Failure {
     pub(super) record: CannotUpdate,
@@ -32,17 +48,10 @@ impl Failure {
     }
 
     pub(super) fn prepare(release: PreparedRelease, error: io::Error) -> Self {
-        use io::ErrorKind::{
-            NotConnected, PermissionDenied, QuotaExceeded, StorageFull, TimedOut, WouldBlock,
-        };
-        let fixable = matches!(
-            error.kind(),
-            NotConnected | PermissionDenied | QuotaExceeded | StorageFull | TimedOut | WouldBlock
-        );
-        let busy = error.kind() == WouldBlock;
+        let busy = error.kind() == io::ErrorKind::WouldBlock;
         Self {
             busy,
-            ..Self::new(release, error, fixable, true)
+            ..Self::new(release, error, true, true)
         }
     }
 
@@ -50,11 +59,12 @@ impl Failure {
         Self::new(
             release,
             io::Error::other("The release's files aren't what it says."),
-            false,
+            true,
             false,
         )
     }
 
+    /// (Every failure can be tried again: by itself once it has waited, or with Try Again.)
     fn new(release: PreparedRelease, error: io::Error, fixable: bool, attempted: bool) -> Self {
         let reason = kuvo_keeper::fleet::release_error_message(&error)
             .chars()
@@ -71,8 +81,12 @@ impl Failure {
         }
     }
 
-    pub(super) fn save(&self, home: &Home) -> io::Result<()> {
-        files::write_secret(&home.run().join(RECORD), &serde_json::to_vec(&self.record)?)
+    pub(super) fn save(&self, home: &Home, now: i64) -> io::Result<()> {
+        let kept = Kept {
+            failure: self.record.clone(),
+            at: now,
+        };
+        files::write_secret(&home.run().join(RECORD), &serde_json::to_vec(&kept)?)
     }
 
     pub(super) fn outcome(self) -> update_status::Outcome {
@@ -91,13 +105,43 @@ impl Failure {
             return Ok(Some(CannotUpdate {
                 release: release.clone(),
                 reason,
-                fixable: false,
+                fixable: true,
             }));
         }
-        Ok(files::read(&home.run().join(RECORD))?
-            .and_then(|bytes| serde_json::from_slice::<CannotUpdate>(&bytes).ok())
-            .filter(|failure| &failure.release == release))
+        Ok(kept(home)?.map(|kept| CannotUpdate {
+            fixable: true,
+            ..kept.failure
+        })
+        .filter(|failure| &failure.release == release))
     }
+
+    /// The release's failure forgotten once it has waited, so it's tried again: whether it was.
+    pub(super) fn forget_when_due(
+        home: &Home,
+        release: &PreparedRelease,
+        now: i64,
+    ) -> io::Result<bool> {
+        let trial = update_status::trial_failed_at(home, &release.version, &release.sha256)
+            .map(|at| i64::try_from(at).unwrap_or(i64::MAX).saturating_add(TRIAL_WAIT));
+        let prepared = kept(home)?
+            .filter(|kept| &kept.failure.release == release)
+            .map(|kept| kept.at.saturating_add(PREPARE_WAIT));
+        match trial.or(prepared) {
+            Some(due) if now >= due => Self::forget(home).map(|()| true),
+            _ => Ok(false),
+        }
+    }
+
+    /// Both records gone: the preparation's and the keeper's refusal of its trial.
+    pub(super) fn forget(home: &Home) -> io::Result<()> {
+        files::remove_file_synced(&home.run().join(RECORD))?;
+        files::remove_file_synced(&home.run().join(REFUSAL))
+    }
+}
+
+fn kept(home: &Home) -> io::Result<Option<Kept>> {
+    Ok(files::read(&home.run().join(RECORD))?
+        .and_then(|bytes| serde_json::from_slice::<Kept>(&bytes).ok()))
 }
 
 pub(super) fn register(routes: &mut Registry, checks: Option<mpsc::Sender<Check>>) {
@@ -266,7 +310,7 @@ impl Fleet {
         };
         let failure = Failure::for_release(&self.home, &prepared)
             .map_err(file_error)?
-            .filter(|failure| failure.fixable && !on_trial)
+            .filter(|_| !on_trial)
             .ok_or_else(|| {
                 Refusal::new(
                     StatusCode::CONFLICT,
@@ -274,7 +318,7 @@ impl Fleet {
                 )
             })?;
         let answer = failure.row(current, None, false);
-        files::remove_file_synced(&self.home.run().join(RECORD)).map_err(file_error)?;
+        Failure::forget(&self.home).map_err(file_error)?;
         self.attempted = None;
         Ok(answer)
     }

@@ -1,6 +1,6 @@
 // Peer announcements select a release. Signed manifests supply its URL and identity.
 import { releaseChoice } from "./choice";
-import { cannotFor, readyFact, recordCannot, runningVersion, sameRelease, type ReleaseRef } from "./facts";
+import { cannotFor, readyFact, recordCannot, retryWhenDue, runningVersion, sameRelease, type ReleaseRef } from "./facts";
 import { fetchedPatiently } from "../engine/client";
 import { peerIsAway, readReach } from "../peers/reach";
 import { isObject, parsed } from "../../shared/json";
@@ -455,6 +455,7 @@ function followRelease(options: FleetOptions): void {
     const kept = matchingPack(next, keys);
     const expected = kept ?? (next.sha256 ? { version: next.version, sha256: next.sha256 } : undefined);
     if (expected && isUpdateMain()) mainCanSwitch(expected, now);
+    if (expected) retryWhenDue(expected, now);
     if (expected && cannotFor(expected)) return;
     if (expected && sameRelease(readyFact(), expected)) {
       if (pull) endPull();

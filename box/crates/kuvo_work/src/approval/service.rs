@@ -269,10 +269,11 @@ impl ApprovalService {
                 "A subagent runs with the approval of the conversation that started it: change it there.",
             ));
         }
+        // (Auto is left out of 0.8 on every computer: asked for anyway, it's turned down with why.)
         if let Some(not) = self
             .approvals
             .unavailable(wanted)
-            .filter(|not| not.reason != "sandbox")
+            .filter(|not| not.reason != "sandbox" || wanted == Approval::Auto)
         {
             return Err(Refusal::json(
                 StatusCode::CONFLICT,

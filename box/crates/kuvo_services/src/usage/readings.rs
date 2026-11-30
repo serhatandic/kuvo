@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MINUTE: u64 = 60_000;
+pub const FRESH_WINDOW_MS: u64 = 30 * MINUTE;
 const JITTER: u64 = 5 * MINUTE;
 const DROP: f64 = 0.02;
 
@@ -52,6 +53,19 @@ impl Window {
             self.name.as_deref().unwrap_or_default(),
             self.minutes.map(|m| m.to_string()).unwrap_or_default()
         )
+    }
+    pub fn age_deadline(&self) -> Option<u64> {
+        self.minutes
+            .filter(|m| *m > 0)
+            .map(|m| self.read.saturating_add(u64::from(m) * MINUTE))
+    }
+    pub fn aged_out(&self, now: u64) -> bool {
+        self.age_deadline().is_some_and(|at| at <= now)
+    }
+    pub fn fresh(&self, now: u64) -> bool {
+        !self.expired(now)
+            && !self.aged_out(now)
+            && now.saturating_sub(self.read) <= FRESH_WINDOW_MS
     }
     pub fn expired(&self, now: u64) -> bool {
         self.resets_at.is_some_and(|at| at <= now)
@@ -184,14 +198,11 @@ impl Trail {
     /// A card's estimate uses the very same accepted, current-window samples as notices.
     pub fn card_prediction(&self, now: u64) -> Option<CardPrediction> {
         let w = &self.current;
-        if w.expired(now) {
+        if !w.fresh(now) {
             return None;
         }
         if w.used >= 0.995 {
             return Some(CardPrediction::UsedUp);
-        }
-        if now.saturating_sub(w.read) > 30 * MINUTE {
-            return None;
         }
         if self.samples.last()?.at != w.read {
             return None;
@@ -255,12 +266,14 @@ impl Trail {
                 // one (another sign-in's reading of an older window, before a reset was used).
                 // Refusing it for good would keep that older reading until it resets.
                 if next.read < before {
-                    let same_window =
-                        |c: &Window| c.resets_at.is_some_and(|at| at.abs_diff(after) <= JITTER);
                     if next.used >= old.used - DROP {
                         self.candidate = None;
                         return None;
                     }
+                }
+                if next.read < before && next.read.saturating_sub(old.read) <= FRESH_WINDOW_MS {
+                    let same_window =
+                        |c: &Window| c.resets_at.is_some_and(|at| at.abs_diff(after) <= JITTER);
                     let corroborated = self.candidate.as_ref().is_some_and(|candidate| {
                         same_window(candidate)
                             && next.read >= candidate.read.saturating_add(MINUTE)

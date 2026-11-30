@@ -319,7 +319,7 @@ impl SessionRuns {
                 }
             }
         });
-        let (events, _) = broadcast::channel(256);
+        let (events, _) = broadcast::channel(1024);
         let asks = store.ask_book();
         update::restore_allowances(&update, &store, &asks);
         store.set_child_settings(Settings {
@@ -886,6 +886,14 @@ impl State {
 }
 
 impl Service {
+    /// What `session`'s turn writes, told on the line as it's written.
+    fn tell(&self, session: &str) -> crate::turn_told::Tell {
+        let (events, session) = (self.events.clone(), session.to_owned());
+        Arc::new(move |told| {
+            let _ = events.send(InboxEvent::Told { session: session.clone(), told });
+        })
+    }
+
     async fn run(self, mut commands: mpsc::Receiver<Command>, update: Update) {
         let mut state = State {
             conversations: BTreeMap::new(),
@@ -1602,7 +1610,8 @@ impl Service {
                         shown.as_ref(),
                         note,
                     )
-                    .await?;
+                    .await?
+                    .telling(self.tell(session));
                     writer = writer
                         .with_snapshots(self.capture_snapshot(session, &input, &directory).await);
                     for notice in notices {
@@ -1654,7 +1663,8 @@ impl Service {
             note,
         )
         .await?
-        .with_limits(self.limits.clone());
+        .with_limits(self.limits.clone())
+        .telling(self.tell(session));
         if auto.is_some() {
             if recovering_auto {
                 writer.auto_recovered();
@@ -1723,7 +1733,7 @@ impl Service {
             attempt,
             writer,
             foreground,
-            crate::turn_runtime::Moments::new(session, self.events.clone()),
+            crate::turn_runtime::Moments::new(session),
             boundary,
             auto,
         );

@@ -696,7 +696,7 @@ impl Bots {
     /// Whether a change to `bot` is held for another of your computers rather than made here: one
     /// that isn't here, or whose settings another keeps.
     pub(super) fn lives_elsewhere(&self, bot: &str) -> bool {
-        BotHere::read(&self.inner.bots, bot).is_none() || self.owned_elsewhere(bot)
+        BotHere::read_any(&self.inner.bots, bot).is_none() || self.owned_elsewhere(bot)
     }
 
     fn send_held_soon(&self) {
