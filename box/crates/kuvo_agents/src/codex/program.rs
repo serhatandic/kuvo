@@ -251,10 +251,18 @@ impl Program {
         oauth(&self.auth.read(self.codex_home()?, read_auth).await?)
     }
 
-    /// Who it's signed in as with ChatGPT (`chatgpt:<account>/<user>`), from its token's own claims.
+    /// The sign-in a resident app-server starts with. ChatGPT token renewals
+    /// leave the identity unchanged; API keys are distinguished from signing
+    /// out and from one another without keeping the key.
     pub async fn identity(&self) -> Option<String> {
-        let credentials = self.credentials().await?;
-        chatgpt_identity(&credentials.token, credentials.account.as_deref())
+        let saved = self.auth.read(self.codex_home()?, read_auth).await?;
+        if let Some(credentials) = oauth(&saved) {
+            return chatgpt_identity(&credentials.token, credentials.account.as_deref());
+        }
+        saved["OPENAI_API_KEY"]
+            .as_str()
+            .filter(|key| !key.is_empty())
+            .map(|key| format!("api-key:{}", fingerprint(key)))
     }
 
     /// `codex logout`, for its home: Codex forgets the sign-in tied to it, the Keychain's too.
