@@ -411,6 +411,9 @@ impl Bots {
             setup,
         } = making;
         let fail = |error: std::io::Error| error.to_string();
+        // (Marked before anything else is in it: never seen half-made without its marker.)
+        std::fs::create_dir_all(folder).map_err(fail)?;
+        mark_making(folder, None).map_err(fail)?;
         std::fs::create_dir_all(folder.join("workspace")).map_err(fail)?;
         std::fs::create_dir_all(folder.join("wakes")).map_err(fail)?;
         // (What Claude Code remembers for it, in its own folder, so it goes wherever the bot goes;
@@ -448,6 +451,7 @@ impl Bots {
             .ok_or("No conversation was made.")?
             .to_owned();
         *session = Some(made.clone());
+        mark_making(folder, Some(&made)).map_err(fail)?;
         // Marked as a bot's, and kept with the approval its rules say (this computer's default),
         // its rules made for what that comes to here.
         let approvals = &self.inner.approvals;
@@ -519,8 +523,70 @@ impl Bots {
         }
         described.insert("updated".into(), json!(now));
         let text = serde_json::to_string_pretty(&Value::Object(described)).expect("JSON");
-        std::fs::write(folder.join("bot.json"), text).map_err(fail)?;
+        kuvo_store::files::write_atomic(&folder.join("bot.json"), text.as_bytes()).map_err(fail)?;
+        // (Whole now: a marker left behind is cleared as the box starts, the bot kept.)
+        let _ = std::fs::remove_file(folder.join(MAKING));
         Ok(())
+    }
+}
+
+/// A folder being made holds this until its description is written: the process making it, and
+/// its conversation once it has one. What a box that stopped partway left is cleared as the next
+/// one starts (`clear_unmade`), so a bot is made whole or not at all.
+const MAKING: &str = ".making";
+
+/// This box process, as its markers name it: random, so a later process given the same process
+/// id never takes another's making for its own.
+fn this_box() -> &'static str {
+    static THIS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    THIS.get_or_init(new_id)
+}
+
+fn making_of(folder: &Path) -> Option<(String, Option<String>)> {
+    let kept: Value = serde_json::from_str(&kuvo_store::files::text_of(&folder.join(MAKING))?).ok()?;
+    Some((kept["by"].as_str()?.to_owned(), kept["session"].as_str().map(str::to_owned)))
+}
+
+fn mark_making(folder: &Path, session: Option<&str>) -> std::io::Result<()> {
+    let kept = json!({"by": this_box(), "session": session});
+    kuvo_store::files::write_atomic(&folder.join(MAKING), kept.to_string().as_bytes())
+}
+
+/// Whether this box is making the bot in `folder` now.
+pub(super) fn being_made(folder: &Path) -> bool {
+    making_of(folder).is_some_and(|(by, _)| by == this_box())
+}
+
+impl super::Bots {
+    /// As the box starts: what a making cut short left (a box that stopped partway) is gone, its
+    /// folder and its conversation; one whose description was written keeps all of it.
+    pub(super) async fn clear_unmade(&self) {
+        let mut cleared = false;
+        for id in crate::wakes::folder::names(&self.inner.bots) {
+            let folder = self.inner.bots.join(&id);
+            let Some((by, session)) = making_of(&folder) else { continue };
+            if by == this_box() {
+                continue;
+            }
+            // (Kept only where its description reads whole: one cut short while written goes too.)
+            if super::here::BotHere::read(&self.inner.bots, &id).is_none() {
+                // (Its folder stays until its conversation is gone: tried again at the next start.)
+                if let Some(session) = session
+                    && !self.inner.engine.work_engine().delete_agent_session(&session).await
+                {
+                    continue;
+                }
+                match std::fs::remove_dir_all(&folder) {
+                    Ok(()) => cleared = true,
+                    Err(error) => eprintln!("Kuvo could not clear a bot whose making was cut short: {error}"),
+                }
+            } else {
+                let _ = std::fs::remove_file(folder.join(MAKING));
+            }
+        }
+        if cleared {
+            self.changed();
+        }
     }
 }
 

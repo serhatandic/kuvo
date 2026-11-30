@@ -120,6 +120,8 @@ pub struct BotActivity {
     pub look: Option<serde_json::Value>,
     #[serde(default, skip_serializing)]
     pub job: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub unfinished: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

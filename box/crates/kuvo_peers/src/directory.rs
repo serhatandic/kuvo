@@ -147,6 +147,9 @@ pub struct AnnouncedAgent {
     pub machine: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub marketplace_agent: Option<String>,
+    /// A bot whose making never finished: there only to be deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished: Option<bool>,
 }
 
 /// A bot's look: its colour, shape and face, each one of the words a bot can have.

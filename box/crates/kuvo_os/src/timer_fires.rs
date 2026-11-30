@@ -41,6 +41,7 @@ timers! {
     AcpServerExpiry => "agents.acp-server-expiry",
     AcpTurnDeadline => "agents.acp-turn-deadline",
     AgentToolExpiry => "agents.tool-expiry",
+    AgentTranscriptSave => "agents.transcript-save",
     WorkLateAnswer => "work.late-answer",
     AgentHolderOutput => "agents.holder-output",
     AgentHolderLiveness => "agents.holder-liveness",

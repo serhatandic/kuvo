@@ -62,7 +62,8 @@ export type Target = Pick<EngineRecord, "port" | "password" | "pid">;
 
 /** An agent as boxes list them for each other (a peer's mail, `run/agents.json`): a conversation,
  * by its session, a bot (with its id and look) or a session; its project, what it does (`about`),
- * and the box it's on (`machine`, that box's name on its Macs). */
+ * and the box it's on (`machine`, that box's name on its Macs). `unfinished`: a bot whose making
+ * never finished there, listed only to be deleted. */
 export interface ListedAgent {
   session: string;
   name: string;
@@ -73,6 +74,7 @@ export interface ListedAgent {
   about?: string;
   machine?: string;
   marketplaceAgent?: string;
+  unfinished?: true;
 }
 
 /** One session as its box publishes it in the peer activity snapshot. */
