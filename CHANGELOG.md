@@ -6,9 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
-- Permissions describe what agents do and when they ask, using the current modes.
-- Claude Code and Codex tool steps show plain descriptions instead of tool names.
-
+- Permissions no longer mention a sandbox Kuvo doesn't have: Full Access now reads "Runs everything and never asks."
+- Every Claude Code and Codex tool step reads in plain words, such as "Stopped a background command" with the command's description, instead of its tool name.
 - A message you send to a bot or session on another of your computers goes as soon as that computer is back after a moment out of reach, instead of seconds later, and no longer holds up your messages to your other computers meanwhile.
 - A question a session asks its bot wakes the bot, also after the bot stopped that session once and set it going again: it no longer waits unseen until the bot looks.
 - A computer with thousands of conversations no longer keeps two or three processor cores busy while agents work: Kuvo looks again only at what changed, instead of at everything, many times a second.
