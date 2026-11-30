@@ -16,7 +16,8 @@ export const providers = { grok: "grok-cli", agy: "antigravity" };
  * words contain): each step a session update `{update}`, a notification of its own `{ext: [method,
  * params]}`, a request that waits for its answer `{ask: [method, params]}`, `{until: file}` (waits
  * for a file in its root), `"hang"` (until it's told to cancel), `{end: stopReason}`, `{error:
- * {code, message}}`, `{own: {until, steps}}` (what it says by itself once its answer went),
+ * {code, message}}`, `{own: {until, steps}}` (what it says or asks by itself once its answer went: `update`, `ext`
+ * and `ask` steps),
  * `{opens: url}` (a command of its own opens a page: through `$BROWSER` where it's set, and
  * writing it to `$TMPDIR/url`), `{say: line}` (a line of its own on stdout, not ACP) or `{wait:
  * ms}`. As `agy`, its models have a `<model>-<level>` entry for each thinking level, as agy's do.
@@ -79,6 +80,13 @@ const waiting = new Map();
 let asked = 0, made = 0;
 const running = new Map();
 const wait = (file) => new Promise((resolve) => { const look = () => fs.existsSync(own(file)) ? resolve() : setTimeout(look, 20); look(); });
+// A request that waits for the box's answer, kept with it in acp-heard.jsonl.
+async function askBox(sessionId, [method, params]) {
+  const ask = "ask-" + ++asked;
+  heard({ asked: { id: ask, method } });
+  const answer = await new Promise((resolve) => { waiting.set(ask, resolve); send({ id: ask, method, params: { sessionId, ...params } }); });
+  heard({ answer: { id: ask, ...answer } });
+}
 const setup = (sessionId) => ({
   sessionId,
   models: name === "agy" ? { availableModels: agyModels, currentModelId: "acp-test-high" } : { availableModels: models, currentModelId: "acp-test" },
@@ -114,12 +122,7 @@ async function play(sessionId, id, steps) {
     if (step.error) { running.delete(sessionId); send({ id, error: step.error }); return; }
     if (step.update) { send({ method: "session/update", params: { sessionId: step.session ?? sessionId, update: step.update } }); continue; }
     if (step.ext) { send({ method: step.ext[0], params: { sessionId, ...step.ext[1] } }); continue; }
-    if (step.ask) {
-      const ask = "ask-" + ++asked;
-      heard({ asked: { id: ask, method: step.ask[0] } });
-      const answer = await new Promise((resolve) => { waiting.set(ask, resolve); send({ id: ask, method: step.ask[0], params: { sessionId, ...step.ask[1] } }); });
-      heard({ answer: { id: ask, ...answer } });
-    }
+    if (step.ask) await askBox(sessionId, step.ask);
   }
   running.delete(sessionId);
   send({ id, result: { stopReason: state.cancelled ? "cancelled" : stopReason } });
@@ -128,6 +131,7 @@ async function play(sessionId, id, steps) {
     for (const step of own.steps) {
       if (step.update) send({ method: "session/update", params: { sessionId, update: step.update } });
       if (step.ext) send({ method: step.ext[0], params: { sessionId, ...step.ext[1] } });
+      if (step.ask) await askBox(sessionId, step.ask);
     }
     heard({ownTurn:sessionId});
   }

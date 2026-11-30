@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Usage circles no longer show free Cursor or Grok plans, or a window that has ended without a new reading. Opening the circles refreshes stale Codex readings, including on your other computers.
+- A file Antigravity writes or reads after its turn has ended goes by that turn's permissions: in Ask First or Accept Edits it was written without asking. With no one to ask then, what would be asked is refused.
 - When a command Claude Code left running ends after its turn, what Claude Code does next shows in the conversation, and its tools run as your settings say, instead of every one being refused with "Kuvo Code's settings don't allow this" until your next message.
 - A conversation on another of your computers says that computer isn't answering as soon as it stops, and stops saying so once it's back, while you have it open.
 - Giving an agent an item from the vault after the item was deleted, or with the vault locked, says so, instead of "Answer reject."
