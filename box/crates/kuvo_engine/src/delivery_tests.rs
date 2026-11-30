@@ -226,7 +226,7 @@ async fn a_message_held_for_a_computer_that_needs_the_update_says_so() {
 /// message leaves the line (its row written first), and tells each saved change to the line.
 struct Delivering {
     line: Mutex<Vec<Value>>,
-    events: tokio::sync::broadcast::Sender<crate::AgentEvent>,
+    events: crate::AgentEventHub,
     lines: tokio::sync::watch::Sender<u64>,
 }
 
@@ -243,7 +243,7 @@ impl AgentSessionSource for Delivering {
         Box::pin(async move { Ok((id == SESSION).then(|| self.line.lock().unwrap().clone())) })
     }
 
-    fn events(&self) -> Option<tokio::sync::broadcast::Receiver<crate::AgentEvent>> {
+    fn events(&self) -> Option<crate::AgentEvents> {
         Some(self.events.subscribe())
     }
 
@@ -261,12 +261,12 @@ async fn a_message_leaving_the_line_after_it_was_said_delivered_has_the_queues_r
     let item = json!({ "id": "msg_afterRun", "type": "user", "delivery": "queue", "payload": { "text": "After this run", "files": [] } });
     let agents = Arc::new(Delivering {
         line: Mutex::new(vec![item]),
-        events: tokio::sync::broadcast::channel(16).0,
+        events: crate::AgentEventHub::new(),
         lines: tokio::sync::watch::channel(0).0,
     });
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
     let delivered = json!({ "sessionID": SESSION, "inboxID": "msg_afterRun" });
-    let _ = agents.events.send(crate::AgentEvent { session: SESSION.into(), kind: "session.inbox.delivered", data: delivered });
+    agents.events.send(crate::AgentEvent { session: SESSION.into(), kind: "session.inbox.delivered", data: delivered });
     tokio::time::sleep(Duration::from_millis(100)).await;
     let mut queues = engine.queues.changes();
     queues.borrow_and_update();

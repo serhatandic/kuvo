@@ -1108,8 +1108,8 @@ async fn listen(owner: Owner, due: tokio::sync::watch::Sender<()>) {
                             | "session.execution.interrupted"
                     )
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
-                Err(_) => { agents = None; false }
+                Err(kuvo_engine::NotHeard::Missed) => true,
+                Err(kuvo_engine::NotHeard::Closed) => { agents = None; false }
             },
         };
         if wanted && due.send(()).is_err() {

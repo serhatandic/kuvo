@@ -2282,7 +2282,7 @@ impl Drop for QueueEvents {
 /// saved change to a line has what the queues list read again.
 pub(crate) fn follow_agents(
     engine: Engine,
-    mut events: tokio::sync::broadcast::Receiver<crate::AgentEvent>,
+    mut events: crate::AgentEvents,
     mut lines: Option<watch::Receiver<u64>>,
 ) {
     tokio::spawn(async move {
@@ -2291,8 +2291,8 @@ pub(crate) fn follow_agents(
         let mut queues = QueueEvents::default();
         scan_agents(&engine).await;
         loop {
-            // (A message leaves the line after the agent's said it's delivered, once its row is
-            // written: only the line itself says when it's gone.)
+            // (What its line lists is read again as the line changes: a message taken in, edited,
+            // moved or taken back, said or not.)
             let line_changed = async {
                 match lines.as_mut() {
                     Some(lines) => lines.changed().await.is_ok(),
@@ -2308,10 +2308,9 @@ pub(crate) fn follow_agents(
                         &event.data,
                         stop.clone(),
                     ),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        engine.queues.notify();
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    // (Some went unheard: every queue is read again.)
+                    Err(crate::NotHeard::Missed) => engine.queues.notify(),
+                    Err(crate::NotHeard::Closed) => break,
                 },
                 open = line_changed => if open { engine.queues.notify(); } else { lines = None; },
             }
