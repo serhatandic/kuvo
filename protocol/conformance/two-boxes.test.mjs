@@ -4,11 +4,12 @@ import { test } from "node:test";
 import path from "node:path";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
-import { boxBinary, readJSON, relayAddress, until, write } from "./adapter.mjs";
+import { boxBinary, isolatedEnv, readJSON, relayAddress, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { sessionOf } from "./engine.mjs";
 import { loadWire } from "./paired.mjs";
 import { provider as codexProvider, seedCodexSession } from "./codex.mjs";
+import { claudeEnvironment, result, seedSession as seedClaudeSession, streams, toolResult } from "./claude.mjs";
 
 test("two computers agree on membership and a rename travels through the relay", { timeout: 90000 }, async t => {
   const { computer, leases } = await bench(t);
@@ -403,4 +404,69 @@ test("an owner whose conversation event source breaks reports failure, not end",
     assert.equal(terminal.failed, true);
     assert.match(String((await result).error), /aborted|reset|socket hang up/i);
   } finally { unwatch(); }
+});
+
+// #5250, #5166 across computers: Claude Code answers on Lab, you read it from Studio. Its words
+// before its last tool calls and after them are both its reply, its thinking stays thinking, and
+// thinking reads done once something follows it.
+test("a Claude Code turn on another computer reads its words as its reply and its thinking done", {
+  timeout: 150000, skip: boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false,
+}, async t => {
+  const binary = boxBinary();
+  const { computer, leases } = await bench(t, { agents: true });
+  const main = await computer("Studio");
+  const other = await computer("Lab", binary, folder => claudeEnvironment(binary, path.join(folder, "box"), isolatedEnv(folder), { turns: true }));
+  const session = "ses_farClaude", said = `go ${session}`;
+  const primary = main.connect(await main.start().ready());
+  const setup = (await primary("GET", "kuvo/setup")).json;
+  const invite = await primary("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.setup), "The main computer did not claim a relay lease.");
+  const joined = await other.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  // (Lab's conversation, once it's joined: a computer with conversations joins by a merge.)
+  const folder = path.join(other.home, "chats");
+  fs.mkdirSync(folder, { recursive: true });
+  seedClaudeSession(other.home, session, { directory: folder });
+  write(path.join(other.env.HOME, "claude-script.json"), JSON.stringify({ [said]: [
+    ...streams("$UUID", [
+      { type: "thinking", thinking: "Weighing the price feed." },
+      { type: "text", text: "Only the price feed needs attention." },
+      { type: "tool_use", id: "toolu_1", name: "Bash", input: { command: "ls" } },
+    ]),
+    { until: "far-go" },
+    toolResult("toolu_1", "a.ts"),
+    ...streams("$UUID", [{ type: "thinking", thinking: "Now the wake-up." }, { type: "tool_use", id: "toolu_2", name: "Bash", input: { command: "date" } }]),
+    toolResult("toolu_2", "Monday"),
+    ...streams("$UUID", [{ type: "text", text: "The weekly check moved to Monday." }]),
+    result(["$UUID"]),
+  ] }));
+  const labRun = other.start();
+  const member = other.connect(await labRun.ready());
+  const lab = (await member("GET", "kuvo/setup")).json.you.key;
+  const desktop = { "x-kuvo-from": "app" };
+  const read = what => primary("GET", `kuvo/peer-session/${lab}/${session}/${what}`, undefined, desktop);
+  await until(async () => (await read("location")).json?.place === "agents", "Studio never heard of Lab's conversation.", 30000);
+  // You write from Studio; Lab's Claude Code takes it.
+  const sent = await primary("POST", `kuvo/sessions/${session}/delivery?computer=${lab}`, { id: "msg_farClaude", text: said, message: {} }, desktop);
+  assert.equal(sent.status, 202, sent.text);
+  let rows = [];
+  const page = async () => {
+    const answer = await read("messages?limit=50");
+    rows = answer.status === 200 && Array.isArray(answer.json?.data) ? answer.json.data : [];
+    return rows;
+  };
+  const steps = () => rows.filter(row => row.type === "assistant").sort((a, b) => a.time.created - b.time.created);
+  const parts = kind => steps().flatMap(row => row.content.filter(part => part.type === kind));
+  // Mid-turn, the command running after it: the thinking before it reads done from Studio.
+  await until(async () => (await page(), parts("tool")[0]?.state.status === "running"),
+    () => `the first command never ran: ${JSON.stringify(rows.slice(-3))}\n${labRun.log()}`, 40000);
+  assert.equal(parts("reasoning")[0]?.text, "Weighing the price feed.");
+  assert.ok(parts("reasoning")[0].time?.completed, JSON.stringify(parts("reasoning")));
+  write(path.join(other.env.HOME, "far-go"), "");
+  await until(async () => (await page()).some(row => row.type === "idle"),
+    () => `the turn never ended: ${JSON.stringify(rows.slice(-3))}\n${labRun.log()}`, 40000);
+  assert.deepEqual(parts("text").map(part => part.text), ["Only the price feed needs attention.", "The weekly check moved to Monday."]);
+  assert.deepEqual(parts("reasoning").map(part => part.text), ["Weighing the price feed.", "Now the wake-up."]);
+  for (const part of parts("reasoning")) assert.ok(part.time?.completed, JSON.stringify(part));
 });

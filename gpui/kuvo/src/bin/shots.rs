@@ -297,6 +297,9 @@ fn bot_wake_list(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
 }
 
 const SCREENS: &[Screen] = &[
+    // An agent's answer before its last tool calls and its closing line, both replies, with its
+    // finished thinking and steps done (#5250, #5166).
+    Screen { slug: "thinking-replies", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("b", 1)], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "chat-folder-changes", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(changes) },
     Screen { slug: "chat-plain-panel", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(changes) },
     Screen { slug: "help-menu", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(help_menu) },
@@ -3041,6 +3044,31 @@ fn stand_in_changed(screen: &FirstRunScreen) -> bool {
 /// Where the Sessions sidebar's Projects heading is drawn in the stand-in (the add-project shot).
 const PROJECTS_Y: f32 = 237.;
 
+/// The live case of #5250: thinking, its answer and a command; thinking and two more; a closing
+/// line. Every part as the box writes it once the turn has ended.
+fn thinking_replies(stand_in: &StandIn) {
+    use serde_json::json;
+    let at = |ago: f64| NOW - ago * 1_000.0;
+    let thought = |text: &str, ago: f64| json!({ "type": "reasoning", "text": text, "time": { "created": at(ago), "streamed": at(ago), "completed": at(ago - 2.0) } });
+    let command = |id: &str, command: &str, out: &str| json!({ "type": "tool", "id": id, "name": "shell", "state": { "status": "completed", "input": { "command": command }, "content": [{ "type": "text", "text": out }] } });
+    let step = |id: &str, ago: f64, content: serde_json::Value| json!({ "type": "assistant", "id": id, "time": { "created": at(ago), "completed": at(ago - 5.0) }, "agent": "build", "finish": "tool-calls", "content": content });
+    stand_in.set_facts("ses_dark", |facts| facts["title"] = json!("Tracking OpenUsage"));
+    stand_in.add_message("ses_dark", json!({ "type": "user", "id": "u1", "time": { "created": at(90.0) }, "text": "Do we still need to track OpenUsage?" }));
+    stand_in.add_message("ses_dark", step("a", 80.0, json!([
+        thought("Checking what still comes from OpenUsage.", 80.0),
+        { "type": "text", "text": "No, only the price feed needs attention: Kuvo's cost numbers come from a file fetched from OpenUsage's website, so I filed #5249 for Kuvo to own the price data." },
+        command("t1", "grep -rn openusage box/crates/kuvo_services/src", "usage/prices.rs:12: const FEED"),
+    ])));
+    stand_in.add_message("ses_dark", step("b", 60.0, json!([
+        thought("Now the weekly check.", 60.0),
+        command("t2", "kuvo wakes cancel weekly-upstreams", "Canceled."),
+        command("t3", "kuvo wakes add --every monday weekly-upstreams", "Next: Monday 7 December, 10:00."),
+    ])));
+    stand_in.add_message("ses_dark", json!({ "type": "assistant", "id": "c", "time": { "created": at(40.0), "completed": at(38.0) }, "agent": "build", "finish": "stop", "content": [
+        { "type": "text", "text": "The weekly check now covers only the integration servers and the build tools, starting Monday 7 December." },
+    ] }));
+}
+
 fn main() -> anyhow::Result<()> {
     let only: Vec<String> = std::env::args().skip(1).collect();
     let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../shots");
@@ -3090,6 +3118,9 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "sidebar-long-computer" {
                 stand_in.set_elsewhere(true);
                 stand_in.set_computer_name("WWWWW Engineering Workstation East Coast");
+            }
+            if screen.slug == "thinking-replies" {
+                thinking_replies(&stand_in);
             }
             if screen.slug == "group-busy" {
                 stand_in.group_busy("grp_launch", "bot_docs", false);
