@@ -523,36 +523,51 @@ fn rebuild_spacing(took: Duration) -> Duration {
 /// sends it; one too large for that isn't shared.
 struct Stream {
     field: &'static str,
-    value: Value,
+    /// The copy as written out: an object, without its clock. (Kept as text, not a tree of
+    /// values: tens of thousands of outputs made one of hundreds of megabytes, again for each
+    /// change, #5234. A stopgap: other computers are to ask for the outputs they show, #5206.)
+    bytes: Vec<u8>,
     digest: [u8; 32],
     in_parts: bool,
 }
 
 impl Stream {
     /// The stream, or how large it is when it can't be shared.
-    fn prepare(field: &'static str, value: Value) -> Result<Self, usize> {
-        let bytes = serde_json::to_vec(&value).map_err(|_| 0usize)?;
+    fn prepare(field: &'static str, value: &impl serde::Serialize) -> Result<Self, usize> {
+        let bytes = serde_json::to_vec(value).map_err(|_| 0usize)?;
+        if bytes.first() != Some(&b'{') || bytes.last() != Some(&b'}') {
+            return Err(bytes.len());
+        }
         let digest = Sha256::digest(&bytes).into();
         // (Measured with the widest clock a mail could carry.)
         let room = bytes.len() + ",\"at\":".len() + i64::MAX.to_string().len();
-        let mut stream = Self { field, value, digest, in_parts: false };
-        if bytes.len() <= kuvo_wire::mail::MAX_PLAINTEXT
+        let mut stream = Self { field, bytes, digest, in_parts: false };
+        if stream.bytes.len() <= kuvo_wire::mail::MAX_PLAINTEXT
             && stream.mails(i64::MAX).is_some_and(|mails| mails[0].encode().len() <= kuvo_wire::mail::MAX_PLAINTEXT)
         {
             return Ok(stream);
         }
         stream.in_parts = true;
-        if kuvo_peers::parts::fits(room) { Ok(stream) } else { Err(bytes.len()) }
+        if kuvo_peers::parts::fits(room) { Ok(stream) } else { Err(stream.bytes.len()) }
+    }
+
+    /// The copy with its clock `at` last, as setting it on the object would write it.
+    fn stamped(&self, at: i64) -> Vec<u8> {
+        let mut doc = self.bytes[..self.bytes.len() - 1].to_vec();
+        if doc.len() > 1 {
+            doc.push(b',');
+        }
+        doc.extend_from_slice(format!("\"at\":{at}}}").as_bytes());
+        doc
     }
 
     /// Its mails, its clock `at`: the copy itself, or each of its parts.
     fn mails(&self, at: i64) -> Option<Vec<Envelope>> {
-        let mut doc = self.value.clone();
-        doc["at"] = json!(at);
         if !self.in_parts {
+            let doc = serde_json::from_slice::<Value>(&self.stamped(at)).ok()?;
             return Some(vec![Envelope(Map::from_iter([(self.field.into(), doc)]))]);
         }
-        let parts = kuvo_peers::parts::split(&serde_json::to_vec(&doc).ok()?)?;
+        let parts = kuvo_peers::parts::split(&self.stamped(at))?;
         parts.iter().map(|part| {
             let part = json!({ "part": part });
             Some(Envelope(Map::from_iter([(self.field.into(), part), ("at".into(), json!(at))])))
@@ -599,7 +614,7 @@ impl Copies {
     }
 
     fn build(&mut self, artifacts: &ArtifactHandle, library: &LibraryHandle) -> Vec<Stream> {
-        let mut values = Vec::new();
+        let mut prepared = Vec::new();
         if let LibraryHandle::Ready(service) = library && service.artifacts_ready() {
             let copy = service.peer_copy_json();
             let paths = copy["items"].as_array().into_iter().flatten().flat_map(|item| {
@@ -609,12 +624,17 @@ impl Copies {
             }).collect();
             let roots = if cfg!(windows) { vec![service.bots_folder().to_owned()] } else { Vec::new() };
             self.source_watches.set_files_at_roots(paths, roots);
-            values.push(("libraryCopy", copy));
+            prepared.push(("libraryCopy", Stream::prepare("libraryCopy", &copy)));
         }
         if let ArtifactHandle::Ready(store) = artifacts && store.ensure_history().is_ok() {
-            values.push(("outputCopy", json!({ "artifacts": local_output_copy(store, None) })));
+            #[derive(serde::Serialize)]
+            struct Outputs {
+                artifacts: Vec<kuvo_services::artifacts::routes::PeerOutputRow>,
+            }
+            let outputs = Outputs { artifacts: local_output_copy(store, None) };
+            prepared.push(("outputCopy", Stream::prepare("outputCopy", &outputs)));
         }
-        values.into_iter().filter_map(|(field, value)| match Stream::prepare(field, value) {
+        prepared.into_iter().filter_map(|(field, prepared)| match prepared {
             Ok(stream) => { self.too_large.remove(field); Some(stream) }
             Err(size) => {
                 if self.too_large.insert(field) { eprintln!("{field} is too large to share with peers ({size} bytes)."); }
