@@ -522,7 +522,9 @@ impl Watcher {
         let session_id = session["id"].as_str().unwrap_or_default().to_owned();
         let (starter, wakes) = (started_by(&session).map(str::to_owned), wakes_of(&session));
         let stopped = self.kept().stopped().contains_key(&session_id);
-        if kind == "session.inbox.delivered" {
+        // (A turn starting is the surer word: the message that set it going is said delivered
+        // before its turn is under way.)
+        if kind == "session.inbox.delivered" || kind == "session.execution.started" {
             return self
                 .written_to(&engine, &session, starter.is_some(), stopped)
                 .await;
@@ -587,8 +589,16 @@ impl Watcher {
                     .await
             }
             _ => {
-                // From one stopped or put away, nothing: what it asks went with its stop.
-                if is_archived(&session) || stopped {
+                // From one stopped or put away, nothing: what it asks went with its stop. One set
+                // going since asks anew, though no turn of it has ended since to say so (11-29: a
+                // session's question to its bot sat unseen all night that way).
+                if is_archived(&session)
+                    || stopped
+                        && self.stays_stopped(
+                            &session_id,
+                            turns::last_reply(&engine, &session_id).await.as_ref(),
+                        )
+                {
                     return;
                 }
                 let (line, ask) = match kind {
@@ -618,8 +628,9 @@ impl Watcher {
     }
 
     /// Something written to a session of someone's that was stopped or put away, in its
-    /// conversation by now. What it left running ending stops there, as that began no turn anyone
-    /// wanted; anything else goes on, and a stopped one is no longer stopped.
+    /// conversation by now, or a turn of it starting. What it left running ending stops there, as
+    /// that began no turn anyone wanted; anything else goes on, and a stopped one is no longer
+    /// stopped.
     async fn written_to(&self, engine: &BotEngine, session: &Value, started: bool, stopped: bool) {
         if !started || (!stopped && !is_archived(session)) {
             return;
