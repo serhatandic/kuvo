@@ -645,3 +645,31 @@ async fn listing_again_reads_only_the_conversations_that_changed() {
         hide(&format!("ses_{index}"), 0o600);
     }
 }
+
+/// What lists a conversation's line hears each change saved to it, and nothing for an edit that
+/// changed nothing (#5233: a message leaving the line after it was said delivered).
+#[tokio::test]
+async fn each_saved_change_to_a_line_is_told() {
+    use kuvo_agents::session_store::SessionStore;
+
+    let temp = tempfile::tempdir().unwrap();
+    let saved = temp.path().join("ses_line");
+    std::fs::create_dir(&saved).unwrap();
+    std::fs::write(saved.join("session.json"), br#"{"id":"ses_line","location":{"directory":"project"}}"#).unwrap();
+    std::fs::write(saved.join("agent.json"), br#"{"inbox":[{"id":"msg_afterRun","text":"After this run"}]}"#).unwrap();
+    let store = SessionStore::new(temp.path().to_path_buf());
+    let mut changes = store.line_changes();
+    changes.borrow_and_update();
+    assert_eq!(store.line("ses_line").await.unwrap().unwrap().len(), 1);
+    assert!(!changes.has_changed().unwrap(), "a read was told as a change");
+    let taken = store
+        .edit_line("ses_line", |line| {
+            let taken = line.take("msg_afterRun").is_some();
+            (taken, taken)
+        })
+        .await
+        .unwrap();
+    assert_eq!(taken, Some(true));
+    assert!(changes.has_changed().unwrap(), "taking it out of the line wasn't told");
+    assert!(store.line("ses_line").await.unwrap().unwrap().is_empty());
+}

@@ -1,9 +1,10 @@
 // Local clients discover and authenticate to a resident, follow its line, and reattach on restart.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { openLine, request, until, write } from "./adapter.mjs";
+import { openLine, request, scratch, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
 
@@ -148,4 +149,38 @@ test("resident has one owner, streams numbered changes and publishes new credent
   const restarted = await here.start().ready();
   assert.notEqual(restarted.password, record.password);
   assert.equal((await request(restarted, "GET", "kuvo/info")).status, 200);
+});
+
+// (#5235: two boxes a script started in scratch homes ran on for 33 hours after it was gone.)
+test("a box a test or script starts goes with its starter, even one killed with -9", { timeout: 120000, skip: process.platform === "win32" && "On Windows the runner's Job Object stops them." }, async t => {
+  const root = scratch();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const adapter = new URL("./adapter.mjs", import.meta.url).href;
+  const started = path.join(root, "box.pid");
+  // The starter, as a session's live check is: a script that starts a box through these helpers.
+  const program = `
+    import fs from "node:fs"; import path from "node:path";
+    import { boxBinary, isolatedEnv, localRelay, privateHome, startBox } from ${JSON.stringify(adapter)};
+    const root = process.argv[1], home = path.join(root, "box");
+    privateHome(home);
+    const box = startBox({ binary: boxBinary(), home, env: isolatedEnv(root), relay: await localRelay() });
+    await box.ready(60000);
+    fs.writeFileSync(path.join(root, "box.pid"), String(box.child.pid));
+    setInterval(() => {}, 60000);`;
+  const { NODE_TEST_CONTEXT, ...env } = process.env;
+  const starter = spawn(process.execPath, ["--input-type=module", "-e", program, root], { env, stdio: ["ignore", "ignore", "pipe"] });
+  let said = "";
+  starter.stderr.on("data", chunk => { said = (said + chunk).slice(-8000); });
+  const alive = pid => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; } };
+  let box;
+  t.after(() => {
+    // Only what this case started, by pid.
+    if (starter.exitCode === null && starter.signalCode === null) starter.kill("SIGKILL");
+    if (box && alive(box)) process.kill(box, "SIGKILL");
+  });
+  await until(() => fs.existsSync(started), () => `The box never started.\n${said}`, 90000);
+  box = Number(fs.readFileSync(started, "utf8"));
+  assert.ok(alive(box));
+  starter.kill("SIGKILL");
+  await until(() => !alive(box), "The box outlived its starter by a minute.", 60000, 100);
 });

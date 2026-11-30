@@ -56,7 +56,16 @@ pub(crate) struct Projection {
     /// Where what's written is told, and what waits for its write to be told.
     tell: Option<Tell>,
     told: Vec<Told>,
+    /// Its model was retried since its words last streamed.
+    retried: bool,
+    /// Rows streamed but not saved yet, by id, and since when: saved at most every `SAVE_EVERY`,
+    /// and before anything else is written (told at once all the same).
+    unsaved: BTreeMap<String, Value>,
+    unsaved_since: Option<tokio::time::Instant>,
 }
+
+/// How often a step that streams is saved, at most (each piece is told as it comes).
+pub(crate) const SAVE_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
 
 impl Projection {
     pub(crate) fn for_child(mut self) -> Self {
@@ -123,6 +132,9 @@ impl Projection {
             limits: Arc::new(Unheard),
             tell: None,
             told: Vec::new(),
+            retried: false,
+            unsaved: BTreeMap::new(),
+            unsaved_since: None,
         };
         let mut projection = projection;
         projection.summary = match &input.kind {
@@ -241,7 +253,41 @@ impl Projection {
         self.write(rows).await
     }
 
+    /// When what streamed since the last save is due to be saved, if anything waits.
+    pub(crate) fn save_at(&self) -> Option<tokio::time::Instant> {
+        self.unsaved_since.map(|since| since + SAVE_EVERY)
+    }
+
+    /// What streamed since the last save, saved now.
+    pub(crate) async fn save(&mut self) -> io::Result<()> {
+        self.write(Vec::new()).await
+    }
+
+    /// A piece streamed (words, or a tool's input as it's written): told now, saved with the
+    /// next write or once `SAVE_EVERY` has gone by.
+    async fn stream(&mut self, rows: Vec<Value>) -> io::Result<()> {
+        for row in rows {
+            if let Some(id) = row["id"].as_str() {
+                self.unsaved.insert(id.to_owned(), row);
+            }
+        }
+        let since = *self.unsaved_since.get_or_insert_with(tokio::time::Instant::now);
+        if since.elapsed() >= SAVE_EVERY {
+            return self.save().await;
+        }
+        self.tell();
+        Ok(())
+    }
+
     async fn write(&mut self, rows: Vec<Value>) -> io::Result<()> {
+        // (What streamed first, unless written anew now.)
+        self.unsaved_since = None;
+        let mut rows = rows;
+        let unsaved = std::mem::take(&mut self.unsaved);
+        let fresh: std::collections::BTreeSet<String> =
+            rows.iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect();
+        let earlier: Vec<Value> = unsaved.into_iter().filter(|(id, _)| !fresh.contains(id)).map(|(_, row)| row).collect();
+        rows.splice(0..0, earlier);
         let written = match rows.is_empty() {
             true => true,
             false => match self.store.write_messages(&self.session, rows).await {
@@ -359,7 +405,7 @@ impl Projection {
         // (More to one of its agent's own blocks after another part: it's open again, and its
         // end says it whole again.)
         *ended = false;
-        if matched.is_none() {
+        if matched.is_none() || std::mem::take(&mut self.retried) {
             self.told.push(Told::Block { step: step.id.clone(), kind, ordinal, change: Block::Started });
         }
         self.told.push(Told::Block {
@@ -614,6 +660,12 @@ impl Projection {
             | TurnEvent::RanOn(_)
             | TurnEvent::Titled(_)
             | TurnEvent::ReplayCaughtUp => Vec::new(),
+            TurnEvent::Retrying(error) => {
+                self.told.push(Told::Retrying(error.clone()));
+                // (Its words going on after are said to start again: that's what ends the retry.)
+                self.retried = true;
+                Vec::new()
+            }
         }
     }
 }
@@ -702,6 +754,13 @@ impl TurnWriter for Projection {
                 self.drop_unreplayed().await?;
             }
             let rows = self.rows(&event.event);
+            if matches!(
+                &event.event,
+                TurnEvent::TextDelta { .. }
+                    | TurnEvent::Tool { state: ToolState::Streaming(_), .. }
+            ) {
+                return self.stream(rows).await;
+            }
             if let TurnEvent::Finished(result) = &event.event
                 && !self.summary
                 && !self.own
@@ -1222,6 +1281,57 @@ mod tests {
             ("session.text.started", json!(1), none.clone(), None),
             ("session.text.delta", json!(1), json!(0), Some("Done.".into())),
         ]);
+    }
+
+    /// A long reply written fast: every piece is told as it comes, but its step is saved at most
+    /// every `SAVE_EVERY`, and whole as the step ends.
+    #[tokio::test(start_paused = true)]
+    async fn a_long_fast_reply_is_told_piece_by_piece_and_saved_at_most_every_half_second() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path().to_owned());
+        let header = json!({"id": "ses_saves", "title": "Saves", "location": {"directory": home.path()},
+            "model": {"providerID": "codex", "id": "gpt-test"}, "time": {"created": 1, "updated": 1}});
+        store.create(header.as_object().unwrap().clone()).await.unwrap();
+        let input = TurnInput {
+            id: "turn_saves".into(),
+            kind: TurnKind::AgentStarted,
+            model: ModelRef { provider: "codex".into(), id: "gpt-test".into(), variant: None },
+            instructions: String::new(),
+            permissions: PermissionMode::AskFirst,
+            plan: false,
+            auto: false,
+            start_cancel: Default::default(),
+        };
+        let deltas = Arc::new(Mutex::new(0usize));
+        let heard = deltas.clone();
+        let mut projection = Projection::start(store.clone(), "ses_saves".into(), "build".into(), &input, None, None)
+            .await
+            .unwrap()
+            .telling(Arc::new(move |told| if told.is_delta() { *heard.lock().unwrap() += 1 }));
+        let live = |event| EventEnvelope { position: None, delivery: crate::session::Delivery::Live, event };
+        let piece = || live(TurnEvent::TextDelta { kind: TextKind::Text, block: None, delta: "word ".into() });
+        let saved = |store: SessionStore| async move {
+            let rows = store.turn_messages("ses_saves", row_prefix("turn_saves")).await.unwrap();
+            rows.iter().flat_map(|row| row["content"].as_array().cloned().unwrap_or_default())
+                .filter_map(|part| part["text"].as_str().map(str::to_owned)).collect::<String>()
+        };
+        projection.apply(&live(TurnEvent::StepStarted { model: None })).await.unwrap();
+        for _ in 0..400 {
+            projection.apply(&piece()).await.unwrap();
+        }
+        assert_eq!(*deltas.lock().unwrap(), 400, "each piece told as it came");
+        assert_eq!(saved(store.clone()).await, "", "none of it saved within the half second");
+        assert!(projection.save_at().is_some());
+        tokio::time::advance(SAVE_EVERY).await;
+        projection.apply(&piece()).await.unwrap();
+        assert_eq!(saved(store.clone()).await, "word ".repeat(401), "saved once the half second was up");
+        assert_eq!(projection.save_at(), None);
+        for _ in 0..200 {
+            projection.apply(&piece()).await.unwrap();
+        }
+        projection.apply(&live(TurnEvent::StepEnded { usage: None, finish: Some("stop".into()), error: None })).await.unwrap();
+        assert_eq!(saved(store).await, "word ".repeat(601), "whole as the step ended");
+        assert_eq!(*deltas.lock().unwrap(), 601);
     }
 
     #[tokio::test]

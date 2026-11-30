@@ -285,6 +285,11 @@ pub trait AgentSessionSource: Send + Sync {
         None
     }
 
+    /// Each saved change to a conversation's line: what a queue lists of it is read again.
+    fn line_changes(&self) -> Option<watch::Receiver<u64>> {
+        None
+    }
+
     /// What the conversation asks now, as clients read it: its permissions and its questions.
     fn asks<'a>(&'a self, _id: &'a str) -> AgentCall<'a, (Vec<Value>, Vec<Value>)> {
         Box::pin(async { Ok((Vec::new(), Vec::new())) })
@@ -343,10 +348,11 @@ impl Attached {
 impl crate::Engine {
     pub fn with_agent_sessions(self, source: Arc<dyn AgentSessionSource>) -> Self {
         let events = source.events();
+        let lines = source.line_changes();
         let _ = self.queues.agents.set(source.clone());
         let _ = self.agent_sessions.0.set(source);
         if let Some(events) = events {
-            crate::queue::follow_agents(self.clone(), events);
+            crate::queue::follow_agents(self.clone(), events, lines);
         }
         self
     }

@@ -705,6 +705,10 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn line_changes(&self) -> Option<watch::Receiver<u64>> {
+        Some(self.store.line_changes())
+    }
+
     fn events(&self) -> Option<broadcast::Receiver<AgentEvent>> {
         let runs = self.running.as_ref()?;
         let mut line = runs.events();

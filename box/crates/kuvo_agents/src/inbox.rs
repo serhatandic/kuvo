@@ -283,7 +283,8 @@ pub enum InboxEvent {
     Idle {
         session: String,
     },
-    /// What its turn wrote, as it's written: a step, its words as they stream, a tool call…
+    /// What its turn wrote, as it's written: a step, its words as they stream, a tool call, its
+    /// model failing and tried again…
     Told {
         session: String,
         told: crate::turn_told::Told,

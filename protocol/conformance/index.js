@@ -39,6 +39,7 @@ const areas = new Map([
   ["agents-streaming", "./agents-streaming.test.mjs"],
   ["bots-unfinished", "./bots-unfinished.test.mjs"],
   ["agents-subagents", "./agents-subagents.test.mjs"],
+  ["agents-moments", "./agents-moments.test.mjs"],
   ["agents-custom-subagents", "./agents-custom-subagents.test.mjs"],
   ["agents-side-questions", "./agents-side-questions.test.mjs"],
   ["agents-side-questions-live", "./agents-side-questions-live.test.mjs"],

@@ -34,9 +34,9 @@ use crate::{
     },
     runtime::AdapterCall,
     session::{
-        ActiveTurn, Delivery, EventEnvelope, ModelRef, Outcome, Position, Prompt, SessionContext,
-        Steer, SteerReceipt, Thread, ToolState, TurnError, TurnEvent, TurnInput, TurnKind,
-        TurnResult, TurnSink, VendorState,
+        ActiveTurn, Delivery, EventEnvelope, ModelRef, Outcome, OwnTurns, Position, Prompt,
+        SessionContext, Steer, SteerReceipt, Thread, ToolState, TurnError, TurnEvent, TurnInput,
+        TurnKind, TurnResult, TurnSink, VendorState,
     },
     told::instructions_note,
     tool_relay::{AgentTools, Holder, ToolRelay},
@@ -57,6 +57,10 @@ const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Each conversation's hold on the tools relay (its own range beside the other agents').
 static HOLDERS: AtomicU64 = AtomicU64::new(2 << 40);
 const MISSED_TIMEOUT: Duration = Duration::from_secs(5);
+/// A turn it began on its own that was turned away and then says nothing this long is over.
+const OWN_QUIET: Duration = Duration::from_secs(20);
+/// One the conversation said it takes but no turn took this long after is stopped.
+const OWN_TAKEN: Duration = Duration::from_secs(60);
 
 struct Pipe {
     input: ControllerInput,
@@ -78,6 +82,8 @@ struct Pipe {
     subagents: crate::custom_subagents::ClaudeSettings,
     /// The tools this Claude Code was told, as the relay tells them apart: none yet.
     tools: Option<String>,
+    /// What it asked while the box waited on a control call of its own, for the turn after it.
+    deferred: Vec<(String, Value)>,
 }
 
 impl Pipe {
@@ -140,6 +146,7 @@ impl Pipe {
                 settings
             },
             tools: None,
+            deferred: Vec::new(),
         }
     }
 
@@ -170,18 +177,14 @@ impl Pipe {
                             {
                                 return Ok(response.body);
                             }
+                            // (What it asks goes to the turn it's for once this is answered: a
+                            // tool it runs meanwhile isn't refused for the wait.)
                             Ok(wire::Frame::ControlRequest {
                                 request_id,
                                 request,
-                            }) => {
-                                let request = serde_json::from_value::<Request>(request)?;
-                                let result = request.answer(None, request_id.clone(), false).await;
-                                wire::reply(
-                                    &mut self.input,
-                                    &request_id,
-                                    result.map_err(|_| "No turn is active."),
-                                )
-                                .await?;
+                            }) => self.deferred.push((request_id, request)),
+                            Ok(wire::Frame::ControlCancelRequest { request_id }) => {
+                                self.deferred.retain(|(id, _)| *id != request_id);
                             }
                             _ => {}
                         }
@@ -391,6 +394,7 @@ enum Command {
     HelperTasks(Reply<Vec<String>>),
     /// A control request about its tasks (their output, Stop): its answer's `response`.
     TaskCall(Value, Reply<Value>),
+    DiscardOwn(Reply<bool>),
 }
 
 impl Conversation {
@@ -467,6 +471,12 @@ impl Conversation {
                 handed,
                 tasks,
                 pending: HashMap::new(),
+                own_turns: context.own_turns,
+                own: None,
+                offered: JoinSet::new(),
+                owns: 0,
+                last_ended: None,
+                last_rules: None,
             }
             .run(receiver),
         );
@@ -572,6 +582,10 @@ impl Thread for Conversation {
     fn passed_on<'a>(&'a self, child: &'a str) -> AdapterCall<'a, bool> {
         Box::pin(self.send(move |reply| Command::PassedOn(child.into(), reply)))
     }
+
+    fn discard_own(&self) -> AdapterCall<'_, bool> {
+        Box::pin(self.send(Command::DiscardOwn))
+    }
     /// Claude Code keeps the message's own UUID in its transcript once it takes it.
     fn resolve_steer(&self, receipt: SteerReceipt) -> AdapterCall<'_, Option<bool>> {
         Box::pin(self.send(|reply| Command::Resolve(receipt, reply)))
@@ -644,6 +658,52 @@ struct Actor {
     tasks: Tasks,
     /// Its control requests about tasks, waiting on their answers.
     pending: HashMap<String, Reply<Value>>,
+    /// Where it offers a turn it began on its own, and that turn until it's taken.
+    own_turns: OwnTurns,
+    own: Option<Own>,
+    /// Each offer's answer, by the number of the turn it was made for.
+    offered: JoinSet<(u64, bool)>,
+    owns: u64,
+    /// What the last command or task it had going did as it ended, for a turn it begins after.
+    last_ended: Option<String>,
+    /// The last turn's rules, for its hooks between turns.
+    last_rules: Option<Arc<dyn crate::session::AskSink>>,
+}
+
+/// A turn Claude Code began on its own between turns here (a command it left running ended, and
+/// it carries on): what it said and asked, in order, until a turn here takes it; or turned away.
+struct Own {
+    /// Which of the turns it began on its own this is, for the answer to its offer.
+    number: u64,
+    said: Vec<OwnFrame>,
+    turned_away: bool,
+    /// The holder sequence just before it began.
+    from: u64,
+    /// Turned away: let go of once quiet this long; taken: stopped if no turn took it by then.
+    forget_at: Option<Instant>,
+}
+
+enum OwnFrame {
+    Message(u64, Value),
+    Ask(String, Value),
+}
+
+impl Own {
+    /// Whether its last turn is still under way: one began (its main conversation spoke) after
+    /// the last that ended.
+    fn unfinished(&self) -> bool {
+        let main = self.said.iter().filter_map(|said| match said {
+            OwnFrame::Message(_, message) if !message["parent_tool_use_id"].is_string() => {
+                message["type"].as_str()
+            }
+            _ => None,
+        });
+        main.fold(false, |open, kind| match kind {
+            "result" => false,
+            "assistant" | "stream_event" => true,
+            _ => open,
+        })
+    }
 }
 
 struct Ask {
@@ -669,6 +729,11 @@ struct Running {
     auto: bool,
     /// The instructions said ahead of its message, kept as told once it took it.
     told: Option<String>,
+    /// Its message's UUID, as Claude Code acknowledges it.
+    prompt: Option<String>,
+    /// Claude Code was still finishing a turn of its own as this one started: that turn's end
+    /// isn't this one's.
+    after_own: bool,
 }
 
 enum StopRequest {
@@ -768,6 +833,16 @@ impl Actor {
             eprintln!("Claude Code could not reconnect: {error}");
         }
         while !self.closing {
+            let deferred = self
+                .pipe
+                .as_mut()
+                .map(|pipe| std::mem::take(&mut pipe.deferred))
+                .unwrap_or_default();
+            for (id, request) in deferred {
+                if self.ask(id, request).await.is_err() {
+                    let _ = self.ended().await;
+                }
+            }
             let read = async {
                 match &mut self.pipe {
                     Some(pipe) => pipe.next().await,
@@ -776,6 +851,13 @@ impl Actor {
             };
             let timer = async {
                 match self.deadline {
+                    Some(at) => timer_fires::sleep_until(Timer::AgentTurnDeadline, at).await,
+                    None => pending().await,
+                }
+            };
+            let quiet = self.own.as_ref().and_then(|own| own.forget_at);
+            let forget = async {
+                match quiet {
                     Some(at) => timer_fires::sleep_until(Timer::AgentTurnDeadline, at).await,
                     None => pending().await,
                 }
@@ -793,7 +875,25 @@ impl Actor {
                     Ok((id, body)) => self.answer(id, body).await,
                     Err(_) => Ok(()),
                 },
+                Some(answer) = self.offered.join_next() => match answer {
+                    Ok((number, true)) => {
+                        if let Some(own) = self.own.as_mut().filter(|own| own.number == number && !own.turned_away) {
+                            own.forget_at = Some(Instant::now() + OWN_TAKEN);
+                        }
+                        Ok(())
+                    }
+                    // (One for a turn of its own that's gone already says nothing of the next.)
+                    Ok((number, false)) if self.own.as_ref().is_none_or(|own| own.number != number) => Ok(()),
+                    _ => self.turn_away().await,
+                },
                 () = timer => self.expired().await,
+                () = forget => match &self.own {
+                    Some(own) if !own.turned_away => self.turn_away().await,
+                    _ => {
+                        self.own = None;
+                        Ok(())
+                    }
+                },
             };
             if output.is_err() {
                 let _ = self.ended().await;
@@ -886,6 +986,11 @@ impl Actor {
                 let _ = reply.send(Ok(()));
             }
             Command::Prepare(reply) => {
+                // A turn of its own waiting to be taken doesn't go with it: it's stopped, and
+                // what it asked is answered here (by the last turn's rules) before this goes.
+                for (id, request) in self.stop_own().await? {
+                    self.answer_now(id, request).await?;
+                }
                 let children = self
                     .children
                     .iter()
@@ -955,6 +1060,11 @@ impl Actor {
                 self.closing = shutdown;
                 let _ = reply.send(result);
             }
+            Command::DiscardOwn(reply) => {
+                let had = self.own.is_some();
+                self.turn_away().await?;
+                let _ = reply.send(Ok(had));
+            }
             Command::RetireIfQuiet(reply) => {
                 self.retire_if_quiet().await;
                 let _ = reply.send(Ok(()));
@@ -975,9 +1085,13 @@ impl Actor {
                 "Claude Code is already answering.",
             ));
         }
+        if matches!(&input.kind, TurnKind::AgentStarted) {
+            return self.take_own(input, sink).await;
+        }
         if !matches!(&input.kind, TurnKind::Recover { .. }) {
             self.passed.clear();
         }
+        self.last_ended = None;
         let id = input.id;
         let model = input.model;
         let plan = input.plan;
@@ -1040,6 +1154,8 @@ impl Actor {
                 stop: StopRequest::Running,
                 auto: input.auto,
                 told: None,
+                prompt: None,
+                after_own: false,
             });
             return Ok(());
         }
@@ -1093,6 +1209,8 @@ impl Actor {
         {
             let _ = pipe.stop().await;
             self.tasks.gone();
+            // (Any turn of its own went with it.)
+            self.own = None;
         }
         if self.pipe.is_none() {
             self.pipe = Some(
@@ -1164,6 +1282,7 @@ impl Actor {
         if self.state != state_before {
             sink.save_state(self.state.clone()).await?;
         }
+        let prompt = message["uuid"].as_str().map(str::to_owned);
         let pipe = self.pipe.as_mut().expect("Claude process created above");
         let note = TurnNote {
             session: self.session.clone(),
@@ -1180,6 +1299,17 @@ impl Actor {
             }),
         };
         pipe.input.note(turn_note(Some(&note))?).await?;
+        // One it began on its own that nobody took: what it asked is asked in this turn, and its
+        // end, if it's still to come, isn't this turn's.
+        let after_own = self.own.take().is_some_and(|own| {
+            let unfinished = own.turned_away || own.unfinished();
+            pipe.deferred
+                .extend(own.said.into_iter().filter_map(|said| match said {
+                    OwnFrame::Ask(id, request) => Some((id, request)),
+                    OwnFrame::Message(..) => None,
+                }));
+            unfinished
+        });
         self.answered.clear();
         self.running = Some(Running {
             id,
@@ -1194,6 +1324,8 @@ impl Actor {
             stop: StopRequest::Running,
             auto: input.auto,
             told,
+            prompt,
+            after_own,
         });
         if let Err(error) = pipe.input.write(message.to_string()).await {
             self.running.take();
@@ -1201,6 +1333,154 @@ impl Actor {
             return Err(error);
         }
         Ok(())
+    }
+
+    /// A turn it began on its own, taken here with what it said and asked so far.
+    async fn take_own(&mut self, input: TurnInput, sink: Arc<dyn TurnSink>) -> io::Result<()> {
+        if input.start_cancel.is_cancelled() {
+            self.turn_away().await?;
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "The turn was stopped before it was taken.",
+            ));
+        }
+        let projection = Projection::new(false, self.program.uses_key().await);
+        let own = match (self.own.take(), self.pipe.as_mut()) {
+            (Some(own), Some(pipe)) if !own.turned_away => Some((own, pipe)),
+            (own, _) => {
+                self.own = own;
+                None
+            }
+        };
+        // Gone meanwhile (it stopped, or it was turned away): nothing to take.
+        let Some((own, pipe)) = own else {
+            let done = TurnResult {
+                outcome: Outcome::Succeeded,
+                took_prompt: false,
+                missed: Vec::new(),
+            };
+            return sink
+                .event(envelope(None, Delivery::Live, TurnEvent::Finished(done)))
+                .await;
+        };
+        let note = TurnNote {
+            session: self.session.clone(),
+            from: own.from,
+            turn: Some(input.id.clone()),
+            request: None,
+            sent_at: None,
+            state: Some(json!({ "model": input.model })),
+        };
+        pipe.input.note(turn_note(Some(&note))?).await?;
+        self.answered.clear();
+        self.last_ended = None;
+        self.running = Some(Running {
+            id: input.id,
+            model: input.model,
+            plan: input.plan,
+            sink,
+            projection,
+            note,
+            steered: Vec::new(),
+            explicit_compaction: false,
+            took_prompt: false,
+            stop: StopRequest::Running,
+            auto: input.auto,
+            told: None,
+            prompt: None,
+            after_own: false,
+        });
+        // (What it said after that turn's end begins another of its own, offered in turn.)
+        for said in own.said {
+            match said {
+                OwnFrame::Message(sequence, message) => {
+                    self.message(sequence, false, &message).await?
+                }
+                OwnFrame::Ask(id, request) => self.ask(id, request).await?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Something it said with no turn here: the start of one it began on its own (its main
+    /// conversation's) is offered to the conversation, and what follows waits for that.
+    fn own_frame(&mut self, sequence: u64, message: &Value) {
+        let main = !message["parent_tool_use_id"].is_string();
+        if let Some(own) = &mut self.own {
+            if !own.turned_away {
+                own.said.push(OwnFrame::Message(sequence, message.clone()));
+            } else if main && message["type"] == "result" {
+                self.own = None;
+            } else {
+                own.forget_at = Some(Instant::now() + OWN_QUIET);
+            }
+            return;
+        }
+        if message["subtype"] == "task_notification"
+            && let Some(ended) = self.tasks.ended(message)
+        {
+            self.last_ended = Some(ended);
+        }
+        let begins = main && matches!(message["type"].as_str(), Some("assistant" | "stream_event"));
+        if !begins {
+            return;
+        }
+        self.owns += 1;
+        let number = self.owns;
+        self.own = Some(Own {
+            number,
+            said: vec![OwnFrame::Message(sequence, message.clone())],
+            turned_away: false,
+            from: sequence.saturating_sub(1),
+            forget_at: None,
+        });
+        let text = self
+            .last_ended
+            .take()
+            .unwrap_or_else(|| "Claude Code carried on by itself.".into());
+        let (own_turns, session, provider) = (
+            self.own_turns.clone(),
+            self.session.clone(),
+            self.provider.clone(),
+        );
+        self.offered.spawn(async move {
+            let taken = own_turns.offer(&session, &provider, text).await;
+            (number, taken)
+        });
+    }
+
+    /// A turn it began on its own that isn't taken: it stops (nothing would show what it does),
+    /// and what it asked goes by the last turn's rules.
+    async fn turn_away(&mut self) -> io::Result<()> {
+        for (id, request) in self.stop_own().await? {
+            self.ask(id, request).await?;
+        }
+        Ok(())
+    }
+
+    /// Stops the turn it began on its own, if one waits: what it asked, still to be answered.
+    async fn stop_own(&mut self) -> io::Result<Vec<(String, Value)>> {
+        let Some(own) = self.own.as_mut().filter(|own| !own.turned_away) else {
+            return Ok(Vec::new());
+        };
+        own.turned_away = true;
+        own.forget_at = Some(Instant::now() + OWN_QUIET);
+        let over = !own.unfinished();
+        let asks = own
+            .said
+            .drain(..)
+            .filter_map(|said| match said {
+                OwnFrame::Ask(id, request) => Some((id, request)),
+                OwnFrame::Message(..) => None,
+            })
+            .collect();
+        if over {
+            // Over already: nothing to stop, and what it says next begins another.
+            self.own = None;
+        } else if let Some(pipe) = &mut self.pipe {
+            pipe.send(json!({ "subtype":"interrupt" })).await?;
+        }
+        Ok(asks)
     }
 
     async fn compact_at(&mut self, model: &str) -> io::Result<Option<u64>> {
@@ -1809,10 +2089,31 @@ impl Actor {
             None
         };
         let Some(turn) = &mut self.running else {
+            if !replay {
+                self.own_frame(sequence, message);
+            }
             return Ok(());
         };
         if replay && sequence <= turn.note.from {
             return Ok(());
+        }
+        if turn.after_own && !message["parent_tool_use_id"].is_string() {
+            // (Only a result that says which messages it answered, and not this one, is the
+            // other turn's: one that doesn't say may be this one's.)
+            let ours = message["user_message_uuids"].as_array().map(|uuids| {
+                turn.prompt
+                    .as_deref()
+                    .is_some_and(|prompt| uuids.iter().any(|uuid| uuid == prompt))
+            });
+            match ours {
+                Some(true) => turn.after_own = false,
+                Some(false) if message["type"] == "result" => {
+                    turn.after_own = false;
+                    return Ok(());
+                }
+                None if message["type"] == "result" => turn.after_own = false,
+                _ => {}
+            }
         }
         let delivery = if replay {
             Delivery::Replay
@@ -1961,7 +2262,8 @@ impl Actor {
             turn.steered
                 .retain(|sent| !uuids.iter().any(|uuid| uuid.as_str() == Some(&sent.native)));
         }
-        if message["type"] == "assistant" || message["type"] == "stream_event" {
+        if !turn.after_own && (message["type"] == "assistant" || message["type"] == "stream_event")
+        {
             turn.took_prompt = true;
         }
         if message["type"] != "result" {
@@ -2009,7 +2311,7 @@ impl Actor {
         if self.asks.contains_key(&request_id) || self.answered.contains(&request_id) {
             return Ok(());
         }
-        let request = serde_json::from_value::<Request>(data)?;
+        let request = serde_json::from_value::<Request>(data.clone())?;
         let stable = request.stable_id(&request_id).to_owned();
         let stopped = request.stopped();
         let child = request
@@ -2018,14 +2320,20 @@ impl Actor {
             .and_then(|(call, _)| self.children.get(call));
         let (mut sink, plan, is_child) = if let Some(child) = child {
             (child.handle.asks(), false, true)
+        } else if let Some(turn) = &self.running {
+            let sink: Arc<dyn crate::session::AskSink> = turn.sink.clone();
+            (
+                Some(sink).filter(|_| !turn.stop.stopping()),
+                turn.plan,
+                false,
+            )
+        } else if let Some(own) = self.own.as_mut().filter(|own| !own.turned_away) {
+            // A turn it began on its own: asked in the turn that takes it.
+            own.said.push(OwnFrame::Ask(request_id, data));
+            return Ok(());
         } else {
-            self.running
-                .as_ref()
-                .filter(|turn| !turn.stop.stopping())
-                .map_or((None, false, false), |turn| {
-                    let sink: Arc<dyn crate::session::AskSink> = turn.sink.clone();
-                    (Some(sink), turn.plan, false)
-                })
+            // Between turns, its hooks go by the last turn's rules, never refused for want of one.
+            (self.between_turns(&request), false, false)
         };
         let role = request
             .agent_type()
@@ -2070,8 +2378,42 @@ impl Actor {
         Ok(())
     }
 
+    /// What its hooks go by between turns: the last turn's rules (its questions have no one to
+    /// ask).
+    fn between_turns(&self, request: &Request) -> Option<Arc<dyn crate::session::AskSink>> {
+        request.is_hook().then(|| {
+            self.last_rules
+                .clone()
+                .unwrap_or_else(crate::turn_sink::no_turn_yet)
+        })
+    }
+
+    /// An ask answered before anything else: by the last turn's rules, with no turn here.
+    async fn answer_now(&mut self, id: String, request: Value) -> io::Result<()> {
+        if self.answered.contains(&id) {
+            return Ok(());
+        }
+        let request = serde_json::from_value::<Request>(request)?;
+        let rules = self.between_turns(&request);
+        let body = request.answer(rules, id.clone(), false).await;
+        if let Some(pipe) = &mut self.pipe {
+            wire::reply(
+                &mut pipe.input,
+                &id,
+                body.map_err(|_| "Kuvo could not complete this tool request."),
+            )
+            .await?;
+        }
+        self.answered.insert(id);
+        Ok(())
+    }
+
     async fn cancel(&mut self, id: &str) -> io::Result<()> {
         self.answered.insert(id.to_owned());
+        if let Some(own) = &mut self.own {
+            own.said
+                .retain(|said| !matches!(said, OwnFrame::Ask(ask, _) if ask == id));
+        }
         if let Some(ask) = self.asks.remove(id) {
             ask.task.abort();
             if let Some(sink) = ask.sink {
@@ -2120,6 +2462,7 @@ impl Actor {
         let Some(turn) = self.running.take() else {
             return Ok(());
         };
+        self.last_rules = turn.sink.after_turn();
         let ended: Vec<_> = self
             .children
             .iter()
@@ -2186,6 +2529,7 @@ impl Actor {
             .is_some_and(|pipe| pipe.program != Some(self.program.updates()));
         if outdated
             && self.running.is_none()
+            && self.own.is_none()
             && self.recovery.is_none()
             && !self.keeps_working()
             && let Some(pipe) = self.pipe.take()
@@ -2196,8 +2540,9 @@ impl Actor {
     }
 
     async fn ended(&mut self) -> io::Result<()> {
-        // What it left running went with it.
+        // What it left running went with it, and any turn it began on its own.
         self.tasks.gone();
+        self.own = None;
         self.child_tasks.clear();
         for (_, child) in self.children.drain() {
             child.handle.finish(Outcome::Interrupted).await?;
