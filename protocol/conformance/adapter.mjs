@@ -259,7 +259,20 @@ $acl.SetSecurityDescriptorSddlForm("O:$($sid.Value)D:P(A;OICI;FA;;;$($sid.Value)
     { env: { ...env, KUVO_FIXTURE_HOME: home }, windowsHide: true, timeout: 10000 });
 }
 
+/**
+ * A box is never started with this account's own folder for its user's, nor with none (which it
+ * takes as that): it would read the real ~/.claude and ~/.codex logs (#5225).
+ */
+function assertOwnUserFolder(env) {
+  const key = process.platform === "win32" ? "USERPROFILE" : "HOME";
+  assert.ok(env[key], `A box was started with no ${key}: it would take this account's own folder.`);
+  const real = path.resolve(os.homedir()), given = path.resolve(env[key]);
+  assert.ok(given !== real && !real.startsWith(given + path.sep),
+    `A box was started with ${key}=${env[key]}, this account's own folder.`);
+}
+
 export function boxCommand(binary, home, env, relay, args, extra = {}, stdout = "ignore") {
+  assertOwnUserFolder({ ...env, ...extra });
   const ts = binary.typescript;
   if (process.platform === "win32" && !ts && args[0] !== "here"
       && !(args[0] === "install" && args.includes("--status"))) {

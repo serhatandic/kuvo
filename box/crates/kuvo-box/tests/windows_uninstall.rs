@@ -2,8 +2,10 @@
 
 #![cfg(windows)]
 
+mod support;
+
 use kuvo_store::{home::Home, layout};
-use std::{fs, process::Command};
+use std::fs;
 
 #[test]
 fn a_stopped_home_without_a_sign_in_task_can_be_uninstalled() {
@@ -13,14 +15,9 @@ fn a_stopped_home_without_a_sign_in_task_can_be_uninstalled() {
     layout::open(&home).unwrap();
     fs::create_dir(home.run()).unwrap();
 
-    let binary =
-        std::env::var_os("KUVO_TEST_BIN").unwrap_or_else(|| env!("CARGO_BIN_EXE_kuvo-box").into());
     for _ in 0..2 {
-        let result = Command::new(&binary)
+        let result = support::box_command_with(home.root(), &scratch.path().join("user"))
             .arg("uninstall")
-            .env_clear()
-            .env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
-            .env("KUVO_HOME", home.root())
             .output()
             .unwrap();
         assert!(
