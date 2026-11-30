@@ -19,7 +19,8 @@ pub struct Feed(broadcast::Sender<FeedEvent>);
 
 impl Default for Feed {
     fn default() -> Self {
-        Self(broadcast::channel(256).0)
+        // (Subagents' words stream here too, piece by piece.)
+        Self(broadcast::channel(1024).0)
     }
 }
 

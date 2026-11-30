@@ -502,6 +502,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-chat-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat_elsewhere) },
     Screen { slug: "bot-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_elsewhere) },
     Screen { slug: "bot-elsewhere-delete", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_elsewhere_delete) },
+    Screen { slug: "bot-unfinished-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_elsewhere) },
+    Screen { slug: "bot-unfinished-here", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_unfinished_here) },
     Screen { slug: "bot-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_waiting) },
     Screen { slug: "bot-none", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
     Screen { slug: "bot-narrow", width: 550., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_narrow) },
@@ -1141,6 +1143,10 @@ fn bot_waiting(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
 /// A bot that lives on another of your computers, as the box lists it, with nothing waiting.
 fn bot_elsewhere(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "elsewhere:bot_wren", window, cx);
+}
+/// A bot here whose making never finished: said so, with only Delete.
+fn bot_unfinished_here(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "bot:bot_docs", window, cx);
 }
 /// Deleting it: what that computer's delete takes with it, in the box's words.
 fn bot_elsewhere_delete(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -3056,6 +3062,12 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "sidebar-long-computer" {
                 stand_in.set_elsewhere(true);
                 stand_in.set_computer_name("WWWWW Engineering Workstation East Coast");
+            }
+            if screen.slug == "bot-unfinished-elsewhere" {
+                stand_in.set_bot_unfinished("bot_wren");
+            }
+            if screen.slug == "bot-unfinished-here" {
+                stand_in.set_bot_unfinished("bot_docs");
             }
             if screen.slug == "sidebar-narrow-bots" {
                 stand_in.set_bot_now("bot_mira", serde_json::json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 60_000. }));

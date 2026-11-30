@@ -707,6 +707,10 @@ impl BotsView {
                 Reading::Ready(_) => vec![Item::Note { key: "bot-gone".into(), words: format!("This bot isn’t on {} any more.", self.this_box), busy: false }, Item::End],
             };
         };
+        if bot.unfinished {
+            let computer = bot.machine.clone().filter(|name| !name.trim().is_empty()).unwrap_or_else(|| self.this_box.clone());
+            return self.unfinished_items(id, &bot.name, Some(bot.look.clone()), &computer);
+        }
         let mut items = vec![Item::Head(Box::new(bot.clone()))];
         items.extend(self.notices(id));
 
@@ -746,6 +750,18 @@ impl BotsView {
             }
         }
 
+        items.push(Item::Row { row: Box::new(delete_row()), first: true, last: true });
+        items.push(Item::End);
+        items
+    }
+
+    /// A bot whose making never finished (no description in its folder, here or on `computer`):
+    /// said so, with only Delete, which clears it away.
+    fn unfinished_items(&self, id: &str, name: &str, look: Option<Look>, computer: &str) -> Vec<Item> {
+        let mut items = vec![Item::ElsewhereHead { key: id.to_owned(), name: name.to_owned(), look, line: format!("Unfinished · Lives on {computer}"), editable: false }];
+        items.extend(self.notices(id));
+        items.push(Item::Note { key: "bot-unfinished".into(), words: "Making this bot didn’t finish. Delete it to clear it away.".into(), busy: false });
+        items.push(Item::Group("Manage bot".into()));
         items.push(Item::Row { row: Box::new(delete_row()), first: true, last: true });
         items.push(Item::End);
         items
@@ -861,6 +877,9 @@ impl BotsView {
             };
         };
         let computer = there.computer.clone();
+        if there.unfinished && there.listed {
+            return self.unfinished_items(id, &there.name, there.look.clone(), &computer);
+        }
         let mut items = vec![Item::ElsewhereHead {
             key: id.to_owned(),
             name: there.name.clone(),
@@ -1639,6 +1658,8 @@ pub struct There {
     pub waiting: bool,
     /// Its computer refused a change, lately.
     pub refused: bool,
+    /// Its making never finished there: there only to be deleted.
+    pub unfinished: bool,
 }
 
 impl There {
@@ -1654,6 +1675,7 @@ impl There {
             listed: !bot.unlisted,
             waiting: bot.waiting,
             refused: bot.refused,
+            unfinished: bot.unfinished,
         }
     }
 }

@@ -8,6 +8,7 @@ use crate::{
     },
     session_store::{SessionStore, close_rows},
     turn_runtime::TurnWriter,
+    turn_told::{self, Block, Compaction, Tell, Told},
 };
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeMap, io, sync::Arc, time::SystemTime};
@@ -52,11 +53,29 @@ pub(crate) struct Projection {
     /// The first saved step of this actual model's Auto attempt.
     attempt_from: Option<usize>,
     limits: Arc<dyn PlanLimits>,
+    /// Where what's written is told, and what waits for its write to be told.
+    tell: Option<Tell>,
+    told: Vec<Told>,
+    /// Its model was retried since its words last streamed.
+    retried: bool,
+    /// Rows streamed but not saved yet, by id, and since when: saved at most every `SAVE_EVERY`,
+    /// and before anything else is written (told at once all the same).
+    unsaved: BTreeMap<String, Value>,
+    unsaved_since: Option<tokio::time::Instant>,
 }
+
+/// How often a step that streams is saved, at most (each piece is told as it comes).
+pub(crate) const SAVE_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
 
 impl Projection {
     pub(crate) fn for_child(mut self) -> Self {
         self.own = true;
+        self
+    }
+
+    /// What it writes is told to `tell` as it's written: the words as they stream.
+    pub(crate) fn telling(mut self, tell: Tell) -> Self {
+        self.tell = Some(tell);
         self
     }
 
@@ -111,6 +130,11 @@ impl Projection {
             snapshots: None,
             attempt_from: None,
             limits: Arc::new(Unheard),
+            tell: None,
+            told: Vec::new(),
+            retried: false,
+            unsaved: BTreeMap::new(),
+            unsaved_since: None,
         };
         let mut projection = projection;
         projection.summary = match &input.kind {
@@ -229,14 +253,69 @@ impl Projection {
         self.write(rows).await
     }
 
-    async fn write(&self, rows: Vec<Value>) -> io::Result<()> {
-        if rows.is_empty() || self.store.write_messages(&self.session, rows).await? {
+    /// When what streamed since the last save is due to be saved, if anything waits.
+    pub(crate) fn save_at(&self) -> Option<tokio::time::Instant> {
+        self.unsaved_since.map(|since| since + SAVE_EVERY)
+    }
+
+    /// What streamed since the last save, saved now.
+    pub(crate) async fn save(&mut self) -> io::Result<()> {
+        self.write(Vec::new()).await
+    }
+
+    /// A piece streamed (words, or a tool's input as it's written): told now, saved with the
+    /// next write or once `SAVE_EVERY` has gone by.
+    async fn stream(&mut self, rows: Vec<Value>) -> io::Result<()> {
+        for row in rows {
+            if let Some(id) = row["id"].as_str() {
+                self.unsaved.insert(id.to_owned(), row);
+            }
+        }
+        let since = *self.unsaved_since.get_or_insert_with(tokio::time::Instant::now);
+        if since.elapsed() >= SAVE_EVERY {
+            return self.save().await;
+        }
+        self.tell();
+        Ok(())
+    }
+
+    async fn write(&mut self, rows: Vec<Value>) -> io::Result<()> {
+        // (What streamed first, unless written anew now.)
+        self.unsaved_since = None;
+        let mut rows = rows;
+        let unsaved = std::mem::take(&mut self.unsaved);
+        let fresh: std::collections::BTreeSet<String> =
+            rows.iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect();
+        let earlier: Vec<Value> = unsaved.into_iter().filter(|(id, _)| !fresh.contains(id)).map(|(_, row)| row).collect();
+        rows.splice(0..0, earlier);
+        let written = match rows.is_empty() {
+            true => true,
+            false => match self.store.write_messages(&self.session, rows).await {
+                Ok(written) => written,
+                Err(error) => {
+                    self.told.clear();
+                    return Err(error);
+                }
+            },
+        };
+        if written {
+            self.tell();
             Ok(())
         } else {
+            // (What wasn't written isn't told.)
+            self.told.clear();
             Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 "The coding-agent session has ended.",
             ))
+        }
+    }
+
+    /// What was written, told (in the order it was written).
+    fn tell(&mut self) {
+        let told = std::mem::take(&mut self.told);
+        if let Some(tell) = &self.tell {
+            told.into_iter().for_each(|told| tell(told));
         }
     }
 
@@ -249,9 +328,16 @@ impl Projection {
         let index = self.steps.len();
         let id = self.id();
         let created = saved_time(self.prior.get(&id), "created");
+        let model = model.unwrap_or_else(|| self.model.clone());
+        self.told.push(Told::StepStarted {
+            step: id.clone(),
+            agent: self.agent.clone(),
+            model: self::model(&model),
+            started: created,
+        });
         self.steps.push(Step {
             id,
-            model: model.unwrap_or_else(|| self.model.clone()),
+            model,
             created,
             completed: None,
             parts: Vec::new(),
@@ -279,33 +365,57 @@ impl Projection {
         step.usage = usage;
         step.finish = finish;
         step.error = error;
-        Some(step.render(&self.agent))
+        end_blocks(step, &mut self.told);
+        let row = step.render(&self.agent);
+        self.told.push(Told::StepEnded {
+            step: step.id.clone(),
+            row: row.clone(),
+        });
+        Some(row)
     }
 
     fn text(&mut self, kind: TextKind, block: Option<String>, delta: &str) -> Value {
         let at = self.step();
         let step = &mut self.steps[at];
         let matched = match &block {
-            Some(key) => step.parts.iter_mut().find(|part| matches!(part,
+            Some(key) => step.parts.iter().position(|part| matches!(part,
                 Part::Text { kind: other, block: Some(other_key), .. } if kind == *other && key == other_key
             )),
-            None => step.parts.last_mut().filter(|part| matches!(part,
+            None => step.parts.len().checked_sub(1).filter(|&last| matches!(&step.parts[last],
                 Part::Text { kind: other, block: None, .. } if kind == *other
             )),
         };
         let time = now();
-        if let Some(Part::Text { text, streamed, .. }) = matched {
-            text.push_str(delta);
-            *streamed = time;
-        } else {
+        let index = matched.unwrap_or_else(|| {
+            end_blocks(step, &mut self.told);
             step.parts.push(Part::Text {
                 kind,
                 block,
-                text: delta.into(),
+                text: String::new(),
                 created: time,
                 streamed: time,
+                ended: false,
             });
+            step.parts.len() - 1
+        });
+        let ordinal = ordinal(&step.parts, index);
+        let Part::Text { text, streamed, ended, .. } = &mut step.parts[index] else {
+            unreachable!("a block of words")
+        };
+        // (More to one of its agent's own blocks after another part: it's open again, and its
+        // end says it whole again.)
+        *ended = false;
+        if matched.is_none() || std::mem::take(&mut self.retried) {
+            self.told.push(Told::Block { step: step.id.clone(), kind, ordinal, change: Block::Started });
         }
+        self.told.push(Told::Block {
+            step: step.id.clone(),
+            kind,
+            ordinal,
+            change: Block::Delta { delta: delta.into(), at: turn_told::units(text) },
+        });
+        text.push_str(delta);
+        *streamed = time;
         step.render(&self.agent)
     }
 
@@ -321,16 +431,19 @@ impl Projection {
             if let Part::Tool { body } = &mut step.parts[part] {
                 let created = body["time"]["created"].as_u64().unwrap_or_else(now);
                 let ran = body["time"]["ran"].as_u64();
-                *body = tool(&id, &name, state, metadata, created, ran);
+                let before = std::mem::replace(body, tool(&id, &name, state, metadata, created, ran));
+                let changes = turn_told::tool_changes(Some(&before), body);
+                tell_tool(&mut self.told, &step.id, &id, changes);
             }
             return step.render(&self.agent);
         }
         let index = self.step();
         let step = &mut self.steps[index];
+        end_blocks(step, &mut self.told);
         self.calls.insert(id.clone(), (index, step.parts.len()));
-        step.parts.push(Part::Tool {
-            body: tool(&id, &name, state, metadata, now(), None),
-        });
+        let body = tool(&id, &name, state, metadata, now(), None);
+        tell_tool(&mut self.told, &step.id, &id, turn_told::tool_changes(None, &body));
+        step.parts.push(Part::Tool { body });
         step.render(&self.agent)
     }
 
@@ -383,6 +496,9 @@ impl Projection {
             }
             body["state"] = stopped;
             body["time"]["completed"] = json!(now());
+            let (call, state) = (body["id"].as_str().unwrap_or_default().to_owned(), body["state"].clone());
+            let change = turn_told::Tool::Failed { name: body["name"].as_str().unwrap_or_default().to_owned(), state };
+            tell_tool(&mut self.told, &self.steps[step].id, &call, vec![change]);
             touched.insert(step);
         }
         touched
@@ -394,6 +510,7 @@ impl Projection {
     fn finish_compaction(&mut self, success: bool) -> Option<Value> {
         let mut row = self.compact.take()?;
         row["status"] = json!(if success { "completed" } else { "failed" });
+        self.told.push(Told::Compaction(if success { Compaction::Ended } else { Compaction::Failed }));
         row["time"]["completed"] = json!(now());
         Some(row)
     }
@@ -412,6 +529,7 @@ impl Projection {
             "status":"running", "time":{"created":now()}
         });
         self.compact = Some(row.clone());
+        self.told.push(Told::Compaction(Compaction::Started));
         row
     }
 
@@ -430,6 +548,8 @@ impl Projection {
                 rows.push(self.steps[step].render(&self.agent));
                 rows
             }
+            // (An empty piece opens nothing, as the reference ignores one.)
+            TurnEvent::TextDelta { delta, .. } if delta.is_empty() => Vec::new(),
             TurnEvent::TextDelta { kind, block, delta } => {
                 vec![self.text(*kind, block.clone(), delta)]
             }
@@ -475,6 +595,7 @@ impl Projection {
                     "type":"synthetic", "id":self.id(), "text":text, "time":{"created":now()},
                     "metadata":{"kuvo":{"notice":true}}
                 }));
+                self.told.push(Told::Notice(text.clone()));
                 self.last_notice = Some(text.clone());
                 rows
             }
@@ -538,8 +659,13 @@ impl Projection {
             | TurnEvent::ContextCleared
             | TurnEvent::RanOn(_)
             | TurnEvent::Titled(_)
-            | TurnEvent::Retrying(_)
             | TurnEvent::ReplayCaughtUp => Vec::new(),
+            TurnEvent::Retrying(error) => {
+                self.told.push(Told::Retrying(error.clone()));
+                // (Its words going on after are said to start again: that's what ends the retry.)
+                self.retried = true;
+                Vec::new()
+            }
         }
     }
 }
@@ -628,6 +754,13 @@ impl TurnWriter for Projection {
                 self.drop_unreplayed().await?;
             }
             let rows = self.rows(&event.event);
+            if matches!(
+                &event.event,
+                TurnEvent::TextDelta { .. }
+                    | TurnEvent::Tool { state: ToolState::Streaming(_), .. }
+            ) {
+                return self.stream(rows).await;
+            }
             if let TurnEvent::Finished(result) = &event.event
                 && !self.summary
                 && !self.own
@@ -728,7 +861,7 @@ impl Projection {
 }
 
 impl Projection {
-    async fn update_header(&self, event: &TurnEvent) -> io::Result<()> {
+    async fn update_header(&mut self, event: &TurnEvent) -> io::Result<()> {
         if !matches!(
             event,
             TurnEvent::Context { .. }
@@ -743,6 +876,7 @@ impl Projection {
         let model = model(&self.model);
         let spent = self.spent.clone();
         let summary = self.summary;
+        let (tell, told) = std::sync::mpsc::channel();
         let kept = self
             .store
             .change_header(&self.session, move |header| match event {
@@ -775,7 +909,9 @@ impl Projection {
                 }
                 TurnEvent::RanOn(name) if !name.trim().is_empty() => {
                     let kuvo = object(object(header, "metadata"), "kuvo");
-                    kuvo.insert("ranOn".into(), json!(name));
+                    if kuvo.insert("ranOn".into(), json!(name)) != Some(json!(name)) {
+                        let _ = tell.send(Told::Metadata);
+                    }
                 }
                 TurnEvent::Finished(result) => {
                     let outcome = match result.outcome {
@@ -811,10 +947,18 @@ impl Projection {
                         .and_then(Value::as_f64)
                         .unwrap_or_default();
                     header.insert("cost".into(), json!(cost + spent.cost.unwrap_or_default()));
+                    let _ = tell.send(Told::Usage {
+                        cost: header["cost"].clone(),
+                        tokens: header["tokens"].clone(),
+                    });
                 }
                 _ => {}
             })
             .await?;
+        if kept {
+            self.told.extend(told.try_iter());
+        }
+        self.tell();
         if kept {
             Ok(())
         } else {
@@ -877,10 +1021,46 @@ enum Part {
         text: String,
         created: u64,
         streamed: u64,
+        ended: bool,
     },
     Tool {
         body: Value,
     },
+}
+
+/// The words and thinking still open in `step` end: another part follows them, or the step ends.
+fn end_blocks(step: &mut Step, told: &mut Vec<Told>) {
+    for index in 0..step.parts.len() {
+        let ordinal = ordinal(&step.parts, index);
+        if let Part::Text { kind, text, ended, .. } = &mut step.parts[index]
+            && !*ended
+        {
+            *ended = true;
+            told.push(Told::Block {
+                step: step.id.clone(),
+                kind: *kind,
+                ordinal,
+                change: Block::Ended { text: text.clone() },
+            });
+        }
+    }
+}
+
+/// Which of its kind the text part at `index` is, as clients count them.
+fn ordinal(parts: &[Part], index: usize) -> usize {
+    let Part::Text { kind, .. } = &parts[index] else { return 0 };
+    parts[..index]
+        .iter()
+        .filter(|part| matches!(part, Part::Text { kind: other, .. } if other == kind))
+        .count()
+}
+
+fn tell_tool(told: &mut Vec<Told>, step: &str, id: &str, changes: Vec<turn_told::Tool>) {
+    told.extend(changes.into_iter().map(|change| Told::Tool {
+        step: step.to_owned(),
+        id: id.to_owned(),
+        change,
+    }));
 }
 
 impl Part {
@@ -1028,7 +1208,7 @@ pub(crate) fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::{LimitWindow, PermissionMode};
+    use crate::session::{LimitWindow, PermissionMode, ToolOutput};
     use std::sync::Mutex;
 
     #[derive(Default)]
@@ -1041,6 +1221,117 @@ mod tests {
                 .unwrap()
                 .push((account.to_owned(), reading.clone()));
         }
+    }
+
+    /// What a turn writes is told as it's written: each block's words with where they go (in
+    /// UTF-16 units, as clients count), its ordinal among its kind, a block ending as another part
+    /// follows, and a tool call's start, call and end.
+    #[tokio::test]
+    async fn what_a_turn_writes_is_told_piece_by_piece_where_it_goes() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path().to_owned());
+        let input = TurnInput {
+            id: "turn_told".into(),
+            kind: TurnKind::AgentStarted,
+            model: ModelRef { provider: "codex".into(), id: "gpt-test".into(), variant: None },
+            instructions: String::new(),
+            permissions: PermissionMode::AskFirst,
+            plan: false,
+            auto: false,
+            start_cancel: Default::default(),
+        };
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let heard = told.clone();
+        let mut projection = Projection::start(store, "ses_told".into(), "build".into(), &input, None, None)
+            .await
+            .unwrap()
+            .telling(Arc::new(move |told| heard.lock().unwrap().push(told)));
+        let text = |kind, delta: &str| TurnEvent::TextDelta { kind, block: None, delta: delta.into() };
+        for event in [
+            text(TextKind::Reasoning, "Thinking"),
+            text(TextKind::Text, "Héllo 👋 "),
+            text(TextKind::Text, "there."),
+            TurnEvent::Tool { id: "c1".into(), name: "shell".into(), state: ToolState::Running { input: json!({"command": "ls"}) }, metadata: Map::new() },
+            TurnEvent::Tool { id: "c1".into(), name: "shell".into(), state: ToolState::Completed { input: json!({"command": "ls"}), content: vec![ToolOutput::Text("a".into())] }, metadata: Map::new() },
+            text(TextKind::Text, "Done."),
+        ] {
+            projection.rows(&event);
+        }
+        projection.tell();
+        let words: Vec<_> = told.lock().unwrap().iter().map(|told| {
+            let (kind, data) = told.words("ses_told");
+            assert_eq!(data["sessionID"], "ses_told");
+            (kind, data["ordinal"].clone(), data["at"].clone(), data["delta"].clone().as_str().map(str::to_owned).or(data["text"].as_str().map(str::to_owned)))
+        }).collect();
+        let none = Value::Null;
+        assert_eq!(words, [
+            ("session.step.started", none.clone(), none.clone(), None),
+            ("session.reasoning.started", json!(0), none.clone(), None),
+            ("session.reasoning.delta", json!(0), json!(0), Some("Thinking".into())),
+            ("session.reasoning.ended", json!(0), none.clone(), Some("Thinking".into())),
+            ("session.text.started", json!(0), none.clone(), None),
+            ("session.text.delta", json!(0), json!(0), Some("Héllo 👋 ".into())),
+            // (The wave is two UTF-16 units: nine in all before "there.".)
+            ("session.text.delta", json!(0), json!(9), Some("there.".into())),
+            ("session.text.ended", json!(0), none.clone(), Some("Héllo 👋 there.".into())),
+            ("session.tool.input.started", none.clone(), none.clone(), None),
+            ("session.tool.input.ended", none.clone(), none.clone(), Some("{\"command\":\"ls\"}".into())),
+            ("session.tool.called", none.clone(), none.clone(), None),
+            ("session.tool.success", none.clone(), none.clone(), None),
+            ("session.text.started", json!(1), none.clone(), None),
+            ("session.text.delta", json!(1), json!(0), Some("Done.".into())),
+        ]);
+    }
+
+    /// A long reply written fast: every piece is told as it comes, but its step is saved at most
+    /// every `SAVE_EVERY`, and whole as the step ends.
+    #[tokio::test(start_paused = true)]
+    async fn a_long_fast_reply_is_told_piece_by_piece_and_saved_at_most_every_half_second() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path().to_owned());
+        let header = json!({"id": "ses_saves", "title": "Saves", "location": {"directory": home.path()},
+            "model": {"providerID": "codex", "id": "gpt-test"}, "time": {"created": 1, "updated": 1}});
+        store.create(header.as_object().unwrap().clone()).await.unwrap();
+        let input = TurnInput {
+            id: "turn_saves".into(),
+            kind: TurnKind::AgentStarted,
+            model: ModelRef { provider: "codex".into(), id: "gpt-test".into(), variant: None },
+            instructions: String::new(),
+            permissions: PermissionMode::AskFirst,
+            plan: false,
+            auto: false,
+            start_cancel: Default::default(),
+        };
+        let deltas = Arc::new(Mutex::new(0usize));
+        let heard = deltas.clone();
+        let mut projection = Projection::start(store.clone(), "ses_saves".into(), "build".into(), &input, None, None)
+            .await
+            .unwrap()
+            .telling(Arc::new(move |told| if told.is_delta() { *heard.lock().unwrap() += 1 }));
+        let live = |event| EventEnvelope { position: None, delivery: crate::session::Delivery::Live, event };
+        let piece = || live(TurnEvent::TextDelta { kind: TextKind::Text, block: None, delta: "word ".into() });
+        let saved = |store: SessionStore| async move {
+            let rows = store.turn_messages("ses_saves", row_prefix("turn_saves")).await.unwrap();
+            rows.iter().flat_map(|row| row["content"].as_array().cloned().unwrap_or_default())
+                .filter_map(|part| part["text"].as_str().map(str::to_owned)).collect::<String>()
+        };
+        projection.apply(&live(TurnEvent::StepStarted { model: None })).await.unwrap();
+        for _ in 0..400 {
+            projection.apply(&piece()).await.unwrap();
+        }
+        assert_eq!(*deltas.lock().unwrap(), 400, "each piece told as it came");
+        assert_eq!(saved(store.clone()).await, "", "none of it saved within the half second");
+        assert!(projection.save_at().is_some());
+        tokio::time::advance(SAVE_EVERY).await;
+        projection.apply(&piece()).await.unwrap();
+        assert_eq!(saved(store.clone()).await, "word ".repeat(401), "saved once the half second was up");
+        assert_eq!(projection.save_at(), None);
+        for _ in 0..200 {
+            projection.apply(&piece()).await.unwrap();
+        }
+        projection.apply(&live(TurnEvent::StepEnded { usage: None, finish: Some("stop".into()), error: None })).await.unwrap();
+        assert_eq!(saved(store).await, "word ".repeat(601), "whole as the step ended");
+        assert_eq!(*deltas.lock().unwrap(), 601);
     }
 
     #[tokio::test]

@@ -72,7 +72,11 @@ impl BotsView {
                 .when(!editable, |d| d
                     .child(div().flex().justify_center().child(self.avatar(&key, look.as_ref(), false, false, cx)))
                     .child(div().text_ui(TypeSize::Title).medium().child(name)))
-                .child(moving.unwrap_or_else(|| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(line).into_any_element()))
+                .child(moving.unwrap_or_else(|| {
+                    // (What it says, for tests: "bot-line-Unfinished · Lives on lab".)
+                    let said = format!("bot-line-{line}");
+                    div().debug_selector(move || said).text_ui(TypeSize::Small).text_color(c.text_muted).child(line).into_any_element()
+                }))
                 .into_any_element()
             }
             Item::Notice { key, tone, title, words } => {

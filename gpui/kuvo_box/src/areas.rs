@@ -200,6 +200,9 @@ pub struct Bot {
     /// What deleting it takes with it, in its box's words (`bots.deletes`).
     #[serde(default, deserialize_with = "readable")]
     pub deletes: Vec<DeleteLine>,
+    /// Its making never finished (no description in its folder): there only to be deleted.
+    #[serde(default)]
+    pub unfinished: bool,
 }
 
 /// One thing deleting a bot does, in the words of the box that says it: by what it is (a word a
