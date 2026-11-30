@@ -45,6 +45,11 @@ impl Moments {
         if let Some(call) = crate::session::FinishedTool::of(event) {
             let _ = self.events.send(InboxEvent::ToolDone { session: self.session.clone(), call });
         }
+        if let TurnEvent::Retrying(error) = event {
+            let _ = self.events.send(InboxEvent::Retrying { session: self.session.clone(), error: error.clone() });
+            self.last = None;
+            return;
+        }
         let kind = match event {
             TurnEvent::TextDelta {
                 kind: TextKind::Reasoning,

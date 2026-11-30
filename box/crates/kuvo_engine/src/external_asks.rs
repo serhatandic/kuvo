@@ -86,6 +86,11 @@ pub trait ExternalAsks: Send + Sync {
     ) -> AskResult<'a, Vec<ExternalAsk>>;
     fn reply<'a>(&'a self, answer: ExternalReply<'a>) -> AskResult<'a, ()>;
     fn waiting(&self) -> watch::Receiver<Arc<Vec<ExternalWaiting>>>;
+    /// Why `item`, one a vault ask's card no longer offers, can't be given now (its vault locked,
+    /// the item gone); none where the card's own answers say why not.
+    fn item_refusal(&self, _item: &str) -> Option<Refusal> {
+        None
+    }
 }
 
 impl crate::Engine {

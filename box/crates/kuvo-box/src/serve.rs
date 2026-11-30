@@ -156,7 +156,7 @@ pub async fn run(
         roster,
         relay,
         Some(devices.clone()),
-        kind == ComputerKind::Mac,
+        true,
         Arc::new(system_clock),
         bridge,
         &served,
@@ -334,6 +334,7 @@ pub async fn run(
             .with_agent_model_source(Arc::new(agents::Models {
                 runtime,
                 agents: accounts,
+                limits: Some(limits.clone()),
             }))
             .with_agent_sessions(Arc::new(inventory))
     } else {
@@ -680,10 +681,10 @@ pub async fn run(
     let (told_peers, told_run) = (peers.clone(), home.join("run"));
     work.notices.attach_told(Arc::new(move || {
         let (peers, run) = (told_peers.clone(), told_run.clone());
-        let telling = kind == ComputerKind::Mac;
+        // (Every computer's box tells its news: there's no separate bridge to wait for.)
         tokio::spawn(async move {
             peers
-                .notices(kuvo_peers::notices::load(&run, telling))
+                .notices(kuvo_peers::notices::load(&run, true))
                 .await
         });
     }));

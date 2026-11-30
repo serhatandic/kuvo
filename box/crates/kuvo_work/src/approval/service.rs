@@ -245,6 +245,13 @@ impl ApprovalService {
         data["id"].is_string().then(|| self.found(data))
     }
 
+    /// The conversation that started `at`, a coding agent's subagent: it asks there, so it runs
+    /// with that one's approval.
+    async fn parent(&self, engine: &BotEngine, at: &Found) -> Option<Found> {
+        let parent = at.data["parentID"].as_str().filter(|id| !id.is_empty())?;
+        self.session(engine, parent).await
+    }
+
     /// Sets a conversation's approval: its answer, or a status and why not.
     async fn set(&self, id: &str, wanted: Approval) -> Result<Value, Refusal> {
         let engine = self.engine.bot_engine().ok_or_else(|| {
@@ -256,6 +263,12 @@ impl ApprovalService {
                 "That conversation isn't here.",
             ));
         };
+        if self.parent(&engine, &at).await.is_some() {
+            return Err(Refusal::new(
+                StatusCode::BAD_REQUEST,
+                "A subagent runs with the approval of the conversation that started it: change it there.",
+            ));
+        }
         if let Some(not) = self
             .approvals
             .unavailable(wanted)
@@ -473,7 +486,15 @@ impl ApprovalService {
                 let at = service.session(&engine, &id).await.ok_or_else(|| {
                     Refusal::new(StatusCode::NOT_FOUND, "That conversation isn't here.")
                 })?;
-                Ok(RouteReply::json::<200>(typed(service.shown(&at))?))
+                let shown = match service.parent(&engine, &at).await {
+                    Some(parent) => {
+                        let mut shown = service.shown(&parent);
+                        shown["parent"] = parent.data["id"].clone();
+                        shown
+                    }
+                    None => service.shown(&at),
+                };
+                Ok(RouteReply::json::<200>(typed(shown)?))
             }
         });
         let service = self.clone();

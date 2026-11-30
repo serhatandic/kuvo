@@ -61,6 +61,11 @@ impl SessionStore {
             .unwrap_or(false))
     }
 
+    /// Each saved change to a conversation's line, as it's on disk.
+    pub fn line_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.lines.subscribe()
+    }
+
     /// Change the saved line of a conversation that still exists, and write
     /// it to disk before returning when `change` says it changed.
     pub async fn edit_line<T: Send + 'static>(
@@ -69,7 +74,7 @@ impl SessionStore {
         change: impl FnOnce(&mut Line) -> (T, bool) + Send + 'static,
     ) -> io::Result<Option<T>> {
         let session = id.to_owned();
-        self.mutate_existing_with(id, move |folder| {
+        let edited = self.mutate_existing_with(id, move |folder| {
             let header = read_header(folder, &session)?.ok_or(ErrorKind::NotFound)?;
             let mut agent = read_agent(folder)?;
             let inputs = match agent.get("inbox") {
@@ -139,8 +144,14 @@ impl SessionStore {
                 }
                 files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
             }
-            Ok(value)
+            Ok((value, changed))
         })
-        .await
+        .await?;
+        Ok(edited.map(|(value, changed)| {
+            if changed {
+                self.lines.send_modify(|count| *count = count.wrapping_add(1));
+            }
+            value
+        }))
     }
 }

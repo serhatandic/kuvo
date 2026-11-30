@@ -31,8 +31,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Engine, api,
+    conversation::{Blocked, Moments},
     sessions::{Session, typed},
 };
+use kuvo_store::background::AtWork;
 
 pub use activity::{Activity, ActivityState};
 
@@ -169,8 +171,9 @@ impl LocalSessions {
         let stop = CancellationToken::new();
         let (agent_revision, revisions) = watch::channel(0);
         let (ask_updates, mut ask_changes) = watch::channel(Arc::new(crate::asks::Book::default()));
-        let (thinking, mut thought) = watch::channel(Arc::new(BTreeSet::new()));
-        crate::conversation::thinking(engine.clone(), thinking, stop.clone());
+        let (moments, mut thought) = watch::channel(Arc::new(Moments::default()));
+        let events = engine.agent_sessions.get().and_then(|source| source.events());
+        let following = stop.clone();
         let limits = crate::queue::watch_limits(engine.clone(), stop.clone());
         let known_asks = ask_changes.clone();
         let mut external = engine.external_asks.as_ref().map(|source| source.waiting());
@@ -187,6 +190,9 @@ impl LocalSessions {
                 last.seq += 1_000_000;
                 last.floor = last.seq;
             }
+            // (Those stopped on an error or a limit as it was kept: stopped still, until they run.)
+            let seed = last.sessions.iter().filter_map(|(id, row)| Some((id.clone(), row.facts.kept_stop()?))).collect();
+            crate::conversation::moments(events, seed, moments, following);
             last.owner = Some(std::process::id());
             last.started = Some(format!("{:x}-{:x}", crate::disk::now(), std::process::id()));
             if existed {
@@ -286,7 +292,7 @@ impl LocalSessions {
                     },
                     changed = thought.changed() => {
                         if changed.is_err() { break; }
-                        if !first && last.apply_thinking(&thought.borrow_and_update()) {
+                        if !first && last.apply_moments(&thought.borrow_and_update()) {
                             let listed = publish(&updates, &last);
                             save(&engine.home, listed).await;
                         }
@@ -383,9 +389,9 @@ impl LocalSessions {
                         // The feed queued another read. A stale page cannot revive a deleted row.
                         continue;
                     }
-                    let thinking = thought.borrow_and_update();
+                    let moments = thought.borrow_and_update();
                     for (id, facts) in &mut sessions {
-                        facts.thinking(thinking.contains(id));
+                        facts.moments(id, &moments);
                     }
                     let write_first = std::mem::take(&mut first);
                     (last.commit(sessions, projects, archived, needs_you, inventory) || write_first)
@@ -497,6 +503,10 @@ struct Listed {
     /// A bot's work's or a subagent's work fields (`work::listed_work`), beside its facts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     work: Option<Value>,
+    /// Whether its own turn runs (`Facts::turn`), beside its facts: none in a list an earlier
+    /// Kuvo kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn: Option<bool>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -527,6 +537,12 @@ struct Facts {
     /// Kept beside the facts in the list (`Listed::work`), never among them.
     #[serde(skip)]
     work: Option<Value>,
+    /// Its own turn runs: `running` says it's at work, which it also is while only what it
+    /// left running goes (Background work). Kept beside the facts too (`Listed::turn`). (Compared
+    /// with the rest: a turn ending while that goes on lists the row again, its words the same,
+    /// so the kept list has it.)
+    #[serde(skip)]
+    turn: bool,
 }
 
 impl Facts {
@@ -534,17 +550,47 @@ impl Facts {
         self.extra.get(field) == Some(&Value::Bool(true))
     }
 
-    fn thinking(&mut self, should_show: bool) -> bool {
-        let thinking = should_show && self.flag("running");
-        if thinking == self.flag("thinking") {
-            return false;
+    /// What its events say of it now (`Moments`): whether it's thinking, a bot's turn a wake-up
+    /// began (`wakeTurn`), and what blocks it (`blocked`): a retry while it goes on a while
+    /// (`retrying`), or an error or a limit its last turn stopped on, until you've read that turn.
+    /// Whether any of them changed.
+    fn moments(&mut self, id: &str, moments: &Moments) -> bool {
+        let running = self.flag("running");
+        let retry = moments.retrying.get(id).filter(|_| running);
+        let stop = moments.stopped.get(id).filter(|_| self.extra.contains_key("unread"));
+        let flags = [
+            ("thinking", running && moments.thinking.contains(id)),
+            ("wakeTurn", running && self.kind == Kind::Bot && moments.waking.contains(id)),
+            ("retrying", retry.is_some()),
+        ];
+        let blocked = retry.or(stop).map(|by| json!(by.word()));
+        let mut changed = false;
+        for (field, on) in flags {
+            changed |= on != self.flag(field);
+            if on {
+                self.extra.insert(field.into(), json!(true));
+            } else {
+                self.extra.remove(field);
+            }
         }
-        if thinking {
-            self.extra.insert("thinking".into(), json!(true));
-        } else {
-            self.extra.remove("thinking");
+        changed |= self.extra.get("blocked") != blocked.as_ref();
+        match blocked {
+            Some(by) => self.extra.insert("blocked".into(), by),
+            None => self.extra.remove("blocked"),
+        };
+        changed
+    }
+
+    /// What it was stopped by as kept: blocked by an error or a limit, not a retry, its turn unread.
+    fn kept_stop(&self) -> Option<Blocked> {
+        if self.flag("retrying") || !self.extra.contains_key("unread") {
+            return None;
         }
-        true
+        match self.extra.get("blocked")?.as_str()? {
+            "error" => Some(Blocked::Error),
+            "limit" => Some(Blocked::Limit),
+            _ => None,
+        }
     }
 
     /// A chat or project waiting on you (a bot's own conversation's ask is counted under Bots).
@@ -561,11 +607,11 @@ impl Facts {
 }
 
 impl Snapshot {
-    fn apply_thinking(&mut self, thinking: &BTreeSet<String>) -> bool {
+    fn apply_moments(&mut self, moments: &Moments) -> bool {
         let next = self.seq + 1;
         let mut changed = false;
         for (session, row) in &mut self.sessions {
-            if row.facts.thinking(thinking.contains(session)) {
+            if row.facts.moments(session, moments) {
                 row.seq = next;
                 changed = true;
             }
@@ -720,6 +766,7 @@ impl Snapshot {
                 id,
                 Listed {
                     work: facts.work.clone(),
+                    turn: Some(facts.turn),
                     facts,
                     seq: next,
                     place: Some(place.into()),
@@ -886,6 +933,7 @@ async fn load(home: &Path) -> Option<Snapshot> {
     .ok()?;
     for row in saved.sessions.values_mut() {
         row.facts.work.clone_from(&row.work);
+        row.facts.turn = row.turn.unwrap_or_else(|| row.facts.flag("running"));
     }
     for project in saved.projects.values_mut().filter_map(Value::as_object_mut) {
         for field in ["asking", "working"] {
@@ -1179,7 +1227,7 @@ fn measure<'a>(
     asks: &crate::asks::Book,
 ) -> (Sessions, Projects, Vec<Value>, Vec<Value>) {
     let filing = Filing::new(projects, worktrees, engine_facts);
-    let background = kuvo_store::background::active_sessions(&home.join("run"), crate::disk::now());
+    let background = kuvo_store::background::at_work(&home.join("run"), crate::disk::now());
     sessions.extend(rows.map(|row| {
         (
             row.session.id.clone(),
@@ -1187,7 +1235,8 @@ fn measure<'a>(
                 &row.session,
                 home,
                 &filing,
-                row.running || background.contains(&row.session.id),
+                row.running,
+                background.get(&row.session.id).copied(),
             ),
         )
     }));
@@ -1338,7 +1387,8 @@ fn measure<'a>(
 }
 
 
-fn facts(session: &Session, home: &Path, filing: &Filing<'_>, running: bool) -> Facts {
+/// `turn`: its own turn runs; `left_running`: what it left running that goes on (it's at work).
+fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_running: Option<AtWork>) -> Facts {
     let directory = session.directory();
     let notes = session.notes();
     let note = |key| {
@@ -1381,6 +1431,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, running: bool) -> 
             .unwrap_or_default(),
         extra: BTreeMap::new(),
         work: work::listed_work(session),
+        turn,
     };
     let mut set = |key: &str, value: Value| {
         facts.extra.insert(key.to_owned(), value);
@@ -1427,8 +1478,12 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, running: bool) -> 
     if let Some(bot) = bot {
         set("bot", json!(bot));
     }
-    if running {
+    if turn || left_running.is_some() {
         set("running", json!(true));
+    }
+    // (At work only through its subagents: not working itself.)
+    if !turn && left_running.is_some_and(|work| work.only_subagents) {
+        set("childOnly", json!(true));
     }
     if session.pinned() {
         set("pinned", json!(true));

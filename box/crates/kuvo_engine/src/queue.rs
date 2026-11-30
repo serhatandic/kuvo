@@ -2255,6 +2255,8 @@ pub type WorkStopped<'a> =
 /// told. None for a session that isn't someone's work, which stops as any other.
 pub trait WorkStops: Send + Sync {
     fn stop<'a>(&'a self, session: &'a str, items: Vec<String>) -> WorkStopped<'a>;
+    /// A change to `bot`'s work made here (one of its sessions archived, say), for its clients.
+    fn note_changed(&self, bot: &str);
 }
 
 /// The event reader owns delayed Stops and drains. A new turn can cancel
@@ -2276,10 +2278,12 @@ impl Drop for QueueEvents {
 }
 
 /// Follow the coding agents' conversations as the engine's: their line and
-/// turn events, in the engine's words, drive the same queue reactions.
+/// turn events, in the engine's words, drive the same queue reactions, and each
+/// saved change to a line has what the queues list read again.
 pub(crate) fn follow_agents(
     engine: Engine,
     mut events: tokio::sync::broadcast::Receiver<crate::AgentEvent>,
+    mut lines: Option<watch::Receiver<u64>>,
 ) {
     tokio::spawn(async move {
         let stop = tokio_util::sync::CancellationToken::new();
@@ -2287,18 +2291,29 @@ pub(crate) fn follow_agents(
         let mut queues = QueueEvents::default();
         scan_agents(&engine).await;
         loop {
-            match events.recv().await {
-                Ok(event) => queues.hear(
-                    &engine,
-                    &event.session,
-                    event.kind,
-                    &event.data,
-                    stop.clone(),
-                ),
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    engine.queues.notify();
+            // (A message leaves the line after the agent's said it's delivered, once its row is
+            // written: only the line itself says when it's gone.)
+            let line_changed = async {
+                match lines.as_mut() {
+                    Some(lines) => lines.changed().await.is_ok(),
+                    None => std::future::pending().await,
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            };
+            tokio::select! {
+                event = events.recv() => match event {
+                    Ok(event) => queues.hear(
+                        &engine,
+                        &event.session,
+                        event.kind,
+                        &event.data,
+                        stop.clone(),
+                    ),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        engine.queues.notify();
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                },
+                open = line_changed => if open { engine.queues.notify(); } else { lines = None; },
             }
         }
     });
@@ -2313,9 +2328,6 @@ impl QueueEvents {
         data: &Value,
         stop: tokio_util::sync::CancellationToken,
     ) {
-        if kind.starts_with("session.inbox.") {
-            engine.queues.notify();
-        }
         let now = tokio::time::Instant::now();
         self.stops.retain(|_, (expires, _)| *expires > now);
         self.drains.retain(|_, (expires, _)| *expires > now);

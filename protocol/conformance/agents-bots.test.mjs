@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { boxBinary, readJSON, request, until, write } from "./adapter.mjs";
+import { boxBinary, openLine, readJSON, request, until, write } from "./adapter.mjs";
 import { provider as claude, scriptedClaude } from "./claude.mjs";
 import { provider as codex, scriptedCodex } from "./codex.mjs";
 
@@ -71,6 +71,28 @@ for (const [name, providerID, id, scripted] of agents) {
       const told = () => readJSON(path.join(harness.home, "agents", "sessions", session, "agent.json")).kuvoInstructions["kuvo.bot"];
       assert.match(told(), /Scout Two/);
       assert.match(told(), /Watch the build/);
+      // Its limits changed, alone or with another change: its work changed, for the bar over its
+      // composer to read again.
+      const work = await openLine(listener, "", "kuvo/work/events", headers, 60000);
+      try {
+        const frames = work.frames();
+        const changedAt = async () => {
+          for (;;) {
+            const { value, done } = await frames.next();
+            assert.equal(done, false, "The work feed ended.");
+            const at = value?.changed?.[bot.id] ?? value?.d?.changed?.[bot.id];
+            if (typeof at === "number") return at;
+          }
+        };
+        let last = await changedAt();
+        for (const body of [{ work: { limits: { atOnce: 2 } } }, { name: "Scout Two", work: { limits: { atOnce: 3 } } }]) {
+          assert.equal((await ask("PATCH", `kuvo/bots/${bot.id}`, body)).status, 200);
+          const before = last;
+          last = await until(async () => { const at = await changedAt(); return at > before && at; }, `Its work never changed after ${JSON.stringify(body)}.`, 20000, 0);
+        }
+      } finally {
+        work.close?.();
+      }
       // Its effort, one of its model's own, as its coding agent lists them.
       if (providerID === codex) {
         const effort = await ask("PATCH", `kuvo/bots/${bot.id}`, { effort: "high" });
