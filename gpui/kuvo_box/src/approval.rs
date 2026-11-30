@@ -66,8 +66,8 @@ impl Approval {
         match self {
             Approval::AskFirst => "Asks before it acts",
             Approval::AcceptEdits => "Asks before commands",
-            Approval::Auto => "Asks first in this version",
-            Approval::FullAccess => "Runs everything, no asks",
+            Approval::Auto => "Not in this version",
+            Approval::FullAccess => "Never asks",
             Approval::Other(_) => "",
         }
     }
