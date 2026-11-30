@@ -293,23 +293,6 @@ impl FinishedTool {
         };
         Some(Self { id: id.clone(), name: name.clone(), input: input.clone(), content: content.clone(), metadata: metadata.clone() })
     }
-
-    /// As the engine words a finished call (`session.tool.success`), with its name and input
-    /// too, as its earlier events would have said them.
-    pub fn engine_words(&self, session: &str) -> Value {
-        let content: Vec<Value> = self
-            .content
-            .iter()
-            .map(|part| match part {
-                ToolOutput::Text(text) => serde_json::json!({"type": "text", "text": text}),
-                ToolOutput::File { uri, mime, name } => serde_json::json!({"type": "file", "uri": uri, "mime": mime, "filename": name}),
-            })
-            .collect();
-        serde_json::json!({
-            "sessionID": session, "id": self.id, "name": self.name, "input": self.input,
-            "content": content, "metadata": self.metadata,
-        })
-    }
 }
 
 #[derive(Clone, Debug)]

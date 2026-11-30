@@ -23,7 +23,6 @@ use kuvo_protocol::routes::{
 };
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use serde_json::{Value, json};
-use tokio::sync::broadcast;
 
 use super::{located, provider};
 
@@ -196,10 +195,11 @@ pub(crate) fn register(
                         let next = tokio::select! {
                             () = call.cancel.cancelled() => break,
                             _ = beat.tick() => Some(said("server.heartbeat", json!({}), None)),
+                            // One that fell behind ends: its client follows it again and reads what
+                            // it missed, rather than showing a run that ended as still running.
                             event = feed.recv() => match event {
                                 Ok(FeedEvent { kind, data, directory }) => Some(said(&kind, data, directory)),
-                                Err(broadcast::error::RecvError::Lagged(_)) => None,
-                                Err(broadcast::error::RecvError::Closed) => break,
+                                Err(_) => break,
                             },
                             event = async { turns.as_mut()?.recv().await.ok() }, if turns.is_some() => {
                                 match event {
@@ -207,7 +207,7 @@ pub(crate) fn register(
                                         let (session, kind, data) = event.engine_words();
                                         Some(said(kind, data, directory(&store, session).await))
                                     }
-                                    None => None,
+                                    None => break,
                                 }
                             }
                         };

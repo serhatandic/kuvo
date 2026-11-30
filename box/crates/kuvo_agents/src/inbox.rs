@@ -283,20 +283,19 @@ pub enum InboxEvent {
     Idle {
         session: String,
     },
-    /// What its turn does now, in the engine's words (`session.reasoning.started`, …).
-    Moment {
+    /// What its turn wrote, as it's written: a step, its words as they stream, a tool call…
+    Told {
         session: String,
-        kind: &'static str,
-    },
-    /// One of its tool calls finished: what it was given and what it gave back, so what it made
-    /// (a file it wrote, an image it made, showed or looked at) is kept with its outputs.
-    ToolDone {
-        session: String,
-        call: crate::session::FinishedTool,
+        told: crate::turn_told::Told,
     },
 }
 
 impl InboxEvent {
+    /// A piece of words as they stream, which only a client showing them wants.
+    pub fn is_delta(&self) -> bool {
+        matches!(self, Self::Told { told, .. } if told.is_delta())
+    }
+
     /// The event in the engine's words: its session, kind and data, as the
     /// box's queue follows the engine's.
     pub fn engine_words(&self) -> (&str, &'static str, Value) {
@@ -344,7 +343,10 @@ impl InboxEvent {
                 "session.inbox.edited",
                 json!({"sessionID": session, "inboxID": id, "revision": revision}),
             ),
-            Self::Moment { session, kind } => (session, kind, json!({"sessionID": session})),
+            Self::Told { session, told } => {
+                let (kind, data) = told.words(session);
+                (session, kind, data)
+            }
             Self::Started { session } => (
                 session,
                 "session.execution.started",
@@ -388,7 +390,6 @@ impl InboxEvent {
                 ),
             },
             Self::Idle { session } => (session, "session.idle", json!({"sessionID": session})),
-            Self::ToolDone { session, call } => (session, "session.tool.success", call.engine_words(session)),
         }
     }
 }
