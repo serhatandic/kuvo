@@ -422,7 +422,8 @@ async fn create_as(
 
     let mut model_note = None;
     let mut picked: Vec<String> = Vec::new();
-    let named = given
+    // (The project named stays `named`: the worktree's check below is of it.)
+    let model_named = given
         .get("model")
         .filter(|model| !model.is_null() && *model != "");
     let effort = given
@@ -436,11 +437,11 @@ async fn create_as(
     };
     // A starter's model by name or effort, by the one rule every client's picker offers by;
     // else, a lead on another computer's own where it runs here, else this computer's default.
-    let model = if (remote.is_some() || local.is_some()) && (named.is_some() || effort.is_some()) {
+    let model = if (remote.is_some() || local.is_some()) && (model_named.is_some() || effort.is_some()) {
         // (Its kept models stand in for OpenCode's; it starts for it only where it never ran.)
         let _running = start_unknown(engine).await;
         let offered = engine.offered_models().await;
-        let own = named.or(own_model.as_ref());
+        let own = model_named.or(own_model.as_ref());
         let (chosen, variant, shown) =
             pick_model(own, effort, &offered.models, here).map_err(bad)?;
         picked.push(shown);

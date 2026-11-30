@@ -1161,9 +1161,15 @@ impl AreaView {
                 // reconnecting): kept, faint as last received, never swapped for its job and back.
                 let fresh = self.has_fresh_bots();
                 let doing = doing_parts(&bot.now, now);
-                let (words, waiting) = doing.map(Doing::into_parts).unwrap_or_else(|| (bot.job.clone(), None));
+                let (words, waiting) = match doing {
+                    _ if bot.unfinished => ("Unfinished".to_owned(), None),
+                    Some(doing) => doing.into_parts(),
+                    None => (bot.job.clone(), None),
+                };
                 let (waiting, detail_color) = if fresh { (waiting, detail_color) } else { (None, c.text_faint) };
-                div().truncate().text_role(TextRole::RowDetail).text_color(detail_color).child(status_words(words, waiting, cx))
+                // (What it says, for tests, where it's one whose making never finished.)
+                let said = bot.unfinished.then(|| format!("bot-line-{}-Unfinished", bot.id));
+                div().when_some(said, |d, said| d.debug_selector(move || said)).truncate().text_role(TextRole::RowDetail).text_color(detail_color).child(status_words(words, waiting, cx))
             };
             let (hover, selected_bg) = (c.hover, c.selected);
             let selector = format!("bot-{}", bot.id);
@@ -1194,7 +1200,8 @@ impl AreaView {
                     .child(avatar)
                     .child(two_lines(bot.name.clone(), detail, &c))
                     .children(trailing);
-            rows.push(self.move_menu(&key, row, target, None));
+            // (One whose making never finished only goes: it doesn't move.)
+            rows.push(if bot.unfinished { row.into_any_element() } else { self.move_menu(&key, row, target, None) });
         }
         // The bots that live on your other computers, as the box says each last told it.
         if !bots.elsewhere.is_empty() {
@@ -1211,6 +1218,8 @@ impl AreaView {
                     format!("Waiting for {computer}")
                 } else if there.refused {
                     format!("{computer} didn’t take a change")
+                } else if there.unfinished {
+                    "Unfinished".to_owned()
                 } else {
                     format!("On {computer}")
                 };
@@ -1229,7 +1238,11 @@ impl AreaView {
                 let trailing = mark.as_ref().map(|mark| mark.trailing(&c, cx));
                 let detail = move_status.unwrap_or_else(|| {
                     div().min_w_0().flex().items_center().gap(px(4.))
-                        .child(div().min_w_0().truncate().text_role(TextRole::RowDetail).text_color(detail_color).child(line))
+                        .child({
+                            // (What it says, for tests: "bot-line-bot_wren-On lab".)
+                            let said = format!("bot-line-{}-{line}", there.id);
+                            div().debug_selector(move || said).min_w_0().truncate().text_role(TextRole::RowDetail).text_color(detail_color).child(line)
+                        })
                         .children(away.map(|words| {
                             // (What it says, for tests: "seen 2h".)
                             let said = format!("bot-said-{}-{words}", there.id);
@@ -1254,7 +1267,7 @@ impl AreaView {
                         .child(avatar)
                         .child(two_lines(there.name.clone(), detail, &c))
                         .children(trailing);
-                let row = match RemoteSource::of(listed) {
+                let row = match RemoteSource::of(listed).filter(|_| !there.unfinished) {
                     Some(source) => self.move_menu(&key, row, target, Some(source)),
                     None => row.into_any_element(),
                 };

@@ -493,6 +493,7 @@ impl View {
                         project: (!is_bot).then(|| project_name(lists, &row.facts)).flatten(),
                         machine: None,
                         marketplace_agent: None,
+                        unfinished: bot.and_then(|bot| bot.unfinished),
                     })
                 })
                 .take(120)

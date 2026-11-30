@@ -248,6 +248,7 @@ impl Bots {
     pub fn settle_at_start(&self) -> tokio::task::JoinHandle<()> {
         let bots = self.clone();
         tokio::spawn(async move {
+            bots.clear_unmade().await;
             bots.finish_deletes().await;
             bots.freshen_all().await;
         })
@@ -373,7 +374,7 @@ impl Bots {
             .filter_map(|bot| {
                 let id = bot.get("id")?.as_str()?.to_owned();
                 let mut activity = Map::new();
-                for field in ["session", "now", "paused", "wakes", "look", "job"] {
+                for field in ["session", "now", "paused", "wakes", "look", "job", "unfinished"] {
                     if let Some(value) = bot.get(field) {
                         activity.insert(field.into(), value.clone());
                     }

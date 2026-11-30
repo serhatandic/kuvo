@@ -1187,3 +1187,36 @@ fn wake_chip_drops_cached_activity_on_disconnect_until_a_fresh_bot_snapshot(cx: 
     cx.run_until_parked();
     assert!(!shown(cx, "activity-wake-status"));
 }
+
+#[gpui::test]
+fn a_bot_whose_making_never_finished_says_so_offers_only_delete_and_a_refused_delete_says_why_on_its_page(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_bot_unfinished("bot_wren");
+    stand_in.set_bot_unfinished("bot_docs");
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    // Each row says so, in place of its job or where it lives.
+    assert!(shown(cx, "bot-line-bot_wren-Unfinished") && shown(cx, "bot-line-bot_docs-Unfinished"));
+
+    // On another computer: said so, where it lives, and only Delete: nothing to change or move.
+    click(cx, "elsewhere-bot_wren");
+    assert!(shown(cx, "bot-line-Unfinished · Lives on lab") && shown(cx, "bot-unfinished") && shown(cx, "bot-delete-button"));
+    assert!(!shown(cx, "bot-name-field") && !shown(cx, "bot-lives") && !shown(cx, "elsewhere-note"));
+    click(cx, "bot-delete-button");
+    click(cx, "sheet-save");
+    assert_eq!(stand_in.seen_at("DELETE", "kuvo/bots/bot_wren").len(), 1);
+    // Its computer turns the delete down: why, in its words, on the bot's own page.
+    stand_in.refuse_bot_edit("bot_wren", "lab", "Its folder couldn’t go to the trash on lab.");
+    click(cx, "rail-sessions");
+    click(cx, "rail-bots");
+    click(cx, "elsewhere-bot_wren");
+    assert!(shown(cx, "bot-refused-0") && shown(cx, "bot-delete-button"));
+
+    // Here: the same, on this computer.
+    click(cx, "bot-bot_docs");
+    assert!(shown(cx, "bot-unfinished") && shown(cx, "bot-delete-button"));
+    assert!(!shown(cx, "bot-name-field") && !shown(cx, "bot-model-menu") && !shown(cx, "bot-lives"));
+    click(cx, "bot-delete-button");
+    click(cx, "sheet-save");
+    assert_eq!(stand_in.seen_at("DELETE", "kuvo/bots/bot_docs").len(), 1);
+}
