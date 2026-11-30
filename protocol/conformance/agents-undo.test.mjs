@@ -89,8 +89,8 @@ test("Undo and Redo restore the turn's repository files without changing the Git
       return messages.at(-1)?.type === "idle" && texts(messages).join("").includes("Started from here.") && messages;
     }, "The conversation did not continue after Undo.", 30000);
     assert.deepEqual(final.filter(row => row.type === "user").map(row => row.text.split("\n")[0]), ["Continue here"]);
-    // (#5237: Claude Code itself still held what was undone, unless it starts over: a new one,
-    // not resuming the old conversation, and the old one gone.)
+    // (Claude Code itself still holds what was undone unless it starts over: a new one, not
+    // resuming the old conversation, and the old one gone. #5237 asked whether it does.)
     const heard = claude.heard();
     const took = text => heard.find(line => line.type === "user" && JSON.stringify(line.message?.content ?? "").includes(text))?.pid;
     const [before, after] = [took("Change files"), took("Continue here")];
@@ -98,7 +98,8 @@ test("Undo and Redo restore the turn's repository files without changing the Git
     assert.notEqual(after, before, "The Claude Code that held the undone turn took the next message.");
     const started = heard.find(line => line.pid === after && line.argv);
     assert.ok(started && !started.argv.includes("--resume"), JSON.stringify(started?.argv));
-    assert.throws(() => process.kill(before, 0), "The Claude Code that held the undone turn still runs.");
+    const gone = pid => { try { process.kill(pid, 0); return false; } catch (error) { return error.code === "ESRCH"; } };
+    await until(() => gone(before), "The Claude Code that held the undone turn still runs.");
     assert.equal(read("a.txt"), "before\n");
     assert.equal(fs.existsSync(path.join(folder, "made.txt")), false);
     assert.equal(read("other.txt"), "edited independently\n");
