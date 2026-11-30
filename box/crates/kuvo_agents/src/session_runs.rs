@@ -1125,20 +1125,24 @@ impl Service {
             && let Some(id) = selected
         {
             let written = self.store.has_message(&session, &id).await.unwrap_or(false);
-            let _ = self
-                .store
-                .edit_line(&session, move |line| {
-                    if written {
-                        return ((), line.take(&id).is_some());
-                    }
-                    if let Some(input) = line.inputs.iter_mut().find(|input| input.id == id) {
-                        let changed = !input.held;
-                        input.held = true;
-                        return ((), changed);
-                    }
-                    ((), false)
-                })
-                .await;
+            if written {
+                // (Its row was written as its turn failed to start: it's in its conversation.)
+                let line = self.store.line(&session).await.ok().flatten().unwrap_or_default();
+                let row = line.iter().find(|input| input.id == id).map_or(Value::Null, |input| input.row());
+                let _ = self.leave_line(&session, &id, row, None).await;
+            } else {
+                let _ = self
+                    .store
+                    .edit_line(&session, move |line| {
+                        if let Some(input) = line.inputs.iter_mut().find(|input| input.id == id) {
+                            let changed = !input.held;
+                            input.held = true;
+                            return ((), changed);
+                        }
+                        ((), false)
+                    })
+                    .await;
+            }
         }
         let conversation = state.conversation(&session);
         let stop =
@@ -1654,6 +1658,14 @@ impl Service {
             (attempt, None, vec![])
         };
         let input = &attempt.input;
+        // (Its row as written now: what's said delivered carries it.)
+        let row = shown.as_ref().map_or(Value::Null, |shown| {
+            let mut row = crate::turn_projection::user(shown);
+            if let Some(note) = &note {
+                note.apply(&mut row);
+            }
+            row
+        });
         let mut writer = Projection::start(
             self.store.clone(),
             session.into(),
@@ -1678,14 +1690,13 @@ impl Service {
         // The user row now durably confirms the handoff. Until that write,
         // the selected input remains in the saved line. The agent hasn't
         // received the prompt, so the repository capture is still before it.
-        if matches!(input.kind, TurnKind::Prompt(_) | TurnKind::Compact) {
-            let id = input.id.clone();
-            self.store
-                .edit_line(session, move |line| {
-                    let removed = line.take(&id).is_some();
-                    ((), removed)
-                })
-                .await?;
+        // It's delivered now, and said so: out of the line (one its agent began has none).
+        match input.kind {
+            TurnKind::Prompt(_) | TurnKind::Compact => {
+                self.leave_line(session, &input.id, row, None).await?;
+            }
+            TurnKind::AgentStarted => self.delivered(session, &input.id, row),
+            _ => {}
         }
         let snapshots = self.capture_snapshot(session, input, &directory).await;
         let writer = writer.with_snapshots(snapshots.clone());

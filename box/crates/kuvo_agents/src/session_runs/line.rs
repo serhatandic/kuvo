@@ -5,7 +5,6 @@ use super::{Cancelled, Command, Compacting, Doing, Edited, LineEdit, Live, Reply
 use crate::{
     inbox::{Delivery, InboxEvent, Input, SavedReceipt, next_in_line},
     session::{Steer, TurnKind},
-    turn_projection::user,
     turn_runtime::RunningTurn,
     turn_setup::turn_setup,
 };
@@ -294,13 +293,7 @@ impl Service {
                 "agent".into(),
             )])),
         };
-        let mut row = user(&shown);
-        note.apply(&mut row);
-        let _ = self.events.send(InboxEvent::Delivered {
-            session: session.to_owned(),
-            id: id.clone(),
-            row,
-        });
+        // (Said delivered once its row is written, as its turn starts.)
         self.spawn_start(
             state,
             session.to_owned(),
@@ -615,7 +608,8 @@ impl Service {
                 session: session.into(),
                 input: Box::new(input.clone()),
             });
-            self.record(session, &input).await?;
+            let row = self.record(session, &input).await?;
+            self.delivered(session, &input.id, row);
             let resume = crate::subagent::ResumeChild {
                 store: self.store.clone(),
                 feed: self.agents.feed().clone(),
@@ -685,7 +679,8 @@ impl Service {
             session: session.into(),
             input: Box::new(input.clone()),
         });
-        self.record(session, &input).await?;
+        let row = self.record(session, &input).await?;
+        self.delivered(session, &input.id, row);
         let title = fields["title"].as_str().unwrap_or("its subagent");
         let mut relay = Input::new(
             crate::session_store::SessionStore::make_id("msg")?,
@@ -955,44 +950,71 @@ impl Service {
         }
         // In the conversation first: a crash before it leaves the line can't
         // send it again (what's in the transcript doesn't go).
-        if self.record(&session, &input).await.is_err() {
+        let Ok(row) = self.record(&session, &input).await else {
             self.check_steers_soon(state, &session);
             return;
-        }
-        let noted = receipt.map(|saved| saved.provider);
-        let taken_id = id.clone();
+        };
         let _ = self
-            .store
-            .edit_line(&session, move |line| {
-                let removed = line.take(&taken_id).is_some();
-                if removed && let Some(provider) = &noted {
-                    line.note_seen_steer(provider, &taken_id);
-                }
-                (removed, removed)
-            })
+            .leave_line(&session, &id, row, receipt.map(|saved| saved.provider))
             .await;
         if continue_after_exit {
             self.advance(state, &session, None).await;
         }
     }
 
-    /// The row clients see as soon as the message leaves the line.
-    async fn record(&self, session: &str, input: &Input) -> io::Result<()> {
+    /// `id` taken from `session`'s line into its conversation, its row there by now (`row`; none
+    /// for a summary), and said delivered (`InboxEvent::Delivered`) then, never before: whoever
+    /// hears it reads the conversation with the message in it, and the line without. Whether it
+    /// left now (it was still in the line).
+    /// `steered`: the agent whose steer took it, noted as seen.
+    pub(super) async fn leave_line(
+        &self,
+        session: &str,
+        id: &str,
+        row: Value,
+        steered: Option<String>,
+    ) -> io::Result<bool> {
+        let taken = id.to_owned();
+        let left = self
+            .store
+            .edit_line(session, move |line| {
+                let removed = line.take(&taken).is_some();
+                if removed && let Some(provider) = &steered {
+                    line.note_seen_steer(provider, &taken);
+                }
+                (removed, removed)
+            })
+            .await?
+            == Some(true);
+        if left {
+            self.delivered(session, id, row);
+        }
+        Ok(left)
+    }
+
+    /// The message's row written in its conversation, before it leaves the line (a crash between
+    /// can't send it again: what's in the transcript doesn't go). The row written.
+    async fn record(&self, session: &str, input: &Input) -> io::Result<Value> {
         let row = input.row();
         if self
             .store
             .write_messages(session, vec![row.clone()])
             .await?
         {
-            let _ = self.events.send(InboxEvent::Delivered {
-                session: session.to_owned(),
-                id: input.id.clone(),
-                row,
-            });
-            Ok(())
+            Ok(row)
         } else {
             Err(missing(session))
         }
+    }
+
+    /// Said of a message in its conversation now, and not in its line (any more): its row is
+    /// there to read.
+    pub(super) fn delivered(&self, session: &str, id: &str, row: Value) {
+        let _ = self.events.send(InboxEvent::Delivered {
+            session: session.to_owned(),
+            id: id.to_owned(),
+            row,
+        });
     }
 
     fn check_steers_soon(&self, state: &mut State, session: &str) {
@@ -1053,27 +1075,26 @@ impl Service {
                 }
             };
             let Some(delivered) = delivered else { continue };
-            if delivered && !recorded && self.record(session, &input).await.is_err() {
+            if delivered {
+                // (Written now, or before a crash cut it short: it leaves the line either way.)
+                let row = if recorded { Ok(input.row()) } else { self.record(session, &input).await };
+                if let Ok(row) = row {
+                    let _ = self.leave_line(session, &input.id, row, Some(saved.provider.clone())).await;
+                }
                 continue;
             }
             let id = input.id.clone();
-            let provider = saved.provider.clone();
             let changed = self
                 .store
                 .edit_line(session, move |line| {
                     let Some(waiting) = line.find_mut(&id) else {
                         return (false, false);
                     };
-                    if delivered {
-                        line.take(&id);
-                        line.note_seen_steer(&provider, &id);
-                    } else {
-                        waiting.steer_receipt = None;
-                    }
+                    waiting.steer_receipt = None;
                     (true, true)
                 })
                 .await;
-            retry |= !delivered && matches!(changed, Ok(Some(true)));
+            retry |= matches!(changed, Ok(Some(true)));
         }
         let remaining = self
             .store
@@ -1668,14 +1689,8 @@ impl Service {
         if sent {
             // Already in the conversation (it left the line as a crash cut
             // in): it isn't sent again, and the next goes.
-            let taken = self
-                .store
-                .edit_line(session, move |line| {
-                    let changed = line.take(&id).is_some();
-                    (changed, changed)
-                })
-                .await;
-            if matches!(taken, Ok(Some(true))) {
+            let row = line[index].row();
+            if matches!(self.leave_line(session, &id, row, None).await, Ok(true)) {
                 Box::pin(self.advance(state, session, ended)).await;
             }
             return;
@@ -1742,11 +1757,7 @@ impl Service {
             }
         };
         turn.instructions = with_yours(&self.settings.home, self.store.instructions(session).await.unwrap_or_default());
-        let _ = self.events.send(InboxEvent::Delivered {
-            session: session.to_owned(),
-            id: input.id.clone(),
-            row: input.row(),
-        });
+        // (Said delivered as it leaves the line, once its agent took it and its row is written.)
         let shown = input.prompt_as_sent();
         self.spawn_start(
             state,
@@ -1796,11 +1807,6 @@ impl Service {
             }
         };
         turn.instructions = with_yours(&self.settings.home, self.store.instructions(session).await.unwrap_or_default());
-        let _ = self.events.send(InboxEvent::Delivered {
-            session: session.to_owned(),
-            id: input.id.clone(),
-            row: Value::Null,
-        });
         if let Some(why) = why {
             let error = io::Error::new(ErrorKind::InvalidInput, why);
             let agent = if turn.plan { "plan" } else { "build" };
@@ -1816,14 +1822,7 @@ impl Service {
             .await
             .is_ok();
             if written {
-                let id = input.id;
-                let _ = self
-                    .store
-                    .edit_line(session, move |line| {
-                        let removed = line.take(&id).is_some();
-                        ((), removed)
-                    })
-                    .await;
+                let _ = self.leave_line(session, &input.id, Value::Null, None).await;
             }
             return;
         }
