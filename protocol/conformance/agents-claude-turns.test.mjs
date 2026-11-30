@@ -151,6 +151,59 @@ describe("Claude Code's reply", { skip }, () => {
     assert.equal(steps(rows).length, 4);
   });
 
+  // #5250, #5166: what it writes is its reply wherever it falls in the turn, only its thinking is
+  // thinking, and thinking is over (time.completed) once something follows it, not at the turn's end.
+  test("its words before its last tool calls and after them are both its reply; its thinking ends as the next thing starts", async () => {
+    const { id } = await box.begin([
+      ...streams("$UUID", [
+        { type: "thinking", thinking: "Weighing the price feed." },
+        { type: "text", text: "Only the price feed needs attention." },
+        { type: "tool_use", id: "toolu_1", name: "Bash", input: { command: "ls" } },
+      ]),
+      { until: "reply-go" },
+      toolResult("toolu_1", "a.ts"),
+      ...streams("$UUID", [{ type: "thinking", thinking: "Now the wake-up." }, { type: "tool_use", id: "toolu_2", name: "Bash", input: { command: "date" } }]),
+      toolResult("toolu_2", "Monday"),
+      ...streams("$UUID", [{ type: "text", text: "The weekly check moved to Monday." }]),
+      result(["$UUID"]),
+    ]);
+    const thinking = rows => steps(rows).flatMap(row => row.content.filter(part => part.type === "reasoning"));
+    // Mid-turn, a command running after it: the thinking before it is done.
+    let seen = [];
+    const under = await until(async () => {
+      seen = await box.claude.rows(id);
+      return toolCalls(seen)[0]?.state.status === "running" && seen;
+    }, () => `The first command never ran: ${JSON.stringify(steps(seen))}`, 20000);
+    assertMatch(thinking(under), [{ text: "Weighing the price feed." }]);
+    assert.ok(thinking(under)[0].time?.completed, JSON.stringify(thinking(under)));
+    box.claude.go("reply-go");
+    const rows = await box.claude.idles(id);
+    assert.equal(idles(rows)[0].outcome, "succeeded");
+    assert.deepEqual(texts(rows), ["Only the price feed needs attention.", "The weekly check moved to Monday."]);
+    assert.deepEqual(thinking(rows).map(part => part.text), ["Weighing the price feed.", "Now the wake-up."]);
+    // A finished turn has no thinking under way.
+    for (const part of thinking(rows)) assert.ok(part.time?.completed, JSON.stringify(part));
+  });
+
+  test("thinking saved open in a step that ended reads done", {
+    skip: boxBinary().typescript ? "The reference box saved thinking closed as it ended; only rows Rust boxes saved before this fix are open." : false,
+  }, async () => {
+    const session = box.next();
+    const saved = [
+      { type: "user", id: "msg_saved_open_user", text: "What about the price feed?", time: { created: 1 } },
+      { type: "assistant", id: "msg_saved_open", agent: "build", model: { providerID: "claude-code", id: "opus" }, time: { created: 2, completed: 9 },
+        finish: "tool-calls", content: [
+          { type: "reasoning", text: "Weighing it.", time: { created: 3, streamed: 4 } },
+          { type: "text", text: "It needs attention.", time: { created: 5, streamed: 6 } },
+        ] },
+    ];
+    write(path.join(box.claude.home, "agents/sessions", session.id, "messages.json"), JSON.stringify(saved));
+    const rows = await box.claude.rows(session.id);
+    const [ended] = steps(rows);
+    assertMatch(ended.content[0], { type: "reasoning", text: "Weighing it.", time: { created: 3, streamed: 4, completed: 9 } });
+    assert.equal(ended.content[1].time.completed, undefined, "words have no end of their own");
+  });
+
   test("Stop mid-turn: it ends stopped, the command still running shows stopped, what it said stays, and the same Claude Code takes your next message", async () => {
     const { id } = await box.begin([
       ...streams("$UUID", [{ type: "text", text: "Building it." }, { type: "tool_use", id: "toolu_1", name: "Bash", input: { command: "npm run build" } }]),

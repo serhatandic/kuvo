@@ -397,9 +397,12 @@ pub fn status_words(words: impl Into<SharedString>, attention: Option<std::ops::
 }
 
 /// A spinner: a turning arc, for work in progress. Holds still when the system asks for less
-/// motion (GPUI's animations do that themselves).
+/// motion (GPUI's animations do that themselves). Tests find it by its id.
 pub fn spinner(id: impl Into<ElementId>, size: IconSize, color: Hsla) -> impl IntoElement {
+    let id: ElementId = id.into();
+    let selector = id.to_string();
     svg()
+        .debug_selector(move || selector)
         .path(IconName::Spinner.path_at(size))
         .size(size.pixels())
         .flex_none()

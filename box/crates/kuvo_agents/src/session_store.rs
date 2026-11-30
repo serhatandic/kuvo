@@ -394,6 +394,7 @@ impl SessionStore {
             };
             page.more = page.messages.len() > limit as usize;
             page.messages.truncate(limit as usize);
+            page.messages.iter_mut().for_each(close_ended_thinking);
             Ok(Some(page))
         })
         .await?
@@ -761,6 +762,29 @@ fn last_assistant_model(folder: &Path, provider: Option<&str>) -> io::Result<Opt
                     .is_none_or(|provider| row["model"]["providerID"].as_str() == Some(provider))
         })
         .and_then(|row| row.get("model").cloned()))
+}
+
+/// A step that has ended has no thinking under way: what was saved before its thinking was
+/// closed with it reads closed, when the step ended.
+fn close_ended_thinking(row: &mut Value) {
+    let ended = &row["time"]["completed"];
+    if row["type"] != "assistant" || ended.is_null() {
+        return;
+    }
+    let ended = ended.clone();
+    for part in row
+        .get_mut("content")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if part["type"] == "reasoning" && part["time"]["completed"].is_null() {
+            if !part["time"].is_object() {
+                part["time"] = Value::Object(Map::new());
+            }
+            part["time"]["completed"] = ended.clone();
+        }
+    }
 }
 
 fn query_messages(
