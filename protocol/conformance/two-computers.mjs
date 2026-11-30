@@ -1,0 +1,86 @@
+// Two of your computers, joined as a real setup joins (bench.mjs: the relay and its lease stand-ins,
+// an invitation code from the first, `install --join` on the second), for a client's own tests to
+// meet: the desktop app's, in Rust (`gpui/kuvo_box/tests/two_computers/harness.rs`).
+//
+// It prints one line, `{relay, A: {home, key}, B: {home, key}}`, once each lists the other as
+// connected. Then it takes one command a line, `{id, on, call, args}`, `call` being a method of that
+// computer's scripted agent (`agents.script`, `agents.go`, `agents.seed`: acp.mjs `agentsOn`), and
+// answers each with `{id, ok}` or `{id, error}`. When its input ends, at any point, or it's
+// interrupted, it stops what it started and removes its folders; killed outright, what it started
+// goes with it all the same (adapter.mjs `tied`), and only its folder under /tmp stays.
+//
+// KUVO_BOX_BIN: the box both run. KUVO_TEST_CHROME_BUILD (optional): a Chrome for Testing build, as
+// a box keeps one (its `chromium-version` beside it), given to B as its browser, read only.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { createInterface } from "node:readline";
+import { until } from "./adapter.mjs";
+import { bench } from "./bench.mjs";
+
+const cleanups = [];
+let ending;
+const end = (code) => ending ??= (async () => {
+  for (const cleanup of cleanups.reverse()) await Promise.resolve().then(cleanup).catch((error) => console.error(error));
+  process.exit(code);
+})();
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => end(130));
+// (Whoever reads its output gone: the test is over.)
+process.stdout.on("error", () => end(1));
+// Commands, kept until it's ready for them; its input's end ends it, even while it's starting.
+const commands = [];
+let heard;
+createInterface({ input: process.stdin })
+  .on("line", (line) => {
+    if (!line.trim()) return;
+    try { commands.push(JSON.parse(line)); } catch { console.error(`Not a command: ${line}`); end(1); return; }
+    heard?.();
+  })
+  .on("close", () => end(0));
+const starting = setTimeout(() => { console.error("The two computers didn't start within 3 minutes."); end(1); }, 180_000);
+
+try {
+  const { computer, leases, relay } = await bench({ after: (cleanup) => cleanups.push(cleanup) }, { agents: true });
+  const chrome = process.env.KUVO_TEST_CHROME_BUILD;
+  // (A shell with no profile to ask questions, whoever runs the tests.)
+  const shell = { SHELL: "/bin/bash", BASH_SILENCE_DEPRECATION_WARNING: "1" };
+  const a = await computer("A", undefined, () => shell);
+  const b = await computer("B", undefined, () => ({ ...shell, ...(chrome ? { KUVO_BROWSER_IDLE: "60", KUVO_BROWSER_TAB_IDLE: "3600" } : {}) }));
+  if (chrome) {
+    fs.mkdirSync(path.join(b.home, "browser"), { recursive: true });
+    fs.symlinkSync(fs.realpathSync(chrome), path.join(b.home, "browser", "current"));
+  }
+  const ask = a.connect(await a.start().ready());
+  const setup = (await ask("GET", "kuvo/setup")).json;
+  const invite = await ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.setup), "A never claimed its setup on the relay.");
+  const joined = await b.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const theirs = b.connect(await b.start().ready());
+  const key = { A: setup.you.key, B: (await theirs("GET", "kuvo/setup")).json.you.key };
+  for (const [here, there] of [[ask, key.B], [theirs, key.A]]) {
+    await until(async () => (await here("GET", "kuvo/computers")).json?.computers?.some((row) => row.key === there && row.reach === "connected"),
+      "The two computers never listed each other as connected.", 30000);
+  }
+  clearTimeout(starting);
+  const computers = { A: a, B: b };
+  console.log(JSON.stringify({ relay: relay.url, A: { home: a.home, key: key.A }, B: { home: b.home, key: key.B } }));
+  for (;;) {
+    if (!commands.length) await new Promise((resolve) => { heard = resolve; });
+    const { id, on, call, args = [] } = commands.shift();
+    try {
+      const [object, method] = call.split(".");
+      assert.equal(object, "agents", `Only the scripted agents take commands, not ${call}.`);
+      const agents = computers[on]?.agents;
+      assert.ok(agents && typeof agents[method] === "function", `${on} has no ${call}.`);
+      await agents[method](...args);
+      console.log(JSON.stringify({ id, ok: true }));
+    } catch (error) {
+      console.log(JSON.stringify({ id, error: String(error?.message ?? error) }));
+    }
+  }
+} catch (error) {
+  console.error(error);
+  await end(1);
+}

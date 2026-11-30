@@ -142,6 +142,29 @@ needs the pinned historical builds as well as the current ones.
 Run compile checks for what you touched (`cargo-locked.sh check` or `bun run check` in `box/`).
 Never drive the Mac app's window from a test.
 
+### Two computers
+
+Anything that can happen across computers (a conversation, bot, file, browser, account or setting
+on another computer than the app's) is tested on two real boxes, never the stand-in alone.
+`gpui/kuvo_box/tests/two_computers/harness.rs` starts two Rust boxes in temp homes and joins them
+as a real setup joins (`protocol/conformance/two-computers.mjs`: the conformance bench's own steps).
+The app's client is on A, as the app on A has it; B is reached as the app reaches another computer.
+Both boxes go with the test, even when it panics or is killed. Build the box first
+(`scripts/cargo-box.sh build -p kuvo-box`). To give B a browser, set `KUVO_TEST_CHROME_BUILD` to a
+Chrome for Testing build.
+
+```rust
+let two = TwoComputers::start();
+two.agents("B", "agents.seed", json!(["ses_x", { "directory": two.b.home }])); // B's scripted agent
+std::fs::create_dir_all(two.b.home.join("bots/bot_x"))?;                      // B's files
+let b = two.b_from_a();       // B, as a conversation, panel or Settings page on A reaches it
+let said = two.app().bots_said()?;                  // the app on A; `two.on_b()`: B on its own
+```
+
+```sh
+cd gpui && ../scripts/cargo-locked.sh test -p kuvo_box --test two_computers
+```
+
 ### Box conformance
 
 Build the TypeScript inputs with `scripts/build-built.sh` and the Rust binary with
