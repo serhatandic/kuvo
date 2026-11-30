@@ -521,23 +521,65 @@ fn checking() -> Refusal {
     )
 }
 
-/// Whether the conversation is moving between computers: no attempt can do anything until that
-/// settles, which this loop hears. A changed owner is not a wait condition: finish it with the
-/// existing terminal refusal. Nor is its computer seeming away: that's a guess from its silence,
-/// and an attempt is the one sure way to know (11-29: messages sat on a Mac for hours while the
-/// conversation's computer streamed its turn to it).
-fn moving(engine: &Engine, op: &Operation) -> bool {
-    engine
-        .ownership
-        .as_ref()
-        .and_then(|authority| authority.scope(&op.record, None).ok())
-        .is_some_and(|scope| scope.held)
+/// Why an attempt can't do anything yet, as the current authority says. A changed owner is not a
+/// wait condition: finish it with the existing terminal refusal.
+enum Wait {
+    /// The conversation is moving between computers: this loop hears when that settles.
+    Moving,
+    /// Its computer is taken for away. That's a guess from silence (stale after this computer
+    /// slept, or while that one only streams a turn here), so it's asked to answer (`Probes`)
+    /// rather than waited on to speak (11-29: messages sat on a Mac for hours that way).
+    Away(crate::ComputerKey),
 }
 
-/// How soon an attempt that failed is made again: at once at first, less often while its
-/// computer doesn't answer, at once again after anything went.
-const AGAIN_FIRST: Duration = Duration::from_secs(1);
-const AGAIN_MOST: Duration = Duration::from_secs(60);
+fn waiting_for_owner(engine: &Engine, op: &Operation) -> Option<Wait> {
+    let authority = engine.ownership.as_ref()?;
+    let scope = authority.scope(&op.record, None).ok()?;
+    if scope.held {
+        return Some(Wait::Moving);
+    }
+    if op.owner == "here" || scope.setup.as_deref() != Some(&op.setup) {
+        return None;
+    }
+    let key = decode_exact(&op.owner)?;
+    let away = match scope.owner {
+        Some(owner) => owner.key == Some(key) && !owner.reachable,
+        None => authority.members().iter().any(|owner| owner.key == Some(key) && !owner.reachable),
+    };
+    away.then_some(Wait::Away(key))
+}
+
+/// How often a computer taken for away, with messages waiting here for it, is asked to answer:
+/// at once, then less often while it doesn't.
+const PROBE_FIRST: Duration = Duration::from_secs(1);
+const PROBE_MOST: Duration = Duration::from_secs(60);
+
+/// The computers taken for away that messages wait for: when each is asked to answer next.
+#[derive(Default)]
+struct Probes(std::collections::BTreeMap<crate::ComputerKey, (Instant, Duration)>);
+
+impl Probes {
+    /// Asks `computer` to answer if it's due; when it's due next.
+    fn ask(
+        &mut self,
+        authority: &dyn crate::ownership::SessionOwnership,
+        computer: crate::ComputerKey,
+    ) -> Instant {
+        let now = Instant::now();
+        let (next, every) = self.0.entry(computer).or_insert((now, PROBE_FIRST));
+        if *next <= now {
+            authority.reach_again(computer);
+            *next = now + *every;
+            *every = (*every * 2).min(PROBE_MOST);
+        }
+        *next
+    }
+
+    /// Those not taken for away any more start over the next time.
+    fn keep(&mut self, away: &std::collections::BTreeSet<crate::ComputerKey>) {
+        self.0.retain(|computer, _| away.contains(computer));
+    }
+}
 
 async fn next_owner_change(owner: &mut Option<crate::ownership::OwnershipChanges>) {
     match owner {
@@ -777,8 +819,8 @@ impl Delivery {
             let mut sessions = list.clone();
             let mut states = engine.states();
             let mut queued = true;
-            let mut retry = None;
-            let mut again = AGAIN_FIRST;
+            let mut retry: Option<Instant> = None;
+            let mut probes = Probes::default();
             let mut changed = true;
             loop {
                 if changed {
@@ -788,10 +830,16 @@ impl Delivery {
                             queued = unreadable || !waiting.is_empty();
                             if unreadable { retry = Some(Instant::now() + Duration::from_secs(5)); }
                             let mut deferred = std::collections::BTreeSet::new();
-                            let mut failed = false;
+                            let mut away = std::collections::BTreeSet::new();
                             for (_, candidate) in waiting {
                                 if deferred.contains(&candidate.record) { continue; }
-                                if owner.is_some() && moving(&engine, &candidate) {
+                                let wait = owner.is_some().then(|| waiting_for_owner(&engine, &candidate)).flatten();
+                                if let (Some(Wait::Away(computer)), Some(authority)) = (&wait, &engine.ownership) {
+                                    away.insert(*computer);
+                                    let next = probes.ask(authority.as_ref(), *computer);
+                                    retry = Some(retry.map_or(next, |soon| soon.min(next)));
+                                }
+                                if wait.is_some() {
                                     deferred.insert(candidate.record);
                                     continue;
                                 }
@@ -818,17 +866,12 @@ impl Delivery {
                                     _ => {
                                         // (The ones after it in its conversation wait for it, in order.)
                                         deferred.insert(candidate.record);
-                                        failed = true;
+                                        let at = Instant::now() + Duration::from_secs(5);
+                                        retry = Some(retry.map_or(at, |soon| soon.min(at)));
                                     }
                                 }
                             }
-                            if failed {
-                                let at = Instant::now() + again;
-                                retry = Some(retry.map_or(at, |soon: Instant| soon.min(at)));
-                                again = (again * 2).min(AGAIN_MOST);
-                            } else {
-                                again = AGAIN_FIRST;
-                            }
+                            probes.keep(&away);
                         }
                         Err(_) => {
                             // A real unreadable durable outbox may recover later.

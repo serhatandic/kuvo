@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import fs from "node:fs";
 import path from "node:path";
-import { openLine, readJSON, relayAddress, request, until } from "./adapter.mjs";
+import { boxBinary, openLine, readJSON, relayAddress, request, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
 
@@ -292,12 +292,14 @@ test("messages sent from another computer to a conversation at work are taken th
 });
 
 // This computer took its conversation's computer for away (the relay said so once, as it can of a
-// computer that's busy or just woke), and that computer is back, its bot at work and saying nothing
-// to this one: what waits here for it goes as soon as it can, and what's sent now goes at once.
-// (11-29: four messages from a Mac reached a bot on the Mini hours late, one at a time.)
-test("a message for a computer this one took for away goes as soon as that computer is back", { timeout: 90000 }, async t => {
+// computer that's busy or of one that just woke), and that computer is back, its bot at work and
+// streamed here because you have it open: what waits here for it goes as soon as it's heard, not
+// when it next says something else. (11-29: four messages from a Mac reached a bot on the Mini
+// hours late, one at a time, while the Mini streamed the bot's turns to the Mac.)
+const frozen = boxBinary().typescript && "The TypeScript box is frozen: it, too, waits for its own retry rather than hearing the computer back.";
+test("a message for a computer this one took for away goes as soon as that computer is heard again", { skip: frozen, timeout: 90000 }, async t => {
   const session = "ses_seemedAway";
-  const two = await pair(t, session, { "Keep working": [words("On it"), { until: "turn-go" }, words("Done")] });
+  const two = await pair(t, session, { "Keep working": [words("On it"), { until: "more" }, words("Still at it"), { until: "turn-go" }, words("Done")] });
   const send = sender(two, session);
   await committed(two, await send("msg_working", "Keep working"), "The first message was never accepted.", 22000);
   await reached(two.owner.agents, "Keep working", "The first message never reached the agent.");
@@ -314,9 +316,15 @@ test("a message for a computer this one took for away goes as soon as that compu
     back();
   }
   await until(() => two.relay.has(address), "The conversation's computer never came back.", 30000, 50);
-  const sent = await send("msg_afterBack", "Sent once it was back");
-  await committed(two, waiting, "The message sent while it seemed away didn't go once it was back.", 5000);
-  await committed(two, sent, "A message for a computer taken for away waited though it was back.", 5000);
+  const follow = await openLine(two.listingRecord, "", `kuvo/peer-session/${two.key}/${session}/events`, headers, 60000);
+  try {
+    assert.equal(follow.status, 200);
+    two.owner.agents.go("more");
+    await committed(two, waiting, "The message sent while it seemed away waited though its computer was heard again.", 4000);
+  } finally {
+    follow.close();
+  }
+  await committed(two, await send("msg_afterBack", "Sent once it was back"), "A message sent once its computer was back waited.", 5000);
   two.owner.agents.go("turn-go");
   for (const text of ["Sent while it seemed away", "Sent once it was back"]) await reached(two.owner.agents, text, `"${text}" never reached the agent.`);
 });
