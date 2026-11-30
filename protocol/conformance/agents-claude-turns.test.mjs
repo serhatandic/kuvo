@@ -8,10 +8,10 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, test } from "node:test";
 import {
-  answerSessionAsk, askFirst, assertCommandCard, assertMatch, canUse, sessionAsks, hook, idles, result, scriptedClaude, steps, streams, texts,
+  answerSessionAsk, askFirst, assertCommandCard, assertMatch, canUse, headers, sessionAsks, hook, idles, result, scriptedClaude, steps, streams, texts,
   toolCalls, toolResult,
 } from "./claude.mjs";
-import { boxBinary, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
+import { boxBinary, request, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
 
 const skip = boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
 
@@ -1208,6 +1208,64 @@ describe("Claude Code's background commands", { skip }, () => {
       const read = await box.claude.work(output);
       return read.state === "ended" && read;
     }, "Its end never showed."), { command: { command: "npm run dev" }, state: "ended" });
+  });
+
+  // (claude.test.ts: "a command it leaves running shows in the bar; when it ends, the turn it starts
+  // on its own shows too"; #5205: every tool of that turn was refused, "Kuvo Code's settings don't
+  // allow this", in a conversation with nothing asked first.)
+  test("when a command it left running ends after the turn, the turn Claude Code begins on its own shows, and its tools run", async () => {
+    const { id } = box.next();
+    const said = (call, content) => ({ type: "assistant", message: { id: `m_${call}`, role: "assistant", model: "opus", content }, parent_tool_use_id: null, session_id: "$SESSION", user_message_uuids: [] });
+    box.claude.script(`go ${id}`, [bash("tool_job", "cargo build"), started("t_job", "tool_job"), live(["t_job"]), result(["$UUID"]),
+      { until: "job-ends" }, ended("t_job", "tool_job"), live([]),
+      said("own_1", [{ type: "tool_use", id: "toolu_own", name: "Bash", input: { command: "cat build.log" } }]),
+      hook("own-h1", "Bash", { command: "cat build.log" }, "toolu_own"), { reply: "own-h1" },
+      toolResult("toolu_own", "Finished"),
+      said("own_2", [{ type: "text", text: "The build finished." }]),
+      result([])]);
+    await box.claude.prompt(id, `go ${id}`);
+    await box.claude.idles(id, 1);
+    box.claude.go("job-ends");
+    const answered = (await box.claude.answered(id, "own-h1")).response;
+    assert.notEqual(answered?.hookSpecificOutput?.permissionDecision, "deny", JSON.stringify(answered));
+    const rows = await box.claude.idles(id, 2, "The turn it began on its own never showed.");
+    assert.ok(texts(rows).includes("The build finished."), JSON.stringify(rows.slice(-4)));
+    assert.deepEqual(rows.flatMap(row => row.type === "synthetic" ? [row.text] : []), ["A command left running in the background finished."]);
+  });
+
+  // (The reference's `lastHooks`: between turns there's no one to ask, so what your rules ask about
+  // is refused, and what they let go goes.)
+  for (const ask of [false, true]) test(`a tool it runs between turns goes by the last turn's rules: ${ask ? "Ask First refuses a command" : "nothing asked first lets it run"}`, async () => {
+    const { id } = box.next({ ask });
+    box.claude.script(`go ${id}`, [result(["$UUID"]), { until: `between-${id}` },
+      hook("between-h1", "Bash", { command: "ls" }, "toolu_between"), { reply: "between-h1" }]);
+    await box.claude.prompt(id, `go ${id}`);
+    await box.claude.idles(id, 1);
+    box.claude.go(`between-${id}`);
+    const answered = (await box.claude.answered(id, "between-h1")).response?.hookSpecificOutput;
+    assert.equal(answered?.permissionDecision, ask ? "deny" : undefined, JSON.stringify(answered));
+  });
+
+  // (claude.test.ts: "a turn it begins while an undo is staged is stopped, and the undo stays".)
+  test("a turn it begins on its own while an Undo is staged is stopped, unshown, and the Undo stays", async () => {
+    const { id } = box.next();
+    box.claude.script(`go ${id}`, [bash("tool_staged", "cargo build"), started("t_staged", "tool_staged"), live(["t_staged"]), result(["$UUID"]),
+      { until: "staged-ends" }, ended("t_staged", "tool_staged"), live([]),
+      { type: "assistant", message: { id: "m_staged_own", role: "assistant", model: "opus", content: [{ type: "text", text: "About the build." }] }, parent_tool_use_id: null, session_id: "$SESSION", user_message_uuids: [] },
+      { wait: "interrupt" }, result([], "error_during_execution")]);
+    await box.claude.prompt(id, `go ${id}`);
+    const rows = await box.claude.idles(id, 1);
+    const messageID = rows.find(row => row.type === "user").id;
+    const staged = await request(box.claude.listener, "POST", `${box.claude.route(id)}/revert/stage`, { messageID }, headers, 45000);
+    assert.equal(staged.status, 200, staged.text);
+    box.claude.go("staged-ends");
+    await until(() => box.claude.heard().some(line => line.type === "control_request" && line.request?.subtype === "interrupt"),
+      () => ["It was never stopped.", JSON.stringify(box.claude.heard().slice(-5)), box.claude.log()].join("\n"));
+    await until(async () => !(await box.claude.work()).sessions[id], "The command it left running stayed listed.");
+    const after = await box.claude.rows(id);
+    assert.equal(idles(after).length, 1);
+    assert.ok(!texts(after).includes("About the build."));
+    assert.equal((await box.claude.session(id)).revert?.messageID, messageID);
   });
 
   test("Stop on what it left running ends it, through Claude Code", async () => {

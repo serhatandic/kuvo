@@ -46,6 +46,10 @@ pub(super) struct Hook {
 }
 
 impl Request {
+    /// Its PreToolUse hook (which only weighs your rules), rather than a question for you.
+    pub fn is_hook(&self) -> bool {
+        matches!(self, Self::HookCallback { .. })
+    }
     pub fn agent_type(&self) -> Option<&str> {
         match self {
             Self::CanUseTool { agent_type, .. } => agent_type.as_deref(),
@@ -124,10 +128,11 @@ impl Request {
                     None,
                 );
                 let edit = ask.action == "edit";
-                let verdict = match sink {
-                    Some(sink) => sink.preflight(ask, native_plan).await?,
-                    None => Preflight::Deny,
+                // (None only for a turn being stopped: your settings had no say in it.)
+                let Some(sink) = sink else {
+                    return Ok(refused("This turn was stopped in Kuvo Code."));
                 };
+                let verdict = sink.preflight(ask, native_plan).await?;
                 // In plan mode its edits are its own to weigh: its plan, to its file, goes; any
                 // other edit it asks about, and that's refused. Asking first would refuse its plan.
                 let verdict = if verdict == Preflight::Ask && edit && native_plan {
@@ -140,10 +145,9 @@ impl Request {
                     Preflight::Ask => json!({"hookSpecificOutput": {
                         "hookEventName":"PreToolUse", "permissionDecision":"ask"
                     }}),
-                    Preflight::Deny => json!({"hookSpecificOutput": {
-                        "hookEventName":"PreToolUse", "permissionDecision":"deny",
-                        "permissionDecisionReason":"Kuvo Code's settings don't allow this (Settings › Permissions, or this session's rules)."
-                    }}),
+                    Preflight::Deny => refused(
+                        "Kuvo Code's settings don't allow this (Settings › Permissions, or this session's rules).",
+                    ),
                 })
             }
             Self::CanUseTool {
@@ -282,6 +286,13 @@ fn preview(tool: &str, input: &Value) -> Option<Value> {
         };
     }
     Some(file_change(path, Some(&before), Some(&after)))
+}
+
+/// The hook's no, and why.
+fn refused(reason: &str) -> Value {
+    json!({"hookSpecificOutput": {
+        "hookEventName":"PreToolUse", "permissionDecision":"deny", "permissionDecisionReason":reason
+    }})
 }
 
 fn deny(message: &str, id: Option<String>) -> Value {
