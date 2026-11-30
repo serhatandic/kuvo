@@ -66,7 +66,8 @@ function botHarness(env = {}) {
   });
   after(async () => { await claude?.close(); });
   return {
-    get claude() { return claude; }, get bot() { return bot; }, get listener() { return listener; },
+    get claude() { return claude; }, get bot() { return bot; },
+    get listener() { return listener; }, set listener(started) { listener = started; },
     ask, tool, said, wakes, start, answered,
   };
 }
@@ -169,7 +170,7 @@ describe("a bot and the sessions it starts", { skip }, () => {
     const kept = path.join(claude.home, "run", "work", "wakes.json");
     await until(() => fs.existsSync(kept) && fs.readFileSync(kept, "utf8").includes("Done before the restart."), "Its end was never kept to be told.", 20000, 20);
     await claude.stop();
-    listener = await claude.start();
+    h.listener = listener = await claude.start();
     await until(() => wakes(session).some(text => text.includes("Done before the restart.")), "It was never told after the restart.", 30000, 100);
     // (Given time to come twice.)
     await new Promise(resolve => setTimeout(resolve, 6000));
@@ -207,7 +208,7 @@ describe("a bot and the sessions it starts", { skip }, () => {
     assert.equal(failed().length, 2, `told of its failures:\n${failed().join("\n---\n")}`);
     // A restart after both were told tells neither again.
     await claude.stop();
-    listener = await claude.start();
+    h.listener = listener = await claude.start();
     await new Promise(resolve => setTimeout(resolve, 8000));
     assert.equal(failed().length, 2, `told again after a restart:\n${failed().join("\n---\n")}`);
   });
