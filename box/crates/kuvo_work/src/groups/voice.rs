@@ -11,6 +11,8 @@ use tokio_util::sync::CancellationToken;
 /// Rows read after the group's message to find its answer; a turn longer than this is read again
 /// from where the last read ended.
 const PAGE: u32 = 200;
+/// How often the rows of a turn under way are read, for one of the bot's own that followed it.
+const READ_EVERY: Duration = Duration::from_secs(5);
 
 /// What a group says to one of its bots: who it's from, what the bot reads, and what the card in
 /// its conversation shows (none: shown as the words themselves).
@@ -57,6 +59,48 @@ impl Watch {
 
 fn error(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
+}
+
+/// How a bot's turn ended its part: with the turn, where another message came in, or resting
+/// without an end of its own.
+enum End {
+    Turn(Value),
+    CutIn,
+    Rested,
+}
+
+/// What a bot's turn said for its part: its words, or why it gave none, in plain words.
+fn answer(rows: &[Value], end: End) -> io::Result<Said> {
+    let said = rules::said(rows);
+    if !said.text.is_empty() {
+        return Ok(said);
+    }
+    let why = match (said.error, end) {
+        (Some(error), _) => error,
+        (None, End::Turn(end)) if end["outcome"] == "failed" => end["error"]["message"]
+            .as_str()
+            .unwrap_or("its turn failed")
+            .to_owned(),
+        (None, End::Turn(end)) if end["outcome"] == "interrupted" => {
+            "it was stopped before it answered".to_owned()
+        }
+        (None, End::CutIn) => {
+            "another message reached it first, in its own conversation, and it answers there".to_owned()
+        }
+        (None, _) => "it stopped without saying anything".to_owned(),
+    };
+    Err(error(why))
+}
+
+/// What following a bot's answer has seen so far.
+#[derive(Default)]
+struct Seen {
+    busy: Option<bool>,
+    stopped: bool,
+    shown: Option<Value>,
+    missing: u32,
+    errors: u32,
+    read: Option<tokio::time::Instant>,
 }
 
 /// The bots of this computer, as groups reach them.
@@ -144,7 +188,8 @@ impl Voices {
     }
 
     /// The bot's answer to message `prompt`, once the turn that reads it ends. Never sends it
-    /// again; cancelled, it's taken back if it still waits, or its turn is stopped.
+    /// again; cancelled, it's taken back if it still waits, or its turn is stopped. A read that
+    /// fails is tried again at the next look; several in a row end it.
     pub async fn follow(
         &self,
         bot_id: &str,
@@ -152,67 +197,36 @@ impl Voices {
         cancel: &CancellationToken,
         watch: Option<Watch>,
     ) -> io::Result<Said> {
+        let bot = self.bot(bot_id)?;
+        let (session, name) = (bot.session.as_str(), bot.name());
+        let agents = self.agents()?;
         let mut running = self
             .source
             .running_changes()
             .ok_or_else(|| error("The coding agents aren’t running."))?;
-        let tell = |progress| {
-            if let Some(watch) = &watch {
-                watch.tell(progress);
-            }
-        };
-        let (mut busy, mut stopped, mut shown) = (None, false, None::<Value>);
-        let mut missing = 0;
+        let mut seen = Seen::default();
         loop {
-            let bot = self.bot(bot_id)?;
-            let session = bot.session.as_str();
-            let agents = self.agents()?;
             if cancel.is_cancelled() {
                 return Err(self.take_back(session, prompt).await);
             }
             let active = running.borrow_and_update().contains(session);
-            let now_stopped = agents.stopped(session).await;
-            if now_stopped != stopped {
-                stopped = now_stopped;
-                tell(Progress::Stopped(stopped));
-            }
-            let waiting = if self.source.has_message(session, prompt).await? {
-                if let Some(said) = self.answered(session, prompt, active).await? {
-                    return said;
-                }
-                if active && watch.as_ref().is_some_and(|watch| watch.activity) {
-                    let latest = self.activity(session, prompt).await?;
-                    if latest != shown {
-                        tell(Progress::Activity(latest.clone().into_iter().collect()));
-                        shown = latest;
-                    }
-                }
-                Some(false)
-            } else if agents.waits(session, prompt).await {
-                Some(true)
-            } else {
-                None
-            };
-            match waiting {
-                Some(waiting) => {
-                    missing = 0;
-                    if busy != Some(waiting) {
-                        busy = Some(waiting);
-                        tell(Progress::Busy(waiting));
-                    }
-                }
-                // (Between its line and its transcript for a moment: missing twice, it's gone.)
-                None => {
-                    missing += 1;
-                    if missing >= 2 {
-                        return Err(error(format!(
-                            "its message was taken back before {} read it",
-                            bot.name()
-                        )));
+            match self
+                .look(&agents, session, prompt, active, &mut seen, watch.as_ref())
+                .await
+            {
+                Ok(Some(answer)) => return answer,
+                Ok(None) => seen.errors = 0,
+                Err(error) => {
+                    seen.errors += 1;
+                    if seen.errors >= 5 {
+                        return Err(error);
                     }
                 }
             }
-            let pause = if waiting == Some(true) { 3000 } else { 1000 };
+            if seen.missing >= 2 {
+                return Err(error(format!("its message didn’t reach {name}")));
+            }
+            let pause = if seen.busy == Some(true) { 3000 } else { 1000 };
             tokio::select! {
                 _ = cancel.cancelled() => return Err(self.take_back(session, prompt).await),
                 changed = running.changed() => if changed.is_err() {
@@ -223,57 +237,100 @@ impl Voices {
         }
     }
 
-    /// The answer to `prompt` once its turn has ended: its words, or why it gave none.
-    async fn answered(
+    /// One look at where message `prompt` has got to: its answer once its turn has ended.
+    async fn look(
+        &self,
+        agents: &WakeEngine,
+        session: &str,
+        prompt: &str,
+        active: bool,
+        seen: &mut Seen,
+        watch: Option<&Watch>,
+    ) -> io::Result<Option<io::Result<Said>>> {
+        let tell = |progress| {
+            if let Some(watch) = watch {
+                watch.tell(progress);
+            }
+        };
+        let stopped = agents.stopped(session).await;
+        if stopped != seen.stopped {
+            seen.stopped = stopped;
+            tell(Progress::Stopped(stopped));
+        }
+        if self.source.has_message(session, prompt).await? {
+            seen.missing = 0;
+            if seen.busy != Some(false) {
+                seen.busy = Some(false);
+                tell(Progress::Busy(false));
+            }
+            // (Its rows are read once the conversation rests, and now and then while it runs: a
+            // turn of its own may have followed this one.)
+            if !active || seen.read.is_none_or(|at| at.elapsed() >= READ_EVERY) {
+                seen.read = Some(tokio::time::Instant::now());
+                if let Some((rows, end)) = self.part(session, prompt, active).await? {
+                    return Ok(Some(answer(&rows, end)));
+                }
+            }
+            if active && watch.is_some_and(|watch| watch.activity) {
+                let latest = self.activity(session, prompt).await?;
+                if latest != seen.shown {
+                    tell(Progress::Activity(latest.clone().into_iter().collect()));
+                    seen.shown = latest;
+                }
+            }
+        } else if agents.waits(session, prompt).await {
+            seen.missing = 0;
+            if seen.busy != Some(true) {
+                seen.busy = Some(true);
+                tell(Progress::Busy(true));
+            }
+        } else {
+            // (Between its line and its transcript for a moment: missing twice, it's gone.)
+            seen.missing += 1;
+        }
+        Ok(None)
+    }
+
+    /// The rows of the turn that read `prompt`, once that part of it has ended: at its end, or
+    /// where another message came into it (what follows answers that one).
+    async fn part(
         &self,
         session: &str,
         prompt: &str,
         active: bool,
-    ) -> io::Result<Option<io::Result<Said>>> {
-        let mut rows = Vec::new();
+    ) -> io::Result<Option<(Vec<Value>, End)>> {
+        let mut rows: Vec<Value> = Vec::new();
         loop {
             let from = rows
                 .last()
-                .and_then(|row: &Value| row["id"].as_str())
+                .and_then(|row| row["id"].as_str())
                 .unwrap_or(prompt)
                 .to_owned();
             let page = self.source.after(session, &from, PAGE).await?;
             let more = page.len() == PAGE as usize;
             rows.extend(page);
-            if let Some(end) = rows.iter().position(|row| row["type"] == "idle") {
-                rows.truncate(end + 1);
-                break;
+            if let Some(at) = rows
+                .iter()
+                .position(|row| row["type"] == "idle" || row["type"] == "user")
+            {
+                let end = if rows[at]["type"] == "idle" {
+                    End::Turn(rows[at].clone())
+                } else {
+                    End::CutIn
+                };
+                rows.truncate(at);
+                return Ok(Some((rows, end)));
             }
             if !more {
                 break;
             }
         }
-        let end = rows.last().filter(|row| row["type"] == "idle");
-        let finished = end.is_some()
-            || (!active
-                && rows
-                    .iter()
-                    .any(|row| row["type"] == "assistant" && !row["time"]["completed"].is_null()));
-        if !finished {
-            return Ok(None);
-        }
-        let mut said = rules::said(&rows);
-        if said.text.is_empty() && said.error.is_none() {
-            said.error = Some(match end.map(|end| &end["outcome"]) {
-                Some(outcome) if outcome == "failed" => end
-                    .and_then(|end| end["error"]["message"].as_str())
-                    .map_or_else(|| "its turn failed".to_owned(), str::to_owned),
-                Some(outcome) if outcome == "interrupted" => {
-                    "it was stopped before it answered".to_owned()
-                }
-                _ => "it stopped without saying anything".to_owned(),
-            });
-        }
-        Ok(Some(if said.text.is_empty() {
-            Err(error(said.error.unwrap_or_default()))
-        } else {
-            Ok(said)
-        }))
+        // (A turn a restart ended may have no end of its own: done once nothing runs.)
+        let rested = !active
+            && rows
+                .iter()
+                .any(|row| row["type"] == "assistant" && !row["time"]["completed"].is_null());
+        Ok(rested.then_some((rows, End::Rested)))
     }
 
     /// The bot's latest step, while the turn under way is the one reading `prompt`.
@@ -297,22 +354,20 @@ impl Voices {
         Ok(())
     }
 
-    /// `prompt` taken back if it still waits, or the turn reading it stopped.
+    /// `prompt` taken back if it still waits; read already (or as it was taken back), the turn
+    /// reading it is stopped.
     async fn take_back(&self, session: &str, prompt: &str) -> io::Error {
         if let Ok(agents) = self.agents()
             && agents.waits(session, prompt).await
         {
             let _ = agents.withdraw(session, prompt).await;
-        } else if self
+        }
+        if self
             .source
-            .recent(session, 40)
+            .has_message(session, prompt)
             .await
-            .is_ok_and(|recent| {
-                recent
-                    .iter()
-                    .find(|row| row["type"] == "user")
-                    .is_some_and(|row| row["id"] == prompt)
-            })
+            .unwrap_or(false)
+            && matches!(self.part(session, prompt, true).await, Ok(None))
         {
             let _ = self.source.interrupt(session, false).await;
         }

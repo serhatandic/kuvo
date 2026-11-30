@@ -789,7 +789,10 @@ pub fn told(me: &str, chat: &super::peer::Context, said: &str) -> String {
     } else {
         format!("the user, {}", others.join(", "))
     };
-    let lead = chat.members.first();
+    let lead = match &chat.lead {
+        Some(lead) => chat.members.iter().find(|member| &member.id == lead),
+        None => chat.members.first(),
+    };
     let leads = match lead {
         Some(lead) if lead.id == me => " You lead it.".to_owned(),
         Some(lead) => format!(" {} leads it.", lead.name),
@@ -825,7 +828,6 @@ pub fn told(me: &str, chat: &super::peer::Context, said: &str) -> String {
 /// What the card in a bot's conversation shows of what was said in its group: the latest messages,
 /// each with who said it.
 pub fn card(messages: &[Message], name: impl Fn(Option<&str>) -> String) -> String {
-    const MOST: usize = 4000;
     let shown: Vec<_> = messages
         .iter()
         .filter(|message| message.kind != Kind::Note)
@@ -836,15 +838,22 @@ pub fn card(messages: &[Message], name: impl Fn(Option<&str>) -> String) -> Stri
         .rev()
         .map(|message| format!("{}: {}", message_label(message, &name), message.text.trim()))
         .collect();
-    let mut text = shown.join("\n\n");
-    if text.len() > MOST {
-        let mut start = text.len() - MOST;
-        while !text.is_char_boundary(start) {
-            start += 1;
-        }
-        text = format!("…{}", &text[start..]);
+    tail(&shown.join("\n\n"), CARD_MOST)
+}
+
+/// How much a card in a bot's conversation shows.
+pub const CARD_MOST: usize = 4000;
+
+/// The end of `text`, `most` bytes at most, marked where it was cut.
+pub fn tail(text: &str, most: usize) -> String {
+    if text.len() <= most {
+        return text.to_owned();
     }
-    text
+    let mut start = text.len() - most;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("…{}", &text[start..])
 }
 
 pub fn ampersands(text: &str, names: &[String]) -> String {

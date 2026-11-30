@@ -31,8 +31,6 @@ const RETRY: Duration = Duration::from_secs(15);
 const AWAY: Duration = Duration::from_secs(45);
 const HEARTBEAT: Duration = Duration::from_secs(5);
 const ACTIVITY_EVERY: Duration = Duration::from_millis(1500);
-/// What a computer whose bots answer groups in their own conversations says it does.
-pub const OWN_TURNS: &str = "groups.own";
 
 /// A busy bot can change its activity more often than the host needs it.
 /// Send the first change immediately, then keep only the newest pending one.
@@ -92,6 +90,10 @@ pub struct Context {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
     pub members: Vec<Participant>,
+    /// Who leads it, though its computer may not be listed now; an older owner sends none, its
+    /// first member leading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -123,6 +125,10 @@ pub enum State {
     /// The bot's message waits behind what it's doing (true), or it has it now (false).
     Busy {
         busy: bool,
+    },
+    /// You stopped the bot's own conversation (true), or let it go on (false).
+    Stopped {
+        stopped: bool,
     },
     Activity {
         activity: Vec<Value>,
@@ -214,7 +220,7 @@ pub enum Mail {
         memory: MemoryGiven,
     },
     /// A seat an older owner made for its group's bot, from before bots spoke in their own
-    /// conversations: retired.
+    /// conversations: retired. Goes with the releases that made seats.
     Drop {
         seat: String,
         agents: bool,
@@ -423,7 +429,7 @@ impl Network {
             .iter()
             .flat_map(|computer| {
                 let takes = view.advertises(&computer.key, "groups.seats");
-                let own = view.advertises(&computer.key, OWN_TURNS);
+                let own = view.advertises(&computer.key, kuvo_peers::GROUPS_OWN_TURNS);
                 view.told_agents(&computer.key)
                     .into_iter()
                     .filter(|agent| agent.kind == AgentKind::Bot)
@@ -1380,21 +1386,36 @@ impl Network {
             record.sent = Some(now());
         })?;
         if resume.is_none() || !voices.has_prompt(&turn.bot, &prompt).await? {
+            // (An older owner sends the whole chat each turn, in a seat's budget: its end is told.
+            // Goes with the releases that made seats.)
+            let (text, card) = match &turn.card {
+                Some(card) => (turn.text.clone(), card.clone()),
+                None => (
+                    super::rules::tail(&turn.text, super::rules::TOLD_BUDGET),
+                    super::rules::tail(&turn.text, super::rules::CARD_MOST),
+                ),
+            };
             let told = Told {
                 from: turn.chat.name.clone(),
-                text: super::rules::told(&turn.bot, &turn.chat, &turn.text),
-                card: Some(turn.card.clone().unwrap_or_else(|| turn.text.clone())),
+                text: super::rules::told(&turn.bot, &turn.chat, &text),
+                card: Some(card),
             };
             voices.tell(&turn.bot, &prompt, told).await?;
         }
-        self.state(host, &turn.id, State::Started);
         let events = self.clone();
         let id = turn.id.clone();
         let pace = Arc::new(Mutex::new(ActivityPace::default()));
         let wake = Arc::new(tokio::sync::Notify::new());
         let (pending, changed) = (pace.clone(), wake.clone());
         let watch = Watch::new(move |progress| match progress {
-            Progress::Busy(busy) => events.state(host, &id, State::Busy { busy }),
+            Progress::Busy(busy) => {
+                // (It has the message: what it was told is heard, an older owner hears too.)
+                if !busy {
+                    events.state(host, &id, State::Started);
+                }
+                events.state(host, &id, State::Busy { busy });
+            }
+            Progress::Stopped(stopped) => events.state(host, &id, State::Stopped { stopped }),
             Progress::Activity(activity) => {
                 let ready = pending
                     .lock()
@@ -1406,7 +1427,6 @@ impl Network {
                     changed.notify_one();
                 }
             }
-            Progress::Stopped(_) => (),
         })
         .with_activity();
         let follow = voices.follow(&turn.bot, &prompt, &cancel, Some(watch));
