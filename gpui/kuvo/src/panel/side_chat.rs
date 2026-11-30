@@ -481,6 +481,6 @@ impl Render for SideChatView {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.attach(paths.paths().to_vec(), cx)))
             .child(self.transcript(cx))
             // (A wheel over the composer is its own, never the transcript's behind it.)
-            .child(div().id("side-chat-composer-stack").occlude().absolute().left_0().right_0().bottom_0().child(kuvo_ui::chat_list::measured_height(self.inset.clone())).child(self.composer(cx)))
+            .child(div().id("side-chat-composer-stack").occlude().on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.attach(paths.paths().to_vec(), cx))).absolute().left_0().right_0().bottom_0().child(kuvo_ui::chat_list::measured_height(self.inset.clone())).child(self.composer(cx)))
     }
 }
