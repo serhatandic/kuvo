@@ -204,12 +204,13 @@ impl Routes {
                     return;
                 }
                 if session.requests.len() >= MAX_REQUESTS {
-                    // (Answered, so what waits on it isn't left waiting.)
+                    // (Answered, so what waits on it isn't left waiting; gone with its session.)
                     let busy = Refusal::new(StatusCode::SERVICE_UNAVAILABLE, TOO_MANY).reply();
                     let relay = relay.clone();
                     let request_id = head.id;
-                    self.jobs
-                        .spawn(async move { answer(id, request_id, busy, &relay).await });
+                    spawn(&mut self.jobs, session.cancel.child_token(), async move {
+                        answer(id, request_id, busy, &relay).await;
+                    });
                     return;
                 }
                 let Ok(method) = Method::from_bytes(method.as_bytes()) else {
@@ -395,6 +396,8 @@ async fn open(
     let client = async {
         while let Some(message) = from_client.recv().await {
             if to_box.send(message).await.is_err() {
+                // (What the client sends goes nowhere now; it's ended once the client closes it.)
+                while from_client.recv().await.is_some() {}
                 std::future::pending::<()>().await;
             }
         }

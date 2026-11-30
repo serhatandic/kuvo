@@ -30,10 +30,11 @@ pub enum BrowserViewError {
     NotThisWay(String),
     /// Its browser isn't running: the socket couldn't reach it. What was said.
     NotRunning(String),
-    /// Its box turned the socket down otherwise: its words, which are for its box, not a person
-    /// (a box reached a way that didn't carry the socket answered "Open this route as a WebSocket.").
+    /// Its box turned the socket down otherwise, or answered what this client can't read: words
+    /// for a box, not a person (a box reached a way that didn't carry the socket answered "Open this
+    /// route as a WebSocket.").
     Refused(String),
-    /// Anything else (the computer not answering), in this client's words to show.
+    /// The computer isn't answering, in this client's words to show.
     Failed(String),
 }
 
@@ -50,12 +51,13 @@ impl From<Error> for BrowserViewError {
         if is_sockets_not_here(&error) {
             return BrowserViewError::NotThisWay(error.to_string());
         }
-        match error.status() {
+        match (&error, error.status()) {
             // A Mac's box answers 404 with why; the keeper not answering ends the socket before it opens.
-            Some(404) => BrowserViewError::NoBrowser(error.to_string()),
-            Some(502) => BrowserViewError::NotRunning(error.to_string()),
-            Some(_) => BrowserViewError::Refused(error.to_string()),
-            None => BrowserViewError::Failed(error.to_string()),
+            (_, Some(404)) => BrowserViewError::NoBrowser(error.to_string()),
+            (_, Some(502)) => BrowserViewError::NotRunning(error.to_string()),
+            // The computer not answering: this client's own words, which say what to do.
+            (Error::Unreachable(_) | Error::NotRunning(_), _) => BrowserViewError::Failed(error.to_string()),
+            _ => BrowserViewError::Refused(error.to_string()),
         }
     }
 }
@@ -630,5 +632,7 @@ mod tests {
         assert!(matches!(BrowserViewError::from(Error::Unreachable("It may be asleep.".into())), BrowserViewError::Failed(_)));
         let plain = Error::Refused(crate::error::Refusal::from_answer(426, br#"{"message":"Open this route as a WebSocket."}"#));
         assert!(matches!(BrowserViewError::from(plain), BrowserViewError::Refused(_)));
+        assert!(matches!(BrowserViewError::from(Error::BadAnswer("The answer came without its head.".into())), BrowserViewError::Refused(_)));
+        assert!(matches!(BrowserViewError::from(Error::NeedsUpdating { missing: vec!["browser.view".into()] }), BrowserViewError::Refused(_)));
     }
 }

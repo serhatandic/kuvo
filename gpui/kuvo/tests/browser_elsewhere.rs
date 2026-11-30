@@ -13,6 +13,8 @@ mod harness;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
@@ -20,19 +22,23 @@ use harness::TwoComputers;
 use kuvo::browser_view::{BrowserState, BrowserView};
 use kuvo_ui::{Appearance, Theme};
 
-/// A page of this test's own, on 127.0.0.1, until the test ends.
-fn page(title: &'static str) -> String {
+/// A page of this test's own, on 127.0.0.1, until the test ends: its address, and how many times
+/// it was asked for.
+fn page(title: &'static str) -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://127.0.0.1:{}/", listener.local_addr().unwrap().port());
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counted = asked.clone();
     std::thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
+            counted.fetch_add(1, Ordering::SeqCst);
             let mut asked = [0u8; 4096];
             let _ = stream.read(&mut asked);
             let body = format!("<!doctype html><title>{title}</title><h1 style=\"font-size:80px\">{title}</h1>");
             let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
         }
     });
-    address
+    (address, asked)
 }
 
 /// Lets the window and the link's threads go on until `check` holds, failing after `within`.
@@ -80,17 +86,14 @@ fn bs_browser_streams_its_pages_into_the_panel_on_a_and_goes_where_its_told(cx: 
     let first = drawn(&view, cx).unwrap();
 
     // An address typed in the panel's bar on A: B's browser goes there, and A shows its page.
-    let address = page("Served for B");
+    let (address, asked) = page("Served for B");
     let bar = cx.debug_bounds("browser-address").expect("the address bar");
     cx.simulate_click(bar.center(), Modifiers::default());
     cx.simulate_input(&address);
     cx.simulate_keystrokes("enter");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while view.read_with(cx, |view, _| view.title()) != "Served for B" {
-        cx.run_until_parked();
-        let field = view.read_with(cx, |view, cx| view.address().read(cx).text().to_owned());
-        assert!(Instant::now() < deadline, "B's page wasn't named in A's tab: {}, its address field {field:?}, typed {address:?}", seen(cx));
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let url = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.page().map(|page| page.url.clone()));
+    until(cx, "B's browser at the address typed on A", Duration::from_secs(30), |cx| url(cx).as_deref() == Some(address.as_str()));
+    assert!(asked.load(Ordering::SeqCst) > 0, "B's browser asked for the page");
+    assert_eq!(view.read_with(cx, |view, cx| view.address().read(cx).text().to_owned()), address.trim_start_matches("http://").trim_end_matches('/'));
     until(cx, "a picture of B's new page drawn on A", Duration::from_secs(30), |cx| drawn(&view, cx).is_some_and(|frame| frame > first));
 }
