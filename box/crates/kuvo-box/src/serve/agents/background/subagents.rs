@@ -157,7 +157,7 @@ impl Listed {
         let list: Listing = self
             .sessions
             .latest_record()
-            .map(serde_json::from_value)
+            .map(|record| Listing::deserialize(&*record))
             .transpose()
             .map_err(io::Error::other)?
             .unwrap_or_default();

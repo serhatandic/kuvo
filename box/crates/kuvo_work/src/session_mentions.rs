@@ -269,7 +269,7 @@ pub fn register(
             if facts.is_null() || facts["away"] == true { return Err(Refusal::new(StatusCode::NOT_FOUND, "There's no such conversation here.")); }
             let result = if kind == Some("agents") {
                 let view = peers.view();
-                let local = serde_json::from_value::<kuvo_peers::lists::LocalList>(record.clone()).ok();
+                let local = <kuvo_peers::lists::LocalList as serde::Deserialize>::deserialize(&*record).ok();
                 let mut directory = crate::groups::named::directory(&home, &view, local.as_ref().or(view.local.list.as_ref()), false);
                 directory.agents.retain(|agent| agent.session != session);
                 serde_json::to_value(crate::groups::named::mentions(typed, &[], &directory.agents, limit)).map_err(|error|Refusal::new(StatusCode::INTERNAL_SERVER_ERROR,error.to_string()))?
