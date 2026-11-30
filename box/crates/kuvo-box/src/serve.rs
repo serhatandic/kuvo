@@ -1213,7 +1213,7 @@ async fn publish_local_sessions(
 ) {
     loop {
         if let Some(record) = sessions.latest_record()
-            && let Ok(list) = serde_json::from_value(record)
+            && let Ok(list) = serde::Deserialize::deserialize(&*record)
         {
             let (run, listed) = (run.clone(), bots.clone());
             if let Ok(mut local) = tokio::task::spawn_blocking(move || {
