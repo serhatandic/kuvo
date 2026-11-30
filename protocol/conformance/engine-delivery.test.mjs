@@ -2,7 +2,9 @@
 // conversations are a coding agent's (the scripted Grok, `acp.mjs`), on each computer.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { openLine, request, until } from "./adapter.mjs";
+import fs from "node:fs";
+import path from "node:path";
+import { openLine, readJSON, relayAddress, request, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
 
@@ -11,6 +13,15 @@ const words = text => ({ update: { sessionUpdate: "agent_message_chunk", content
 /** How many of the agent's prompts had `text`. */
 const heard = (agents, text) => agents.prompts().filter(prompt => prompt.includes(text)).length;
 const reached = (agents, text, why) => until(() => heard(agents, text) > 0, why, 20000);
+/** Sends a draft from the listing computer to `session` on its owner: its receipt's operation. */
+const sender = (two, session) => async (id, text) => {
+  const saved = await two.primary("POST", `kuvo/sessions/${session}/delivery?computer=${two.key}`, { id, text, message: {} }, headers);
+  assert.equal(saved.status, 202, saved.text);
+  return saved.json.operation;
+};
+/** Waits `ms` for the owner to have accepted `operation`. */
+const committed = (two, operation, why, ms) => until(async () =>
+  (await two.primary("GET", "kuvo/data/messages/" + operation, undefined, headers)).json?.status === "committed", why, ms, 100);
 
 /**
  * Two computers in one setup, the conversation on the owner's agent (seeded once it joined: a
@@ -18,7 +29,7 @@ const reached = (agents, text, why) => until(() => heard(agents, text) > 0, why,
  * the owner is away wait there.
  */
 async function pair(t, session, steps) {
-  const { computer, leases } = await bench(t, { agents: true });
+  const { computer, leases, relay } = await bench(t, { agents: true });
   const listing = await computer("Listing");
   const owner = await computer("Owner");
   let listingBox = listing.start();
@@ -46,7 +57,7 @@ async function pair(t, session, steps) {
     return scope.json?.currentOwner === key && scope.json.canSubmit;
   }, "The listing computer did not learn the conversation's owner.", 30000, 50);
   return {
-    listing, owner, key, setup: setup.json.setup,
+    listing, owner, key, relay, setup: setup.json.setup,
     get primary() { return primary; },
     get listingRecord() { return listingRecord; },
     get ownerRecord() { return ownerRecord; },
@@ -262,6 +273,53 @@ async function nextFrame(frames, wanted, why, ms = 20000) {
     if (wanted(next.value)) return next.value;
   }
 }
+
+// A bot on another computer at work (as between wake-ups all night): what you send it from here
+// is taken by its computer at once, the one after it too, and both reach it once it can take them.
+test("messages sent from another computer to a conversation at work are taken there at once", { timeout: 90000 }, async t => {
+  const session = "ses_busyThere";
+  const two = await pair(t, session, { "Keep working": [words("On it"), { until: "turn-go" }, words("Done")] });
+  const send = sender(two, session);
+  await committed(two, await send("msg_working", "Keep working"), "The first message was never accepted.", 22000);
+  await reached(two.owner.agents, "Keep working", "The first message never reached the agent.");
+  const between = await send("msg_whileWorking", "While you work");
+  const after = await send("msg_afterThat", "And after that");
+  // Nothing waits on this computer for the turn: its computer has both within seconds.
+  await committed(two, between, "The message for a conversation at work wasn't taken by its computer within seconds.", 5000);
+  await committed(two, after, "The message after it waited on this computer behind the first.", 5000);
+  two.owner.agents.go("turn-go");
+  for (const text of ["While you work", "And after that"]) await reached(two.owner.agents, text, `"${text}" never reached the agent.`);
+});
+
+// This computer took its conversation's computer for away (the relay said so once, as it can of a
+// computer that's busy or just woke), and that computer is back, its bot at work and saying nothing
+// to this one: what waits here for it goes as soon as it can, and what's sent now goes at once.
+// (11-29: four messages from a Mac reached a bot on the Mini hours late, one at a time.)
+test("a message for a computer this one took for away goes as soon as that computer is back", { timeout: 90000 }, async t => {
+  const session = "ses_seemedAway";
+  const two = await pair(t, session, { "Keep working": [words("On it"), { until: "turn-go" }, words("Done")] });
+  const send = sender(two, session);
+  await committed(two, await send("msg_working", "Keep working"), "The first message was never accepted.", 22000);
+  await reached(two.owner.agents, "Keep working", "The first message never reached the agent.");
+  const { secret } = readJSON(path.join(two.owner.home, "run", "link.json"));
+  const address = relayAddress(Buffer.from(secret, "base64url"));
+  const reach = path.join(two.listing.home, "run", "peer-reach.json");
+  const back = two.relay.disconnect(address);
+  let waiting;
+  try {
+    waiting = await send("msg_whileAway", "Sent while it seemed away");
+    await until(() => fs.existsSync(reach) && Object.keys(readJSON(reach)).length > 0,
+      "This computer never took its conversation's computer for away.", 20000, 100);
+  } finally {
+    back();
+  }
+  await until(() => two.relay.has(address), "The conversation's computer never came back.", 30000, 50);
+  const sent = await send("msg_afterBack", "Sent once it was back");
+  await committed(two, waiting, "The message sent while it seemed away didn't go once it was back.", 5000);
+  await committed(two, sent, "A message for a computer taken for away waited though it was back.", 5000);
+  two.owner.agents.go("turn-go");
+  for (const text of ["Sent while it seemed away", "Sent once it was back"]) await reached(two.owner.agents, text, `"${text}" never reached the agent.`);
+});
 
 test("a message queued for a conversation on another computer stays in the queue its client follows until the agent has it", { timeout: 90000 }, async t => {
   const session = "ses_queuedThere";
