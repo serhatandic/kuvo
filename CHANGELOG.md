@@ -6,6 +6,12 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A computer's settings say Kuvo is running while it is, instead of "Not running" whenever no agent had needed its engine yet; on a Mac, "Let my devices connect" shows the Mac's own setting instead of saying there's no relay.
+- A message you send to a conversation on one of your computers that hasn't switched to the new Kuvo yet reaches it, and the other way round, instead of waiting with Send doing nothing. One whose Kuvo is too old to take it says that computer needs the update first.
+- Your other computers' bots stay in Bots while your computers restart into an update, instead of disappearing for about a minute.
+- On a Mac, a session started on that Mac by name starts there after the update, and its messages say the Mac's name instead of "a machine".
+- A notification already shown isn't shown again while your computers switch to a new release.
+- A main computer that ran the earlier Kuvo goes on to switch your computers to an update, instead of stopping at the wait for the others.
 - Computers and Settings no longer say every computer needs an update, or that a computer's Kuvo is older than this app, after the update to the new Kuvo, when they're up to date.
 - Kuvo no longer stops as it starts on a computer with a project kept without a name, as projects brought over from Kuvo 0.7.2 can be.
 - Kuvo no longer keeps two processor cores busy all the time on a computer that has worked a while, after the update to the new Kuvo. It shares what changed with your other computers when it changes, not again and again.

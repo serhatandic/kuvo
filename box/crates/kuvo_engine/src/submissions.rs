@@ -282,7 +282,9 @@ pub(crate) fn listing_id(submission: &str, setup: &str) -> Option<(String, Strin
     (handle.setup == setup).then(|| (encode(&handle.origin), handle.message))
 }
 
-pub(crate) fn intent(body: &Value, viewer: &Submitter, through: &str) -> String {
+/// What a scoped submission's receipt names it by: its draft, who sent it, and through which
+/// computer (the earlier Kuvo's digest of it too).
+pub fn intent(body: &Value, viewer: &Submitter, through: &str) -> String {
     let mut value = json!({"given": body, "submitter": viewer});
     if *viewer == Submitter::Computer {
         value["through"] = json!(through);
@@ -949,7 +951,7 @@ impl Engine {
                 .await
             }
             OwnerAction::Deliver { message } => {
-                crate::delivery::receive(self, list, request, message).await
+                crate::delivery::receive(self, list, peer, request, message).await
             }
         }
     }

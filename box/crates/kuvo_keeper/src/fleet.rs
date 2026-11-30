@@ -15,7 +15,7 @@ use crate::{
     Command, Release, SELECTOR, execute,
     manifest::{ReleaseRef, SignedRelease, local_target, sha256},
     prepare_command::version_order,
-    read_record, retirement, staging, update_status,
+    read_record, read_state, retirement, staging, update_status,
 };
 
 mod offer;
@@ -230,7 +230,7 @@ impl Candidate {
     pub fn is_prepared(&self, home: &Home) -> io::Result<bool> {
         let release = self.local()?;
         let target = release.target()?;
-        if read_record::<ReleaseRef>(&home.run().join("fleet-ready.json"))?.as_ref()
+        if read_state::<ReleaseRef>(&home.run().join("fleet-ready.json"))?.as_ref()
             != Some(&release)
         {
             return Ok(false);
@@ -385,7 +385,8 @@ impl Candidate {
         if !local && ready_count == 0 {
             return Ok(false);
         }
-        let clock = match read_record::<Clock>(&path)? {
+        // (A TypeScript main computer kept its wait under the release's version and pack.)
+        let clock = match read_state::<Clock>(&path)? {
             Some(clock) if clock.release == release => clock,
             _ => {
                 let clock = Clock { release, at: now };
@@ -1092,5 +1093,25 @@ mod tests {
                 .expect("the bridge runs there");
             assert_eq!(kept.version(), "0.8.0-beta.49");
         }
+    }
+
+    #[test]
+    fn a_main_computers_wait_survives_the_clock_the_typescript_box_left() {
+        let signer = SigningKey::from_bytes(&[7; 32]);
+        let key = STANDARD.encode(signer.verifying_key().as_bytes());
+        let here = crate::manifest::local_target().unwrap();
+        let release = json!({"kuvo": "box/1", "version": "0.8.0", "engine": "2.2.6", "spreads": true,
+            "launch": "rust", "pack": pack("box"), "packs": {here: pack(here)}});
+        let candidate = Candidate::verify(signed(&signer, &release), &key).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let home = kuvo_store::home::Home::new(folder.path().join(".kuvo-code")).unwrap();
+        std::fs::create_dir_all(home.run()).unwrap();
+        // A TypeScript main computer kept its wait under the release's version and pack.
+        let clock = home.run().join("fleet-stage-clock.json");
+        std::fs::write(&clock, r#"{"version":"0.8.0","sha256":"ab","at":1000}"#).unwrap();
+        // Not ready here, one other computer ready: the round goes on, waiting.
+        assert!(!candidate.primary_may_switch(&home, 5_000, 1, 2).unwrap());
+        let kept: Value = serde_json::from_slice(&std::fs::read(&clock).unwrap()).unwrap();
+        assert_eq!(kept["at"], 5_000, "the wait starts again from this round");
     }
 }

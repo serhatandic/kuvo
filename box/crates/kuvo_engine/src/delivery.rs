@@ -38,7 +38,7 @@ use tokio::{
 };
 
 use crate::{
-    Engine, LocalSessions, OwnedRequest, OwnerAction, Submitter, disk, queue, sessions,
+    Engine, LocalSessions, OwnedRequest, OwnerAction, OwnerMail, Submitter, disk, queue, sessions,
     typed::{self, Draft},
 };
 
@@ -251,6 +251,8 @@ struct Target {
     setup: String,
     owner: String,
     name: Option<String>,
+    /// How the conversation's computer takes what's held for it.
+    mail: OwnerMail,
     /// Its computer isn't answering now (what waits here for it says so).
     away: bool,
     submitter: Submitter,
@@ -280,10 +282,13 @@ impl Target {
                 .and_then(|scope| scope.here)
                 .is_some_and(|key| encode(&key) == computer)
         {
+            // (This computer by the name its setup has: a Mac's link file holds none.)
+            let name = engine.ownership.as_ref().and_then(|ownership| ownership.here());
             return Ok(Self {
                 setup,
                 owner: "here".into(),
-                name: None,
+                name: name.map(|here| here.name).filter(|name| !name.is_empty()),
+                mail: OwnerMail::Requests,
                 away: false,
                 submitter,
             });
@@ -315,6 +320,7 @@ impl Target {
         Ok(Self {
             setup,
             owner: computer,
+            mail: OwnerMail::of(&owner.features),
             away: !owner.reachable,
             name: Some(owner.name),
             submitter,
@@ -568,6 +574,19 @@ async fn contact_owner(engine: &Engine, op: Operation) -> Result<Value, Refusal>
             "The conversation’s owner changed.",
         ));
     }
+    // (One that needs the update first is waited for: it's said so in the receipt.)
+    let owner_features = match &scope.owner {
+        Some(owner) => owner.features.clone(),
+        None => authority
+            .members()
+            .into_iter()
+            .find(|owner| owner.key == Some(key))
+            .map(|owner| owner.features)
+            .unwrap_or_default(),
+    };
+    if OwnerMail::of(&owner_features) == OwnerMail::Neither {
+        return Err(unavailable());
+    }
     let awaiting_announcement = op.delivery && scope.owner.is_none();
     let request = OwnedRequest {
         setup: op.setup,
@@ -603,6 +622,7 @@ async fn contact_owner(engine: &Engine, op: Operation) -> Result<Value, Refusal>
 pub(crate) async fn receive(
     engine: &Engine,
     list: &LocalSessions,
+    peer: crate::ComputerKey,
     request: OwnedRequest,
     message: Value,
 ) -> Result<Value, Refusal> {
@@ -634,7 +654,11 @@ pub(crate) async fn receive(
             .and_then(Value::as_str)
             .filter(|id| crate::send::valid_id(id))
             .ok_or_else(bad)?;
+        // (The earlier Kuvo names one by who sent it, to a computer it doesn't know takes
+        // operations of its own, as it takes them itself.)
+        let sent_as = hash(json!([request.setup, encode(&peer), request.session, id]));
         if request.operation != message_operation(&request.setup, &request.session, id)
+            && request.operation != sent_as
             || !valid_addressed(&message["prompt"])
         {
             return Err(bad());
@@ -839,6 +863,7 @@ impl Delivery {
             setup,
             owner,
             name,
+            mail,
             submitter,
             ..
         } = target;
@@ -894,10 +919,12 @@ impl Delivery {
             operation: key.clone(),
             owner: owner.clone(),
             outcome: Outcome::Pending {
-                message: format!(
-                    "Unsent. Delivered when {} accepts it.",
-                    name.as_deref().unwrap_or(&self.name)
-                ),
+                message: match (mail, name.as_deref().unwrap_or(&self.name)) {
+                    (OwnerMail::Neither, name) => format!(
+                        "Unsent. {name} needs the update to the new Kuvo before it can take messages held here."
+                    ),
+                    (_, name) => format!("Unsent. Delivered when {name} accepts it."),
+                },
             },
             submission: None,
             session: None,
@@ -1423,6 +1450,7 @@ impl Delivery {
             setup,
             owner: origin.into(),
             name: Some(owner.name.clone()),
+            mail: OwnerMail::of(&owner.features),
             away: !owner.reachable,
             submitter,
         };
