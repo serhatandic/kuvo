@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Bots in a group chat no longer talk on and on among themselves after your message: each says its piece once (the lead first), a bot asked something by another answers once, and then the chat waits for you. When what's left is your call, they say what they need from you.
+- In a bot's own chat, its answer to one of its group chats shows once, with a quiet "Posted to" line naming the chat (click it to open the chat), and the next card shows only what the others said: before, the answer came back as the first line of the next card.
 - An agent's finished thinking shows as Thought and stops spinning, and finished steps stop spinning, in earlier conversations too: they kept spinning long after the turn ended.
 - A message you send to a bot or session on another of your computers goes as soon as that computer is back after a moment out of reach, instead of seconds later, and no longer holds up your messages to your other computers meanwhile.
 - A question a session asks its bot wakes the bot, also after the bot stopped that session once and set it going again: it no longer waits unseen until the bot looks.

@@ -3,7 +3,7 @@
 use super::{
     rules::Said,
     store::group_id,
-    voice::{Progress, Told, Voices, Watch},
+    voice::{Posted, Progress, Told, Voices, Watch},
 };
 use crate::bots::here::bot_id;
 use kuvo_peers::{
@@ -177,7 +177,7 @@ impl Answer {
         Ok(Said {
             text: self.text.unwrap_or_default(),
             steps: self.steps.unwrap_or_default(),
-            error: None,
+            ..Said::default()
         })
     }
 }
@@ -218,6 +218,12 @@ pub enum Mail {
     },
     Memory {
         memory: MemoryGiven,
+    },
+    /// The answer to turn `id` was posted to its group: its bot's conversation marks it so. An
+    /// older home doesn't know this mail and leaves its answer unmarked.
+    Posted {
+        id: String,
+        posted: Posted,
     },
     /// A seat an older owner made for its group's bot, from before bots spoke in their own
     /// conversations: retired. Goes with the releases that made seats.
@@ -337,6 +343,9 @@ struct KeptTurn {
     result: Option<Answer>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ended: Option<i64>,
+    /// The rows of the bot's conversation its answer is from, marked once the host posts it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rows: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -543,6 +552,7 @@ impl Network {
             }
             Mail::Turn { turn } => self.take_turn(key, turn),
             Mail::Stop { id } => self.take_stop(key, &id),
+            Mail::Posted { id, posted } => self.take_posted(key, &id, posted),
             Mail::Work { work } => self.take_work(key, work, letter, false),
             Mail::Held { ref task, .. } | Mail::Report { ref task, .. } => {
                 let send = self.0.outgoing.lock().ok().and_then(|out| {
@@ -646,6 +656,36 @@ impl Network {
             outgoing.remove(&id);
         }
         result
+    }
+
+    /// Tells the home of turn `id`'s bot that its answer was posted. Once only: a lost word leaves
+    /// the answer unmarked, nothing more.
+    pub fn posted(&self, key: ComputerKey, id: String, posted: Posted) {
+        self.say(key, Mail::Posted { id, posted });
+    }
+
+    /// The answer to turn `id`, which `host` asked of a bot here, marked as posted in its
+    /// conversation.
+    fn take_posted(&self, host: ComputerKey, id: &str, posted: Posted) {
+        if !valid_turn_id(id) || !group_id(&posted.group) {
+            return;
+        }
+        let Some(KeptTurn {
+            bot: Some(bot),
+            rows,
+            ..
+        }) = self
+            .kept(id)
+            .filter(|kept| kept.host == kuvo_wire::keys::encode(&host))
+        else {
+            return;
+        };
+        let voices = self.0.voices.clone();
+        tokio::spawn(async move {
+            if let Err(error) = voices.posted(&bot, &rows, posted).await {
+                eprintln!("Kuvo could not mark a group answer as posted: {error}");
+            }
+        });
     }
 
     pub fn drop_seat(&self, key: ComputerKey, seat: String, bot: String, chat: String) {
@@ -861,8 +901,8 @@ impl Network {
             let answer = match result {
                 Ok(said) => Answer::success(Said {
                     text: cut(said.text, REPORT_LIMIT),
-                    steps: vec![],
                     error: said.error,
+                    ..Said::default()
                 }),
                 Err(error) => Answer::failed(cut(error.to_string(), 2000)),
             };
@@ -1177,6 +1217,7 @@ impl Network {
                     sent: None,
                     result: None,
                     ended: None,
+                    rows: Vec::new(),
                 });
                 change(record);
             },
@@ -1292,8 +1333,9 @@ impl Network {
                 .run_inbound(host, &turn, prior, cancel.clone())
                 .await;
             match result {
-                Ok(Some(answer)) => {
-                    let result = fit_result(&id, answer);
+                Ok(mut said) => {
+                    let rows = std::mem::take(&mut said.rows);
+                    let result = fit_result(&id, Answer::success(said));
                     let mut stored = result.clone();
                     if stored.ok {
                         stored.steps = Some(vec![]);
@@ -1301,6 +1343,7 @@ impl Network {
                     let _ = network.keep(&id, host, |record| {
                         record.ended = Some(now());
                         record.result = Some(stored);
+                        record.rows = rows;
                     });
                     if !cancel.is_cancelled() {
                         network
@@ -1314,7 +1357,6 @@ impl Network {
                             .await;
                     }
                 }
-                Ok(None) => (),
                 Err(error) => {
                     let result = Answer::failed(error.to_string());
                     let _ = network.keep(&id, host, |record| {
@@ -1371,7 +1413,7 @@ impl Network {
         turn: &Turn,
         prior: Option<KeptTurn>,
         cancel: CancellationToken,
-    ) -> io::Result<Option<Answer>> {
+    ) -> io::Result<Said> {
         if cancel.is_cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
         }
@@ -1449,7 +1491,7 @@ impl Network {
                 }
             }
         };
-        Ok(Some(Answer::success(said?)))
+        said
     }
     fn take_stop(&self, host: ComputerKey, id: &str) {
         if !valid_turn_id(id) {

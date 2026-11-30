@@ -269,6 +269,18 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Ok(false) })
     }
 
+    /// One of Kuvo Code's marks on a row of the conversation (`metadata.kuvo.<key>`), told to its
+    /// clients. False when it has no such row.
+    fn mark_row<'a>(
+        &'a self,
+        _id: &'a str,
+        _row: &'a str,
+        _key: &'a str,
+        _mark: Value,
+    ) -> AgentCall<'a, bool> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+    }
+
     /// The conversation's last `limit` transcript rows, newest first.
     fn recent<'a>(&'a self, _id: &'a str, _limit: u32) -> AgentCall<'a, Vec<Value>> {
         Box::pin(async { Ok(Vec::new()) })
