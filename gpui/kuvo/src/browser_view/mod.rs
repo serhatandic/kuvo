@@ -271,10 +271,11 @@ impl BrowserView {
     /// computer's name as you gave it: its box's words (a route's, like "Open this route as a
     /// WebSocket.") are for its box, not for you.
     fn cant_be_shown(&self) -> String {
-        if self.client.here() {
+        let name = self.client.describe();
+        if self.client.here() || name.trim().is_empty() {
             return "This computer’s browser can’t be shown here right now.".into();
         }
-        format!("{}’s browser can’t be shown here right now.", self.client.describe())
+        format!("{name}’s browser can’t be shown here right now.")
     }
 
     /// Reads what the box says as it comes, all that's come by then at a time: of its pictures only

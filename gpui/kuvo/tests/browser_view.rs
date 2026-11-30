@@ -267,6 +267,19 @@ fn a_box_that_answers_the_view_plainly_is_said_in_plain_words_and_tried_again(cx
     assert_eq!(address(&view, cx), "example.com/agent");
 }
 
+/// A computer that isn't answering is said in this app's own words, which say what to do; only a
+/// box's own refusal is replaced by plain words.
+#[gpui::test]
+fn a_computer_that_isnt_answering_keeps_the_apps_own_words(cx: &mut TestAppContext) {
+    let stand_in = machine();
+    stand_in.set_down(true);
+    let (view, cx) = open(cx, &stand_in);
+    let BrowserState::Failed(said) = state(&view, cx) else { panic!("it couldn't be reached: {:?}", state(&view, cx)) };
+    // (The stand-in is reached as a machine over SSH: what its way of reaching it said.)
+    assert_eq!(said, "ssh: connect to host 192.168.1.101 port 22: No route to host");
+    assert!(cx.debug_bounds("browser-failed").is_some());
+}
+
 #[gpui::test]
 fn a_connection_that_ends_says_so_and_reconnects(cx: &mut TestAppContext) {
     let stand_in = machine();

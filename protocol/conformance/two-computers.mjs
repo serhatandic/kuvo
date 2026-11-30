@@ -31,7 +31,11 @@ process.stdout.on("error", () => end(1));
 const commands = [];
 let heard;
 createInterface({ input: process.stdin })
-  .on("line", (line) => { if (line.trim()) { commands.push(JSON.parse(line)); heard?.(); } })
+  .on("line", (line) => {
+    if (!line.trim()) return;
+    try { commands.push(JSON.parse(line)); } catch { console.error(`Not a command: ${line}`); end(1); return; }
+    heard?.();
+  })
   .on("close", () => end(0));
 const starting = setTimeout(() => { console.error("The two computers didn't start within 3 minutes."); end(1); }, 180_000);
 
