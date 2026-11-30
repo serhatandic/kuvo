@@ -566,6 +566,7 @@ impl Resident {
         let mut pending_trust = None;
         let mut setup_rosters = None;
         loop {
+            let mut beat = false;
             let expiry = self
                 .view
                 .move_notices
@@ -802,9 +803,14 @@ impl Resident {
                     // Existing peers age out their copies; retain the wire heartbeat, never a
                     // three-second scan. Local changes and move files publish immediately.
                     if let Some(publisher) = &mut publisher { publisher.request(self.view.clone(), clock(), Refresh::None); }
+                    beat = true;
                 },
             }
-            publish.send_replace(Arc::new(self.view.clone()));
+            // Only a changed view wakes those who follow it (and each beat, as ever): every mail
+            // from another computer woke them all to work out what they show again (#5165).
+            if beat || !self.view.unchanged_since(&publish.borrow()) {
+                publish.send_replace(Arc::new(self.view.clone()));
+            }
         }
     }
 
@@ -876,7 +882,13 @@ impl Resident {
                     let seen = self.view.lists.get(&key).map(|copy| copy.seen);
                     Arc::make_mut(&mut self.view.reach).switched(&self.run, &id, seen, now)?;
                 }
-                let back = Arc::make_mut(&mut self.view.reach).heard(&self.run, &id)?;
+                // (Replaced only when hearing from it changed something: a view that's the same is
+                // published to no one.)
+                let mut reach = (*self.view.reach).clone();
+                let back = reach.heard(&self.run, &id)?;
+                if reach != *self.view.reach {
+                    self.view.reach = Arc::new(reach);
+                }
                 let before = self.view.announced.get(&id);
                 let was_quiet = before
                     .and_then(|entry| entry.heard)
@@ -1144,6 +1156,26 @@ mod announced_tests {
         let told = Resident::load(run.path().to_owned(), roster, false, None).view.announced;
         assert_eq!(told.keys().collect::<Vec<_>>(), ["kept"]);
         assert_eq!(told["kept"].list[0].id.as_deref(), Some("bot_one"));
+    }
+
+    /// The view is told again to those who follow it only when a part of it changed: an equal
+    /// copy is the same view, and any part replaced (even with an equal value) is a change.
+    /// Every mail from another computer woke them all (#5165).
+    #[test]
+    fn a_view_is_unchanged_until_a_part_of_it_is_replaced() {
+        let run = tempfile::tempdir().unwrap();
+        let roster = Roster { here: None, name: "Here".into(), main: None, members: vec![] };
+        let published = Resident::load(run.path().to_owned(), roster, false, None).view;
+        let mut view = published.clone();
+        assert!(view.unchanged_since(&published));
+        Arc::make_mut(&mut view.reach);
+        assert!(!view.unchanged_since(&published), "a part replaced");
+        let mut view = published.clone();
+        view.relay_connected = !view.relay_connected;
+        assert!(!view.unchanged_since(&published), "a flag turned");
+        let mut view = published.clone();
+        Arc::make_mut(&mut view.move_waiting).insert("ses_moving".into());
+        assert!(!view.unchanged_since(&published), "a conversation waiting to move");
     }
 
     /// A box just restarted, its own bots not read yet: it still says it takes your other
