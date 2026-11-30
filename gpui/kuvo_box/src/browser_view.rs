@@ -30,14 +30,17 @@ pub enum BrowserViewError {
     NotThisWay(String),
     /// Its browser isn't running: the socket couldn't reach it. What was said.
     NotRunning(String),
-    /// Anything else, in words to show.
+    /// Its box turned the socket down otherwise: its words, which are for its box, not a person
+    /// (a box reached a way that didn't carry the socket answered "Open this route as a WebSocket.").
+    Refused(String),
+    /// Anything else (the computer not answering), in this client's words to show.
     Failed(String),
 }
 
 impl std::fmt::Display for BrowserViewError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            BrowserViewError::NoBrowser(why) | BrowserViewError::NotThisWay(why) | BrowserViewError::NotRunning(why) | BrowserViewError::Failed(why) => f.write_str(why),
+            BrowserViewError::NoBrowser(why) | BrowserViewError::NotThisWay(why) | BrowserViewError::NotRunning(why) | BrowserViewError::Refused(why) | BrowserViewError::Failed(why) => f.write_str(why),
         }
     }
 }
@@ -51,7 +54,8 @@ impl From<Error> for BrowserViewError {
             // A Mac's box answers 404 with why; the keeper not answering ends the socket before it opens.
             Some(404) => BrowserViewError::NoBrowser(error.to_string()),
             Some(502) => BrowserViewError::NotRunning(error.to_string()),
-            _ => BrowserViewError::Failed(error.to_string()),
+            Some(_) => BrowserViewError::Refused(error.to_string()),
+            None => BrowserViewError::Failed(error.to_string()),
         }
     }
 }
@@ -624,5 +628,7 @@ mod tests {
         let stopped = Error::Refused(crate::error::Refusal::from_answer(502, br#"{"message":"connect ENOENT"}"#));
         assert!(matches!(BrowserViewError::from(stopped), BrowserViewError::NotRunning(_)));
         assert!(matches!(BrowserViewError::from(Error::Unreachable("It may be asleep.".into())), BrowserViewError::Failed(_)));
+        let plain = Error::Refused(crate::error::Refusal::from_answer(426, br#"{"message":"Open this route as a WebSocket."}"#));
+        assert!(matches!(BrowserViewError::from(plain), BrowserViewError::Refused(_)));
     }
 }

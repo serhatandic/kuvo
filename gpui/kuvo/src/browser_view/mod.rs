@@ -50,7 +50,7 @@ pub enum BrowserState {
     /// It can't be shown here yet: a box with no browser of its own (a Mac's), or a computer reached
     /// a way that can't carry its pictures (over SSH).
     Unavailable,
-    /// It couldn't be reached: why, in plain words (never a route's own).
+    /// It couldn't be reached: why, in plain words (never its box's own).
     Failed(String),
     /// Its connection ended: why, where that was said.
     Disconnected(Option<String>),
@@ -260,19 +260,21 @@ impl BrowserView {
             }
             Err(BrowserViewError::NoBrowser(_) | BrowserViewError::NotThisWay(_)) => self.state = BrowserState::Unavailable,
             Err(BrowserViewError::NotRunning(_)) => self.state = BrowserState::NotRunning,
-            Err(BrowserViewError::Failed(_)) => self.state = BrowserState::Failed(self.cant_be_shown()),
+            Err(BrowserViewError::Refused(_)) => self.state = BrowserState::Failed(self.cant_be_shown()),
+            Err(BrowserViewError::Failed(why)) => self.state = BrowserState::Failed(why),
         }
         cx.emit(BrowserEvent::Changed);
         cx.notify();
     }
 
-    /// Why its browser couldn't be had, said plainly with its computer's name: what its box answered
-    /// (a route's words, like "Open this route as a WebSocket.") is for its box, not for you.
+    /// Why its browser couldn't be had when its box turned the socket down, said plainly with its
+    /// computer's name as you gave it: its box's words (a route's, like "Open this route as a
+    /// WebSocket.") are for its box, not for you.
     fn cant_be_shown(&self) -> String {
-        let name = self.client.describe();
-        let mut letters = name.chars();
-        let name = letters.next().map_or_else(|| "This computer".to_owned(), |first| first.to_uppercase().chain(letters).collect());
-        format!("{name}’s browser can’t be shown here right now.")
+        if self.client.here() {
+            return "This computer’s browser can’t be shown here right now.".into();
+        }
+        format!("{}’s browser can’t be shown here right now.", self.client.describe())
     }
 
     /// Reads what the box says as it comes, all that's come by then at a time: of its pictures only

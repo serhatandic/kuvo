@@ -4,8 +4,8 @@
 //! and sending B what's typed in its address bar.
 //!
 //! Needs a Chrome for Testing build as a box keeps one (`chromium-version` beside it), given as
-//! `KUVO_TEST_CHROME_BUILD`; without it, this says so and checks nothing. (Without a browser, B's
-//! socket reaching A is checked in `kuvo_box/tests/two_computers`.)
+//! `KUVO_TEST_CHROME_BUILD`, so it's run by name: `cargo test -p kuvo --test browser_elsewhere --
+//! --ignored`. (Without a browser, B's socket reaching A is checked in `kuvo_box/tests/two_computers`.)
 
 #[path = "../../kuvo_box/tests/two_computers/harness.rs"]
 mod harness;
@@ -53,11 +53,9 @@ fn drawn(view: &Entity<BrowserView>, cx: &mut VisualTestContext) -> Option<u64> 
 }
 
 #[gpui::test]
+#[ignore = "needs KUVO_TEST_CHROME_BUILD, a Chrome for Testing build"]
 fn bs_browser_streams_its_pages_into_the_panel_on_a_and_goes_where_its_told(cx: &mut TestAppContext) {
-    let Some(build) = std::env::var_os("KUVO_TEST_CHROME_BUILD").map(PathBuf::from) else {
-        eprintln!("No KUVO_TEST_CHROME_BUILD: B's browser in A's panel isn't checked.");
-        return;
-    };
+    let build = std::env::var_os("KUVO_TEST_CHROME_BUILD").map(PathBuf::from).expect("KUVO_TEST_CHROME_BUILD: a Chrome for Testing build");
     cx.executor().allow_parking();
     let two = TwoComputers::with_browser(&build);
     cx.update(|cx| {
@@ -71,7 +69,13 @@ fn bs_browser_streams_its_pages_into_the_panel_on_a_and_goes_where_its_told(cx: 
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.simulate_resize(size(px(600.), px(440.)));
 
-    until(cx, "a picture of B's browser drawn on A", Duration::from_secs(60), |cx| drawn(&view, cx).is_some());
+    let seen = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| format!("{:?}, pages {:?}, drawn {:?}", view.state(), view.pages(), view.drawn_frame())) + &format!(", bar shown {}", cx.debug_bounds("browser-bar").is_some());
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while drawn(&view, cx).is_none() {
+        cx.run_until_parked();
+        assert!(Instant::now() < deadline, "no picture of B's browser drawn on A: {}", seen(cx));
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert_eq!(view.read_with(cx, |view, _| view.state()), BrowserState::Open);
     let first = drawn(&view, cx).unwrap();
 
@@ -81,6 +85,12 @@ fn bs_browser_streams_its_pages_into_the_panel_on_a_and_goes_where_its_told(cx: 
     cx.simulate_click(bar.center(), Modifiers::default());
     cx.simulate_input(&address);
     cx.simulate_keystrokes("enter");
-    until(cx, "B's page named in A's tab", Duration::from_secs(30), |cx| view.read_with(cx, |view, _| view.title()) == "Served for B");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while view.read_with(cx, |view, _| view.title()) != "Served for B" {
+        cx.run_until_parked();
+        let field = view.read_with(cx, |view, cx| view.address().read(cx).text().to_owned());
+        assert!(Instant::now() < deadline, "B's page wasn't named in A's tab: {}, its address field {field:?}, typed {address:?}", seen(cx));
+        std::thread::sleep(Duration::from_millis(20));
+    }
     until(cx, "a picture of B's new page drawn on A", Duration::from_secs(30), |cx| drawn(&view, cx).is_some_and(|frame| frame > first));
 }
