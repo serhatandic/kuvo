@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { test } from 'node:test';
-import { bench } from './bench.mjs';
+import { bench, setEngineCredentials } from './bench.mjs';
 
 const route = 'kuvo/agents/api/kuvo/usage/settings';
 const isolated = folder => ({ CODEX_HOME: path.join(folder, 'codex'), GROK_HOME: path.join(folder, 'grok'), CLAUDE_CONFIG_DIR: path.join(folder, 'claude'), KUVO_TEST_PRICE_FEEDS: 'off', KUVO_TEST_PATH_ONLY: '1' });
@@ -233,7 +233,7 @@ test('a remote usage warning is visible in the existing merged notice feed witho
   const {computer,leases}=await bench(t);
   const env=folder=>({...isolated(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'});
   const studio=await computer('NoticeStudio',undefined,env),lab=await computer('NoticeLab',undefined,env);
-  studio.engine.credentials=[{integrationID:'openai',active:true,value:{type:'oauth',access:'fixture-notice-holder',expires:now+3600000,metadata:{accountID:'fixture-notice-owner'}}}];
+  setEngineCredentials(studio,[{integrationID:'openai',active:true,value:{type:'oauth',access:'fixture-notice-holder',expires:now+3600000,metadata:{accountID:'fixture-notice-owner'}}}]);
   const main=studio.connect(await studio.start().ready()),base='kuvo/agents/api/kuvo/limits';
   assert.equal((await main('PUT',route,{notifications:{underTenPercent:true,healthyToClose:false,closeToRunningOut:false}})).status,200);
   const refresh=async value=>{
@@ -459,7 +459,7 @@ test('engine credential plans are read with their own sign-ins and display bound
   const {computer}=await bench(t);
   const box=await computer('EngineLimits',undefined,folder=>({...isolated(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+provider.address().port+'/'}));
   const sign=(integrationID,value,active=true)=>({integrationID,active,value});
-  box.engine.credentials=[
+  setEngineCredentials(box,[
     sign('openai',{type:'oauth',access:'fixture-chatgpt',expires:now+3600000,metadata:{accountID:'fixture-account'}}),
     sign('xai',{type:'oauth',access:['e30',Buffer.from(JSON.stringify({sub:'fixture-xai-user'})).toString('base64url'),'fixture'].join('.'),expires:now+3600000}),
     sign('github-copilot',{type:'oauth',refresh:'fixture-github',access:'short-lived',expires:now-1}),
@@ -467,7 +467,7 @@ test('engine credential plans are read with their own sign-ins and display bound
     sign('zai-coding-plan',{type:'api',key:'fixture-zai'}),
     sign('opencode-go',{type:'api',key:'fixture-go'}),
     sign('anthropic',{type:'api',key:'unused'},false),
-  ];
+  ]);
   const call=box.connect(await box.start().ready());
   assert.equal(answered.length,0);
   const reply=await call('POST','kuvo/agents/api/kuvo/limits/refresh',{});
@@ -499,10 +499,10 @@ test('engine credential plans are read with their own sign-ins and display bound
   const refresh=async()=>{assert.equal((await call('POST',base+'/refresh',{})).status,200);return until(async()=>{const response=await call('GET',base);return !response.json.data.refreshPending&&response.json.data;},'Engine fixture refresh did not settle');};
   // GitHub logins are case-insensitive, including when two sign-ins name the
   // same account. A changed credential must not inherit another login's ring.
-  replies['/copilot'].login='ada-l';box.engine.credentials=box.engine.credentials.map(c=>c.integrationID==='github-copilot'?sign(c.integrationID,{...c.value,refresh:'fixture-github-other'}):c);
+  replies['/copilot'].login='ada-l';setEngineCredentials(box,box.engine.credentials.map(c=>c.integrationID==='github-copilot'?sign(c.integrationID,{...c.value,refresh:'fixture-github-other'}):c));
   const same=(await refresh()).accounts.find(a=>a.provider==='github-copilot');assert.equal(same.identity,accounts['github-copilot'].identity);
   replies['/copilot'].login='Bob';replies['/copilot'].quota_snapshots.premium_interactions={entitlement:300,remaining:290,percent_remaining:290/300*100};
-  box.engine.credentials=box.engine.credentials.map(c=>c.integrationID==='github-copilot'?sign(c.integrationID,{...c.value,refresh:'fixture-github-bob'}):c);
+  setEngineCredentials(box,box.engine.credentials.map(c=>c.integrationID==='github-copilot'?sign(c.integrationID,{...c.value,refresh:'fixture-github-bob'}):c));
   const switched=(await refresh()).accounts.find(a=>a.provider==='github-copilot');
   assert.equal(switched.identity,identity('github:bob'));assert.deepEqual(switched.windows[0].amount,{used:10,limit:300,unit:'requests'});
   rejectRouter=true;const denied=(await refresh()).accounts.find(a=>a.provider==='openrouter');assert.equal(denied.problem.kind,'failed');assert.deepEqual(denied.balance,accounts.openrouter.balance);
@@ -607,16 +607,12 @@ test('an agent has to ask before spending a reset, and Always Allow is account-s
   if(boxBinary().typescript)return t.skip('This fixture supplies the Rust reset journal and native Codex reader.');
   const codex=await scriptedCodex();
   t.after(()=>codex.close());
-  const {standInEngine,sessionOf}=await import('./engine.mjs');
-  const engine=await standInEngine(path.dirname(codex.home),codex.env);
-  t.after(()=>engine.close());
-  write(path.join(codex.home,'run','engine.json'),JSON.stringify(engine.record));
   const jwt=['e30',Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:'fixture',chatgpt_user_id:'fixture-user'}})).toString('base64url'),'fixture'].join('.');
   write(path.join(codex.root,'.codex','auth.json'),JSON.stringify({tokens:{access_token:jwt,account_id:'fixture'}}));
   const reset=Math.floor(Date.now()/1000)+7200;
   write(path.join(codex.root,'codex-limits.json'),JSON.stringify({accountId:'fixture',rateLimits:{planType:'plus',primary:{usedPercent:100,windowDurationMins:300,resetsAt:reset}},rateLimitResetCredits:{availableCount:2,credits:[{id:'late',status:'available',expiresAt:reset+7200},{id:'soon',status:'available',expiresAt:reset+3600}]}}));
   const session='ses_resetask';
-  engine.sessions.push(sessionOf({id:session,title:'Reset fixture',directory:codex.root}));
+  codex.seed(session,{directory:codex.root});
   const listener=await codex.start();
   const base='kuvo/agents/api/kuvo/limits';
   const refresh=await request(listener,'POST',base+'/refresh',{});
@@ -1173,8 +1169,7 @@ test('two computers keep one account ring and never replace it with a peer’s o
   const studio=await computer('UsageStudio',undefined,env);
   const lab=await computer('UsageLab',undefined,env);
   const sign=access=>[{integrationID:'openai',active:true,value:{type:'oauth',access,expires:now+3600000,metadata:{accountID:'same-fixture-account'}}}];
-  studio.engine.credentials=sign('fixture-first');
-  lab.engine.credentials=sign('fixture-second');
+  setEngineCredentials(studio,sign('fixture-first'));
   const base='kuvo/agents/api/kuvo/limits';
   const main=studio.connect(await studio.start().ready());
   const refresh=async call=>{
@@ -1190,6 +1185,7 @@ test('two computers keep one account ring and never replace it with a peer’s o
   await until(()=>leases.leaseFor(setup.json.setup),'The main did not claim its relay lease');
   const joined=await lab.join(invite.json.code);
   assert.equal(joined.code,0,joined.log);
+  setEngineCredentials(lab,sign('fixture-second'));
   let resident=lab.start();
   let call=lab.connect(await resident.ready());
   const view=async call=>(await call('GET',base)).json.data;
@@ -1630,14 +1626,15 @@ test('usage and Insights merge only admitted peer records, retain them across re
   let kept=170;
   if(!boxBinary().typescript&&!other?.typescript){
     // A new call must be sent from the retained cursor and recent history slots,
-    // not wait for another full history scan or client query.
+    // not wait for another full history scan or client query. Publication batches
+    // actual index changes at most once a minute (#5165).
     const source=path.join(studio.home,'data','opencode','opencode.db');
     const change=new DatabaseSync(source);
     try{
       const at=Date.now()-100;
       change.prepare('INSERT INTO session_message VALUES (?,?,?,?,?,?)').run('studio-new','ses_studio_history','assistant',at,Date.now(),JSON.stringify({time:{completed:at},model:{providerID:'opencode-go',id:'claude-opus-4-6'},tokens:{input:30,output:10,cache:{read:5,write:0}},cost:0.003}));
     }finally{change.close();}
-    await until(async()=>await history(view)===215&&(await insight(view)).totals.tokens===215,()=> 'Peer live history delta or Insight cursor did not advance\n'+first.log()+'\n'+resident.log(),30000,250);
+    await until(async()=>await history(view)===215&&(await insight(view)).totals.tokens===215,()=> 'Peer live history delta or Insight cursor did not advance\n'+first.log()+'\n'+resident.log(),90000,250);
     kept=215;
   }
   await first.stop();
@@ -1905,7 +1902,7 @@ test('a peer remembers a crossing even after its visible notice expires (Rust co
   const env=folder=>({...isolated(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'});
   const studio=await computer('CrossingStudio',undefined,env), lab=await computer('CrossingLab',undefined,env);
   const sign=access=>[{integrationID:'openai',active:true,value:{type:'oauth',access,expires:now+3600000,metadata:{accountID:'same-crossing-account'}}}];
-  studio.engine.credentials=sign('fixture-studio');lab.engine.credentials=sign('fixture-lab');
+  setEngineCredentials(studio,sign('fixture-studio'));
   const base='kuvo/agents/api/kuvo/limits';
   let resident=studio.start(),main=studio.connect(await resident.ready());
   assert.equal((await main('PUT',route,{notifications:{underTenPercent:true,healthyToClose:false,closeToRunningOut:false}})).status,200);
@@ -1928,6 +1925,7 @@ test('a peer remembers a crossing even after its visible notice expires (Rust co
   assert.equal(invite.status,201,invite.text);
   await until(()=>leases.leaseFor(setup.json.setup),'Studio has no relay lease');
   assert.equal((await lab.join(invite.json.code)).code,0);
+  setEngineCredentials(lab,sign('fixture-lab'));
   const call=lab.connect(await lab.start().ready());
   await until(async()=>{const value=await read(call);return value.rows.find(r=>r.provider==='openai')?.rings.short?.used===0.91;},'Lab did not receive Studio’s accepted window',30000,250);
   await refresh(call,0.90);
@@ -2642,7 +2640,7 @@ async function engineQuotaFixture(t,name,respond,credentials) {
   t.after(()=>new Promise(resolve=>{maker.close(resolve);maker.closeAllConnections();}));
   const {computer}=await bench(t);
   const box=await computer(name,undefined,folder=>({...isolated(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'}));
-  box.engine.credentials=credentials;
+  setEngineCredentials(box,credentials);
   const resident=box.start(),listener=await resident.ready(),call=box.connect(listener);
   const refresh=async()=>{
     const result=await call('POST','kuvo/agents/api/kuvo/limits/refresh',{});
@@ -2703,11 +2701,11 @@ test('Copilot organization credits ignore seat fees, retain usable answers throu
   assert.deepEqual(account.extras,expected);
   assert.equal(seen.find(r=>r.path==='/githubOrgs').auth,'token fixture-admin');
   mode='failed';account=(await refresh()).accounts[0];assert.deepEqual(account.extras,expected);
-  mode='member';box.engine.credentials=[sign('fixture-member')];
+  mode='member';setEngineCredentials(box,[sign('fixture-member')]);
   account=(await refresh()).accounts[0];
   assert.equal(account.plan,'Business');
   assert.equal(account.extras,undefined);
-  box.engine.credentials=[];
+  setEngineCredentials(box,[]);
   const asked=seen.length;
   const signedOut=await call('GET','kuvo/agents/api/kuvo/limits');
   assert.ok(!signedOut.json.data.accounts.some(a=>a.provider==='github-copilot'));
@@ -2798,7 +2796,7 @@ test('a connected menu borrows a fresh account reading from another computer wit
   const studio=await computer('FreshStudio',undefined,env);
   const lab=await computer('FreshLab',undefined,env);
   const sign=access=>[{integrationID:'openai',active:true,value:{type:'oauth',access,expires:now+3600000,metadata:{accountID:'same-fresh-account'}}}];
-  studio.engine.credentials=sign('fixture-studio');lab.engine.credentials=sign('fixture-lab');
+  setEngineCredentials(studio,sign('fixture-studio'));
   const base='kuvo/agents/api/kuvo/limits';
   const main=studio.connect(await studio.start().ready());
   const read=await main('POST',base+'/refresh',{});
@@ -2813,6 +2811,7 @@ test('a connected menu borrows a fresh account reading from another computer wit
   assert.equal(invite.status,201,invite.text);
   await until(()=>leases.leaseFor(setup.json.setup),'Studio did not claim its relay lease');
   const joined=await lab.join(invite.json.code);assert.equal(joined.code,0,joined.log);
+  setEngineCredentials(lab,sign('fixture-lab'));
   let resident=lab.start();
   const listener=await resident.ready();
   let call=lab.connect(listener);
@@ -2840,7 +2839,7 @@ test('a connected menu borrows a fresh account reading from another computer wit
     const local=view.accounts.find(a=>a.provider==='openai');
     return local?.windows[0]?.used===0.23 && local.checked===undefined;
   },'The borrowed reading did not survive restart');
-  lab.engine.credentials=[];
+  setEngineCredentials(lab,[]);
   const signedOut=(await call('GET',base)).json.data;
   assert.ok(!signedOut.accounts.some(a=>a.provider==='openai'));
   assert.ok(signedOut.rows.find(r=>r.id===original.id)?.boxes.every(b=>!b.here));
@@ -3992,8 +3991,30 @@ test('Codex uses each account’s own folder and only ChatGPT sign-ins have plan
   const partial=await read(),held=byProvider(partial)['codex-cli@a1'];assert.equal(partial.refreshFailed,false);
   assert.equal(held.problem?.kind,'failed',JSON.stringify(held));assert.deepEqual(held.windows,rows['codex-cli@a1'].windows);assert.deepEqual(held.extras,rows['codex-cli@a1'].extras);
   assert.equal(byProvider(partial)['codex-cli'].problem,undefined);fs.unlinkSync(unavailable);
-  signIn(work,'new-member');limits(work,3,4,30,5);
-  const switched=byProvider(await read())['codex-cli@a1'];assert.equal(switched.identity,identity('new-member'));assert.equal(switched.windows.find(w=>w.id==='primary').used,.03);
+  // A demand refresh and the outside sign-in watcher both see this change.
+  // Keep the new app-server's reading in flight until the watcher has spoken.
+  const {feedOf}=await import('./agent-feed.mjs');
+  const feed=await feedOf(listener,undefined);
+  const previous=codex.heard().find(r=>r.env?.CODEX_HOME===work).pid;
+  write(path.join(work,'codex-limits-held'),'');
+  let switched;
+  try {
+    signIn(work,'new-member');limits(work,3,4,30,5);
+    const reading=read();
+    try {
+      await until(()=>{
+        const next=codex.heard().find(r=>r.env?.CODEX_HOME===work&&r.pid!==previous);
+        return next&&codex.heard().some(r=>r.pid===next.pid&&r.message?.method==='account/rateLimits/read');
+      },()=> 'The switched account did not start a new reader\n'+codex.log()+'\n'+JSON.stringify(codex.heard().slice(-12)));
+      await feed.next(e=>e.type==='kuvo.agent.account.changed'&&e.data.integrationID==='codex-cli@a1','the outside sign-in change');
+    } finally {
+      write(path.join(work,'codex-limits-release'),'');
+    }
+    switched=byProvider(await reading)['codex-cli@a1'];
+  } finally {
+    feed.close();
+  }
+  assert.equal(switched.identity,identity('new-member'),JSON.stringify(switched)+'\n'+codex.log());assert.equal(switched.windows.find(w=>w.id==='primary')?.used,.03,JSON.stringify(switched)+'\n'+codex.log()+'\n'+JSON.stringify(codex.heard().slice(-12)));
   fs.unlinkSync(path.join(work,'auth.json'));assert.ok(!byProvider(await get())['codex-cli@a1']);
 });
 
@@ -4093,7 +4114,7 @@ test('three account holders borrow one reading, a remote-only refresh chooses on
   const {computer,leases,relay}=await bench(t);const env=folder=>({...isolated(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'});
   const studio=await computer('ThreeStudio',undefined,env),lab=await computer('ThreeLab',undefined,env),third=await computer('ThreeThird',undefined,env);
   const sign=(token,id='fixture-common-account')=>[{integrationID:'openai',active:true,value:{type:'oauth',access:token,expires:now+3600000,metadata:{accountID:id}}}];
-  studio.engine.credentials=sign('fixture-studio');lab.engine.credentials=sign('fixture-lab');third.engine.credentials=sign('fixture-third');
+  setEngineCredentials(studio,sign('fixture-studio'));
   const base='kuvo/agents/api/kuvo/limits';const studioResident=studio.start(),studioCall=studio.connect(await studioResident.ready());
   const read=async call=>{const r=await call('GET',base);assert.equal(r.status,200,r.text);return r.json.data;};
   const refresh=async call=>{const r=await call('POST',base+'/refresh',{});assert.equal(r.status,200,r.text);return until(async()=>{const d=await read(call);return !d.refreshPending&&d;},'The local refresh did not finish');};
@@ -4104,6 +4125,7 @@ test('three account holders borrow one reading, a remote-only refresh chooses on
     const invite=await studioCall('POST','kuvo/computers/add/code',{}, {'x-kuvo-from':'mac'});assert.equal(invite.status,201,invite.text);
     await until(()=>leases.leaseFor(setup.json.setup),'The studio did not obtain its lease');
     const joined=await computer.join(invite.json.code);assert.equal(joined.code,0,joined.log);
+    setEngineCredentials(computer,sign(computer===lab?'fixture-lab':'fixture-third'));
     const resident=computer.start(),listener=await resident.ready(),call=computer.connect(listener);residents.push(resident);calls.push(call);
     await until(async()=>{const d=await read(call);return d.rows.find(r=>r.id===first.id)?.rings.short.used===.23;},'Joining computer did not learn the reading',30000,100);
     const line=await openLine(listener,'','kuvo/box/at-work/events',{},30000);t.after(()=>line.close());
@@ -4113,7 +4135,7 @@ test('three account holders borrow one reading, a remote-only refresh chooses on
   assert.deepEqual(asked,['Bearer fixture-studio']);
   // The Lab now uses its own separate account, so refreshing there asks one
   // holder of the other account, not both. All three names stay distinct.
-  lab.engine.credentials=sign('fixture-lab-other','fixture-other-account');const before=asked.length;
+  setEngineCredentials(lab,sign('fixture-lab-other','fixture-other-account'));const before=asked.length;
   const changed=await refresh(calls[1]);const other=changed.rows.find(r=>r.rings.short?.used===.61);assert.ok(other&&other.id!==first.id);
   await until(()=>asked.length>=before+2,'Refresh did not reach a remote-only account',30000,100);
   assert.equal(asked.slice(before).filter(a=>a==='Bearer fixture-lab-other').length,1);
@@ -4173,13 +4195,13 @@ test('two local warning decisions for one account converge on the smaller pin an
   await new Promise(resolve=>maker.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>{maker.close(resolve);maker.closeAllConnections();}));
   const {computer,leases}=await bench(t);const env=folder=>({...isolated(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'});
   const a=await computer('PinA',undefined,env),b=await computer('PinB',undefined,env);
-  const sign=token=>[{integrationID:'openai',active:true,value:{type:'oauth',access:token,expires:now+3600000,metadata:{accountID:'fixture-pinned-account'}}}];a.engine.credentials=sign('fixture-a');b.engine.credentials=sign('fixture-b');
+  const sign=token=>[{integrationID:'openai',active:true,value:{type:'oauth',access:token,expires:now+3600000,metadata:{accountID:'fixture-pinned-account'}}}];setEngineCredentials(a,sign('fixture-a'));
   const base='kuvo/agents/api/kuvo/limits';let ar=a.start(),ac=a.connect(await ar.ready());
   const reading=async call=>{const result=await call('GET',base);assert.equal(result.status,200,result.text);return result.json.data;};
   const refresh=async call=>{assert.equal((await call('POST',base+'/refresh',{})).status,200);return until(async()=>{const d=await reading(call);return !d.refreshPending&&d.rows.find(r=>r.provider==='openai')?.rings.short.used===used/100&&d;},'The maker reading did not settle');};
   assert.equal((await ac('PUT',route,{notifications:{underTenPercent:true,healthyToClose:false,closeToRunningOut:false}})).status,200);
   await refresh(ac);const setup=await ac('GET','kuvo/setup');const invite=await ac('POST','kuvo/computers/add/code',{}, {'x-kuvo-from':'mac'});assert.equal(invite.status,201,invite.text);await until(()=>leases.leaseFor(setup.json.setup),'PinA lease unavailable');
-  const joined=await b.join(invite.json.code);assert.equal(joined.code,0,joined.log);let br=b.start(),bc=b.connect(await br.ready());await refresh(bc);
+  const joined=await b.join(invite.json.code);assert.equal(joined.code,0,joined.log);setEngineCredentials(b,sign('fixture-b'));let br=b.start(),bc=b.connect(await br.ready());await refresh(bc);
   const row=(await reading(ac)).rows.find(r=>r.provider==='openai');await until(async()=>{const views=await Promise.all([reading(ac),reading(bc)]);return views.every(d=>d.rows.find(r=>r.id===row.id)?.boxes.length===2);},'Both account holders not known',30000,100);
   const keys=(await Promise.all([reading(ac),reading(bc)])).map(d=>d.rows.find(r=>r.id===row.id).boxes.find(m=>m.here).key);const pin=[...keys].sort()[0];
   const forward=keys[0]===pin?ac:bc,source=keys[0]===pin?bc:ac;
@@ -4210,12 +4232,12 @@ test('one computer’s refused sign-in cannot stand in for another computer’s 
   await new Promise(resolve=>maker.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>{maker.close(resolve);maker.closeAllConnections();}));
   const {computer,leases}=await bench(t);const env=folder=>({...isolated(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'});
   const first=await computer('RefusedHolder',undefined,env),second=await computer('GoodHolder',undefined,env);
-  const sign=token=>[{integrationID:'openai',active:true,value:{type:'oauth',access:token,expires:now+3600000,metadata:{accountID:'fixture-common'}}}];first.engine.credentials=sign('fixture-refused');second.engine.credentials=sign('fixture-good');
+  const sign=token=>[{integrationID:'openai',active:true,value:{type:'oauth',access:token,expires:now+3600000,metadata:{accountID:'fixture-common'}}}];setEngineCredentials(first,sign('fixture-refused'));
   const main=first.connect(await first.start().ready()),base='kuvo/agents/api/kuvo/limits';
   assert.equal((await main('POST',base+'/refresh',{})).status,200);
   const refused=await until(async()=>{const d=(await main('GET',base)).json.data;return !d.refreshPending&&d.rows.find(r=>r.provider==='openai'&&r.problem?.kind==='expired');},'The first holder was not refused');
   const setup=await main('GET','kuvo/setup'),invite=await main('POST','kuvo/computers/add/code',{}, {'x-kuvo-from':'mac'});assert.equal(invite.status,201,invite.text);await until(()=>leases.leaseFor(setup.json.setup),'First holder lease unavailable');
-  const joined=await second.join(invite.json.code);assert.equal(joined.code,0,joined.log);const listener=await second.start().ready(),call=second.connect(listener);
+  const joined=await second.join(invite.json.code);assert.equal(joined.code,0,joined.log);setEngineCredentials(second,sign('fixture-good'));const listener=await second.start().ready(),call=second.connect(listener);
   await until(async()=>{const d=(await call('GET',base)).json.data;return d.rows.some(r=>r.id===refused.id&&r.problem?.kind==='expired');},'The second computer never heard the refusal',30000,100);
   const line=await openLine(listener,'','kuvo/box/at-work/events',{},30000);t.after(()=>line.close());
   try{await until(async()=>{const d=(await call('GET',base)).json.data;return !d.refreshPending&&d.rows.find(r=>r.id===refused.id)?.rings.short.used===.23;},'A failed peer reading prevented the healthy holder from reading',20000,100);}finally{line.close();}
@@ -4230,13 +4252,13 @@ test('a switched Copilot sign-in with unknown login reads its own plan rather th
   await new Promise(resolve=>maker.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>{maker.close(resolve);maker.closeAllConnections();}));
   const {computer,leases}=await bench(t);const env=folder=>({...isolated(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'});
   const studio=await computer('CopilotStudio',undefined,env),lab=await computer('CopilotLab',undefined,env);
-  const sign=token=>[{integrationID:'github-copilot',active:true,value:{type:'oauth',refresh:token,access:'fixture-short',expires:now-1}}];studio.engine.credentials=sign('fixture-studio');lab.engine.credentials=sign('fixture-lab');
+  const sign=token=>[{integrationID:'github-copilot',active:true,value:{type:'oauth',refresh:token,access:'fixture-short',expires:now-1}}];setEngineCredentials(studio,sign('fixture-studio'));
   const base='kuvo/agents/api/kuvo/limits',main=studio.connect(await studio.start().ready());
   const refresh=async call=>{assert.equal((await call('POST',base+'/refresh',{})).status,200);return until(async()=>{const d=(await call('GET',base)).json.data;return !d.refreshPending&&d.accounts.find(a=>a.provider==='github-copilot'&&a.windows.length);},'Copilot maker reading did not arrive');};
   const first=await refresh(main);assert.ok(first.identity);
   const setup=await main('GET','kuvo/setup'),invite=await main('POST','kuvo/computers/add/code',{}, {'x-kuvo-from':'mac'});assert.equal(invite.status,201,invite.text);await until(()=>leases.leaseFor(setup.json.setup),'Studio lease unavailable');
-  const joined=await lab.join(invite.json.code);assert.equal(joined.code,0,joined.log);let resident=lab.start(),call=lab.connect(await resident.ready());assert.equal((await refresh(call)).identity,first.identity);
-  await resident.stop();lab.engine.credentials=sign('fixture-new');resident=lab.start();const listener=await resident.ready();call=lab.connect(listener);
+  const joined=await lab.join(invite.json.code);assert.equal(joined.code,0,joined.log);setEngineCredentials(lab,sign('fixture-lab'));let resident=lab.start(),call=lab.connect(await resident.ready());assert.equal((await refresh(call)).identity,first.identity);
+  await resident.stop();setEngineCredentials(lab,sign('fixture-new'));resident=lab.start();const listener=await resident.ready();call=lab.connect(listener);
   const line=await openLine(listener,'','kuvo/box/at-work/events',{},30000);t.after(()=>line.close());
   try{
     const switched=await until(async()=>{const result=(await call('GET',base)).json.data;const own=result.accounts.find(a=>a.provider==='github-copilot');return !result.refreshPending&&own?.windows.some(w=>w.used===.7)&&own;},'The switched Copilot credential did not get its own reading',20000,100);
@@ -4401,7 +4423,7 @@ test('a lost remote reset answer is recovered and two signed-in computers share 
   const env=folder=>({...isolated(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'});
   holder=await computer('ResetSource',undefined,env);caller=await computer('ResetVisitor',undefined,env);
   const sign=(credential,accountID='fixture-shared-reset')=>[{integrationID:'openai',active:true,value:{type:'oauth',access:credential,expires:at+3600000,metadata:{accountID}}}];
-  holder.engine.credentials=sign('fixture-holder');
+  setEngineCredentials(holder,sign('fixture-holder'));
   const base='kuvo/agents/api/kuvo/limits',sourceResident=holder.start(),source=holder.connect(await sourceResident.ready());
   const read=async call=>(await call('GET',base)).json.data;
   const refresh=async call=>{assert.equal((await call('POST',base+'/refresh',{})).status,200);return until(async()=>{const d=await read(call);return !d.refreshPending&&d.rows.find(r=>r.provider==='openai'&&r.extras?.some(e=>e.kind==='resets'&&e.usable));},'Reset inventory not available');};
@@ -4433,7 +4455,7 @@ test('a lost remote reset answer is recovered and two signed-in computers share 
 
   // A second computer signs into the same maker account. Its local choice is
   // the same row, and a later off or a sign-in change is shared.
-  caller.engine.credentials=sign('fixture-caller');await refresh(call);
+  setEngineCredentials(caller,sign('fixture-caller'));await refresh(call);
   await until(async()=>{const [a,b]=await Promise.all([ownRow(source),ownRow(call)]);return a?.boxes.length===2&&b?.boxes.length===2;},'Both holders not present',30000,100);
   const enabled=async connection=>(await ownRow(connection))?.extras?.find(e=>e.kind==='resets')?.agents===true;
   const toggle=(connection,on)=>connection('PUT',base+'/reset/always',{row:row.id,always:on});
@@ -4441,9 +4463,9 @@ test('a lost remote reset answer is recovered and two signed-in computers share 
   assert.equal((await toggle(source,false)).status,200);await until(async()=>!await enabled(call)&&!await enabled(source),'Off did not reach both holders');
   const unasked=await offer(call);assert.equal(unasked.always,false);const refused=await call('POST',base+'/reset',{row:row.id,confirm:unasked.confirm,unasked:true});assert.notEqual(refused.json.data.outcome,'reset');assert.equal(consumed.size,1);
   assert.equal((await toggle(call,true)).status,200);await until(async()=>await enabled(source),'Second allowance did not arrive');
-  caller.engine.credentials=sign('fixture-new','fixture-other-account');await refresh(call);
+  setEngineCredentials(caller,sign('fixture-new','fixture-other-account'));await refresh(call);
   await until(async()=>!await enabled(source),'Previous account allowance survived the sign-in change',30000,100);
-  caller.engine.credentials=sign('fixture-caller');await refresh(call);
+  setEngineCredentials(caller,sign('fixture-caller'));await refresh(call);
   assert.equal(await enabled(call),false);assert.equal(await enabled(source),false);
 });
 
@@ -4709,7 +4731,6 @@ test('OpenCode hosted usage prices the shared billed corpus and keeps known chan
   const maker=http.createServer((req,res)=>{assert.equal(req.url,'/opencodeGo');assert.equal(req.headers.authorization,'Bearer fixture-go-hosted');res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({usage:{rolling:{percent:25,resetsAt:new Date(Date.now()+3600000).toISOString()}}}));});
   await new Promise(resolve=>maker.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>{maker.close(resolve);maker.closeAllConnections();}));
   const box=await computer('HostedCorpus',undefined,folder=>({...isolated(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'}));
-  box.engine.credentials=[{integrationID:'opencode-go',active:true,value:{type:'api',key:'fixture-go-hosted'}}];
   const fixture=name=>new URL('../../box/test/fixtures/usage/'+name,import.meta.url);const expected=JSON.parse(fs.readFileSync(fixture('opencode-hosted-expected.json'),'utf8'));
   const today=Math.floor(Date.now()/86400000)*86400000,shift=today-2*86400000-Date.parse('2026-11-12T00:00:00Z');
   const folder=path.join(box.home,'data','opencode');fs.mkdirSync(folder,{recursive:true});
@@ -4718,6 +4739,7 @@ test('OpenCode hosted usage prices the shared billed corpus and keeps known chan
     db.exec(fs.readFileSync(fixture(sql),'utf8').replace(/\b1794\d{9}\b/g,s=>String(Number(s)+shift)));db.close();
     assert.ok(!fs.existsSync(file+'-wal'));assert.ok(!fs.existsSync(file+'-shm'));
   }
+  setEngineCredentials(box,[{integrationID:'opencode-go',active:true,value:{type:'api',key:'fixture-go-hosted'}}]);
   const original=files.map(file=>[fs.statSync(file).mtimeMs,fs.readFileSync(file)]);
   let resident=box.start(),call=box.connect(await resident.ready());const base='kuvo/agents/api/kuvo/usage';
   const read=async()=>{const response=await call('GET',base+'?zone=UTC');assert.equal(response.status,200,response.text);return response.json.data;};

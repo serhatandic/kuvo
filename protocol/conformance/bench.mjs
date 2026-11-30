@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { relayLeaseStandIn } from "../../box/bridge-tests/relay-lease-stand-in.js";
 import { boxBinary, boxCommand, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, until, write } from "./adapter.mjs";
 import { agentsOn } from "./acp.mjs";
@@ -131,4 +132,31 @@ export async function bench(t, { handover = false, orderedMessages = false, pres
       return { home, env, engine, agents, start, join, connect, command };
     },
   };
+}
+
+
+// Seed the sign-ins in the store each implementation actually reads. Keep the
+// HTTP reference's list as well, including on a switch or sign-out.
+export function setEngineCredentials(box, credentials) {
+  box.engine.credentials = credentials;
+  const folder = path.join(box.home, "data", "opencode");
+  fs.mkdirSync(folder, { recursive: true });
+  const db = new DatabaseSync(path.join(folder, "opencode.db"));
+  try {
+    db.exec("CREATE TABLE IF NOT EXISTS credential(id TEXT PRIMARY KEY, integration_id TEXT, value TEXT, active INTEGER, time_created INTEGER, time_updated INTEGER)");
+    db.exec("BEGIN");
+    try {
+      db.exec("DELETE FROM credential");
+      const add = db.prepare("INSERT INTO credential(id,integration_id,value,active,time_created,time_updated) VALUES(?,?,?,?,?,?)");
+      const at = Date.now();
+      for (const [i, sign] of credentials.entries())
+        add.run("fixture-" + i, sign.integrationID, JSON.stringify(sign.value), Number(sign.active !== false), at, at);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  } finally {
+    db.close();
+  }
 }

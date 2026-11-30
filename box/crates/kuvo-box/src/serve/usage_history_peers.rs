@@ -193,6 +193,8 @@ pub async fn follow(
                 .collect::<BTreeMap<_, _>>();
             if identities != last_identities {
                 dirty = true;
+                // Account admission changes are not ordinary log growth.
+                built = None;
                 last_identities = identities;
             }
             // What this computer's accounts used, read again after a change at most once a
@@ -209,16 +211,21 @@ pub async fn follow(
             if let Some(snapshot) = &cached {
                 for (id, host) in &hosts {
                     let sent = told.entry(id.clone()).or_default();
-                    let mail = if force {
+                    // A request to refresh the other computer is independent of
+                    // delivering our own changed history. Never record a new digest
+                    // as sent when the mail contained only a heartbeat.
+                    let mail = if sent.digest.is_none() {
+                        Some(snapshot.full(now, true, force))
+                    } else if sent.fallback_revision.as_ref() != Some(&snapshot.fallback_revision)
+                        || force && sent.digest.as_ref() != Some(&snapshot.digest)
+                    {
+                        Some(snapshot.full(now, false, force))
+                    } else if sent.digest.as_ref() != Some(&snapshot.digest) {
+                        Some(snapshot.recent(now))
+                    } else if force {
                         let mut mail = snapshot.heartbeat(now);
                         mail["refresh"] = json!(true);
                         Some(mail)
-                    } else if sent.digest.is_none() {
-                        Some(snapshot.full(now, true, false))
-                    } else if sent.fallback_revision.as_ref() != Some(&snapshot.fallback_revision) {
-                        Some(snapshot.full(now, false, false))
-                    } else if sent.digest.as_ref() != Some(&snapshot.digest) {
-                        Some(snapshot.recent(now))
                     } else if now.saturating_sub(sent.at) >= 600_000 {
                         Some(snapshot.heartbeat(now))
                     } else {
@@ -285,7 +292,7 @@ pub async fn follow(
                     usage_settings=next;
                     let worker=service.clone();
                     let next=blocking(move||Ok(worker.fallback())).await;
-                    if next!=fallback {fallback=next;dirty=true;}
+                    if next!=fallback {fallback=next;dirty=true;built=None;}
                 }
             },
             changed=updates.changed()=>{if changed.is_err(){break;}dirty=true;tell_pages=true;},
