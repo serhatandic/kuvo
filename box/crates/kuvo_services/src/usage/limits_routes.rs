@@ -145,17 +145,22 @@ where
                     .filter(|(provider, at)| attempted.get(provider).is_none_or(|last| at > last))
                     .min_by_key(|(_, at)| *at)
                     .map(|(provider, at)| (Some(provider), at));
-                // A window starts over at its reset, regardless of whether the
-                // maker can be asked again yet. Publish that view without a probe.
+                // A reset or the end of an observation's lifetime withdraws its ring,
+                // whether or not the maker can be asked again yet.
                 let book = deadlines.peer_book.lock().expect("peer limits");
                 let reset = state
                     .entries
                     .values()
                     .flat_map(|entry| {
-                        entry
-                            .trails
-                            .values()
-                            .filter_map(|trail| trail.current.resets_at)
+                        entry.trails.values().flat_map(|trail| {
+                            [
+                                trail.current.resets_at,
+                                trail.current.age_deadline(),
+                                Some(trail.current.read.saturating_add(FRESH_WINDOW_MS + 1)),
+                            ]
+                            .into_iter()
+                            .flatten()
+                        })
                     })
                     .chain(
                         book.peers
@@ -167,7 +172,15 @@ where
                             })
                             .flat_map(|(_, peer)| {
                                 peer.accounts.iter().flat_map(|account| {
-                                    account.windows.iter().filter_map(|window| window.resets_at)
+                                    account.windows.iter().flat_map(|window| {
+                                        [
+                                            window.resets_at,
+                                            window.age_deadline(),
+                                            Some(window.read.saturating_add(FRESH_WINDOW_MS + 1)),
+                                        ]
+                                        .into_iter()
+                                        .flatten()
+                                    })
                                 })
                             }),
                     )
@@ -300,8 +313,8 @@ where
             drop(guard);
             // Only the initiating client round asks peers, after local sign-ins
             // and their readings are known. A peer asked to read never fans out.
-            if fanout {
-                let _ = service.remote_refresh.send(());
+            if fanout || !manual {
+                let _ = service.remote_refresh.send(fanout);
             }
             let _ = tokio::task::spawn_blocking({
                 let service = service.clone();

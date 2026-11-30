@@ -1,7 +1,7 @@
 //! Resident-local accepted plan limits and their client projections.
 use super::{
     limits_peers::{AWAY, AccountMail, Book, Reading},
-    readings::{Milestone, Trail, Window, equivalent_trail},
+    readings::{FRESH_WINDOW_MS, Milestone, Trail, Window, equivalent_trail},
     settings,
 };
 use kuvo_os::timer_fires::{self, Timer};
@@ -247,6 +247,27 @@ struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     borrowed_until: Option<u64>,
 }
+impl Entry {
+    fn no_allowance(&self) -> bool {
+        self.facts.no_allowance == Some(true)
+            || match self.account.service {
+                Provider::Cursor => super::plan_facts::free_plan(self.facts.plan.as_deref()),
+                // Older readers invented a zero weekly percentage from absent billing data.
+                // An unlabeled zero reading does not establish an allowance.
+                Provider::Grok => {
+                    super::plan_facts::free_plan(self.facts.plan.as_deref())
+                        || self.facts.no_allowance.is_none()
+                            && self.facts.plan.is_none()
+                            && (!self.trails.is_empty()
+                                || self.facts.checked.is_some() && self.facts.problem.is_none())
+                            && self.trails.values().all(|trail| trail.current.used == 0.)
+                            && self.facts.balance.is_none()
+                            && self.facts.extras.is_empty()
+                }
+                _ => false,
+            }
+    }
+}
 fn is_zero(value: &u8) -> bool {
     *value == 0
 }
@@ -437,7 +458,7 @@ pub struct Service {
     reset_permission: Arc<Mutex<BTreeMap<String, bool>>>,
     peer_file: PathBuf,
     peer_book: Arc<Mutex<Book>>,
-    remote_refresh: tokio::sync::broadcast::Sender<()>,
+    remote_refresh: tokio::sync::broadcast::Sender<bool>,
     local_refresh: tokio::sync::broadcast::Sender<Vec<String>>,
     /// `ANTIGRAVITY_PLAN_LIMITS`, settled once when the resident starts.
     antigravity: bool,
