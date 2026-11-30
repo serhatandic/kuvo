@@ -1175,6 +1175,10 @@ impl Runner {
         {
             return;
         }
+        // (An answer came: the bot had the chat's lines, though word of it was missed.)
+        if result.is_ok() {
+            self.started(generation);
+        }
         let Some(turn) = self.turn.take() else {
             return;
         };
