@@ -180,6 +180,17 @@ pub struct Began {
     pub order: Option<super::background::WorkOrder>,
 }
 
+impl Began {
+    /// Whether what a session stopped at `stopped` asks in the turn this began went with its
+    /// stop: asked in the turn the stop ended, or in one begun since without anyone asking (what
+    /// it left running ending, the box's own word). One begun when, can't be said, didn't: an
+    /// ask comes only from a turn under way, and a stop ends that turn.
+    pub fn ask_went_with_stop(&self, stopped: u64) -> bool {
+        matches!(self.kind, BeganBy::Left | BeganBy::Word)
+            || self.at.is_some_and(|at| at <= stopped)
+    }
+}
+
 fn order_of(message: &Value) -> Option<super::background::WorkOrder> {
     let order = &message["time"]["order"];
     Some((order[0].as_str()?.to_owned(), order[1].as_u64()?))
@@ -427,6 +438,21 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn an_ask_after_a_stop_went_with_it_only_from_the_turn_it_ended_or_one_no_one_asked_for() {
+        let began = |kind, at| Began { kind, at, order: None };
+        let stop = 1_000;
+        // The turn the stop ended, or one its agent or the box began by itself since.
+        assert!(began(BeganBy::Asked, Some(stop - 1)).ask_went_with_stop(stop));
+        assert!(began(BeganBy::Asked, Some(stop)).ask_went_with_stop(stop));
+        assert!(began(BeganBy::Left, Some(stop + 1)).ask_went_with_stop(stop));
+        assert!(began(BeganBy::Word, None).ask_went_with_stop(stop));
+        // Set going since by someone, or a turn too long to say when it began: told.
+        assert!(!began(BeganBy::Asked, Some(stop + 1)).ask_went_with_stop(stop));
+        assert!(!began(BeganBy::You, Some(stop + 1)).ask_went_with_stop(stop));
+        assert!(!began(BeganBy::Asked, None).ask_went_with_stop(stop));
+    }
 
     #[test]
     fn a_summary_asked_for_at_rest_is_no_turn_of_its_work() {

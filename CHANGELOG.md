@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A message you send to a bot or session on another of your computers goes as soon as that computer is back after a moment out of reach, instead of seconds later, and no longer holds up your messages to your other computers meanwhile.
+- A question a session asks its bot wakes the bot, also after the bot stopped that session once and set it going again: it no longer waits unseen until the bot looks.
 - Updating a computer to the new Kuvo keeps it reachable: the copy kept for going back is made while it still runs, leaves out temporary files and caches, and the computer is unreachable only while the last changes are copied. Without room on its disk, the update says how much to free and waits; if the copy fails, the computer goes on as it was.
 - An update that failed on a computer is tried again by itself after a while, and Try Again always works, also after a new version didn't start there.
 - Usage circles no longer show free Cursor or Grok plans, or a window that has ended without a new reading. Opening the circles refreshes stale Codex readings, including on your other computers, and a computer asked to refresh its accounts no longer stops answering after a busy moment.
