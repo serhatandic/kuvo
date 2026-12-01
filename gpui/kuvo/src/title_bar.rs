@@ -160,6 +160,73 @@ pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, cx: &m
         .into_any_element()
 }
 
+/// One of your computers' notices in the bell: the coding agent it's about by its mark, in its
+/// tile (as Accounts draws it), its words, and its one action at a size you can hit: Update for an
+/// agent's update, which runs there and says how it went; Open for the rest.
+fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate::notifications::Notifier>, cx: &Context<Workspace>) -> AnyElement {
+    use crate::notifications::{Act, Updating};
+    let c = cx.theme().colors.clone();
+    let id = notice.id.clone();
+    let selector = format!("notifications-notice-{id}");
+    let tile = px(28.);
+    let mark = notice.service.as_deref().and_then(kuvo_ui::icon::Mark::of_service).map(|mark| {
+        let selector = format!("notice-mark-{id}");
+        div().debug_selector(move || selector).flex().flex_none().items_center().justify_center().size(tile).rounded(radius::PILL).bg(c.sunken).child(mark.in_tile(tile))
+    });
+    let (detail, trailing): (String, Option<AnyElement>) = match &notice.act {
+        Act::Open => {
+            let (id, notifier) = (id.clone(), notifier.clone());
+            let open = Button::new(SharedString::from(format!("notice-open-{id}")), "Open").on_click(move |_, _, cx| notifier.update(cx, |notifier, cx| notifier.open_in_kuvo(&id, cx)));
+            (notice.body.clone(), Some(open.into_any_element()))
+        }
+        Act::Update(Updating::Offered | Updating::Failed(_)) => {
+            let (id, notifier) = (id.clone(), notifier.clone());
+            // (One that couldn't says why, in its computer's words, and offers it again.)
+            let (detail, button) = match &notice.act {
+                Act::Update(Updating::Failed(why)) => (why.clone(), Button::new(SharedString::from(format!("notice-update-{id}")), "Try Again")),
+                _ => (notice.body.clone(), Button::new(SharedString::from(format!("notice-update-{id}")), "Update").primary()),
+            };
+            let update = button.on_click(move |_, _, cx| notifier.update(cx, |notifier, cx| notifier.update_in_kuvo(&id, cx)));
+            (detail, Some(update.into_any_element()))
+        }
+        Act::Update(Updating::Started) => {
+            let selector = format!("notice-updating-{id}");
+            let busy = div()
+                .debug_selector(move || selector)
+                .flex()
+                .items_center()
+                .gap(space::S1_5)
+                .text_ui(TypeSize::Small)
+                .text_color(c.text_muted)
+                .child(spinner(SharedString::from(format!("notice-updating-spinner-{id}")), IconSize::Nav, c.text_muted))
+                .child("Updating…");
+            (notice.body.clone(), Some(busy.into_any_element()))
+        }
+        Act::Update(Updating::Done(version)) => {
+            let selector = format!("notice-updated-{id}");
+            let done = div()
+                .debug_selector(move || selector)
+                .flex()
+                .items_center()
+                .gap(space::S1_5)
+                .text_ui(TypeSize::Small)
+                .text_color(c.text_muted)
+                .child(Icon::new(IconName::Check).size(IconSize::Nav).color(c.success))
+                .child("Updated");
+            (format!("You have {version}."), Some(done.into_any_element()))
+        }
+        Act::Nothing => (notice.body.clone(), None),
+    };
+    let mut row = kuvo_ui::Notice::listed(SharedString::from(format!("notice-{id}")), kuvo_ui::Tone::Info, notice.title.clone()).detail(detail);
+    if let Some(mark) = mark {
+        row = row.leading(mark);
+    }
+    if let Some(trailing) = trailing {
+        row = row.trailing(trailing);
+    }
+    div().debug_selector(move || selector).child(row).into_any_element()
+}
+
 /// The title bar's notifications: what lasts or wants something of you (a move that failed, one
 /// that went through), each a plain row with its one action. A dot on the bell while any wait;
 /// each goes by itself once it's done or, if it was only news, once it's been seen.
@@ -183,21 +250,7 @@ fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElem
     let card = open.then(|| {
         let mut rows = crate::moves::MovesView::listed(&moves, cx);
         if let Some(notifier) = &notifier {
-            rows.extend(notifier.read(cx).in_kuvo().iter().map(|notice| {
-                let (id, notifier) = (notice.id.clone(), notifier.clone());
-                let selector = format!("notifications-notice-{id}");
-                div()
-                    .debug_selector(move || selector)
-                    .child(
-                        kuvo_ui::Notice::listed(SharedString::from(format!("notice-{id}")), kuvo_ui::Tone::Info, notice.title.clone())
-                            .icon(IconName::Bell)
-                            .detail(notice.body.clone())
-                            .trailing(Button::new(SharedString::from(format!("notice-open-{id}")), "Open").ghost().size(ButtonSize::Small).on_click(move |_, _, cx| {
-                                notifier.update(cx, |notifier, cx| notifier.open_in_kuvo(&id, cx));
-                            })),
-                    )
-                    .into_any_element()
-            }));
+            rows.extend(notifier.read(cx).in_kuvo().iter().map(|notice| bell_row(notice, notifier, cx)));
         }
         let empty = rows.is_empty().then(|| div().px(space::S2).py(px(7.)).text_ui(TypeSize::Small).text_color(c.text_muted).child("Nothing needs you."));
         let card = div()
