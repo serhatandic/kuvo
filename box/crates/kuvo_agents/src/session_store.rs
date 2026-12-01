@@ -1016,13 +1016,32 @@ fn write_messages_retaining(
                  WHERE body <> excluded.body OR insight IS NOT excluded.insight OR artifacts IS NOT excluded.artifacts",
             )
             .map_err(io::Error::other)?;
-        for body in rows {
+        let mut kept_starts = transaction.prepare_cached(
+            "SELECT json_extract(body, '$.metadata.kuvo.startedSessions') FROM message WHERE id = ?1 AND json_type(body, '$.metadata.kuvo.startedSessions') = 'object' ORDER BY position DESC LIMIT 1"
+        ).map_err(io::Error::other)?;
+        for mut body in rows {
             let id = body["id"]
                 .as_str()
                 .filter(|id| !id.is_empty())
                 .ok_or_else(|| {
                     io::Error::new(ErrorKind::InvalidInput, "The transcript message has no ID.")
-                })?;
+                })?.to_owned();
+            // Tool completion replaces a projected row. Keep starts marked by the box while
+            // the agent was still running, including multiple calls in the same row.
+            if body["type"] == "assistant" {
+                use rusqlite::OptionalExtension;
+                let prior: Option<String> = kept_starts.query_row([&id], |row| row.get(0))
+                    .optional().map_err(io::Error::other)?.flatten();
+                if let Some(prior) = prior {
+                    let mut marks: Map<String, Value> = serde_json::from_str(&prior)?;
+                    if !body["metadata"].is_object() { body["metadata"] = serde_json::json!({}); }
+                    if !body["metadata"]["kuvo"].is_object() { body["metadata"]["kuvo"] = serde_json::json!({}); }
+                    if let Some(new) = body["metadata"]["kuvo"]["startedSessions"].as_object_mut() {
+                        marks.append(new);
+                    }
+                    body["metadata"]["kuvo"]["startedSessions"] = Value::Object(marks);
+                }
+            }
             write
                 .execute((
                     id,

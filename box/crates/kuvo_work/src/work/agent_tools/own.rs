@@ -63,6 +63,7 @@ fn ran_words(ran: std::io::Result<std::process::Output>, program: &Path) -> Said
                 text: text.to_owned(),
                 refused: failed,
                 delivery: None,
+                started_session: None,
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => refused(format!(
@@ -318,6 +319,7 @@ impl Work {
                 text: text.to_owned(),
                 refused: failed,
                 delivery: None,
+                started_session: None,
             })
         };
         let _ = kuvo_store::files::create_private_dirs(&folder);
