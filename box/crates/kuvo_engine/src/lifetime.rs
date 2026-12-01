@@ -56,7 +56,6 @@ pub struct Engine {
     pub(crate) decision_writer: std::sync::Arc<tokio::sync::Semaphore>,
     pub(crate) work_stops:
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::WorkStops>>>,
-    pub(crate) version: String,
     /// How OpenCode's one server is, as its events say.
     pub(crate) state: watch::Sender<State>,
 }
@@ -103,7 +102,6 @@ impl Engine {
         let tool_words = std::sync::Arc::new(
             crate::conversation::tool_words::ToolWords::new().map_err(io::Error::other)?,
         );
-        let version = crate::launch::pinned_version();
         let initial = if home.join("run/stopped").exists() {
             State::Stopped
         } else {
@@ -135,7 +133,6 @@ impl Engine {
             message_clock: Default::default(),
             home,
             account_home,
-            version,
             state: watch::channel(initial).0,
         })
     }
@@ -189,16 +186,16 @@ impl Engine {
         kuvo_store::files::remove_file_synced(&home.join(INSTALL_ENGINE))
     }
 
-    /// Whether this computer has the pinned OpenCode, ready to start on first use.
+    /// Whether this computer has OpenCode, ready to start on first use.
     pub fn opencode_installed(&self) -> bool {
-        crate::launch::executable(&self.home, &self.version).is_file()
+        kuvo_store::home::opencode_executable(&self.home).is_some()
     }
 
     /// Start (or start again) for the engine's routes: a stop you asked for ends. Its server is
     /// the coding agents' too, so a restart never stops their turns: it starts where it isn't
     /// running.
     pub(crate) async fn control(&self, _action: Control) -> Result<(), &'static str> {
-        if self.opencode_server.is_none() || !self.opencode_installed() {
+        if self.opencode_server.is_none() {
             return Err("Kuvo Code hasn't set this computer up yet.");
         }
         match fs::remove_file(self.home.join("run/stopped")).await {
@@ -215,7 +212,9 @@ impl Engine {
             was
         });
         let here = self.clone();
-        tokio::spawn(async move { drop(here.opencode(Demand::Start).await) });
+        if self.opencode_installed() {
+            tokio::spawn(async move { drop(here.opencode(Demand::Start).await) });
+        }
         Ok(())
     }
 

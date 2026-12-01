@@ -57,6 +57,9 @@ impl Pack {
 struct Manifest {
     kuvo: String,
     version: String,
+    // COMPAT: old TS and Rust releases require this field; no new Rust installation uses it.
+    // Remove with the last supported pre-independent-agent reader.
+    #[serde(default)]
     engine: String,
     spreads: Option<Value>,
     released: Option<Value>,
@@ -65,6 +68,7 @@ struct Manifest {
     pack: Pack,
     #[serde(default)]
     packs: BTreeMap<String, Pack>,
+    // COMPAT: only deciding whether an old TypeScript bridge runs on a target.
     #[serde(flatten)]
     engines: EngineCatalogue,
 }
@@ -78,8 +82,10 @@ pub(crate) struct EngineCatalogue {
 
 #[derive(Deserialize)]
 pub(crate) struct EngineBuild {
-    pub url: String,
-    pub integrity: String,
+    #[serde(rename = "url")]
+    _url: String,
+    #[serde(rename = "integrity")]
+    _integrity: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -144,7 +150,7 @@ impl SignedRelease {
             return Err(invalid());
         }
         let manifest: Manifest = serde_json::from_value(value).map_err(|_| invalid())?;
-        if manifest.kuvo != "box/1" || !valid_engine(&manifest.engine) {
+        if manifest.kuvo != "box/1" || (manifest.launch.as_ref().and_then(Value::as_str) != Some("rust") && !valid_engine(&manifest.engine)) || (!manifest.engine.is_empty() && !valid_engine(&manifest.engine)) {
             return Err(invalid());
         }
         manifest.pack.validate()?;

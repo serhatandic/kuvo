@@ -190,7 +190,8 @@ impl Engine {
         match (kept, ran) {
             (Some(accounts), _) => Ok(accounts),
             // (Never ran here: started for its list.)
-            (None, false) => listed(self.call_started(Method::GET, "api/integration", None, WAIT).await?),
+            (None, false) if self.opencode_installed() => listed(self.call_started(Method::GET, "api/integration", None, WAIT).await?),
+            (None, false) => Ok(Vec::new()),
             (None, true) => Ok(Vec::new()),
         }
     }

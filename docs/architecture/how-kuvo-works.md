@@ -2,6 +2,8 @@
 
 Current on 22 November 2026. Paths are under `box/src/link/`
 unless otherwise stated. The remaining work from the November simplicity check is listed below.
+The Rust box treats OpenCode as an independently installed and updated coding agent; references
+to the engine in the TypeScript update path are historical compatibility only.
 
 Every computer runs the same **box**: the engine, the coding agents, their conversations, bots and
 wake-ups. Each box works on its own, with no client connected. One of them is the **main

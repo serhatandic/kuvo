@@ -104,7 +104,7 @@ test("the release builder packs Rust target executables with the common release 
     const pin = JSON.parse(readFileSync(pinFile, "utf8"))
     pin.windows = { x86_64: pin.linux.x86_64 }
     writeFileSync(pinFile, JSON.stringify(pin))
-    const common = boxFiles(root, "0.8.0").filter(file => file.path !== "bin/kuvo-link.js" && file.path !== "bin/kuvo-agents.js")
+    const common = boxFiles(root, "0.8.0").filter(file => !["bin/kuvo-link.js", "bin/kuvo-agents.js", "bin/kuvo-npx", "bin/runtime/node"].includes(file.path))
     for (const [target, program, windows] of [
       ["aarch64-apple-darwin", "kuvo-box", false],
       ["x86_64-apple-darwin", "kuvo-box", false],
@@ -148,6 +148,11 @@ test("the release builder packs Rust target executables with the common release 
         const bundled = join(extracted, file.path)
         expect<Buffer>(readFileSync(bundled), file.path).toEqual(file.data)
         expect(statSync(bundled).mode & 0o777, file.path).toBe(file.mode)
+      }
+      for (const wrapper of ["bin/kuvo-npx", "bin/runtime/node"]) {
+        const script = readFileSync(join(extracted, wrapper), "utf8")
+        expect(script).toContain('/bin/kuvo-box" bun')
+        expect(script).not.toContain('/engine/')
       }
       const delegate = readFileSync(join(root, "box/src/keeper/legacy-link.js"))
       expect(readFileSync(join(extracted, "bin/kuvo-link.js"))).toEqual(delegate)
