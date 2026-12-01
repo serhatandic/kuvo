@@ -91,6 +91,7 @@ pub enum Cancelled {
 }
 
 enum Command {
+    MoveProject { session: String, directory: String, folders: Vec<String>, reply: Reply<Value> },
     Start(Box<Start>),
     ToolAskSink {
         session: String,
@@ -707,6 +708,15 @@ impl SessionRuns {
         .await
     }
 
+    /// An idle conversation can move here as one file operation, so no message
+    /// may start using its old directory during the move.
+    pub async fn move_project(&self, session: String, directory: String, folders: Vec<String>)
+        -> io::Result<Option<serde_json::Map<String, Value>>>
+    {
+        self.call(|reply| Command::MoveProject { session, directory, folders, reply }).await
+            .map(|value| value.as_object().cloned())
+    }
+
     /// The conversation's mode from its next message on.
     /// The conversation's folder.
     pub async fn directory(&self, session: &str) -> Option<String> {
@@ -933,6 +943,7 @@ struct Service {
 
 type Prepared = (String, io::Result<Live>, Option<Reply<RunningTurn>>);
 enum FileOperation {
+    MovedProject,
     Staged,
     Cleared,
     Edited {
@@ -1059,6 +1070,39 @@ impl Service {
 
     async fn handle(&self, state: &mut State, command: Command) {
         match command {
+            Command::MoveProject { session, directory, folders, reply } => {
+                let closing = state.closing;
+                let conversation = state.conversation(&session);
+                if closing || conversation.retired || !matches!(conversation.doing, Doing::Idle)
+                    || conversation.checking || !conversation.handing.is_empty()
+                    || conversation.own.is_some() || conversation.auto_resume.is_some()
+                    || self.store.background().keeps_working(&session)
+                {
+                    let _ = reply.send(Err(io::Error::new(ErrorKind::WouldBlock,
+                        "Wait until the conversation has finished working.")));
+                    return;
+                }
+                conversation.doing = Doing::Files;
+                state.disarm_idle(&session);
+                let store = self.store.clone();
+                let roster = self.agents.roster();
+                state.files.spawn(async move {
+                    let result = async {
+                        for entry in roster.all() {
+                            if entry.agent.keeps_working(&session).await? {
+                                return Err(io::Error::new(ErrorKind::WouldBlock,
+                                    "Wait until the conversation has finished working."));
+                            }
+                        }
+                        for entry in roster.all() {
+                            entry.agent.close_thread(&session).await?;
+                        }
+                        store.move_project(&session, directory, folders).await
+                            .map(|header| header.map(Value::Object).unwrap_or(Value::Null))
+                    }.await;
+                    (session, FileOperation::MovedProject, result, reply)
+                });
+            }
             Command::Start(request) => {
                 let Start {
                     session,
@@ -1526,6 +1570,14 @@ impl Service {
         conversation.editing = false;
         let waiting = std::mem::take(&mut conversation.waiting_files);
         match operation {
+            FileOperation::MovedProject => {
+                if let Ok(Value::Object(header)) = &result {
+                    self.asks.forget_allowances(&session);
+                    self.agents.feed().emit_from("session.metadata.updated",
+                        serde_json::json!({"sessionID":session}),
+                        header.get("location").and_then(|loc| loc["directory"].as_str()).map(str::to_owned));
+                }
+            }
             FileOperation::Edited {
                 message,
                 input,
