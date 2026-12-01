@@ -3,7 +3,7 @@
 //! followed session's starter was told and when the box last heard of any (`told.json`), and which
 //! sessions you stopped (`stopped.json`). Each under its lock, shared with the TS box.
 
-use std::{path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 use kuvo_store::locks::{OnBusy, StaleLock};
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,15 @@ pub struct Waiting {
     pub since: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tried: Option<Tried>,
+    /// The actual asks behind the gathered lines, kept across retries.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "askLines")]
+    pub ask_lines: BTreeMap<String, AskLine>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AskLine {
+    pub session: String,
+    pub ask: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -38,6 +47,9 @@ pub struct SessionTold {
     pub reply: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asks: Vec<String>,
+    /// News message IDs for the exact asks told to the starter.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "askNews")]
+    pub ask_news: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -198,6 +210,11 @@ impl Kept {
                     since: now(),
                     ..Waiting::default()
                 });
+                for (ask, line) in &untold {
+                    if let Some(ask) = ask {
+                        kept.ask_lines.insert(line.clone(), AskLine { session: session.to_owned(), ask: ask.clone() });
+                    }
+                }
                 kept.lines.extend(untold.iter().map(|(_, line)| line.clone()));
                 kept.asks = true;
                 all.insert(starter.to_owned(), json!(kept));
@@ -207,6 +224,24 @@ impl Kept {
             }
             true
         })
+    }
+
+    /// Keep the id assigned to a news message for each of its specific asks. An old
+    /// question's message can never stand for another pending ask.
+    pub fn note_ask_news(&self, asks: impl Iterator<Item = AskLine>, message: &str) {
+        let asks: Vec<_> = asks.collect();
+        if asks.is_empty() { return; }
+        self.change_told(|told| {
+            for ask in asks {
+                let Some(row) = told["sessions"].get_mut(&ask.session) else { continue; };
+                if let Ok(mut its) = serde_json::from_value::<SessionTold>(row.clone()) {
+                    if its.told_ask(Some(&ask.ask)) {
+                        its.ask_news.insert(ask.ask, message.to_owned());
+                        *row = json!(its);
+                    }
+                }
+            }
+        }, None, now());
     }
 
     /// What's been told, or none for a box that hasn't kept it yet.
@@ -282,6 +317,7 @@ impl Kept {
                     its.asks.push(ask);
                     let over = its.asks.len().saturating_sub(20);
                     its.asks.drain(..over);
+                    its.ask_news.retain(|ask, _| its.asks.contains(ask));
                 }
                 let sessions = told["sessions"].as_object_mut().expect("sessions");
                 sessions.insert(session.to_owned(), json!(its));

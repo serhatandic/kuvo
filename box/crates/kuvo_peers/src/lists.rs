@@ -152,6 +152,8 @@ pub struct LocalSession {
     /// is while only what it left running goes. None in a list an earlier Kuvo kept.
     #[serde(default)]
     pub turn: Option<bool>,
+    #[serde(default, rename = "askingMessage")]
+    pub asking_message: Option<String>,
 }
 
 impl LocalSession {
