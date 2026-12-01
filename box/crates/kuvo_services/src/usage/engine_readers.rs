@@ -976,16 +976,26 @@ pub(super) fn grok(
             "xAI's answer wasn't what Kuvo Code reads.",
         ));
     };
-    // In a recognizable billing period a missing percentage and missing tier are not a paid plan.
-    // A real numeric zero on its own is different from the zero the old reader invented.
-    let Some(used) = number(&config["creditUsagePercent"]) else {
-        if plan.is_none() && config["creditUsagePercent"].is_null() {
-            return no_plan();
+    // Protobuf JSON can omit the default numeric zero. A known paid subscription and
+    // a valid billing period establish the allowance independently of that
+    // default. Without a tier, don't invent an allowance from missing usage.
+    let paid = tier.and_then(Value::as_str).is_some_and(|tier| {
+        matches!(
+            tier.trim().to_ascii_lowercase().as_str(),
+            "supergrok" | "supergrok_lite" | "supergrok_plus" | "supergrok_heavy" | "x_premium_plus"
+        )
+    });
+    let reported = config.get("creditUsagePercent");
+    let used = match reported.and_then(number) {
+        Some(value) => value,
+        None if reported.is_none() && paid => 0.,
+        None if plan.is_none() && reported.is_none_or(Value::is_null) => return no_plan(),
+        None => {
+            return Err(Problem::new(
+                ProblemKind::Failed,
+                "xAI's answer had no usage reading.",
+            ));
         }
-        return Err(Problem::new(
-            ProblemKind::Failed,
-            "xAI's answer had no usage reading.",
-        ));
     };
     Ok((
         vec![window(

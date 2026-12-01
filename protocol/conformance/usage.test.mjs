@@ -5145,3 +5145,4 @@ for(const viewFrom of ['current','old','manual-old','remote'])test(viewFrom==='c
 // Usage-card presentation regressions use the same area and real limits route.
 import "./usage-cards.test.mjs";
 import "./usage-go-regression.test.mjs";
+import "./usage-grok-regressions.test.mjs";

@@ -939,6 +939,8 @@ What a client must know that the routes don't say.
   when all shown window readings are more than 30 minutes old. `card.lines[].stale: true` marks
   an individual old reading, even on a card with another current window. The flags are absent
   otherwise (and on older boxes). A reset is spent once, journalled first under the maker's request id.
+  Cursor's `grok_bot` window is a Cursor dashboard pool, independent of Grok's own `weekly`
+  subscription window; neither is a reading for the other agent.
 - **Usage.** A client takes a service's totals from one box, never adding boxes together. The box
   that read a limit decides its notice. Usage settings are shared in one setup, each part changed
   whole, the newest (`{v, by}`) winning.
