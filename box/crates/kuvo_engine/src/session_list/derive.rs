@@ -1,0 +1,514 @@
+//! The list kept from what changed (#5263). Each conversation's own facts are made again only when
+//! its header, its run, what it left running or its activity changed, or what files every
+//! conversation (the projects, the worktree records) changed. What one conversation adds to others
+//! (a running subagent's parent at work, its subagents, the asks under it) is worked out from the
+//! typed rows, and only the rows it changes are made again. With 2,000 conversations, each header
+//! written made all of them again from JSON, and compared every one.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use serde_json::{Map, Value, json};
+
+use super::{Facts, Filing, Kind, Listed, Project, engine_facts::EngineFacts, facts};
+use crate::{Engine, sessions::Session};
+use kuvo_store::background::AtWork;
+
+/// A coding agent's conversation as the list reads it: its typed header, shared for as long as
+/// the header is the same one, and whether its turn runs.
+#[derive(Clone)]
+pub(super) struct Row {
+    pub(super) session: Arc<Session>,
+    pub(super) running: bool,
+}
+
+impl PartialEq for Row {
+    fn eq(&self, other: &Self) -> bool {
+        self.running == other.running
+            && (Arc::ptr_eq(&self.session, &other.session) || self.session == other.session)
+    }
+}
+
+/// The coding agents' headers as last typed. A listing comes in the order of its ids, so each row
+/// is first matched with the row in its place last time: the same header there (the same `Arc`)
+/// is a pointer's compare, and only a header written again is typed again. Only when rows came or
+/// went are they matched by id (#5263).
+#[derive(Default)]
+pub(super) struct Typed {
+    last: Vec<Typing>,
+}
+
+#[derive(Clone)]
+struct Typing {
+    header: Arc<Map<String, Value>>,
+    session: Arc<Session>,
+}
+
+impl Typing {
+    fn id(&self) -> &str {
+        &self.session.id
+    }
+}
+
+fn type_header(header: &Arc<Map<String, Value>>) -> Option<Typing> {
+    let session = serde_json::from_value::<Session>(Value::Object(header.as_ref().clone())).ok()?;
+    Some(Typing { header: Arc::clone(header), session: Arc::new(session) })
+}
+
+impl Typed {
+    /// The coding agents' conversations by id, or `None` when they can't be read.
+    pub(super) async fn read(&mut self, engine: &Engine) -> Option<Vec<Row>> {
+        let source = engine.agent_sessions.get()?;
+        let listed = source.listing().await.ok()?;
+        let mut typed = Vec::with_capacity(listed.len());
+        let mut running = Vec::with_capacity(listed.len());
+        let mut by_id: Option<HashMap<&str, &Typing>> = None;
+        for (at, row) in listed.iter().enumerate() {
+            let id = || row.header.get("id").and_then(Value::as_str);
+            let same = self.last.get(at).filter(|last| {
+                Arc::ptr_eq(&last.header, &row.header) || id() == Some(last.id())
+            });
+            let found = match same {
+                Some(last) => Some(last),
+                // (Rows came or went before it: matched by id.)
+                None => {
+                    let Some(id) = id() else { continue };
+                    by_id
+                        .get_or_insert_with(|| self.last.iter().map(|last| (last.id(), last)).collect())
+                        .get(id)
+                        .copied()
+                }
+            };
+            let typing = match found {
+                Some(last)
+                    if Arc::ptr_eq(&last.header, &row.header) || *last.header == *row.header =>
+                {
+                    Typing { header: Arc::clone(&row.header), session: Arc::clone(&last.session) }
+                }
+                _ => {
+                    let Some(typing) = type_header(&row.header) else { continue };
+                    typing
+                }
+            };
+            typed.push(typing);
+            running.push(row.running);
+        }
+        drop(by_id);
+        let mut rows: Vec<Row> = typed
+            .iter()
+            .zip(running)
+            .map(|(typing, running)| Row { session: Arc::clone(&typing.session), running })
+            .collect();
+        self.last = typed;
+        if !rows.is_sorted_by(|left, right| left.session.id <= right.session.id) {
+            rows.sort_unstable_by(|left, right| left.session.id.cmp(&right.session.id));
+        }
+        Some(rows)
+    }
+}
+
+/// What every conversation's own facts are read with: when it changes, all are made again.
+#[derive(PartialEq)]
+struct Filed {
+    projects: Vec<Project>,
+    worktrees: BTreeMap<String, String>,
+    engine: (BTreeMap<PathBuf, PathBuf>, BTreeMap<PathBuf, PathBuf>),
+}
+
+/// A conversation's own facts, and what they were made from.
+struct Base {
+    row: Row,
+    left_running: Option<AtWork>,
+    activity: Option<u64>,
+    facts: Facts,
+    /// The last measure that saw it.
+    seen: u64,
+}
+
+/// What other conversations add to one's own facts.
+#[derive(Clone, Default, PartialEq)]
+struct Decor {
+    /// A subagent under it runs.
+    running: bool,
+    subagents: Option<Vec<String>>,
+    asked: Option<u64>,
+    child_ask: bool,
+    own_ask: bool,
+    asking_message: Option<String>,
+}
+
+impl Decor {
+    fn apply(&self, facts: &mut Facts) {
+        if self.running {
+            facts.extra.insert("running".into(), json!(true));
+        }
+        if let Some(subagents) = &self.subagents {
+            facts.extra.insert("subagents".into(), json!(subagents));
+        }
+        if let Some(at) = self.asked {
+            facts.extra.insert("asked".into(), json!(at));
+        }
+        if self.child_ask {
+            facts.extra.insert("childAsk".into(), json!(true));
+        }
+        if self.own_ask {
+            facts.extra.insert("ownAsk".into(), json!(true));
+        }
+        facts.asking_message.clone_from(&self.asking_message);
+    }
+}
+
+/// What one measure found: the rows to change (`None`: gone), and whether every row was made again.
+pub(super) struct Measured {
+    pub(super) rows: Vec<(String, Option<Facts>)>,
+    pub(super) all: bool,
+    pub(super) needs_you: Vec<Value>,
+}
+
+/// The list's own record of how each row was made.
+#[derive(Default)]
+pub(super) struct Derive {
+    filed: Option<Filed>,
+    base: BTreeMap<String, Base>,
+    decor: BTreeMap<String, Decor>,
+    generation: u64,
+    /// The projects listed with no conversation in them (`projects.json`), as last read in full.
+    listed: BTreeSet<String>,
+}
+
+impl Derive {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn measure<'a>(
+        &mut self,
+        rows: impl Iterator<Item = &'a Row>,
+        home: &Path,
+        projects: &[Project],
+        worktrees: &BTreeMap<String, String>,
+        engine: &EngineFacts,
+        asks: &crate::asks::Book,
+    ) -> Measured {
+        let filed = Filed {
+            projects: projects.to_vec(),
+            worktrees: worktrees.clone(),
+            engine: engine.filing(),
+        };
+        let all = self.filed.as_ref() != Some(&filed);
+        self.filed = Some(filed);
+        self.generation += 1;
+        let generation = self.generation;
+        let filing = Filing::new(projects, worktrees, engine);
+        if all {
+            self.listed = projects
+                .iter()
+                .filter(|project| !project.removed && filing.known(&project.directory).is_none())
+                .map(|project| project.directory.clone())
+                .collect();
+        }
+        let background = kuvo_store::background::at_work(&home.join("run"), crate::disk::now());
+        let mut dirty = BTreeSet::new();
+        for row in rows {
+            let id = &row.session.id;
+            let left_running = background.get(id).copied();
+            let activity = engine.activity(id);
+            if let Some(base) = self.base.get_mut(id) {
+                base.seen = generation;
+                if !all
+                    && base.row == *row
+                    && base.left_running == left_running
+                    && base.activity == activity
+                {
+                    continue;
+                }
+                let made = facts(&row.session, home, &filing, row.running, left_running);
+                base.row = row.clone();
+                base.left_running = left_running;
+                base.activity = activity;
+                if base.facts != made {
+                    base.facts = made;
+                    dirty.insert(id.clone());
+                }
+                continue;
+            }
+            let made = facts(&row.session, home, &filing, row.running, left_running);
+            self.base.insert(
+                id.clone(),
+                Base { row: row.clone(), left_running, activity, facts: made, seen: generation },
+            );
+            dirty.insert(id.clone());
+        }
+        let mut gone = Vec::new();
+        self.base.retain(|id, base| {
+            let kept = base.seen == generation;
+            if !kept {
+                gone.push(id.clone());
+            }
+            kept
+        });
+
+        let (decor, needs) = decorate(&self.base, home, asks);
+        // (Those whose decoration came, went or changed.)
+        let mut old = self.decor.iter().peekable();
+        let mut new = decor.iter().peekable();
+        loop {
+            match (old.peek(), new.peek()) {
+                (None, None) => break,
+                (Some((id, _)), None) => {
+                    dirty.insert((*id).clone());
+                    old.next();
+                }
+                (None, Some((id, _))) => {
+                    dirty.insert((*id).clone());
+                    new.next();
+                }
+                (Some((a, was)), Some((b, now))) => match a.cmp(b) {
+                    std::cmp::Ordering::Less => {
+                        dirty.insert((*a).clone());
+                        old.next();
+                    }
+                    std::cmp::Ordering::Greater => {
+                        dirty.insert((*b).clone());
+                        new.next();
+                    }
+                    std::cmp::Ordering::Equal => {
+                        if was != now {
+                            dirty.insert((*a).clone());
+                        }
+                        old.next();
+                        new.next();
+                    }
+                },
+            }
+        }
+        self.decor = decor;
+
+        let mut changed = Vec::with_capacity(dirty.len() + gone.len());
+        for id in dirty {
+            let Some(base) = self.base.get(&id) else { continue };
+            let mut facts = base.facts.clone();
+            if let Some(decor) = self.decor.get(&id) {
+                decor.apply(&mut facts);
+            }
+            changed.push((id, Some(facts)));
+        }
+        changed.extend(gone.into_iter().map(|id| (id, None)));
+        let needs_you = needs
+            .into_iter()
+            .filter_map(|(session, at, asks)| {
+                let facts = self.final_facts(&session)?;
+                (facts.waiting() && matches!(facts.kind, Kind::Project | Kind::Chat))
+                    .then_some((session, at, asks))
+            })
+            .collect::<Vec<_>>();
+        let mut needs_you = needs_you;
+        needs_you.sort_by(|(a, one, _), (b, other, _)| other.cmp(one).then(a.cmp(b)));
+        Measured {
+            rows: changed,
+            all,
+            needs_you: needs_you
+                .into_iter()
+                .map(|(session, _, asks)| json!({"session": session, "asks": asks}))
+                .collect(),
+        }
+    }
+
+    /// Whether a conversation here has this row.
+    pub(super) fn has(&self, id: &str) -> bool {
+        self.base.contains_key(id)
+    }
+
+    fn final_facts(&self, id: &str) -> Option<Facts> {
+        let mut facts = self.base.get(id)?.facts.clone();
+        if let Some(decor) = self.decor.get(id) {
+            decor.apply(&mut facts);
+        }
+        Some(facts)
+    }
+
+    /// The projects to list again: those the changed rows were or are in, or every one.
+    pub(super) fn projects(
+        &self,
+        sessions: &BTreeMap<String, Arc<Listed>>,
+        previous: &BTreeMap<String, Value>,
+        touched: Option<BTreeSet<String>>,
+        projects: &[Project],
+    ) -> BTreeMap<String, Value> {
+        let directories = match touched {
+            None => {
+                let mut all = self.listed.clone();
+                all.extend(
+                    sessions
+                        .values()
+                        .filter(|row| !row.facts.flag("archived"))
+                        .filter_map(|row| row.facts.project().map(str::to_owned)),
+                );
+                let mut listed = BTreeMap::new();
+                for directory in all {
+                    if let Some(project) = project(sessions, &directory, projects) {
+                        listed.insert(directory, project);
+                    }
+                }
+                return listed;
+            }
+            Some(touched) => touched,
+        };
+        let mut listed = previous.clone();
+        for directory in directories {
+            match project(sessions, &directory, projects) {
+                Some(project) if self.listed.contains(&directory) || project["total"] != 0 => {
+                    listed.insert(directory, project);
+                }
+                _ => {
+                    listed.remove(&directory);
+                }
+            }
+        }
+        listed
+    }
+}
+
+/// A project's row: what's in it, its first few, and how many more.
+fn project(
+    sessions: &BTreeMap<String, Arc<Listed>>,
+    directory: &str,
+    projects: &[Project],
+) -> Option<Value> {
+    let rows = super::project_rows(
+        sessions.iter().map(|(id, row)| (id.as_str(), &row.facts)),
+        directory,
+        Some(6),
+    );
+    let (shown, more) = super::project_page(&rows.rows, 6, 0, rows.total);
+    let mut project = json!({ "asking": rows.asking, "working": rows.working,
+        "shown": shown, "total": rows.total });
+    if let Some(updated) = rows.updated {
+        project["updated"] = json!(updated);
+    }
+    if let Some(name) = projects
+        .iter()
+        .find(|project| project.directory == directory)
+        .and_then(|project| project.name.as_ref())
+    {
+        project["name"] = json!(name);
+    }
+    if let Some(more) = more {
+        project["more"] = more;
+    }
+    Some(project)
+}
+
+type Needs = Vec<(String, u64, Value)>;
+
+/// What conversations add to one another: a running subagent's parents at work, each one's
+/// subagents, and the asks under each. Also who may wait on you, with when and what's asked.
+fn decorate(
+    base: &BTreeMap<String, Base>,
+    home: &Path,
+    asks: &crate::asks::Book,
+) -> (BTreeMap<String, Decor>, Needs) {
+    let mut decor = BTreeMap::<String, Decor>::new();
+    let parent = |id: &str| -> Option<&str> {
+        base.get(id)?.facts.extra.get("parent").and_then(Value::as_str)
+    };
+    let subagents = base.iter().filter(|(_, row)| row.facts.kind == Kind::Subagent);
+    let mut busy_ancestors = BTreeSet::new();
+    for (_, row) in subagents.clone().filter(|(_, row)| row.facts.flag("running")) {
+        let mut current = &row.facts;
+        for _ in 0..100 {
+            let Some(up) = current.extra.get("parent").and_then(Value::as_str) else {
+                break;
+            };
+            let Some(next) = base.get(up) else {
+                break;
+            };
+            if !busy_ancestors.insert(up.to_owned()) {
+                break;
+            }
+            current = &next.facts;
+        }
+    }
+    let mut by_parent: BTreeMap<&str, Vec<(&str, bool, u64)>> = BTreeMap::new();
+    for (id, row) in subagents {
+        let Some(up) = row.facts.extra.get("parent").and_then(Value::as_str) else {
+            continue;
+        };
+        let running = row.facts.flag("running") || busy_ancestors.contains(id);
+        by_parent.entry(up).or_default().push((id, running, row.facts.created));
+    }
+    for id in &busy_ancestors {
+        if base.contains_key(id) {
+            decor.entry(id.clone()).or_default().running = true;
+        }
+    }
+    for (up, mut children) in by_parent {
+        if base.contains_key(up) {
+            children.sort_by(|a, b| {
+                b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)).then_with(|| a.0.cmp(b.0))
+            });
+            decor.entry(up.to_owned()).or_default().subagents =
+                Some(children.into_iter().map(|(id, _, _)| id.to_owned()).collect());
+        }
+    }
+
+    let mut asked = BTreeMap::<String, &crate::asks::Pending>::new();
+    let mut direct = BTreeMap::<&str, (&str, u64)>::new();
+    for (key, ask) in asks {
+        let entry = direct.entry(&ask.session).or_insert((key, ask.at));
+        if (ask.at, key.as_str()) < (entry.1, entry.0) {
+            *entry = (key, ask.at);
+        }
+        let mut root = ask.session.as_str();
+        for _ in 0..10 {
+            let Some(up) = parent(root) else {
+                break;
+            };
+            root = up;
+        }
+        let entry = asked.entry(root.to_owned()).or_insert(ask);
+        if ask.at < entry.at {
+            *entry = ask;
+        }
+    }
+    // The work watcher records the message ID against the ask ID, never against
+    // the last news of the session. A new ask has no news ID until it is assigned.
+    let told: Value = if direct.is_empty() {
+        Value::Null
+    } else {
+        kuvo_store::files::text_of(&home.join("run/work/told.json"))
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    };
+    for (&session, &(key, _)) in &direct {
+        if !base.contains_key(session) {
+            continue;
+        }
+        let Some(ask) = key.strip_prefix("agents:") else { continue };
+        // The watcher tells a native subagent's news as its root conversation's.
+        let mut root = session;
+        for _ in 0..5 {
+            let Some(up) = parent(root) else { break };
+            root = up;
+        }
+        if let Some(message) = told["sessions"][root]["askNews"][ask].as_str() {
+            decor.entry(session.to_owned()).or_default().asking_message = Some(message.to_owned());
+        }
+    }
+    let mut needs = Vec::new();
+    for (session, ask) in &asked {
+        if !base.contains_key(session) {
+            continue;
+        }
+        let entry = decor.entry(session.clone()).or_default();
+        entry.asked = Some(ask.at);
+        entry.child_ask = !direct.contains_key(session.as_str());
+        needs.push((session.clone(), ask.at, json!(ask.asks)));
+    }
+    for session in direct.keys() {
+        if base.contains_key(*session) && !asked.contains_key(*session) {
+            decor.entry((*session).to_owned()).or_default().own_ask = true;
+        }
+    }
+    (decor, needs)
+}

@@ -45,6 +45,8 @@ struct Menu {
     engine: Engine,
     peers: Reader,
     limits: MenuLimits,
+    /// The list as last read: read again, only its changed rows are (#5263).
+    followed: std::sync::Mutex<Option<LocalList>>,
 }
 
 fn title(text: &str) -> Option<String> {
@@ -70,10 +72,12 @@ impl Menu {
         sessions: &mut LocalSessions,
         cancel: &CancellationToken,
     ) -> (read::Status200, Option<u64>) {
-        let (record, waiting) = self.engine.waiting_snapshot(sessions, cancel).await;
-        let list = record
-            .and_then(|record| <LocalList as serde::Deserialize>::deserialize(&*record).ok())
-            .unwrap_or_default();
+        let (catalog, waiting) = self.engine.waiting_snapshot(sessions, cancel).await;
+        let list = {
+            let mut followed = self.followed.lock().expect("the list followed");
+            *followed = LocalList::follow(followed.as_ref(), &catalog);
+            followed.clone().unwrap_or_default()
+        };
         let working = list.working();
         let working_ids: HashSet<_> = working.iter().map(|(id, _)| id.as_str()).collect();
         let working_count = working.len();
@@ -193,6 +197,7 @@ pub fn register(
         engine,
         peers,
         limits,
+        followed: std::sync::Mutex::default(),
     });
     let source = sessions.clone();
     let here = menu.clone();
@@ -232,7 +237,7 @@ pub fn register(
                         .map(|at| now.saturating_add(at.saturating_sub(peer_now).max(0) as u64));
                     let due = peer_due.into_iter().chain(background_due).min();
                     tokio::select! {
-                        changed = list.changed() => if !changed { break; },
+                        changed = list.changed_beyond_moments() => if !changed { break; },
                         changed = peers.changed() => if changed.is_err() { break; },
                         changed = limits.changed() => if changed.is_err() { break; },
                         _ = files.changed() => {},

@@ -1035,6 +1035,7 @@ pub async fn run(
         });
     }
     let queue_waiting_source = work_queue.follow_waiting(peers.clone());
+    let list_kept = sessions.clone();
     let session_source = tokio::spawn(publish_local_sessions(
         home.join("run"),
         peers,
@@ -1064,6 +1065,8 @@ pub async fn run(
             }
         })
         .await;
+    // (The list is kept every few seconds as it changes: kept as it is now, for the next start.)
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), list_kept.flush()).await;
     if let Some(analytics) = &analytics {
         analytics::finish(analytics).await;
     }
@@ -1263,13 +1266,14 @@ async fn publish_local_sessions(
     let mut settle: Option<tokio::time::Instant> = None;
     let mut due: Option<tokio::time::Instant> = None;
     let mut wakes_open = true;
+    // (The list as last handed over: followed again, only its changed rows are read, #5263.)
+    let mut followed: Option<kuvo_peers::lists::LocalList> = None;
     loop {
         let mut handed = false;
         if list_changed {
             list_changed = false;
-            if let Some(record) = sessions.latest_record()
-                && let Ok(list) = serde::Deserialize::deserialize(&*record)
-            {
+            if let Some(list) = kuvo_peers::lists::LocalList::follow(followed.as_ref(), &sessions.catalog()) {
+                followed = Some(list.clone());
                 let (run, listed) = (run.clone(), bots.clone());
                 if let Ok(local) = tokio::task::spawn_blocking(move || {
                     let mut local = Local::load_with_list(&run, Some(list));
