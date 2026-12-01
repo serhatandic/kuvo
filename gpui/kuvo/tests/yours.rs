@@ -1043,4 +1043,8 @@ fn an_area_hidden_leaves_the_rail_and_stays_gone_on_the_next_run(cx: &mut TestAp
     click(cx, "row-show-queue-switch");
     assert!(shown(cx, "rail-queue") && !shown(cx, "rail-insights"));
     assert_eq!(next_run(&path).appearance.hidden_areas, vec!["insights".to_owned()]);
+    // The last one hidden shown again: none hidden on the next run either.
+    click(cx, "row-show-insights-switch");
+    assert!(shown(cx, "rail-insights"));
+    assert!(next_run(&path).appearance.hidden_areas.is_empty());
 }

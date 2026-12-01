@@ -84,7 +84,9 @@ pub struct Appearance {
     #[serde(rename = "plainBackground", deserialize_with = "or_default", skip_serializing_if = "std::ops::Not::not")]
     pub plain_background: bool,
     /// The rail's areas hidden from it, by their slug (`queue`, `library`…); the rest show.
-    #[serde(rename = "hiddenAreas", deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    /// (Written even when none is hidden: a page's fields are only ever added to the file, so one
+    /// left out would keep what was hidden before.)
+    #[serde(rename = "hiddenAreas", deserialize_with = "or_default")]
     pub hidden_areas: Vec<String>,
 }
 

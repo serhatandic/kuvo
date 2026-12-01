@@ -193,28 +193,44 @@ impl SessionMenu {
     }
 }
 
+/// Where a chat's menu offers to move it: to another computer (Move to…), and into one of this
+/// computer's projects (Move to Project…, where its box can: `sessions.move`). A bare `bool` is
+/// both or neither.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChatMoves {
+    pub elsewhere: bool,
+    pub into_project: bool,
+}
+
+impl From<bool> for ChatMoves {
+    fn from(chat: bool) -> Self {
+        ChatMoves { elsewhere: chat, into_project: chat }
+    }
+}
+
 /// Builds text-only [`MenuItem`]s from the box's [`Actions`] in the box's order.
 pub fn build_menu_items(
     actions: &Actions,
     session_id: String,
     anchor: PopoverAnchor,
     workspace: WeakEntity<Workspace>,
-    move_chat: bool,
+    moves: impl Into<ChatMoves>,
 ) -> Vec<MenuItem> {
+    let moves = moves.into();
     let mut items = Vec::new();
     if let Some(held) = &actions.held {
         items.push(MenuItem::Header(held.clone().into()));
     }
     let held = actions.held.is_some();
     let mut lined = false;
-    let mut any_above = move_chat;
-    if move_chat {
-        {
-            let (workspace, session, anchor) = (workspace.clone(), session_id.clone(), anchor.clone());
-            items.push(MenuItem::Entry(MenuEntry::new("Move to…").disabled(held).on_select(move |window, cx| {
-                workspace.update(cx, |workspace, cx| workspace.move_chat_menu(&session, &anchor, window, cx)).ok();
-            })));
-        }
+    let mut any_above = moves.elsewhere || moves.into_project;
+    if moves.elsewhere {
+        let (workspace, session, anchor) = (workspace.clone(), session_id.clone(), anchor.clone());
+        items.push(MenuItem::Entry(MenuEntry::new("Move to…").disabled(held).on_select(move |window, cx| {
+            workspace.update(cx, |workspace, cx| workspace.move_chat_menu(&session, &anchor, window, cx)).ok();
+        })));
+    }
+    if moves.into_project {
         // Into one of this computer's projects, the conversation and all.
         let (workspace, session, anchor) = (workspace.clone(), session_id.clone(), anchor.clone());
         items.push(MenuItem::Entry(MenuEntry::new("Move to Project…").disabled(held).on_select(move |window, cx| {
@@ -296,13 +312,13 @@ pub fn menu_from_actions(
     session_id: String,
     anchor: PopoverAnchor,
     workspace: WeakEntity<Workspace>,
-    move_chat: bool,
+    moves: ChatMoves,
     cx: &mut App,
 ) -> Entity<Menu> {
     cx.new(|cx| {
         let mut menu = Menu::new(cx).width(px(208.));
         let items = match result {
-            Ok(actions) => build_menu_items(&actions, session_id, anchor, workspace, move_chat),
+            Ok(actions) => build_menu_items(&actions, session_id, anchor, workspace, moves),
             Err(error) => vec![MenuItem::Header(error.to_string().into())],
         };
         menu.set_items(items, cx);
@@ -318,13 +334,13 @@ pub fn open_actions_menu(
     session_id: String,
     anchor: PopoverAnchor,
     workspace: WeakEntity<Workspace>,
-    move_chat: bool,
+    moves: ChatMoves,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<Menu> {
     if !live {
         let result = client.session_actions(&session_id);
-        return menu_from_actions(result, session_id, anchor, workspace, move_chat, cx);
+        return menu_from_actions(result, session_id, anchor, workspace, moves, cx);
     }
 
     let menu = cx.new(|cx| Menu::new(cx).width(px(208.)).header("Loading…"));
@@ -349,7 +365,7 @@ pub fn open_actions_menu(
             weak_menu
                 .update(cx, |menu, cx| {
                     let items = match result {
-                        Ok(actions) => build_menu_items(&actions, session_id, anchor, workspace, move_chat),
+                        Ok(actions) => build_menu_items(&actions, session_id, anchor, workspace, moves),
                         Err(error) => vec![MenuItem::Header(error.to_string().into())],
                     };
                     menu.set_items(items, cx);

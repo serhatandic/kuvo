@@ -25,6 +25,10 @@ impl Workspace {
         let listing = self.listing();
         let Some(group) = listing.sidebar().projects.into_iter().find(|group| group.directory == key) else { return };
         let on = listing.project(key).and_then(|project| project.on.clone());
+        // (Another computer's only while it can be changed from here: away, its rows have no actions.)
+        if on.as_ref().is_some_and(|on| !on.manages()) {
+            return;
+        }
         let folder = kuvo_box::sessions::project_elsewhere(key).map_or(key, |(_, folder)| folder).to_owned();
         let computer = on.map_or_else(|| self.box_name().to_string(), |on| on.name);
         let focus = cx.focus_handle();
@@ -53,7 +57,11 @@ impl Workspace {
         if removing.busy { "Removing…" } else { "Remove Project" }
     }
 
+    /// Cancel or Escape: not while the box is removing it (its answer is the confirm's to show).
     fn close_remove_project(&mut self, cx: &mut Context<Self>) {
+        if self.removing_project.as_ref().is_some_and(|removing| removing.busy) {
+            return;
+        }
         self.removing_project = None;
         cx.notify();
     }
@@ -79,7 +87,9 @@ impl Workspace {
             match result {
                 Ok(()) => {
                     // (The list as the box says it now, where it isn't heard as it changes.)
-                    this.removing_project = None;
+                    if this.removing_project.as_ref().is_some_and(|removing| removing.key == key) {
+                        this.removing_project = None;
+                    }
                     this.refresh_list_after_action(cx);
                 }
                 Err(error) => {

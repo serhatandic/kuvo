@@ -208,8 +208,9 @@ pub fn lines(workspace: &Workspace, cx: &App) -> Vec<Line> {
             lines.push(Line::More(group.directory.clone()));
         }
     }
-    // Chats fold and show their first few as a project's list does.
-    if !sidebar.chats.is_empty() {
+    // Chats fold and show their first few as a project's list does; their header shows with none
+    // too, for its + (a first chat).
+    {
         lines.push(Line::Header("Chats"));
         if !workspace.is_collapsed(CHATS) {
             let ordered = raise_pinned(listing, &sidebar.chats);
@@ -480,7 +481,12 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
                     cx.stop_propagation();
                     this.new_chat(window, cx);
                 }));
-            let fold = div().flex().items_center().gap(space::S0_5).child(div().debug_selector(|| "new-chat".into()).child(add)).child(fold);
+            // (Its presses are its own, disabled too: Chats don't fold.)
+            let add = div().id("new-chat-place").debug_selector(|| "new-chat".into())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(add);
+            let fold = div().flex().items_center().gap(space::S0_5).child(add).child(fold);
             div()
                 .id("header-chats-fold")
                 .debug_selector(|| "header-Chats".into())
@@ -550,7 +556,9 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
             };
             let elsewhere = group.elsewhere;
             let trailing: Option<AnyElement> = if asking > 0 {
-                let mark = div().flex().items_center().justify_center().w(px(16.)).child(Dot::NeedsYou.row(cx));
+                let mark = div().id(SharedString::from(format!("project-asking-mark-{directory}"))).flex().items_center().justify_center().w(px(16.))
+                    .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new(Dot::NeedsYou.words()).build(cx))
+                    .child(Dot::NeedsYou.row(cx));
                 Some(div().debug_selector(move || format!("project-asking-{name}")).child(mark).into_any_element())
             } else if collapsed && working > 0 {
                 Some(
@@ -566,7 +574,9 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
             let header = NavRow::new(SharedString::from(format!("project-{directory}")), label)
                 .icon(project_icon(collapsed))
                 .cursor(cursor);
-            // Its menu, from a ••• under the pointer and from a right-click: Remove Project.
+            // Its menu, from a ••• under the pointer and from a right-click: Remove Project (on
+            // another computer, only while it can be changed from here).
+            let manages = listing.project(directory).and_then(|project| project.on.as_ref()).is_none_or(|on| on.manages());
             let build = project_menu(directory.clone(), cx);
             let more_selector = format!("project-{}-more", group.name);
             let hover = c.pressed;
@@ -595,13 +605,17 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
                     }))
             });
             let mut header = header
-                .hover_trailing(div().flex().items_center().gap(space::S0_5).child(more).children(add))
+                .hover_trailing(div().flex().items_center().gap(space::S0_5).when(manages, |d| d.child(more)).children(add))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_project(&toggle, cx)));
             if let Some(trailing) = trailing {
                 header = header.trailing(trailing);
             }
             let selector = format!("project-{}", group.name);
-            let header = ContextMenuArea::new(SharedString::from(format!("ctx-project-{directory}")), header, build);
+            let header: AnyElement = if manages {
+                ContextMenuArea::new(SharedString::from(format!("ctx-project-{directory}")), header, build).into_any_element()
+            } else {
+                header.into_any_element()
+            };
             div().debug_selector(move || selector).child(header).into_any_element()
         }
         Line::Session { id, section, .. } => session_row(workspace, id, section, cursor, cx),
@@ -1106,7 +1120,6 @@ fn needs_row(workspace: &mut Workspace, id: &str, asks: &str, cursor: bool, cx: 
         .into_any_element()
 }
 
-/// Keep the project recognizable as a folder in both disclosure states.
 /// A project's menu, built as it opens: Remove Project, which asks first.
 fn project_menu(key: String, cx: &mut Context<Workspace>) -> impl Fn(&mut Window, &mut App) -> Entity<kuvo_ui::menu::Menu> + Clone + 'static {
     let workspace = cx.entity().downgrade();
@@ -1122,6 +1135,7 @@ fn project_menu(key: String, cx: &mut Context<Workspace>) -> impl Fn(&mut Window
     }
 }
 
+/// Keep the project recognizable as a folder in both disclosure states.
 fn project_icon(collapsed: bool) -> IconName {
     if collapsed { IconName::Folder } else { IconName::FolderOpen }
 }

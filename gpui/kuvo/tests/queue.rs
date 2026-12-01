@@ -2132,10 +2132,14 @@ fn sub_items_in_another_status_sit_under_their_parent_and_fold_with_it(cx: &mut 
     assert!(shown(cx, "item-wqi_231-sub-items-folded") && shown(cx, "item-wqi_231"), "the parent stays, its page unopened");
     click(cx, "item-wqi_231-sub-items-folded");
     assert!(shown(cx, "item-wqi_243") && shown(cx, "item-wqi_237"));
+    // In progress's own tab lists In progress alone: its sub-items in Todo and Backlog aren't brought in.
+    click(cx, "tab-in-progress");
+    assert!(shown(cx, "item-wqi_231") && !shown(cx, "item-wqi_243") && !shown(cx, "item-wqi_237"));
 }
 
 /// An item's page lists its sub-items once, under Sub-items: never again in Related, as a mention
-/// either way; a sub-item's page names its parent there once, as its parent.
+/// either way; a sub-item's page names its parent there once, as its parent. A mention of an item
+/// that's linked too leaves the link, with its ×, and not the mention.
 #[gpui::test]
 fn related_leaves_out_sub_items_and_names_the_parent_once(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -2143,12 +2147,15 @@ fn related_leaves_out_sub_items_and_names_the_parent_once(cx: &mut TestAppContex
         { "item": "wqi_245", "kind": "parent-of" },
         { "item": "wqi_245", "kind": "mentions" },
         { "item": "wqi_244", "kind": "mentions" },
+        { "item": "wqi_243", "kind": "mentions" },
+        { "item": "wqi_243", "kind": "blocked-by" },
     ] }), None);
     let (_workspace, _page, cx) = queue(cx, &stand_in);
     click(cx, "item-wqi_234");
     assert!(shown(cx, "sub-item-wqi_245"));
     assert!(shown(cx, "item-related-wqi_244-mentions") && !shown(cx, "item-related-wqi_245-mentions"));
-    assert!(shown(cx, "item-relation-0") && !shown(cx, "item-relation-1"), "one row: the mention that isn't a sub-item");
+    assert!(shown(cx, "item-related-wqi_243-blocked-by") && !shown(cx, "item-related-wqi_243-mentions"));
+    assert!(shown(cx, "item-relation-1") && !shown(cx, "item-relation-2"), "two rows: the plain mention and the link");
     click(cx, "sub-item-wqi_245");
     assert!(shown(cx, "item-related-wqi_234-sub-of") && !shown(cx, "item-related-wqi_234-mentioned-in"));
     assert!(shown(cx, "item-relation-0") && !shown(cx, "item-relation-1"), "its parent, once");

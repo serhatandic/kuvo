@@ -88,10 +88,10 @@ impl Area {
         }
     }
 
-    /// What its sidebar's search says before anything's typed.
     /// The areas the rail may hide, in its order (Settings always shows: it's where they come back).
     pub const HIDEABLE: [Area; 7] = [Area::Bots, Area::Sessions, Area::Queue, Area::Library, Area::Marketplace, Area::Computers, Area::Insights];
 
+    /// What its sidebar's search says before anything's typed.
     pub fn slug(self) -> &'static str {
         match self {
             Area::Sessions => "sessions",
