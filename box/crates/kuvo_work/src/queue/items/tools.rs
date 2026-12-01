@@ -8,11 +8,11 @@ mod relate;
 
 pub(super) use mutate::{deleted, keep_reply};
 pub(super) use read::item_name;
-pub(super) use receipt::kept_answer;
+pub(super) use receipt::{InFlight, kept_answer};
 
 use super::*;
 use crate::queue::forward;
-use kuvo_engine::ActiveTool;
+use kuvo_engine::{ActiveTool, QueueToolOrigin};
 use kuvo_protocol::routes::{
     get_kuvo_work_queue_tools as list, post_kuvo_work_queue_tools as route,
 };
@@ -39,6 +39,8 @@ impl Writer {
                     (name == "queue_labels" && !["add","rename","recolor","remove"].iter()
                     .any(|key| args[*key].as_str().is_some_and(|value| !value.trim().is_empty())));
                 let operation = if reading { None } else { receipt::Operation::for_call(&call.request.headers, &given)? };
+                let _flight = operation.as_ref()
+                    .map(|operation| writer.tool_operations.enter(&operation.id)).transpose()?;
                 let previous = if let Some(operation) = operation.as_ref() {
                     let store = writer.store.clone();
                     let operation = operation.clone();
@@ -49,7 +51,32 @@ impl Writer {
                 if let Some(previous) = previous {
                     return typed(previous);
                 }
-                let answer = match engine.active_tool(session, name, args).await {
+                let origin = call.extension::<QueueToolOrigin>();
+                let caller = engine.queue_active_tool(session, name, args, origin, &call.cancel).await;
+                // A native relay call has its approval here; a legacy direct
+                // call naming the child must also use its parent's approval.
+                // A legacy direct root call retains its existing vendor approval path.
+                let needs_approval = |caller: &ActiveTool| origin.is_some() || caller.root != session;
+                let approved = if let Some(caller) = caller.as_ref().filter(|caller| needs_approval(caller)) {
+                    // Another retry of the same operation may already be
+                    // asking. An interrupted or duplicate permission request
+                    // is not a decision to keep in the operation receipt.
+                    engine.approve_queue_tool(
+                        caller, name, !reading, operation.as_ref().map(|op| op.id.as_str()), call.cancel.clone(),
+                    ).await.map_err(|_| Refusal::json(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        json!({"retryToolCall":true,"message":"Waiting for the conversation's Work Queue approval."}),
+                    ))?
+                } else {
+                    true
+                };
+                let answer = match caller {
+                    Some(_) if !approved => refused("The conversation's permissions don't allow this Work Queue call."),
+                    Some(caller) if needs_approval(&caller)
+                        && !engine.queue_active_tool_now(session, name, args, origin).await
+                            .is_some_and(|current| current.root == caller.root && current.call == caller.call) =>
+                        refused("Only a conversation's own tool call can use Work Queue tools, and this one isn't running in it."),
+                    Some(_) if call.cancel.is_cancelled() => refused("The call was stopped."),
                     Some(caller) => match writer.run_tool(name, args.clone(), caller, operation.as_ref().map(|op| op.id.clone()), &engine).await {
                         Ok(answer) => answer,
                         Err(error) => {

@@ -6981,3 +6981,221 @@ test("a destination attachment conflict leaves the source queue intact and a cle
   assert.equal(readFileSync(targetFile,"utf8"),contents);
   await until(()=>!existsSync(sourceFile),"The successful retry did not retire the source attachment.",30000);
 });
+
+// Rust's relay gives a native child its parent's MCP key. Exercise that actual
+// boundary, not a route supplied with the child's already-known session ID.
+async function nativeQueueMcp(home, session, name, args, claim) {
+  const relay = JSON.parse(readFileSync(path.join(home,"run/agents/relay.json"),"utf8"));
+  assert.ok(relay.keys[session], "The agent did not get a relay key.");
+  const response = await fetch(`http://127.0.0.1:${relay.port}/mcp`, {method:"POST",headers:{
+    Authorization:"Bearer "+relay.keys[session],"Content-Type":"application/json",Accept:"application/json,text/event-stream"
+  },body:JSON.stringify({jsonrpc:"2.0",id:name,method:"tools/call",params:{name,arguments:args,_meta:{"ai.opencode/sessionID":claim}}})});
+  assert.equal(response.status, 200);
+  const words = await response.text();
+  return JSON.parse(words.startsWith("{") ? words : words.split("\n").find(line=>line.startsWith("data:")).slice(5)).result;
+}
+
+async function nativeQueueChild(t, askFirst = false, extraRules = []) {
+  const { computer } = await bench(t, { agents: true });
+  const studio = await computer("Studio");
+  const lead = "ses_QueueNativeLead", other = "ses_QueueNativeOther";
+  studio.agents.seed(lead, { title: "Lead", permissions: [...(askFirst ? [{action:"shell",resource:"*",effect:"ask"}] : []), ...extraRules],
+    metadata:{kuvo:{applied:askFirst ? "askFirst" : "fullAccess"}} });
+  studio.agents.seed(other, { title: "Other" });
+  const item = "wqi_nativechildfixture01", stamp = { at:1, by:{user:true} };
+  write(path.join(studio.home,"run/work-queue/queues",lead+".json"),JSON.stringify({
+    formatVersion:1,owner:lead,items:[{id:item,owner:lead,title:"Parent work",number:1,status:"todo",order:1,created:stamp,updated:stamp}]
+  }));
+  const record = await studio.start().ready();
+  const ask = studio.connect(record);
+  const show = { item }, update = { item, note: "Child did this" }, updateAgain = { item, note: "Child did more" };
+  const tool = (name, args, id) => ({ session: "native-queue-child", update: {
+    sessionUpdate: "tool_call", toolCallId: id, kind: "other",
+    title: "mcp__kuvo-browser__" + name, status: "in_progress", rawInput: args
+  } });
+  studio.agents.script("Delegate queue work", [
+    { session: "native-queue-child", update: { sessionUpdate: "user_message_chunk", content: {type:"text",text:"Read and update queue"} } },
+    tool("queue_show", show, "child-show"),
+    tool("queue_update", update, "child-update"),
+    tool("queue_update", updateAgain, "child-update-again"),
+    { until:"child-queue-done" },
+  ]);
+  const started = await ask("POST", `kuvo/agents/api/session/${lead}/prompt`, { id:"msg_native_queue", text:"Delegate queue work" }, {"x-kuvo-from":"app"});
+  assert.equal(started.status, 200, started.text);
+  const child = await until(async () => (await studio.agents.rows(record, lead)).flatMap(row => row.content ?? [])
+    .find(block => block.name === "subagent")?.state?.metadata?.sessionID, "The child did not appear.");
+  await until(async () => (await studio.agents.rows(record, child)).some(row => row.content?.some(block => block.name === "kuvo-browser_queue_update" && block.state?.status === "running" && block.state.input.note === updateAgain.note)), "The child tool did not appear.");
+  const mcp = (...args) => nativeQueueMcp(studio.home, ...args);
+  const finish = async () => {
+    studio.agents.go("child-queue-done");
+    await until(async () => (await studio.agents.rows(record,lead)).at(-1)?.type === "idle","The parent did not finish.");
+  };
+  const detail = async () => (await ask("GET","kuvo/work-queue/items/"+item)).json.item;
+  return {studio,lead,other,child,ask,item,show,update,updateAgain,mcp,detail,finish};
+}
+
+test("native subagent queue tools use the running parent's relay identity and history", { timeout: 65000 }, async t => {
+  if (boxBinary().typescript) return t.skip("Rust native tool relay.");
+  const {lead,other,show,update,mcp,detail,finish} = await nativeQueueChild(t);
+  const seen = await mcp(lead, "queue_show", show, other);
+  assert.equal(seen.isError, false, JSON.stringify(seen));
+  assert.match(seen.content[0].text, /Parent work/);
+  const changed = await mcp(lead, "queue_update", update, other);
+  assert.equal(changed.isError,false,JSON.stringify(changed));
+  const after = await detail();
+  assert.equal(after.notes.at(-1).text,update.note);
+  assert.deepEqual(after.notes.at(-1).by,{session:lead,name:"Lead"});
+  await finish();
+});
+
+test("native subagent queue tools use Ask First on the parent before a write", { timeout: 65000 }, async t => {
+  if (boxBinary().typescript) return t.skip("Rust native tool relay.");
+  const {lead,other,child,ask,update,updateAgain,mcp,detail,finish} = await nativeQueueChild(t,true);
+  let answered;
+  const waiting = mcp(lead, "queue_update", update, other).then(result => (answered=result));
+  const permRoute = `kuvo/agents/api/session/${lead}/permission`;
+  const permission = await until(async () => {
+    assert.equal(answered,undefined,JSON.stringify(answered));
+    const response = await ask("GET",permRoute);
+    return (response.json.data ?? response.json).find(row=>row.action === "kuvo-browser_queue_update");
+  }, "Ask First did not ask the parent.");
+  assert.deepEqual((await detail()).notes, []);
+  const allowed = await ask("POST",permRoute+"/"+permission.id+"/reply",{decision:"always"},{"x-kuvo-from":"app"});
+  assert.equal(allowed.status,200,allowed.text);
+  const changed = await waiting;
+  assert.equal(changed.isError,false,JSON.stringify(changed));
+  const after = await detail();
+  assert.equal(after.notes.at(-1).text,update.note);
+  assert.equal(after.notes.at(-1).by.session,lead);
+  // The remembered approval is the parent's, including a later verified
+  // child call through the compatibility route.
+  const again = await ask("POST","kuvo/work-queue/tools",{name:"queue_update",session:child,arguments:updateAgain});
+  assert.equal(again.json.isError,false,again.text);
+  assert.equal((await detail()).notes.at(-1).text,updateAgain.note);
+  await finish();
+});
+
+test("native subagent queue tools use one parent approval for a retried operation", { timeout: 65000 }, async t => {
+  if (boxBinary().typescript) return t.skip("Rust native tool relay.");
+  const {lead,child,ask,update,detail,finish} = await nativeQueueChild(t,true);
+  const body = {name:"queue_update",session:child,arguments:update,operation:"same-child-queue-write"};
+  const waiting = ask("POST","kuvo/work-queue/tools",body);
+  const permRoute = `kuvo/agents/api/session/${lead}/permission`;
+  const permission = await until(async()=>{
+    const result=await ask("GET",permRoute);
+    return result.json.data?.find(row=>row.action==="kuvo-browser_queue_update");
+  },"The parent did not ask.");
+  const duplicate = await ask("POST","kuvo/work-queue/tools",body);
+  assert.equal(duplicate.status,503,duplicate.text);
+  assert.equal(duplicate.json.retryToolCall,true,duplicate.text);
+  assert.deepEqual((await detail()).notes,[]);
+  const allowed = await ask("POST",permRoute+"/"+permission.id+"/reply",{decision:"once"},{"x-kuvo-from":"app"});
+  assert.equal(allowed.status,200,allowed.text);
+  const changed = await waiting;
+  assert.equal(changed.status,200,changed.text);
+  assert.equal(changed.json.isError,false,changed.text);
+  const repeated = await ask("POST","kuvo/work-queue/tools",body);
+  assert.deepEqual(repeated.json,changed.json);
+  assert.equal((await detail()).notes.length,1);
+  assert.equal((await detail()).notes[0].by.session,lead);
+  await finish();
+});
+
+test("native subagent queue tools use the parent's denial rule on both call paths", { timeout: 65000 }, async t => {
+  if (boxBinary().typescript) return t.skip("Rust native tool relay.");
+  const {lead,other,child,ask,show,update,mcp,detail,finish} = await nativeQueueChild(t,false,[
+    {action:"kuvo-browser_queue_update",resource:"*",effect:"deny"}
+  ]);
+  const shown = await mcp(lead,"queue_show",show,other);
+  assert.equal(shown.isError,false,JSON.stringify(shown));
+  const denied = await mcp(lead,"queue_update",update,other);
+  assert.equal(denied.isError,true,JSON.stringify(denied));
+  assert.match(denied.content[0].text,/permissions don't allow/);
+  const direct = await ask("POST","kuvo/work-queue/tools",{name:"queue_update",session:child,arguments:update});
+  assert.equal(direct.json.isError,true,direct.text);
+  assert.deepEqual((await detail()).notes,[]);
+  await finish();
+});
+
+test("native subagent queue tools use only the parent authenticated by the relay", { timeout: 65000 }, async t => {
+  if (boxBinary().typescript) return t.skip("Rust native tool relay.");
+  const {studio,lead,other,child,ask,show,mcp,finish} = await nativeQueueChild(t);
+  await studio.agents.holdTurn(other);
+  const forged = await mcp(other, "queue_show", show, lead);
+  assert.equal(forged.isError, true, JSON.stringify(forged));
+  assert.match(forged.content[0].text, /Only a conversation/);
+  // The shared OpenCode server cannot claim a different vendor's active child,
+  // even if the call's arguments actually match that child's transcript.
+  const forgedShared = await mcp("@engine", "queue_show", show, child);
+  assert.equal(forgedShared.isError, true, JSON.stringify(forgedShared));
+  const direct = await ask("POST","kuvo/work-queue/tools",{name:"queue_show",session:lead,arguments:show});
+  assert.equal(direct.json.isError,true,direct.text);
+  const notCalling = await mcp(lead,"queue_show",{item:"wqi_differentitem0000000"},child);
+  assert.equal(notCalling.isError,true,JSON.stringify(notCalling));
+  assert.match(notCalling.content[0].text,/Only a conversation/);
+  const real = await mcp(lead,"queue_show",show,other);
+  assert.equal(real.isError,false,JSON.stringify(real));
+  await finish();
+  const idle = await mcp(lead,"queue_show",show,lead);
+  assert.equal(idle.isError,true,JSON.stringify(idle));
+});
+
+
+// Claude, Codex and Cursor each project native child tool calls into a separate
+// conversation, while their MCP server configuration retains the root key.
+for (const kind of ["Claude", "Codex", "Cursor"]) {
+  test(`native subagent queue tools use the ${kind} parent's MCP key`, {timeout:65000}, async t => {
+    if (boxBinary().typescript) return t.skip("Rust native tool relay.");
+    const {scriptedClaude,streams,toolResult,result,toolCalls} = await import("./claude.mjs");
+    const {scriptedCodex} = await import("./codex.mjs");
+    const {scriptedCursor} = await import("./cursor.mjs");
+    const agent = kind === "Claude" ? await scriptedClaude() :
+      kind === "Codex" ? await scriptedCodex() : await scriptedCursor();
+    t.after(() => agent.close());
+    const lead = "ses_NativeQueueParent";
+    const item = "wqi_nativechildfixture01";
+    const args = {item};
+    const stamp = {at:1,by:{user:true}};
+    agent.seed(lead,{title:"Parent",permissions:[],metadata:{kuvo:{applied:"fullAccess"}}});
+    write(path.join(agent.home,"run/work-queue/queues",lead+".json"),JSON.stringify({
+      formatVersion:1,owner:lead,items:[{id:item,owner:lead,title:"Parent work",number:1,status:"todo",order:1,created:stamp,updated:stamp}]
+    }));
+    const call = "child-task";
+    if (kind === "Claude") {
+      agent.script("Delegate",[
+        ...streams("$UUID",[{type:"tool_use",id:call,name:"Agent",input:{description:"Queue work",prompt:"Look at the queue",subagent_type:"general-purpose"}}]),
+        ...streams("$UUID",[{type:"tool_use",id:"child-queue",name:"mcp__kuvo-browser__queue_show",input:args}]).map(frame=>({...frame,parent_tool_use_id:call})),
+        {until:"child-queue-done"},toolResult(call,"Done."),result(["$UUID"])
+      ]);
+    } else if (kind === "Codex") {
+      const native = "native-queue-child";
+      const spawn = {type:"collabAgentToolCall",id:call,tool:"spawnAgent",prompt:"Look at the queue",receiverThreadIds:[native],status:"inProgress"};
+      agent.script("Delegate",[
+        ["item/started",{item:spawn}],{spawn:native},
+        ["turn/started",{threadId:native,turn:{id:"child-turn"}}],
+        ["item/started",{threadId:native,turnId:"child-turn",item:{type:"mcpToolCall",id:"child-queue",server:"kuvo-browser",tool:"queue_show",arguments:args,status:"inProgress"}}],
+        {until:"child-queue-done"},
+        ["turn/completed",{threadId:native,turn:{id:"child-turn",status:"completed"}}],
+        ["item/completed",{item:{...spawn,status:"completed"}}]
+      ]);
+    } else {
+      const task = {type:"task",args:{description:"Queue work",prompt:"Look at the queue",model:"composer-2"}};
+      agent.script("Delegate",{steps:[
+        {type:"tool-call-started",callId:call,toolCall:task},
+        {type:"tool-call-delta",callId:call,taskUpdate:{type:"tool-call-started",callId:"child-queue",
+          toolCall:{type:"mcp",args:{providerIdentifier:"kuvo-browser",toolName:"queue_show",args}}}},
+        "hang",
+      ]});
+    }
+    await agent.start();
+    await agent.prompt(lead,"Delegate");
+    const child = await until(async()=>toolCalls(await agent.rows(lead)).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID,()=>agent.log());
+    await until(async()=>toolCalls(await agent.rows(child)).some(tool=>tool.name==="kuvo-browser_queue_show"&&tool.state?.status==="running"),()=>agent.log());
+    const shown = await nativeQueueMcp(agent.home,lead,"queue_show",args,child);
+    assert.equal(shown.isError,false,JSON.stringify(shown));
+    assert.match(shown.content[0].text,/Parent work/);
+    if (kind === "Cursor") await agent.interrupt(lead);
+    else agent.go("child-queue-done");
+    await agent.idles(lead);
+  });
+}
