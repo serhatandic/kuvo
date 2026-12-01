@@ -653,3 +653,41 @@ fn a_computers_settings_open_from_its_page_and_are_read_from_its_own_box(cx: &mu
     click(cx, "rail-settings");
     assert!(shown(cx, "row-allowed-alw_srv"), "devbox's Permissions, as it was left");
 }
+
+/// A failed try names the computer it's about (`retryKey`), where the row has no SSH address of
+/// its own to match: it's said on that computer's page, not as a leftover; Try Again asks that
+/// computer again, by its key, and the page follows the new try.
+#[gpui::test]
+fn try_again_on_a_failed_try_asks_the_computer_its_retry_key_names(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.sets_up_again("key_studio");
+    stand_in.failed_try("setup", "studio", Some("key_studio"));
+    let (_workspace, page, cx) = open(cx, stand_in.clone());
+    assert!(page.read_with(cx, |page, _| page.tries_drawn()).is_empty(), "not a leftover of a computer gone");
+    click(cx, "computer-key_studio");
+    let failed = page.read_with(cx, |page, _| page.tries_drawn()).pop().expect("the failed try");
+    assert_eq!((failed.kind.as_str(), failed.state.as_str()), ("setup", "failed"));
+    click(cx, "add-try-again");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/computers/key_studio/setup").len(), 1);
+    let now = page.read_with(cx, |page, _| page.tries_drawn()).pop().expect("the new try");
+    assert_eq!((now.state.as_str(), now.title.as_str(), now.destination.as_str()), ("working", "Setting it up again…", "studio"));
+    assert!(now.id != failed.id);
+}
+
+/// An older box names no key on a failed try: it's matched to the computer at its destination,
+/// and Try Again asks that computer again.
+#[gpui::test]
+fn a_failed_try_from_an_older_box_is_matched_by_its_destination(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.sets_up_again("key_devbox");
+    stand_in.failed_try("setup", "devbox", None);
+    let (_workspace, page, cx) = open(cx, stand_in.clone());
+    assert!(page.read_with(cx, |page, _| page.tries_drawn()).is_empty());
+    click(cx, "computer-key_devbox");
+    let failed = page.read_with(cx, |page, _| page.tries_drawn()).pop().expect("the failed try");
+    assert_eq!(failed.state, "failed");
+    click(cx, "add-try-again");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/computers/key_devbox/setup").len(), 1);
+    let now = page.read_with(cx, |page, _| page.tries_drawn()).pop().expect("the new try");
+    assert_eq!((now.state.as_str(), now.destination.as_str()), ("working", "devbox"));
+}
