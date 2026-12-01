@@ -283,6 +283,10 @@ struct Saved {
     order: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     notice_setup: Option<String>,
+    /// The first confirmed Codex identity for each folder. None means more
+    /// than one account has used it: native log events have no account proof.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    codex_log_accounts: BTreeMap<String, Option<String>>,
 }
 impl Saved {
     fn ordered(&self) -> Vec<&Entry> {
@@ -453,6 +457,9 @@ pub struct Service {
     /// Odd while a client manual round runs, advanced when it ends. A manual
     /// press can join that round even if it completes before its reply wait.
     explicit_round: Arc<std::sync::atomic::AtomicU64>,
+    /// Sign-ins known at the start of that round. A press after a switch
+    /// must not join an earlier round that sampled another account.
+    explicit_sign_ins: Arc<Mutex<BTreeMap<String, String>>>,
     last_refresh: Arc<std::sync::atomic::AtomicU64>,
     last_turn_save: Arc<std::sync::atomic::AtomicU64>,
     refresh_failed: Arc<std::sync::atomic::AtomicBool>,
@@ -544,6 +551,7 @@ impl Service {
             told: Arc::default(),
             refreshing: Arc::default(),
             explicit_round: Arc::default(),
+            explicit_sign_ins: Arc::default(),
             last_refresh: Arc::default(),
             last_turn_save: Arc::default(),
             refresh_failed: Arc::default(),

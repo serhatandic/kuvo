@@ -29,7 +29,7 @@ const ASK: Duration = Duration::from_secs(30);
 pub(super) enum Heard {
     Taken,
     /// The account's, and each turn under way's too.
-    Everyone,
+    Everyone(String),
     No,
 }
 
@@ -140,7 +140,10 @@ impl Account {
                 Heard::Taken
             }
             "account/rateLimits/updated" => {
-                let identity = shared.program.identity().await;
+                let Some((mark, identity)) = shared.program.plan_proof().await else {
+                    return Heard::Taken;
+                };
+                let identity = Some(identity);
                 let snapshot = &params["rateLimits"];
                 if snapshot.is_object() && *lock(&server.signed_in_as) == identity {
                     let id = snapshot["limitId"].as_str().unwrap_or("codex").to_owned();
@@ -161,7 +164,7 @@ impl Account {
                     {
                         self.note_plan(plan, identity);
                     }
-                    return Heard::Everyone;
+                    return Heard::Everyone(mark);
                 }
                 Heard::Taken
             }
@@ -187,7 +190,15 @@ impl Account {
     /// Signed in on `server`: what Codex said of the last sign-in goes, and the app-server reads the
     /// new one as it starts again.
     async fn signed_in(&self, shared: &Shared, server: &Server) {
-        *lock(&server.signed_in_as) = shared.program.identity().await;
+        let identity = shared.program.identity().await;
+        server
+            .rpc
+            .note(crate::hold::Metadata::from_iter([(
+                "signInIdentity".into(),
+                json!(identity.as_deref().map(super::program::fingerprint)),
+            )]))
+            .await;
+        *lock(&server.signed_in_as) = identity;
         lock(&self.rate_limits).clear();
         *lock(&self.plan_read) = None;
         *lock(&self.token_plan) = None;

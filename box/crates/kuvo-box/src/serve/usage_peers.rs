@@ -167,7 +167,12 @@ pub async fn follow_limits(
             changed=directory.changed()=>{if changed.is_err(){break;}},
             _=at_deadline(Timer::UsagePeerHeartbeat, deadline)=>{service.answer(limits::now());},
             result=refreshes.recv()=>{
-                let Ok(manual)=result else {continue;};
+                let manual=match result {
+                    Ok(manual)=>manual,
+                    // Lost messages may have included a manual request.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>true,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed)=>break,
+                };
                 let view=directory.view();
                 let scope=setup.config_receipt_scope().map(|(id,_)|id);
                 let now=limits::now();

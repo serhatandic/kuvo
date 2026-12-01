@@ -64,6 +64,10 @@ if (args[0] === "update") {
 if (args[0] !== "app-server") process.exit(2);
 const startedVersion = fs.existsSync(own("codex-version")) ? fs.readFileSync(own("codex-version"), "utf8").trim() : "0.1.0";
 heard({ argv: args, script: process.argv[1], startedVersion, env: { CODEX_HOME: process.env.CODEX_HOME ?? null, originator: process.env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE ?? null } });
+// Opt-in: a maker whose usage follows the sign-in loaded at app-server startup,
+// even if another CLI replaces auth.json while this process is running.
+let startedAccount;
+try { startedAccount = JSON.parse(fs.readFileSync(nativeAuth, "utf8")).tokens?.account_id; } catch {}
 const read = (file, fallback) => { try { return JSON.parse(fs.readFileSync(path.join(root, file), "utf8")); } catch { return fallback; } };
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\n");
 const waiting = new Map();
@@ -223,7 +227,10 @@ process.stdin.on("data", (chunk) => {
         }
         const own = path.join(home, "codex-limits.json");
         if (fs.existsSync(path.join(home, "codex-limits-refused"))) refuse(-32000, "Fixture maker unavailable");
-        else answer(fs.existsSync(own) ? JSON.parse(fs.readFileSync(own,"utf8")) : read("codex-limits.json", {}));
+        else {
+          const byAccount = read("codex-limits-by-account.json", null);
+          answer(byAccount ? byAccount[startedAccount] ?? {} : fs.existsSync(own) ? JSON.parse(fs.readFileSync(own,"utf8")) : read("codex-limits.json", {}));
+        }
       };
       // Hold the maker answer while the resident processes an outside sign-in.
       if (fs.existsSync(path.join(home, "codex-limits-held")))

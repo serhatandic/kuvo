@@ -757,7 +757,7 @@ pub async fn run(
         standalone_plans.clone(),
         home.to_owned(),
     );
-    kuvo_services::usage::limits::register(&mut routes, limits.clone(), move || {
+    let verify_limits = move || {
         let (service, agents, readers, home) = (
             verify_service.clone(),
             verify_agents.clone(),
@@ -768,7 +768,8 @@ pub async fn run(
             usage::verify_sign_ins(&service, agents.as_ref(), readers.as_ref(), &home)
                 .await;
         }
-    });
+    };
+    kuvo_services::usage::limits::register(&mut routes, limits.clone(), verify_limits.clone());
     let insights = kuvo_services::usage::insights::Service::new(
         home.to_owned(),
         peers.reader().view().roster.local().name,
@@ -831,6 +832,7 @@ pub async fn run(
                 agents_failed || engine_failed || standalone_failed
             }
         },
+        verify_limits,
     );
     let limits_peers = peers.relay_handle().map(|relay| {
         tokio::spawn(usage_peers::follow_limits(
