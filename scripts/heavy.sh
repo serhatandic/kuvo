@@ -285,14 +285,14 @@ MAX_LOAD="${KUVO_HEAVY_LOAD:-}"
 WAITS="${KUVO_HEAVY_WAIT:-1}"
 case "$kind" in mac) DEFAULT_LIMIT=45m ;; mac-build | rust | rust-box) DEFAULT_LIMIT=90m ;; box) DEFAULT_LIMIT=40m ;; pc) DEFAULT_LIMIT=60m ;; lokum) DEFAULT_LIMIT=30m ;; esac
 
-# What every job runs under, so it never takes the CPU or the disk from the box: low priority (a
-# prefix: `$LOW "$@"`; its children keep it). macOS: utility QoS (lower CPU and I/O priority than
-# the box's default, on every core: `nice` alone leaves the I/O alone) at nice 20. Linux: nice and
-# ionice.
+# Jobs run at normal priority (user 12-01: at the lowest priority they got only leftovers on a busy
+# Mini and took 2–3 times longer). KUVO_HEAVY_LOW=1 puts a job at low priority again (a prefix:
+# `$LOW "$@"`; its children keep it). macOS: utility QoS at nice 20. Linux: nice and ionice.
 LOW=
-case "${remote_lane:+remote}$(uname -s 2>/dev/null)" in
-    remote*) ;;
-    Darwin)
+case "${KUVO_HEAVY_LOW:-0}${remote_lane:+remote}$(uname -s 2>/dev/null)" in
+    0*) ;;
+    *remote*) ;;
+    *Darwin)
         if command -v taskpolicy >/dev/null 2>&1; then LOW="taskpolicy -c utility nice -n 20"; else LOW="nice -n 15"; fi
         ;;
     *)
