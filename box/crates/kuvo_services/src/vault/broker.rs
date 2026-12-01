@@ -63,7 +63,6 @@ pub(super) struct Broker {
 #[derive(Clone, Copy)]
 pub(super) struct Gate {
     pub agents: bool,
-    pub waiting: bool,
 }
 
 impl Gate {
@@ -84,7 +83,6 @@ impl Gate {
         // process status. Neither an old marker nor environment alone opens it.
         Self {
             agents: !real && std::env::var("KUVO_VAULT_AGENTS").as_deref() == Ok("1"),
-            waiting: false,
         }
     }
 }

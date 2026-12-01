@@ -212,6 +212,27 @@ fn protects_attachments_covers_active_moves_departures_and_recent_drops() {
     ));
 }
 
+#[test]
+fn unreadable_move_records_protect_attachments_instead_of_looking_absent() {
+    let folder = tempfile::tempdir().unwrap();
+    let run = folder.path().join("run");
+    let now = 1_760_000_000_000i64;
+    let session = "ses_maybeMoved";
+    assert!(!kuvo_peers::moves::protects_attachments(&run, session, now));
+    for (file, bytes) in [
+        ("moves/moved.json", b"not JSON".as_slice()),
+        ("moves/moved.json", br#"[{"session":"ses_maybeMoved","key":false,"at":1}]"#.as_slice()),
+        ("moves/mov_unreadable.json", b"not JSON".as_slice()),
+    ] {
+        let path = run.join(file);
+        files::write_atomic(&path, bytes).unwrap();
+        assert!(kuvo_peers::moves::protects_attachments(&run, session, now), "{file}");
+        assert_eq!(files::read(&path).unwrap().unwrap(), bytes);
+        std::fs::remove_file(path).unwrap();
+        assert!(!kuvo_peers::moves::protects_attachments(&run, session, now));
+    }
+}
+
 fn read(path: &std::path::Path) -> Value {
     serde_json::from_slice(&files::read(path).unwrap().unwrap()).unwrap()
 }

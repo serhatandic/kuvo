@@ -247,7 +247,14 @@ pub struct Told {
     pub at: f64,
     #[serde(default)]
     pub away: Option<f64>,
+    /// Listed from what it last told (it isn't answering): how many of its items that left out.
+    #[serde(default)]
+    pub untold: usize,
 }
+
+/// How far down each status a view lists at first, and how much further each scroll to its end
+/// asks for: the box lists that many of each, and says how many more each has.
+pub const PAGE: usize = 100;
 
 /// Where an item is on its way to.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -470,11 +477,15 @@ pub struct QueueSaid {
     pub counts: Counts,
     /// The words it was narrowed by, as the box says them back.
     pub q: Option<String>,
+    /// How many more each status (by its id; `removed` for Deleted) has than it lists: asked for
+    /// as the list is scrolled to them.
+    pub more: HashMap<String, usize>,
 }
 
 /// What a view is narrowed by, all of it the box's to apply: words to search for (`q`), and its
 /// filters, each a list of which any one may match: computers (by key; empty for the box asked),
-/// outside sources (by kind), owners, and labels (by id).
+/// outside sources (by kind), owners, and labels (by id). And how far down some statuses it's
+/// been scrolled (`more`: by status id, or `removed`), past the first [`PAGE`] each lists.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Narrow {
     pub q: String,
@@ -482,6 +493,7 @@ pub struct Narrow {
     pub sources: Vec<String>,
     pub owners: Vec<String>,
     pub labels: Vec<String>,
+    pub more: std::collections::BTreeMap<String, usize>,
 }
 
 impl Narrow {
@@ -489,9 +501,20 @@ impl Narrow {
         *self == Narrow::default()
     }
 
-    /// The view's route with what narrows it: `…&q=…&computers=a,b&sources=…&owners=…&labels=…`.
+    /// Whether it narrows what's listed (and not only how far down it's listed).
+    pub fn filters(&self) -> bool {
+        Narrow { more: Default::default(), ..self.clone() } != Narrow::default()
+    }
+
+    /// The route of the same view at its first page: what it's narrowed by, without how far down.
+    pub fn first_page(&self) -> String {
+        Narrow { more: Default::default(), ..self.clone() }.route()
+    }
+
+    /// The view's route with what narrows it: `…&q=…&computers=a,b&sources=…&owners=…&labels=…`,
+    /// and how far down each status it lists (`rows`, `more`).
     pub fn route(&self) -> String {
-        let mut route = "kuvo/work-queue?owner=all&counts=1".to_owned();
+        let mut route = format!("kuvo/work-queue?owner=all&counts=1&rows={PAGE}");
         if !self.q.is_empty() {
             route.push_str(&format!("&q={}", paths::query_value(&self.q)));
         }
@@ -499,6 +522,10 @@ impl Narrow {
             if !list.is_empty() {
                 route.push_str(&format!("&{name}={}", list.iter().map(|each| paths::query_value(each)).collect::<Vec<_>>().join(",")));
             }
+        }
+        if !self.more.is_empty() {
+            let further: Vec<String> = self.more.iter().map(|(status, rows)| format!("{}:{rows}", paths::query_value(status))).collect();
+            route.push_str(&format!("&more={}", further.join(",")));
         }
         route
     }
@@ -579,10 +606,10 @@ fn item_route(item: &str) -> String {
 }
 
 impl BoxClient {
-    /// Every queue on the box and on each other computer that told of its own, with the box's
-    /// counts: what the Work Queue itself shows.
+    /// Every queue on the box and on each other of your computers, with the box's counts (of all
+    /// of it): what the Work Queue itself shows, each status as far as its first [`PAGE`].
     pub fn work_queue_view(&self) -> Result<QueueSaid> {
-        self.queue_view("kuvo/work-queue?owner=all&counts=1")
+        self.queue_view(&Narrow::default().route())
     }
 
     /// A conversation's queue and the items linked to it, for resolving chat references.
@@ -616,6 +643,7 @@ impl BoxClient {
             pending_computers: read_all(answer.get("pendingComputers")),
             counts: answer.get("counts").cloned().and_then(|counts| serde_json::from_value(counts).ok()).unwrap_or_default(),
             q: answer.get("q").and_then(Value::as_str).map(str::to_owned),
+            more: answer.get("more").cloned().and_then(|more| serde_json::from_value(more).ok()).unwrap_or_default(),
         })
     }
 
@@ -808,11 +836,19 @@ mod tests {
 
     #[test]
     fn a_view_is_narrowed_by_what_the_route_says() {
-        assert_eq!(Narrow::default().route(), "kuvo/work-queue?owner=all&counts=1");
+        assert_eq!(Narrow::default().route(), "kuvo/work-queue?owner=all&counts=1&rows=100");
         // The box asked is the empty key among computers: said, where another is beside it.
-        let by = Narrow { q: "sign up".into(), computers: vec![String::new(), "key_1".into()], sources: vec!["github-pr".into()], owners: vec![], labels: vec!["lbl_a".into(), "lbl_b".into()] };
-        assert_eq!(by.route(), "kuvo/work-queue?owner=all&counts=1&q=sign%20up&computers=,key_1&sources=github-pr&labels=lbl_a,lbl_b");
+        let mut by = Narrow { q: "sign up".into(), computers: vec![String::new(), "key_1".into()], sources: vec!["github-pr".into()], owners: vec![], labels: vec!["lbl_a".into(), "lbl_b".into()], ..Narrow::default() };
+        assert_eq!(by.route(), "kuvo/work-queue?owner=all&counts=1&rows=100&q=sign%20up&computers=,key_1&sources=github-pr&labels=lbl_a,lbl_b");
         assert!(Narrow::default().is_empty() && !by.is_empty());
+        // Scrolled down Done and Deleted: the same view, further down those.
+        let first = by.route();
+        by.more.insert("done".into(), 300);
+        by.more.insert("removed".into(), 200);
+        assert_eq!(by.route(), format!("{first}&more=done:300,removed:200"));
+        assert_eq!(by.first_page(), first);
+        let scrolled = Narrow { more: [("done".to_owned(), 200)].into(), ..Narrow::default() };
+        assert!(!scrolled.is_empty() && !scrolled.filters());
     }
 
     #[test]

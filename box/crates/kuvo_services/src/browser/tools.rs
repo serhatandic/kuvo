@@ -79,6 +79,17 @@ impl ToolServer {
         body: Option<Value>,
         cancel: CancellationToken,
     ) -> Option<(u16, Value)> {
+        self.route_scoped(method, path, body, cancel, http::Extensions::new())
+            .await
+    }
+    async fn route_scoped(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        cancel: CancellationToken,
+        extensions: http::Extensions,
+    ) -> Option<(u16, Value)> {
         let dispatcher = self.dispatcher.get()?.upgrade()?;
         let request = DispatchRequest {
             method,
@@ -90,7 +101,7 @@ impl ToolServer {
                 internal: true,
             }),
         };
-        let answer = dispatcher.dispatch(request, cancel).await;
+        let answer = dispatcher.dispatch_scoped(request, cancel, extensions).await;
         let status = answer.status.as_u16();
         let body = answer.body.collect().await.ok()?.to_bytes();
         Some((status, serde_json::from_slice(&body).ok()?))
@@ -108,9 +119,8 @@ impl ToolServer {
         )
     }
     async fn tool_list(&self, cancel: CancellationToken) -> (Vec<Value>, String) {
-        let ((vault, _), (sandbox, _), (queue, queue_note)) = tokio::join!(
+        let ((vault, _), (queue, queue_note)) = tokio::join!(
             self.list("kuvo/vault/tools", cancel.clone()),
-            self.list("kuvo/sandbox/tools", cancel.clone()),
             self.list("kuvo/work-queue/tools", cancel)
         );
         let mut tools = self.definitions.tools.clone();
@@ -127,13 +137,13 @@ impl ToolServer {
         }
         note.push_str(&queue_note);
         tools.extend(vault);
-        tools.extend(sandbox);
         tools.extend(queue);
         (tools, note)
     }
     async fn call(
         &self,
         session: Option<&str>,
+        session_bound: bool,
         params: &Value,
         cancel: CancellationToken,
     ) -> Value {
@@ -142,11 +152,6 @@ impl ToolServer {
             (
                 "kuvo/vault/tools",
                 "This machine's vault can't be reached now. Try again in a moment.",
-            )
-        } else if name.starts_with("sandbox_") {
-            (
-                "kuvo/sandbox/tools",
-                "Kuvo on this machine can't be reached now. Try again in a moment.",
             )
         } else if name.starts_with("queue_") {
             (
@@ -163,7 +168,17 @@ impl ToolServer {
         };
         let operation = params["_meta"]["kuvo.operation"].as_str();
         let body = json!({"name":name,"arguments":params["arguments"].as_object().cloned().unwrap_or_default(),"session":session,"operation":operation});
-        match self.route(Method::POST, route, Some(body), cancel).await {
+        let mut extensions = http::Extensions::new();
+        if name.starts_with("queue_") && let Some(session) = session {
+            extensions.insert(kuvo_engine::QueueToolOrigin {
+                session: session.into(),
+                session_bound,
+            });
+        }
+        match self
+            .route_scoped(Method::POST, route, Some(body), cancel, extensions)
+            .await
+        {
             Some((200, answer)) if answer["text"].is_string() => {
                 let mut words = answer["text"].as_str().unwrap_or_default().to_owned();
                 if name == "send_message"
@@ -301,6 +316,7 @@ impl NativeTools for ToolServer {
     fn request<'a>(
         &'a self,
         session: Option<&'a str>,
+        session_bound: bool,
         message: Value,
         cancel: CancellationToken,
     ) -> Pin<Box<dyn Future<Output = Value> + Send + 'a>> {
@@ -322,7 +338,7 @@ impl NativeTools for ToolServer {
                 }
                 "ping" => json!({}),
                 "tools/list" => json!({"tools":self.tool_list(cancel).await.0}),
-                "tools/call" => self.call(session, params, cancel).await,
+                "tools/call" => self.call(session, session_bound, params, cancel).await,
                 method => {
                     return json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":format!("Unknown method {method}")}});
                 }
