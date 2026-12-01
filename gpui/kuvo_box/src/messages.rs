@@ -82,13 +82,12 @@ impl Location {
 }
 
 /// Words sent again in place of one of yours (`BoxClient::edit_resend`): the new message's `id`
-/// (the same one asked again after an answer that was lost, with the same words), its `text`, and
-/// the files the message went with, as its box keeps them.
+/// (the same one asked again after an answer that was lost, with the same words) and its `text`.
+/// Everything else the message went with (its files, comments, the agents it named) its box keeps.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditResend {
     pub id: String,
     pub text: String,
-    pub files: Vec<Value>,
 }
 
 /// When something happened, in ms since 1970.

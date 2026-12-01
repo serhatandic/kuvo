@@ -3408,7 +3408,8 @@ impl StandIn {
                 answer(200, json!({ "data": { "state": "compacting" } }))
             }
             // Your message `messageID` edited, as a box takes it (`agents.edit-resend`): it and all
-            // after it out, the edited words in their place as a new turn. Nothing says so.
+            // after it out, the edited words in their place as a new turn, with the files and parts
+            // it went with. Nothing says so.
             ("POST", ["kuvo", "agents", "api", "session", session, "edit-resend"]) => {
                 if let Some(words) = state.edits_refused.clone() {
                     return answer(409, json!({ "message": words }));
@@ -3426,11 +3427,13 @@ impl StandIn {
                     return answer(404, json!({ "message": "That message isn’t in the conversation any more." }));
                 };
                 let now = state.made.unwrap_or_else(now_ms);
+                let original = state.messages[&session][at].clone();
                 let mut row = json!({ "type": "user", "id": id, "time": { "created": now }, "text": text, "canEdit": true });
                 for field in ["files", "metadata"] {
-                    if !body[field].is_null() {
-                        row[field] = body[field].clone();
-                    }
+                    row[field] = if body[field].is_null() { original[field].clone() } else { body[field].clone() };
+                }
+                if body["metadata"].is_null() && row["metadata"]["kuvo"]["parts"].is_object() {
+                    row["metadata"]["kuvo"]["parts"]["words"] = json!(text);
                 }
                 let messages = state.messages.entry(session.clone()).or_default();
                 messages.truncate(at);
