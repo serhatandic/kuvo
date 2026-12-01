@@ -625,6 +625,11 @@ async fn create_as(
     }
     let mut answer =
         json!({ "session": id, "title": title, "folder": folder, "project": project_title });
+    if local.is_some() || remote.is_some() {
+        // The tool's reply wording follows its request, but the step names the actual session.
+        answer["startedTitle"] = json!(made["title"].as_str().filter(|title| !title.is_empty())
+            .or(title).unwrap_or("New Session"));
+    }
     if applied < requested.unwrap_or(wanted) {
         answer["got"] = json!(applied);
         // (Less than its lead's because of this computer: why, for a lead on another.)

@@ -873,6 +873,7 @@ impl Network {
                         from: work.chat.clone(),
                         text: work.text,
                         card: None,
+                        group: None,
                     };
                     network.0.voices.tell(&work.bot, &prompt, told).await?;
                     kept.sent = Some(true);
@@ -1442,8 +1443,11 @@ impl Network {
                 from: turn.chat.name.clone(),
                 text: super::rules::told(&turn.bot, &turn.chat, &text),
                 card: Some(card),
+                group: Some(turn.chat.id.clone()),
             };
             voices.tell(&turn.bot, &prompt, told).await?;
+        } else {
+            voices.grouped(&turn.bot, &prompt, &turn.chat.id).await;
         }
         let events = self.clone();
         let id = turn.id.clone();
@@ -1492,6 +1496,9 @@ impl Network {
                 }
             }
         };
+        if resume.is_some() {
+            voices.grouped(&turn.bot, &prompt, &turn.chat.id).await;
+        }
         said
     }
     fn take_stop(&self, host: ComputerKey, id: &str) {
