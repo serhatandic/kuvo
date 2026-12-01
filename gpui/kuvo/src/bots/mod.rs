@@ -1629,7 +1629,6 @@ fn edit_problem(error: &kuvo_box::Error, problem: &str, retry: &str) -> String {
         kuvo_box::Error::Refused(refusal) if refusal.message == "It’s moving to another computer. Try again once it’s there." => {
             refusal.message.clone()
         }
-        kuvo_box::Error::Refused(refusal) if refusal.older_box => format!("{problem} Update Kuvo and try again."),
         kuvo_box::Error::NeedsUpdating { .. } => format!("{problem} Update Kuvo and try again."),
         kuvo_box::Error::NotRunning(_) | kuvo_box::Error::Unreachable(_) => {
             format!("{problem} Check that the computer is online, then try again.")

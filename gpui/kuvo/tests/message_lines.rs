@@ -58,6 +58,13 @@ fn stage() -> StandIn {
     // A session's news, a question still waiting, and a wake-up.
     add(news("u_done", t(12.0), "ses_signup", "Profile form fix", "finished", "The profile form keeps what was typed."));
     add(news("u_ask", t(8.0), "ses_cms", "CMS move", "asks", "Run the migration on staging now, or wait?"));
+    // Its answer to another session's question: the session as its box names it on the step.
+    add(json!({ "type": "assistant", "id": "a_answer", "time": { "created": t(7.0), "completed": t(6.5) }, "agent": "build", "finish": "stop", "content": [
+        { "type": "tool", "id": "c_answer", "name": "kuvo-browser_answer_ask", "title": "Answered a session",
+            "answeredSession": { "session": "ses_copy", "title": "Pricing copy", "computer": { "id": "here", "name": "Studio" } },
+            "state": { "status": "completed", "input": { "session": "Pricing copy", "ask": "ask_1", "answer": "Keep the yearly price first.", "reason": "As the brief says." },
+            "content": [{ "type": "text", "text": "Answered." }] } }
+    ] }));
     add(json!({ "type": "user", "id": "u_wake", "time": { "created": t(5.0) }, "text": "[Wake-up] Check the chat.",
         "metadata": { "kuvo": { "wake": { "summary": "Check the chat", "note": "Check the chat: if the go came, start step 1." } } } }));
     add(json!({ "type": "assistant", "id": "a_last", "time": { "created": t(4.5), "completed": t(4.0) }, "agent": "build", "finish": "stop", "content": [
@@ -66,9 +73,19 @@ fn stage() -> StandIn {
     stand_in
 }
 
-/// What its Activity says of its sessions: `asking`, those that wait on it.
-fn activity(stand_in: &StandIn, asking: &[&str]) {
-    let sessions: Vec<Value> = asking.iter().map(|session| json!({ "session": session, "title": "CMS move", "state": "asking" })).collect();
+/// What its Activity says of its sessions: `asking`, those that wait on it, each with the message
+/// that tells of its question where its box names it.
+fn activity(stand_in: &StandIn, asking: &[(&str, Option<&str>)]) {
+    let sessions: Vec<Value> = asking
+        .iter()
+        .map(|(session, message)| {
+            let mut row = json!({ "session": session, "title": "CMS move", "state": "asking" });
+            if let Some(message) = message {
+                row["asking"] = json!({ "messageID": message });
+            }
+            row
+        })
+        .collect();
     stand_in.set_background("ses_dark", json!({ "activity": { "working": 0, "asking": sessions.len(), "sessions": sessions } }), &[]);
 }
 
@@ -118,7 +135,7 @@ fn opened(cx: &mut VisualTestContext, letter: &str) -> bool {
     bounds(cx, &format!("letter-{letter}-said")).is_some() && bounds(cx, &format!("letter-{letter}-preview")).is_none()
 }
 
-const EVERY: [&str; 9] = [
+const EVERY: [&str; 10] = [
     "u_group-0",   // a group's lines
     "a_post-0",    // the answer posted to it
     "u_mail-0",    // from a session
@@ -127,6 +144,7 @@ const EVERY: [&str; 9] = [
     "a_out#1-0",   // a session started with a task
     "u_done-0",    // a session's news
     "u_ask-0",     // a session's question
+    "a_answer-0",  // its answer to another session's question
     "u_wake-0",    // a wake-up
 ];
 
@@ -193,7 +211,7 @@ fn a_click_opens_a_message_whole_and_another_collapses_it_again(cx: &mut TestApp
 #[gpui::test]
 fn a_question_still_waiting_stays_open_and_collapses_once_answered(cx: &mut TestAppContext) {
     let stand_in = stage();
-    activity(&stand_in, &["ses_cms"]);
+    activity(&stand_in, &[("ses_cms", Some("u_ask"))]);
     let (workspace, cx) = open(cx, stand_in.clone());
     hear_activity(&workspace, cx);
     assert!(opened(cx, "u_ask-0"), "the session still waits on it");
@@ -212,6 +230,54 @@ fn a_question_still_waiting_stays_open_and_collapses_once_answered(cx: &mut Test
     // It opens again only by a click, as any other.
     click(cx, "letter-u_ask-0-line");
     assert!(opened(cx, "u_ask-0"));
+}
+
+/// The question its box names is the one kept open: never an earlier one of the same session, and
+/// none it hasn't named yet.
+#[gpui::test]
+fn the_question_its_box_names_stays_open_and_a_second_opens_in_its_place(cx: &mut TestAppContext) {
+    let stand_in = stage();
+    // The session asked before, and that one was answered; its new question isn't here yet.
+    stand_in.add_message("ses_dark", news("u_ask_new", NOW - 3.0 * 60_000.0, "ses_cms", "CMS move", "asks", "Staging is migrated. Production now?"));
+    activity(&stand_in, &[("ses_cms", Some("u_ask"))]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    hear_activity(&workspace, cx);
+    assert!(opened(cx, "u_ask-0"), "the one its box names");
+    assert!(collapsed(cx, "u_ask_new-0"), "not the latest of that session: its box didn't name it");
+    // Answered, and asking again before its box names the new one: nothing is guessed open.
+    activity(&stand_in, &[("ses_cms", None)]);
+    hear_activity(&workspace, cx);
+    assert!(collapsed(cx, "u_ask-0"), "answered: it collapses");
+    assert!(collapsed(cx, "u_ask_new-0"), "not named yet: no guess");
+    // Its box names the second question: it opens, the first stays collapsed.
+    activity(&stand_in, &[("ses_cms", Some("u_ask_new"))]);
+    hear_activity(&workspace, cx);
+    assert!(opened(cx, "u_ask_new-0"));
+    assert!(collapsed(cx, "u_ask-0"));
+    // Named while its message is still on the way: it opens once the message is here.
+    activity(&stand_in, &[("ses_cms", Some("u_ask_late"))]);
+    hear_activity(&workspace, cx);
+    assert!(collapsed(cx, "u_ask_new-0"));
+    stand_in.add_message("ses_dark", news("u_ask_late", NOW - 60_000.0, "ses_cms", "CMS move", "asks", "Production is migrated. Close the ticket?"));
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_dark", window, cx));
+    cx.run_until_parked();
+    hear_activity(&workspace, cx);
+    assert!(opened(cx, "u_ask_late-0"), "named, and here now");
+}
+
+/// An answer to another session's question is a "To <its title>" line with the answer, and its ›
+/// opens the session its box named on the step.
+#[gpui::test]
+fn an_answered_question_is_a_to_line_whose_arrow_opens_that_session(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, stage());
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
+    assert!(collapsed(cx, "a_answer-0"));
+    click(cx, "letter-a_answer-0-line");
+    assert!(opened(cx, "a_answer-0"));
+    let ix = view.read_with(cx, |view, _| view.entries().iter().position(|entry| entry.key() == "a_answer").unwrap());
+    assert_eq!(view.read_with(cx, |view, _| view.message_text(ix)), "Keep the yearly price first.");
+    click(cx, "open-a_answer-0");
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)).as_deref(), Some("ses_copy"));
 }
 
 #[gpui::test]
