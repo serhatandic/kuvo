@@ -43,8 +43,14 @@ impl RouteSpec for Events {
 impl JsonStatus<200> for Events {
     type Body = Value;
 }
-pub fn register_refresh<F, Fut>(routes: &mut Registry, service: Service, read: F)
-where
+pub fn register_refresh<F, Fut, V, Checked>(
+    routes: &mut Registry,
+    service: Service,
+    read: F,
+    verify: V,
+) where
+    V: Fn() -> Checked + Send + Sync + 'static,
+    Checked: std::future::Future<Output = ()> + Send + 'static,
     F: Fn(Option<String>, bool) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = bool> + Send + 'static,
 {
@@ -191,24 +197,31 @@ where
     let manual = service.clone();
     routes.register::<Refresh, _, _>(Access::Any, move |_| {
         let (service, read) = (manual.clone(), reader.clone());
+        let verify = verify();
         async move {
             use std::sync::atomic::Ordering::Relaxed;
+            verify.await;
+            let sign_ins = sign_ins(&service);
             let round = service.explicit_round.load(Relaxed);
-            if !start_read(&service, read.clone(), true, true, None, true) && round % 2 == 0 {
+            if !start_read(&service, read.clone(), true, true, None, true)
+                && (round % 2 == 0 || !sampled(&service, &sign_ins))
+            {
                 // A passive or peer-selected read is not a full manual round.
                 // Honor the press after it, unless another client round did.
-                if let Ok(guard) = tokio::time::timeout(
-                    std::time::Duration::from_secs(2),
-                    service.refreshing.lock(),
-                )
-                .await
-                {
-                    let already_read = service.explicit_round.load(Relaxed) != round;
-                    drop(guard);
-                    if !already_read {
-                        start_read(&service, read, true, true, None, true);
+                // Keep this request even if the current read takes longer than
+                // the HTTP reply budget. Another full round can satisfy it.
+                let queued = tokio::spawn({
+                    let service = service.clone();
+                    async move {
+                        let guard = service.refreshing.clone().lock_owned().await;
+                        if service.explicit_round.load(Relaxed) == round
+                            || !sampled(&service, &sign_ins)
+                        {
+                            launch_read(&service, read, true, true, None, true, guard);
+                        }
                     }
-                }
+                });
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), queued).await;
             }
             let _ =
                 tokio::time::timeout(std::time::Duration::from_secs(2), service.refreshing.lock())
@@ -248,7 +261,10 @@ where
 /// Reads this computer's sign-ins another computer asked to refresh (the circle it shows is
 /// held here). A listener that fell behind lost which ones were asked, so it reads them all
 /// rather than stopping: a stopped listener would leave those circles unrefreshed for good.
-pub(super) fn follow_local_refreshes<F, Fut>(service: Service, read: Arc<F>) -> tokio::task::JoinHandle<()>
+pub(super) fn follow_local_refreshes<F, Fut>(
+    service: Service,
+    read: Arc<F>,
+) -> tokio::task::JoinHandle<()>
 where
     F: Fn(Option<String>, bool) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = bool> + Send + 'static,
@@ -257,14 +273,31 @@ where
     let mut requests = service.local_refresh.subscribe();
     tokio::spawn(async move {
         loop {
-            let asked = match requests.recv().await {
-                Ok(ids) => Some(ids),
+            let mut asked = match requests.recv().await {
+                Ok(ids) => Some(ids.into_iter().collect::<BTreeSet<_>>()),
                 Err(RecvError::Lagged(_)) => None,
                 Err(RecvError::Closed) => return,
             };
-            let mut local = {
+            // A peer request is demand, not a periodic tick. Wait for a
+            // running reader rather than losing the request at its lock.
+            let guard = service.refreshing.clone().lock_owned().await;
+            // All requests received during the preceding read can share this
+            // round. A lagged queue means we must read every local sign-in.
+            loop {
+                use tokio::sync::broadcast::error::TryRecvError;
+                match requests.try_recv() {
+                    Ok(ids) => {
+                        if let Some(asked) = &mut asked {
+                            asked.extend(ids);
+                        }
+                    }
+                    Err(TryRecvError::Lagged(_)) => asked = None,
+                    Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                }
+            }
+            let provider = {
                 let state = service.state.lock().expect("limits lock");
-                state
+                let mut local = state
                     .entries
                     .values()
                     .filter(|entry| {
@@ -273,13 +306,14 @@ where
                             .is_none_or(|ids| ids.contains(&entry.account.row(&service.key)))
                     })
                     .map(|entry| entry.account.provider.clone())
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>();
+                // The sending computer may still know the old account ID
+                // of a replaced sign-in. Read current sign-ins if any target
+                // is no longer here, instead of losing that request.
+                (local.len() == 1 && asked.as_ref().is_some_and(|ids| ids.len() == 1))
+                    .then(|| local.remove(0))
             };
-            if local.is_empty() {
-                continue;
-            }
-            let provider = (local.len() == 1).then(|| local.remove(0));
-            start_read(&service, read.clone(), true, true, provider, false);
+            launch_read(&service, read.clone(), true, true, provider, false, guard);
         }
     })
 }
@@ -301,41 +335,73 @@ where
         return false;
     }
     if let Ok(guard) = service.refreshing.clone().try_lock_owned() {
-        service.last_refresh.store(at, Relaxed);
-        if explicit && fanout {
-            service.explicit_round.fetch_add(1, Relaxed);
-        }
-        let service = service.clone();
-        tokio::spawn(async move {
-            let before = explicit.then(|| service.checked_times());
-            let transport_failed = read(provider, explicit).await;
-            if let Some(before) = before {
-                let failed = service.round_failed(&before, transport_failed);
-                service.refresh_failed.store(failed, Relaxed);
-                if !failed {
-                    service.refresh_completed.store(now(), Relaxed);
-                }
-                if fanout {
-                    service.explicit_round.fetch_add(1, Relaxed);
-                }
-            }
-            drop(guard);
-            // Only the initiating client round asks peers, after local sign-ins
-            // and their readings are known. A peer asked to read never fans out.
-            if fanout || !manual {
-                let _ = service.remote_refresh.send(fanout);
-            }
-            let _ = tokio::task::spawn_blocking({
-                let service = service.clone();
-                move || service.answer(now())
-            })
-            .await;
-            service.changes.send_modify(|n| *n = n.wrapping_add(1));
-        });
+        launch_read(service, read, manual, explicit, provider, fanout, guard);
         true
     } else {
         false
     }
+}
+
+fn sign_ins(service: &Service) -> BTreeMap<String, String> {
+    service
+        .state
+        .lock()
+        .expect("limits lock")
+        .entries
+        .iter()
+        .map(|(provider, entry)| (provider.clone(), entry.account.sign_in.clone()))
+        .collect()
+}
+
+fn sampled(service: &Service, sign_ins: &BTreeMap<String, String>) -> bool {
+    *service.explicit_sign_ins.lock().expect("manual sign-ins") == *sign_ins
+}
+
+fn launch_read<F, Fut>(
+    service: &Service,
+    read: Arc<F>,
+    manual: bool,
+    explicit: bool,
+    provider: Option<String>,
+    fanout: bool,
+    guard: tokio::sync::OwnedMutexGuard<()>,
+) where
+    F: Fn(Option<String>, bool) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = bool> + Send + 'static,
+{
+    use std::sync::atomic::Ordering::Relaxed;
+    service.last_refresh.store(now(), Relaxed);
+    if explicit && fanout {
+        *service.explicit_sign_ins.lock().expect("manual sign-ins") = sign_ins(service);
+        service.explicit_round.fetch_add(1, Relaxed);
+    }
+    let service = service.clone();
+    tokio::spawn(async move {
+        let before = explicit.then(|| service.checked_times());
+        let transport_failed = read(provider, explicit).await;
+        if let Some(before) = before {
+            let failed = service.round_failed(&before, transport_failed);
+            service.refresh_failed.store(failed, Relaxed);
+            if !failed {
+                service.refresh_completed.store(now(), Relaxed);
+            }
+            if fanout {
+                service.explicit_round.fetch_add(1, Relaxed);
+            }
+        }
+        drop(guard);
+        // Only the initiating client round asks peers, after local sign-ins
+        // and their readings are known. A peer asked to read never fans out.
+        if fanout || !manual {
+            let _ = service.remote_refresh.send(fanout);
+        }
+        let _ = tokio::task::spawn_blocking({
+            let service = service.clone();
+            move || service.answer(now())
+        })
+        .await;
+        service.changes.send_modify(|n| *n = n.wrapping_add(1));
+    });
 }
 
 pub fn register<F, Fut>(routes: &mut Registry, service: Service, verify: F)

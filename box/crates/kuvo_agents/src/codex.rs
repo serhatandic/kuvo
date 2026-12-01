@@ -213,49 +213,76 @@ impl Agent for Codex {
         explicit: bool,
     ) -> AdapterCall<'_, Option<crate::session::DirectPlanReading>> {
         Box::pin(async move {
-            let Some((_, identity)) = self.shared.program.plan_proof().await else {
-                return Ok(None);
-            };
-            let answer: io::Result<Option<Value>> = async {
-                let _used = self.shared.using();
-                let server = if explicit {
-                    self.shared.server().await?
-                } else if let Some(server) = self.shared.current().await {
-                    server
-                } else {
+            let mut accepted = None;
+            // A switch may race the first ask, or the maker may tell us an
+            // app-server kept a different account. Reconcile once in this
+            // demand round rather than waiting for the next manual refresh.
+            for _ in 0..if explicit { 2 } else { 1 } {
+                let Some((_, identity)) = self.shared.program.plan_proof().await else {
                     return Ok(None);
                 };
-                if server
-                    .signed_in_as
-                    .lock()
-                    .ok()
-                    .and_then(|id| id.clone())
-                    .as_deref()
-                    != Some(identity.as_str())
-                {
-                    return Ok(None);
+                let answer: io::Result<Option<Value>> = async {
+                    let _used = self.shared.using();
+                    let server = if explicit {
+                        self.shared.server().await?
+                    } else if let Some(server) = self.shared.current().await {
+                        server
+                    } else {
+                        return Ok(None);
+                    };
+                    if server
+                        .signed_in_as
+                        .lock()
+                        .ok()
+                        .and_then(|id| id.clone())
+                        .as_deref()
+                        != Some(identity.as_str())
+                    {
+                        return Ok(None);
+                    }
+                    let value = server
+                        .rpc
+                        .request(
+                            "account/rateLimits/read",
+                            Some(serde_json::json!({})),
+                            Some(Duration::from_secs(20)),
+                        )
+                        .await
+                        .map_err(io::Error::other)?;
+                    // The maker may include the workspace that owns the reading.
+                    // Never attach a snapshot explicitly belonging to another one,
+                    // even if an app-server was changing its own sign-in.
+                    let expected = identity
+                        .strip_prefix("chatgpt:")
+                        .and_then(|id| id.split('/').next());
+                    if value["accountId"]
+                        .as_str()
+                        .is_some_and(|id| expected != Some(id.to_ascii_lowercase().as_str()))
+                    {
+                        self.shared.retire_reader(&server, &identity).await;
+                        return Ok(None);
+                    }
+                    if server::lock(&server.signed_in_as).as_deref() != Some(identity.as_str()) {
+                        return Ok(None);
+                    }
+                    Ok(Some(value))
                 }
-                server
-                    .rpc
-                    .request(
-                        "account/rateLimits/read",
-                        Some(serde_json::json!({})),
-                        Some(Duration::from_secs(20)),
-                    )
-                    .await
-                    .map(Some)
-                    .map_err(io::Error::other)
+                .await;
+                if matches!(&answer, Ok(None)) {
+                    continue;
+                }
+                let Some((mark, current)) = self.shared.program.plan_proof().await else {
+                    return Ok(None);
+                };
+                if current != identity {
+                    continue;
+                }
+                accepted = Some((mark, answer));
+                break;
             }
-            .await;
-            if matches!(&answer, Ok(None)) {
-                return Ok(None);
-            }
-            let Some((mark, current)) = self.shared.program.plan_proof().await else {
+            let Some((mark, answer)) = accepted else {
                 return Ok(None);
             };
-            if current != identity {
-                return Ok(None);
-            }
             let value = match answer {
                 Ok(Some(value)) => value,
                 Ok(None) => return Ok(None),
