@@ -1,5 +1,6 @@
 //! Most saved headers already have an activity stamp. For older ones, read only the
-//! last real transcript row (preferences aren't conversation activity). Do not migrate on read.
+//! last real transcript row (preferences aren't conversation activity). Do not migrate on read
+//! here (a page read takes an older array transcript into its database: `message_page`).
 use super::{SessionHeader, TRANSCRIPT};
 use rusqlite::OptionalExtension;
 use serde::Deserialize;
