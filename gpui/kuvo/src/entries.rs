@@ -16,6 +16,7 @@ use gpui::{
 };
 use kuvo_box::messages::{Content, Message, News, Step};
 use kuvo_box::{Conversation, Parts, pictures};
+use kuvo_box::parts::Pasted;
 use kuvo_box::pictures::Picture;
 
 use crate::pictures::Looks;
@@ -23,7 +24,7 @@ use crate::queue::chat_references::Items;
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, Notice, StyledType, TextRow, Tone, TypeSize,
     markdown::{self, Markdown, Selectable},
-    output::{DiffView, OutputWell, diff_units, parse_patch, well_units},
+    output::{self, DiffView, OutputWell, diff_units, parse_patch, well_units},
     selection::{Lead, SelectableText, SelectionState, Unit},
     small::{Chip, ChipTone, spinner},
     theme::{radius, space},
@@ -59,7 +60,7 @@ pub enum Entry {
     /// its box took it while the agent works, and it's read at the agent's next step.
     /// `files`: the names of those that aren't pictures; `pictures`: those that are, read from here.
     /// `editing`: the composer holds it to change in place (`queue.edit`).
-    Outgoing { id: String, words: String, files: Vec<String>, pictures: Vec<Picture>, failed: Option<String>, interruption: Option<String>, waits: bool, held: bool, editing: bool },
+    Outgoing { id: String, words: String, pasted: Vec<Pasted>, files: Vec<String>, pictures: Vec<Picture>, failed: Option<String>, interruption: Option<String>, waits: bool, held: bool, editing: bool },
 }
 
 impl Entry {
@@ -116,7 +117,8 @@ impl Entry {
         let waits = waits && outgoing.failed.is_none();
         let interruption = outgoing.interruption().map(str::to_owned);
         let revision = if outgoing.failed.is_some() { u64::MAX - 1 } else if waits { u64::MAX - 2 } else if interruption.is_some() { u64::MAX - 3 } else { u64::MAX };
-        (Entry::Outgoing { id: outgoing.id.clone(), words: outgoing.words.clone(), files, pictures: shown, failed: outgoing.failed.clone(), interruption, waits, held: outgoing.held && outgoing.failed.is_none(), editing: false }, revision)
+        let pasted = outgoing.pasted();
+        (Entry::Outgoing { id: outgoing.id.clone(), words: outgoing.words.clone(), pasted, files, pictures: shown, failed: outgoing.failed.clone(), interruption, waits, held: outgoing.held && outgoing.failed.is_none(), editing: false }, revision)
     }
 }
 
@@ -276,13 +278,15 @@ pub enum Fold {
     Whole(String, usize, usize),
     Group(String),
     Card(String, usize),
+    /// Your message's words shown whole: what was pasted in them (its part), or long words without.
+    Said(String, usize),
 }
 
 impl Fold {
     /// The step (or row, or message) it's in, whose row is drawn again as it changes.
     pub fn step(&self) -> &str {
         match self {
-            Fold::Thinking(step, _) | Fold::Step(step, _) | Fold::Whole(step, _, _) | Fold::Card(step, _) => step,
+            Fold::Thinking(step, _) | Fold::Step(step, _) | Fold::Whole(step, _, _) | Fold::Card(step, _) | Fold::Said(step, _) => step,
             Fold::Group(row) => row,
         }
     }
@@ -326,11 +330,12 @@ pub fn render(
     let actions = actions.map(|actions| (actions_row(entry.key(), matches!(entry, Entry::Message(_)), &actions, cx), actions.shown));
     let body: AnyElement = match entry {
         Entry::Earlier => own,
-        Entry::Outgoing { words, files, pictures, failed, interruption, waits, held, editing, .. } => {
+        Entry::Outgoing { words, pasted, files, pictures, failed, interruption, waits, held, editing, .. } => {
             let sel = Selectable::new(selection.clone(), SharedString::from(entry.key().to_owned()), &[]);
             let shown = (!pictures.is_empty()).then(|| yours_pictures(pictures, looks, cx));
             let state = Waiting { failed: failed.as_deref(), interruption: interruption.as_deref(), waits: *waits, held: *held, editing: *editing };
-            outgoing(ix, words, files, shown, state, sel, own, cx)
+            let parts = Parts { pasted: pasted.clone(), ..Parts::words(words.clone()) };
+            outgoing(ix, entry.key(), &parts, files, shown, state, (open, toggle), sel, own, cx)
         }
         Entry::Message(message) => match &**message {
             Message::User(user) if user.is_letter() => {
@@ -379,7 +384,7 @@ pub fn message_body(
         // The pictures it carried, as thumbnails on it, over its words (as 0.7 put them).
         Message::User(user) => {
             let shown: Vec<Picture> = looks.shown.iter().filter(|picture| picture.id.starts_with(&format!("{}#", user.id)) || picture.id.starts_with(&format!("{}@", user.id))).cloned().collect();
-            let words = user_message(ix, &user.parts(), sel(&[]), looks, cx);
+            let words = user_message(ix, key, &user.parts(), open, toggle, sel(&[]), looks, cx);
             if shown.is_empty() {
                 words
             } else {
@@ -579,7 +584,7 @@ pub fn units(entry: &Entry, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<
             .flat_map(|(n, letter)| markdown::units(&labeled(items, &letter.said, true), &[n as u32]))
             .collect(),
         // (As the box's copy will be: what you wrote.)
-        Entry::Outgoing { words, .. } => words_units(words),
+        Entry::Outgoing { words, pasted, .. } => said_units(words, pasted, None),
         _ => Vec::new(),
     }
 }
@@ -588,7 +593,8 @@ pub fn units(entry: &Entry, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<
 pub fn message_units(message: &Message, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<Unit> {
     match message {
         Message::User(user) => {
-            words_units(&labeled(items, &user.parts().words, false))
+            let parts = user.parts();
+            said_units(&parts.words, &parts.pasted, items)
         }
         Message::Shell(run) => run.output.as_ref().map(|output| well_units(&output.output, Some(&run.command), open.contains(&Fold::Whole(run.id.clone(), 0, 0)), &[0])).unwrap_or_default(),
         Message::Assistant(step) => {
@@ -655,10 +661,10 @@ struct Waiting<'a> {
 /// nothing more while it's on its way, "Reaches it after this step" until the agent has it,
 /// "Editing…" while the composer changes it, or why its box won't take it with `actions` (Edit,
 /// Remove) beside it.
-fn outgoing(ix: usize, words: &str, files: &[String], shown: Option<AnyElement>, state: Waiting, sel: Selectable, actions: AnyElement, cx: &App) -> AnyElement {
+#[allow(clippy::too_many_arguments)]
+fn outgoing(ix: usize, key: &str, parts: &Parts, files: &[String], shown: Option<AnyElement>, state: Waiting, (open, toggle): (&HashSet<Fold>, impl Fn(Fold, &mut App) + Clone + 'static), sel: Selectable, actions: AnyElement, cx: &App) -> AnyElement {
     let Waiting { failed, interruption, waits, held, editing } = state;
     let c = &cx.theme().colors;
-    let parts = Parts::words(words.to_owned());
     let names = files.iter().enumerate().map(|(n, name)| Chip::new(("sending-file", ix * 1000 + n), name.clone()).icon(IconName::File).into_any_element());
     let sending = failed.is_none() && interruption.is_none() && !waits && !editing;
     let status = match (failed, interruption) {
@@ -704,42 +710,80 @@ fn outgoing(ix: usize, words: &str, files: &[String], shown: Option<AnyElement>,
         .children(shown)
         // The bubble across the row's width, as a sent one's is: its width (and where its words
         // wrap) the same Sending as Sent, its state on its own line under it.
-        .child(div().w_full().child(user_message(ix, &parts, sel, &Looks::none(), cx)))
+        .child(div().w_full().child(user_message(ix, key, parts, open, toggle, sel, &Looks::none(), cx)))
         .when(!files.is_empty(), |d| d.child(div().flex().flex_wrap().justify_end().gap(space::S1).children(names)))
         .children(status)
         .into_any_element()
 }
 
-/// A part of a message's words as it shows them: what it quotes, if anything, and the words under
-/// it with their unit's place among the message's selectable text (none when it has no words).
-struct Piece {
-    quote: Option<String>,
-    text: String,
-    unit: Option<u32>,
+/// A part of a message's words as it shows them, in the order written.
+enum Said {
+    /// What it replies to (not selectable).
+    Quote(String),
+    /// Words written, its unit's place among the message's selectable text.
+    Words { text: String, unit: u32 },
+    /// What was pasted (`parts.pasted`, its `part`th): its lines as laid out (the first
+    /// [`output::MOST`], each cut to [`output::LINE_MOST`] characters), and how many it has.
+    Pasted { text: String, lines: usize, unit: u32, part: usize },
 }
 
-/// A message's words as it shows them, in the order written: each quote it replies to, with the
-/// words that answer it under it (KuvoClient's `Quoting.segments`, as the phone draws them).
-fn pieces(words: &str) -> Vec<Piece> {
+/// A message's words as it shows them: what was written, each quote it replies to with the words
+/// that answer it under it (KuvoClient's `Quoting.segments`, as the phone drew them), and each part
+/// that was pasted apart, in order. `label` writes the Work Queue items it names as their labels.
+fn said(words: &str, pasted: &[Pasted], label: &dyn Fn(&str) -> String) -> Vec<Said> {
     let mut units = 0u32;
-    kuvo_box::quoting::segments(words)
+    let mut unit = || {
+        units += 1;
+        units - 1
+    };
+    let mut shown = Vec::new();
+    let written = |text: &str, shown: &mut Vec<Said>, unit: &mut dyn FnMut() -> u32| {
+        let text = label(text.trim());
+        for (quote, text) in kuvo_box::quoting::segments(text.trim()) {
+            if let Some(quote) = quote {
+                shown.push(Said::Quote(quote));
+            }
+            if !text.is_empty() {
+                shown.push(Said::Words { text, unit: unit() });
+            }
+        }
+    };
+    let mut after = 0;
+    for (part, each) in kuvo_box::parts::pasted_in(words, pasted.iter().copied()).into_iter().enumerate() {
+        written(&words[after..each.start], &mut shown, &mut unit);
+        let pasted = words[each.range()].trim_matches(['\n', '\r']);
+        let lines: Vec<&str> = pasted.split('\n').collect();
+        let text = lines.iter().take(output::MOST).map(|line| output::capped(line)).collect::<Vec<_>>().join("\n");
+        if !text.trim().is_empty() {
+            shown.push(Said::Pasted { text, lines: lines.len(), unit: unit(), part });
+        }
+        after = each.end;
+    }
+    written(&words[after..], &mut shown, &mut unit);
+    shown
+}
+
+/// The selectable text of a message's words, as [`user_message`] draws them: each part of its own
+/// words and each part pasted, in order, a paragraph apart, folded or not (what it quotes isn't
+/// selectable). Folded, what's hidden is still there to select and copy.
+fn said_units(words: &str, pasted: &[Pasted], items: Option<&Items>) -> Vec<Unit> {
+    said(words, pasted, &|text| labeled(items, text, false).into_owned())
         .into_iter()
-        .filter(|(quote, text)| quote.is_some() || !text.is_empty())
-        .map(|(quote, text)| {
-            let unit = (!text.is_empty()).then(|| {
-                units += 1;
-                units - 1
-            });
-            Piece { quote, text, unit }
+        .filter_map(|said| match said {
+            Said::Words { text, unit } | Said::Pasted { text, unit, .. } => Some(Unit::new(&[unit], text, Lead::Paragraph)),
+            Said::Quote(_) => None,
         })
         .collect()
 }
 
-/// The selectable text of a message's words, as [`user_message`] draws it: each part of its own
-/// words, in order, a paragraph apart (what it quotes isn't selectable).
-fn words_units(words: &str) -> Vec<Unit> {
-    pieces(words.trim()).into_iter().filter_map(|piece| piece.unit.map(|at| Unit::new(&[at], piece.text, Lead::Paragraph))).collect()
+/// Whether a message's words, with nothing pasted in them, are long enough to fold: as long as a
+/// paste that's marked as one (over 14 lines, or 1,500 characters).
+fn words_fold(words: &str) -> bool {
+    kuvo_box::parts::is_long_paste(words.trim())
 }
+
+/// The fold of a message `key` that has nothing pasted (its words folded whole).
+const WHOLE_WORDS: usize = usize::MAX;
 
 /// `text` with the Work Queue items it names as their chips' labels, where they're known
 /// ([`Items::labeled`]).
@@ -763,7 +807,11 @@ fn item_text(text: SelectableText, plain: &str, inline: Option<&markdown::Inline
     text.runs(runs).items(items)
 }
 
-fn user_message(ix: usize, parts: &Parts, sel: Selectable, looks: &Looks, cx: &App) -> AnyElement {
+/// Your message `key`, in your bubble: what went with it above it (who wrote it, the keyword it was
+/// sent with), its words (what was pasted in them in a folded, monospaced box each; long ones
+/// without folded to their first lines, with Show more), and what it names under it.
+#[allow(clippy::too_many_arguments)]
+fn user_message(ix: usize, key: &str, parts: &Parts, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, sel: Selectable, looks: &Looks, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     // What went with it, above it: the keyword it was sent with as typed, who wrote it.
     let mut above: Vec<AnyElement> = Vec::new();
@@ -791,35 +839,74 @@ fn user_message(ix: usize, parts: &Parts, sel: Selectable, looks: &Looks, cx: &A
     for (n, agent) in parts.agents.iter().enumerate() {
         below.push(Chip::new(("named", ix * 1000 + n), format!("&{}", agent.name)).icon(IconName::Bot).into_any_element());
     }
-    // What it replies to, in its bubble, each quote above the words that answer it, in the order
-    // they were written.
+    // Its words, in the order they were written.
     let inline = looks.items.as_ref().map(|items| items.inline());
-    let blocks: Vec<AnyElement> = pieces(labeled(looks.items.as_deref(), &parts.words, false).trim())
+    let shown = said(&parts.words, &parts.pasted, &|text| labeled(looks.items.as_deref(), text, false).into_owned());
+    let has_pasted = shown.iter().any(|said| matches!(said, Said::Pasted { .. }));
+    let ends_in_box = matches!(shown.last(), Some(Said::Pasted { .. }));
+    let blocks: Vec<AnyElement> = shown
         .into_iter()
         .enumerate()
-        .flat_map(|(n, Piece { quote, text, unit })| {
-            let quote = quote.map(|quote| {
-                div()
-                    .debug_selector(move || format!("quoted-{ix}-{n}"))
-                    // (A little apart from the answer before it, so each quote reads with its own, as the phone draws it.)
-                    .when(n > 0, |d| d.mt(space::S1))
-                    .pl(space::S2)
-                    .border_l_2()
-                    .border_color(c.border_strong)
-                    .text_ui(TypeSize::Small)
-                    .text_color(c.text_muted)
-                    .child(quote)
-                    .into_any_element()
-            });
-            let words = unit.map(|at| {
-                div()
-                    .debug_selector(move || format!("said-{ix}-{n}"))
-                    .child(item_text(SelectableText::new(("words", ix * 1000 + at as usize), text.clone()), &text, inline.as_ref(), cx).selectable(Some(sel.unit(&[at]))))
-                    .into_any_element()
-            });
-            quote.into_iter().chain(words)
+        .map(|(n, said)| match said {
+            Said::Quote(quote) => div()
+                .debug_selector(move || format!("quoted-{ix}-{n}"))
+                // (A little apart from the answer before it, so each quote reads with its own, as the phone draws it.)
+                .when(n > 0, |d| d.mt(space::S1))
+                .pl(space::S2)
+                .border_l_2()
+                .border_color(c.border_strong)
+                .text_ui(TypeSize::Small)
+                .text_color(c.text_muted)
+                .child(quote)
+                .into_any_element(),
+            Said::Words { text, unit } => div()
+                .debug_selector(move || format!("said-{ix}-{n}"))
+                .child(item_text(SelectableText::new(("words", ix * 1000 + unit as usize), text.clone()), &text, inline.as_ref(), cx).selectable(Some(sel.unit(&[unit]))))
+                .into_any_element(),
+            Said::Pasted { text, lines, unit, part } => {
+                let fold = Fold::Said(key.to_owned(), part);
+                let whole = open.contains(&fold);
+                let toggle = toggle.clone();
+                pasted_box(ix, part, text, lines, whole, sel.unit(&[unit]), move |cx| toggle(fold.clone(), cx), cx)
+            }
         })
         .collect();
+    // Long, with nothing pasted: folded to its first lines, fading out, with Show more under it.
+    let long = (!has_pasted && words_fold(&parts.words)).then(|| {
+        let fold = Fold::Said(key.to_owned(), WHOLE_WORDS);
+        (open.contains(&fold), fold)
+    });
+    let words = match long {
+        Some((whole, fold)) => {
+            let line = TypeSize::Body.line_height();
+            let toggle = toggle.clone();
+            vec![
+                div()
+                    .debug_selector(move || format!("long-{ix}"))
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .gap(space::S2)
+                    .when(!whole, |d| d.max_h(line * output::FOLDED as f32).overflow_hidden())
+                    .children(blocks)
+                    .when(!whole, |d| {
+                        d.child(div().absolute().left_0().right_0().bottom_0().h(line * 2.).bg(gpui::linear_gradient(180., gpui::linear_color_stop(c.sunken.opacity(0.), 0.), gpui::linear_color_stop(c.sunken, 1.))))
+                    })
+                    .into_any_element(),
+                div()
+                    .id(("long-toggle", ix))
+                    .debug_selector(move || format!("long-{ix}-toggle"))
+                    .text_ui(TypeSize::Small)
+                    .text_color(c.text_muted)
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .on_click(move |_, _, cx| toggle(fold.clone(), cx))
+                    .child(if whole { "Show less" } else { "Show more" })
+                    .into_any_element(),
+            ]
+        }
+        None => blocks,
+    };
     // (The whole column's width, so its bubble is as wide as words need, with pictures over it or not.)
     div()
         .w_full()
@@ -831,17 +918,22 @@ fn user_message(ix: usize, parts: &Parts, sel: Selectable, looks: &Looks, cx: &A
         .child(
             div()
                 .max_w(relative(0.78))
+                // (What was pasted takes the bubble's widest: its lines don't wrap.)
+                .when(has_pasted, |d| d.w(relative(0.78)))
                 .flex()
                 .flex_col()
                 .items_end()
                 .gap(space::S1_5)
                 .children(keyword)
-                .when(!blocks.is_empty(), |d| {
+                .when(!words.is_empty(), |d| {
                     d.child(
                         div()
                             .debug_selector(move || format!("bubble-{ix}"))
+                            .when(has_pasted, |d| d.w_full())
                             .px(space::S4)
                             .py(px(10.))
+                            // (A box at its end sits as far from its edge as from its sides.)
+                            .when(ends_in_box, |d| d.pb(space::S4))
                             .rounded(radius::CARD)
                             .bg(c.sunken)
                             .flex()
@@ -849,11 +941,84 @@ fn user_message(ix: usize, parts: &Parts, sel: Selectable, looks: &Looks, cx: &A
                             .gap(space::S2)
                             .text_ui(TypeSize::Body)
                             .text_color(c.text)
-                            .children(blocks),
+                            .children(words),
                     )
                 }),
         )
         .when(!below.is_empty(), |d| d.child(div().flex().flex_wrap().justify_end().gap(space::S1).children(below)))
+        .into_any_element()
+}
+
+/// What was pasted in a message (its `part`th), in a well of its own in the bubble: monospaced, its
+/// lines unwrapped (they scroll sideways, fading at the edge), folded to its first lines with the
+/// fold's button along its foot, as a command's output is ([`output::fold`]). Folded, the rest is
+/// there, hidden, so selecting all of it and copying takes it.
+#[allow(clippy::too_many_arguments)]
+fn pasted_box(ix: usize, part: usize, text: String, lines: usize, whole: bool, unit: (SelectionState, kuvo_ui::selection::UnitId), toggle: impl Fn(&mut App) + 'static, cx: &App) -> AnyElement {
+    let c = &cx.theme().colors;
+    let (_, label) = output::fold(lines, whole);
+    let folded = label.is_some() && !whole;
+    let line = TypeSize::Small.line_height();
+    let unshown = lines.saturating_sub(output::MOST);
+    let hover = c.hover;
+    let foot = label.map(|label| {
+        div()
+            .id(("pasted-fold", ix * 1000 + part))
+            .debug_selector(move || format!("pasted-{ix}-{part}-fold"))
+            .flex()
+            .items_center()
+            .h(px(26.))
+            .px(space::S3)
+            .border_t_1()
+            .border_color(c.border)
+            .text_ui(TypeSize::Caption)
+            .text_color(c.text_muted)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .on_click(move |_, _, cx| toggle(cx))
+            .child(label)
+    });
+    div()
+        .debug_selector(move || format!("pasted-{ix}-{part}"))
+        .w_full()
+        .flex()
+        .flex_col()
+        .rounded(radius::NAV)
+        .border_1()
+        .border_color(c.border)
+        .bg(c.card)
+        .overflow_hidden()
+        .child(
+            div()
+                .relative()
+                .w_full()
+                // (Folded: its first lines, as many as a command's output shows, then the room under them.)
+                .when(folded, |d| d.max_h(space::S2 + line * output::FOLDED as f32).overflow_hidden())
+                .child(
+                    div()
+                        .id(("pasted-lines", ix * 1000 + part))
+                        .w_full()
+                        .overflow_x_scroll()
+                        .text_mono(TypeSize::Small)
+                        .whitespace_nowrap()
+                        .text_color(c.text)
+                        .child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .flex_col()
+                                .px(space::S3)
+                                .py(space::S2)
+                                .when(folded, |d| d.pb_0())
+                                .child(SelectableText::new(("pasted", ix * 1000 + part), text).selectable(Some(unit)))
+                                .when(whole && unshown > 0, |d| d.child(div().text_color(c.text_faint).child(format!("… and {unshown} more lines")))),
+                        ),
+                )
+                // (Lines that go on past its edge fade into it.)
+                .child(div().absolute().top_0().bottom_0().right_0().w(px(24.)).bg(gpui::linear_gradient(90., gpui::linear_color_stop(c.card.opacity(0.), 0.), gpui::linear_color_stop(c.card, 1.)))),
+        )
+        .when(folded, |d| d.child(div().h(space::S2)))
+        .children(foot)
         .into_any_element()
 }
 

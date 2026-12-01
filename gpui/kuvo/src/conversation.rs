@@ -916,7 +916,7 @@ impl ConversationView {
                 (item, files, pictures)
             })
             .map(|(item, files, pictures)| (Entry::Outgoing {
-                id: item.id.clone(), words: item.words.clone(), files, pictures,
+                id: item.id.clone(), words: item.words.clone(), pasted: Vec::new(), files, pictures,
                 failed: None, interruption: None, waits: running, held: false, editing: false,
             }, if running { u64::MAX - 2 } else { u64::MAX })));
         // (The one the composer holds to change says so where it's drawn.)

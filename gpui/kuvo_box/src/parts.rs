@@ -75,6 +75,62 @@ pub struct Parts {
     /// Another agent wrote it: who (and how to answer).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mail: Option<Agent>,
+    /// What was pasted in the words (a log, some code), drawn apart from what was typed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pasted: Vec<Pasted>,
+}
+
+/// A part of a message's words that was pasted: where it is in them, as UTF-8 byte offsets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pasted {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl Pasted {
+    pub fn range(self) -> std::ops::Range<usize> {
+        self.start..self.end
+    }
+}
+
+/// The most lines a paste has and is still words: one longer is marked as pasted, and drawn
+/// monospaced, folded (as a message this long that has none is folded as words).
+pub const PASTE_LINES_MOST: usize = 14;
+/// The most characters a paste has and is still words.
+pub const PASTE_CHARACTERS_MOST: usize = 1_500;
+
+/// Whether `text`, pasted, is marked as pasted: over 14 lines, or 1,500 characters.
+pub fn is_long_paste(text: &str) -> bool {
+    text.trim_matches('\n').split('\n').count() > PASTE_LINES_MOST || text.chars().count() > PASTE_CHARACTERS_MOST
+}
+
+/// `pasted` as they are in `words` (each inside them, on character bounds, after the one before
+/// it; one that isn't is left out), as a box keeps them.
+pub fn pasted_in(words: &str, pasted: impl IntoIterator<Item = Pasted>) -> Vec<Pasted> {
+    let mut after = 0;
+    pasted
+        .into_iter()
+        .filter(|each| {
+            let fits = each.start >= after && each.start < each.end && each.end <= words.len() && words.is_char_boundary(each.start) && words.is_char_boundary(each.end);
+            if fits {
+                after = each.end;
+            }
+            fits
+        })
+        .collect()
+}
+
+/// `pasted`, of what was typed, for `words`, what's sent: the same where they're the same; moved
+/// past what it replies to where `words` ends with `typed` (a quote ahead of it); none otherwise.
+pub fn pasted_for(typed: &str, words: &str, pasted: &[Pasted]) -> Vec<Pasted> {
+    if words == typed {
+        return pasted.to_vec();
+    }
+    if !words.ends_with(typed) {
+        return Vec::new();
+    }
+    let by = words.len() - typed.len();
+    pasted.iter().map(|each| Pasted { start: each.start + by, end: each.end + by }).collect()
 }
 
 impl Parts {
@@ -104,7 +160,6 @@ impl Parts {
             })
             .collect();
         Some(Parts {
-            words,
             keyword: string(parts.get("keyword")),
             widget: string(parts.get("widget")),
             comments,
@@ -112,6 +167,8 @@ impl Parts {
             agents: list("agents").iter().filter_map(agent).collect(),
             phone: parts.get("phone") == Some(&Value::Bool(true)),
             mail: parts.get("mail").and_then(agent),
+            pasted: pasted_in(&words, list("pasted").iter().filter_map(|each| serde_json::from_value(each.clone()).ok())),
+            words,
         })
     }
 }
@@ -303,6 +360,9 @@ pub struct Sending {
     pub named: Vec<String>,
     #[serde(skip_serializing_if = "Notes::is_empty")]
     pub notes: Notes,
+    /// What was pasted in `words` (`Parts::pasted`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pasted: Vec<Pasted>,
 }
 
 impl Sending {
@@ -330,5 +390,25 @@ mod carried_tests {
         let gone = carried(&[folder.join("gone.png")], false, &|_| false).unwrap_err();
         assert_eq!(gone, "“gone.png” couldn’t be read.");
         std::fs::remove_dir_all(&folder).ok();
+    }
+}
+
+#[cfg(test)]
+mod pasted_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn pasted_parts_are_read_as_kept_and_follow_the_words_past_a_quote() {
+        let words = "See:\n\na\nb";
+        let metadata = json!({ "kuvo": { "parts": { "words": words, "pasted": [{ "start": 6, "end": 9 }, { "start": 7, "end": 8 }, { "start": 9, "end": 99 }] } } });
+        // (One inside the first, one past the words: left out.)
+        assert_eq!(Parts::kept(Some(&metadata)).unwrap().pasted, [Pasted { start: 6, end: 9 }]);
+        assert!(Parts::kept(Some(&json!({ "kuvo": { "parts": { "words": words } } }))).unwrap().pasted.is_empty());
+        let pasted = [Pasted { start: 6, end: 9 }];
+        assert_eq!(pasted_for(words, words, &pasted), pasted);
+        assert_eq!(pasted_for(words, &format!("> q\n\n{words}"), &pasted), [Pasted { start: 11, end: 14 }]);
+        assert!(pasted_for(words, "other", &pasted).is_empty());
+        assert!(is_long_paste(&"line\n".repeat(15)) && !is_long_paste(&"line\n".repeat(14)) && is_long_paste(&"x".repeat(1501)));
     }
 }

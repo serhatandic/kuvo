@@ -778,6 +778,24 @@ test("a message whose computer went away after taking it, before it answered, is
 // A message from this computer to a conversation on another: when that computer says it's delivered
 // (`session.inbox.delivered`), whoever hears it finds it in the conversation and gone from the
 // queue (#5236; the order itself is proven where it's made, in kuvo_agents' inbox tests).
+test("a draft's pasted parts reach its conversation on another computer, past what it replies to", {
+  skip: earlierBox && "Pasted parts are kept by the Rust box only.", timeout: 90000,
+}, async t => {
+  const session = "ses_pastedThere";
+  const two = await pair(t, session);
+  const text = "Here's the log:\n\nline 1\nline 2\nline 3";
+  const quotedText = "> Could you paste what it logged?\n\n" + text;
+  const draft = { id: "msg_pastedThere", text, quotedText, message: { pasted: [{ start: 17, end: text.length }] } };
+  const saved = await two.primary("POST", `kuvo/sessions/${session}/delivery?computer=${two.key}`, draft, headers);
+  assert.equal(saved.status, 202, saved.text);
+  await committed(two, saved.json.operation, "The draft with a paste was never taken there.", 22000);
+  let row;
+  await until(async () => (row = (await two.owner.agents.rows(two.ownerRecord, session)).find(each => each.id === draft.id)),
+    "The draft with a paste never reached its conversation.", 20000, 100);
+  const by = quotedText.length - text.length;
+  assert.deepEqual(row.metadata.kuvo.parts, { words: quotedText, pasted: [{ start: 17 + by, end: quotedText.length }] });
+});
+
 test("a message from another computer, said delivered, is in its conversation and out of its queue", { timeout: 120000 }, async t => {
   const { owners: { Owner } } = await fleet(t, { Owner: { session: "ses_saidDelivered" } });
   const watch = Buffer.from(JSON.stringify({ agents: "kuvo/agents/api/event" })).toString("base64url");
