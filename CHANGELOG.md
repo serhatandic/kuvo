@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- In the Work Queue, an item's sub-items sit under it even when they're in another status, and its sub-item count ("2/5") folds them and opens them again. On an item's page, Related no longer lists its sub-items again as mentions, and a long title there ends in "…" instead of running off the page.
 - The rest of the icon-only marks say what they mean on hover: the dots on the rail's icons ("Bots · Waiting on you"), a bot's mark in the sidebar ("At work", "Waiting on you"), a computer's dot ("Connected", "Can’t be reached"), a group chat's new-reply dot and the colour swatches ("Violet").
 - In a bot's own chat, its answer to a session's question is a "To <session>" line whose › opens that session, and the question that stays open is exactly the one still waiting: an answered one no longer opens again when the session asks something new.
 - In a conversation that leads sessions, such as a bot's own chat, its answer to a session's question is a "To <session>" line whose › opens that session, and the question that stays open is exactly the one still waiting: an answered one no longer opens again when the session asks something new.
