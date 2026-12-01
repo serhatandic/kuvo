@@ -218,6 +218,44 @@ impl crate::Engine {
     }
 }
 
+/// A forwarded queue or wake-up change is answered by the same routes on its owner.
+#[derive(Clone)]
+pub struct OwnerWriteHere;
+
+pub trait SessionWriteForward: Send + Sync {
+    fn forward<'a>(
+        &'a self,
+        session: &'a str,
+        request: &'a kuvo_server::DispatchRequest,
+        dispatcher: kuvo_server::Dispatcher,
+        owner_peer: bool,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<kuvo_server::Reply>, Refusal>> + Send + 'a>>;
+}
+
+impl crate::Engine {
+    pub fn attach_session_writes(&self, forward: Arc<dyn SessionWriteForward>) {
+        let _ = self.session_writes.set(forward);
+    }
+
+    pub async fn forward_session_write<R: kuvo_protocol::RouteSpec>(
+        &self,
+        session: &str,
+        call: &kuvo_server::RouteCall<R::Body>,
+    ) -> Result<Option<kuvo_server::RouteReply<R>>, Refusal> {
+        let Some(port) = self.session_writes.get() else {
+            return Ok(None);
+        };
+        port.forward(
+            session,
+            &call.request,
+            call.dispatcher(),
+            call.extension::<OwnerWriteHere>().is_some(),
+        )
+        .await
+        .map(|reply| reply.map(kuvo_server::RouteReply::forwarded))
+    }
+}
+
 pub(crate) mod text_key {
     use super::ComputerKey;
     use kuvo_wire::keys::{decode_exact, encode};

@@ -72,6 +72,15 @@ for (const variant of infoShape.answers[200].oneOf) {
   variant.object.features.list.oneOf.push(...rustOnlyFeatures.map(literal => ({ literal })));
 }
 
+// The Rust box's additive Activity fields extend the frozen reference export,
+// as kuvo_protocol's build does. Older boxes may omit them.
+for (const name of ["GET kuvo/work", "GET kuvo/work/background/:session", "GET kuvo/work/background/:session/events"]) {
+  const activity = shapes.routes.find(route => route.route === name).answers[200].object["activity?"].object;
+  for (const rows of ["sessions", "lastSeenSessions?"]) {
+    activity[rows].list.object["asking?"] = { object: { messageID: "string" } };
+  }
+}
+
 const show = value => (value === undefined ? "missing" : JSON.stringify(value)?.slice(0, 200));
 const isPlain = value => value !== null && typeof value === "object" && !Array.isArray(value);
 // Why `value` isn't of `shape`, at its first difference, or null when it is.

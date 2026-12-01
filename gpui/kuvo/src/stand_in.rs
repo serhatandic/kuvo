@@ -339,7 +339,7 @@ impl StandIn {
                 (computer.clone(), session.clone(), draft.clone(), peer.clone())
             };
             let sent = Transport::send(&peer, &Request::post(format!("kuvo/sessions/{session}/send"), json!({
-                "id": draft["id"], "words": draft["text"], "delivery": draft["message"]["delivery"],
+                "id": draft["id"], "words": draft["text"], "delivery": draft["message"]["delivery"], "pasted": draft["message"]["pasted"],
             })));
             if !sent.is_ok_and(|response| response.is_success()) { return; }
             let mut state = self.state();
@@ -855,6 +855,29 @@ impl StandIn {
     /// that set it up does, without bringing it up to date itself.
     pub fn sets_up_again(&self, key: &str) {
         self.state().areas.set_up_again.push(key.to_owned());
+    }
+
+    /// Its try of `kind` (`setup`, `uninstall`, `update`) at `destination` failed, to be tried
+    /// again; `retry_key` names the computer it's about, as a box new enough says (none: older).
+    pub fn failed_try(&self, kind: &str, destination: &str, retry_key: Option<&str>) {
+        let mut state = self.state();
+        state.areas.tried += 1;
+        let title = match kind {
+            "uninstall" => format!("Couldn’t uninstall Kuvo Code from {destination}"),
+            "update" => format!("Couldn’t update Kuvo on {destination}"),
+            _ => format!("Couldn’t set up {destination} again"),
+        };
+        let mut tried = json!({ "id": format!("add_{}", state.areas.tried), "kind": kind, "destination": destination, "name": destination, "state": "failed",
+            "title": title, "steps": [], "failure": { "title": title, "message": format!("Couldn’t reach {destination}."), "again": true } });
+        if let Some(key) = retry_key {
+            tried["retryKey"] = json!(key);
+        }
+        state.areas.tries.insert(0, tried);
+    }
+
+    /// It lists the computer `key` at the SSH destination `id`.
+    pub fn lists_at(&self, key: &str, id: &str) {
+        self.state().areas.ids.push((key.to_owned(), id.to_owned()));
     }
 
     /// It says the older machine `key`, which it didn't set up over SSH, is to be set up over SSH
@@ -2102,6 +2125,12 @@ impl State {
         }
     }
 
+    /// What the queue says of its messages that haven't left (their `deliveryLine`), as a box
+    /// sums them up: the first one's words.
+    fn delivery_line(&self, session: &str) -> Option<String> {
+        self.queues.get(session)?.iter().find_map(|item| item["deliveryLine"].as_str().map(str::to_owned))
+    }
+
     fn wake_schedule(&self, session: &str) -> Value {
         self.wakes.get(session).cloned().unwrap_or_else(|| json!({ "wakes": [], "watches": [], "paused": false }))
     }
@@ -2112,7 +2141,7 @@ impl State {
             Followed::Wakes => self.wake_schedule(session),
             Followed::Outputs => json!({ "artifacts": self.outputs.get(session).cloned().unwrap_or_default(), "next": null }),
             Followed::Asks => json!({ "asks": self.asks.get(session).cloned().unwrap_or_default() }),
-            Followed::Queue => json!({ "paused": self.paused.contains(session), "held": [], "items": self.queues.get(session).cloned().unwrap_or_default(), "line": self.queue_lines.get(session) }),
+            Followed::Queue => json!({ "paused": self.paused.contains(session), "held": [], "items": self.queues.get(session).cloned().unwrap_or_default(), "line": self.queue_lines.get(session), "deliveryLine": self.delivery_line(session) }),
         }
         .to_string()
     }
@@ -2796,12 +2825,12 @@ impl StandIn {
                 let computer = query(path, "computer").map(decoded).unwrap_or_else(|| "here".into());
                 // The owner's queue (while it answers), then what still waits here for it.
                 let mut items: Vec<Value> = state.peers.get(&computer).filter(|peer| !peer.state().down).map(|peer| peer.queue_of(session)).unwrap_or_default();
+                // (One that hasn't left here while its computer is away says so, as a box does.)
+                let unsent = state.peers.get(&computer).map(|peer| peer.state()).filter(|peer| peer.down).map(|peer| format!("Not sent yet · waiting to reach {}", peer.name()));
                 items.extend(state.delivery_waiting.iter().filter(|(key, target, draft)| key == &computer && target.as_str() == *session && !items.iter().any(|item| item["id"] == draft["id"]))
-                    .map(|(_, _, draft)| json!({ "id": draft["id"], "words": draft["text"], "on": "box", "delivery": "queue", "held": false })).collect::<Vec<_>>());
-                let line = state.peers.get(&computer).and_then(|peer| {
-                    let peer = peer.state();
-                    (peer.down && !items.is_empty()).then(|| format!("{} isn’t answering · your messages will go when it’s back", peer.name()))
-                });
+                    .map(|(_, _, draft)| json!({ "id": draft["id"], "words": draft["text"], "on": "box", "delivery": "queue", "held": false, "deliveryLine": unsent })).collect::<Vec<_>>());
+                // (And the queue says it of them all, in the same words.)
+                let line = items.iter().find_map(|item| item["deliveryLine"].as_str().map(str::to_owned));
                 answer(200, json!({ "paused": false, "items": items, "deliveryLine": line }))
             }
             ("GET", ["kuvo", "setup", "sessions", "list", "events"]) if state.setup_lists => {
@@ -3170,7 +3199,7 @@ impl StandIn {
                 answer(200, json!({}))
             }
             ("GET", ["kuvo", "sessions", session, "queue"]) if state.sessions.contains_key(*session) => {
-                answer(200, json!({ "paused": state.paused.contains(*session), "held": [], "items": state.queues.get(*session).cloned().unwrap_or_default(), "line": state.queue_lines.get(*session) }))
+                answer(200, json!({ "paused": state.paused.contains(*session), "held": [], "items": state.queues.get(*session).cloned().unwrap_or_default(), "line": state.queue_lines.get(*session), "deliveryLine": state.delivery_line(session) }))
             }
             // Steer: for the agent's next step (one on the box, or with nothing running, goes now).
             // Send Now: to the agent at once, setting a stopped queue going.
@@ -3311,6 +3340,12 @@ impl StandIn {
                         }
                         if !carried.is_empty() && !state.drops_files {
                             message["files"] = json!(carried);
+                        }
+                        // What was pasted in its words, kept with its parts as the box keeps them.
+                        let given: Vec<kuvo_box::parts::Pasted> = serde_json::from_value(body["pasted"].clone()).unwrap_or_default();
+                        let pasted = kuvo_box::parts::pasted_in(&words, given);
+                        if !pasted.is_empty() {
+                            message["metadata"]["kuvo"]["parts"]["pasted"] = json!(pasted);
                         }
                         message
                     }

@@ -101,6 +101,39 @@ fn extend_info(answers: &mut Answers, features: &[String]) -> Result<(), Box<dyn
     Ok(())
 }
 
+// Activity is authored by the Rust box. Keep its additive field in the Rust
+// route types until the frozen TypeScript box's exported shapes are retired.
+fn extend_activity(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
+    let mismatch = || "The exported Activity shape has changed";
+    for name in ["GET kuvo/work", "GET kuvo/work/background/:session",
+        "GET kuvo/work/background/:session/events"] {
+        let route = answers.routes.iter_mut().find(|route| route.route == name)
+            .ok_or_else(mismatch)?;
+        let Some(Shape::Compound(Compound::Object(fields))) = route.answers.get_mut(&200)
+            else { return Err(mismatch().into()); };
+        let field = fields.0.to_mut().iter_mut().find(|field| field.name == "activity")
+            .ok_or_else(mismatch)?;
+        let Child::Owned(activity) = &mut field.shape else { return Err(mismatch().into()); };
+        let Shape::Compound(Compound::Object(activity)) = activity.as_mut()
+            else { return Err(mismatch().into()); };
+        for rows in ["sessions", "lastSeenSessions"] {
+            let field = activity.0.to_mut().iter_mut().find(|field| field.name == rows)
+                .ok_or_else(mismatch)?;
+            let Child::Owned(list) = &mut field.shape else { return Err(mismatch().into()); };
+            let Shape::Compound(Compound::List(Child::Owned(item))) = list.as_mut()
+                else { return Err(mismatch().into()); };
+            let Shape::Compound(Compound::Object(fields)) = item.as_mut()
+                else { return Err(mismatch().into()); };
+            fields.0.to_mut().push(shape::Field {
+                name: "asking".into(),
+                optional: true,
+                shape: serde_json::from_str(r#"{"object":{"messageID":"string"}}"#)?,
+            });
+        }
+    }
+    Ok(())
+}
+
 fn build() -> Result<(), Box<dyn Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let protocol = root.join("protocol");
@@ -119,6 +152,7 @@ fn build() -> Result<(), Box<dyn Error>> {
         return Err("Rust FEATURES must name new features once, in order".into());
     }
     extend_info(&mut answers, &native)?;
+    extend_activity(&mut answers)?;
     features.extend(native);
     features.sort();
 

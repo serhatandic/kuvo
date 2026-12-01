@@ -11,8 +11,6 @@
 
 mod page;
 
-pub use page::dim;
-
 use std::collections::HashMap;
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, ListAlignment, ListState, Subscription, Task, px};

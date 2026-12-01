@@ -40,6 +40,14 @@ pub(crate) struct Fact {
     bot: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     subagent: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asking: Option<Asking>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Asking {
+    #[serde(rename = "messageID")]
+    pub message_id: String,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -161,6 +169,7 @@ fn read_fact(row: Value) -> Option<Fact> {
             .filter_map(|part| id(part, "ses_"))
             .take(24)
             .collect(),
+        asking: (state == State::Asking).then(|| id(&row["asking"]["messageID"], "msg_")).flatten().map(|message_id| Asking { message_id }),
         subagent: (row.get("subagent").and_then(Value::as_bool) == Some(true)).then_some(true),
     })
 }
@@ -218,6 +227,7 @@ pub(crate) fn local(local: &Local) -> Vec<Fact> {
                 line,
                 bot,
                 subagent,
+                asking: row.asking_message.as_ref().filter(|_| asking).map(|message_id| Asking { message_id: message_id.clone() }),
                 title: facts.title.clone().unwrap_or_else(|| {
                     if subagent.is_some() {
                         "Subagent"
@@ -268,6 +278,8 @@ pub struct ActivitySession {
     pub subagent: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_seen: Option<Millis>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asking: Option<Asking>,
 }
 
 /// What a view's `activity` was read from (`View::activity_read`): the copies themselves, held
@@ -427,6 +439,7 @@ impl View {
                 computer: computer.map(|computer| encode(&computer)),
                 subagent: fact.subagent,
                 last_seen,
+                asking: fact.asking.clone(),
             };
             if last_seen.is_some() {
                 result.last_seen_sessions.push(row);
