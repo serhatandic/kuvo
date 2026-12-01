@@ -27,7 +27,8 @@ pub fn box_command_with(home: &Path, user: &Path) -> std::process::Command {
         .env_clear()
         .env("KUVO_HOME", home)
         .env("HOME", user)
-        .env("USERPROFILE", user);
+        .env("USERPROFILE", user)
+        .env("KUVO_TEST_NO_POWER_ASSERTIONS", "1");
     // Winsock loads the provider DLLs through SystemRoot in a cleared environment.
     #[cfg(windows)]
     command.env(

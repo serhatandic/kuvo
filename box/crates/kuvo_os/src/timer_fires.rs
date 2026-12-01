@@ -73,6 +73,7 @@ timers! {
     WorkQueueFollow => "work-queue.follow",
     RemoteWorkRound => "remote-work.round",
     MoveRound => "moves.round",
+    PowerResumeCheck => "power.resume-check",
     DeliveryRecovery => "delivery.recovery",
     DeliveryFollow => "delivery.follow",
     BotsHeld => "bots.held",
