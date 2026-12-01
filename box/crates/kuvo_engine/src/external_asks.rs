@@ -1,11 +1,8 @@
-//! The session's ask routes also carry cards owned by the sandbox and vault.
+//! The session's ask routes also carry cards owned by the vault.
 
 use std::{future::Future, pin::Pin, sync::Arc};
 
-use kuvo_protocol::routes::types::{
-    GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemSandbox as SandboxCard,
-    GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemVault as VaultCard,
-};
+use kuvo_protocol::routes::types::GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemVault as VaultCard;
 use kuvo_server::{DispatchRequest, Refusal};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -13,28 +10,24 @@ use tokio_util::sync::CancellationToken;
 pub type AskResult<'a, T> = Pin<Box<dyn Future<Output = Result<T, Refusal>> + Send + 'a>>;
 
 pub enum ExternalCard {
-    Sandbox(SandboxCard),
     Vault(VaultCard),
 }
 
 impl ExternalCard {
     pub(crate) fn id(&self) -> &str {
         match self {
-            Self::Sandbox(card) => &card.id,
             Self::Vault(card) => &card.id,
         }
     }
 
     pub(crate) fn session(&self) -> &str {
         match self {
-            Self::Sandbox(card) => &card.session,
             Self::Vault(card) => &card.session,
         }
     }
 
     pub(crate) fn encode(&self) -> serde_json::Value {
         match self {
-            Self::Sandbox(card) => serde_json::json!(card),
             Self::Vault(card) => serde_json::json!(card),
         }
     }
@@ -47,7 +40,6 @@ pub struct ExternalAsk {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ExternalAskKind {
-    Sandbox,
     Vault,
 }
 
@@ -77,7 +69,7 @@ pub struct ExternalReply<'a> {
 }
 
 /// The owning service validates the live grant and consumes the ask together.
-/// Vault proofs and sandbox policy stay with the services that hold the asks.
+/// Vault proofs stay with the services that hold the asks.
 pub trait ExternalAsks: Send + Sync {
     fn list<'a>(
         &'a self,

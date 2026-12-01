@@ -46,7 +46,6 @@ fn ask(
         save: Vec::new(),
         message: message.as_str().map(str::to_owned),
         metadata: Map::new(),
-        sandboxed: Some(false),
         already_weighed: false,
         unclassified: false,
     }

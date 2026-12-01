@@ -83,7 +83,7 @@ pub fn run(
     env: &kuvo_os::platform::Environment,
 ) -> Reading {
     if matches!(fence, Fence::NotReady) {
-        return Reading::None("the sandbox isn't ready yet".into());
+        return Reading::None("the check can't run yet".into());
     }
     let directory = PathBuf::from(super::folder::text(&owner.join("directory")));
     let directory = if directory.is_absolute() && directory.is_dir() {
@@ -334,7 +334,7 @@ mod tests {
         );
         assert_eq!(
             run(&watch, &owner, &Fence::NotReady, &env),
-            Reading::None("the sandbox isn't ready yet".into())
+            Reading::None("the check can't run yet".into())
         );
     }
 }

@@ -26,11 +26,27 @@ pub struct ToolServer {
     version: String,
     client: reqwest::Client,
 }
-impl ToolServer {
-    pub fn new(home: PathBuf, mac: bool) -> io::Result<Self> {
-        let definitions =
+impl Definitions {
+    fn current() -> io::Result<Self> {
+        let mut definitions: Self =
             serde_json::from_str(include_str!("../../../../dist/browser-config.json"))
                 .map_err(io::Error::other)?;
+        // COMPAT (2026-11-30): the generated definitions also serve the frozen
+        // TypeScript box. The Rust box owns its supported approval modes.
+        if let Some(start) = definitions.tools.iter_mut().find(|tool| tool["name"] == "start_session") {
+            start["inputSchema"]["properties"]["approval"] = json!({
+                "type": "string",
+                "description": "askFirst asks before edits or commands, acceptEdits edits on its own and asks before commands, fullAccess asks nothing. Yours by default, and never more than yours. Auto isn't available in this version.",
+                "enum": ["askFirst", "acceptEdits", "auto", "fullAccess"]
+            });
+        }
+        Ok(definitions)
+    }
+}
+
+impl ToolServer {
+    pub fn new(home: PathBuf, mac: bool) -> io::Result<Self> {
+        let definitions = Definitions::current()?;
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -313,5 +329,21 @@ impl NativeTools for ToolServer {
             };
             json!({"jsonrpc":"2.0","id":id,"result":result})
         })
+    }
+}
+
+#[cfg(test)]
+mod wording_tests {
+    use super::*;
+
+    #[test]
+    fn agent_tools_only_describe_current_permission_modes() {
+        let definitions = Definitions::current().unwrap();
+        let start = definitions.tools.iter().find(|tool| tool["name"] == "start_session").unwrap();
+        let approval = &start["inputSchema"]["properties"]["approval"];
+        assert!(approval["description"].as_str().unwrap().contains("Auto isn't available"));
+        assert!(!definitions.tools.iter().any(|tool| tool.to_string().to_lowercase().contains("sandbox")));
+        assert!(!definitions.instructions.to_lowercase().contains("sandbox"));
+        assert!(!definitions.vault_instructions.to_lowercase().contains("sandbox"));
     }
 }

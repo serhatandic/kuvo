@@ -170,6 +170,43 @@ impl Tasks {
         true
     }
 
+    /// Name a background-task tool from the task facts Claude already reported.
+    pub fn describe_tool(&self, event: &mut crate::session::TurnEvent) {
+        use crate::session::{ToolState, TurnEvent};
+        let TurnEvent::Tool {
+            name,
+            state,
+            metadata,
+            ..
+        } = event
+        else {
+            return;
+        };
+        if !matches!(name.as_str(), "taskstop" | "taskoutput") {
+            return;
+        }
+        let input = match state {
+            ToolState::Running { input }
+            | ToolState::Completed { input, .. }
+            | ToolState::Failed { input, .. } => input,
+            ToolState::Streaming(_) => return,
+        };
+        let Some(id) = input["task_id"]
+            .as_str()
+            .or_else(|| input["taskId"].as_str())
+        else {
+            return;
+        };
+        let known = self.known();
+        let Some(task) = known.tasks.get(id) else {
+            return;
+        };
+        if !task.description.is_empty() {
+            input["title"] = json!(task.description);
+        }
+        metadata.insert("task_type".into(), json!(task.kind));
+    }
+
     /// Each Bash call's command, for the bar to name it by.
     fn calls_in(&self, message: &Value) {
         let Some(content) = message["message"]["content"].as_array() else {

@@ -19,7 +19,6 @@ fn permission(id: &str) -> PermissionAsk {
         save: Vec::new(),
         message: None,
         metadata: Default::default(),
-        sandboxed: None,
         already_weighed: false,
         unclassified: false,
     }
