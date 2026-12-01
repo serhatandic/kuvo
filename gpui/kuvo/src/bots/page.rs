@@ -307,6 +307,12 @@ impl BotsView {
     }
 
     #[cfg(feature = "shots")]
+    pub fn delete_row_center(&self) -> Option<gpui::Point<gpui::Pixels>> {
+        let ix = self.items.iter().position(|item| matches!(item, Item::Row { row, .. } if row.key == "bot-delete"))?;
+        Some(self.list.bounds_for_item(ix)?.center())
+    }
+
+    #[cfg(feature = "shots")]
     pub fn scroll_to_end(&self) {
         self.list.scroll_to_end();
     }
