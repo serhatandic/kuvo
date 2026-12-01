@@ -150,7 +150,9 @@ pub(super) async fn start(side: &Side<'_>, integration: &str, body: &Value, aske
     let Some(mut started) = started.get("data").and_then(Value::as_object).cloned() else {
         return Err(Refusal::new(StatusCode::BAD_GATEWAY, "The sign-in couldn't be started."));
     };
-    if !asker.local && page_is_here(&started["url"]) {
+    let url = started.get("url").filter(|url| url.is_string())
+        .ok_or_else(|| Refusal::new(StatusCode::BAD_GATEWAY, "The sign-in couldn't be started."))?;
+    if !asker.local && page_is_here(url) {
         if let Some(attempt) = started.get("attemptID").and_then(Value::as_str) {
             let _ = side.call(Method::DELETE, &format!("{base}/{}", segment(attempt)), None, Duration::from_secs(3)).await;
         }
@@ -188,7 +190,7 @@ pub(super) async fn status(
             refused(status, message)
         })
     };
-    let mut said = read().await?["data"].take();
+    let mut said = read().await?.get_mut("data").map(Value::take).unwrap_or_default();
     let first = said.clone();
     let until = Instant::now() + wait.min(MOST_WAIT);
     while said["status"] == "pending" && said == first && Instant::now() < until {
@@ -196,7 +198,7 @@ pub(super) async fn status(
             () = cancel.cancelled() => break,
             () = tokio::time::sleep(Duration::from_secs(1)) => {}
         }
-        said = read().await?["data"].take();
+        said = read().await?.get_mut("data").map(Value::take).unwrap_or_default();
     }
     let Some(mut said) = said.as_object().cloned() else {
         return Err(Refusal::new(StatusCode::BAD_GATEWAY, "The sign-in's status couldn't be read."));
@@ -206,7 +208,9 @@ pub(super) async fn status(
         returns.ended(owner, integration, attempt, side.agents());
     }
     match state.as_deref() {
-        Some("pending") if !asker.local && page_is_here(&said["url"]) => {
+        Some("pending") if !said.get("url").is_some_and(Value::is_string) =>
+            Err(Refusal::new(StatusCode::BAD_GATEWAY, "The sign-in's status couldn't be read.")),
+        Some("pending") if !asker.local && said.get("url").is_some_and(page_is_here) => {
             let _ = side.call(Method::DELETE, &route, None, Duration::from_secs(3)).await;
             Ok(json!({ "status": "failed", "failure": host_browser(&asker.computer) }))
         }
@@ -428,6 +432,74 @@ pub(super) fn segment(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The real dispatcher with an external provider's response, so a bad
+    // envelope is passed to the same sign-in projection used by the routes.
+    async fn missing_page_answer(method: Method, answer: Value) -> (StatusCode, Value) {
+        use kuvo_protocol::routes::{
+            get_kuvo_agents_api_integration_provider_connect_oauth_attempt as get,
+            post_kuvo_agents_api_integration_provider_connect_oauth as post,
+        };
+        use kuvo_server::{Access, Caller, LocalOrigin, Registry, RouteReply, Transport};
+        let mut registry = Registry::new();
+        let polled = answer.clone();
+        registry.register::<get::Spec, _, _>(Access::Any, move |_| {
+            let answer = polled.clone();
+            async move { Ok(RouteReply::forwarded(Reply::json(StatusCode::OK, answer))) }
+        });
+        registry.register::<post::Spec, _, _>(Access::Any, move |_| {
+            let answer = answer.clone();
+            async move { Ok(RouteReply::forwarded(Reply::json(StatusCode::OK, answer))) }
+        });
+        let asked = DispatchRequest {
+            method: method.clone(),
+            path: "kuvo/sign-in/status".into(),
+            headers: Default::default(),
+            body: Default::default(),
+            caller: Caller::Local(Transport::Http { origin: LocalOrigin::Direct, internal: false }),
+        };
+        let side = Side::Agents { dispatcher: registry.build(Default::default()), asked: &asked };
+        let scratch = tempfile::tempdir().unwrap();
+        let returns = Returns::new(scratch.path());
+        let asker = Asker { local: false, owner: None, computer: "Other".into() };
+        let answer = if method == Method::GET {
+            status(&side, "github-copilot", "att_test", Duration::ZERO, &asker, &returns, &Default::default()).await
+        } else {
+            start(&side, "github-copilot", &json!({"methodID":"device"}), &asker, &returns).await
+        };
+        match answer {
+            Ok(value) => (StatusCode::OK, value),
+            Err(error) => said(error.reply()).await,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pending_sign_in_without_a_page_is_refused() {
+        let answer = missing_page_answer(Method::GET, json!({"data":{"status":"pending"}})).await;
+        assert_eq!(answer, (StatusCode::BAD_GATEWAY, json!({"message":"The sign-in's status couldn't be read."})));
+    }
+
+    #[tokio::test]
+    async fn a_started_sign_in_without_a_page_is_refused() {
+        let answer = missing_page_answer(Method::POST, json!({"data":{"attemptID":"att_test"}})).await;
+        assert_eq!(answer, (StatusCode::BAD_GATEWAY, json!({"message":"The sign-in couldn't be started."})));
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_with_a_malformed_envelope_is_refused() {
+        let answer = missing_page_answer(Method::GET, json!(["not an OAuth response"])).await;
+        assert_eq!(answer, (StatusCode::BAD_GATEWAY, json!({"message":"The sign-in's status couldn't be read."})));
+    }
+
+    #[tokio::test]
+    async fn a_delayed_sign_in_page_can_still_be_pending() {
+        let pending = json!({"status":"pending","url":""});
+        let answer = missing_page_answer(Method::GET, json!({"data":pending})).await;
+        assert_eq!(answer, (StatusCode::OK, pending));
+        let started = json!({"attemptID":"att_test","url":""});
+        let answer = missing_page_answer(Method::POST, json!({"data":started})).await;
+        assert_eq!(answer, (StatusCode::OK, started));
+    }
 
     /// The cases every client and both boxes are held to.
     fn vectors() -> Value {

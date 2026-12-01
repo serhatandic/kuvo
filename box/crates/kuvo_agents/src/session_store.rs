@@ -326,7 +326,7 @@ impl SessionStore {
                 )
             })?;
             let mut agent = read_agent(&folder)?;
-            if !agent.get("threads").is_some_and(truthy) && !legacy_state(&agent).is_empty() {
+            if !agent.contains_key("threads") && !legacy_state(&agent).is_empty() {
                 // Migrate before the new message is recorded: the old agent has seen the
                 // whole conversation as it stood, not the message about to be sent.
                 let lock = folder.with_file_name(format!(".{id}.lock"));
@@ -335,7 +335,7 @@ impl SessionStore {
                     return Ok(None);
                 };
                 agent = read_agent(&folder)?;
-                if !agent.get("threads").is_some_and(truthy) {
+                if !agent.contains_key("threads") {
                     slots(&folder, &header, &mut agent)?;
                     files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
                 }
@@ -443,14 +443,12 @@ impl SessionStore {
             let slot = threads
                 .entry(provider)
                 .or_insert_with(|| Value::Object(Map::new()));
-            if !slot.is_object() {
-                *slot = Value::Object(Map::new());
-            }
-            if let Some(slot) = slot.as_object_mut() {
-                slot.insert("state".into(), Value::Object(state));
-                if imported && let Some(last) = last_message_id(folder)? {
-                    slot.insert("seen".into(), last.into());
-                }
+            let slot = slot.as_object_mut().ok_or_else(|| {
+                io::Error::new(ErrorKind::InvalidData, "The saved agent slot is not an object.")
+            })?;
+            slot.insert("state".into(), Value::Object(state));
+            if imported && let Some(last) = last_message_id(folder)? {
+                slot.insert("seen".into(), last.into());
             }
             files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)
         })
@@ -508,10 +506,9 @@ impl SessionStore {
             let entries = agent
                 .entry("kuvoInstructions")
                 .or_insert_with(|| Value::Object(Map::new()));
-            if !entries.is_object() {
-                *entries = Value::Object(Map::new());
-            }
-            let entries = entries.as_object_mut().expect("an object");
+            let entries = entries.as_object_mut().ok_or_else(|| {
+                io::Error::new(ErrorKind::InvalidData, "The saved instructions are not an object.")
+            })?;
             match text {
                 Some(text) => entries.insert(key, Value::String(text)),
                 None => entries.remove(&key),
@@ -617,12 +614,88 @@ const LEGACY: [&str; 7] = [
     "cursorInstructed",
 ];
 
-/// The bridge's per-conversation record of its agents (`agent.json`). Like
-/// the bridge, an unreadable record reads as empty.
+/// The bridge's per-conversation record of its agents (`agent.json`).
+/// Only a missing record starts empty; an unreadable record must stay untouched.
 fn read_agent(folder: &Path) -> io::Result<Map<String, Value>> {
-    Ok(files::read(&folder.join("agent.json"))?
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default())
+    let file = folder.join("agent.json");
+    let invalid = |reason: String| {
+        io::Error::new(
+            ErrorKind::InvalidData,
+            format!("Could not read {}: {reason}", file.display()),
+        )
+    };
+    let Some(bytes) = files::read(&file)? else {
+        // A dangling symlink reads as NotFound too, but the record's directory entry exists.
+        return match file.symlink_metadata() {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Map::new()),
+            Err(error) => Err(error),
+            Ok(_) => Err(invalid("The saved record exists but cannot be read.".into())),
+        };
+    };
+    let agent = serde_json::from_slice(&bytes).map_err(|error| invalid(error.to_string()))?;
+    validate_agent(&agent).map_err(invalid)?;
+    Ok(agent)
+}
+
+/// Read the shapes Kuvo owns without discarding future fields or the vendor's own keys.
+/// Old records without slots (the native IDs at the top level) and records without an
+/// inbox are valid. A present container of the wrong type, however, isn't an empty one.
+fn validate_agent(agent: &Map<String, Value>) -> Result<(), String> {
+    fn strings(value: &Value) -> bool {
+        value
+            .as_array()
+            .is_some_and(|values| values.iter().all(Value::is_string))
+    }
+    if let Some(threads) = agent.get("threads") {
+        let threads = threads.as_object().ok_or("threads must be an object")?;
+        for (provider, slot) in threads {
+            let slot = slot
+                .as_object()
+                .ok_or_else(|| format!("threads.{provider} must be an object"))?;
+            if !slot.get("state").is_some_and(Value::is_object) {
+                return Err(format!("threads.{provider}.state must be an object"));
+            }
+            if slot
+                .get("seen")
+                .is_some_and(|seen| !seen.is_string() && !seen.is_null())
+            {
+                return Err(format!("threads.{provider}.seen must be a message ID"));
+            }
+            if slot.get("seenSteers").is_some_and(|seen| !strings(seen)) {
+                return Err(format!(
+                    "threads.{provider}.seenSteers must be a list of message IDs"
+                ));
+            }
+        }
+    }
+    if let Some(inbox) = agent.get("inbox") {
+        let inputs = inbox.as_array().ok_or("inbox must be an array")?;
+        for (index, input) in inputs.iter().enumerate() {
+            let _: crate::inbox::Input = serde::Deserialize::deserialize(input)
+                .map_err(|error| format!("inbox[{index}]: {error}"))?;
+        }
+    }
+    for field in ["inboxHeld", "autoHeld"] {
+        if agent.get(field).is_some_and(|value| !strings(value)) {
+            return Err(format!("{field} must be a list of IDs"));
+        }
+    }
+    if agent
+        .get("inboxInTurn")
+        .is_some_and(|value| !value.is_boolean())
+    {
+        return Err("inboxInTurn must be a boolean".into());
+    }
+    for field in ["cancelledPromptHandoffs", "kuvoInstructions"] {
+        if agent.get(field).is_some_and(|value| {
+            !value
+                .as_object()
+                .is_some_and(|entries| entries.values().all(Value::is_string))
+        }) {
+            return Err(format!("{field} must be an object of strings"));
+        }
+    }
+    Ok(())
 }
 
 fn slot_state(
@@ -637,7 +710,7 @@ fn slot_state(
             .cloned()
             .unwrap_or_default()
     };
-    if let Some(threads) = agent.get("threads").filter(|threads| truthy(threads)) {
+    if let Some(threads) = agent.get("threads") {
         return Ok(state(threads.get(provider)));
     }
     let legacy = legacy_state(agent);
@@ -653,7 +726,7 @@ fn slots<'a>(
     header: &SessionHeader,
     agent: &'a mut Map<String, Value>,
 ) -> io::Result<&'a mut Map<String, Value>> {
-    if !agent.get("threads").is_some_and(truthy) {
+    if !agent.contains_key("threads") {
         let legacy = legacy_state(agent);
         let mut threads = Map::new();
         if !legacy.is_empty()
@@ -670,17 +743,10 @@ fn slots<'a>(
         }
         agent.insert("threads".into(), Value::Object(threads));
     }
-    let threads = agent.get_mut("threads").expect("the slots were just made");
-    if !threads.is_object() {
-        *threads = Value::Object(Map::new());
-    }
-    Ok(threads.as_object_mut().expect("the slots are an object"))
-}
-
-fn truthy(value: &Value) -> bool {
-    !matches!(value, Value::Null | Value::Bool(false))
-        && value.as_str() != Some("")
-        && value.as_f64() != Some(0.0)
+    agent
+        .get_mut("threads")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "The saved threads are not an object."))
 }
 
 fn legacy_state(agent: &Map<String, Value>) -> VendorState {

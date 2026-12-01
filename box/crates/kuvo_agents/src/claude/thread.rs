@@ -1715,8 +1715,11 @@ impl Actor {
                 if let Some(reply) = self.prepare.take() {
                     if prepared {
                         self.pipe.take();
+                        let mut result = Ok(());
                         for (_, child) in self.children.drain() {
-                            child.handle.detach().await;
+                            if let Err(error) = child.handle.detach().await {
+                                result = Err(error);
+                            }
                         }
                         if let Some(turn) = self.running.take() {
                             *self
@@ -1725,7 +1728,7 @@ impl Actor {
                                 .unwrap_or_else(|error| error.into_inner()) = Some(turn.sink);
                         }
                         self.closing = true;
-                        let _ = reply.send(Ok(()));
+                        let _ = reply.send(result);
                     } else {
                         let _ = reply.send(Err(io::Error::other(
                             "Claude Code's turn no longer fits in the holder journal.",

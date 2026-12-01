@@ -82,7 +82,7 @@ enum Write {
         done: oneshot::Sender<io::Result<()>>,
     },
     /// The native parent goes on in the next resident; leave this child's saved turn open.
-    Detach { done: oneshot::Sender<()> },
+    Detach { done: oneshot::Sender<io::Result<()>> },
 }
 
 /// The adapter's handle to a serialized transcript writer for a child. A
@@ -95,9 +95,16 @@ pub struct ChildTurn {
     feed: Option<Feed>,
     writes: Option<mpsc::Sender<Write>>,
     permissions: Arc<std::sync::OnceLock<Arc<crate::turn_sink::AskPort>>>,
+    save_failure: Arc<std::sync::OnceLock<(ErrorKind, String)>>,
 }
 
 impl ChildTurn {
+    fn saved_or_failed(&self) -> io::Result<()> {
+        match self.save_failure.get() {
+            Some((kind, message)) => Err(io::Error::new(*kind, message.clone())),
+            None => Ok(()),
+        }
+    }
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -170,8 +177,14 @@ impl ChildTurn {
         provider: &str,
         state: crate::session::VendorState,
     ) -> io::Result<()> {
-        self.store.save_state(parent, provider, state).await?;
-        Ok(())
+        if self.store.save_state(parent, provider, state).await? {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                ErrorKind::NotFound,
+                "The parent conversation has ended.",
+            ))
+        }
     }
 
     pub(crate) fn in_background(&self, background: bool) {
@@ -213,20 +226,21 @@ impl ChildTurn {
             .await
             .is_err()
         {
-            // The child was stopped locally meanwhile.
-            return Ok(());
+            // The child stopped locally or was unable to save its conversation.
+            return self.saved_or_failed();
         }
-        written.await.unwrap_or(Ok(()))
+        written.await.unwrap_or_else(|_| self.saved_or_failed())
     }
 
-    pub async fn detach(mut self) {
+    pub async fn detach(mut self) -> io::Result<()> {
         let Some(writes) = self.writes.take() else {
-            return;
+            return Ok(());
         };
         let (done, detached) = oneshot::channel();
-        if writes.send(Write::Detach { done }).await.is_ok() {
-            let _ = detached.await;
+        if writes.send(Write::Detach { done }).await.is_err() {
+            return self.saved_or_failed();
         }
+        detached.await.unwrap_or_else(|_| self.saved_or_failed())
     }
 
     pub async fn finish(&self, outcome: Outcome) -> io::Result<()> {
@@ -271,6 +285,7 @@ impl ChildTurn {
                     feed,
                     writes: None,
                     permissions: Default::default(),
+                    save_failure: Default::default(),
                 });
             }
         }
@@ -395,6 +410,8 @@ impl ChildTurn {
         let permissions: Arc<std::sync::OnceLock<Arc<crate::turn_sink::AskPort>>> =
             Default::default();
         let asks = permissions.clone();
+        let save_failure = Arc::new(std::sync::OnceLock::new());
+        let failed_save = save_failure.clone();
         if let Some(feed) = &feed {
             feed.emit_from(
                 "session.execution.started",
@@ -414,18 +431,26 @@ impl ChildTurn {
                     () = stop.cancelled() => break Outcome::Interrupted,
                     // (What streamed is saved a moment after, at most.)
                     () = save_after(save_at) => {
-                        if writer.save().await.is_err() {
+                        if let Err(error) = writer.save().await {
                             if let Some(port) = asks.get() { let _ = port.asks.end().await; }
+                            drop(activity);
+                            let _ = failed_save.set((error.kind(), error.to_string()));
+                            tell_save_failure(feed.as_ref(), &session, &directory, &error);
                             return;
                         }
                     }
                     write = inbox.recv() => {
                         match write {
                             Some(Write::Detach { done }) => {
-                                let _ = writer.save().await;
+                                let result = writer.save().await;
                                 inbox.close();
                                 drop(activity);
-                                let _ = done.send(());
+                                if let Err(error) = &result {
+                                    if let Some(port) = asks.get() { let _ = port.asks.end().await; }
+                                    let _ = failed_save.set((error.kind(), error.to_string()));
+                                    tell_save_failure(feed.as_ref(), &session, &directory, error);
+                                }
+                                let _ = done.send(result);
                                 return;
                             }
                             Some(Write::Event { event, done }) => {
@@ -435,6 +460,10 @@ impl ChildTurn {
                                 };
                                 let result = writer.apply(&event).await;
                                 let failed = result.is_err();
+                                if let Err(error) = &result {
+                                    let _ = failed_save.set((error.kind(), error.to_string()));
+                                    tell_save_failure(feed.as_ref(), &session, &directory, error);
+                                }
                                 let _ = done.send(result);
                                 if failed {
                                     if let Some(port) = asks.get() { let _ = port.asks.end().await; }
@@ -460,12 +489,18 @@ impl ChildTurn {
                 delivery: Delivery::Live,
                 event: ended(outcome.clone()),
             };
-            let _ = writer.apply(&event).await;
+            let result = writer.apply(&event).await;
             if let Some(port) = asks.get() {
                 let _ = port.asks.end().await;
             }
             drop(activity);
-            tell_end(feed.as_ref(), &session, &directory, &outcome);
+            match result {
+                Ok(()) => tell_end(feed.as_ref(), &session, &directory, &outcome),
+                Err(error) => {
+                    let _ = failed_save.set((error.kind(), error.to_string()));
+                    tell_save_failure(feed.as_ref(), &session, &directory, &error);
+                }
+            }
             crate::turn_facts::task_finished(task_agent, began, &outcome);
         });
         Ok(Self {
@@ -475,6 +510,7 @@ impl ChildTurn {
             feed: child_feed,
             writes: Some(writes),
             permissions,
+            save_failure,
         })
     }
 }
@@ -616,6 +652,22 @@ fn ended(outcome: Outcome) -> TurnEvent {
     })
 }
 
+fn tell_save_failure(feed: Option<&Feed>, id: &str, directory: &str, error: &io::Error) {
+    let message = format!("Could not save the subagent's conversation: {error}");
+    eprintln!("{id}: {message}");
+    tell_end(
+        feed,
+        id,
+        directory,
+        &Outcome::Failed(crate::session::TurnError {
+            kind: "agent".into(),
+            message,
+            status: None,
+            limit: None,
+        }),
+    );
+}
+
 fn tell_end(feed: Option<&Feed>, id: &str, directory: &str, outcome: &Outcome) {
     let Some(feed) = feed else { return };
     let (kind, data) = match outcome {
@@ -736,5 +788,89 @@ impl crate::turn_sink::TurnPolicy for ChildRules {
                 true
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+    use crate::session::TextKind;
+
+    #[tokio::test]
+    async fn a_child_whose_final_streamed_words_cannot_be_saved_reports_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(temp.path().to_owned());
+        store
+            .create(
+                json!({"id":"ses_parent","location":{"directory":temp.path()}})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            )
+            .await
+            .unwrap();
+        let feed = Feed::default();
+        let mut events = feed.subscribe();
+        let child = ChildTurn::start(
+            store,
+            Some(feed),
+            "ses_parent",
+            "turn1",
+            Task {
+                call: "native-child".into(),
+                native_id: Some("ses_child".into()),
+                title: "Child".into(),
+                prompt: None,
+                agent: None,
+                model: ModelRef {
+                    provider: "codex-cli".into(),
+                    id: "one".into(),
+                    variant: None,
+                },
+                requested_model: None,
+                background: false,
+                messages: Messages::Direct,
+            },
+        )
+        .await
+        .unwrap();
+        child
+            .event(TurnEvent::StepStarted { model: None })
+            .await
+            .unwrap();
+
+        // All writes after this point occur within the half-second streaming interval.
+        tokio::time::pause();
+        child
+            .event(TurnEvent::TextDelta {
+                kind: TextKind::Text,
+                block: None,
+                delta: "Last words".into(),
+            })
+            .await
+            .unwrap();
+        let folder = temp.path().join("ses_child");
+        let database = folder.join("messages-v1.sqlite");
+        std::fs::rename(&database, folder.join("before.sqlite")).unwrap();
+        std::fs::create_dir(&database).unwrap();
+        let error = child.detach().await.unwrap_err();
+
+        let mut failures = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if event.kind == "session.execution.failed" {
+                failures.push(event);
+            }
+        }
+        assert_eq!(
+            failures.len(),
+            1,
+            "the child left without reporting its failed save"
+        );
+        assert_eq!(failures[0].data["sessionID"], "ses_child");
+        assert_eq!(
+            failures[0].data["error"]["message"],
+            format!("Could not save the subagent's conversation: {error}")
+        );
+        assert!(folder.join("before.sqlite").is_file());
     }
 }

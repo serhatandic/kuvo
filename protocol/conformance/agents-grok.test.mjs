@@ -48,6 +48,17 @@ describe("Grok", { skip }, () => {
     return id;
   }
 
+  test("opening the app reads Grok's account and models without starting Grok", { timeout: 60000, skip: typescript && "The reference asks `grok models`." }, async () => {
+    const accounts = await request(acp.listener, "GET", "kuvo/agents/api/integration", undefined, headers);
+    assert.equal(accounts.status, 200, accounts.text);
+    const row = accounts.json.data.find((each) => each.id === provider);
+    assert.equal(row?.connected ?? row?.metadata?.signedIn ?? true, true, JSON.stringify(row));
+    const offered = await request(acp.listener, "GET", "kuvo/models/offered?refresh=1", undefined, headers, 45000);
+    assert.equal(offered.status, 200, offered.text);
+    assert.ok(offered.json.models.some((model) => model.providerID === provider), JSON.stringify(offered.json.models.map((model) => model.providerID)));
+    assert.equal(acp.heard().filter((line) => line.argv).length, 0, "Listing started Grok");
+  });
+
   test("your instructions for every session go with a new conversation's first message", { timeout: 60000, skip: typescript && "The Rust box keeps them." }, async () => {
     const remove = yourInstructions(acp.home, "Answer in Turkish, always.");
     try {
@@ -58,17 +69,6 @@ describe("Grok", { skip }, () => {
     } finally {
       remove();
     }
-  });
-
-  test("opening the app reads Grok's account and models without starting Grok", { timeout: 60000, skip: typescript && "The reference asks `grok models`." }, async () => {
-    const accounts = await request(acp.listener, "GET", "kuvo/agents/api/integration", undefined, headers);
-    assert.equal(accounts.status, 200, accounts.text);
-    const row = accounts.json.data.find((each) => each.id === provider);
-    assert.equal(row?.connected ?? row?.metadata?.signedIn ?? true, true, JSON.stringify(row));
-    const offered = await request(acp.listener, "GET", "kuvo/models/offered?refresh=1", undefined, headers, 45000);
-    assert.equal(offered.status, 200, offered.text);
-    assert.ok(offered.json.models.some((model) => model.providerID === provider), JSON.stringify(offered.json.models.map((model) => model.providerID)));
-    assert.equal(acp.heard().filter((line) => line.argv).length, 0, "Listing started Grok");
   });
 
   test("a turn: its thinking, its words, a command with its output, its to-do list and how full its context is", { timeout: 60000 }, async () => {
@@ -224,3 +224,44 @@ describe("Grok", { skip }, () => {
     assert.equal(fs.readFileSync(path.join(acp.home, "wakes", other, "via"), "utf8").trim(), "bridge");
   });
 });
+
+// Both ACP makers share the native conversation checkpoint. The first open fails to save,
+// so the next prompt may go only after a newly opened or resumed native ID is persisted.
+for (const [name, provider] of [["grok", providers.grok], ["agy", providers.agy]]) {
+  test(`ACP (${name}) never sends the next prompt using an unsaved native ID`, {
+    timeout: 60000,
+    skip: typescript || process.platform === "win32" || process.getuid?.() === 0
+      ? "The Rust adapter's Unix read-only-folder fault requires an unprivileged process." : false,
+  }, async (t) => {
+    const acp = await scriptedAcp({ names: [name], grok: name === "grok", agy: name === "agy" });
+    const id = "ses_save_failure";
+    const folder = path.join(acp.home, "agents/sessions", id);
+    acp.seed(id, provider, { state: {} });
+    acp.go("hold-session-new");
+    t.after(async () => {
+      fs.chmodSync(folder, 0o700);
+      await acp.close();
+    });
+    await acp.start();
+    const { feedOf } = await import("./agent-feed.mjs");
+    const feed = await feedOf(acp.listener, id);
+    try {
+      await acp.prompt(id, "The conversation must be saved.");
+      await until(() => acp.sent("session/new").length, "the ACP native create");
+      fs.chmodSync(folder, 0o500);
+      acp.go("finish-session-new");
+      await feed.next(e => /^session\.execution\.(failed|interrupted)$/.test(e.type), "the refused turn");
+      assert.equal(acp.sent("session/prompt").length, 0);
+      fs.chmodSync(folder, 0o700);
+      acp.script("Try now", [{ until: "finish-retry" }, words("Done.")]);
+      await acp.prompt(id, "Try now");
+      await until(() => acp.sent("session/prompt").length === 1, "the next native prompt");
+      const native = acp.sent("session/prompt")[0].params.sessionId;
+      const agent = JSON.parse(fs.readFileSync(path.join(folder, "agent.json"), "utf8"));
+      assert.equal(agent.threads[provider].state.acpSession, native, "the native ID must be durable before any prompt is sent");
+    } finally {
+      acp.go("finish-retry");
+      feed.close();
+    }
+  });
+}

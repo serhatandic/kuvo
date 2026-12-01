@@ -94,7 +94,7 @@ impl ApprovalService {
         self.approvals.of(
             &at.data,
             at.bot,
-            self.approvals.since(),
+            self.approvals.since_for_read(),
             self.approvals.default_approval(),
         )
     }
@@ -291,7 +291,7 @@ impl ApprovalService {
             .as_str()
             .is_some_and(|parent| !parent.is_empty())
         {
-            self.approvals.remember(wanted);
+            self.approvals.remember(wanted).map_err(save_refusal)?;
         }
         let at = self.session(&engine, id).await.unwrap_or(at);
         self.settle(&engine, &at).await;
@@ -357,7 +357,7 @@ impl ApprovalService {
     }
 
     /// The newest conversations a client made that still wait for their approval, each adopted.
-    async fn adopt_pending(&self, engine: &BotEngine) {
+    async fn adopt_pending(&self, engine: &BotEngine) -> std::io::Result<()> {
         let listed = newest_first(engine).await;
         let top = listed.iter().filter(|data| data["parentID"].is_null()).take(20);
         for data in top {
@@ -378,10 +378,11 @@ impl ApprovalService {
                 continue;
             }
             if let Some(asked) = Approval::of(asked) {
-                self.approvals.remember(asked);
+                self.approvals.remember(asked)?;
             }
             self.settle(engine, &again).await;
         }
+        Ok(())
     }
 
     /// Kept so as the box runs: when the engine starts, the Full Access switch or Settings ›
@@ -391,7 +392,7 @@ impl ApprovalService {
         let service = self.clone();
         tokio::spawn(async move {
             // (From now on, a new conversation a client doesn't say gets the default.)
-            service.approvals.since();
+            service.approvals.since_for_read();
             let mut states = service.engine.states();
             let mut sessions = service.sessions.clone();
             let mut last: Option<String> = None;
@@ -429,7 +430,10 @@ impl ApprovalService {
                         } else if changed {
                             retry = true;
                         }
-                        service.adopt_pending(&engine).await;
+                        if let Err(error) = service.adopt_pending(&engine).await {
+                            eprintln!("Kuvo could not keep a conversation's approval: {error}");
+                            retry = true;
+                        }
                     }
                 }
                 tokio::select! {
@@ -456,7 +460,7 @@ impl ApprovalService {
                 let other = given.get("otherComputers").and_then(Value::as_bool);
                 // Whether your other computers may start work here: only that, when it's all that's said.
                 if let (Some(other), None) = (other, given.get("fullAccess")) {
-                    service.approvals.allow_other_computers(other);
+                    service.approvals.change_access(None, Some(other)).map_err(save_refusal)?;
                     return Ok(RouteReply::json::<200>(typed(service.here())?));
                 }
                 let Some(full) = given.get("fullAccess").and_then(Value::as_bool) else {
@@ -465,10 +469,7 @@ impl ApprovalService {
                         "Say whether you confirmed Full Access on this computer (fullAccess, true or false), or whether your other computers may start work here (otherComputers, true or false).",
                     ));
                 };
-                if let Some(other) = other {
-                    service.approvals.allow_other_computers(other);
-                }
-                service.approvals.allow_full_access(full);
+                service.approvals.change_access(Some(full), other).map_err(save_refusal)?;
                 // What had it, or was held from it, comes to what it can be now at once.
                 if let Some(engine) = service.engine.bot_engine() {
                     service.reapply(&engine, false).await;
@@ -516,6 +517,10 @@ impl ApprovalService {
             }
         });
     }
+}
+
+fn save_refusal(error: std::io::Error) -> Refusal {
+    Refusal::new(StatusCode::SERVICE_UNAVAILABLE, format!("Couldn't save approvals on this computer: {error}"))
 }
 
 fn id_of(data: &Value) -> &str {

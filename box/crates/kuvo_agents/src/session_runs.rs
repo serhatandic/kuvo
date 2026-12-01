@@ -1269,7 +1269,12 @@ impl Service {
             Ok(outcome) => outcome,
             Err(error) => {
                 eprintln!("Kuvo could not finish coding-agent session {session}: {error}");
-                None
+                Some(Outcome::Failed(crate::session::TurnError {
+                    kind: "agent".into(),
+                    message: error.to_string(),
+                    status: None,
+                    limit: None,
+                }))
             }
         };
         let _ = self.events.send(InboxEvent::Ended {

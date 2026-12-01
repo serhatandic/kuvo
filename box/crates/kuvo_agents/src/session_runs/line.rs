@@ -1046,8 +1046,13 @@ impl Service {
     /// sending them again. Answers whether one is to go again, and whether
     /// any is still uncertain.
     async fn reconcile_steers(&self, session: &str) -> (bool, bool) {
-        let Ok(Some(line)) = self.store.line(session).await else {
-            return (false, false);
+        let line = match self.store.line(session).await {
+            Ok(Some(line)) => line,
+            Ok(None) => return (false, false),
+            Err(error) => {
+                eprintln!("Kuvo could not read what waits in {session}: {error}");
+                return (false, true);
+            }
         };
         let mut retry = false;
         for input in line
@@ -1057,11 +1062,13 @@ impl Service {
             let Some(saved) = input.steer_receipt.clone() else {
                 continue;
             };
-            let recorded = self
-                .store
-                .has_message(session, &input.id)
-                .await
-                .unwrap_or(false);
+            let recorded = match self.store.has_message(session, &input.id).await {
+                Ok(recorded) => recorded,
+                Err(error) => {
+                    eprintln!("Kuvo could not check the uncertain message in {session}: {error}");
+                    continue;
+                }
+            };
             let delivered = if recorded {
                 Some(true)
             } else {
@@ -1077,9 +1084,20 @@ impl Service {
             let Some(delivered) = delivered else { continue };
             if delivered {
                 // (Written now, or before a crash cut it short: it leaves the line either way.)
-                let row = if recorded { Ok(input.row()) } else { self.record(session, &input).await };
-                if let Ok(row) = row {
-                    let _ = self.leave_line(session, &input.id, row, Some(saved.provider.clone())).await;
+                let row = if recorded {
+                    Ok(input.row())
+                } else {
+                    self.record(session, &input).await
+                };
+                let changed = match row {
+                    Ok(row) => self
+                        .leave_line(session, &input.id, row, Some(saved.provider.clone()))
+                        .await
+                        .map(|_| ()),
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = changed {
+                    eprintln!("Kuvo could not keep the settled message in {session}: {error}");
                 }
                 continue;
             }
@@ -1094,15 +1112,21 @@ impl Service {
                     (true, true)
                 })
                 .await;
-            retry |= matches!(changed, Ok(Some(true)));
+            match changed {
+                Ok(Some(true)) => retry = true,
+                Err(error) => eprintln!("Kuvo could not keep the message's retry in {session}: {error}"),
+                _ => {}
+            }
         }
-        let remaining = self
-            .store
-            .line(session)
-            .await
-            .ok()
-            .flatten()
-            .is_some_and(|line| line.iter().any(|input| input.steer_receipt.is_some()));
+        let remaining = match self.store.line(session).await {
+            Ok(line) => line.is_some_and(|line| {
+                line.iter().any(|input| input.steer_receipt.is_some())
+            }),
+            Err(error) => {
+                eprintln!("Kuvo could not read what waits in {session}: {error}");
+                true
+            }
+        };
         (retry, remaining)
     }
 
@@ -1874,8 +1898,14 @@ impl Service {
             } else if let Err(error) = crate::codex::read_kept_title(&self.store, &session).await {
                 eprintln!("Kuvo could not read Codex's citations in {session}: {error}");
             }
-            let Ok(Some(line)) = self.store.line(&session).await else {
-                continue;
+            let line = match self.store.line(&session).await {
+                Ok(Some(line)) => line,
+                Ok(None) => continue,
+                Err(error) => {
+                    eprintln!("Kuvo could not read what waits in {session}: {error}");
+                    self.check_steers_soon(state, &session);
+                    continue;
+                }
             };
             for input in &line {
                 let Some(child) = input

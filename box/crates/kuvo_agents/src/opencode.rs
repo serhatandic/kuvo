@@ -336,10 +336,14 @@ impl Agent for OpenCode {
                     futures_util::future::join_all(threads.iter().map(|thread| thread.freeze()))
                         .await;
                 self.carried.keep()?;
+                let mut result = Ok(());
                 for each in frozen.into_iter().flatten() {
-                    each.commit().await;
+                    if let Err(error) = each.commit().await {
+                        result = Err(error);
+                    }
                 }
                 server.hand_over().await;
+                result?;
             }
             Ok(())
         })
