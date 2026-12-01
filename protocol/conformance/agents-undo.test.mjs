@@ -807,3 +807,50 @@ exec "$EDIT_REAL_GIT" "$@"
     await codex.close();
   }
 });
+
+// ACP has no native rewind operation in this adapter. When editing the middle
+// of a conversation it must start fresh, but only replay the retained history.
+test("Edit and resend: a maker without rewind receives only retained history", {
+  skip: skip || boxBinary().typescript, timeout: 90000,
+}, async t => {
+  const acp = await scriptedAcp({ names: ["grok"], agy: false });
+  t.after(() => acp.close());
+  gitOnFixture(acp);
+  const id = "ses_editFallback", directory = path.join(acp.home, "fallback-project");
+  fs.mkdirSync(directory, { recursive: true });
+  execFileSync("git", ["-C", directory, "init", "-q"], { env: acp.env });
+  fs.writeFileSync(path.join(directory, "notes.txt"), "before\n");
+  acp.seed(id, providers.grok, { directory });
+  const reply = text => [{update: {sessionUpdate: "agent_message_chunk", content: {type: "text", text}}}];
+  for (const [prompt, answer] of [
+    ["Replacement words", "Replacement reply"],
+    ["Keep these words", "Keep this reply"], ["Discard these words", "Discard this reply"],
+  ]) acp.script(prompt, reply(answer));
+  await acp.start();
+  const prompt = async (idOfMessage, text) => {
+    const sent = await request(acp.listener, "POST", acp.route(id) + "/prompt", {id: idOfMessage, text}, headers);
+    assert.equal(sent.status, 200, sent.text);
+  };
+  await prompt("msg_keep", "Keep these words");
+  await acp.idles(id);
+  await prompt("msg_discard", "Discard these words");
+  await acp.idles(id, 2);
+  const saved = path.join(acp.home, "agents/sessions", id, "agent.json");
+  await until(() => {
+    try { return Array.isArray(JSON.parse(fs.readFileSync(saved, "utf8")).snapshots.msg_discard.files); }
+    catch { return false; }
+  }, "Snapshot did not finish");
+  const response = await request(acp.listener, "POST", acp.route(id) + "/edit-resend",
+    {messageID: "msg_discard", id: "msg_replacement", text: "Replacement words"}, headers);
+  assert.equal(response.status, 200, response.text);
+  const rows = await acp.idles(id, 2);
+  assert.deepEqual(rows.filter(row => row.type === "user").map(row => row.id), ["msg_keep", "msg_replacement"]);
+  const prompts = acp.sent("session/prompt");
+  assert.equal(prompts.length, 3);
+  assert.notEqual(prompts[0].params.sessionId, prompts[2].params.sessionId);
+  const replacement = JSON.stringify(prompts[2].params.prompt);
+  assert.match(replacement, /Keep these words/);
+  assert.match(replacement, /Keep this reply/);
+  assert.match(replacement, /Replacement words/);
+  assert.doesNotMatch(replacement, /Discard these words|Discard this reply/);
+});
