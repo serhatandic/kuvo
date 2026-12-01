@@ -292,6 +292,32 @@ impl Writer {
         Ok(Some(answer))
     }
 
+    async fn answer_library(&self, act: &forward_core::Act) -> forward_core::Reply {
+        let (status, value) = match self.library.get() {
+            Some(kuvo_services::library::LibraryHandle::Ready(service))
+                if service.artifacts_ready() =>
+            {
+                let method = match act.method {
+                    forward_core::Method::Get => "GET",
+                    forward_core::Method::Post => "POST",
+                    _ => unreachable!("validated Library operation"),
+                };
+                kuvo_services::library::library_for_peer(
+                    service,
+                    method,
+                    &act.item,
+                    act.body.as_ref().and_then(Value::as_object),
+                )
+                .await
+            }
+            _ => (
+                503,
+                json!({"message":"This computer’s Library can’t be read right now. Try again in a moment."}),
+            ),
+        };
+        forward_core::Reply { status, value }
+    }
+
     pub(super) async fn respond_to_act(
         &self,
         peer: &str,
@@ -324,6 +350,9 @@ impl Writer {
                 status: 409,
                 value: json!({"message":format!("{here}'s clock and {there}'s are too far apart to take it: check both computers' time.")}),
             });
+        }
+        if matches!(kind, RequestKind::Library) && matches!(act.method, forward_core::Method::Get) {
+            return Ok(self.answer_library(&act).await);
         }
         if matches!(kind, RequestKind::OfflineRead) {
             return self.offline_read(act.body.unwrap_or_default(), peer).await;
@@ -369,6 +398,11 @@ impl Writer {
         // Keep its complete answer in the same replay receipt as other forwarded acts.
         let mut status = 200;
         let result = match kind {
+            RequestKind::Library => {
+                let answer = self.answer_library(&act).await;
+                status = answer.status;
+                Ok(answer.value)
+            }
             RequestKind::Marketplace => {
                 let (code, value) = match self.marketplace.get() {
                     Some(service) => service

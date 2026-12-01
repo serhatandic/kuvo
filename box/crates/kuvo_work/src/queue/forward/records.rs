@@ -52,6 +52,7 @@ pub(in crate::queue) enum RequestKind<'a> {
     LabelRestore,
     LabelEdit,
     Marketplace,
+    Library,
     Archive { session: &'a str, action: &'a str },
     Agent,
     File(&'a str),
@@ -80,6 +81,11 @@ impl Act {
                 // change is addressed to the main computer.
                 return matches!(self.method, Method::Get | Method::Post)
                     .then_some(RequestKind::Marketplace);
+            }
+            if area == "library" && self.action.is_none() {
+                return (matches!(self.method, Method::Get | Method::Post)
+                    && kuvo_services::library::peers::is_valid_peer_item(&self.item))
+                .then_some(RequestKind::Library);
             }
             if area != "ownership" || self.action.is_some() {
                 return None;

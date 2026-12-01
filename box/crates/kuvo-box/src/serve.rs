@@ -444,11 +444,13 @@ pub async fn run(
             peers.reader(),
             peers.relay_handle(),
             memory.clone(),
+            work_queue.library_forward(),
             engine.clone(),
             &mut routes,
         )
         .await,
     );
+    work_queue.serve_library(library_artifacts.library());
     let library_reader = library_artifacts.clone();
     let memory_reads = memory.serve(move |_, read| {
         let owner = read_owner.clone();

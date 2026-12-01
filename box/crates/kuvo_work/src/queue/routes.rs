@@ -230,6 +230,14 @@ impl Runtime {
     pub fn archive_forward(&self) -> Arc<dyn kuvo_services::settings::ArchiveForward> {
         self._writer.archive_forward.clone()
     }
+    pub fn library_forward(&self) -> super::LibraryForward {
+        self._writer.library_forward.clone()
+    }
+
+    pub fn serve_library(&self, library: kuvo_services::library::LibraryHandle) {
+        let _ = self._writer.library.set(library);
+    }
+
     pub fn marketplace_forward(&self) -> super::MarketplaceForward {
         self._writer.marketplace_forward.clone()
     }
