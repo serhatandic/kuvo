@@ -2671,6 +2671,35 @@ impl StandIn {
             }
             return answer(status, value);
         }
+        // The box's projects, each with its folders (`GET kuvo/projects`).
+        if (method, route) == ("GET", "kuvo/projects") {
+            let projects: Vec<Value> = state.projects.iter().map(|(directory, project)| {
+                let mut listed = json!({ "directory": directory, "folders": project.get("folders").cloned().unwrap_or_else(|| json!([])) });
+                if let Some(name) = project.get("name") {
+                    listed["name"] = name.clone();
+                }
+                listed
+            }).collect();
+            return answer(200, json!({ "projects": projects, "worktrees": {} }));
+        }
+        // Remove Project, as the box does it (`DELETE kuvo/projects`): its sessions archived, the
+        // project off the list; nothing on disk is touched.
+        if (method, route) == ("DELETE", "kuvo/projects") {
+            let Some(directory) = query(path, "directory").map(decoded).filter(|directory| directory.starts_with('/')) else {
+                return answer(400, json!({ "message": "Say which folder (directory)." }));
+            };
+            let mut archived = Vec::new();
+            for (id, facts) in state.sessions.iter_mut() {
+                if facts["kind"] == json!("project") && facts["project"] == json!(directory) && facts["archived"] != json!(true) {
+                    facts["archived"] = json!(true);
+                    archived.push(id.clone());
+                }
+            }
+            archived.sort();
+            state.projects.remove(&directory);
+            state.list_changed();
+            return answer(200, json!({ "archived": archived.len(), "sessions": archived }));
+        }
         // A folder kept as a project, as the box's `PUT kuvo/projects` keeps it (one kept stays).
         if (method, route) == ("PUT", "kuvo/projects") {
             let Some(directory) = query(path, "directory").map(decoded).filter(|directory| directory.starts_with('/')) else {
@@ -2766,7 +2795,7 @@ impl StandIn {
             ("GET", ["kuvo", "info"]) => {
                 let mut features: Vec<&str> = kuvo_box::gate::REQUIRED.to_vec();
                 features.extend([
-                    "queue", "asks", "file.info", "sign-in.return", kuvo_box::accounts::ACCOUNT_CATALOG,
+                    "queue", "asks", "file.info", "sign-in.return", "sessions.move", kuvo_box::accounts::ACCOUNT_CATALOG,
                     kuvo_box::accounts::SIGN_IN_ACTION, kuvo_box::folders::FOLDER_PATHS, kuvo_box::folders::FILE_TEXT_PATH,
                     kuvo_box::sessions::LIST_START, kuvo_box::models::MODEL_DEFAULTS, kuvo_box::models::MODEL_START_CHOICE,
                 ]);
@@ -3064,6 +3093,26 @@ impl StandIn {
                 let info = facts.clone();
                 state.list_changed();
                 answer(200, json!({ "session": session, "info": info }))
+            }
+            // A conversation moved into a project here, its conversation and all (`sessions.move`).
+            ("POST", ["kuvo", "sessions", session, "move"]) => {
+                let session = (*session).to_owned();
+                let directory = body.get("directory").and_then(Value::as_str).unwrap_or_default().to_owned();
+                if !directory.starts_with('/') {
+                    return answer(400, json!({ "message": "Say where it goes (directory, a full path)." }));
+                }
+                let Some(facts) = state.sessions.get_mut(&session) else {
+                    return answer(404, json!({ "message": "That conversation isn't here." }));
+                };
+                if State::is_subagent(facts) {
+                    return answer(409, json!({ "message": "Only a conversation of its own moves into a project." }));
+                }
+                facts["kind"] = json!("project");
+                facts["project"] = json!(directory);
+                facts["directory"] = json!(directory);
+                let info = facts.clone();
+                state.list_changed();
+                answer(200, json!({ "session": session, "directory": directory, "info": info }))
             }
             ("POST", ["kuvo", "sessions", session, "archive"]) => {
                 let session = (*session).to_owned();
