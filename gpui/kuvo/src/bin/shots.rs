@@ -311,7 +311,49 @@ fn bot_wake_list(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
     open_activity(workspace, cx);
 }
 
+/// Edit on one of your sent messages (#5273): the conversation it's drawn on, your second message's
+/// words, and those words edited.
+const EDIT_ASKED: &str = "Make the toggle remember the choice, and add a Light / Dark / System picker.";
+const EDIT_EDITED: &str = "Make the toggle remember the choice, and add a Light / Dark / System picker at the top of Appearance.";
+
+/// "Dark mode for the settings page" with three messages of yours, each its box offers to edit; or,
+/// `after`, as it goes on once the second was edited and sent: it and what came after it replaced
+/// by the edited words and the agent's new turn, with nothing saying so.
+fn edit_sent_conversation(stand_in: &StandIn, after: bool) {
+    use serde_json::json;
+    let t = NOW - 50.0 * 60_000.;
+    let user = |id: &str, at: f64, words: &str| json!({ "type": "user", "id": id, "time": { "created": at }, "text": words, "canEdit": true, "metadata": { "kuvo": { "parts": { "words": words } } } });
+    let patch = |file: &str, added: usize, removed: usize| json!({ "file": file, "additions": added, "deletions": removed, "status": (if removed == 0 && added > 20 { "added" } else { "modified" }), "patch": format!("--- a/{file}\n+++ b/{file}\n@@ -1,3 +1,4 @@\n import {{ tokens }} from './tokens';\n+export const theme = tokens.dark;\n") });
+    let edit = |id: &str, file: &str, added: usize, removed: usize| json!({ "type": "tool", "id": id, "name": "edit", "state": { "status": "completed", "input": { "filePath": format!("/Users/sam/Projects/website/{file}") }, "metadata": { "files": [patch(file, added, removed)] } } });
+    let read = |id: &str, file: &str| json!({ "type": "tool", "id": id, "name": "read", "state": { "status": "completed", "input": { "filePath": format!("/Users/sam/Projects/website/{file}") } } });
+    let reply = |id: &str, at: f64, mut content: Vec<serde_json::Value>, words: &str| {
+        content.push(json!({ "type": "text", "text": words }));
+        json!({ "type": "assistant", "id": id, "time": { "created": at, "completed": at + 30_000. }, "agent": "build", "finish": "stop", "content": content })
+    };
+    let idle = |id: &str, at: f64| json!({ "type": "idle", "id": id, "time": { "created": at }, "outcome": "succeeded" });
+    stand_in.add_message("ses_dark", user("msg_d1", t, "Add a dark mode to the settings page that follows the system setting."));
+    stand_in.add_message("ses_dark", reply("msg_d2", t + 1000., vec![read("d_r1", "src/settings/Settings.tsx"), edit("d_e1", "src/theme/tokens.ts", 48, 2)], "Added dark tokens and switched the settings page to follow `prefers-color-scheme`."));
+    stand_in.add_message("ses_dark", idle("msg_d2i", t + 31_000.));
+    if after {
+        stand_in.add_message("ses_dark", user("msg_d7", NOW - 3. * 60_000., EDIT_EDITED));
+        stand_in.add_message("ses_dark", reply("msg_d8", NOW - 3. * 60_000. + 1000., vec![read("d_r9", "src/settings/Theme.tsx"), edit("d_e9", "src/settings/Theme.tsx", 40, 6), edit("d_e10", "src/settings/ThemePicker.tsx", 61, 0)], "The choice is kept in local storage and read before the first paint. The picker is now the first row of Appearance."));
+        stand_in.add_message("ses_dark", idle("msg_d8i", NOW - 3. * 60_000. + 31_000.));
+        return;
+    }
+    stand_in.add_message("ses_dark", user("msg_d3", t + 10. * 60_000., EDIT_ASKED));
+    stand_in.add_message("ses_dark", reply("msg_d4", t + 10. * 60_000. + 1000., vec![read("d_r2", "src/settings/Theme.tsx"), edit("d_e2", "src/settings/Theme.tsx", 42, 6), edit("d_e3", "src/settings/ThemePicker.tsx", 58, 0), edit("d_e4", "src/lib/storage.ts", 12, 1), edit("d_e6", "src/settings/theme.test.ts", 31, 0)], "The choice is kept in local storage and read before the first paint, so there's no flash. The picker sits at the top of Appearance; the tests cover all three choices."));
+    stand_in.add_message("ses_dark", idle("msg_d4i", t + 10. * 60_000. + 31_000.));
+    stand_in.add_message("ses_dark", user("msg_d5", t + 20. * 60_000., "The picker's labels are cut off on narrow screens."));
+    stand_in.add_message("ses_dark", reply("msg_d6", t + 20. * 60_000. + 1000., vec![edit("d_e5", "src/settings/ThemePicker.tsx", 3, 2)], "The labels wrap now under 360 points instead of being cut off."));
+    stand_in.add_message("ses_dark", idle("msg_d6i", t + 20. * 60_000. + 31_000.));
+}
+
 const SCREENS: &[Screen] = &[
+    // Edit on one of your sent messages (#5273): the pointer on Edit under yours, the message in
+    // its editing card, and the conversation going on once it was sent.
+    Screen { slug: "edit-sent-hover", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "edit-sent-editing", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "edit-sent-after", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // An agent's answer before its last tool calls and its closing line, both replies, with its
     // finished thinking and steps done (#5250, #5166).
     Screen { slug: "thinking-replies", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("b", 1)], search: None, walks: 0, attach: &[], panel: None },
@@ -3477,6 +3519,9 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "warn-bot-away" {
                 stand_in.set_elsewhere(true);
             }
+            if screen.slug.starts_with("edit-sent-") {
+                edit_sent_conversation(&stand_in, screen.slug == "edit-sent-after");
+            }
             if screen.slug == "warn-stopped-turn" {
                 stand_in.add_message("ses_dark", serde_json::json!({ "type": "user", "id": "msg_limit_u", "time": { "created": NOW - 60_000. }, "text": "Add rate limits per API key: 100 requests a minute." }));
                 stand_in.add_message("ses_dark", serde_json::json!({ "type": "assistant", "id": "msg_limit_a", "time": { "created": NOW - 59_000., "completed": NOW - 58_000. }, "agent": "build", "finish": "error",
@@ -4682,6 +4727,48 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug == "queue-loading" {
                 std::thread::sleep(std::time::Duration::from_millis(250));
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+            }
+            // Edit under your second message, the pointer on it (its tooltip shown); or the message
+            // open in its card, edited.
+            if matches!(screen.slug, "edit-sent-hover" | "edit-sent-editing") {
+                use gpui::{Modifiers, MouseMoveEvent, PlatformInput};
+                // (Drawn first, so where its rows are is known.)
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+                cx.update_window(any, |root, window, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    let view = workspace.read(cx).conversation().expect("the conversation").clone();
+                    if screen.slug == "edit-sent-hover" {
+                        // Edit is the last of the actions at the end of the row under the bubble,
+                        // whose words end its one line 16 in from its edge, 10 above its foot.
+                        let end = spot_of(workspace.read(cx), EDIT_ASKED, true, cx);
+                        let line = kuvo_ui::TypeSize::Body.line_height();
+                        let (right, bottom) = (end.x - px(1.) + kuvo_ui::theme::space::S4, end.y + line / 2. + px(10.));
+                        let position = gpui::point(right - px(12.), bottom + kuvo_ui::theme::space::S5 / 2.);
+                        mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }));
+                    } else {
+                        view.update(cx, |view, cx| {
+                            view.edit_sent("msg_d3", window, cx);
+                            let field = view.edit_sent_field().expect("the editing card");
+                            field.update(cx, |field, cx| field.set_text(EDIT_EDITED, cx));
+                        });
+                    }
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
+                // (Edit shows only once the pointer is on the row: moved again onto it, drawn now, so
+                // its tooltip comes.)
+                if screen.slug == "edit-sent-hover" {
+                    cx.update_window(any, |_, window, cx| {
+                        let position = window.mouse_position() + gpui::point(px(0.5), px(0.));
+                        mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }));
+                        window.refresh();
+                    })?;
+                    cx.run_until_parked();
+                }
+                cx.advance_clock(std::time::Duration::from_millis(550));
                 cx.update_window(any, |_, window, _| window.refresh())?;
                 cx.run_until_parked();
             }

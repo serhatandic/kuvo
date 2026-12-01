@@ -529,7 +529,7 @@ fn authors(group: Option<&Group>, bots: &[Bot]) -> Vec<(String, String, Option<L
 pub fn drawn(said: &GroupMessage) -> Message {
     let time = Time { created: said.at_ms(), completed: None };
     match (&said.author, said.kind.as_str()) {
-        (None, "message") => Message::User(UserMessage { id: said.id.clone(), time, text: said.text.clone(), files: Vec::new(), metadata: None, read_parts: None }),
+        (None, "message") => Message::User(UserMessage { id: said.id.clone(), time, text: said.text.clone(), files: Vec::new(), metadata: None, read_parts: None, can_edit: false }),
         (Some(_), _) => {
             let mut content: Vec<Content> = said.steps.iter().filter_map(|step| serde_json::from_value(step.clone()).ok()).filter(|step| matches!(step, Content::Tool { .. })).collect();
             content.push(Content::Text(said.text.clone()));

@@ -506,6 +506,31 @@ impl BoxClient {
         if response.is_success() { Ok(()) } else { Err(Error::Refused(Refusal::from_answer(response.status, &response.body))) }
     }
 
+    /// `edited` sent in place of your message `message` (`agents.edit-resend`), to the box of the
+    /// conversation's own computer: it stops a turn under way, puts the files back as they were
+    /// before `message`, takes `message` and everything after it out, and sends `edited` as a new
+    /// turn, all at once or not at all. Its answer is the new message's id; what it refuses, in its
+    /// own words.
+    pub fn edit_resend(&self, session: &str, message: &str, edited: &messages::EditResend) -> Result<String> {
+        #[derive(serde::Deserialize)]
+        struct Sent {
+            id: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Answer {
+            data: Sent,
+        }
+        let mut body = json!({ "messageID": message, "id": edited.id, "text": edited.text });
+        if !edited.files.is_empty() {
+            body["files"] = Value::Array(edited.files.clone());
+        }
+        // (What's drawn of it is what was written, as an ordinary send keeps it.)
+        body["metadata"] = json!({ "kuvo": { "parts": { "words": edited.text } } });
+        let route = Where::Agents.session_route(session, "/edit-resend");
+        let answer: Answer = self.value(&Request::post(route, body))?;
+        Ok(answer.data.id)
+    }
+
     /// A composer's draft sent, as every client sends it: through its box's draft route where it
     /// has one, else straight to the box as fields; whatever it starts with, it's a message for the
     /// agent. `quote', given what the composer replies to:

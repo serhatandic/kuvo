@@ -1,0 +1,251 @@
+//! Edit on one of your sent messages, as Codex has it (#5273): offered under yours only where its
+//! box says the message can be edited (`canEdit`); the bubble becomes the composer's card with its
+//! words, Esc or Cancel putting the bubble back; Send asks the conversation's own computer's box
+//! to send the words in the message's place (`edit-resend`), and the conversation just goes on
+//! from them; what the box refuses is said in the card in its words, with the edited words kept.
+//! Against stand-in boxes (nothing real is reached); keys and clicks through the window.
+
+use gpui::{Bounds, Entity, Focusable as _, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use kuvo::conversation::ConversationView;
+use kuvo::entries::Entry;
+use kuvo::stand_in::{Replies, StandIn};
+use kuvo::workspace::Workspace;
+use kuvo_box::BoxClient;
+use kuvo_box::messages::Message;
+use kuvo_ui::{Appearance, Theme};
+use serde_json::{Value, json};
+
+/// 2026-11-14, 09:53 UTC.
+const NOW: f64 = 1_794_650_000_000.0;
+const HERE: &str = "ses_recipes";
+const THERE: &str = "key_devbox";
+const ON_DEVBOX: &str = "ses_releases";
+const ASKED: &str = "Make the toggle remember the choice.";
+const EDITED: &str = "Make the toggle remember the choice, and add a System option.";
+const REFUSED: &str = "The files from before that message aren’t kept any more, so it can’t be edited.";
+
+/// `session` on `stand_in` ends with your message `msg_edit` (its box offering to edit it, with a
+/// file it went with), the agent's answer, and your next, `msg_later`, which it doesn't offer to.
+fn with_messages(stand_in: &StandIn, session: &str) {
+    let user = |id: &str, at: f64, words: &str, can_edit: bool| json!({ "type": "user", "id": id, "time": { "created": at }, "text": words, "canEdit": can_edit });
+    let mut asked = user("msg_edit", NOW - 300_000., ASKED, true);
+    asked["files"] = json!([{ "type": "file", "mime": "text/plain", "filename": "notes.txt", "url": "file:///tmp/notes.txt" }]);
+    stand_in.add_message(session, asked);
+    stand_in.add_message(session, json!({ "type": "assistant", "id": "msg_answer", "time": { "created": NOW - 290_000., "completed": NOW - 280_000. }, "finish": "stop", "content": [{ "type": "text", "text": "Done: it's kept in local storage." }] }));
+    stand_in.add_message(session, json!({ "type": "idle", "id": "msg_answer_done", "time": { "created": NOW - 280_000. }, "outcome": "succeeded" }));
+    stand_in.add_message(session, user("msg_later", NOW - 200_000., "The labels are cut off on narrow screens.", false));
+}
+
+fn open<'a>(cx: &'a mut TestAppContext, stand_in: StandIn, session: &str) -> (Entity<Workspace>, Entity<ConversationView>, &'a mut VisualTestContext) {
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let client = BoxClient::new(stand_in);
+    let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(1200.), px(1400.)));
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.set_now(NOW, cx);
+        workspace.read_at_once(cx);
+    });
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once(session, window, cx));
+    cx.run_until_parked();
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
+    (workspace, view, cx)
+}
+
+fn bounds(cx: &mut VisualTestContext, selector: &str) -> Option<Bounds<Pixels>> {
+    cx.debug_bounds(Box::leak(selector.to_owned().into_boxed_str()))
+}
+
+fn hover(cx: &mut VisualTestContext, selector: &str) {
+    let at = bounds(cx, selector).unwrap_or_else(|| panic!("{selector} isn't on screen"));
+    cx.simulate_mouse_move(at.center(), None, Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn click(cx: &mut VisualTestContext, selector: &str) {
+    let at = bounds(cx, selector).unwrap_or_else(|| panic!("{selector} isn't on screen"));
+    cx.simulate_click(at.center(), Modifiers::default());
+    cx.run_until_parked();
+}
+
+/// The pointer on your message `id`, then Edit under it.
+fn edit(cx: &mut VisualTestContext, id: &str) {
+    hover(cx, &format!("entry-{id}"));
+    click(cx, &format!("message-edit-{id}"));
+}
+
+/// What's written in the card, and whether the keyboard is in it.
+fn card_words(view: &Entity<ConversationView>, cx: &mut VisualTestContext) -> (String, bool) {
+    let field = view.read_with(cx, |view, _| view.edit_sent_field()).expect("the card's words");
+    let text = field.read_with(cx, |field, _| field.text().to_owned());
+    let keys = cx.update(|window, cx| field.focus_handle(cx).is_focused(window));
+    (text, keys)
+}
+
+/// The words the card says why it couldn't send in.
+fn card_refusal(view: &Entity<ConversationView>, cx: &mut VisualTestContext) -> Option<String> {
+    let field = view.read_with(cx, |view, _| view.edit_sent_field())?;
+    field.read_with(cx, |field, _| field.error().map(|error| error.to_string()))
+}
+
+/// Your messages' words as the conversation shows them, in order.
+fn yours(view: &Entity<ConversationView>, cx: &mut VisualTestContext) -> Vec<(String, String)> {
+    view.read_with(cx, |view, _| {
+        view.entries()
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Message(message) => match &**message {
+                    Message::User(user) => Some((user.id.clone(), user.parts().words)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+/// The edits `stand_in` was asked for in `session`.
+fn asked_edits(stand_in: &StandIn, session: &str) -> Vec<Value> {
+    stand_in.seen_at("POST", &format!("kuvo/agents/api/session/{session}/edit-resend")).into_iter().filter_map(|seen| seen.body).collect()
+}
+
+/// Everything written in the card replaced with `words`.
+fn rewrite(cx: &mut VisualTestContext, words: &str) {
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input(words);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn edit_shows_under_yours_only_where_its_box_says_it_can_be_edited(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    with_messages(&stand_in, HERE);
+    let (_workspace, _view, cx) = open(cx, stand_in, HERE);
+    hover(cx, "entry-msg_edit");
+    assert!(bounds(cx, "message-copy-msg_edit").is_some() && bounds(cx, "message-quote-msg_edit").is_some(), "its time, Copy and Quote");
+    let copy = bounds(cx, "message-quote-msg_edit").unwrap();
+    let pencil = bounds(cx, "message-edit-msg_edit").expect("Edit, where its box offers it");
+    assert!(pencil.left() > copy.left() && (pencil.center().y - copy.center().y).abs() < px(1.), "after Quote, in the same row");
+    // One the box doesn't offer it on: its row as before, with nothing in Edit's place.
+    hover(cx, "entry-msg_later");
+    assert!(bounds(cx, "message-quote-msg_later").is_some(), "its row shows");
+    assert!(bounds(cx, "message-edit-msg_later").is_none(), "no Edit");
+    // Nor on the agent's answer.
+    hover(cx, "entry-msg_answer");
+    assert!(bounds(cx, "message-edit-msg_answer").is_none());
+}
+
+#[gpui::test]
+fn esc_and_cancel_put_the_bubble_back_as_it_was(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    with_messages(&stand_in, HERE);
+    let (_workspace, view, cx) = open(cx, stand_in.clone(), HERE);
+    let before = yours(&view, cx);
+    edit(cx, "msg_edit");
+    // The bubble is the composer's card across the column, its words in it, the keyboard there.
+    let card = bounds(cx, "edit-sent-card").expect("the editing card");
+    let column = bounds(cx, "entry-msg_answer").expect("the answer's row");
+    assert!(card.size.width > column.size.width * 0.7, "across the column: {card:?} / {column:?}");
+    assert!(card.size.height >= px(100.), "at least 100 tall: {card:?}");
+    assert!(bounds(cx, "message-actions-msg_edit").is_none(), "no actions under it while it's edited");
+    assert_eq!(card_words(&view, cx), (ASKED.to_owned(), true));
+    let (cancel, send) = (bounds(cx, "edit-sent-cancel").expect("Cancel"), bounds(cx, "edit-sent-send").expect("Send"));
+    assert!(cancel.right() < send.left() && send.right() <= card.right() && send.bottom() <= card.bottom(), "Cancel then Send, at its foot on the right");
+    // ⇧Return adds a line, as in the composer; nothing goes.
+    cx.simulate_keystrokes("shift-enter");
+    cx.run_until_parked();
+    assert_eq!(card_words(&view, cx).0, format!("{ASKED}\n"));
+    // Esc: the bubble back as it was, the keyboard in the composer.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(bounds(cx, "edit-sent-card").is_none(), "the card goes");
+    assert_eq!(view.read_with(cx, |view, _| view.editing_sent().map(str::to_owned)), None);
+    assert!(bounds(cx, "entry-msg_edit").is_some(), "the bubble's back");
+    assert_eq!(yours(&view, cx), before, "as it was");
+    let composer = view.read_with(cx, |view, cx| view.composer().read(cx).field().clone());
+    assert!(cx.update(|window, cx| composer.focus_handle(cx).is_focused(window)), "the keyboard in the composer");
+    // Cancel, the same, what was written there let go.
+    edit(cx, "msg_edit");
+    rewrite(cx, EDITED);
+    click(cx, "edit-sent-cancel");
+    assert!(bounds(cx, "edit-sent-card").is_none());
+    assert_eq!(yours(&view, cx), before);
+    // Opened again, it holds the message's words, not what was let go.
+    edit(cx, "msg_edit");
+    assert_eq!(card_words(&view, cx).0, ASKED);
+    assert!(asked_edits(&stand_in, HERE).is_empty(), "nothing asked of the box");
+}
+
+#[gpui::test]
+fn send_asks_the_box_to_send_the_words_in_the_messages_place_and_the_conversation_goes_on(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    with_messages(&stand_in, HERE);
+    let (workspace, view, cx) = open(cx, stand_in.clone(), HERE);
+    edit(cx, "msg_edit");
+    rewrite(cx, EDITED);
+    // Return sends, as in the composer.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let asked = asked_edits(&stand_in, HERE);
+    assert_eq!(asked.len(), 1, "asked once: {asked:?}");
+    let body = &asked[0];
+    assert_eq!(body["messageID"], "msg_edit");
+    assert_eq!(body["text"], EDITED);
+    assert_eq!(body["files"], json!([{ "type": "file", "mime": "text/plain", "filename": "notes.txt", "url": "file:///tmp/notes.txt" }]), "with the files it went with");
+    let id = body["id"].as_str().expect("the new message's id");
+    assert!(!id.is_empty() && id != "msg_edit", "a new id: {id}");
+    // Read again, as the box's word that it went brings: the message and all after it are gone,
+    // the edited words in their place, and nothing else says so.
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once(HERE, window, cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "edit-sent-card").is_none(), "the card goes");
+    let shown = yours(&view, cx);
+    assert_eq!(shown.last(), Some(&(id.to_owned(), EDITED.to_owned())), "the edited words, last: {shown:?}");
+    assert!(!shown.iter().any(|(each, _)| each == "msg_edit" || each == "msg_later"), "what it replaced is gone: {shown:?}");
+    assert!(bounds(cx, "entry-msg_answer").is_none(), "with the answer to it");
+}
+
+#[gpui::test]
+fn a_refusal_is_said_in_the_card_in_the_boxs_words_and_keeps_what_was_written(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    with_messages(&stand_in, HERE);
+    stand_in.refuse_edits(Some(REFUSED));
+    let (_workspace, view, cx) = open(cx, stand_in.clone(), HERE);
+    edit(cx, "msg_edit");
+    rewrite(cx, EDITED);
+    click(cx, "edit-sent-send");
+    assert!(bounds(cx, "edit-sent-card").is_some(), "the card stays");
+    assert_eq!(card_words(&view, cx).0, EDITED, "what was written kept");
+    assert_eq!(card_refusal(&view, cx).as_deref(), Some(REFUSED), "the box's words");
+    assert!(bounds(cx, "field-error").is_some(), "said in the card");
+    let first = asked_edits(&stand_in, HERE)[0]["id"].clone();
+    // Sent again once the box takes it: the same words go under the same id, and nothing's said.
+    stand_in.refuse_edits(None);
+    click(cx, "edit-sent-send");
+    let asked = asked_edits(&stand_in, HERE);
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[1]["id"], first, "the same words under the same id");
+    assert_eq!(card_refusal(&view, cx), None);
+}
+
+#[gpui::test]
+fn an_edit_in_a_conversation_on_another_computer_goes_to_that_computer(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let there = stand_in.peer_box(THERE).expect("the other computer");
+    with_messages(&there, ON_DEVBOX);
+    let (_workspace, view, cx) = open(cx, stand_in.clone(), ON_DEVBOX);
+    edit(cx, "msg_edit");
+    rewrite(cx, EDITED);
+    click(cx, "edit-sent-send");
+    let asked = asked_edits(&there, ON_DEVBOX);
+    assert_eq!(asked.len(), 1, "asked of the other computer's box");
+    assert_eq!((asked[0]["messageID"].clone(), asked[0]["text"].clone()), (json!("msg_edit"), json!(EDITED)));
+    assert!(asked_edits(&stand_in, ON_DEVBOX).is_empty(), "never of this one's");
+    assert_eq!(card_refusal(&view, cx), None);
+}
