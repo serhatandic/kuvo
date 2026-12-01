@@ -29,6 +29,7 @@ struct Outgoing {
     area: Option<String>,
     body: Option<Value>,
     id: Option<String>,
+    operation: Option<String>,
     agent: Option<records::Agent>,
     released: bool,
     /// The paired device it's for, sent with its grant.
@@ -88,6 +89,7 @@ impl Forward {
                 area: None,
                 body,
                 id: None,
+                operation: None,
                 agent: None,
                 released: false,
                 device,
@@ -113,6 +115,7 @@ impl Forward {
                 area: Some("ownership".into()),
                 body: Some(body),
                 id: None,
+                operation: None,
                 agent: None,
                 released: false,
                 device: None,
@@ -152,6 +155,7 @@ impl Forward {
                 area: Some("ownership".into()),
                 body: Some(json!({"value":value})),
                 id: None,
+                operation: None,
                 agent: None,
                 released: false,
                 device: None,
@@ -192,6 +196,7 @@ impl Forward {
                 area: Some("queue-agent".into()),
                 body: Some(body),
                 id,
+                operation: None,
                 agent: Some(agent),
                 released: false,
                 device: None,
@@ -238,6 +243,7 @@ impl Forward {
                 area: Some("computers".into()),
                 body: Some(json!({"name":name})),
                 id: None,
+                operation: None,
                 agent: None,
                 released: true,
                 device: None,
@@ -288,6 +294,7 @@ impl Forward {
             area,
             body,
             id,
+            operation,
             agent,
             released,
             device,
@@ -303,10 +310,13 @@ impl Forward {
                 format!("{named} is on {display}: change it there."),
             )
         })?;
+        let session_write =
+            area.as_deref() == Some("ownership") && records::session_write(&item).is_some();
         let feature = match area.as_deref() {
             Some("computers") => "computers.manage",
             Some("marketplace") => "marketplace",
             Some("library") => "library",
+            Some("ownership") if records::session_write(&item).is_some() => "data.ownership",
             _ => "work-queue.forward",
         };
         if !view.advertises(&peer, feature) {
@@ -366,6 +376,7 @@ impl Forward {
                 name: None,
                 area,
                 body,
+                operation,
                 agent,
             },
         };
@@ -446,7 +457,7 @@ impl Forward {
                             let Ok(reply) = serde_json::from_value::<Reply>(value.clone()) else { continue; };
                             let store = self.store.clone(); let sender = kuvo_wire::keys::encode(&peer); let value = value.clone();
                             tokio::task::spawn_blocking(move || records::keep_answer(&store, &sender, &value)).await.map_err(internal)?.map_err(storage_refusal)?;
-                            if matches!(feature, "marketplace" | "library") {
+                            if matches!(feature, "marketplace" | "library") || session_write {
                                 return Ok(reply);
                             }
                             if reply.status != 200 {
@@ -495,6 +506,7 @@ impl MarketplaceForward {
                     area: Some("marketplace".into()),
                     body: Some(act.body),
                     id: None,
+                    operation: None,
                     agent: None,
                     released: false,
                     device: None,
@@ -542,6 +554,7 @@ impl LibraryForward {
                     area: Some("library".into()),
                     body,
                     id: None,
+                    operation: None,
                     agent: None,
                     released: false,
                     device: None,
@@ -571,6 +584,214 @@ struct Sending {
 impl Drop for Sending {
     fn drop(&mut self) {
         records::forget(&self.store, &self.id);
+    }
+}
+
+impl kuvo_engine::SessionWriteForward for Forward {
+    fn forward<'a>(
+        &'a self,
+        session: &'a str,
+        request: &'a kuvo_server::DispatchRequest,
+        dispatcher: kuvo_server::Dispatcher,
+        owner_peer: bool,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<Option<kuvo_server::Reply>, Refusal>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let path = request.path.split('?').next().unwrap_or_default();
+            if records::session_write(path).is_none_or(|(id, _)| id != session) {
+                return Ok(None);
+            }
+            let scope = self.owners.scope(session, None).map_err(|error| {
+                Refusal::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string())
+            })?;
+            if owner_peer {
+                if request
+                    .caller
+                    .pairing()
+                    .is_some_and(|pairing| !pairing.is_current())
+                {
+                    return Err(Refusal::new(
+                        StatusCode::FORBIDDEN,
+                        kuvo_peers::forward_ledger::REVOKED,
+                    ));
+                }
+                if !scope.held && scope.owner.is_some_and(|owner| owner.local) {
+                    return Ok(None);
+                }
+                return Err(Refusal::new(
+                    StatusCode::CONFLICT,
+                    "This computer couldn’t confirm it owns that record.",
+                ));
+            }
+            let Some(owner) = scope.owner else {
+                return Ok(None);
+            };
+            if owner.local {
+                // Named writes must share their receipt when a client reconnects to the owner itself.
+                let body = serde_json::from_slice::<Value>(&request.body).ok();
+                let operation =
+                    scoped::operation(&request.headers, body.as_ref()).map_err(|_| {
+                        Refusal::new(StatusCode::BAD_REQUEST, "Send a valid operation id.")
+                    })?;
+                let Some(operation) = operation else {
+                    return Ok(None);
+                };
+                if !super::routes::work_queue_client(&request.caller)
+                    && !matches!(
+                        request.caller,
+                        kuvo_server::Caller::Local(kuvo_server::Transport::Ssh { .. })
+                    )
+                {
+                    return Ok(None);
+                }
+                if scope.held {
+                    return Err(Refusal::new(
+                        StatusCode::CONFLICT,
+                        "This record is held while its owner changes.",
+                    ));
+                }
+                let mut body = body.unwrap_or(serde_json::Value::Null);
+                if let Some(fields) = body.as_object_mut() {
+                    fields.remove("operation");
+                }
+                let run = self.store.root.parent().expect("Work Queue under run");
+                let mutation = std::sync::Arc::new(records::Mutation::new(
+                    run,
+                    scope.setup.as_deref().unwrap_or_default(),
+                    &operation,
+                    path,
+                    &body,
+                ));
+                let copy = mutation.clone();
+                if let Some(answer) = tokio::task::spawn_blocking(move || copy.claim())
+                    .await
+                    .map_err(internal)?
+                    .map_err(storage_refusal)?
+                {
+                    return Ok(Some(kuvo_server::Reply::json(
+                        StatusCode::from_u16(answer.status).unwrap_or(StatusCode::BAD_GATEWAY),
+                        answer.value,
+                    )));
+                }
+                let mut request = request.clone();
+                request.headers.remove("x-kuvo-operation");
+                request.body = serde_json::to_vec(&body).map_err(internal)?.into();
+                let mut extensions = http::Extensions::new();
+                extensions.insert(kuvo_engine::OwnerWriteHere);
+                let reply = dispatcher
+                    .dispatch_scoped(
+                        request,
+                        tokio_util::sync::CancellationToken::new(),
+                        extensions,
+                    )
+                    .await;
+                use http_body_util::BodyExt;
+                let status = reply.status;
+                let bytes = reply.body.collect().await.map_err(internal)?.to_bytes();
+                let value = serde_json::from_slice(&bytes).map_err(internal)?;
+                let answer = Reply {
+                    status: status.as_u16(),
+                    value,
+                };
+                let saved = answer.clone();
+                tokio::task::spawn_blocking(move || {
+                    mutation.decide(&saved, jiff::Timestamp::now().as_millisecond())
+                })
+                .await
+                .map_err(internal)?
+                .map_err(storage_refusal)?;
+                return Ok(Some(kuvo_server::Reply::json(status, answer.value)));
+            }
+            let Some(peer) = owner.key else {
+                return Err(Refusal::new(
+                    StatusCode::CONFLICT,
+                    format!("Open this record on {} to change it.", owner.name),
+                ));
+            };
+            let computer = json!({"key":kuvo_wire::keys::encode(&peer),"name":owner.name});
+            let body = if request.body.is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_slice(&request.body).map_err(|_| {
+                    Refusal::new(StatusCode::BAD_REQUEST, "Send a valid request body.")
+                })?
+            };
+            let operation = scoped::operation(&request.headers, Some(&body))
+                .map_err(|_| Refusal::new(StatusCode::BAD_REQUEST, "Send a valid operation id."))?;
+            if operation.is_some()
+                && !owner
+                    .features
+                    .iter()
+                    .any(|feature| feature == "data.mutation-identity")
+            {
+                return Err(Refusal::new(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "Update Kuvo Code on {} before retrying this change from another computer.",
+                        owner.name
+                    ),
+                ));
+            }
+            let device = match &request.caller {
+                kuvo_server::Caller::Local(
+                    kuvo_server::Transport::Ssh { .. }
+                    | kuvo_server::Transport::Http {
+                        origin: kuvo_server::LocalOrigin::App | kuvo_server::LocalOrigin::Mac,
+                        ..
+                    },
+                ) => None,
+                kuvo_server::Caller::Local(_) => {
+                    return Err(Refusal::json(
+                        StatusCode::CONFLICT,
+                        json!({"computer":kuvo_wire::keys::encode(&peer),
+                        "message":format!("Open this record on {} to change it.", owner.name)}),
+                    ));
+                }
+                caller => {
+                    let pairing = caller
+                        .pairing()
+                        .filter(|pairing| pairing.is_current())
+                        .ok_or_else(|| Refusal::new(StatusCode::FORBIDDEN, scoped::NO_GRANT))?;
+                    let setup = scope
+                        .setup
+                        .ok_or_else(|| Refusal::new(StatusCode::CONFLICT, scoped::NO_GRANT))?;
+                    Some(scoped::Device {
+                        setup,
+                        key: pairing.key,
+                        pairing: pairing.id.clone(),
+                        operation: operation.clone(),
+                    })
+                }
+            };
+            let answer = self
+                .request_answer(
+                    peer,
+                    computer,
+                    Outgoing {
+                        item: path.into(),
+                        named: Some("This record".into()),
+                        method: Method::Post,
+                        action: None,
+                        area: Some("ownership".into()),
+                        body: Some(json!({"value":body})),
+                        id: None,
+                        operation: operation.clone(),
+                        agent: None,
+                        released: false,
+                        device,
+                    },
+                )
+                .await?;
+            Ok(Some(kuvo_server::Reply::json(
+                StatusCode::from_u16(answer.status).unwrap_or(StatusCode::BAD_GATEWAY),
+                answer.value,
+            )))
+        })
     }
 }
 
@@ -612,6 +833,7 @@ impl kuvo_services::settings::ArchiveForward for Forward {
                     area: Some("ownership".into()),
                     body: Some(json!({"value":{"was":revision}})),
                     id: None,
+                    operation: None,
                     agent: None,
                     released: false,
                     device,

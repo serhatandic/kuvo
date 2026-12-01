@@ -4843,3 +4843,79 @@ for(const quiet of [false,true])test(quiet?"a move keeps Claude's default when i
    const read=await request(dest,"GET",`kuvo/agents/api/session/${session}`,undefined,agentHeaders);assert.equal(read.status,200,read.text);assert.equal((read.json.data??read.json).model.id,expected);
  }
 });
+
+test("queue and wake-up changes reach the owner after a conversation moves", { timeout: 60000 }, async t => {
+  const { computer, relay } = await conformanceBench(t, { agents: true, orderedMessages: true });
+  const source = await computer("old-owner"), destination = await computer("new-owner");
+  const { member, save } = seedPeerSetup(source.home, relay.url);
+  seedPeerSetup(destination.home, relay.url, 2);
+  if (boxBinary().typescript) {
+    write(path.join(destination.home, "bin", "kuvo-wake"), fs.readFileSync(new URL("../../box/src/keeper/kuvo-wake", import.meta.url)), { mode: 0o755 });
+  }
+  const id = "ses_forwardChanges";
+  save("run/moves/moved.json", [{ session: id, key: member.key, at: Date.now(), formatVersion: 0 }]);
+  const directory = path.join(destination.home, "chats");
+  fs.mkdirSync(directory, { recursive: true });
+  destination.agents.seed(id, { title: "Moved conversation", directory });
+  const [from, to] = await Promise.all([source.start().ready(), destination.start().ready()]);
+  const app = { "x-kuvo-from": "app" };
+  destination.agents.script("Keep busy", [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working" } } }, "hang"]);
+  const sent = await request(to, "POST", `kuvo/sessions/${id}/send`, { id: "msg_busy", words: "Keep busy", delivery: "steer" }, app);
+  assert.equal(sent.status, 200, sent.text);
+  await until(() => destination.agents.prompts().includes("Keep busy"), "The destination agent did not start.", 20000);
+  for (const message of ["msg_A", "msg_B"]) {
+    const queued = await request(to, "POST", `kuvo/sessions/${id}/send`, { id: message, words: message, delivery: "queue" }, app);
+    assert.equal(queued.status, 200, queued.text);
+  }
+  await until(async () => {
+    const read = await request(from, "GET", `kuvo/data/owner?kind=conversations&id=${id}`, undefined, app);
+    return read.json?.owner?.key === member.key && read.json.owner.reachable;
+  }, "The old owner never learned the new owner's reach.", 20000);
+  await until(async () => {
+    try { return readJSON(path.join(source.home, "run/peer-agents.json"))[member.key]?.features?.includes("data.ownership"); }
+    catch { return false; }
+  }, "The new owner did not advertise owner writes.", 20000);
+  await until(async () => (await request(to, "GET", `kuvo/data/owner?kind=conversations&id=${id}`, undefined, app)).json?.owner?.local === true,
+    "The new owner did not list its conversation.", 20000);
+  const queue = `kuvo/sessions/${id}/queue`;
+  const wakes = `kuvo/wakes/${id}`;
+  const post = (path, body = {}) => request(from, "POST", path, body, app);
+  const denied = await request(from, "POST", queue + "/hold", {});
+  assert.equal(denied.status, 409, denied.text);
+  assert.deepEqual(denied.json, { computer: member.key, message: "Open this record on Lab to change it." });
+  const reordered = await post(queue + "/reorder", { item: "msg_B", anchor: "msg_A", before: true });
+  assert.equal(reordered.status, 200, reordered.text);
+  assert.deepEqual(reordered.json.items.map(item => item.id), ["msg_B", "msg_A"]);
+  const holdHeaders = { ...app, "x-kuvo-operation": "hold-after-move" };
+  const held = await request(from, "POST", queue + "/hold", undefined, holdHeaders);
+  assert.equal(held.status, 200, held.text);
+  const heldAgain = await request(to, "POST", queue + "/hold", undefined, holdHeaders);
+  assert.equal(heldAgain.status, 200, heldAgain.text);
+  assert.deepEqual(heldAgain.json, held.json);
+  assert.equal((await request(to, "GET", queue)).json.paused, true);
+  const resumed = await post(queue + "/resume");
+  assert.equal(resumed.status, 200, resumed.text);
+  assert.equal((await request(to, "GET", queue)).json.paused, false);
+  const scheduled = { due: Math.floor(Date.now()/1000) + 10800, note: "Check the move." };
+  const schedule = body => request(from, "POST", wakes, body, { ...app, "x-kuvo-operation": "wake-after-move" });
+  const added = await schedule(scheduled);
+  assert.equal(added.status, 200, added.text);
+  const replay = await schedule(scheduled);
+  assert.equal(replay.status, 200, replay.text);
+  assert.deepEqual(replay.json.wakes, added.json.wakes, "Retrying one operation adds no second wake-up.");
+  const directReplay = await request(to, "POST", wakes, scheduled, { ...app, "x-kuvo-operation": "wake-after-move" });
+  assert.equal(directReplay.status, 200, directReplay.text);
+  assert.deepEqual(directReplay.json.wakes, added.json.wakes, "Reconnecting directly to the owner uses the same receipt.");
+  const conflicting = await schedule({ ...scheduled, note: "Different note" });
+  assert.equal(conflicting.status, 409, conflicting.text);
+  const listing = await request(to, "GET", wakes);
+  assert.equal(listing.status, 200, listing.text);
+  assert.equal(listing.json.wakes.length, 1);
+  assert.equal(listing.json.wakes[0].note, "Check the move.");
+  const paused = await post(wakes + "/pause", { paused: true });
+  assert.equal(paused.status, 200, paused.text);
+  assert.equal((await request(to, "GET", wakes)).json.paused, true);
+  const cancelled = await post(wakes + "/cancel", { wake: listing.json.wakes[0].id });
+  assert.equal(cancelled.status, 200, cancelled.text);
+  assert.deepEqual((await request(to, "GET", wakes)).json.wakes, []);
+});

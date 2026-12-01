@@ -92,7 +92,7 @@ pub use notes::NoteEdits;
 pub use opencode_server::{OpenCodeServer, Requests, SERVER_EXITED, ServerUse};
 pub use ownership::{
     ComputerKey, DeviceAccess, OWNER_REQUESTS, OwnedReply, OwnedRequest, OwnerAction, OwnerMail,
-    OwnerScope, PeerReply, SessionOwner, SessionOwnership, Submitter, Unanswered,
+    OwnerScope, OwnerWriteHere, PeerReply, SessionOwner, SessionOwnership, SessionWriteForward, Submitter, Unanswered,
 };
 pub use submissions::intent as submission_intent;
 pub use search::{
