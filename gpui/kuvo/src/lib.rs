@@ -38,6 +38,7 @@ pub mod launch;
 pub mod library;
 pub mod marketplace;
 pub mod notifications;
+pub mod overlay;
 pub mod panel;
 pub mod pasted;
 pub mod open_shown;

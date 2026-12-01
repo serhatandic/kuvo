@@ -4,7 +4,7 @@ use crate::queue::store::{self, Error, Store};
 use kuvo_store::{
     files,
     format::{Fields, ObjectFormat},
-    locks::{OnBusy, StaleLock},
+    locks::{OnBusy, OwnedLock, StaleLock},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -35,6 +35,8 @@ pub(in crate::queue) struct Act {
     pub body: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<Agent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -52,7 +54,15 @@ pub(in crate::queue) enum RequestKind<'a> {
     LabelRestore,
     LabelEdit,
     Marketplace,
-    Archive { session: &'a str, action: &'a str },
+    Library,
+    SessionWrite {
+        session: &'a str,
+        kind: &'static str,
+    },
+    Archive {
+        session: &'a str,
+        action: &'a str,
+    },
     Agent,
     File(&'a str),
     Edit,
@@ -66,7 +76,16 @@ impl Act {
             return None;
         }
         let act: Self = serde_json::from_value(raw.clone()).ok()?;
-        (valid_id(&act.id) && short(&act.item) && act.kind().is_some()).then_some(act)
+        (valid_id(&act.id)
+            && short(&act.item)
+            && act.kind().is_some()
+            && act.operation.as_ref().is_none_or(|id| {
+                (1..=80).contains(&id.len())
+                    && id
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+            }))
+        .then_some(act)
     }
 
     pub fn kind(&self) -> Option<RequestKind<'_>> {
@@ -81,6 +100,11 @@ impl Act {
                 return matches!(self.method, Method::Get | Method::Post)
                     .then_some(RequestKind::Marketplace);
             }
+            if area == "library" && self.action.is_none() {
+                return (matches!(self.method, Method::Get | Method::Post)
+                    && kuvo_services::library::peers::is_valid_peer_item(&self.item))
+                .then_some(RequestKind::Library);
+            }
             if area != "ownership" || self.action.is_some() {
                 return None;
             }
@@ -91,6 +115,9 @@ impl Act {
                     Some(RequestKind::LabelRestore)
                 }
                 (Method::Post, route) => {
+                    if let Some((session, kind)) = session_write(route) {
+                        return Some(RequestKind::SessionWrite { session, kind });
+                    }
                     let (session, action) =
                         route.strip_prefix("kuvo/peer-archive/")?.split_once('/')?;
                     let suffix = session.strip_prefix("ses")?;
@@ -129,6 +156,30 @@ impl Act {
     pub fn current(&self, now: i64) -> bool {
         now.saturating_sub(self.at) <= MEMORY && self.at.saturating_sub(now) <= CLOCK_AHEAD
     }
+}
+
+// The same narrow owner-write surface as ownership/write.ts.
+pub(super) fn session_write(route: &str) -> Option<(&str, &'static str)> {
+    let (session, kind, limit) = if let Some(tail) = route.strip_prefix("kuvo/sessions/") {
+        let (session, action) = tail.split_once("/queue/")?;
+        if !matches!(action, "hold" | "resume" | "reorder") {
+            return None;
+        }
+        (session, "sessionQueue", 80)
+    } else {
+        let tail = route.strip_prefix("kuvo/wakes/")?;
+        let (session, action) = tail.split_once('/').unwrap_or((tail, ""));
+        if !matches!(action, "" | "pause" | "cancel") {
+            return None;
+        }
+        (session, "sessionSchedules", 60)
+    };
+    let suffix = session.strip_prefix("ses_")?;
+    ((1..=limit).contains(&suffix.len())
+        && suffix
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')))
+    .then_some((session, kind))
 }
 
 fn short(text: &str) -> bool {
@@ -305,5 +356,86 @@ impl Agent {
                 | (Tool::Remove, Method::Delete, None)
                 | (Tool::Remove, Method::Post, Some("restore"))
         )
+    }
+}
+
+// A named owner write has a longer-lived decision than its individual forwarded act.
+// This is the TypeScript ownership/mutation.ts record (format and digest).
+pub(in crate::queue) struct Mutation {
+    path: PathBuf,
+    digest: String,
+}
+
+impl Mutation {
+    pub fn new(
+        run: &std::path::Path,
+        setup: &str,
+        operation: &str,
+        path: &str,
+        value: &Value,
+    ) -> Self {
+        use kuvo_peers::forward_ledger::fingerprint;
+        let key = fingerprint(&json!([setup, operation]));
+        Self {
+            path: run.join("owned-data/mutations").join(format!("{key}.json")),
+            digest: fingerprint(&json!({"path":path,"method":"POST","value":value})),
+        }
+    }
+
+    pub fn claim(&self) -> Result<Option<Reply>, Error> {
+        let _lock = self.lock()?;
+        let format = ObjectFormat::additive("Owned data");
+        if let Some(record) = format.read(&self.path)? {
+            if record.fields.get("digest").and_then(Value::as_str) != Some(self.digest.as_str()) {
+                return Ok(Some(Reply::refused("That operation id is already in use.")));
+            }
+            let answer = record
+                .fields
+                .get("answer")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(io::Error::other)?;
+            return Ok(Some(answer.unwrap_or_else(|| {
+                Reply::refused(
+                    "The owner has claimed this operation. Check the record before trying again.",
+                )
+            })));
+        }
+        self.write(None, None)?;
+        Ok(None)
+    }
+
+    pub fn decide(&self, answer: &Reply, now: i64) -> Result<(), Error> {
+        let _lock = self.lock()?;
+        self.write(Some(answer), Some(now))
+    }
+
+    fn lock(&self) -> Result<OwnedLock, Error> {
+        let folder = self.path.parent().expect("mutation in owned data");
+        std::fs::create_dir_all(folder)?;
+        let lock = folder.parent().expect("owned data").join(".mutations.lock");
+        Ok(OwnedLock::acquire(&lock, Duration::from_secs(3))?)
+    }
+
+    fn write(&self, answer: Option<&Reply>, at: Option<i64>) -> Result<(), Error> {
+        let mut fields = serde_json::Map::new();
+        fields.insert("digest".into(), self.digest.clone().into());
+        if let Some(answer) = answer {
+            fields.insert(
+                "answer".into(),
+                serde_json::to_value(answer).map_err(io::Error::other)?,
+            );
+        }
+        if let Some(at) = at {
+            fields.insert("at".into(), at.into());
+        }
+        if let Some(folder) = self.path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        let bytes = serde_json::to_vec(&ObjectFormat::additive("Owned data").encode(fields))
+            .map_err(io::Error::other)?;
+        files::write_atomic(&self.path, &bytes)?;
+        Ok(())
     }
 }

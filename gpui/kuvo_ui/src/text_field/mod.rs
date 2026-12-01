@@ -207,6 +207,32 @@ enum EditKind {
 struct Snapshot {
     content: String,
     selection: Range<usize>,
+    pasted: Vec<Range<usize>>,
+}
+
+/// Where a position in the text is after `edit` replaced `range` with `new` bytes: before it, the
+/// same; after it, moved by what it added or took; inside what it replaced, after what it wrote
+/// (`end`: before it). So a part's start before an insertion at it moves with it, and its end
+/// doesn't.
+fn moved(at: usize, range: &Range<usize>, new: usize, end: bool) -> usize {
+    if at < range.start || (end && at == range.start) {
+        at
+    } else if at >= range.end {
+        at - range.end + range.start + new
+    } else if end {
+        range.start
+    } else {
+        range.start + new
+    }
+}
+
+/// `parts` after an edit replaced `range` with `new` bytes: each moved with the words around it,
+/// longer or shorter for what was written or taken inside it; one taken whole is gone.
+fn moved_parts(parts: &mut Vec<Range<usize>>, range: &Range<usize>, new: usize) {
+    for part in parts.iter_mut() {
+        *part = moved(part.start, range, new, false)..moved(part.end, range, new, true);
+    }
+    parts.retain(|part| part.start < part.end);
 }
 
 /// An editable source range represented by a block, such as an attached picture.
@@ -258,6 +284,9 @@ pub struct TextField {
     inline_blocks: Vec<InlineBlock>,
     links: Vec<FieldLink>,
     find_atoms: Option<FindAtoms>,
+    /// What was pasted that its owner marks (`marks_pastes`), where it is now: in order, apart.
+    pasted: Vec<Range<usize>>,
+    marks_pastes: Option<std::rc::Rc<dyn Fn(&str) -> bool>>,
     /// Return submits rather than adding a line.
     submits: bool,
     /// The type its text is set in.
@@ -311,6 +340,8 @@ impl TextField {
             inline_blocks: Vec::new(),
             links: Vec::new(),
             find_atoms: None,
+            pasted: Vec::new(),
+            marks_pastes: None,
             submits: true,
             kind: FieldType::default(),
             bare: false,
@@ -403,6 +434,18 @@ impl TextField {
 
     fn blocks(&self) -> &[InlineBlock] {
         if self.content == self.decoration_text { &self.inline_blocks } else { &[] }
+    }
+
+    /// Keeps where text pasted that `which` marks is (a long log, some code), as the text around it
+    /// changes, and what's written inside it changes with it (`pasted`).
+    pub fn marks_pastes(mut self, which: impl Fn(&str) -> bool + 'static) -> Self {
+        self.marks_pastes = Some(std::rc::Rc::new(which));
+        self
+    }
+
+    /// Where the marked pastes are in the text now, in order.
+    pub fn pasted(&self) -> Vec<Range<usize>> {
+        self.pasted.clone()
     }
 
     /// Draws the parts `find` finds as chips (`Atom`), found again as the text changes.
@@ -516,6 +559,7 @@ impl TextField {
         self.content = self.normalize(&text.into());
         self.selection = self.content.len()..self.content.len();
         self.marked = None;
+        self.pasted.clear();
         self.undo.clear();
         self.redo.clear();
         self.reset_blink(cx);
@@ -539,6 +583,7 @@ impl TextField {
         let (old, new) = (self.content.len(), text.len());
         let place = |at: usize| if at <= prefix { at } else if at >= old - suffix { at + new - old } else { prefix };
         let (start, end) = (place(self.selection.start), place(self.selection.end));
+        moved_parts(&mut self.pasted, &(prefix..old - suffix), new - suffix - prefix);
         self.content = text;
         let clamp = |mut ix: usize, content: &str| {
             ix = ix.min(content.len());
@@ -893,6 +938,7 @@ impl TextField {
         self.redo.clear();
         self.last_edit = if kind == EditKind::Commit { EditKind::Other } else { kind };
         self.content.replace_range(range.clone(), &text);
+        moved_parts(&mut self.pasted, &range, text.len());
         let caret = range.start + text.len();
         self.selection = caret..caret;
         self.reversed = false;
@@ -921,7 +967,7 @@ impl TextField {
     /// and many small edits still go back a long way.
     fn push_undo(&mut self) {
         const MAX_BYTES: usize = 8 * 1024 * 1024;
-        self.undo.push(Snapshot { content: self.content.clone(), selection: self.selection.clone() });
+        self.undo.push(Snapshot { content: self.content.clone(), selection: self.selection.clone(), pasted: self.pasted.clone() });
         let mut total: usize = self.undo.iter().map(|s| s.content.len()).sum();
         while total > MAX_BYTES && self.undo.len() > 1 {
             total -= self.undo.remove(0).content.len();
@@ -986,20 +1032,35 @@ impl TextField {
             return;
         }
         if let Some(text) = item.text() {
-            self.edit(self.selection.clone(), &text, EditKind::Other, cx);
+            self.paste_text(&text, cx);
+        }
+    }
+
+    /// Writes pasted `text` in place of what's selected, marked where its owner marks it.
+    fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let length = self.normalize(text).len();
+        self.edit(self.selection.clone(), text, EditKind::Other, cx);
+        if self.marks_pastes.as_ref().is_some_and(|marks| marks(text)) && !self.disabled {
+            let end = self.selection.end;
+            let part = end - length..end;
+            // (Pasted inside one already marked, it's part of that one.)
+            if !self.pasted.iter().any(|each| each.start <= part.start && part.end <= each.end) {
+                let at = self.pasted.iter().position(|each| each.start >= part.end).unwrap_or(self.pasted.len());
+                self.pasted.insert(at, part);
+            }
         }
     }
 
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(snapshot) = self.undo.pop() {
-            self.redo.push(Snapshot { content: self.content.clone(), selection: self.selection.clone() });
+            self.redo.push(Snapshot { content: self.content.clone(), selection: self.selection.clone(), pasted: self.pasted.clone() });
             self.restore(snapshot, cx);
         }
     }
 
     fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(snapshot) = self.redo.pop() {
-            self.undo.push(Snapshot { content: self.content.clone(), selection: self.selection.clone() });
+            self.undo.push(Snapshot { content: self.content.clone(), selection: self.selection.clone(), pasted: self.pasted.clone() });
             self.restore(snapshot, cx);
         }
     }
@@ -1007,6 +1068,7 @@ impl TextField {
     fn restore(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
         self.content = snapshot.content;
         self.selection = snapshot.selection;
+        self.pasted = snapshot.pasted;
         self.reversed = false;
         self.marked = None;
         self.last_edit = EditKind::Other;
@@ -1402,5 +1464,51 @@ mod blink_tests {
         cx.executor().advance_clock(Duration::from_secs(2));
         cx.run_until_parked();
         assert!(field.read_with(cx, |field, _| field.caret_visible));
+    }
+}
+
+#[cfg(test)]
+mod pasted_tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn a_long_paste_stays_marked_as_its_text_and_the_words_around_it_change(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::Theme::init(crate::Appearance::Light, cx));
+        let (field, cx) = cx.add_window_view(|_, cx| TextField::new(cx).multi_line(1, 6).marks_pastes(|text| text.lines().count() > 3));
+        let log = "one\ntwo\nthree\nfour\nfive";
+        field.update(cx, |field, cx| {
+            field.set_text("Look: ", cx);
+            field.paste_text(log, cx);
+            assert_eq!(field.pasted(), [6..6 + log.len()]);
+            // A short paste is words.
+            field.paste_text(" ok", cx);
+            assert_eq!(field.pasted(), [6..6 + log.len()]);
+            // Written inside it, it's longer; before it, it moves; just after it, it isn't it.
+            field.select_range(9..9, cx);
+            field.replace_selection("--", cx);
+            assert_eq!(field.pasted(), [6..8 + log.len()]);
+            field.select_range(0..0, cx);
+            field.replace_selection("Hi. ", cx);
+            assert_eq!(field.pasted(), [10..12 + log.len()]);
+            let end = 12 + log.len();
+            field.select_range(end..end, cx);
+            field.replace_selection("!", cx);
+            assert_eq!(field.pasted(), [10..end]);
+            assert_eq!(&field.text()[10..end], "one--\ntwo\nthree\nfour\nfive");
+        });
+        // Undone, it's where it was.
+        cx.update(|window, cx| field.update(cx, |field, cx| field.undo(&Undo, window, cx)));
+        field.update(cx, |field, cx| {
+            assert_eq!(field.pasted(), [10..12 + log.len()]);
+            // Taken whole, it's gone; cleared, so is every mark.
+            field.select_range(8..14 + log.len(), cx);
+            field.replace_selection("", cx);
+            assert!(field.pasted().is_empty());
+            field.paste_text(log, cx);
+            assert_eq!(field.pasted().len(), 1);
+            field.set_text("", cx);
+            assert!(field.pasted().is_empty());
+        });
     }
 }

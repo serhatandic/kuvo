@@ -459,7 +459,6 @@ impl Render for CreateProject {
             window.focus(&self.name.focus_handle(cx), cx);
         }
         let c = cx.theme().colors.clone();
-        let dim = crate::settings::page::dim(cx);
         let ready = self.ready(cx);
         let source: AnyElement = match &self.browsing {
             Some(browsing) => self.browser(browsing, cx),
@@ -554,16 +553,6 @@ impl Render for CreateProject {
                         ),
                     ),
             );
-        div()
-            .id("create-project-backdrop")
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(space::S6)
-            .bg(dim)
-            .occlude()
-            .child(div().id("create-project-motion").child(card).animate_in(Direction::FromTop, true))
+        crate::overlay::sheet("create-project-backdrop", div().id("create-project-motion").occlude().child(card).animate_in(Direction::FromTop, true), cx)
     }
 }

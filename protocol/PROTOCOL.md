@@ -218,6 +218,8 @@ are unchanged.
   only when the conversation is unknown, and `503` while its own list can't say yet. To read the
   conversation through the nearest box, use `kuvo/peer-session/<computer>/<session>/<resource>`, as
   a GET or a line topic. Actions go to the owner's own routes.
+  Read the owner's `place`, rather than assuming it from its agent: on the Rust box even OpenCode
+  conversations are at `agents`; `engine` belongs to earlier boxes.
 - **Its last copy** (`line.kept-conversation`). The nearest box keeps the newest `messages` page it
   carried of each such conversation (64 for each computer, 2 MiB each, inline attachments cut).
   While that computer isn't answering, the same read answers `200` at once with that copy and
@@ -382,6 +384,9 @@ kinds belong to the main, and a Work Queue item belongs to its queue.
   `202`, and the owner's receipt carries `acceptedAt`. Pending messages and receipts survive a
   restart. If nobody can know whether the owner accepted it, the client shows "interrupted" and opens
   the owner's conversation before it offers to send again.
+- Queue hold, resume and reorder, and wake-up add, pause and cancel, follow the current
+  conversation owner. The serving box returns that computer's answer; a move still in progress
+  fences the change.
 
 ### Offline field edits
 
@@ -580,6 +585,10 @@ A successful `start_session` tool step carries optional `startedSession: {sessio
 key, or `here` on an unpaired computer). This is kept on the step, including remote starts and
 receipt replays. For completed steps without a saved identity the box supplies it when recoverable;
 the client never reads it from the reply wording.
+A successful `answer_ask` step similarly carries optional `answeredSession: {session, title, computer: {id, name}}`,
+resolved on the computer that answered the ask (even when the tool was given a name), and kept on
+the calling step across completion and receipt replays. Where the native step arrives late, the box
+recovers the saved identity from the exact successful call rather than looking up its current title.
 
 ### Session lists
 
@@ -655,6 +664,12 @@ included (to Claude Code too, which runs none of its own commands on it). A clie
   `[Image N]`, counted from 1 in attach order. Files go to the client's own computer's box as
   `file://`, to another's as bytes. One that can't be read, or is too big (over 50 MB, or 100 MB in
   all), stops the send; it's never quietly left out.
+- **Pasted parts.** A client marks what was pasted (over 14 lines, or 1,500 characters) as
+  `pasted: [{start, end}]`, UTF-8 byte offsets in `words` as sent (a draft's `message.pasted`, in
+  its `text`). The box keeps them in `parts.pasted`, of the words it keeps: moved past trimming
+  and a quote, leaving out any outside them, off a character's bounds or out of order, and all of
+  them when it keeps other words. Clients draw each apart (monospaced, folded); without them a
+  long message folds as words. The Rust box only; an edit in place drops them.
 - **What the box writes in.** The box's own messages to an agent (its sessions' news, a late answer of yours) are user messages marked `metadata.kuvo.note {from, line}`. A
   client shows the `line` as a line of what happened, never as your bubble, and leaves it out of
   Find, copy, export and history. Sessions' news (`metadata.kuvo.news`) and wake-up cards
@@ -666,6 +681,12 @@ included (to Claude Code too, which runs none of its own commands on it). A clie
 ## Work
 
 Bots lead sessions; this is how the box keeps that work.
+
+An Activity session row in state `asking` may carry `asking: {messageID}`: the message in its
+lead’s conversation that tells of the exact pending ask. If the news has no assigned message ID
+or cannot be identified, this field is absent; never substitute earlier news. The message may still
+be in delivery. Answering removes the association from current Activity, and another ask names its
+own news once assigned. Other computers receive the same Activity facts.
 
 - A bot's session and everything under it carry `kuvo: {startedBy, by: {bot, name}, depth}`, and a
   client marks rows by `kuvo.by`. A session's finish is told to its starter once, however it's heard.
@@ -780,6 +801,10 @@ previous one. A compatible engine stays running across the release switch.
   (`finished`, `report`, `message`) with `data.bell: "0"`, including older entries and copies from
   other computers. Clients must never list or count these in the bell, but still post system
   notifications as before. Other notices, including updates and usage warnings, remain bell news.
+- An `update` notice's data names its agent (`provider`, and `service`, its mark) and says `update: "available"` or
+  `"updated"`; `action: "update"` where a client may offer Update (`POST
+  kuvo/agents/api/kuvo/updates/<provider>`). The box marks one the agent did on its own with
+  `system: "0"`: the bell lists it, and clients never post it as a system notification.
 - `kuvo/notices` lists the last ten minutes, oldest first. A client shows each notice once, by
   `id`, and shows none of those on its first read. `telling: false` means that box sends no news
   until its bridge runs.

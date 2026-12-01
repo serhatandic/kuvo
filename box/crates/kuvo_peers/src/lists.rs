@@ -152,6 +152,8 @@ pub struct LocalSession {
     /// is while only what it left running goes. None in a list an earlier Kuvo kept.
     #[serde(default)]
     pub turn: Option<bool>,
+    #[serde(default, rename = "askingMessage")]
+    pub asking_message: Option<String>,
 }
 
 impl LocalSession {
@@ -239,11 +241,22 @@ pub struct Local {
     pub queues: Vec<Queued>,
     pub bots: Option<BTreeMap<String, BotActivity>>,
     pub ownership: Ownership,
-    /// Work Queue items linked to sessions, and the peers whose complete copies are known.
-    pub queue_sessions: Vec<String>,
-    pub queue_copies: BTreeSet<ComputerKey>,
     /// Sessions created before the engine list reports them.
     pub created: BTreeMap<String, (Place, Option<String>)>,
+}
+
+/// The open items in the Work Queue, as merged by its own store. Each entry is
+/// one item, even if several of its linked conversations are asking.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QueueWaiting {
+    pub items: Vec<QueueWaitingItem>,
+    pub copies: BTreeSet<ComputerKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct QueueWaitingItem {
+    pub needs_you: bool,
+    pub sessions: Vec<String>,
 }
 
 impl Local {
@@ -884,14 +897,16 @@ impl View {
                 .filter(|(id, session)| !counted.contains(id) && !asking.contains(*session))
                 .count();
         let queue = self
-            .local
-            .queue_sessions
+            .queue_waiting
+            .items
             .iter()
-            .filter(|id| {
-                listing.sessions.get(*id).is_some_and(|facts| {
-                    facts.asked.is_some()
-                        && facts.archived != Some(true)
-                        && facts.away != Some(true)
+            .filter(|item| {
+                item.needs_you || item.sessions.iter().any(|id| {
+                    listing.sessions.get(id).is_some_and(|facts| {
+                        facts.asked.is_some()
+                            && facts.archived != Some(true)
+                            && facts.away != Some(true)
+                    })
                 })
             })
             .count();
@@ -904,7 +919,7 @@ impl View {
                     .get(key)
                     .is_some_and(|copy| copy.value.bots.is_some())
             }))
-            .chain(self.pending(QUEUE_FEATURE, |key| self.local.queue_copies.contains(key)))
+            .chain(self.pending(QUEUE_FEATURE, |key| self.queue_waiting.copies.contains(key)))
             .map(|computer| (computer.id.clone(), computer))
             .collect();
         let mut pending: Vec<_> = std::mem::take(&mut pending).into_values().collect();

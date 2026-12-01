@@ -260,6 +260,11 @@ pub(super) async fn publish_round(
     let mut state = json!({"list": agents, "owns": owns, "features": features, "trash": "kuvo", "computer": {
         "working":working, "atWork":active, "waiting":waiting, "asking":asking,
     }});
+    let destinations = kuvo_os::ssh_address::Destinations::here();
+    state["computer"]["addresses"] = json!(destinations.addresses);
+    if let Some(wsl) = destinations.wsl {
+        state["computer"]["wsl"] = json!(wsl);
+    }
     if let Some(system) = view.system.as_deref() {
         state["computer"]["system"] = json!(system);
     }

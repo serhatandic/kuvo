@@ -391,6 +391,18 @@ export async function standInEngine(root, env, { worktreeRoot = path.join(root, 
         engine.credentials.push(given);
         return send({ data: given });
       }
+      const credential = url.pathname.match(/^\/api\/credential\/([^/]+)$/);
+      if (credential && request.method === "DELETE") {
+        const id = decodeURIComponent(credential[1]);
+        if (engine.refuseCredentialDeletes?.has(id)) return send({}, 503);
+        const at = engine.credentials.findIndex(each => each.id === id);
+        if (at === -1) return send({}, 404);
+        engine.credentials.splice(at, 1);
+        for (const integration of engine.integrations) {
+          if (integration.connections) integration.connections = integration.connections.filter(each => each.id !== id);
+        }
+        return send({ data: {} });
+      }
       // Its tools connected (Kuvo Code's own browser's, no integration's), so nothing waits for them.
       if (route === "GET /api/mcp") return send({ data: [{ name: "kuvo-browser", status: { status: "connected" } }] });
       if (["GET /api/skill", "GET /api/provider"].includes(route)) return send({ data: [] });

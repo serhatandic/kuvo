@@ -91,7 +91,11 @@ type SetupChanges = Pin<Box<dyn Stream<Item = ()> + Send>>;
 
 async fn next_setup_change(changes: &mut Option<SetupChanges>) {
     match changes {
-        Some(events) => if events.next().await.is_none() { *changes = None; },
+        Some(events) => {
+            if events.next().await.is_none() {
+                *changes = None;
+            }
+        }
         None => std::future::pending().await,
     }
 }
@@ -151,9 +155,14 @@ pub struct Incoming {
 }
 
 enum From {
-    Request { nonce: String },
+    Request {
+        nonce: String,
+    },
     /// `replay_only`: sent only to settle it, its submitter's access taken back there.
-    Earlier { kind: earlier::Kind, replay_only: bool },
+    Earlier {
+        kind: earlier::Kind,
+        replay_only: bool,
+    },
 }
 
 impl Incoming {
@@ -165,7 +174,13 @@ impl Incoming {
     }
     /// Whether its answer names the scoped submission's digest (the earlier Kuvo's receipt does).
     pub fn wants_digest(&self) -> bool {
-        matches!(self.from, From::Earlier { kind: earlier::Kind::Submission, .. })
+        matches!(
+            self.from,
+            From::Earlier {
+                kind: earlier::Kind::Submission,
+                ..
+            }
+        )
     }
 }
 
@@ -215,7 +230,10 @@ pub enum Failed {
 /// The answer a request sent waits for.
 enum Awaited {
     /// An earlier Kuvo's receipt of what it was given.
-    Receipt { kind: earlier::Kind, request: Request },
+    Receipt {
+        kind: earlier::Kind,
+        request: Request,
+    },
     /// The reply to this packet, from the computer it went to, addressed `here`.
     Reply {
         packet: RequestPacket,
@@ -254,7 +272,8 @@ impl Handle {
         let view = handle.reader.view();
         let members = handle.members();
         let setup = (handle.accepted)();
-        futures_util::stream::unfold((handle, view, members, setup, changes, connection),
+        futures_util::stream::unfold(
+            (handle, view, members, setup, changes, connection),
             |(mut handle, mut view, mut members, mut setup, mut changes, mut connection)| async move {
                 loop {
                     let force = tokio::select! {
@@ -268,14 +287,19 @@ impl Handle {
                     let current = handle.reader.view();
                     let current_members = handle.members();
                     let current_setup = (handle.accepted)();
-                    let relevant = force || current_members != members || current_setup != setup
+                    let relevant = force
+                        || current_members != members
+                        || current_setup != setup
                         || crate::remote_work::routing_changed(&view, &current);
                     view = current;
                     members = current_members;
                     setup = current_setup;
-                    if relevant { return Some(((), (handle, view, members, setup, changes, connection))); }
+                    if relevant {
+                        return Some(((), (handle, view, members, setup, changes, connection)));
+                    }
                 }
-            })
+            },
+        )
     }
     pub fn new(
         reader: Reader,
@@ -293,7 +317,10 @@ impl Handle {
     }
 
     /// Subscribe to grant and accepted-setup changes independently of relay announcements.
-    pub fn with_setup_changes(mut self, subscribe: impl Fn() -> SetupChanges + Send + Sync + 'static) -> Self {
+    pub fn with_setup_changes(
+        mut self,
+        subscribe: impl Fn() -> SetupChanges + Send + Sync + 'static,
+    ) -> Self {
         self.setup_changes = Some(Arc::new(subscribe));
         self
     }
@@ -451,7 +478,13 @@ impl Handle {
         if !local {
             return Ok(Admission::OwnerChanged);
         }
-        if matches!(incoming.from, From::Earlier { replay_only: true, .. }) {
+        if matches!(
+            incoming.from,
+            From::Earlier {
+                replay_only: true,
+                ..
+            }
+        ) {
             return Ok(Admission::Revoked);
         }
         Ok(match &incoming.request.submitter {
@@ -487,7 +520,11 @@ impl Handle {
         let legacy_multipart = mails.len() > 1 && matches!(&awaited, Awaited::Receipt { .. });
         let answered = async {
             let (could_not_deliver, mut failed) = tokio::sync::oneshot::channel();
-            match relay.sender.owner_mail(host, mails, could_not_deliver).await {
+            match relay
+                .sender
+                .owner_mail(host, mails, could_not_deliver)
+                .await
+            {
                 Err(crate::relay::Error::Offline) => return Err(Failed::Unsent(Error::Offline)),
                 sent => sent.map_err(|error| Failed::Unanswered(error.into()))?,
             }
@@ -512,7 +549,9 @@ impl Handle {
                     continue;
                 };
                 if *key == peer
-                    && let Some(reply) = self.answer(&awaited, peer, envelope).map_err(Failed::Unanswered)?
+                    && let Some(reply) = self
+                        .answer(&awaited, peer, envelope)
+                        .map_err(Failed::Unanswered)?
                 {
                     return Ok(reply);
                 }
@@ -557,7 +596,10 @@ impl Handle {
             kuvo_engine::OwnerMail::Neither => return Err(Error::NeedsUpdate),
             kuvo_engine::OwnerMail::Scoped => {
                 let (kind, given) = earlier::mail(&request, &peer)?;
-                (mail(kind.field(), given)?, Awaited::Receipt { kind, request })
+                (
+                    mail(kind.field(), given)?,
+                    Awaited::Receipt { kind, request },
+                )
             }
             kuvo_engine::OwnerMail::Requests => {
                 let mut random = [0; 16];
@@ -730,7 +772,9 @@ impl IncomingRequests {
                 return Ok(Incoming {
                     peer: *key,
                     request: packet.request,
-                    from: From::Request { nonce: packet.nonce },
+                    from: From::Request {
+                        nonce: packet.nonce,
+                    },
                 });
             }
         }
@@ -817,9 +861,7 @@ fn status(status: u16) -> bool {
 fn undelivered(event: &RelayEvent, to: kuvo_wire::keys::Address) -> Result<(), Failed> {
     match event {
         RelayEvent::Disconnected(_) => Err(Failed::Unanswered(Error::Offline)),
-        RelayEvent::Gone { address, .. } if *address == to => {
-            Err(Failed::Unanswered(Error::Gone))
-        }
+        RelayEvent::Gone { address, .. } if *address == to => Err(Failed::Unanswered(Error::Gone)),
         _ => Ok(()),
     }
 }
@@ -828,7 +870,7 @@ async fn next_connection(events: &mut Option<broadcast::Receiver<Arc<RelayEvent>
     while let Some(receive) = events {
         match receive.recv().await {
             Ok(event) if matches!(event.as_ref(), RelayEvent::Connected(_)) => return,
-            Ok(_) => {},
+            Ok(_) => {}
             Err(broadcast::error::RecvError::Lagged(_)) => return,
             Err(broadcast::error::RecvError::Closed) => *events = None,
         }

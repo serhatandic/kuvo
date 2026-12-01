@@ -4,9 +4,9 @@
 //
 // It prints one line, `{relay, A: {home, key}, B: {home, key}}`, once each lists the other as
 // connected. Then it takes one command a line, `{id, on, call, args}`, `call` being a method of that
-// computer's scripted agent (`agents.script`, `agents.go`, `agents.seed`: acp.mjs `agentsOn`) or
-// `box.stop` (that computer's box stopped, as one switched off), and answers each with `{id, ok}`
-// or `{id, error}`. When its input ends, at any point, or it's
+// computer's scripted agent (`agents.script`, `agents.go`, `agents.seed`: acp.mjs `agentsOn`) or of
+// its box (`box.stop`, `box.start`: that computer gone and back, in the same home), and answers each
+// with `{id, ok}` or `{id, error}`. When its input ends, at any point, or it's
 // interrupted, it stops what it started and removes its folders; killed outright, what it started
 // goes with it all the same (adapter.mjs `tied`), and only its folder under /tmp stays.
 //
@@ -74,13 +74,19 @@ try {
     const { id, on, call, args = [] } = commands.shift();
     try {
       const [object, method] = call.split(".");
-      if (call === "box.stop") {
-        assert.ok(running[on], `${on} has no box.`);
-        await running[on].stop();
+      assert.ok(computers[on], `There's no computer ${on}.`);
+      if (object === "box") {
+        assert.ok(["stop", "start"].includes(method), `A box only stops and starts, not ${call}.`);
+        if (method === "stop") { await running[on]?.stop(); running[on] = null; }
+        else {
+          assert.equal(running[on], null, `${on}'s box is running already.`);
+          running[on] = computers[on].start();
+          await running[on].ready();
+        }
       } else {
-        assert.equal(object, "agents", `Only the scripted agents and box.stop take commands, not ${call}.`);
-        const agents = computers[on]?.agents;
-        assert.ok(agents && typeof agents[method] === "function", `${on} has no ${call}.`);
+        assert.equal(object, "agents", `Only the scripted agents and the boxes take commands, not ${call}.`);
+        const agents = computers[on].agents;
+        assert.ok(typeof agents[method] === "function", `${on} has no ${call}.`);
         await agents[method](...args);
       }
       console.log(JSON.stringify({ id, ok: true }));

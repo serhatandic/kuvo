@@ -1403,9 +1403,10 @@ fn escape_closes_the_sign_in_and_the_confirm(cx: &mut TestAppContext) {
     section(&workspace, cx, "Accounts");
     click(cx, "account-anthropic-sign-in");
     assert!(shown(cx, "sign-in"));
-    // The sidebar waits under the dimming (drawn as the sheet opens, by the area's own view): a
-    // section clicked there isn't opened.
-    assert!(shown(cx, "settings-sidebar-dim"));
+    // The sidebar waits under the dimming, which covers the whole window: a section clicked there
+    // isn't opened.
+    let window = cx.update(|window, _| window.viewport_size());
+    assert_eq!(bounds(cx, "settings-sheet").map(|dim| (dim.origin, dim.size)), Some((gpui::Point::default(), window)));
     click(cx, "setting-appearance");
     assert!(shown(cx, "sign-in") && !shown(cx, "row-theme"));
     cx.simulate_keystrokes("escape");
@@ -2068,6 +2069,37 @@ fn form_words(view: &Entity<SettingsView>, cx: &mut VisualTestContext) -> Vec<(S
     view.read_with(cx, |view, cx| view.form().and_then(|form| form.read(cx).checked().cloned()).map(|checked| checked.fields.into_iter().map(|each| (each.id, each.words)).collect()).unwrap_or_default())
 }
 
+/// A menu opened from a field in a sheet, as the window is made larger and smaller: the sheet
+/// dims the whole window, centred in it, and the menu stays under its field.
+#[gpui::test]
+fn a_menu_in_a_sheet_stays_on_its_field_as_the_window_is_resized(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.show_agents();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "agents");
+    click(cx, "row-agent-reviewer-menu");
+    click(cx, "menu-item-Edit…");
+    click(cx, "settings-form-mode-menu");
+    for (width, height) in [(1000., 800.), (1700., 1150.), (1100., 780.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        let window = cx.update(|window, _| gpui::Bounds { origin: gpui::Point::default(), size: window.viewport_size() });
+        assert_eq!(bounds(cx, "settings-sheet"), Some(window), "the sheet dims the whole {width}×{height} window");
+        let form = bounds(cx, "settings-form").expect("its form");
+        assert!((form.center().x - window.center().x).abs() < px(0.5) && (form.center().y - window.center().y).abs() <= px(4.), "the form is centred in the {width}×{height} window");
+        let field = bounds(cx, "settings-form-mode-menu").expect("its field");
+        let menu = bounds(cx, "menu").expect("its menu stays open");
+        // Under its field, lined up with its leading edge, as it opened.
+        assert_eq!(menu.left(), field.left(), "lined up with its field at {width}×{height}");
+        // (Its motion in starts it 4 px higher.)
+        let under = menu.top() - field.bottom();
+        assert!(under >= kuvo_ui::anchor::GAP - px(4.) && under <= kuvo_ui::anchor::GAP, "just under its field at {width}×{height}: {under:?} below it");
+    }
+    // Still the menu's: a pick goes into the form it opened from.
+    click(cx, "menu-item-Subagent");
+    assert!(!shown(cx, "menu") && shown(cx, "settings-form"));
+}
+
 #[gpui::test]
 fn agents_are_listed_as_the_box_says_and_edited_in_its_form(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -2313,8 +2345,10 @@ fn a_kept_value_shows_after_its_you_and_goes_with_the_sheet(cx: &mut TestAppCont
     assert_eq!(asked.lock().unwrap().len(), 1);
     assert_eq!(stand_in.with_vault(|vault| vault.shown.clone()), vec![id.clone()]);
     assert_eq!(form_text(&view, cx, "password").as_deref(), Some(secret.as_str()));
-    // Another section: the sheet and its value are gone; opened again, empty, nothing read.
-    section(&workspace, cx, "clock");
+    // Another section while it's open (Back, from the keyboard: the dimmed sidebar takes no press):
+    // the sheet and its value are gone; opened again, empty, nothing read.
+    cx.simulate_keystrokes("cmd-[");
+    cx.run_until_parked();
     assert!(view.read_with(cx, |view, _| view.form().is_none()));
     section(&workspace, cx, "vault");
     click(cx, &format!("row-{github}-menu"));

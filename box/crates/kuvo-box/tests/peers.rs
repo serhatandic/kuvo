@@ -498,6 +498,7 @@ async fn start_peer_projection(home: &Path, url: &str) -> ResidentPeers {
             main: Some(public(1)),
             name: "Computer 2".into(),
             members: vec![Member {
+                id: None,
                 key: peer.key,
                 address: Some(peer.address),
                 name: "Computer 1".into(),
@@ -1969,6 +1970,7 @@ mod work {
                     text: text.into(),
                     refused: false,
                     started_session: None,
+                    answered_session: None,
                 })
             })
         }
@@ -2021,6 +2023,7 @@ mod work {
 
     fn member(id: u8) -> Member {
         Member {
+            id: None,
             key: key(id),
             address: Some(address_of(&[id; 32])),
             name: format!("Computer {id}"),

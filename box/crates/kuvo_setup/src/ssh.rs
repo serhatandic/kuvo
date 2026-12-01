@@ -572,6 +572,40 @@ impl Adding {
 
     async fn page(&self) -> Value {
         let tries = self.views.borrow().clone();
+        let ssh_connections = saved_connections(&self.files).unwrap_or_default();
+        let roster = self.setup.rosters().borrow().clone();
+        let legacy = if roster.is_none() {
+            self.files.read::<crate::model::Link>("run/link.json").ok().flatten()
+                .filter(|link| link.setup.is_none())
+                .map(|link| kuvo_peers::devices::legacy_members(&link.extra, link.key.as_deref()))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let retry_ids = roster.as_ref().map(|roster| roster.members.as_slice()).unwrap_or(&legacy);
+        #[derive(Serialize)]
+        struct ListedAttempt<'a> {
+            #[serde(flatten)]
+            attempt: &'a Attempt,
+            #[serde(rename = "retryKey", skip_serializing_if = "Option::is_none")]
+            retry_key: Option<String>,
+        }
+        let tries = tries.iter().map(|attempt| {
+            let retry_key = if attempt.kind != "add"
+                && attempt.failure.as_ref().is_some_and(|failure| failure.again)
+            {
+                retry_ids.iter()
+                    .find(|peer| {
+                        let key = kuvo_wire::keys::encode(&peer.key);
+                        peer.id.as_deref() == Some(attempt.destination.as_str())
+                            || ssh_connections.get(&key).is_some_and(|saved| saved.destination == attempt.destination)
+                    })
+                    .map(|peer| kuvo_wire::keys::encode(&peer.key))
+            } else {
+                None
+            };
+            ListedAttempt { attempt, retry_key }
+        }).collect::<Vec<_>>();
         let saved = match self.allowed(Submitter::Computer).await {
             Ok(saved) => saved,
             Err(reason) => {
@@ -691,6 +725,30 @@ pub(crate) fn set_up_at(
         .ok()
         .flatten()
         .filter(|destination| Address::read(destination).is_ok())
+}
+
+/// The computers this one set up over SSH, by key, at the addresses it set them up at. None while
+/// its list of machines can't be read (TS `canAdd` refuses then).
+pub(crate) fn saved_connections(
+    files: &Files,
+) -> Option<std::collections::BTreeMap<String, kuvo_peers::manage::SavedSsh>> {
+    let link = files.read::<crate::model::Link>("run/link.json").ok().flatten()?;
+    let saved = saved_machines(files).ok()?;
+    let roster = link.member_list().ok()?;
+    Some(
+        roster
+            .boxes
+            .iter()
+            .filter_map(|peer| {
+                let destination = set_up_at(files, &saved, &link, peer)?;
+                let distro = saved.iter().find(|row| row["destination"] == destination)
+                    .and_then(|row| row["wslDistro"].as_str())
+                    .filter(|name| kuvo_os::ssh_address::distro_name(name))
+                    .map(str::to_owned);
+                Some((peer.key.clone(), kuvo_peers::manage::SavedSsh { destination, distro }))
+            })
+            .collect(),
+    )
 }
 
 /// Whether this computer has a release of its own to give another computer.

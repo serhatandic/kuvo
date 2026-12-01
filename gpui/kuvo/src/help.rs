@@ -73,17 +73,12 @@ pub fn whats_new(help: &Help, focus: &FocusHandle, cx: &mut Context<Workspace>) 
     let dark = theme.appearance.is_dark();
     let changelog = help.links.changelog.clone();
     let items = grouped(&help.news.highlights, cx);
-    div()
-        .id("whats-new-scrim")
+    let scrim = crate::overlay::backdrop("whats-new-scrim", cx)
         .debug_selector(|| "whats-new".into())
-        .absolute()
-        .inset_0()
         .flex()
         .items_center()
         .justify_center()
         .p(space::S6)
-        .bg(crate::bots::dim(cx))
-        .occlude()
         .track_focus(focus)
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
             if event.keystroke.key == "escape" {
@@ -95,6 +90,7 @@ pub fn whats_new(help: &Help, focus: &FocusHandle, cx: &mut Context<Workspace>) 
         .child(
             div()
                 .id("whats-new")
+                .occlude()
                 .w(px(SHEET_WIDTH))
                 .max_w_full()
                 .max_h_full()
@@ -177,8 +173,8 @@ pub fn whats_new(help: &Help, focus: &FocusHandle, cx: &mut Context<Workspace>) 
                                 .on_click(cx.listener(|this, _, _, cx| this.close_whats_new(cx))),
                         ),
                 ),
-        )
-        .into_any_element()
+        );
+    crate::overlay::over_window(scrim)
 }
 
 /// The highlights in the release's order, each group's heading over its first: short titled
