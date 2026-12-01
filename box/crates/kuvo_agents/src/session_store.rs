@@ -170,9 +170,51 @@ impl SessionStore {
 
     pub(crate) fn ask_book(&self) -> crate::live_asks::LiveAsks {
         self.ask_book
-            .get_or_init(crate::live_asks::LiveAsks::start)
+            .get_or_init(|| crate::live_asks::LiveAsks::start_with(Some(self.root.clone())))
             .clone()
     }
+    /// An ask can be repeated by its holder after a crash or update. Keep its first appearance
+    /// in its own conversation's folder, under the same turn-scoped ID that answers use. Only the
+    /// newest 256 are kept; answered asks may replay too, until the agent hears the answer.
+    pub(crate) async fn remember_ask_time(
+        root: PathBuf,
+        session: String,
+        id: String,
+        now: u64,
+    ) -> io::Result<u64> {
+        if !valid_id(&session) {
+            return Ok(now);
+        }
+        let folder = root.join(&session);
+        tokio::task::spawn_blocking(move || -> io::Result<u64> {
+            let lock = folder.with_file_name(format!(".{session}.lock"));
+            let _guard = OwnedLock::acquire(&lock, Duration::from_secs(1))?;
+            if !folder.join("session.json").is_file() {
+                return Ok(now);
+            }
+            let file = folder.join("ask-times.json");
+            let mut dates: std::collections::BTreeMap<String, u64> = match files::read(&file)? {
+                Some(bytes) => serde_json::from_slice(&bytes)?,
+                None => Default::default(),
+            };
+            if let Some(at) = dates.get(&id) {
+                return Ok(*at);
+            }
+            // Leave room for the new ask, even on two requests in the same millisecond.
+            if dates.len() >= 256 {
+                let mut oldest: Vec<_> = dates.iter().map(|(id, at)| (*at, id.clone())).collect();
+                oldest.sort_unstable();
+                for (_, id) in oldest.into_iter().take(dates.len() - 255) {
+                    dates.remove(&id);
+                }
+            }
+            dates.insert(id, now);
+            files::write_secret(&file, &serde_json::to_vec(&dates)?)?;
+            Ok(now)
+        })
+        .await?
+    }
+
     pub(crate) fn set_child_settings(&self, settings: crate::permissions::turn::Settings) {
         self.child_settings.send_replace(Some(settings));
     }

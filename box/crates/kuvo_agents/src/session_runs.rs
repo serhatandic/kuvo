@@ -413,7 +413,7 @@ impl SessionRuns {
         let ask = {
             let pending = self.asks.pending();
             let current = pending.borrow();
-            match current.get(&key) {
+            match current.get(&key).map(|found| &found.ask) {
                 Some(Ask::Permission(ask)) => ask.clone(),
                 _ => return Err(ErrorKind::NotFound.into()),
             }
@@ -436,7 +436,7 @@ impl SessionRuns {
             let pending = watched.borrow();
             pending
                 .iter()
-                .filter_map(|(other, ask)| match ask {
+                .filter_map(|(other, ask)| match &ask.ask {
                     Ask::Permission(ask) if other.session == key.session && covers(&saved, ask) => {
                         Some((other.clone(), ask.clone()))
                     }
