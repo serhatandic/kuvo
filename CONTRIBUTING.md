@@ -61,10 +61,8 @@ Read [the testing guide](docs/testing.md) and run focused checks for the area yo
 
 - Desktop: `../scripts/cargo-locked.sh` from `gpui/`, with the package and test filter. Builds,
   tests, checks, Clippy and shots all take the one Rust slot, wherever the checkout is; use
-  `scripts/heavy.sh rust <command>` for several steps in the same slot. Keep `CARGO_TARGET_DIR`
-  per checkout: with a shared target, Cargo can reuse another checkout's executable, which keeps
-  that checkout's `CARGO_MANIFEST_DIR`, so shots write to and tests read fixtures from the wrong
-  place.
+  `scripts/heavy.sh rust <command>` for several steps in the same slot. Use the Cargo wrapper
+  inside that slot too, to share compilation work without sharing runnable binaries.
 - Rust box: `scripts/cargo-box.sh` runs Cargo in `box/` with its pinned toolchain and its own
   build slot. Use `scripts/cargo-box.sh build --release --locked` for a release build.
 - Box and bridge: `scripts/test-box.sh [box|bridge|all] [filter]`. Use
@@ -73,10 +71,24 @@ Read [the testing guide](docs/testing.md) and run focused checks for the area yo
 - Kuvo Helper: `scripts/heavy.sh mac-build swift test --package-path mac/helper`.
 - Generate the bundles and route vectors with `scripts/build-built.sh`.
 
+On macOS the two Cargo wrappers share Cargo's intermediate build directory for ordinary
+`build`, `check`, `test` and `run` under
+`~/.kuvo-code/build/rust` or `~/.kuvo-code/build/rust-box`, respectively. The final artifacts
+stay in each checkout's `target/` (including `box/target/debug/kuvo-box`); a checkout-specific
+workspace wrapper keeps its compiled-in source paths correct. Removing a checkout's target
+directory after the job finishes is safe. Plain Cargo, Clippy, other Cargo subcommands, release/cross builds, CI, target/build
+directories and custom workspace wrappers set through arguments or environment stay isolated.
+The shared intermediate directories are private to the lane wrappers; do not point plain Cargo at them. Set `KUVO_SHARED_CARGO=0` to opt out.
+Before and after a shared build its lane prunes its intermediate cache if it exceeds 40 GiB
+(desktop) or 32 GiB (box), or disk space is below 20 GiB; it refuses to start if pruning cannot
+restore 20 GiB of headroom. This is a cache bound between jobs, not a hard filesystem quota;
+other processes and a build in progress can consume space.
+
 The build scheduler gives desktop Rust (`rust`) and box Rust (`rust-box`) one slot
 each, and gives `mac-build` and `box` two slots each. `scripts/heavy.sh status` shows their holders and queues.
 Set `KUVO_HEAVY_WAIT=0` to exit 75 if a job would wait, or
-`KUVO_HEAVY_PRIORITY=high` to move ahead of waiting normal-priority jobs.
+`KUVO_HEAVY_PRIORITY=high` to move ahead of waiting normal-priority jobs. Jobs run at normal
+process priority; `KUVO_HEAVY_LOW=1` requests lower process priority.
 `KUVO_HEAVY_LIMIT` sets the command's time limit (`90m`, `600s`, `2h` or
 `0` for none). Keep demo and test runs in their own app copies and box homes.
 
