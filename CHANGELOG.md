@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Codex usage no longer gets stuck on a false 100%-left week when newer, independently supported readings show its actual week. Unidentified readings cannot make circles, and a named account stays named when another is signed in.
 - Grok's usage is checked even when its last subscription ended, so a renewed X Premium+ or SuperGrok plan with nothing used gets its circle without restarting Kuvo.
 - OpenCode Go with an ended subscription says Subscription ended in Accounts while its key is still entered, and its usage circle stays hidden.
 

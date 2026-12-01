@@ -225,6 +225,7 @@ struct Meter {
 #[derive(Clone)]
 pub(super) struct Member {
     pub entry: Entry,
+    pub computer: String,
     pub name: String,
     pub here: bool,
     pub away: bool,

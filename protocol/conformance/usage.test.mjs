@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { test } from 'node:test';
 import { bench, setEngineCredentials } from './bench.mjs';
+import './usage-codex-regressions.test.mjs';
 
 const route = 'kuvo/agents/api/kuvo/usage/settings';
 const isolated = folder => ({ CODEX_HOME: path.join(folder, 'codex'), GROK_HOME: path.join(folder, 'grok'), CLAUDE_CONFIG_DIR: path.join(folder, 'claude'), KUVO_TEST_PRICE_FEEDS: 'off', KUVO_TEST_PATH_ONLY: '1' });
@@ -2425,7 +2426,7 @@ test('accepted pace and the emptiest of three named accounts determine cards and
   const codex=await scriptedCodex();t.after(()=>codex.close());
   const latest=Math.floor(Date.now()/300000)*300000,start=latest-30*60000,reset=start+3*3600000;
   const entries={},paces={};
-  const seeds=[['default','Fast',0.6,[0.3,0.4,0.5,0.6],'turn'],['a1','Slow',0.33,[0.3,0.31,0.32,0.33],'usage'],['a2','Empty',1,[1],'usage']];
+  const seeds=[['default','Fast',0.6,[0.3,0.4,0.5,0.6],'usage'],['a1','Slow',0.33,[0.3,0.31,0.32,0.33],'usage'],['a2','Empty',1,[1],'usage']];
   write(path.join(codex.home,'agents','accounts.json'),JSON.stringify([{formatVersion:1},...seeds.slice(1).map(([id,label])=>({kind:'codex',id,label}))]));
   for(const [id,label,used,readings,source] of seeds){
     const maker='fixture-'+id,user='fixture-user',provider=id==='default'?'codex-cli':'codex-cli@'+id;
@@ -2446,11 +2447,27 @@ test('accepted pace and the emptiest of three named accounts determine cards and
     assert.deepEqual(fast.card.lines[0].words,[{text:'40% left'},{text:' · ',tone:'faint'},{text:'runs out ~',at:latest+40*60000,as:'time',tone:'warning',strong:true},{text:', resets ',at:reset,as:'time',tone:'muted'}]);
     assert.equal(slow.card.tone,'calm');assert.equal(slow.card.lines[0].words.at(-1).text,'lasts until reset');
     assert.equal(empty.card.dot,'danger');assert.deepEqual(empty.card.lines[0].words,[{text:'Back at ',at:reset,as:'time',tone:'danger',strong:true}]);
-    const rail=data.rail.find(r=>r.key==='codex');assert.equal(rail.count,3);assert.equal(rail.ring,empty.id);assert.equal(rail.selected,fast.id);assert.equal(rail.summary,'1 of 3 fine');assert.equal(rail.dot,'danger');assert.deepEqual(rail.rows,[empty.id,fast.id,slow.id]);
+    const rail=data.rail.find(r=>r.key==='codex');assert.equal(rail.count,3);assert.equal(rail.ring,empty.id);assert.equal(rail.selected,empty.id);assert.equal(rail.summary,'1 of 3 fine');assert.equal(rail.dot,'danger');assert.deepEqual(rail.rows,[empty.id,fast.id,slow.id]);
     const meter=fast.usage.meters[0];assert.equal(meter.title,'5-hour');assert.equal(meter.readAt,latest);assert.equal(meter.share,0.6);assert.equal(meter.value,'60%');assert.equal(meter.resetsAt,reset);assert.ok(meter.freshForMs>0);
     return {cards:[fast.card,slow.card,empty.card],rail};
   };
   const before=await sample();await codex.stop();listener=await codex.start();assert.deepEqual(await sample(),before);assert.equal(codex.sent('initialize').length,0);
+  // The legacy cache cannot establish whether a Turn reading came from a
+  // shared Codex log or from its authenticated app-server. An actual turn
+  // gives that account the selected card, separately from the emptiest ring.
+  const session='ses_usage_verified_pace';
+  codex.seed(session);
+  const message='Use the fast account';
+  codex.script(message,[['account/rateLimits/updated',{rateLimits:{primary:{usedPercent:61,windowDurationMins:300,resetsAt:reset/1000}}}]]);
+  await codex.prompt(session,message);await codex.idles(session);
+  const selected=async()=>{
+    const data=(await request(listener,'GET','kuvo/agents/api/kuvo/limits')).json.data;
+    const fast=data.rows.find(r=>r.provider==='codex-cli'),rail=data.rail.find(r=>r.key==='codex');
+    return fast?.rings.short?.used===.61&&rail?.selected===fast.id&&rail.ring!==fast.id;
+  };
+  await until(selected,'The authenticated turn did not select its own account');
+  await codex.stop();listener=await codex.start();
+  assert.ok(await selected(),'A verified turn kept its reading and selection across restart');
 });
 
 test('different provider window names for the same account do not create a second or stale ring (Rust correction)',async t=>{
