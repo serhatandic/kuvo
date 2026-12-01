@@ -368,6 +368,13 @@ impl CannotUpdate {
     }
 }
 
+/// The last TypeScript beta deployed before the Rust box. A computer
+/// still on it reaches Rust only through the signed TypeScript bridge release, so while it says no
+/// `releaseTarget` it is already in that hand-off, as a computer on the bridge itself is
+/// (docs/architecture/rust-updates-coverage.md, U18, U19 and U68). Goes once no computer can
+/// still be on it.
+const DEPLOYED_TYPESCRIPT_BETA: &str = "0.8.0-beta.48";
+
 impl ComputerFacts {
     /// How its update stands, for whether its going quiet is only a switch: running a release on
     /// trial (`switching`) or holding one prepared (`staged`), as a Rust computer says it, else
@@ -389,7 +396,7 @@ impl ComputerFacts {
         };
         let text = |field| self.extra.get(field).and_then(Value::as_str);
         if text("releaseTarget").is_none() {
-            return version == "0.8.0-beta.48" || version == bridge.version.as_str();
+            return version == DEPLOYED_TYPESCRIPT_BETA || version == bridge.version.as_str();
         }
         // While Rust is on trial, the last confirmed release can still be the bridge.
         version == bridge.version.as_str()
