@@ -1035,6 +1035,40 @@ test("a reply kept from before its citations were read shows as one does now: th
   });
 });
 
+// What another computer reads of a long conversation from its owner (its kept page while this one
+// is away): its 40 newest messages, then the 40 before the oldest of those, read a page at a time.
+test("a long conversation's owner page is its newest 40 messages, and each page before it", { timeout: 60000, skip: skip || (boxBinary().typescript && "The frozen reference pages it its own way") }, async () => {
+  const id = "ses_codex_pages";
+  const named = n => `msg_${String(n).padStart(4, "0")}`;
+  // (Its last turn ended: one that hadn't is closed as the box starts.)
+  const rows = Array.from({ length: 1000 }, (_, n) => n === 999
+    ? { type: "idle", id: named(n), time: { created: n + 1 }, outcome: "succeeded" }
+    : { type: "user", id: named(n), time: { created: n + 1 }, agent: "build", model: { providerID: provider, id: "gpt-test" }, text: `Message ${n}`, files: [] });
+  const ids = (from, to) => Array.from({ length: from - to + 1 }, (_, n) => named(from - n));
+  await withCodex({}, async (codex) => {
+    const read = async (offset) => {
+      const answer = await request(codex.listener, "GET", `kuvo/data/owner?kind=conversations&id=${id}${offset ? `&offset=${offset}` : ""}`, undefined, headers);
+      assert.equal(answer.status, 200, answer.text);
+      assert.equal(answer.json.owner.local, true, answer.text);
+      return answer.json.data;
+    };
+    const route = `kuvo/data/owner?kind=conversations&id=${id}`;
+    await until(async () => (await request(codex.listener, "GET", route, undefined, headers)).status === 200, "This box never said it owns the conversation.", 30000);
+    const newest = await read();
+    assert.deepEqual(newest.messages.map((row) => row.id), ids(999, 960));
+    assert.deepEqual(newest.cursor, { next: named(960) });
+    const before = await read(named(960));
+    assert.deepEqual(before.messages.map((row) => row.id), ids(959, 920));
+    assert.deepEqual(before.cursor, { next: named(920) });
+    const first = await read(named(40));
+    assert.deepEqual(first.messages.map((row) => row.id), ids(39, 0));
+    assert.equal(first.cursor, undefined);
+  }, (codex) => {
+    codex.seed(id, { directory: codex.root });
+    write(path.join(codex.home, "agents/sessions", id, "messages.json"), JSON.stringify(rows));
+  });
+});
+
 test("a new session starts on this computer's agent for new sessions, at its thinking level; a model named stays as named", { timeout: 60000, skip: skip || (boxBinary().typescript && "The Rust box keeps them.") }, async () => {
   await withCodex({}, async (codex) => {
     const starting = async (query = "") => {

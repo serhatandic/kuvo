@@ -1468,7 +1468,7 @@ Numbers follow source order in [codex.test.ts](../../box/test/agents/codex.test.
 | 16 | 6.1 (vault and the sandbox). |
 | 17–19 | Ported to agents-codex on both boxes, including an image it made (a picture) and one it couldn't make for a limit. |
 | 20–22 | Ported. |
-| 23 | Ported to agents-codex on both boxes. As the resident starts, Codex's replies an older bridge saved with its directives as words are read as a reply is now (`codex::read_kept_citations`, through `SessionStore::rows_saying`), and so is a title with one. Another agent's words quoting one stay as they were. The reference also keeps a list of the files it found (`sessions.cited`), which nothing reads. |
+| 23 | Ported to agents-codex on both boxes. Codex's replies an older bridge saved with its directives as words are read as a reply is now as each page of them is read (`codex::read_kept_reply`, in `SessionStore::message_page`, an agent handover and the Library's citations), never by searching the whole transcript; a title with one is read so as the conversation is first needed (`codex::read_kept_title`). Another agent's words quoting one stay as they were. The reference also keeps a list of the files it found (`sessions.cited`), which nothing reads. |
 | 24–28 | Ported. |
 | 29–32, 34 | Ported to agents-codex on both boxes: answers turned down with words (in a turn, again and again, in Plan), the asking words, and a refused steer with a card up. |
 | 33, 55 | Ported. |

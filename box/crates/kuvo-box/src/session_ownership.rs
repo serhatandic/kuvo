@@ -46,6 +46,9 @@ fn owner(row: PeerOwner) -> SessionOwner {
 }
 
 impl SessionOwnership for OwnerPort {
+    fn delivery_pending(&self, pending: bool) {
+        self.0.delivery_pending(pending);
+    }
     fn changes(&self) -> Option<std::pin::Pin<Box<dyn futures_core::Stream<Item = ()> + Send>>> {
         Some(Box::pin(self.0.changes()))
     }

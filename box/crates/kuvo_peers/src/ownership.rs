@@ -242,29 +242,38 @@ struct ReplyPacket {
 }
 
 impl Handle {
+    pub fn delivery_pending(&self, pending: bool) {
+        if let Some(relay) = &self.relay {
+            relay.delivery_pending(pending);
+        }
+    }
     pub fn changes(&self) -> impl futures_util::Stream<Item = ()> + Send + 'static {
         let handle = self.clone();
         let changes = handle.setup_changes.as_ref().map(|subscribe| subscribe());
+        let connection = handle.relay.as_ref().and_then(RelayHandle::subscribe);
         let view = handle.reader.view();
         let members = handle.members();
         let setup = (handle.accepted)();
-        futures_util::stream::unfold((handle, view, members, setup, changes),
-            |(mut handle, mut view, mut members, mut setup, mut changes)| async move {
+        futures_util::stream::unfold((handle, view, members, setup, changes, connection),
+            |(mut handle, mut view, mut members, mut setup, mut changes, mut connection)| async move {
                 loop {
-                    let devices = tokio::select! {
+                    let force = tokio::select! {
                         changed = handle.reader.changed() => { if changed.is_err() { return None; } false }
                         changed = handle.devices.changed() => { if changed.is_err() { return None; } true }
                         _ = next_setup_change(&mut changes) => false,
+                        // The projection can coalesce a quick disconnect and reconnect
+                        // into the same view. Deliveries still need the reconnect edge.
+                        _ = next_connection(&mut connection) => true,
                     };
                     let current = handle.reader.view();
                     let current_members = handle.members();
                     let current_setup = (handle.accepted)();
-                    let relevant = devices || current_members != members || current_setup != setup
+                    let relevant = force || current_members != members || current_setup != setup
                         || crate::remote_work::routing_changed(&view, &current);
                     view = current;
                     members = current_members;
                     setup = current_setup;
-                    if relevant { return Some(((), (handle, view, members, setup, changes))); }
+                    if relevant { return Some(((), (handle, view, members, setup, changes, connection))); }
                 }
             })
     }
@@ -472,20 +481,32 @@ impl Handle {
         let (relay, mut events, host, mails, awaited) =
             self.outgoing(peer, request).map_err(Failed::Unsent)?;
         let to = host.address;
+        // An earlier box assembles multipart requests by stable payload ID,
+        // so parts accepted on two tries could form one complete request.
+        // Modern requests include a new nonce on each try.
+        let legacy_multipart = mails.len() > 1 && matches!(&awaited, Awaited::Receipt { .. });
         let answered = async {
-            let mut mails = mails.into_iter();
-            // (Refused by a relay that isn't connected: nothing was written.)
-            if let Some(first) = mails.next() {
-                match relay.sender.mail(host.clone(), first).await {
-                    Err(crate::relay::Error::Offline) => return Err(Failed::Unsent(Error::Offline)),
-                    sent => sent.map_err(|error| Failed::Unanswered(error.into()))?,
-                }
+            let (could_not_deliver, mut failed) = tokio::sync::oneshot::channel();
+            match relay.sender.owner_mail(host, mails, could_not_deliver).await {
+                Err(crate::relay::Error::Offline) => return Err(Failed::Unsent(Error::Offline)),
+                sent => sent.map_err(|error| Failed::Unanswered(error.into()))?,
             }
-            for mail in mails {
-                relay.sender.mail(host.clone(), mail).await.map_err(|error| Failed::Unanswered(error.into()))?;
-            }
+            let mut watching_delivery = true;
             loop {
-                let event = next(&mut events).await.map_err(Failed::Unanswered)?;
+                let event = tokio::select! {
+                    result = &mut failed, if watching_delivery => {
+                        if result.is_ok() {
+                            return Err(if legacy_multipart {
+                                Failed::Unanswered(Error::Unreachable)
+                            } else {
+                                Failed::Unsent(Error::Unreachable)
+                            });
+                        }
+                        watching_delivery = false;
+                        continue;
+                    }
+                    event = next(&mut events) => event.map_err(Failed::Unanswered)?,
+                };
                 undelivered(&event, to)?;
                 let RelayEvent::Mail { key, envelope, .. } = event.as_ref() else {
                     continue;
@@ -790,27 +811,29 @@ fn status(status: u16) -> bool {
     (200..=599).contains(&status)
 }
 
-/// The relay saying the request couldn't reach that computer: no answer is coming, so it fails at
-/// once rather than when its wait runs out, and its sender can try again as soon as it's back.
-/// (Another mail of this computer's to it, sent while it was gone, can say so just after it's
-/// back: then a request that did arrive fails too, and its sender's next try, which the owner
-/// takes once by its operation, gets the answer.)
-/// The relay's word that what was sent to `to` didn't get there, or may not be answered: an
-/// "unreachable" (it couldn't hand the packet on: that computer isn't connected) means none of it
-/// arrived; a "gone" (it left, after taking what came before) means it may have.
-///
-/// (An "unreachable" names no packet: in a rare case it answers a packet sent to `to` before
-/// this one, and that computer connected again in between and took this one. That message is
-/// then taken here as not there, and its next try, which its computer takes once by its
-/// operation, settles it; an edit or take-back made meanwhile can disagree with what arrived.)
+/// A lost relay connection or a destination leaving after the request may
+/// have reached it cannot say whether it took it. A correlated unreachable
+/// comes from this request's own fence, never an unrelated peer packet.
 fn undelivered(event: &RelayEvent, to: kuvo_wire::keys::Address) -> Result<(), Failed> {
     match event {
-        RelayEvent::Unreachable(address) if *address == to => Err(Failed::Unsent(Error::Unreachable)),
-        RelayEvent::Gone { address, replaced: false } if *address == to => {
+        RelayEvent::Disconnected(_) => Err(Failed::Unanswered(Error::Offline)),
+        RelayEvent::Gone { address, .. } if *address == to => {
             Err(Failed::Unanswered(Error::Gone))
         }
         _ => Ok(()),
     }
+}
+
+async fn next_connection(events: &mut Option<broadcast::Receiver<Arc<RelayEvent>>>) {
+    while let Some(receive) = events {
+        match receive.recv().await {
+            Ok(event) if matches!(event.as_ref(), RelayEvent::Connected(_)) => return,
+            Ok(_) => {},
+            Err(broadcast::error::RecvError::Lagged(_)) => return,
+            Err(broadcast::error::RecvError::Closed) => *events = None,
+        }
+    }
+    std::future::pending::<()>().await;
 }
 
 async fn next(events: &mut broadcast::Receiver<Arc<RelayEvent>>) -> Result<Arc<RelayEvent>, Error> {

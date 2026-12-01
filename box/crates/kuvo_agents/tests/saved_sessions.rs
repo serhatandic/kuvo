@@ -171,6 +171,14 @@ async fn saved_transcripts_page_both_legacy_arrays_and_bridge_sqlite() {
 
     for sqlite_layout in [false, true] {
         if sqlite_layout {
+            // (The array's first read took it into the database: the bridge's own, from here.)
+            for name in [
+                "messages-v1.sqlite",
+                "messages-v1.sqlite-wal",
+                "messages-v1.sqlite-shm",
+            ] {
+                let _ = std::fs::remove_file(folder.join(name));
+            }
             // Same schema as the bridge writer, beside a stale rollback copy.
             let db = sqlite::open_wal(
                 &folder.join("messages-v1.sqlite"),
@@ -228,6 +236,187 @@ async fn saved_transcripts_page_both_legacy_arrays_and_bridge_sqlite() {
         assert!(missing.messages.is_empty());
         assert!(!missing.more);
     }
+}
+
+/// A Codex reply an older bridge kept with its directives as words, as it was saved.
+fn kept_codex_reply(id: &str) -> serde_json::Value {
+    serde_json::json!({"id": id, "type": "assistant", "time": {"created": 1, "completed": 2},
+        "model": {"providerID": "codex-cli", "id": "gpt"},
+        "content": [{"type": "text", "text": "Made :codex-file-citation{path=\"/w/moon.pdf\" purpose=\"output\"} for you."}]})
+}
+
+/// `rows` saved as the bridge saves a transcript, in `folder`.
+fn saved_rows(folder: &std::path::Path, rows: impl IntoIterator<Item = serde_json::Value>) {
+    let db = kuvo_store::sqlite::open_wal(
+        &folder.join("messages-v1.sqlite"),
+        std::time::Duration::from_secs(1),
+        "Kuvo transcript",
+        &[|db| {
+            db.execute_batch(
+                "CREATE TABLE message(position INTEGER PRIMARY KEY, id TEXT, body TEXT NOT NULL,
+                    insight TEXT, artifacts TEXT);
+                 CREATE INDEX message_id ON message(id);",
+            )
+        }],
+    )
+    .unwrap();
+    for (position, row) in rows.into_iter().enumerate() {
+        db.execute(
+            "INSERT INTO message(position, id, body) VALUES (?1, ?2, ?3)",
+            (position, row["id"].as_str(), row.to_string()),
+        )
+        .unwrap();
+    }
+}
+
+/// The row saved at `position`, as it is on disk.
+fn saved_row(folder: &std::path::Path, position: i64) -> serde_json::Value {
+    let db = rusqlite::Connection::open(folder.join("messages-v1.sqlite")).unwrap();
+    let body: String = db
+        .query_row(
+            "SELECT body FROM message WHERE position = ?1",
+            [position],
+            |row| row.get(0),
+        )
+        .unwrap();
+    serde_json::from_str(&body).unwrap()
+}
+
+// Opening a long conversation, the first time since its box started, reads its newest page and
+// nothing before it: a two-week bot took seconds to open as every row it ever wrote was searched
+// for Codex's old citations first. Those are read as their own page is, and read as they do now.
+#[tokio::test]
+async fn opening_a_long_conversation_reads_its_newest_page_not_its_history() {
+    use kuvo_agents::session_store::{MessageOrder, SessionStore};
+    use serde_json::json;
+
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("ses_long");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(
+        folder.join("session.json"),
+        br#"{"id":"ses_long","title":"Notes on :codex-file-citation{path=\"/w/moon.pdf\" purpose=\"output\"}","model":{"providerID":"codex-cli","id":"gpt"}}"#,
+    )
+    .unwrap();
+    // Its first reply kept from an older bridge, and two weeks of turns after it.
+    let history = (0..3_000).map(|n| match n % 3 {
+        0 => json!({"id": format!("msg_u{n}"), "type": "user", "text": format!("Turn {n}")}),
+        1 => json!({"id": format!("msg_a{n}"), "type": "assistant", "content": [{"type": "text", "text": format!("Reply {n}")}]}),
+        _ => json!({"id": format!("msg_i{n}"), "type": "idle", "outcome": "succeeded"}),
+    });
+    saved_rows(
+        &folder,
+        std::iter::once(kept_codex_reply("msg_kept")).chain(history),
+    );
+    let store = SessionStore::new(temp.path().to_owned());
+    // (As a box starts: each conversation is made ready as it's first read.)
+    store.repair_when_needed(["ses_long".to_owned()]);
+
+    let newest = store
+        .message_page("ses_long", None, 100, MessageOrder::NewestFirst)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(newest.messages.len(), 100);
+    assert_eq!(newest.messages[0]["id"], "msg_i2999");
+    assert!(newest.more);
+    // Nothing before its page was read to open it: the first reply is still as it was saved.
+    assert_eq!(saved_row(&folder, 0), kept_codex_reply("msg_kept"));
+    // Its title reads as it does now.
+    let title = store.read("ses_long").await.unwrap().unwrap().into_fields()["title"].clone();
+    assert_eq!(title, "Notes on moon.pdf");
+
+    // Scrolled back to it, the first reply reads as one does now: the file it made shown.
+    let first = store
+        .message_page(
+            "ses_long",
+            Some("msg_u0".into()),
+            10,
+            MessageOrder::NewestFirst,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.messages.len(), 1);
+    let shown: Vec<_> = first.messages[0]["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|part| match part["type"].as_str() {
+            Some("text") => part["text"].as_str().unwrap().to_owned(),
+            _ => format!(
+                "[{} {}]",
+                part["name"].as_str().unwrap(),
+                part["state"]["input"]["path"].as_str().unwrap()
+            ),
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        ["Made ", "[kuvo-browser_show_file /w/moon.pdf]", " for you."]
+    );
+}
+
+// A transcript an older release kept as one array is taken into the database as it's first read,
+// once: every page after reads its own rows, not the whole array again.
+#[tokio::test]
+async fn an_older_releases_transcript_is_read_whole_once_then_a_page_at_a_time() {
+    use kuvo_agents::session_store::{MessageOrder, SessionStore};
+    use serde_json::json;
+
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("ses_array");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("session.json"), br#"{"id":"ses_array"}"#).unwrap();
+    let rows: Vec<_> = (0..500)
+        .map(|n| json!({"id": format!("msg_{n:03}"), "type": "user", "text": format!("Message {n}")}))
+        .collect();
+    std::fs::write(
+        folder.join("messages.json"),
+        serde_json::to_vec(&rows).unwrap(),
+    )
+    .unwrap();
+    let store = SessionStore::new(temp.path().to_owned());
+    let page = |cursor: Option<&str>| {
+        let store = store.clone();
+        let cursor = cursor.map(str::to_owned);
+        async move {
+            store
+                .message_page("ses_array", cursor, 100, MessageOrder::NewestFirst)
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+
+    // While something else holds the conversation (a message being written to it), a read isn't
+    // turned away: it reads the array as before, and leaves taking it in for later.
+    let held = kuvo_store::locks::OwnedLock::acquire(
+        &temp.path().join(".ses_array.lock"),
+        std::time::Duration::from_secs(1),
+    )
+    .unwrap();
+    let meanwhile = page(None).await;
+    assert_eq!(meanwhile.messages.first().unwrap()["id"], "msg_499");
+    assert!(!folder.join("messages-v1.sqlite").exists());
+    drop(held);
+
+    let newest = page(None).await;
+    assert_eq!(newest.messages.first().unwrap()["id"], "msg_499");
+    assert_eq!(newest.messages.last().unwrap()["id"], "msg_400");
+    assert!(folder.join("messages-v1.sqlite").exists());
+    // The array stays as it was, for going back a version; the next pages don't read it again
+    // (its first read took it in: an array that no longer parses doesn't matter to them).
+    let kept = std::fs::read(folder.join("messages.json")).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Vec<serde_json::Value>>(&kept).unwrap(),
+        rows
+    );
+    std::fs::write(folder.join("messages.json"), b"[{\"id\": \"msg_cut").unwrap();
+    let earlier = page(Some("msg_400")).await;
+    assert_eq!(earlier.messages.first().unwrap()["id"], "msg_399");
+    assert_eq!(earlier.messages.last().unwrap()["id"], "msg_300");
+    assert!(earlier.more);
 }
 
 #[tokio::test]

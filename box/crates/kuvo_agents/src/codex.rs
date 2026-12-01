@@ -43,24 +43,23 @@ use server::Shared;
 pub(crate) use asks::elicitation_form;
 pub(crate) use program::fingerprint;
 
-/// A conversation's replies kept from before Codex's directives in its words were read (an older
-/// bridge kept them as words), and its title with one, as they read now: read once, as the
-/// conversation is first needed (or as the resident starts, for one whose turn goes on). Whether
-/// anything changed.
-pub async fn read_kept_citations(
+/// A reply of Codex's kept from before its directives in its words were read (an older bridge
+/// kept them as words), as it reads now; any other row as it is. Each row is read so as it's
+/// read, a page at a time: a long conversation's history is never searched for them.
+pub fn read_kept_reply(row: &mut Value) {
+    if let Some(reply) = citations::kept_reply(row) {
+        *row = reply;
+    }
+}
+
+/// A conversation's title kept with one of Codex's directives, as it reads now: read once, as the
+/// conversation is first needed (or as the resident starts, for one whose turn goes on). Its
+/// replies are read so as they're read ([`read_kept_reply`]). Whether it changed.
+pub async fn read_kept_title(
     store: &crate::session_store::SessionStore,
     id: &str,
 ) -> io::Result<bool> {
-    let replies: Vec<_> = store
-        .rows_with(id, ":codex-")
-        .await?
-        .iter()
-        .filter_map(citations::kept_reply)
-        .collect();
-    let mut changed = !replies.is_empty();
-    if changed {
-        store.write_rows(id, replies).await?;
-    }
+    let mut changed = false;
     let Some(header) = store.read(id).await? else {
         return Ok(changed);
     };

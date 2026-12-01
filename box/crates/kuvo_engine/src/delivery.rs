@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{Notify, mpsc, watch},
     task::JoinHandle,
     time::Instant,
 };
@@ -260,8 +260,6 @@ struct Target {
     name: Option<String>,
     /// How the conversation's computer takes what's held for it.
     mail: OwnerMail,
-    /// Its computer isn't answering now (what waits here for it says so).
-    away: bool,
     submitter: Submitter,
 }
 
@@ -296,7 +294,6 @@ impl Target {
                 owner: "here".into(),
                 name: name.map(|here| here.name).filter(|name| !name.is_empty()),
                 mail: OwnerMail::Requests,
-                away: false,
                 submitter,
             });
         }
@@ -328,7 +325,6 @@ impl Target {
             setup,
             owner: computer,
             mail: OwnerMail::of(&owner.features),
-            away: !owner.reachable,
             name: Some(owner.name),
             submitter,
         })
@@ -339,6 +335,21 @@ impl Target {
             && self.owner == saved.receipt.owner
             && saved.author_matches(&self.submitter)
     }
+
+    /// A change already waiting on a send can wait for its retry while the
+    /// destination is still answering. An away computer gets a busy answer.
+    fn reachable(&self, engine: &Engine, session: &str) -> bool {
+        let Some(key) = decode_exact(&self.owner) else { return false; };
+        let Some(authority) = &engine.ownership else { return false; };
+        let Ok(scope) = authority.scope(session, None) else { return false; };
+        if scope.held || scope.setup.as_deref() != Some(&self.setup) {
+            return false;
+        }
+        if let Some(owner) = scope.owner {
+            return owner.key == Some(key) && owner.reachable;
+        }
+        authority.members().iter().any(|owner| owner.key == Some(key) && owner.reachable)
+    }
 }
 
 #[derive(Clone)]
@@ -346,6 +357,7 @@ pub(crate) struct Delivery {
     store: PathBuf,
     name: String,
     wake: mpsc::Sender<()>,
+    reach: watch::Sender<u64>,
     changes: watch::Receiver<u64>,
     updates: watch::Sender<u64>,
     sending: Sending,
@@ -554,18 +566,13 @@ fn awaiting(target: &Target) -> Refusal {
     }
 }
 
-/// The current authority can say an attempt cannot yet do anything. A changed
-/// owner is not a wait condition: finish it with the existing terminal refusal.
+/// A frozen ownership decision must wait. Reach is only an observation: a peer that
+/// was away can be reachable now without having published another list. Probe by
+/// delivering on the normal retry timer, not by waiting indefinitely on reach.
 fn waiting_for_owner(engine: &Engine, op: &Operation) -> bool {
-    let Some(authority) = &engine.ownership else { return false; };
-    let Ok(scope) = authority.scope(&op.record, None) else { return false; };
-    if scope.held { return true; }
-    if op.owner == "here" || scope.setup.as_deref() != Some(&op.setup) { return false; }
-    let Some(key) = decode_exact(&op.owner) else { return false; };
-    if let Some(owner) = scope.owner {
-        return owner.key == Some(key) && !owner.reachable;
-    }
-    authority.members().iter().any(|owner| owner.key == Some(key) && !owner.reachable)
+    engine.ownership.as_ref()
+        .and_then(|authority| authority.scope(&op.record, None).ok())
+        .is_some_and(|scope| scope.held)
 }
 
 async fn next_owner_change(owner: &mut Option<crate::ownership::OwnershipChanges>) {
@@ -892,8 +899,9 @@ struct Lanes {
     root: PathBuf,
     sending: Sending,
     updates: watch::Sender<u64>,
-    /// Whether this computer hears its setup's computers change: one away is waited for until it
-    /// does, rather than tried.
+    /// A settled lane's record is gone, so re-read to release the power hold promptly.
+    settled: Arc<Notify>,
+    /// Whether the authority supplies changes to frozen ownership decisions.
     hears_owners: bool,
     /// Told when the setup's computers changed (one may be back) or a lane is asked to look again:
     /// a lane waiting to try again, or waiting for its computer, tries now.
@@ -902,6 +910,24 @@ struct Lanes {
     /// what a lane waiting for its computer (or its conversation held here) may wait on too. (Not
     /// a lane that's only waiting to try again: its own tries can fire these.)
     here: watch::Sender<u64>,
+}
+
+/// Keep reconnects brisk while there is work to send; clear the hint when the
+/// dispatcher stops, including when its owning task is aborted.
+struct RemotePending(Option<Arc<dyn crate::SessionOwnership>>);
+
+impl RemotePending {
+    fn update(&self, pending: bool) {
+        if let Some(authority) = &self.0 {
+            authority.delivery_pending(pending);
+        }
+    }
+}
+
+impl Drop for RemotePending {
+    fn drop(&mut self) {
+        self.update(false);
+    }
 }
 
 impl Lanes {
@@ -924,6 +950,9 @@ impl Lanes {
         let mut lanes = Board::default();
         let mut retry = None;
         let mut read = true;
+        let mut power = kuvo_os::power::IdleSleepHold::default();
+        let mut resumes = kuvo_os::power::watch_resumes();
+        let remote = RemotePending(self.engine.ownership.clone());
         let bump = |updates: &watch::Sender<u64>| updates.send_modify(|change| *change = change.wrapping_add(1));
         loop {
             if read {
@@ -932,6 +961,13 @@ impl Lanes {
                     Ok((waiting, unreadable)) => {
                         if unreadable {
                             retry = Some(Instant::now() + AGAIN);
+                        }
+                        let pending_remote = waiting.iter().any(|(_, op)| op.owner != "here");
+                        // An unreadable record might still be pending. Don't release an
+                        // existing hold or reconnect hint until the outbox is known empty.
+                        if pending_remote || !unreadable {
+                            power.update(pending_remote && !cfg!(test));
+                            remote.update(pending_remote);
                         }
                         let mut each = HashMap::<String, Vec<String>>::new();
                         for (_, op) in waiting {
@@ -950,10 +986,12 @@ impl Lanes {
             // fire.)
             read = tokio::select! {
                 _ = retry_delivery(retry) => true,
+                _ = self.settled.notified() => true,
                 _ = files.changed() => { bump(&self.updates); true }
                 _ = routing.changed() => { bump(&self.updates); bump(&self.here); false }
+                Ok(()) = resumes.changed() => { bump(&self.reach); true }
                 _ = next_owner_change(&mut owner) => { bump(&self.updates); bump(&self.reach); false }
-                received = nudge.recv() => if received.is_none() { break; } else { bump(&self.reach); true },
+                received = nudge.recv() => if received.is_none() { break; } else { true },
                 result = sessions.changed() => if !result { break; } else { bump(&self.here); false },
                 result = states.changed() => if result.is_err() { break; } else { bump(&self.here); false },
                 // A lane that failed: started again when the outbox is read next, a little later
@@ -982,7 +1020,10 @@ impl Lanes {
             for key in keys {
                 match self.try_one(&key).await {
                     Tried::Gone => {}
-                    Tried::Sent => self.updates.send_modify(|change| *change = change.wrapping_add(1)),
+                    Tried::Sent => {
+                        self.updates.send_modify(|change| *change = change.wrapping_add(1));
+                        self.settled.notify_one();
+                    }
                     Tried::Waiting => {
                         waiting = true;
                         break;
@@ -1063,7 +1104,7 @@ enum Tried {
     Sent,
     /// It isn't waiting any more (taken back, or settled meanwhile).
     Gone,
-    /// Its conversation's computer is away: tried as soon as that changes.
+    /// Its conversation's ownership is frozen: tried as soon as that changes.
     Waiting,
     /// It couldn't go now (no answer, or its record couldn't be read): tried again soon.
     Again,
@@ -1074,10 +1115,12 @@ impl Delivery {
         let store = engine.home.join("run/owned-data");
         let (wake, nudge) = mpsc::channel::<()>(1);
         let (updates, changes) = watch::channel(0u64);
+        let reach = watch::channel(0).0;
         let sending = Sending::default();
         let lanes = Lanes {
             hears_owners: false,
-            reach: watch::channel(0).0,
+            settled: Arc::new(Notify::new()),
+            reach: reach.clone(),
             here: watch::channel(0).0,
             engine,
             list,
@@ -1090,6 +1133,7 @@ impl Delivery {
             store,
             name,
             wake,
+            reach,
             changes,
             updates,
             sending,
@@ -1225,6 +1269,13 @@ impl Delivery {
         let _ = self.wake.try_send(());
     }
 
+    /// Editing a draft in place may leave the lane's IDs unchanged; unlike a
+    /// routine save notification it explicitly asks the lane to try again.
+    fn edited(&self) {
+        self.reach.send_modify(|change| *change = change.wrapping_add(1));
+        self.changed();
+    }
+
     async fn edit(
         &self,
         engine: &Engine,
@@ -1241,21 +1292,40 @@ impl Delivery {
         // say (it arrived, and its conversation's queue has it; or it waits here still), so a
         // change waits for its answer, and goes to whichever has it. (Opening it changes
         // nothing: its words are read as they are.)
-        let _writer = loop {
+        let mut waited = false;
+        let mut changes = self.changes.clone();
+        // A resume at the receiving computer can cut the first try short. The
+        // request that was already waiting may wait for one more try to settle
+        // it, rather than tell the user it is busy just as the peer is back.
+        let deadline = Instant::now() + OWNER_WAIT + AGAIN * 2;
+        let (_writer, mut saved) = loop {
+            changes.borrow_and_update();
             let writer = engine.decision_writer.acquire().await.expect("the decision writer stays open");
-            if matches!(edit, Edit::Open) || !self.sending.has(&key) {
-                break writer;
+            if !matches!(edit, Edit::Open) && self.sending.has(&key) {
+                waited = true;
+                drop(writer);
+                if !self.sending.ended(&key, deadline.saturating_duration_since(Instant::now())).await {
+                    return Err(awaiting(&target));
+                }
+                continue;
             }
-            drop(writer);
-            if !self.sending.ended(&key, OWNER_WAIT + AGAIN).await {
-                return Err(awaiting(&target));
+            let saved = lookup(&self.store, &key)
+                .await
+                .map_err(store_error)?
+                .filter(|saved| target.owns(saved))
+                .ok_or_else(missing)?;
+            if waited && saved.tried && saved.queued_delivery.is_some()
+                && target.reachable(engine, &session)
+            {
+                drop(writer);
+                tokio::select! {
+                    result = changes.changed() => if result.is_err() { return Err(awaiting(&target)); },
+                    _ = tokio::time::sleep_until(deadline) => return Err(awaiting(&target)),
+                }
+                continue;
             }
+            break (writer, saved);
         };
-        let mut saved = lookup(&self.store, &key)
-            .await
-            .map_err(store_error)?
-            .filter(|saved| target.owns(saved))
-            .ok_or_else(missing)?;
         let terminal = file(&self.store, "message-receipts", &key);
         let outbox = file(&self.store, "outbox", &key);
         if matches!(edit, Edit::Acknowledge) {
@@ -1347,7 +1417,11 @@ impl Delivery {
             }
             Edit::Acknowledge | Edit::Change => unreachable!("handled above"),
         };
-        self.changed();
+        if matches!(edit, Edit::SetMode(_)) {
+            self.edited();
+        } else {
+            self.changed();
+        }
         Ok(answer)
     }
 
@@ -1387,7 +1461,7 @@ impl Delivery {
         saved.revision += 1;
         let revision = saved.revision;
         disk::durable(outbox, saved).await.map_err(store_error)?;
-        self.changed();
+        self.edited();
         Ok(json!({ "edited": { "id": id, "revision": revision } }))
     }
 
@@ -1441,7 +1515,8 @@ impl Delivery {
             .iter()
             .filter_map(|row| row["id"].as_str().map(str::to_owned))
             .collect::<std::collections::BTreeSet<_>>();
-        let mut waiting_here = false;
+        let mut unsent = false;
+        let mut unconfirmed = false;
         for (saved, op) in pending(&self.store)
             .await
             .map_err(store_error)?
@@ -1474,15 +1549,24 @@ impl Delivery {
             if let Some(kept) = crate::queue::listed(carried) {
                 item["attached"] = kept;
             }
+            if target.owner != "here" && let Some(name) = &target.name {
+                if saved.tried {
+                    item["deliveryLine"] = json!(format!("Waiting for {name} to confirm delivery"));
+                    unconfirmed = true;
+                } else {
+                    item["deliveryLine"] = json!(format!("Not sent yet · waiting to reach {name}"));
+                    unsent = true;
+                }
+            }
             items.push(item);
-            waiting_here = true;
         }
         shown["items"] = json!(items);
-        if waiting_here
-            && target.away
-            && let Some(name) = &target.name
-        {
-            shown["deliveryLine"] = json!(format!("{name} isn’t answering · your messages will go when it’s back"));
+        if let Some(name) = &target.name {
+            if unsent {
+                shown["deliveryLine"] = json!(format!("Not sent yet · waiting to reach {name}"));
+            } else if unconfirmed {
+                shown["deliveryLine"] = json!(format!("Waiting for {name} to confirm delivery"));
+            }
         }
         Ok(shown)
     }
@@ -1709,7 +1793,6 @@ impl Delivery {
             owner: origin.into(),
             name: Some(owner.name.clone()),
             mail: OwnerMail::of(&owner.features),
-            away: !owner.reachable,
             submitter,
         };
         if !body["id"].as_str().is_some_and(crate::send::valid_id)
