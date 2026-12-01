@@ -33,8 +33,16 @@ pub(super) struct Asked {
 enum Answer {
     Asking,
     Answered(Searched),
-    /// It couldn't be asked, or didn't answer.
+    /// It couldn't be asked (away, on an older Kuvo, or not reached from here): asked once it is.
+    Unreached,
+    /// It was asked, and didn't answer (it refused, or not in time).
     None,
+}
+
+impl Answer {
+    fn of(client: &Option<BoxClient>) -> Answer {
+        if client.is_some() { Answer::Asking } else { Answer::Unreached }
+    }
 }
 
 impl Asked {
@@ -73,7 +81,7 @@ impl SettingsView {
         if self.query.is_empty() {
             // (Nothing to ask.)
         } else if self.live {
-            self.searches.asked = self.to_ask().into_iter().map(|(key, name, client)| Asked { key, name, answer: if client.is_some() { Answer::Asking } else { Answer::None } }).collect();
+            self.searches.asked = self.to_ask().into_iter().map(|(key, name, client)| Asked { key, name, answer: Answer::of(&client) }).collect();
             self.searches.tasks.push(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(PAUSE).await;
                 this.update(cx, |this, cx| this.ask_everywhere(cx)).ok();
@@ -104,54 +112,71 @@ impl SettingsView {
             .collect()
     }
 
-    /// Your computers changed while searching: one now reached that wasn't asked is (they all are,
-    /// for the same search).
+    /// Your computers changed while searching: one that couldn't be asked and now can be is asked
+    /// (one added, too); what the others answered stays as it is.
     pub(super) fn computers_changed(&mut self, cx: &mut Context<Self>) {
         if !self.is_searching() || self.searches.asked.is_empty() {
             return;
         }
-        let unasked = self.to_ask().into_iter().any(|(key, _, client)| client.is_some() && !self.searches.asked.iter().any(|each| each.key == key && !matches!(each.answer, Answer::None)));
-        if unasked {
-            self.ask_everywhere(cx);
+        let query = self.query.clone();
+        for (key, name, client) in self.to_ask() {
+            match self.searches.asked.iter_mut().find(|each| each.key == key) {
+                Some(each) if matches!(each.answer, Answer::Unreached) && client.is_some() => each.answer = Answer::Asking,
+                Some(_) => continue,
+                None => self.searches.asked.push(Asked { key: key.clone(), name, answer: Answer::of(&client) }),
+            }
+            if let Some(client) = client {
+                self.ask(key, client, &query, cx);
+            }
         }
     }
 
-    /// Asks each of your computers' boxes what the search finds there; one with none is said not
-    /// to have answered.
+    /// Asks each of your computers' boxes what the search finds there; one that can't be asked is
+    /// said not to have answered.
     fn ask_everywhere(&mut self, cx: &mut Context<Self>) {
         let query = self.query.clone();
         let listed = self.to_ask();
         self.searches.tasks.clear();
-        self.searches.asked = listed.iter().map(|(key, name, client)| Asked { key: key.clone(), name: name.clone(), answer: if client.is_some() { Answer::Asking } else { Answer::None } }).collect();
+        self.searches.asked = listed.iter().map(|(key, name, client)| Asked { key: key.clone(), name: name.clone(), answer: Answer::of(client) }).collect();
         for (key, _, client) in listed {
-            let Some(client) = client else { continue };
-            if !self.live {
-                let answer = client.settings_search(&query);
-                self.answered(&key, &query, answer);
-                continue;
+            if let Some(client) = client {
+                self.ask(key, client, &query, cx);
             }
-            let asking = query.clone();
-            self.searches.tasks.push(cx.spawn(async move |this, cx| {
-                let words = asking.clone();
-                let answer = cx.background_executor().spawn(async move { client.settings_search(&words) }).await;
-                this.update(cx, |this, cx| {
-                    this.answered(&key, &asking, answer);
-                    this.rebuild(cx);
-                })
-                .ok();
-            }));
         }
-        if self.live {
-            // (One that hasn't answered in time is said not to have; what it says later still shows.)
-            self.searches.tasks.push(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(WAIT).await;
-                this.update(cx, |this, cx| {
-                    this.searches.asked.iter_mut().filter(|each| matches!(each.answer, Answer::Asking)).for_each(|each| each.answer = Answer::None);
-                    this.rebuild(cx);
-                })
-                .ok();
-            }));
+    }
+
+    /// Asks one computer's box (at once where nothing is live); one that hasn't answered in time
+    /// is said not to have, and what it says later still shows.
+    fn ask(&mut self, key: String, client: BoxClient, query: &str, cx: &mut Context<Self>) {
+        if !self.live {
+            let answer = client.settings_search(query);
+            self.answered(&key, query, answer);
+            return;
         }
+        let asking = query.to_owned();
+        let late = (key.clone(), asking.clone());
+        self.searches.tasks.push(cx.spawn(async move |this, cx| {
+            let words = asking.clone();
+            let answer = cx.background_executor().spawn(async move { client.settings_search(&words) }).await;
+            this.update(cx, |this, cx| {
+                this.answered(&key, &asking, answer);
+                this.rebuild(cx);
+            })
+            .ok();
+        }));
+        self.searches.tasks.push(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(WAIT).await;
+            let (key, asking) = late;
+            this.update(cx, |this, cx| {
+                if this.query == asking
+                    && let Some(each) = this.searches.asked.iter_mut().find(|each| each.key == key && matches!(each.answer, Answer::Asking))
+                {
+                    each.answer = Answer::None;
+                    this.rebuild(cx);
+                }
+            })
+            .ok();
+        }));
     }
 
     fn answered(&mut self, key: &str, query: &str, answer: kuvo_box::Result<Searched>) {
@@ -226,7 +251,7 @@ impl SettingsView {
         if asking {
             items.push(Item::Note { key: "search-asking".into(), words: "Searching…".into(), busy: true, warning: false });
         }
-        for asked in self.searches.asked.iter().filter(|each| matches!(each.answer, Answer::None)) {
+        for asked in self.searches.asked.iter().filter(|each| matches!(each.answer, Answer::None | Answer::Unreached)) {
             let key = if asked.key.is_empty() { "here" } else { asked.key.as_str() };
             items.push(Item::Note { key: format!("search-no-answer-{key}"), words: format!("{} didn’t answer.", asked.name), busy: false, warning: true });
         }

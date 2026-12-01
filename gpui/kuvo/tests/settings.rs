@@ -587,6 +587,48 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     assert!(shown(cx, "row-allowed-alw_1") && !shown(cx, "settings-nothing-found"));
 }
 
+/// Your computers changing while a search shows: one reached since is asked, and what the others
+/// answered (even not answering) stays, unasked again, whatever else changed about them.
+#[gpui::test]
+fn a_computer_reached_during_a_search_is_asked_and_the_others_arent_again(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "Permissions");
+    let view = settings(&workspace, cx);
+    let listed = workspace.read_with(cx, |workspace, _| match workspace.computers() {
+        kuvo::areas::Reading::Ready(computers) => computers.clone(),
+        _ => panic!("your computers read"),
+    });
+    let with = |change: &dyn Fn(&mut kuvo_box::areas::Computer)| {
+        let mut computers = listed.clone();
+        computers.iter_mut().filter(|computer| computer.key == "key_devbox").for_each(change);
+        kuvo::areas::Reading::Ready(computers)
+    };
+    let asked = |each: &StandIn| each.seen_at("GET", "kuvo/settings").into_iter().filter(|seen| seen.path.contains("q=")).count();
+    // devbox still connecting as the search starts: not asked, and said so.
+    view.update(cx, |view, cx| view.set_computers(with(&|computer| computer.reach = "connecting".into()), cx));
+    click(cx, "settings-search");
+    cx.simulate_input("full access");
+    cx.run_until_parked();
+    assert!(shown(cx, "search-no-answer-key_devbox"));
+    assert_eq!(asked(&devbox), 0);
+    // Reached: asked, and what it finds shows.
+    view.update(cx, |view, cx| view.set_computers(with(&|computer| computer.reach = "connected".into()), cx));
+    cx.run_until_parked();
+    assert_eq!(asked(&devbox), 1);
+    assert!(shown(cx, "found-key_devbox-permissions-permissions") && !shown(cx, "search-no-answer-key_devbox"));
+    // Asked and not answering: what's at work there changing asks nobody again.
+    devbox.settings_readable(false);
+    cx.simulate_input(" ask");
+    cx.run_until_parked();
+    assert!(shown(cx, "search-no-answer-key_devbox"));
+    let (here, there) = (asked(&stand_in), asked(&devbox));
+    view.update(cx, |view, cx| view.set_computers(with(&|computer| computer.working_title = Some("Nightly test run".into())), cx));
+    cx.run_until_parked();
+    assert_eq!((asked(&stand_in), asked(&devbox)), (here, there));
+}
+
 #[gpui::test]
 fn a_result_opens_its_page_at_its_row_on_its_computer(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

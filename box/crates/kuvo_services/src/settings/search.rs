@@ -30,9 +30,10 @@ fn row_found(row: &Value, around: &str, words: &[String]) -> bool {
     !own.trim().is_empty() && words.iter().any(|word| own.contains(word.as_str())) && has_all(&format!("{own} {around}"), words)
 }
 
-fn found_row(section: Section, group: &Value, row: &Value) -> Value {
-    // (A row with no title of its own, written full width under its card, is named by its card.)
-    let title = [&row["title"], &group["title"]].into_iter().filter_map(Value::as_str).find(|title| !title.is_empty()).unwrap_or(section.id());
+fn found_row(section: Section, named: &Value, group: &Value, row: &Value) -> Value {
+    // (A row with no title of its own, written full width under its card, is named by its card,
+    // or its page.)
+    let title = [&row["title"], &group["title"], named].into_iter().filter_map(Value::as_str).find(|title| !title.is_empty()).unwrap_or(section.id());
     let mut found = json!({"section":section.id(),"row":row["id"],"title":title});
     if let Some(line) = row["line"].as_str().filter(|line| !line.is_empty()) {
         found["line"] = json!(line);
@@ -60,7 +61,8 @@ pub(super) async fn found(ctx: &Context, listed: &Value, query: &str) -> Vec<Val
     let mut found = Vec::new();
     for (section, page) in sections.into_iter().zip(pages) {
         let described = listed["sections"].as_array().into_iter().flatten().find(|each| each["id"] == section.id());
-        let title = described.map_or_else(String::new, |each| text_of(&[&each["title"]]));
+        let named = described.map_or(&Value::Null, |each| &each["title"]);
+        let title = text_of(&[named]);
         // Its own words (its name, its line, what it's found by): the section itself, first.
         if let Some(described) = described {
             let keywords = described["keywords"].as_array().into_iter().flatten().collect::<Vec<_>>();
@@ -75,12 +77,12 @@ pub(super) async fn found(ctx: &Context, listed: &Value, query: &str) -> Vec<Val
             let around = format!("{title} {}", text_of(&[&group["title"]]));
             for row in group["rows"].as_array().into_iter().flatten() {
                 if row_found(row, &around, &words) {
-                    found.push(found_row(section, group, row));
+                    found.push(found_row(section, named, group, row));
                 }
                 let list = format!("{around} {}", text_of(&[&row["title"]]));
                 for item in row["items"].as_array().into_iter().flatten() {
                     if row_found(item, &list, &words) {
-                        found.push(found_row(section, group, item));
+                        found.push(found_row(section, named, group, item));
                     }
                 }
             }
@@ -108,7 +110,9 @@ mod tests {
     #[test]
     fn a_row_with_no_title_is_named_by_its_card() {
         let group = json!({"id":"commit","title":"Commit Instructions","rows":[]});
-        let found = found_row(Section::Git, &group, &json!({"id":"commit-instructions","title":"","line":"Added when…"}));
+        let found = found_row(Section::Git, &json!("Git"), &group, &json!({"id":"commit-instructions","title":"","line":"Added when…"}));
         assert_eq!(found, json!({"section":"git","row":"commit-instructions","title":"Commit Instructions","line":"Added when…","group":"Commit Instructions"}));
+        let untitled = found_row(Section::Git, &json!("Git"), &json!({"id":"x","rows":[]}), &json!({"id":"y","title":"","line":"Words"}));
+        assert_eq!(untitled["title"], "Git", "its page's name, where its card has none");
     }
 }
