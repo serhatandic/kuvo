@@ -46,8 +46,9 @@ pub enum Entry {
     /// What the agent did between its words, one after another across its steps: tool steps and
     /// thinking, each by its step and where it is in it. Drawn as one group.
     Steps { key: String, items: Vec<(Rc<Step>, usize)> },
-    /// A message this agent sent to another agent (`send_message`), standing on its own in the
-    /// conversation in order with the words and steps around it.
+    /// Words this agent sent elsewhere (`send_message`, or a session it started with a task, as its
+    /// box names it), standing on their own in the conversation in order with the words and steps
+    /// around them.
     Sent { key: String, step: Rc<Step>, part: usize },
     /// How a turn ended, at its end, when it didn't finish (stopped, or failed). A finished turn
     /// shows nothing there (the user, 11-17: no "Worked for" line).
@@ -101,6 +102,8 @@ impl Entry {
         match (self, fold) {
             (Entry::Steps { key, .. }, Fold::Group(group)) => key == group,
             (Entry::Steps { items, .. }, Fold::Thinking(step, n) | Fold::Step(step, n) | Fold::Whole(step, n, _)) => items.iter().any(|(each, at)| each.id == *step && at == n),
+            // (A bot's answer posted to a group chat is a message line, opened by its row.)
+            (Entry::Words { key, .. }, Fold::Card(row, _)) => key == row,
             (Entry::Steps { .. } | Entry::Words { .. }, _) => false,
             (entry, fold) => entry.key() == fold.step(),
         }
@@ -200,7 +203,7 @@ fn agent_rows(step: Rc<Step>, revision: u64, group: &mut Option<usize>, rows: &m
                 *group = None;
                 words.push(n);
             }
-            Content::Tool { name, .. } if crate::tool_step::is_send_message(name) => {
+            Content::Tool { .. } if sends(content) => {
                 flush(&mut words, false, n, rows, revisions);
                 *group = None;
                 rows.push(Entry::Sent { key: key(n), step: step.clone(), part: n });
@@ -231,6 +234,12 @@ fn agent_rows(step: Rc<Step>, revision: u64, group: &mut Option<usize>, rows: &m
         *group = None;
     }
     flush(&mut words, error, step.content.len(), rows, revisions);
+}
+
+/// Whether a tool step sends words elsewhere, drawn as a message line: a message to a session or
+/// bot (`send_message`), or a session started with a task once its box names the session.
+fn sends(content: &Content) -> bool {
+    matches!(content, Content::Tool { name, started, .. } if crate::tool_step::is_send_message(name) || started.is_some())
 }
 
 /// Whether a step has anything to show: words, thinking, a tool step, or an error.
@@ -342,10 +351,9 @@ pub fn render(
         },
         Entry::Words { key, step, parts, error } => {
             let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(key.clone()), base);
-            let said = words(step, parts, *error, &sel, looks, cx);
-            match posted_under(step, parts) {
-                Some(posted) => div().w_full().min_w_0().flex().flex_col().gap(space::S3).child(said).child(posted_mark(key, &posted, around, cx)).into_any_element(),
-                None => said,
+            match posted_letter(step, parts) {
+                Some(letter) => from_agents(key, &[letter], step.time.created, open, toggle, around, &sel, looks, cx),
+                None => words(step, parts, *error, &sel, looks, cx),
             }
         }
         Entry::Steps { key, items } => {
@@ -554,14 +562,18 @@ pub fn units(entry: &Entry, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<
                 .collect(),
             message => message_units(message, open, items),
         },
-        Entry::Words { step, parts, .. } => parts
-            .iter()
-            .filter_map(|n| match &step.content[*n] {
-                Content::Text(text) => Some(markdown::units(&labeled(items, text, true), &[*n as u32])),
-                _ => None,
-            })
-            .flatten()
-            .collect(),
+        Entry::Words { key, step, parts, .. } => match posted_letter(step, parts) {
+            Some(letter) if letter.opens(open, key, 0) => markdown::units(&labeled(items, &letter.said, true), &[0]),
+            Some(_) => Vec::new(),
+            None => parts
+                .iter()
+                .filter_map(|n| match &step.content[*n] {
+                    Content::Text(text) => Some(markdown::units(&labeled(items, text, true), &[*n as u32])),
+                    _ => None,
+                })
+                .flatten()
+                .collect(),
+        },
         Entry::Steps { key, items } => {
             let mut units = Vec::new();
             for (at, (step, n)) in items.iter().enumerate() {
@@ -596,7 +608,7 @@ pub fn message_units(message: &Message, open: &HashSet<Fold>, items: Option<&Ite
             for (n, content) in step.content.iter().enumerate() {
                 match content {
                     Content::Text(text) if !text.trim().is_empty() => units.extend(markdown::units(&labeled(items, text, true), &[n as u32])),
-                    Content::Tool { name, .. } if crate::tool_step::is_send_message(name) => {
+                    Content::Tool { .. } if sends(content) => {
                         let card_key = format!("{}:{n}", step.id);
                         for (c_ix, letter) in sent_letters(step, n).iter().enumerate() {
                             if letter.opens(open, &card_key, c_ix) {
@@ -876,7 +888,7 @@ fn agent_step(step: &Step, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App)
             Content::Text(text) if !text.trim().is_empty() => {
                 blocks.push(words_block(step, n, text, sel, looks));
             }
-            Content::Tool { name, .. } if crate::tool_step::is_send_message(name) => {
+            Content::Tool { .. } if sends(content) => {
                 let card_key = format!("{}:{n}", step.id);
                 let nested_sel = |base: &[u32]| sel(&[n as u32, base.first().copied().unwrap_or(0)]);
                 blocks.push(from_agents(&card_key, &sent_letters(step, n), step.time.created, open, toggle.clone(), &Around::none(), &nested_sel, looks, cx));
@@ -924,37 +936,19 @@ fn posted_under(step: &Step, parts: &[usize]) -> Option<kuvo_box::messages::Post
     parts.contains(&last).then(|| step.posted()).flatten()
 }
 
-/// The quiet line under a bot's answer to one of its group chats: "Posted to <chat>", opening it.
-fn posted_mark(key: &str, posted: &kuvo_box::messages::Posted, around: &Around, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    let (open, group) = (around.open_group.clone(), posted.group.clone());
-    let selector = format!("posted-{key}");
-    div()
-        .flex()
-        .child(
-            div()
-                .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector)
-                .flex()
-                .items_center()
-                .gap(space::S1_5)
-                .min_w_0()
-                .px(space::S1)
-                .ml(-space::S1)
-                .rounded(radius::NAV)
-                .text_ui(TypeSize::Caption)
-                .text_color(c.text_faint)
-                .cursor_pointer()
-                .hover(|s| s.bg(c.hover).text_color(c.text_muted))
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    open(&group, window, cx)
-                })
-                .child(Icon::new(IconName::Send).size(IconSize::XSmall).color(c.text_faint))
-                .child(div().min_w_0().truncate().child(format!("Posted to {}", posted.title)))
-                .child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_faint)),
-        )
-        .into_any_element()
+/// A bot's answer its box marks as posted to a group chat, as words sent there: "To <chat>" with
+/// what it said, opening the chat. Only the words that end its step went there.
+fn posted_letter(step: &Step, parts: &[usize]) -> Option<Letter> {
+    let posted = posted_under(step, parts)?;
+    let said = parts
+        .iter()
+        .filter_map(|n| match &step.content[*n] {
+            Content::Text(text) if !text.trim().is_empty() => Some(text.trim()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    Some(Letter { kind: Kind::Sent, from: posted.title, status: None, said, preview: None, target: Some(Opens::Group(posted.group)), busy: false, error: None })
 }
 
 /// Block `n` of a step's words, as Markdown, with the pictures written in it.
@@ -1423,8 +1417,9 @@ fn lowered(words: &str) -> String {
     letters.next().map(|first| first.to_lowercase().chain(letters).collect()).unwrap_or_default()
 }
 
-/// What a card in a conversation is: a message from or to another agent, one of its sessions'
-/// news, or a wake-up (or watch) of its own. Each has its own mark and title.
+/// What a message line in a conversation is: a message from or to another session, bot or group
+/// chat, one of its sessions' news (or a group chat's new lines), or a wake-up (or watch) of its
+/// own. Each has its own mark and words on its line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Mail,
@@ -1433,11 +1428,10 @@ pub enum Kind {
     Wake,
 }
 
-/// A message between agents (or a wake-up / session news card): what it is, who it's from or to
-/// (a wake-up: "Woke up", as the phone says it), what happened ("finished", "asks"), what it said,
-/// the line it shows folded where it isn't its first (a wake-up's summary), the conversation it
-/// connects to (none where it can't be opened), whether a send is still running, and any failure
-/// reason.
+/// A message between conversations (or a wake-up, or a session's news): what it is, who it's from
+/// or to (a wake-up: "Woke up", as the phone says it), what happened ("finished", "asks"), what it
+/// said, the line it shows collapsed where it isn't its first (a wake-up's summary), what its ›
+/// opens (none where nothing can be), whether a send is still running, and any failure reason.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Letter {
     pub kind: Kind,
@@ -1445,27 +1439,31 @@ pub struct Letter {
     pub status: Option<String>,
     pub said: String,
     pub preview: Option<String>,
-    pub session: Option<String>,
+    pub target: Option<Opens>,
     pub busy: bool,
     pub error: Option<String>,
 }
 
+/// What a message line's › opens: the conversation it came from or went to, or a group chat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Opens {
+    Session(String),
+    Group(String),
+}
+
 impl Letter {
-    /// Whether it's shown whole: one that's short is, and a longer one once it's opened.
+    /// Whether it's shown whole: each is collapsed to its line and a preview until it's opened (a
+    /// question still waiting on it is opened for it, `ConversationView::keep_asks_open`).
     fn opens(&self, open: &HashSet<Fold>, message: &str, n: usize) -> bool {
-        !self.folds() || open.contains(&Fold::Card(message.to_owned(), n))
+        self.folds() && open.contains(&Fold::Card(message.to_owned(), n))
     }
 
-    /// Whether there's more to it than its folded line shows.
+    /// Whether it has text to open to.
     fn folds(&self) -> bool {
-        let said = self.said.trim();
-        if let Some(preview) = &self.preview {
-            return said != preview.trim();
-        }
-        said.lines().count() > 1 || said.chars().count() > 140
+        !self.said.trim().is_empty()
     }
 
-    /// The line it shows folded: its own (a wake-up's summary), or its first as it reads, without
+    /// The line it shows collapsed: its own (a wake-up's summary), or its first as it reads, without
     /// the marks that shape it whole.
     fn folded_line(&self) -> String {
         if let Some(preview) = &self.preview {
@@ -1474,59 +1472,81 @@ impl Letter {
         self.said.trim().lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim().trim_start_matches(['#', '>', '-', '*', ' ']).replace("**", "").replace('`', "")
     }
 
-    /// Its mark, and the colour it's drawn in: a quiet send mark for a message (both directions),
-    /// an alarm clock for a wake-up, and for a session's news what happened (finished, asks, stopped).
+    /// The words on its line: the direction and the other party ("From Release helper", "To Kuvo VPS
+    /// Setup"), a session's news as what happened to it (“Profile form fix” finished), "Woke up".
+    fn line(&self) -> String {
+        match (self.kind, self.status.as_deref()) {
+            (Kind::Sent, _) => format!("To {}", self.from),
+            (Kind::Wake, _) => self.from.clone(),
+            (Kind::News, Some(status)) => format!("“{}” {status}", self.from),
+            (Kind::Mail, _) | (Kind::News, None) => format!("From {}", self.from),
+        }
+    }
+
+    /// Its mark, and the colour it's drawn in: a quiet speech mark for what came in, a send mark
+    /// for what went out, an alarm clock for a wake-up, and for a session's news what happened
+    /// (finished, asks, stopped).
     fn mark(&self, c: &kuvo_ui::theme::Colors) -> (IconName, gpui::Hsla) {
         match (self.kind, self.status.as_deref()) {
-            (Kind::Mail | Kind::Sent, _) => (IconName::Send, c.text_muted),
-            (Kind::Wake, _) => (IconName::Alarm, c.text_muted),
+            (Kind::Sent, _) => (IconName::Send, c.text_faint),
+            (Kind::Mail, _) | (Kind::News, None) => (IconName::Message, c.text_faint),
+            (Kind::Wake, _) => (IconName::Alarm, c.text_faint),
             (Kind::News, Some("finished")) => (IconName::Check, c.success),
             (Kind::News, Some("asks")) => (IconName::Question, c.accent),
             (Kind::News, Some("stopped" | "not summarized")) => (IconName::Warning, c.warning),
-            (Kind::News, Some("stopped by you")) => (IconName::Close, c.text_muted),
-            (Kind::News, _) => (IconName::Send, c.text_muted),
+            (Kind::News, Some("stopped by you")) => (IconName::Close, c.text_faint),
+            (Kind::News, Some(_)) => (IconName::Message, c.text_faint),
         }
     }
 }
 
-/// The letters a message of another agent's, or the box's note of its sessions' news, is: one for
-/// each session it tells of, or the one from the agent that wrote it.
+/// The letters a message of another agent's, or the box's note of its sessions' news (or a group
+/// chat's new lines), is: one for each session it tells of, or the one from the agent that wrote it.
 pub fn letters(user: &kuvo_box::messages::UserMessage) -> Vec<Letter> {
     // Its sessions' news its box couldn't read: whole, from them, rather than lost.
     if let Some(text) = user.unread_news() {
-        return vec![Letter { kind: Kind::News, from: "Its sessions".into(), status: None, said: text, preview: None, session: None, busy: false, error: None }];
+        return vec![Letter { kind: Kind::News, from: "Its sessions".into(), status: None, said: text, preview: None, target: None, busy: false, error: None }];
     }
     // A wake-up of its own: its summary, opening to its note.
     if let Some(wake) = user.wake() {
-        return vec![Letter { kind: Kind::Wake, from: "Woke up".into(), status: None, said: wake.note, preview: Some(wake.summary), session: None, busy: false, error: None }];
+        return vec![Letter { kind: Kind::Wake, from: "Woke up".into(), status: None, said: wake.note, preview: Some(wake.summary), target: None, busy: false, error: None }];
     }
     let news: Vec<News> = user.news();
     if !news.is_empty() {
         return news
             .into_iter()
-            .map(|news| Letter { kind: Kind::News, from: news.title, status: news.status, said: news.said, preview: None, session: Some(news.session).filter(|session| session.starts_with("ses")), busy: false, error: None })
+            .map(|news| {
+                // (A group chat's lines open the chat, by the id its box names; a session's news, it.)
+                let target = news.group.filter(|group| !group.is_empty()).map(Opens::Group).or_else(|| Some(news.session).filter(|session| session.starts_with("ses")).map(Opens::Session));
+                Letter { kind: Kind::News, from: news.title, status: news.status, said: news.said, preview: None, target, busy: false, error: None }
+            })
             .collect();
     }
     let parts = user.parts();
     let Some(mail) = parts.mail else { return Vec::new() };
     let from = crate::tool_step::clean_person(&mail.name).unwrap_or_else(|| "Another agent".to_owned());
-    vec![Letter { kind: Kind::Mail, from, status: None, said: parts.words.trim().to_owned(), preview: None, session: Some(mail.session).filter(|session| session != "unknown" && !session.is_empty()), busy: false, error: None }]
+    let target = Some(mail.session).filter(|session| session != "unknown" && !session.is_empty()).map(Opens::Session);
+    vec![Letter { kind: Kind::Mail, from, status: None, said: parts.words.trim().to_owned(), preview: None, target, busy: false, error: None }]
 }
 
-/// The card(s) for a `send_message` tool call: "To <name>" with the sent text (and any error if it
-/// failed), followed immediately by "From <name>" if the call waited and got a reply back.
+/// The letters for words this agent sent elsewhere: "To <name>" with the sent text (and any error
+/// if it failed), followed by "From <name>" if a `send_message` waited and got a reply back; or a
+/// session it started, "To <its title>" with its task.
 pub fn sent_letters(step: &Step, part: usize) -> Vec<Letter> {
-    let Some(Content::Tool { state, title, .. }) = step.content.get(part) else {
+    let Some(Content::Tool { state, title, started, .. }) = step.content.get(part) else {
         return Vec::new();
     };
-    let sent = crate::tool_step::sent_message(title.as_deref(), state);
+    let sent = match started {
+        Some(started) => crate::tool_step::started_session(started, state),
+        None => crate::tool_step::sent_message(title.as_deref(), state),
+    };
     let mut cards = vec![Letter {
         kind: Kind::Sent,
         from: sent.to,
         status: None,
         said: sent.text,
         preview: None,
-        session: sent.session.clone(),
+        target: sent.session.clone().map(Opens::Session),
         busy: sent.busy,
         error: sent.error,
     }];
@@ -1537,7 +1557,7 @@ pub fn sent_letters(step: &Step, part: usize) -> Vec<Letter> {
             status: None,
             said: reply_text,
             preview: None,
-            session: sent.session,
+            target: sent.session.map(Opens::Session),
             busy: false,
             error: None,
         });
@@ -1545,104 +1565,128 @@ pub fn sent_letters(step: &Step, part: usize) -> Vec<Letter> {
     cards
 }
 
-/// Messages between agents (both "From <name>" and "To <name>"), a lead's sessions' news, and
-/// wake-ups, each as one calm bordered card: its mark, direction + name, time and Open (its
-/// conversation), and its text (or first line, opening to all of it).
+/// The latest question of each of `asking` (sessions its box says wait on this conversation now),
+/// among `rows`: each a session's news that it asks, and the last news of that session here.
+pub fn waiting_asks(rows: &[Entry], asking: &HashSet<String>) -> HashSet<Fold> {
+    let mut waiting = HashSet::new();
+    if asking.is_empty() {
+        return waiting;
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    for row in rows.iter().rev() {
+        let Entry::Message(message) = row else { continue };
+        let Message::User(user) = &**message else { continue };
+        for (n, news) in user.news().into_iter().enumerate().rev() {
+            if news.session.is_empty() || !seen.insert(news.session.clone()) {
+                continue;
+            }
+            if news.status.as_deref() == Some("asks") && asking.contains(&news.session) {
+                waiting.insert(Fold::Card(user.id.clone(), n));
+            }
+        }
+    }
+    waiting
+}
+
+/// How far a message's text (and its preview) is set in from its line: past the quiet rule.
+const SET_IN: gpui::Pixels = px(14.);
+
+/// Messages to or from another session, bot or group chat, a lead's sessions' news, and wake-ups,
+/// each without a box: one faint line naming the direction and the party, its time and › (opening
+/// that conversation or chat), then, collapsed, one muted line of its text, or, opened, all of it
+/// set in by a quiet rule. A click on its line (or its preview) opens or collapses it.
 #[allow(clippy::too_many_arguments)]
 fn from_agents(message: &str, letters: &[Letter], at: f64, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, around: &Around, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
-    let cards = letters.iter().enumerate().map(|(n, letter)| {
+    let rows = letters.iter().enumerate().map(|(n, letter)| {
+        let id = format!("letter-{message}-{n}");
         let whole = letter.opens(open, message, n);
-        let fold = Fold::Card(message.to_owned(), n);
-        let toggle = toggle.clone();
-        let id = SharedString::from(format!("letter-{message}-{n}"));
-        let selector = id.to_string();
-        let preview = letter.folded_line();
-        let failed = letter.error.is_some();
-        let open_it = letter.session.clone().map(|session| {
-            let open_session = around.open_session.clone();
+        let (mark, tint) = letter.mark(c);
+        let leading: AnyElement = if letter.busy {
+            spinner(SharedString::from(format!("{id}-spin")), IconSize::XSmall, c.text_faint).into_any_element()
+        } else if letter.error.is_some() {
+            Icon::new(IconName::Warning).size(IconSize::XSmall).color(c.danger).into_any_element()
+        } else {
+            Icon::new(mark).size(IconSize::XSmall).color(tint).into_any_element()
+        };
+        // ›: the session, the bot or the group chat, on its own (the rest of the line opens the text).
+        let opens_party = letter.target.clone().map(|target| {
+            let (open_session, open_group) = (around.open_session.clone(), around.open_group.clone());
             let selector = format!("open-{message}-{n}");
             div()
                 .id(SharedString::from(selector.clone()))
                 .debug_selector(move || selector)
+                .flex()
                 .flex_none()
-                .px(space::S1_5)
+                .items_center()
+                .px(space::S0_5)
+                .py(space::S0_5)
                 .rounded(radius::NAV)
-                .text_ui(TypeSize::Caption)
-                .text_color(c.text_muted)
                 .cursor_pointer()
-                .hover(|s| s.bg(c.hover).text_color(c.text))
+                .hover(|s| s.bg(c.hover))
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
-                    open_session(&session, window, cx)
+                    match &target {
+                        Opens::Session(session) => open_session(session, window, cx),
+                        Opens::Group(group) => open_group(group, window, cx),
+                    }
                 })
-                .child("Open")
+                .child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_faint))
         });
-        // One line: "From <name>" or "To <name>" for messages; a session's name and what happened
-        // ("Sign-in finished"); "Woke up".
-        let direction = match letter.kind {
-            Kind::Mail => Some("From"),
-            Kind::Sent => Some("To"),
-            Kind::News | Kind::Wake => None,
-        };
-        let from = div()
-            .flex()
-            .items_center()
-            .gap(space::S1)
-            .min_w_0()
-            .text_color(c.text_muted)
-            .children(direction.map(|dir| div().flex_none().child(dir)))
-            .child(div().min_w_0().truncate().text_color(c.text).font_weight(kuvo_ui::theme::MEDIUM).child(letter.from.clone()))
-            .children(letter.status.clone().map(|status| div().flex_none().child(status)));
-        let (mark, tint) = letter.mark(c);
-        let leading: AnyElement = if letter.busy {
-            spinner(SharedString::from(format!("{id}-spin")), IconSize::Nav, c.text_muted).into_any_element()
-        } else if failed {
-            Icon::new(IconName::Warning).size(IconSize::Nav).color(c.danger).into_any_element()
-        } else {
-            Icon::new(mark).size(IconSize::Nav).color(tint).into_any_element()
-        };
-        let head = div()
-            .w_full()
+        let group = SharedString::from(format!("{id}-head"));
+        let line = div()
             .flex()
             .items_center()
             .gap(space::S1_5)
             .min_w_0()
-            .overflow_hidden()
-            .text_ui(TypeSize::Small)
-            .child(div().flex().flex_none().w(px(16.)).justify_center().child(leading))
-            .child(div().flex().flex_1().min_w_0().child(from))
-            .child(div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(time::when(at, around.now)))
-            .children(open_it)
-            .when(letter.folds(), |d| d.child(div().flex().flex_none().items_center().child(Icon::new(if whole { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::Nav).color(c.text_faint))));
-        let said: AnyElement = if whole {
-            div().min_w_0().ml(UNDER).text_ui(TypeSize::Small).child(with_items(Markdown::new(SharedString::from(format!("{id}-said")), &labeled(looks.items.as_deref(), &letter.said, true)).selectable(sel(&[n as u32])), looks)).into_any_element()
-        } else {
-            div().min_w_0().ml(UNDER).truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(preview).into_any_element()
-        };
-        let error = letter.error.clone().map(|error| {
-            div().min_w_0().ml(UNDER).child(Notice::inline(SharedString::from(format!("{id}-error")), Tone::Error, "Not delivered").detail(error)).into_any_element()
+            .text_ui(TypeSize::Caption)
+            .text_color(c.text_faint)
+            .when(letter.folds(), |d| d.group_hover(group.clone(), |s| s.text_color(c.text_muted)))
+            .child(div().flex().flex_none().items_center().child(leading))
+            .child(div().min_w_0().truncate().child(letter.line()))
+            .child(div().flex_none().child("·"))
+            .child(div().flex_none().child(time::when(at, around.now)))
+            .children(opens_party);
+        let preview = (letter.folds() && !whole).then(|| {
+            let selector = format!("{id}-preview");
+            div().debug_selector(move || selector).min_w_0().pl(SET_IN).truncate().text_color(c.text_muted).child(letter.folded_line())
         });
+        let head = {
+            let selector = format!("{id}-line");
+            let (toggle, fold) = (toggle.clone(), Fold::Card(message.to_owned(), n));
+            div()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector)
+                .group(group)
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(space::S1)
+                .child(div().flex().min_w_0().child(line))
+                .children(preview)
+                .when(letter.folds(), |d| d.cursor_pointer().on_click(move |_, _, cx| toggle(fold.clone(), cx)))
+        };
+        let said = whole.then(|| {
+            let selector = format!("{id}-said");
+            let words = with_items(Markdown::new(SharedString::from(format!("{id}-said")), &labeled(looks.items.as_deref(), &letter.said, true)).selectable(sel(&[n as u32])), looks);
+            div().debug_selector(move || selector).min_w_0().border_l_2().border_color(c.border).pl(SET_IN - px(2.)).child(words)
+        });
+        let error = letter.error.clone().map(|error| div().min_w_0().pl(SET_IN).child(Notice::inline(SharedString::from(format!("{id}-error")), Tone::Error, "Not delivered").detail(error)));
+        let selector = id.clone();
         div()
-            .id(id)
+            .id(SharedString::from(id))
             .debug_selector(move || selector)
             .w_full()
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(space::S1)
-            .px(space::S3)
-            .py(space::S2)
-            .rounded(radius::POPOVER)
-            .border_1()
-            .border_color(if failed { c.danger.opacity(0.35) } else { c.border })
-            .bg(c.sunken.opacity(0.5))
-            .when(letter.folds(), |d| d.cursor_pointer().on_click(move |_, _, cx| toggle(fold.clone(), cx)))
+            .gap(space::S1_5)
             .child(head)
-            .when(!letter.said.trim().is_empty(), |d| d.child(said))
+            .children(said)
             .children(error)
     });
-    div().w_full().min_w_0().flex().flex_col().gap(GAP).children(cards).into_any_element()
+    div().w_full().min_w_0().flex().flex_col().gap(space::S3).children(rows).into_any_element()
 }
 
 /// "+12 −3", beside a step that changed files.
@@ -2267,11 +2311,11 @@ mod tests {
         let Entry::Message(message) = &rows[0] else { panic!() };
         let Message::User(user) = &**message else { panic!() };
         let mail = letters(user);
-        assert_eq!(mail, [Letter { kind: Kind::Mail, from: "Mira".into(), status: None, said: "Done.\n\nAll green.".into(), preview: None, session: Some("ses_m".into()), busy: false, error: None }]);
-        assert!(mail[0].folds(), "more than its first line");
+        assert_eq!(mail, [Letter { kind: Kind::Mail, from: "Mira".into(), status: None, said: "Done.\n\nAll green.".into(), preview: None, target: Some(Opens::Session("ses_m".into())), busy: false, error: None }]);
+        assert!(mail[0].folds(), "it has text to open to");
         let Entry::Message(message) = &rows[1] else { panic!() };
         let Message::User(user) = &**message else { panic!() };
-        assert_eq!(letters(user), [Letter { kind: Kind::News, from: "Sign-in".into(), status: Some("asks".into()), said: "May I run npm i?".into(), preview: None, session: Some("ses_a".into()), busy: false, error: None }]);
+        assert_eq!(letters(user), [Letter { kind: Kind::News, from: "Sign-in".into(), status: Some("asks".into()), said: "May I run npm i?".into(), preview: None, target: Some(Opens::Session("ses_a".into())), busy: false, error: None }]);
         // Its words are selectable once it's shown whole.
         assert!(units(&rows[0], &HashSet::new(), None).is_empty());
         assert!(!units(&rows[0], &HashSet::from([Fold::Card("m1".into(), 0)]), None).is_empty());
@@ -2322,8 +2366,10 @@ mod tests {
         assert_eq!(cards1[0].from, "Mira");
         assert_eq!(cards1[0].said, "Taking a look now.");
         assert_eq!(cards1[0].error, None);
-        // Short sent message is immediately selectable without folding.
-        assert!(!units(&rows[2], &HashSet::new(), None).is_empty());
+        // Collapsed, even short: its words are selectable once it's opened.
+        assert!(units(&rows[2], &HashSet::new(), None).is_empty());
+        let Entry::Sent { key, .. } = &rows[2] else { panic!() };
+        assert!(!units(&rows[2], &HashSet::from([Fold::Card(key.clone(), 0)]), None).is_empty());
 
         let Entry::Steps { items: mid, .. } = &rows[3] else { panic!("steps mid") };
         assert_eq!(mid.len(), 1);
@@ -2361,7 +2407,7 @@ mod tests {
         let Message::User(user) = &**message else { panic!() };
         assert!(user.is_letter());
         let wake = letters(user);
-        assert_eq!(wake, [Letter { kind: Kind::Wake, from: "Woke up".into(), status: None, said: note.into(), preview: Some("Pacing check".into()), session: None, busy: false, error: None }]);
+        assert_eq!(wake, [Letter { kind: Kind::Wake, from: "Woke up".into(), status: None, said: note.into(), preview: Some("Pacing check".into()), target: None, busy: false, error: None }]);
         assert_eq!(wake[0].folded_line(), "Pacing check");
         assert!(wake[0].folds(), "it opens to the whole note");
         assert!(units(&rows[0], &HashSet::new(), None).is_empty(), "folded, only its summary shows");
@@ -2369,6 +2415,52 @@ mod tests {
         let Entry::Message(message) = &rows[1] else { panic!() };
         let Message::User(user) = &**message else { panic!() };
         assert!(!user.is_letter(), "nothing marks it: the app reads no text to tell");
+    }
+
+    /// A group chat's lines open the chat by the id its box names; a session started with a task is
+    /// words sent to it, named by its box on the step (never read from its words), and one its box
+    /// doesn't name stays a step.
+    #[test]
+    fn group_lines_open_their_chat_and_a_named_start_is_words_sent_to_the_session() {
+        let (rows, _) = entries(conversation(
+            json!([
+                { "type": "user", "id": "g1", "time": { "created": 1 }, "text": "[Group chat] …", "metadata": { "kuvo": { "news": [{ "title": "Launch crew", "said": "User: Friday?", "group": "grp_launch" }] } } },
+                { "type": "user", "id": "g2", "time": { "created": 2 }, "text": "[Group chat] …", "metadata": { "kuvo": { "news": [{ "title": "Old crew", "said": "User: Hi" }] } } },
+                step("a1", 3.0, json!([
+                    { "type": "tool", "id": "t1", "name": "kuvo-browser_start_session", "title": "Started a session", "startedSession": { "session": "ses_fix", "title": "Profile form fix", "computer": { "id": "here", "name": "Studio" } }, "state": {
+                        "status": "completed", "input": { "task": "Fix the profile form." },
+                        "content": [{ "type": "text", "text": "Started \"Something else\" (address ses_other). It's on it now." }] } },
+                    { "type": "tool", "id": "t2", "name": "kuvo-browser_start_session", "title": "Started a session", "state": {
+                        "status": "completed", "input": { "task": "Unnamed." },
+                        "content": [{ "type": "text", "text": "Started \"Unnamed\" (address ses_unnamed). It's on it now." }] } },
+                ])),
+            ]),
+            false,
+            None,
+        ));
+        let Entry::Message(message) = &rows[0] else { panic!() };
+        let Message::User(user) = &**message else { panic!() };
+        assert_eq!(letters(user)[0].target, Some(Opens::Group("grp_launch".into())));
+        let Entry::Message(message) = &rows[1] else { panic!() };
+        let Message::User(user) = &**message else { panic!() };
+        assert_eq!(letters(user)[0].target, None, "an older card names no chat: nothing to open");
+        let Entry::Sent { step, part, .. } = &rows[2] else { panic!("the start, as words sent") };
+        assert_eq!(sent_letters(step, *part), [Letter { kind: Kind::Sent, from: "Profile form fix".into(), status: None, said: "Fix the profile form.".into(), preview: None, target: Some(Opens::Session("ses_fix".into())), busy: false, error: None }]);
+        assert!(matches!(&rows[3], Entry::Steps { .. }), "unnamed by its box: a step");
+    }
+
+    /// The question kept open is the latest news of each session its box says is asking now.
+    #[test]
+    fn only_the_latest_question_of_a_session_still_asking_waits() {
+        let news = |id: &str, at: u64, session: &str, status: &str| json!({ "type": "user", "id": id, "time": { "created": at }, "text": "[Session] …", "metadata": { "kuvo": { "note": { "from": "Its sessions", "line": "x" }, "news": [{ "session": session, "title": session, "status": status, "said": "May I?" }] } } });
+        let (rows, _) = entries(conversation(
+            json!([news("n1", 1, "ses_a", "asks"), news("n2", 2, "ses_a", "asks"), news("n3", 3, "ses_b", "asks"), news("n4", 4, "ses_b", "finished"), news("n5", 5, "ses_c", "asks")]),
+            false,
+            None,
+        ));
+        let asking = HashSet::from(["ses_a".to_owned(), "ses_b".to_owned()]);
+        assert_eq!(waiting_asks(&rows, &asking), HashSet::from([Fold::Card("n2".into(), 0)]));
+        assert!(waiting_asks(&rows, &HashSet::new()).is_empty());
     }
 
     #[test]

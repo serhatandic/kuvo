@@ -389,6 +389,10 @@ const SCREENS: &[Screen] = &[
     // Unified From / To agent message cards: received message, sent mid-turn outside the step
     // group, sent with waited reply, and a failed send.
     Screen { slug: "agent-messages", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // A bot's conversation with every kind of message line, collapsed but a question still
+    // waiting; and the same with one opened.
+    Screen { slug: "message-lines", width: 1280., height: 1180., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(message_lines_asking) },
+    Screen { slug: "message-lines-opened", width: 1280., height: 1180., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(message_lines_opened) },
     Screen { slug: "text-overflow", width: 1080., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(text_overflow_open) },
     Screen { slug: "work-item-hover", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "reply-items", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(hover_reply) },
@@ -2811,6 +2815,78 @@ fn hover_reply(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context
     }
 }
 
+/// Its Activity heard, a session still asking it.
+fn message_lines_asking(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(view) = workspace.conversation() {
+        let bars = view.read(cx).bars().clone();
+        bars.update(cx, |bars, cx| bars.read_at_once(cx));
+    }
+}
+
+/// As [`message_lines_asking`], with the message from another session opened.
+fn message_lines_opened(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    message_lines_asking(workspace, window, cx);
+    if let Some(view) = workspace.conversation() {
+        view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Card("ml_mail_in".to_owned(), 0), cx));
+    }
+}
+
+/// A bot's own conversation for `message-lines`: every kind of message to or from another
+/// session, bot or group chat, beside your message and its replies to you.
+fn stage_message_lines(stand_in: &StandIn) {
+    use serde_json::json;
+    stand_in.set_facts("ses_dark", |facts| facts["title"] = json!("Kuvo Foreman"));
+    let t = |minutes: f64| NOW - minutes * 60_000.0;
+    let idle = |id: &str, at: f64| json!({ "type": "idle", "id": id, "time": { "created": at }, "outcome": "succeeded" });
+    let add = |row: serde_json::Value| stand_in.add_message("ses_dark", row);
+    // Yours, and its reply to you.
+    add(json!({ "type": "user", "id": "ml_you", "time": { "created": t(40.0) }, "text": "How's the VPS plan going?" }));
+    add(json!({ "type": "assistant", "id": "ml_reply", "time": { "created": t(39.5), "completed": t(39.0) }, "agent": "build", "finish": "stop", "content": [
+        { "type": "text", "text": "I took it to the Kuvo VPS Setup chat with VPS Manager; I'll bring back what we agree." }] }));
+    add(idle("ml_i0", t(39.0)));
+    // A group's new lines, and its answer posted there.
+    let said = "User: Here's the plan for the VPS. What do you two think?\n\nVPS Manager: I'd start with DNS: Bitwarden needs its own DNS-only record, or a wildcard hands out the server's real address.";
+    add(json!({ "type": "user", "id": "ml_group_in", "time": { "created": t(31.0) },
+        "text": format!("[Group chat \"Kuvo VPS Setup\", with the user, VPS Manager and you.]\n\n{said}"),
+        "metadata": { "kuvo": { "news": [{ "title": "Kuvo VPS Setup", "said": said, "group": "grp_launch" }] } } }));
+    add(json!({ "type": "assistant", "id": "ml_group_out", "time": { "created": t(30.5), "completed": t(30.0) }, "agent": "build", "finish": "stop",
+        "metadata": { "kuvo": { "posted": { "group": "grp_launch", "title": "Kuvo VPS Setup" } } },
+        "content": [{ "type": "text", "text": "Plan for the VPS side, in the order I'd do it:\n\n1. **DNS.** Give Bitwarden its own DNS-only record, as &VPS Manager says.\n2. **Hardening.** Cloudflare in front of `link` and `api` with Full (strict).\n3. **Website move.** From Vercel to the server, with GA4.\n\nWhat I need from you: the go for step 1." }] }));
+    add(idle("ml_i1", t(30.0)));
+    // A message from another session.
+    add(json!({ "type": "user", "id": "ml_mail_in", "time": { "created": t(24.0) },
+        "text": "[From &Check the other forms] The profile form has the same bug.",
+        "metadata": { "kuvo": { "parts": { "words": "The profile form has the same bug: `Profile.tsx` calls `reset(profile)` on any error, so a taken username clears it too.\n\nI left it alone; it's yours if you want it in the same fix.", "mail": { "name": "Check the other forms", "session": "ses_sub" } } } } }));
+    // Its message to a session, which waited for the answer; and a session it started with a task.
+    add(json!({ "type": "assistant", "id": "ml_out", "time": { "created": t(23.5), "completed": t(22.0) }, "agent": "build", "finish": "stop", "content": [
+        { "type": "tool", "id": "ml_send", "name": "kuvo-browser_send_message", "title": "Sent a message", "doing": "Sending a message", "state": { "status": "completed",
+            "input": { "to": "&Release helper (ses_rel)", "wait": true, "text": "Is beta.55 green on macOS and Linux?" },
+            "content": [{ "type": "text", "text": "Release helper answered:\n\nBoth builds are green and notarized. Good to tag when ready." }] } },
+        { "type": "tool", "id": "ml_start", "name": "kuvo-browser_start_session", "title": "Started a session", "doing": "Starting a session",
+            "startedSession": { "session": "ses_signup", "title": "Profile form fix", "computer": { "id": "here", "name": "Studio" } },
+            "state": { "status": "completed", "input": { "task": "Fix the profile form the same way: keep what was typed when the server turns it down." },
+            "content": [{ "type": "text", "text": "Started a session. It's on it now." }] } },
+        { "type": "text", "text": "Both forms are covered now, and beta.55 is green." }
+    ] }));
+    add(idle("ml_i2", t(22.0)));
+    // A session it started, finished; another asking it, still waiting; and a wake-up of its own.
+    add(json!({ "type": "user", "id": "ml_news", "time": { "created": t(12.0) },
+        "text": "[Session finished] \"Profile form fix\" (address ses_signup):\nThe profile form keeps what was typed; its test fails on main and passes with the fix.",
+        "metadata": { "kuvo": { "note": { "from": "Its sessions", "line": "“Profile form fix” finished" },
+            "news": [{ "session": "ses_signup", "title": "Profile form fix", "status": "finished", "said": "The profile form keeps what was typed; its test fails on main and passes with the fix." }] } } }));
+    add(json!({ "type": "user", "id": "ml_ask", "time": { "created": t(9.0) },
+        "text": "[Session asks] \"Rate limits per API key\" (address ses_limits): The fix adds a column. Run the migration on staging now, or wait for the user?",
+        "metadata": { "kuvo": { "note": { "from": "Its sessions", "line": "“Rate limits per API key” asks" },
+            "news": [{ "session": "ses_limits", "title": "Rate limits per API key", "status": "asks", "said": "The fix adds a column. Run the migration on the staging database now, or wait for the user?" }] } } }));
+    stand_in.set_background("ses_dark", json!({ "activity": { "working": 0, "asking": 1, "sessions": [{ "session": "ses_limits", "title": "Rate limits per API key", "state": "asking" }] } }), &[]);
+    add(json!({ "type": "user", "id": "ml_wake", "time": { "created": t(5.0) },
+        "text": "[Wake-up] Check the VPS chat: if the user gave the go for step 1, start it.",
+        "metadata": { "kuvo": { "wake": { "summary": "Check the VPS chat", "note": "Check the VPS chat: if the user gave the go for step 1, start it." } } } }));
+    add(json!({ "type": "assistant", "id": "ml_last", "time": { "created": t(4.5), "completed": t(4.0) }, "agent": "build", "finish": "stop", "content": [
+        { "type": "text", "text": "No go for step 1 yet, and the rate limits session waits on a migration call. I'll look again after lunch." }] }));
+    add(idle("ml_i3", t(4.0)));
+}
+
 /// The messages from other agents in view, the longer one opened.
 fn agent_letters(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(view) = workspace.conversation() {
@@ -4056,6 +4132,9 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug == "agent-messages" {
                 stage_agent_messages(&stand_in);
+            }
+            if screen.slug.starts_with("message-lines") {
+                stage_message_lines(&stand_in);
             }
             if screen.slug == "text-overflow" {
                 stage_text_overflow(&stand_in);
