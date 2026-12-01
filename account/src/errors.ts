@@ -30,7 +30,6 @@ const STATUS = {
   account_blocked: 403,
   flagged: 403,
   human_check_failed: 403,
-  unknown_confirmation: 404,
   payments_unavailable: 503,
   bad_signature: 401,
   licence_active: 409,

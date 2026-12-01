@@ -255,7 +255,7 @@ export interface Overview extends SalesState {
   salesByPlan: Record<PlanId, Record<Billing, number>>;
   licences: Record<Billing, number>;
   chargebacks: number;
-  waitlist: { waiting: number; unconfirmed: number; notified: number };
+  waitlist: { waiting: number; notified: number };
   releaseLists: ReleaseListCounts;
   pauses: PauseView[];
   flags: FlagView[];
