@@ -86,6 +86,12 @@ impl Refusal {
         self.reason.as_deref() == Some("agentsRestarting")
     }
 
+    /// The engine still reading its providers, as the box says (`providersReading`): asked again
+    /// shortly, its words shown meanwhile.
+    pub fn providers_reading(&self) -> bool {
+        self.reason.as_deref() == Some("providersReading")
+    }
+
     /// The coding agents' bridge down, as the box says (`agentsDown`): its one sentence of why, and
     /// Try Again where it offers it.
     pub fn agents_down(&self) -> bool {

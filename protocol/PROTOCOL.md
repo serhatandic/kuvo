@@ -190,6 +190,15 @@ Features `line.setup-lists`, `line.merged-sessions` and `line.merged-waiting`. T
 merges what every computer in the setup last told it. A client follows the merged topics on that
 one box's line (`kuvo/setup/…/events`). Each topic sends a whole snapshot.
 
+Between boxes, `line.setup-list-deltas` negotiates revisioned list mail. A full `setupLists`
+establishes an `at` revision; `setupListsAck: at` acknowledges the kept copy. A
+`setupListsDelta` names `base` and `at`, changed session rows in `sessions`, deleted
+IDs in `gone`, and replacement sections (projects, waiting, queues, catalog, bots) only
+where changed. The receiver applies it only to the exact base, acknowledges the result,
+or asks for a full copy with `setupListsAck: 0`. Reconnects and missing acknowledgements
+fall back to full copies; old peers keep receiving the original full format. Client topics
+are unchanged.
+
 - Every row has `computer: {id, name}`; key rows by computer and row id. The answering box's rows
   have `here: true`. Another computer's have `away`, and while it's away `lastSeen` (ms). One rule
   says it, the box's (`standingOf`): a computer quiet under a minute isn't away, nor one that said
@@ -240,8 +249,9 @@ Computers in a setup update one after another, and a box meets clients and peers
 - Peer mail is gated by the peer's features too (`work-queue.forward`, `bots.held` and others). Such
   mail waits until the peer's list names the feature.
 - The lists are `FEATURES` in `box/src/shared/features.ts` (every box), and `MACHINE_FEATURES` and
-  `MAC_FEATURES` in `shared/routes/mac.ts`; every route names one. Add a name on a line of its own,
-  in `LC_ALL=C sort` order. Git merges the file by union, so change nothing but names. `kuvo/info`,
+  `MAC_FEATURES` in `shared/routes/mac.ts`; while TypeScript is frozen, new Rust-only names
+  go in `box/crates/kuvo_protocol/FEATURES` and extend the generated info shape. Every route
+  names one. Add a name on a line of its own, in `LC_ALL=C sort` order. Git merges the file by union, so change nothing but names. `kuvo/info`,
   `api/…` and sockets are always there.
 
 **Format versions.** Every stored file and every wire body says which format it is, and readers take
@@ -270,9 +280,9 @@ place of the areas). A box with no `compatibility` is used as it answers. A targ
 refuses work by itself. Older builds may still answer `503` or `426`
 (`computer-update-required`, `client-update-required`), or refuse in the SSH hello. Peers judge
 each other only by the `features` they advertise.
-The sandbox's names (`sandbox.needsYou`, `sandbox.opens`, `sandbox.report`, `sandbox.words`) aren't
-required: the sandbox and Auto come after 0.8, so a computer without them isn't behind. A client
-still draws the sandbox only where a box advertises it.
+Kuvo's own command sandbox is gone. Older computers may still advertise its names
+(`sandbox.needsYou`, `sandbox.opens`, `sandbox.report`, `sandbox.words`) and send its cards; no
+computer is behind without them, and a client draws them only from a computer that sends them.
 
 ## Mail between computers
 
@@ -398,7 +408,8 @@ runs under a revoked grant. Envelopes that carry the device go only to owners th
 
 - **Lists.** Each box mails `setupLists` with its own rows only. A receiver takes only a complete,
   newer snapshot from a current peer, and stamps each row with its computer, reach and actions.
-  Live reads of another computer's conversation (`sessionFollow`) are leased, for reads only.
+  Its `bots` give each bot's state now, counting that bot's sessions on every computer, and are
+  mailed again when it changes, whether or not a conversation is open. Live reads of another computer's conversation (`sessionFollow`) are leased, for reads only.
 - **Agents mail** (`agents`: `at`, `list`, `features`, `setup`, `computer`, `owns`, `moved`, `zone`)
   goes out on each change and every ten minutes. It carries the box's bots and its 40 latest
   sessions. `owns` holds 6-character hash prefixes of up to 5,000 record ids: that's how any
@@ -443,6 +454,14 @@ sent to the box that lists `to`.
   with its own task answers after it, and the home says so (`busy`). The host asks again every
   15 s and stops the turn after 45 s of silence. A home without `groups.own` (earlier releases
   made a separate seat, `groups.seats`) is said to need an update.
+- **A round** is what one message from you (or a meeting starting, or Keep Going) opens on the
+  host: the bots it names first, then each member once in order, the lead first. A bot's &name
+  in its own turn gives the bot named one reply (a guest, one answer); a name in a reply opens
+  nothing. Then the chat waits for you. The turn limit only guards against a runaway.
+- **Posted answers.** A bot is never told its own lines again: its conversation has them. Once
+  the host posts a bot's answer it marks the rows the words came from (`metadata.kuvo.posted`,
+  `{group, title}`) where the bot lives, by word (`posted`, once, to a home that knows it) for a
+  bot on another computer, and that box tells clients `session.message.updated` to read it again.
 
 ## Moves
 
@@ -491,12 +510,32 @@ every client, and with no client connected.
   in the conversation, wherever it waits, until the conversation has it. The queue over the
   composer is what waits for the run to end.
 
+### Undo a coding-agent message
+
+Check the owning computer's `kuvo/info.features` for `agents.undo.status` before using this
+contract. Ask
+`GET kuvo/agents/api/session/<id>/revert/status/<messageID>` before confirming Undo.
+Its `data` contains `canRestoreFiles` and `canRestoreConversation` (booleans), and
+`warning` when there is something to explain. When files can be restored, `paths` lists
+the affected repository-relative paths for confirmation. If the files are no longer kept, it says:
+"Files from before this message are no longer kept (Undo keeps 7 days). You can still take the conversation back to here; your files stay as they are now."
+
+`POST kuvo/agents/api/session/<id>/revert/stage` with `{messageID}` rechecks these facts;
+its `data` contains the availability flags and warning (if any), plus `messageID` and `files` (file changes).
+A successful stage restores the available files, and the session's `revert.messageID`
+marks the inclusive conversation cutoff. The original rows remain saved for Redo.
+The next accepted prompt commits the cutoff and starts a native conversation from
+the surviving history. `DELETE kuvo/agents/api/session/<id>/revert` clears the stage
+and restores the saved files if any were changed; it refuses if those Redo files
+are no longer kept. Send all three requests to the owning computer, using its
+ordinary authenticated connection (including through the relay).
+
 ### A conversation's asks
 
 The box words every card. A client never makes the first answer of the box's own asks the default.
 Permission and form replies go over a live connection to the current owner, never queued in peer
 mail. The box where the work runs enforces Full Access confirmation, starts from other computers,
-Permissions, sandbox paths and vault consent. OS access and vault unlock are granted per computer,
+Permissions and vault consent. OS access and vault unlock are granted per computer,
 never by a pairing or a setup save. A browsing ask listed by two boxes has one id: the first answer
 counts.
 
@@ -533,8 +572,8 @@ changed since it was read.
 
 ### What waits on you
 
-One rule, the box's (`asked`): a permission or question from the session or its subagents, a command
-the sandbox stopped, a vault ask, a browsing ask, or a work ask. `needsYou`, a
+One rule, the box's (`asked`): a permission or question from the session or its subagents,
+a vault ask, a browsing ask, or a work ask. Older computers may still send a sandbox card. `needsYou`, a
 project's `asking`, a bot's `now.asking` and `kuvo/waiting` all come from it. Each box counts its
 own. A client adds them up across computers, but never adds the three areas together. A session
 that waits on you is never counted as at work.
@@ -607,10 +646,8 @@ Bots lead sessions; this is how the box keeps that work.
 - **Homes.** The box remembers where each departed conversation lives now, by the newest word: its
   own moves, peers' `moved`, a letter's `lives`. A conversation the box still has always beats a
   home.
-- **Answering asks.** A bot allows only what its own conversation could do without asking. In the
-  sandbox, it allows a command only if the session's own command would run sandboxed too. **A
-  session in Ask First always asks you**, whatever the bot's mode, on every computer. Only you can
-  let a command out of the sandbox.
+- **Answering asks.** A bot allows only what its own conversation could do without asking. **A
+  session in Ask First always asks you**, whatever the bot's mode, on every computer.
 - **Limits you set** (`atOnce`, `perDay`, `depth`, `tokensPerDay`). Each start is noted before the
   check, so starts at the same moment count each other.
 - **Background work** is one fact, worked out on the box. `[Session finished]` waits while anything
@@ -742,7 +779,7 @@ The plan is in [windows.md](../docs/architecture/windows.md).
   `run/socket.key`, of `kuvo-local-ipc-v1`, NUL, the user SID, NUL, and `ssh` or `holder:<id>`.
   Pipes are made with a user-only DACL and `PIPE_REJECT_REMOTE_CLIENTS`. The client checks the
   server's SID before it sends a key. Framing and keys are as on Unix.
-- The sandbox and Auto aren't on Windows yet: both say `reason: "windows"`, in the box's words.
+- Auto isn't on Windows yet: it says `reason: "windows"`, in the box's words.
 
 ## This computer's box
 
@@ -787,15 +824,11 @@ What a client must know that the routes don't say.
 - **Personalities.** One library, met box to box. For each personality, a removal wins over any
   change and stays noted; otherwise the change counted highest wins, then the words that sort last
   (`vectors/personalities.json`).
-- **Approval.** Kept on the box with the conversation: `askFirst`, `acceptEdits`, `auto` (what runs
-  inside the sandbox goes ahead), or `fullAccess` (only once confirmed on that computer). It fails
-  closed. Auto asks first while the sandbox isn't running, and Full Access comes down to Auto while
-  it isn't confirmed. It stays set to what you picked, and comes back to that once it can. In Auto, a
-  reviewer on the box judges what's beyond the sandbox's walls.
-- **Sandbox.** Each box runs its agents' commands in a sandbox wherever it can, with no switch. The
-  way out is one command at a time (`sandbox_ask`): the box itself runs an allowed command outside
-  the sandbox. Also Allowed rules belong to a project, at most 8 each; a bot's own folder and the
-  chats count as projects.
+- **Approval.** Kept on the box with the conversation: `askFirst`, `acceptEdits`, or
+  `fullAccess` (only once confirmed on that computer). It fails closed: Full Access works as Ask
+  First while it isn't confirmed. Auto isn't offered in this version; a conversation saved in Auto
+  keeps it and works as Ask First. It stays set to what you picked, and comes back to that once it
+  can. A client draws the modes its box offers.
 - **Working outside the project** is Ask by default on every box. Your settings' rules still win.
 - **Git.** A repository's own settings never start a program when the box runs git there. Every
   client asks the box a folder is on, and no client runs git for it. A discard sends the `stamp` from
@@ -813,6 +846,10 @@ What a client must know that the routes don't say.
 - **Signing in.** An account's state, line, actions and words are the box's. A client groups by
   `state` (an unknown one is `signedOut`), shows only `listed` accounts and unknown actions
   disabled, and never offers a way in of its own; a browser sign-in starts with `kuvo/sign-in/start`.
+  Accounts discovers OpenCode's providers from its server on demand, never from the model
+  picker's kept list. While discovery is still reading, `kuvo/accounts/catalog` leaves its
+  provider rows out and says `engineDown.reason: "providersReading"`; ask again. A failure
+  leaves them out with its own message. The coding agents' accounts remain independent.
 - **Plan limits.** Rows with the same `service` and `identity` (a hash, never the account's id) are
   one row from any box: the latest reading wins for each window, a `problem` shows only when every
   box has one, and a peer unheard for 25 minutes is `away`. One computer reads each account; another

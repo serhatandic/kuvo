@@ -9,7 +9,7 @@ use std::{
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::store::{Artifact, Scope};
+use super::store::{Artifact, ArtifactHeader, Scope, Version};
 
 pub struct ArtifactIndex { log: PathBuf, db: Connection }
 
@@ -27,15 +27,37 @@ impl ArtifactIndex {
         Ok(Self { log, db })
     }
 
+    fn get_checked(&self, id: &str) -> io::Result<Option<Artifact>> {
+        let mut query = self.db.prepare_cached("SELECT body FROM artifact WHERE id = ?").map_err(io::Error::other)?;
+        let body: Option<String> = query.query_row([id], |r| r.get(0)).optional().map_err(io::Error::other)?;
+        body.map(|body| serde_json::from_str(&body).map_err(io::Error::other)).transpose()
+    }
+
     pub fn get(&self, id: &str) -> Option<Artifact> {
-        let body: String = self.db.query_row("SELECT body FROM artifact WHERE id = ?", [id], |r| r.get(0)).optional().ok()??;
-        serde_json::from_str(&body).ok()
+        self.get_checked(id).ok().flatten()
+    }
+
+    /// Fold exactly one authoritative journal entry. An operation may write
+    /// several entries; a newly prepared version must not be included in a
+    /// checkpoint before its own journal entry has been appended.
+    pub fn put_entry(&self, header: ArtifactHeader, version: Option<Version>) -> io::Result<()> {
+        let mut artifact = match self.get_checked(&header.id)? {
+            Some(mut existing) => { existing.header = header; existing }
+            None => Artifact::from_header(header, Vec::new()),
+        };
+        if let Some(version) = version {
+            match artifact.versions.binary_search_by_key(&version.n, |v| v.n) {
+                Ok(pos) => artifact.versions[pos] = version,
+                Err(pos) => artifact.versions.insert(pos, version),
+            }
+        }
+        self.put(&artifact)
     }
 
     pub fn put(&self, artifact: &Artifact) -> io::Result<()> {
         let body = serde_json::to_string(artifact).map_err(io::Error::other)?;
         self.db.execute(
-            "INSERT OR REPLACE INTO artifact VALUES (?, ?, ?, ?)",
+            "INSERT INTO artifact VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET pinned=excluded.pinned,updated=excluded.updated,body=excluded.body WHERE artifact.body IS NOT excluded.body OR artifact.pinned IS NOT excluded.pinned OR artifact.updated IS NOT excluded.updated",
             params![artifact.id, i32::from(artifact.pinned.is_some()), artifact.updated, body],
         ).map_err(io::Error::other)?;
         let mut add = self.db.prepare_cached("INSERT OR IGNORE INTO scope VALUES (?, ?, ?)").map_err(io::Error::other)?;
@@ -68,6 +90,12 @@ impl ArtifactIndex {
         rows.filter_map(Result::ok).collect()
     }
 
+    pub fn page_checked(&self, after: &str) -> io::Result<Vec<(String, String)>> {
+        let mut query = self.db.prepare_cached("SELECT id, body FROM artifact WHERE id > ? ORDER BY id LIMIT 64").map_err(io::Error::other)?;
+        let rows = query.query_map([after], |r| Ok((r.get(0)?, r.get(1)?))).map_err(io::Error::other)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(io::Error::other)
+    }
+
     pub fn page(&self, after: &str) -> Vec<(String, String)> {
         self.pair_query("SELECT id, body FROM artifact WHERE id > ? ORDER BY id LIMIT 64", after)
     }
@@ -96,7 +124,10 @@ impl ArtifactIndex {
     pub fn update<T, E: From<io::Error>>(&mut self, work: impl FnOnce(&Self) -> Result<T, E>) -> Result<T, E> {
         self.db.execute_batch("BEGIN IMMEDIATE").map_err(io::Error::other)?;
         match work(self) {
-            Ok(val) => { self.db.execute_batch("COMMIT").map_err(io::Error::other)?; Ok(val) }
+            Ok(val) => match self.db.execute_batch("COMMIT") {
+                Ok(()) => Ok(val),
+                Err(error) => { let _ = self.db.execute_batch("ROLLBACK"); Err(io::Error::other(error).into()) }
+            },
             Err(err) => { let _ = self.db.execute_batch("ROLLBACK"); Err(err) }
         }
     }
@@ -117,13 +148,18 @@ impl ArtifactIndex {
         })
     }
 
-    pub fn appended(&mut self, artifact: &Artifact) -> io::Result<()> {
+    pub fn appended(&mut self, artifact: &Artifact, version: Option<&Version>, consistent: bool) -> io::Result<usize> {
         let stamp = self.stamp()?;
-        self.update::<(), io::Error>(|this| {
-            this.put(artifact)?;
-            this.db.execute("UPDATE state SET stamp = ?, lines = lines + 1", [stamp]).map_err(io::Error::other)?;
-            Ok(())
+        self.update::<usize, io::Error>(|this| {
+            this.put_entry(artifact.header.clone(), version.cloned())?;
+            this.db.query_row("UPDATE state SET stamp = CASE WHEN ? THEN ? ELSE stamp END, lines = lines + 1 RETURNING lines", params![consistent, stamp], |row| row.get(0)).map_err(io::Error::other)
         })
+    }
+
+    /// Count the smallest compatible journal, not just the number of files:
+    /// all retained versions must survive a replay.
+    pub fn live_lines(&self) -> io::Result<usize> {
+        self.db.query_row("SELECT COALESCE(SUM(MAX(1, COALESCE(json_array_length(body, '$.versions'), 0))), 0) FROM artifact", [], |row| row.get(0)).map_err(io::Error::other)
     }
 
     pub fn compacted(&self, lines: usize) -> io::Result<()> {

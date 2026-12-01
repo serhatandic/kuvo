@@ -204,7 +204,6 @@ async fn follow(rpc: Rpc, mut incoming: tokio::sync::mpsc::Receiver<Incoming>, s
                         save: Vec::new(),
                         message: None,
                         metadata: Default::default(),
-                        sandboxed: None,
                         already_weighed: false,
                         unclassified: false,
                     };

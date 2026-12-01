@@ -44,6 +44,7 @@ use kuvo_protocol::routes::{
     post_kuvo_work_queue_items_item_restore as restore,
 };
 use kuvo_server::{Access, Refusal, Registry};
+use kuvo_services::marketplace::routes::MarketplaceService;
 use kuvo_setup::{QueueLabel, SetupHandle};
 use kuvo_store::{
     files,
@@ -103,6 +104,7 @@ struct Writer {
             kuvo_server::WeakDispatcher,
         )>,
     >,
+    marketplace: Arc<tokio::sync::OnceCell<Arc<MarketplaceService>>>,
     owners: ownership::Handle,
     revisions: Arc<offline::Revisions>,
     retell: told::Retell,
@@ -131,6 +133,7 @@ pub(super) fn register(
         files: Arc::new(ClientFiles::new()),
         forward: Forward::new(store.clone(), owners.clone(), relay.clone()),
         archives: Default::default(),
+        marketplace: Default::default(),
         owners,
         sessions: sessions.clone(),
         engine: engine.clone(),
@@ -234,6 +237,8 @@ pub struct Runtime {
         )>,
     >,
     pub(super) archive_forward: Arc<dyn kuvo_services::settings::ArchiveForward>,
+    pub(super) marketplace_forward: super::forward::MarketplaceForward,
+    pub(super) marketplace: Arc<tokio::sync::OnceCell<Arc<MarketplaceService>>>,
 }
 
 impl Drop for Runtime {
@@ -260,6 +265,8 @@ impl Writer {
         let link = session_links::StartLink(self.clone());
         let archives = self.archives.clone();
         let archive_forward = Arc::new(self.forward.clone());
+        let marketplace_forward = super::forward::MarketplaceForward(self.forward.clone());
+        let marketplace = self.marketplace.clone();
         let task = tokio::spawn(async move {
             let mut exchange = Exchange::default();
             let mut setup = self.setup.clone();
@@ -370,6 +377,8 @@ impl Writer {
             review,
             archives,
             archive_forward,
+            marketplace_forward,
+            marketplace,
         }
     }
 
@@ -974,7 +983,7 @@ impl Writer {
                         let twin = all.iter().find(|other| other.id != item.id && other.removed.is_none()
                             && other.source().is_some_and(|other| writer.refs.same_source(source, other)))
                             .map(|other| {
-                                let sessions = super::sessions::Sessions::read(writer.sessions.latest_record());
+                                let sessions = super::sessions::Sessions::read(&writer.sessions);
                                 let title = (!agent).then(|| sessions.known_title(&other.owner)).flatten();
                                 let queue = title.map_or_else(|| other.owner.clone(), |title| format!("\"{title}\""));
                                 format!("in the queue of {queue}")

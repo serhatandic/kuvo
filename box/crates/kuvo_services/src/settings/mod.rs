@@ -162,7 +162,7 @@ impl Settings {
             Section::Conversations => vec!["box/conversation-compaction.json"],
             Section::Activity => vec![],
             Section::Git => vec![],
-            Section::Permissions => vec!["box/approval.json", "box/sandbox.json"],
+            Section::Permissions => vec!["box/approval.json"],
             Section::Advanced => vec![],
             Section::NewSessions => vec![kuvo_store::new_sessions::FILE, "run/engine.json"],
             Section::Agents => vec!["run/engine.json"],

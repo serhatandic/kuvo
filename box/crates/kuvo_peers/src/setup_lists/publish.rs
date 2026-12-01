@@ -6,10 +6,13 @@ pub(super) struct Received {
     pub(super) refresh: Option<ComputerKey>,
     pub(super) ask: bool,
     pub(super) reply: Option<(Host, Envelope)>,
+    pub(super) list_reply: Option<(Host, Envelope)>,
+    pub(super) list_ack: Option<(ComputerKey, Millis)>,
 }
 
 pub(super) enum Refresh {
     None,
+    Ack,
     Moves,
     All,
     Peer { key: ComputerKey, ask: bool },
@@ -34,6 +37,7 @@ impl RefreshBatch {
     pub(super) fn merge(&mut self, refresh: Refresh) {
         match refresh {
             Refresh::None => self.plain = true,
+            Refresh::Ack => {},
             Refresh::Moves => self.moves = true,
             Refresh::All => self.all = true,
             Refresh::Peer { key, ask } => {
@@ -62,6 +66,7 @@ pub(super) struct Publisher {
     pub(super) pending: Arc<Mutex<Option<PendingPublication>>>,
     pub(super) ready: watch::Sender<u64>,
     pub(super) task: JoinHandle<()>,
+    acknowledgements: Arc<Mutex<BTreeMap<ComputerKey, Millis>>>,
 }
 
 impl Drop for Publisher {
@@ -75,8 +80,11 @@ impl Publisher {
         let pending = Arc::new(Mutex::new(None::<PendingPublication>));
         let (ready, mut changes) = watch::channel(0u64);
         let inbox = pending.clone();
+        let acknowledgements = Arc::new(Mutex::new(BTreeMap::<ComputerKey, Millis>::new()));
+        let acks = acknowledgements.clone();
         let task = tokio::spawn(async move {
             let mut previous = BTreeMap::new();
+            let mut deltas = BTreeMap::<ComputerKey, delta::SendState>::new();
             let mut announcements = BTreeMap::new();
             let mut moves = crate::moves::Announcer::default();
             let mut latest = None::<View>;
@@ -100,6 +108,30 @@ impl Publisher {
                             if before {
                                 next = moves.announce(&run, &view.roster, &view.move_waiting, &relay, now).await;
                             }
+                            let received = std::mem::take(&mut *acks.lock().unwrap());
+                            let acknowledged = received.into_iter().filter_map(|(key, at)| {
+                                let state = deltas.get_mut(&key)?;
+                                state.acknowledge(at).then_some(key)
+                            }).collect::<Vec<_>>();
+                            deltas.retain(|key, _| view.roster.member(key).is_some());
+                            if !repeat && !refresh.plain && !refresh.moves && !refresh.all
+                                && refresh.peers.is_empty() && refresh.reach.is_empty()
+                            {
+                                if let Some(lists) = view.local_lists.as_ref().filter(|lists| lists.bots.is_some()) {
+                                    for key in acknowledged {
+                                        if !view.announced.get(&encode(&key)).is_some_and(|known| known.supports(delta::FEATURE) && known.supports(lists::BOT_FEATURE)) {
+                                            continue;
+                                        }
+                                        if let Some(host) = view.roster.member(&key).and_then(|peer| peer.host())
+                                            && let Some(state) = deltas.get_mut(&key)
+                                        {
+                                            state.publish(&relay, &host, lists.clone(), now, false).await;
+                                        }
+                                    }
+                                }
+                                latest = Some(view);
+                                continue;
+                            }
                             publish_round(
                                 &relay,
                                 view.clone(),
@@ -107,6 +139,7 @@ impl Publisher {
                                 refresh,
                                 &mut previous,
                                 &mut announcements,
+                                &mut deltas,
                                 &sent_agents,
                             ).await;
                             if announce && !before {
@@ -127,7 +160,11 @@ impl Publisher {
                 }
             }
         });
-        Self { pending, ready, task }
+        Self { pending, ready, task, acknowledgements }
+    }
+
+    pub(super) fn acknowledge(&self, key: ComputerKey, at: Millis) {
+        self.acknowledgements.lock().unwrap().entry(key).and_modify(|before| *before = (*before).max(at)).or_insert(at);
     }
 
     pub(super) fn request(&mut self, view: View, now: Millis, refresh: Refresh) {
@@ -156,6 +193,7 @@ pub(super) async fn publish_round(
     refresh: RefreshBatch,
     previous: &mut BTreeMap<(ComputerKey, &'static str), ([u8; 32], Millis)>,
     announcements: &mut BTreeMap<ComputerKey, ([u8; 32], Millis)>,
+    deltas: &mut BTreeMap<ComputerKey, delta::SendState>,
     sent_agents: &watch::Sender<AgentMail>,
 ) {
     let lists = &view.local_lists;
@@ -191,13 +229,11 @@ pub(super) async fn publish_round(
                     && owns_here(&(RecordScope::Session, row.id.clone()))
             })
             .collect();
-        sessions.sort_by(|a, b| {
-            b.facts
-                .updated
-                .as_f64()
-                .unwrap_or_default()
-                .total_cmp(&a.facts.updated.as_f64().unwrap_or_default())
-        });
+        if owned.len() + sessions.len() > 5000 {
+            // Only choose by recency when the wire's ownership cap requires it.
+            sessions.sort_by(|a, b| b.facts.updated.as_f64().unwrap_or_default()
+                .total_cmp(&a.facts.updated.as_f64().unwrap_or_default()));
+        }
         owned.extend(sessions.into_iter().map(|row| row.id.as_str()));
     }
     let owns: String = owned.into_iter().take(5000).map(owned_digest).collect();
@@ -339,31 +375,23 @@ pub(super) async fn publish_round(
             // (Not before this box has read its bots: one that takes them keeps the copy it has.)
             && (lists.bots.is_some() || !known.supports(lists::BOT_FEATURE))
         {
-            let content = if known.supports(lists::BOT_FEATURE) {
-                serde_json::to_value(lists.as_ref()).expect("lists serialize")
+            let state = deltas.entry(peer.key).or_default();
+            if known.supports(delta::FEATURE) && known.supports(lists::BOT_FEATURE) && lists.bots.is_some() {
+                state.publish(relay, &host, lists.clone(), now, forced || refresh.disconnected).await;
             } else {
-                older_lists
-                    .get_or_insert_with(|| {
-                        let mut copy =
-                            serde_json::to_value(lists.as_ref()).expect("lists serialize");
-                        copy.as_object_mut().expect("lists object").remove("bots");
-                        copy
-                    })
-                    .clone()
-            };
-            publish_copy(
-                relay,
-                &host,
-                Publication {
-                    field: "setupLists",
-                    content,
-                    now,
-                    forced,
-                    spacing: 0,
-                },
-                previous,
-            )
-            .await;
+                let content = if known.supports(lists::BOT_FEATURE) {
+                    serde_json::to_value(lists.as_ref()).expect("lists serialize")
+                } else {
+                    older_lists
+                        .get_or_insert_with(|| {
+                            let mut copy = serde_json::to_value(lists.as_ref()).expect("lists serialize");
+                            copy.as_object_mut().expect("lists object").remove("bots");
+                            copy
+                        })
+                        .clone()
+                };
+                state.publish_legacy(relay, &host, content, now, forced).await;
+            }
         }
         if known.supports(ARCHIVE_FEATURE)
             && let Some(archives) = &view.local_archives
@@ -429,29 +457,26 @@ pub(super) async fn publish_copy(relay: &relay::Sender, host: &Host, item: Publi
         .get(&key)
         .map_or(now, |(_, at)| now.max(at.saturating_add(1)));
     content["at"] = json!(at);
-    let single = envelope(json!({"at":now,field:&content}));
+    if send_content(relay, host, field, &content, now).await {
+        previous.insert(key, (digest, at));
+    }
+}
+
+pub(super) async fn send_content(relay: &relay::Sender, host: &Host, field: &str, content: &Value, now: Millis) -> bool {
+    let single = envelope(json!({"at":now,field:content}));
     if single.encode().len() <= MAX_PLAINTEXT {
-        if relay.mail(host.clone(), single).await.is_err() {
-            return;
-        }
+        relay.mail(host.clone(), single).await.is_ok()
     } else {
         let Some(parts) = parts::split(content.to_string().as_bytes()) else {
-            return;
+            return false;
         };
         for part in parts.iter() {
-            if relay
-                .mail(
-                    host.clone(),
-                    envelope(json!({"at":now,field:{"part":part}})),
-                )
-                .await
-                .is_err()
-            {
-                return;
+            if relay.mail(host.clone(), envelope(json!({"at":now,field:{"part":part}}))).await.is_err() {
+                return false;
             }
         }
+        true
     }
-    previous.insert(key, (digest, at));
 }
 
 pub(super) fn envelope(value: Value) -> Envelope {

@@ -949,6 +949,9 @@ pub struct CardLine {
     pub tone: CardTone,
     #[serde(default, deserialize_with = "readable")]
     pub words: Vec<CardWord>,
+    /// Its reading is old (over 30 minutes, the box's word): drawn muted, never in its tone.
+    #[serde(default)]
+    pub stale: bool,
 }
 
 /// What asking before a reset is used says, in the box's words.
@@ -992,6 +995,9 @@ pub struct Card {
     /// Its numbers aren't current: as of when (`asOf`), said quietly; empty where they are.
     #[serde(default, deserialize_with = "readable")]
     pub as_of: Vec<CardWord>,
+    /// All its readings are old (the box's word, with `asOf`): its ring is drawn muted.
+    #[serde(default)]
+    pub stale: bool,
     #[serde(default)]
     pub in_use: bool,
     #[serde(default, deserialize_with = "lenient")]
@@ -1424,6 +1430,16 @@ mod tests {
         assert!(meter.old_at(Duration::from_millis(500)));
         let older: Account = serde_json::from_value(serde_json::json!({ "service": "claude" })).unwrap();
         assert!(older.usage.is_none());
+    }
+
+    /// A card and a line say they're old only where the box says so; an older box says nothing.
+    #[test]
+    fn stale_cards_and_lines_are_the_box_word() {
+        let card = |json: &str| serde_json::from_str::<Card>(json).unwrap();
+        let old = card(r#"{"stale":true,"asOf":[{"text":"as of ","at":1,"as":"time"}],"lines":[{"window":"a","stale":true},{"window":"b"}]}"#);
+        assert!(old.stale && old.lines[0].stale && !old.lines[1].stale);
+        let older = card(r#"{"lines":[{"window":"a"}]}"#);
+        assert!(!older.stale && !older.lines[0].stale);
     }
 
     /// The rings are the box's: its short one outside and its long one inside, each with its level;

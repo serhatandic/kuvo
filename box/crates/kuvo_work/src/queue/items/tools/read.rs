@@ -9,7 +9,7 @@ impl Writer {
         tokio::task::spawn_blocking(move || {
             let setup = writer.setup.queue_setup();
             let peers = writer.peers.view();
-            let sessions = Sessions::read(writer.sessions.latest_record());
+            let sessions = Sessions::read(&writer.sessions);
             let all = writer.store.items().map_err(storage_refusal)?;
             let seen = Seen::read(&writer.store).map_err(storage_refusal)?;
             let people = Assignees::read(&writer.store);
@@ -208,7 +208,7 @@ impl Writer {
             let labels = labels::shown(&writer.store, writer.setup.queue_setup().as_ref())?;
             Ok((
                 json!(labels),
-                Sessions::read(writer.sessions.latest_record()),
+                Sessions::read(&writer.sessions),
                 Assignees::read(&writer.store),
             ))
         })

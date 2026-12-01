@@ -50,12 +50,17 @@ export interface Config {
   turnstileSecret: string | null;
   /** The website's origins, whose pages may post a waitlist join here (CORS). */
   websiteOrigins: Set<string>;
+  /** The website itself: links in mail, and the page an unsubscribe link lands on. */
+  websiteUrl: URL;
   thresholds: Thresholds;
 }
 
 export class ConfigError extends Error {}
 
 const MIN_SECRET_LENGTH = 32;
+
+/** The website, for links in mail. */
+export const DEFAULT_WEBSITE_URL = "https://www.kuvo.run";
 
 /** kuvo.run and www.kuvo.run: where the website's waitlist form is. */
 export const DEFAULT_WEBSITE_ORIGINS = "https://kuvo.run,https://www.kuvo.run";
@@ -101,9 +106,9 @@ export function parseConfig(env: Env): Config {
     if (!Number.isSafeInteger(value) || value < min) problems.push(`${name} must be a whole number of at least ${min}`);
     return value;
   };
-  const url = (name: string): URL | null => {
+  const url = (name: string, fallback?: string): URL | null => {
     try {
-      const value = new URL(env[name] ?? "");
+      const value = new URL(env[name] || fallback || "");
       const local = value.hostname === "localhost" || value.hostname === "127.0.0.1";
       if (value.protocol !== "https:" && !local) problems.push(`${name} must be https`);
       return value;
@@ -128,6 +133,7 @@ export function parseConfig(env: Env): Config {
   const creemWebhookSecret = secret("CREEM_WEBHOOK_SECRET");
   const products = parseProducts(env.CREEM_PRODUCTS ?? "", problems);
   const successUrl = url("CHECKOUT_SUCCESS_URL");
+  const websiteUrl = url("WEBSITE_URL", DEFAULT_WEBSITE_URL);
 
   const thresholds: Thresholds = {
     newAccountsPerHour: whole("SPIKE_NEW_ACCOUNTS_PER_HOUR", DEFAULT_THRESHOLDS.newAccountsPerHour),
@@ -149,7 +155,7 @@ export function parseConfig(env: Env): Config {
   }
 
   const port = whole("PORT", 8791);
-  if (problems.length > 0 || !publicBaseUrl || !successUrl) throw new ConfigError(problems.join("; "));
+  if (problems.length > 0 || !publicBaseUrl || !successUrl || !websiteUrl) throw new ConfigError(problems.join("; "));
   return {
     port,
     host: env.HOST || "0.0.0.0",
@@ -171,6 +177,7 @@ export function parseConfig(env: Env): Config {
     },
     turnstileSecret: env.TURNSTILE_SECRET || null,
     websiteOrigins,
+    websiteUrl,
     thresholds,
   };
 }

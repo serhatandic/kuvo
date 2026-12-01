@@ -1,0 +1,44 @@
+# A week's Undo history
+
+A coding-agent message has a before-tree, its capture time in milliseconds and,
+when the turn finishes, the paths changed by it in the conversation's `agent.json`.
+A separately saved before-Undo tree allows Redo until the next prompt commits the
+staged cut. The repository's worktrees use one bare object store in
+`agents/snapshots`, with separate indexes. The real repository's index and refs
+are never changed.
+
+The store's `kuvo-snapshot-roots.json` records the latest time each distinct tree
+was captured, including before/after and Redo trees; a reused tree need only be
+kept once. Per-message time is checked separately, even when a newer message
+has the same tree. The resident starts maintenance after two minutes and
+repeats it six hours after each pass. Even without an expired tree, a full
+collection at least daily removes objects left by interrupted captures. Old worktree stores are joined first;
+the first compaction imports recent tree IDs and capture times from existing
+conversation notes. A disconnected worktree can be matched by tree identity.
+An unreadable conversation prevents the first destructive pass on an
+unmigrated store, but not collection of already migrated stores.
+
+One maintenance operation runs at a time. Git packing uses one thread, a
+bounded delta-window memory budget, background priority and a timeout.
+Compaction traverses from the retained trees (not all unreachable objects), with
+the old store available while it builds the new pack. Captures that arrive during
+the rebuild are included in a bounded additional pack before publication.
+A concurrent join or a file restore defers publication. Publish the pack and
+index first, displace old packs and loose-object directories, and invalidate
+the snapshot index caches before they can reference collected objects. The next
+capture seeds its index from its last retained tree so a file that became ignored
+doesn't disappear from the change history halfway through a turn. Legacy
+private indexes are imported at the latest known capture time, and Undo/Redo
+record their changed index too.
+Retired data is deleted outside the async worker and repository lock. An
+interrupted collection leaves either the old objects or the complete new pack;
+the next pass removes any unfinished staging directory. No object age on
+disk is a retention decision. If there are no recent roots, retire the whole
+store by rename and remove it in the background. The history window bounds
+the retained history, not the absolute byte size of a week's projects.
+
+Undo preflight and stage both check the message time and tree availability.
+When files are no longer kept, stage still records the conversation cutoff,
+leaves files alone and returns the warning and availability flags. A staged
+file revert pins the store while restoring; Redo cannot silently claim success
+if its saved tree has expired. Requests go to the conversation's own computer.

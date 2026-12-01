@@ -763,14 +763,19 @@ test("Steer releases only one held message and starts a saved draft when selecte
   here.agents.go("busy-done");
   await until(() => here.agents.prompts().includes("msg_two"), "The released steer never reached the agent.", 20000);
   assert.equal((await steer("msg_missing")).status, 404);
+  // Keep that draft's turn open until the last held steer is made. Once the
+  // queue has resumed, its completion otherwise drains msg_one automatically.
+  here.agents.script("Take this next.", [said("Draft started"), { until: "saved-done" }]);
   const saved = await request(record, "POST", queue + "/add", { id: "msg_saved", text: "Take this next." }, desktop);
   assert.equal(saved.json.waits, true);
   const advance = await steer("msg_saved");
   assert.equal(advance.status, 200, advance.text);
   assert.deepEqual(advance.json, { paused: false, held: ["msg_one"] });
   await until(() => here.agents.prompts().includes("Take this next."), "The saved draft never reached the agent.", 20000);
-  const idle = await steer("msg_one");
-  assert.deepEqual(idle.json, { paused: false, held: [] });
+  const last = await steer("msg_one");
+  assert.equal(last.status, 200, last.text);
+  assert.deepEqual(last.json, { paused: false, held: [] });
+  here.agents.go("saved-done");
   await until(() => here.agents.prompts().includes("msg_one"), "The last held steer never reached the agent.", 20000);
   assert.deepEqual(here.agents.prompts(), ["Keep busy", "msg_two", "Take this next.", "msg_one"]);
 });
@@ -1418,7 +1423,7 @@ test("assistant tool steps carry the same words on message pages", { timeout: 45
     ["Read Mira’s conversation", "Reading Mira’s conversation"],
     ["Added “Fix the sign-in” to the Work Queue", "Adding “Fix the sign-in” to the Work Queue"],
     ["Ran a command with vault values", "Running a command with vault values"],
-    ["Asked to run a command outside the sandbox", "Asking to run a command outside the sandbox"],
+    boxBinary().typescript ? ["Asked to run a command outside the sandbox", "Asking to run a command outside the sandbox"] : ["Asked to run a command", "Asking to run a command"],
     ["Jira and Confluence · List issues", "Jira and Confluence · List issues"],
   ];
   cases.push({ name: "tool catalogs and the longest configured prefix", message: { type: "assistant", id: "msg_extra", content: extra },
