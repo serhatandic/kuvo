@@ -24,10 +24,12 @@ const ASKED: &str = "Make the toggle remember the choice.";
 const EDITED: &str = "Make the toggle remember the choice, and add a System option.";
 const REFUSED: &str = "The files from before that message aren’t kept any more, so it can’t be edited.";
 
-/// `session` on `stand_in` ends with your message `msg_edit` (its box offering to edit it, with a
-/// file it went with), the agent's answer, and your next, `msg_later`, which it doesn't offer to.
+/// `session` on `stand_in` ends with your message `msg_first`, then `msg_edit` (its box offering to
+/// edit both, the second with a file it went with), the agent's answer, and your next, `msg_later`,
+/// which it doesn't offer to.
 fn with_messages(stand_in: &StandIn, session: &str) {
     let user = |id: &str, at: f64, words: &str, can_edit: bool| json!({ "type": "user", "id": id, "time": { "created": at }, "text": words, "canEdit": can_edit });
+    stand_in.add_message(session, user("msg_first", NOW - 400_000., "Add a dark mode to the settings page.", true));
     let mut asked = user("msg_edit", NOW - 300_000., ASKED, true);
     asked["files"] = json!([{ "type": "file", "mime": "text/plain", "filename": "notes.txt", "url": "file:///tmp/notes.txt" }]);
     stand_in.add_message(session, asked);
@@ -196,9 +198,15 @@ fn send_asks_the_box_to_send_the_words_in_the_messages_place_and_the_conversatio
     let body = &asked[0];
     assert_eq!(body["messageID"], "msg_edit");
     assert_eq!(body["text"], EDITED);
-    assert_eq!(body["files"], json!([{ "type": "file", "mime": "text/plain", "filename": "notes.txt", "url": "file:///tmp/notes.txt" }]), "with the files it went with");
     let id = body["id"].as_str().expect("the new message's id");
     assert!(!id.is_empty() && id != "msg_edit", "a new id: {id}");
+    // Only the new words: what else it went with (its file) is its box's to keep.
+    let mut fields: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
+    fields.sort();
+    assert_eq!(fields, ["id", "messageID", "text"]);
+    // On its way until the conversation's read again: Edit on another message waits.
+    edit(cx, "msg_first");
+    assert_eq!(view.read_with(cx, |view, _| view.editing_sent().map(str::to_owned)).as_deref(), Some("msg_edit"), "the one sent stays");
     // Read again, as the box's word that it went brings: the message and all after it are gone,
     // the edited words in their place, and nothing else says so.
     workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once(HERE, window, cx));
@@ -208,6 +216,26 @@ fn send_asks_the_box_to_send_the_words_in_the_messages_place_and_the_conversatio
     assert_eq!(shown.last(), Some(&(id.to_owned(), EDITED.to_owned())), "the edited words, last: {shown:?}");
     assert!(!shown.iter().any(|(each, _)| each == "msg_edit" || each == "msg_later"), "what it replaced is gone: {shown:?}");
     assert!(bounds(cx, "entry-msg_answer").is_none(), "with the answer to it");
+    let composer = view.read_with(cx, |view, cx| view.composer().read(cx).field().clone());
+    assert!(cx.update(|window, cx| composer.focus_handle(cx).is_focused(window)), "the keyboard in the composer");
+}
+
+#[gpui::test]
+fn with_command_return_to_send_return_adds_a_line_and_command_return_sends(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    with_messages(&stand_in, HERE);
+    let (_workspace, view, cx) = open(cx, stand_in.clone(), HERE);
+    cx.update(|_, cx| kuvo::yours::change(kuvo::yours::Change::SendWith(kuvo::yours::SendWith::CommandReturn), cx));
+    edit(cx, "msg_edit");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(card_words(&view, cx).0, format!("{ASKED}\n"), "Return adds a line");
+    assert!(asked_edits(&stand_in, HERE).is_empty(), "nothing sent");
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    let asked = asked_edits(&stand_in, HERE);
+    assert_eq!(asked.len(), 1, "⌘Return sends");
+    assert_eq!(asked[0]["text"], format!("{ASKED}\n"));
 }
 
 #[gpui::test]

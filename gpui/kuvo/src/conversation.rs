@@ -210,6 +210,8 @@ pub struct ConversationView {
     now: Option<f64>,
     /// Your message being edited, in a card in its place.
     edit_sent: Option<edit_sent::EditSent>,
+    /// The keyboard's place in a card that went: given back to the composer as it's next drawn.
+    edit_sent_keys: edit_sent::Keys,
 }
 
 /// The conversation's keys: an edited message's ⌘Return.
@@ -306,6 +308,7 @@ impl ConversationView {
             shown_open: HashMap::new(),
             now: None,
             edit_sent: None,
+            edit_sent_keys: None,
         };
         view._asking = Some(cx.observe(&view.bars, |this: &mut ConversationView, _, cx| this.keep_asks_open(cx)));
         if live {
@@ -2271,6 +2274,7 @@ impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.chat_references.refresh(self.entries.iter().rev().flat_map(Entry::reference_text), &self.session, &self.client, self.live, self.list.clone(), cx);
         self.keep_focus(window, cx);
+        self.give_back_keys(window, cx);
         let view = cx.entity();
         let body: AnyElement = if !self.read {
             match &self.problem {
