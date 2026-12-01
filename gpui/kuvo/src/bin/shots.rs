@@ -1607,7 +1607,7 @@ fn bell_with_agents_updates(w: &mut Workspace, cx: &mut Context<Workspace>) -> g
     notifier.update(cx, |notifier, cx| {
         notifier.take_notices("", told(serde_json::json!([])), cx);
         notifier.take_notices("", told(serde_json::json!([
-            { "id": "ntc_itself", "at": 1, "notice": { "title": "Codex updated to 0.60.0", "body": "It was 0.59.0. It updates itself, as set in Settings › Computer.", "category": "update", "thread": "update:codex", "data": { "notice": "codex-updated-0.60.0", "service": "codex", "provider": "codex-cli", "update": "updated", "system": "0" } } },
+            { "id": "ntc_itself", "at": 1, "notice": { "title": "Codex updated to 0.60.0", "body": "It was 0.59.0.", "category": "update", "thread": "update:codex", "data": { "notice": "codex-updated-0.60.0", "service": "codex", "provider": "codex-cli", "update": "updated", "system": "0" } } },
             { "id": "ntc_reply", "at": 2, "notice": { "title": "Signup form", "subtitle": "website", "body": "Done: the tests pass.", "category": "finished", "data": { "session": "ses_signup", "bell": "0" } } },
             { "id": "ntc_out", "at": 3, "notice": { "title": "Claude Code 2.4.2 is available", "body": "You have 2.4.1.", "category": "update", "thread": "update:claude", "data": { "notice": "claude-available-2.4.2", "service": "claude", "provider": "claude-code", "update": "available", "action": "update" } } },
         ])), cx);

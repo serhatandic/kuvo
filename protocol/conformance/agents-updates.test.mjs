@@ -398,7 +398,7 @@ test("update notices, on: nothing is raised for what's out; once it updated itse
       return notices.length && notices;
     }, "No notice was raised.");
     assert.deepEqual(notices.map((each) => [each.id, each.title, each.body, each.action]), [
-      ["codex-updated-2.0.0", "Codex updated to 2.0.0", "It was 1.0.0. It updates itself, as set in Settings › Computer.", undefined],
+      ["codex-updated-2.0.0", "Codex updated to 2.0.0", "It was 1.0.0.", undefined],
     ]);
     await box.rows(true);
     assert.equal((await box.notices()).length, 1);

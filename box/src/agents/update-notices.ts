@@ -158,7 +158,7 @@ export class UpdateNotices {
     const name = program?.name ?? notice.name
     const base = { id: notice.id, program: notice.program, provider: program?.provider ?? notice.program, kind: notice.kind, version: notice.version, at: notice.at }
     if (notice.kind === "updated") {
-      return { ...base, title: `${name} updated to ${notice.version}`, body: notice.from ? `It was ${notice.from}. It updates itself, as set in Settings › Computer.` : "It updates itself, as set in Settings › Computer." }
+      return { ...base, title: `${name} updated to ${notice.version}`, body: notice.from ? `It was ${notice.from}.` : "" }
     }
     const installed = program?.maintenance.installed ?? notice.from
     const have = installed ? `You have ${installed}.` : ""
