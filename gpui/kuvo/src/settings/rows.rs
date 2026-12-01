@@ -521,7 +521,16 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
                 },
             );
             let dots = Row::new("row-dotted-background", "Dotted background", "The dotted sky behind a new session.", yours_switch(!now.plain_background, Change::DottedBackground));
-            vec![Block::Group(String::new(), String::new(), vec![theme, size, dots])]
+            // The rail's areas, each shown or hidden (a hidden one still opens from its keys).
+            let areas = crate::area::Area::HIDEABLE.iter().map(|area| {
+                let on = now.shows_area(area.slug());
+                let act = Act::Yours(Change::ShowInSidebar(area.slug().to_owned(), !on));
+                Row::new(format!("row-show-{}", area.slug()), area.name(), "", Control::Switch { on, act: Some(act) })
+            }).collect();
+            vec![
+                Block::Group(String::new(), String::new(), vec![theme, size, dots]),
+                Block::Group("Show in Sidebar".into(), "A hidden one still opens from its keyboard shortcut.".into(), areas),
+            ]
         }
         "shortcuts" => shortcuts(facts),
         "updates" => updates(facts),

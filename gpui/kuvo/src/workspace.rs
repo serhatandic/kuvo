@@ -393,6 +393,8 @@ pub struct Workspace {
     quick_search: Option<quick_search::QuickSearch>,
     /// Create Project's sheet, while it's open, and what follows what it says.
     create_project: Option<(Entity<crate::create_project::CreateProject>, Subscription)>,
+    /// Remove Project's confirm, while it's open.
+    pub(crate) removing_project: Option<crate::remove_project::Removing>,
     /// Keep the bot strip beside a session opened with the compact sidebar's search.
     session_with_bot_strip: bool,
     /// The area open, the other areas' sidebars (kept while hidden), and the accounts' rings.
@@ -678,6 +680,7 @@ impl Workspace {
             sidebar_drag: None,
             quick_search: None,
             create_project: None,
+            removing_project: None,
             session_with_bot_strip: false,
             area: Area::Sessions,
             areas,
@@ -1216,6 +1219,11 @@ impl Workspace {
         }
         self.box_changed(cx);
         cx.notify();
+    }
+
+    /// Whether it talks to a box over the wire (false: a stand-in answers at once, in tests).
+    pub fn live(&self) -> bool {
+        self.live
     }
 
     pub fn client(&self) -> &BoxClient {
@@ -2401,6 +2409,16 @@ impl Workspace {
         composer
     }
 
+    /// A new chat, in no project (the + at Chats): the new session's page, set to start there.
+    pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.client.gate().is_held() {
+            return;
+        }
+        self.landing_place = Some(StartIn::Chat);
+        self.landing_picked = true;
+        self.new_session(None, window, cx);
+    }
+
     /// The landing view, for a new conversation in `project` (or the one picked last).
     pub fn new_session(&mut self, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.client.gate().is_held() {
@@ -3365,6 +3383,33 @@ impl Workspace {
         }
     }
 
+    /// The areas the rail may show, in its order: the Library and Marketplace only where this
+    /// computer's Kuvo has them.
+    pub fn rail_areas(&self) -> Vec<Area> {
+        let gate = self.client.drawn_gate();
+        Area::HIDEABLE.into_iter().filter(|area| match area {
+            Area::Library => gate.has("library"),
+            Area::Marketplace => gate.has("marketplace"),
+            _ => true,
+        }).collect()
+    }
+
+    /// Shows an area in the rail, or hides it (kept in your settings on this device). Hiding the
+    /// one open moves to the first that shows.
+    pub fn show_in_sidebar(&mut self, area: Area, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        crate::yours::change(crate::yours::Change::ShowInSidebar(area.slug().to_owned(), on), cx);
+        if !on && self.area == area {
+            let appearance = crate::yours::now(cx).appearance;
+            let next = self.rail_areas().into_iter().find(|each| appearance.shows_area(each.slug())).unwrap_or(Area::Settings);
+            if next == Area::Settings {
+                self.open_settings(window, cx);
+            } else {
+                self.show_area(next, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
     /// A press on an area's rail button: the area open folds its sidebar away (or brings it back);
     /// another opens.
     pub fn rail_pressed(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
@@ -4202,8 +4247,60 @@ impl Workspace {
         });
     }
 
-    fn is_move_chat(&self, session: &str) -> bool {
-        self.listing().facts(session).is_some_and(|facts| facts.kind.is_chat())
+    /// Move to Project…: this computer's projects, as the list has them, in a menu where the chat's
+    /// menu was; the one picked takes it in (`POST kuvo/sessions/<id>/move`).
+    pub fn move_to_project_menu(&mut self, session: &str, anchor: &PopoverAnchor, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = match anchor {
+            PopoverAnchor::TitleBar => self.session_menu.title_menu.clone(),
+            PopoverAnchor::Row(key) => self.session_menu.row_menu_handle(key),
+        };
+        let projects: Vec<(String, String)> = self.listing().sidebar().projects.into_iter().filter(|group| !group.elsewhere).map(|group| (group.directory, group.name)).collect();
+        let (workspace, session) = (cx.entity().downgrade(), session.to_owned());
+        window.defer(cx, move |window, cx| {
+            let menu = cx.new(|cx| {
+                let mut menu = Menu::new(cx).width(px(240.)).header("Move to Project");
+                if projects.is_empty() {
+                    menu = menu.header("No projects on this computer yet.");
+                }
+                for (directory, name) in projects {
+                    let (workspace, session) = (workspace.clone(), session.clone());
+                    menu = menu.entry(kuvo_ui::menu::MenuEntry::new(name).icon(kuvo_ui::IconName::Folder).on_select(move |_, cx| {
+                        workspace.update(cx, |workspace, cx| workspace.move_to_project(&session, &directory, cx)).ok();
+                    }));
+                }
+                menu
+            });
+            handle.open(menu, window, cx);
+        });
+    }
+
+    /// Moves a chat into the project `directory` names, on this computer; the lists follow the box.
+    pub fn move_to_project(&mut self, session: &str, directory: &str, cx: &mut Context<Self>) {
+        self.session_menu.action_error = None;
+        let (client, session, directory) = (self.client.clone(), session.to_owned(), directory.to_owned());
+        let done = |this: &mut Self, result: kuvo_box::Result<()>, cx: &mut Context<Self>| {
+            match result {
+                Ok(()) => this.refresh_list_after_action(cx),
+                Err(error) => this.session_menu.action_error = Some(error.to_string()),
+            }
+            cx.notify();
+        };
+        if !self.live {
+            let result = client.move_session(&session, &directory);
+            done(self, result, cx);
+            return;
+        }
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { client.move_session(&session, &directory) }).await;
+            this.update(cx, |this, cx| done(this, result, cx)).ok();
+        }));
+    }
+
+    /// Where a chat's menu offers to move it (none for a session in a project): into a project
+    /// only where this computer's box moves conversations (`sessions.move`).
+    fn is_move_chat(&self, session: &str) -> session_menu::ChatMoves {
+        let chat = self.listing().facts(session).is_some_and(|facts| facts.kind.is_chat());
+        session_menu::ChatMoves { elsewhere: chat, into_project: chat && self.client.drawn_gate().has("sessions.move") }
     }
 
     pub fn open_moved(&mut self, target: &kuvo_box::moves::Target, window: &mut Window, cx: &mut Context<Self>) {
@@ -4253,7 +4350,7 @@ impl Workspace {
                 session.to_owned(),
                 PopoverAnchor::TitleBar,
                 cx.entity().downgrade(),
-                false,
+                session_menu::ChatMoves::default(),
                 cx,
             );
         }
@@ -4263,7 +4360,7 @@ impl Workspace {
             session.to_owned(),
             PopoverAnchor::TitleBar,
             cx.entity().downgrade(),
-            false,
+            session_menu::ChatMoves::default(),
             window,
             cx,
         )
@@ -4307,7 +4404,7 @@ impl Workspace {
         !self.client.gate().is_held()
     }
 
-    fn refresh_list_after_action(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_list_after_action(&mut self, cx: &mut Context<Self>) {
         if !self.live {
             self.refresh_list_now(cx);
             return;
@@ -5064,6 +5161,7 @@ impl Render for Workspace {
             )
             .children(self.render_quick_search(cx))
             .children(self.create_project.as_ref().map(|(sheet, _)| sheet.clone()))
+            .children(self.render_remove_project(cx))
             .child(self.moves.clone())
             .child(self.image_viewer.clone())
             .children(whats_new)
