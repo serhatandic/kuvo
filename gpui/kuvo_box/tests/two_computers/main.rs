@@ -356,3 +356,76 @@ fn bs_settings_are_searched_by_b_from_the_app_on_a() {
     let mode = two.app().settings_search("full access").expect("A's search");
     assert!(mode.found.unwrap().iter().any(|found| found.section == "permissions" && found.row.is_none()));
 }
+
+// MARK: B switched off and on, with its conversation open in the app on A (#5325)
+
+/// How long A's list of computers may take to say B is away: about 40 s, with room for a busy
+/// test machine.
+const AWAY_WITHIN: Duration = Duration::from_secs(75);
+/// How much later than the list the open conversation may say it: one read on its timer, with
+/// room for a busy test machine.
+const AS_THE_LIST: Duration = Duration::from_secs(10);
+
+#[test]
+fn a_conversation_on_b_open_in_the_app_on_a_says_b_is_away_as_the_list_does_and_goes_on_once_its_back() {
+    let two = TwoComputers::start();
+    let session = "ses_awayAndBackOnB";
+    two.agents("B", "agents.seed", json!([session, { "directory": two.b.home }]));
+    two.agents("B", "agents.script", json!(["sent while B was off", [words("Back on B.")]]));
+    // Opened as the app on A opens another computer's conversation: through A's box, which keeps
+    // its last copy for while B is away.
+    let app = two.app();
+    until("A to list the conversation on B", Duration::from_secs(30), || app.where_is(session).ok().filter(|location| matches!(location, kuvo_box::messages::Location::Peer { .. })));
+    let follow = app.follow_conversation(session, FollowTiming::default());
+    let mut shown: Option<Conversation> = None;
+    let take = |shown: &mut Option<Conversation>| {
+        while let Ok(update) = follow.updates().try_recv() {
+            match update {
+                ConversationUpdate::Conversation(conversation) => *shown = Some(conversation),
+                ConversationUpdate::Gone(refusal) => panic!("the conversation on B is gone from A: {refusal:?}"),
+                ConversationUpdate::Failed(_) | ConversationUpdate::EarlierFailed(_) => {}
+            }
+        }
+    };
+    until("the conversation on B to open in the app on A", Duration::from_secs(30), || {
+        take(&mut shown);
+        shown.as_ref().filter(|conversation| conversation.away.is_none()).map(|_| ())
+    });
+
+    // B switched off: the open conversation says so, as A's list of computers does.
+    two.stop_box("B");
+    let listed_away = || app.computers().ok()?.into_iter().find(|row| row.key == two.b.key).filter(|row| row.reach == "away").map(|_| ());
+    let (mut listed, mut said) = (None, None);
+    until("A's list and the open conversation to say B isn't answering", AWAY_WITHIN, || {
+        take(&mut shown);
+        let now = std::time::Instant::now();
+        listed = listed.or_else(|| listed_away().map(|_| now));
+        said = said.or_else(|| shown.as_ref().and_then(|conversation| conversation.away.as_ref()).map(|_| now));
+        listed.zip(said)
+    });
+    let (listed, said) = (listed.unwrap(), said.unwrap());
+    assert!(said <= listed + AS_THE_LIST, "the conversation said B is away {:?} after the list did", said - listed);
+    let away = shown.as_ref().and_then(|conversation| conversation.away.clone()).unwrap();
+    assert_eq!(away.computer.name, "B", "{away:?}");
+
+    // Sent meanwhile: it waits on A, said not sent yet (#5281).
+    let delivery = DeliveryBox::new(app.clone(), Some(two.b.key.clone())).expect("A delivers to your other computers");
+    let sent = delivery.send(session, &Draft::new(BoxClient::new_id(), "sent while B was off"), None).expect("kept on A");
+    assert!(matches!(sent, Sent::Pending { .. }), "it can't reach B yet: {sent:?}");
+    let line = until("the queue to say it's not sent yet", Duration::from_secs(30), || delivery.queue(session).ok()?.delivery_line);
+    assert!(line.starts_with("Not sent yet"), "{line}");
+    take(&mut shown);
+    assert!(shown.as_ref().is_some_and(|conversation| conversation.away.is_some()), "still away");
+
+    // B switched on again: the line goes, the message reaches it, and its reply streams in on A.
+    two.start_box("B");
+    until("the open conversation to say B is back", AWAY_WITHIN, || {
+        take(&mut shown);
+        shown.as_ref().filter(|conversation| conversation.away.is_none()).map(|_| ())
+    });
+    until("B's reply to the message sent while it was off, in the app on A", Duration::from_secs(60), || {
+        take(&mut shown);
+        shown.as_ref().and_then(last_words).filter(|words| words == "Back on B.").map(|_| ())
+    });
+    until("nothing to wait on A any more", Duration::from_secs(30), || delivery.queue(session).ok().filter(|queue| queue.delivery_line.is_none()).map(|_| ()));
+}
