@@ -225,6 +225,7 @@ pub(super) fn advertised(
         "work-queue.anywhere",
         "work-queue.counts",
         "work-queue.edit",
+        "work-queue.preferences",
     ]);
     // move protocol (kuvo_peers/moves/listing.rs and transfer).
     features.extend(["moves", "moves.check", "moves.two-computers"]);

@@ -7,6 +7,12 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Light and dark read better: faint words (times, section labels, placeholders) and links are easier to read, the accent is a calmer blue, the sidebar's search field and other fields show on every surface, the usage rings are quieter in dark and clearer in light, and what waits on you is one amber everywhere.
+- When the app hides the Work Queue on a computer, agents there are told to use it only when asked, including on their next turn in an existing conversation.
+
+- Remove Project archives the sessions in its own folders, keeps the files by default, and offers a separate confirmation to move the source folder to the Trash where it can safely be removed.
+
+- OpenCode chats can move into a project on the same computer, keeping their conversation history. Sessions whose agent keeps its original folder cannot be moved this way.
+
 - The sidebar's Chats header, shown now even before your first chat, has a + that starts a new chat in no project, and a chat's menu has Move to Project…, which moves the whole conversation into one of that computer's projects.
 - You can choose which sections show in the left rail: right-click one ("Hide Work Queue"), or use Show in Sidebar in Settings › Appearance. A hidden section still opens from its keyboard shortcut, and your choice is kept on this device.
 - A project can be removed: Remove Project… in its ••• menu in the sidebar (or a right-click on it). It asks first and says what happens: the project leaves Kuvo and its sessions are archived, while its folder and files stay on disk.

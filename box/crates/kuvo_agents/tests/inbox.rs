@@ -60,6 +60,7 @@ struct Script {
     /// Where its agents offer turns they begin on their own, once a thread opened.
     own_turns: Option<kuvo_agents::session::OwnTurns>,
     runs: Vec<String>,
+    instructions: Vec<String>,
     steered: Vec<String>,
     /// Steers asked for, answered or not yet.
     asked: usize,
@@ -79,6 +80,7 @@ fn script() -> Shared {
         fails_to_open: false,
         own_turns: None,
         runs: Vec::new(),
+        instructions: Vec::new(),
         steered: Vec::new(),
         asked: 0,
         release: Vec::new(),
@@ -162,6 +164,7 @@ impl Thread for StandThread {
             let mode = {
                 let mut script = script.lock().unwrap();
                 script.runs.push(text.clone());
+                script.instructions.push(input.instructions.clone());
                 script.release.push(release);
                 script.mode
             };
@@ -426,6 +429,32 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
 
 fn deliveries(line: &[Input]) -> Vec<Delivery> {
     line.iter().map(|input| input.delivery).collect()
+}
+
+// An already-open agent can have cached the MCP instructions. Its next turn must
+// hear the current preference, not keep the words it saw when its thread began.
+#[tokio::test]
+async fn a_running_conversations_next_turn_hears_the_changed_work_queue_preference() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_preferences");
+    kuvo_store::your_instructions::write(&case.root, "Keep the user's other instructions.").unwrap();
+    case.send(&id, "first", Delivery::Steer).await;
+    case.settled(&id, 1).await;
+    kuvo_store::queue_preferences::write(&case.root, false).unwrap();
+    case.send(&id, "second", Delivery::Steer).await;
+    case.settled(&id, 2).await;
+    kuvo_store::queue_preferences::write(&case.root, true).unwrap();
+    case.send(&id, "third", Delivery::Steer).await;
+    case.settled(&id, 3).await;
+    let instructions = case.with(|script| script.instructions.clone());
+    assert_eq!(instructions.len(), 3);
+    assert!(instructions[0].contains("The Work Queue is shown on this computer."));
+    assert!(instructions[1].contains(
+        "The user has hidden the Work Queue on this computer. Use it only when the user asks you to."
+    ));
+    assert!(!instructions[1].contains("keep work items in it"));
+    assert_eq!(instructions[0], instructions[2]);
+    assert!(instructions.iter().all(|words| words.contains("Keep the user's other instructions.")));
 }
 
 // sessions.test.ts: "a message starts at once, and one sent meanwhile waits for it"
