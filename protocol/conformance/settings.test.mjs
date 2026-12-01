@@ -731,13 +731,14 @@ test("a saved Auto session reads as Ask First without changing its saved mode", 
   if(process.platform==="win32") assert.deepEqual(auto.json,{message:"Coming soon on Windows.",reason:"windows"});
   else assert.deepEqual(auto.json,{message:"Auto isn't available in this version.",reason:"sandbox"});
   assert.equal(kept(box,"ses_oldAuto").metadata.kuvo.approval,"auto","what it was saved with stays");
-  const sandbox=await ask("GET","kuvo/sandbox");
-  assert.equal(sandbox.status,200,sandbox.text);
-  assert.deepEqual(sandbox.json,{on:false,able:false,agents:false,reason:"windows",why:boxBinary().typescript?"Coming soon on Windows.":"No longer available.",needsYou:boxBinary().typescript});
-  assert.deepEqual((await ask("POST","kuvo/sandbox/check")).json,sandbox.json);
-  const allowed=await ask("GET","kuvo/sandbox/allowed");
-  assert.deepEqual(allowed.json,{allowed:[],owners:[{kind:"chats",name:"Chats"}]});
-  assert.equal((await ask("DELETE","kuvo/sandbox/allowed/missing")).status,404);
+  for (const [method, path] of [
+    ["GET", "kuvo/sandbox"], ["POST", "kuvo/sandbox/check"],
+    ["GET", "kuvo/sandbox/allowed"], ["DELETE", "kuvo/sandbox/allowed/missing"],
+    ["GET", "kuvo/sandbox/tools"],
+  ]) {
+    const removed = await ask(method, path);
+    assert.equal(removed.status, 404, `${method} ${path}: ${removed.text}`);
+  }
 });
 
 test("MCP forms check and save a remote server, with independent timeout changes where they're kept", async t => {

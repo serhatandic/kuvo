@@ -431,7 +431,7 @@ impl Local {
     }
 
     fn state(&mut self) -> Result<State> {
-        let mut state = self.vault.state(self.gate.agents, self.gate.waiting)?;
+        let mut state = self.vault.state(self.gate.agents)?;
         state
             .paused_bots
             .retain(|who, _| !who.starts_with("bot_") || self.bot_here(who));

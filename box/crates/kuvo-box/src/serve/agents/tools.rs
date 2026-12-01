@@ -50,7 +50,6 @@ pub(in crate::serve) async fn relay(
     let host = Arc::new(SettingsServers::new(
         home.to_owned(),
         Arc::new(EnginePort(engine.clone())),
-        None,
     ));
     let relay = ToolRelay::with_host(Some(home.join("run/agents/relay.json")), places, host)?;
     relay.set_forwarder(std::env::current_exe().ok());

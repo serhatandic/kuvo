@@ -1,4 +1,4 @@
-//! Platform facts, process ownership, local IPC, file watching and sandbox launchers.
+//! Platform facts, process ownership, local IPC, and file watching.
 
 pub mod disk_usage;
 pub mod files;
@@ -12,7 +12,6 @@ pub mod power;
 pub mod process;
 pub mod pty;
 pub mod usage_server;
-pub mod sandbox;
 pub mod timer_fires;
 pub mod watch;
 pub mod watch_live;
