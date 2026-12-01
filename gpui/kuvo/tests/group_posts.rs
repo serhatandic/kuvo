@@ -1,6 +1,6 @@
-//! A bot's turn in one of its group chats, as its own conversation shows it (#5290): the card of
-//! what the others said, then its answer once, marked "Posted to <chat>" as its box marks it; a
-//! click on the mark opens that chat. A PASS, posted nowhere, has no mark. Against the stand-in box.
+//! A bot's turn in one of its group chats, as its own conversation shows it (#5290): a line of
+//! what the others said, then its answer once, as a line "To <chat>" as its box marks it posted;
+//! its › opens that chat. A PASS, posted nowhere, is no line. Against the stand-in box.
 
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
@@ -14,7 +14,7 @@ const NOW: f64 = 1_794_650_000_000.0;
 
 fn card(id: &str, at: f64, said: &str) -> Value {
     json!({ "type": "user", "id": id, "time": { "created": at }, "text": format!("[Group chat \"Launch crew\", with the user, Release Captain and you.]\n\n{said}"),
-        "metadata": { "kuvo": { "news": [{ "title": "Launch crew", "said": said }] } } })
+        "metadata": { "kuvo": { "news": [{ "title": "Launch crew", "said": said, "group": "grp_launch" }] } } })
 }
 
 fn answer(id: &str, at: f64, text: &str, posted: Option<Value>) -> Value {
@@ -81,16 +81,17 @@ fn bounds(cx: &mut VisualTestContext, selector: &str) -> Option<Bounds<Pixels>> 
 }
 
 #[gpui::test]
-fn a_bots_group_answer_shows_once_marked_as_posted_and_the_mark_opens_the_chat(cx: &mut TestAppContext) {
+fn a_bots_group_answer_shows_once_as_a_line_to_the_chat_and_it_opens_the_chat(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, stage());
-    // One card for each turn, of what the others said; the answer under its card, marked.
-    let first = bounds(cx, "letter-u1-0").expect("the group's card");
-    let next = bounds(cx, "letter-u2-0").expect("the next turn's card");
-    assert!(bounds(cx, "letter-u1-1").is_none() && bounds(cx, "letter-u2-1").is_none(), "one card a turn");
-    let mark = bounds(cx, "posted-a1").expect("the answer is marked as posted");
-    assert!(first.bottom() < mark.top() && mark.bottom() < next.top(), "the mark sits under the answer, before the next card");
-    // A PASS went nowhere.
-    assert!(bounds(cx, "posted-a2").is_none());
+    // One line for each turn, of what the others said; the answer under it, as a line to the chat.
+    let first = bounds(cx, "letter-u1-0").expect("the group's line");
+    let next = bounds(cx, "letter-u2-0").expect("the next turn's line");
+    assert!(bounds(cx, "letter-u1-1").is_none() && bounds(cx, "letter-u2-1").is_none(), "one line a turn");
+    let answer = bounds(cx, "letter-a1-0").expect("the answer, to the chat");
+    assert!(first.bottom() < answer.top() && answer.bottom() < next.top(), "the answer sits under its turn, before the next");
+    // A PASS went nowhere: a plain reply.
+    assert!(bounds(cx, "letter-a2-0").is_none());
+    let mark = bounds(cx, "open-a1-0").expect("its ›");
     cx.simulate_click(mark.center(), Modifiers::default());
     cx.run_until_parked();
     let (area, picked) = workspace.read_with(cx, |workspace, cx| {
@@ -101,13 +102,20 @@ fn a_bots_group_answer_shows_once_marked_as_posted_and_the_mark_opens_the_chat(c
 }
 
 #[gpui::test]
-fn the_mark_goes_under_the_answers_last_words_and_a_chat_not_here_isnt_opened(cx: &mut TestAppContext) {
+fn all_the_answers_words_are_one_line_and_a_chat_not_here_isnt_opened(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, shapes());
-    // Under its last words, after the tool call (a blank block after them shows nothing).
-    assert!(bounds(cx, "posted-a1").is_none(), "not under the words before the tool call");
-    let mark = bounds(cx, "posted-a1#2").expect("under the words after it");
-    let next = bounds(cx, "letter-u2-0").expect("the next card");
-    assert!(mark.bottom() < next.top());
+    // All its words went to the chat, joined, as its box posts them: one line, after the tool call
+    // (a blank block after them shows nothing).
+    let line = bounds(cx, "letter-a1-0").expect("its words, to the chat");
+    assert!(bounds(cx, "entry-a1#2").is_none(), "one line, not split at the tool call");
+    let steps = bounds(cx, "entry-a1#1").expect("what it did");
+    let next = bounds(cx, "letter-u2-0").expect("the next line");
+    assert!(steps.bottom() <= line.top() && line.bottom() < next.top());
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
+    view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Card("a1".into(), 0), cx));
+    cx.run_until_parked();
+    let text = view.read_with(cx, |view, _| view.message_text(view.entries().iter().position(|entry| entry.key() == "a1").unwrap()));
+    assert!(text.contains("Let me look.") && text.contains("All 10 pass."), "opened, all its words: {text:?}");
     // A chat this computer doesn't list (its chats read once Bots was shown) stays where you
     // are, rather than opening as gone.
     let rail = bounds(cx, "rail-bots").expect("the rail");
@@ -116,7 +124,7 @@ fn the_mark_goes_under_the_answers_last_words_and_a_chat_not_here_isnt_opened(cx
     workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_dark", window, cx));
     cx.run_until_parked();
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Sessions);
-    let elsewhere = bounds(cx, "posted-a2").expect("still marked");
+    let elsewhere = bounds(cx, "open-a2-0").expect("still a line to it");
     cx.simulate_click(elsewhere.center(), Modifiers::default());
     cx.run_until_parked();
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Sessions);

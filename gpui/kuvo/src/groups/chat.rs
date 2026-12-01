@@ -416,7 +416,8 @@ impl GroupChatView {
         if !self.open.remove(&fold) {
             self.open.insert(fold);
         }
-        if let Some(ix) = self.rows.iter().position(|row| row.key() == step) {
+        // (A message line in a bot's message is keyed by that message's id and where it is.)
+        if let Some(ix) = self.rows.iter().position(|row| row.key() == step || step.strip_prefix(row.key()).is_some_and(|rest| rest.starts_with(':'))) {
             self.list.changed(ix);
         }
         cx.notify();

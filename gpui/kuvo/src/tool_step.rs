@@ -229,6 +229,14 @@ pub fn note(name: &str, state: &Value) -> Option<Note> {
 
 // MARK: Known Kuvo tools
 
+/// A session started with a task, as the words sent to it: the session as its box names it on the
+/// step (`startedSession`), and the task it was given.
+pub fn started_session(started: &kuvo_box::messages::StartedSession, state: &Value) -> SentMessage {
+    let input = state.get("input").unwrap_or(&Value::Null);
+    let text = first_text_field(input, &["task", "prompt", "message", "text"]).unwrap_or_default();
+    SentMessage { to: started.title.clone(), session: Some(started.session.clone()), text, busy: false, error: None, reply: None }
+}
+
 /// Extracts a standalone `send_message` card (and optional waited reply) from a tool step.
 pub fn sent_message(title: Option<&str>, state: &Value) -> SentMessage {
     let input = state.get("input").unwrap_or(&Value::Null);
