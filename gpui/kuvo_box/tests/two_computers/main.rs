@@ -429,9 +429,10 @@ fn post(url: &str, headers: &[(String, String)], body: &serde_json::Value) -> (u
 #[test]
 fn a_server_added_to_b_from_the_app_on_a_signs_in_on_a_and_an_agent_on_b_uses_it_without_opencode() {
     let two = TwoComputers::start();
-    // (B has settings of its own, as a computer set up a while has.)
+    // (B has settings of its own, as a computer set up a while has: the box's own file, which a box
+    // that has started reads rather than OpenCode's.)
     std::fs::create_dir_all(two.b.home.join("box")).unwrap();
-    std::fs::write(two.b.home.join("box/opencode.json"), json!({ "mcp": { "servers": {} } }).to_string()).unwrap();
+    std::fs::write(two.b.home.join("box/kuvo-settings-v1.json"), json!({ "mcp": { "servers": {} } }).to_string()).unwrap();
     let server = SignInServer::start();
     let b = two.b_from_a();
     let page = b.settings_page("mcp").expect("B's Your Servers, from A");
