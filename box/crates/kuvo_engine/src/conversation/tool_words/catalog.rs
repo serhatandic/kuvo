@@ -1,5 +1,37 @@
 //! Tool and integration words used by the existing message protocol.
 
+use serde_json::Value;
+
+// A more specific description can use structured facts supplied by the agent,
+// rather than interpreting its arguments. The ordinary name catalogue is the fallback.
+struct Variant {
+    name: &'static str,
+    field: &'static str,
+    values: &'static [&'static str],
+    said: &'static str,
+    doing: &'static str,
+}
+
+const VARIANTS: &[Variant] = &[Variant {
+    name: "taskstop",
+    field: "task_type",
+    values: &["local_agent", "remote_agent"],
+    said: "Stopped a subagent",
+    doing: "Stopping a subagent",
+}];
+
+pub(super) fn bridge_words(name: &str, metadata: &Value) -> Option<(&'static str, &'static str)> {
+    if let Some(rule) = VARIANTS.iter().find(|rule| {
+        rule.name.eq_ignore_ascii_case(name)
+            && metadata[rule.field].as_str().is_some_and(|value| rule.values.contains(&value))
+    }) {
+        return Some((rule.said, rule.doing));
+    }
+    BRIDGE.iter().find_map(|&(id, said, doing)| {
+        id.eq_ignore_ascii_case(name).then_some((said, doing))
+    })
+}
+
 pub(super) const BUILT_IN: &[&str] = &[
     "bash",
     "shell",

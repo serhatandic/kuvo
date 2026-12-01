@@ -1,0 +1,512 @@
+//! Computer-owned settings. The v1 file is also the durable migration marker:
+//! once present, neither a change nor a read consults OpenCode's configuration.
+//! A malformed record (including a legacy one) is data loss, not empty settings.
+
+use crate::{files, locks::OwnedLock};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+pub const FILE: &str = "box/kuvo-settings-v1.json";
+pub const MIGRATED: &str = "box/kuvo-settings-v1-migrated";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Rule {
+    pub action: String,
+    pub resource: String,
+    pub effect: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Legacy blocks may be named policies without tool/action fields.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Policy {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub resource: Option<String>,
+    pub effect: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Agent {
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub system: Option<String>,
+    #[serde(default)]
+    pub permissions: Option<Vec<Rule>>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Mcp {
+    #[serde(default)]
+    pub servers: BTreeMap<String, Map<String, Value>>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Worktree {
+    LegacyDirectory(String),
+    Current {
+        #[serde(default)]
+        directory: Option<String>,
+        #[serde(flatten)]
+        extra: Map<String, Value>,
+    },
+}
+
+/// Extension fields are kept intact: the config route also carries provider,
+/// plugin and other third-party settings whose schema belongs to their maker.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Settings {
+    #[serde(default)]
+    pub permissions: Option<Vec<Rule>>,
+    #[serde(default)]
+    pub policies: Option<Vec<Policy>>,
+    #[serde(default)]
+    pub agents: BTreeMap<String, Agent>,
+    #[serde(default)]
+    pub mcp: Mcp,
+    #[serde(default)]
+    pub branch_prefix: Option<String>,
+    #[serde(default)]
+    pub worktree: Option<Worktree>,
+    #[serde(default)]
+    pub default_agent: Option<String>,
+    #[serde(default)]
+    pub subagent_model: Option<Value>,
+    #[serde(default)]
+    pub commit_instructions: Option<String>,
+    #[serde(default)]
+    pub pull_request_instructions: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+fn invalid(path: &Path, why: impl std::fmt::Display) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("Couldn't read settings at {}: {why}", path.display()),
+    )
+}
+
+pub fn validate(value: &Map<String, Value>) -> Result<Settings, serde_json::Error> {
+    serde_json::from_value(Value::Object(value.clone()))
+}
+
+fn read(path: &Path, legacy: bool) -> io::Result<Option<Map<String, Value>>> {
+    if !legacy
+        && path
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        return Err(invalid(path, "a Kuvo settings record must not be a link"));
+    }
+    let Some(bytes) = files::read(path)? else {
+        if fs::symlink_metadata(path).is_ok() {
+            return Err(invalid(path, "the file is a broken link"));
+        }
+        return Ok(None);
+    };
+    let fields = if legacy && bytes.iter().all(u8::is_ascii_whitespace) {
+        Map::new()
+    } else if legacy
+        && path
+            .extension()
+            .is_some_and(|extension| extension == "jsonc")
+    {
+        settings_object(&bytes)
+            .map_err(|error| invalid(path, error))?
+            .as_object()
+            .expect("parser accepts only objects")
+            .clone()
+    } else {
+        serde_json::from_slice::<Map<String, Value>>(&bytes)
+            .map_err(|error| invalid(path, error))?
+    };
+    validate(&fields).map_err(|error| invalid(path, error))?;
+    Ok(Some(fields))
+}
+
+fn desktop_file(home: &Path) -> PathBuf {
+    home.join("config/opencode/opencode.json")
+}
+
+pub fn is_mac(home: &Path) -> bool {
+    fs::read_to_string(home.join("box/kind")).is_ok_and(|text| text.trim() == "mac")
+}
+
+pub fn legacy_exists(home: &Path) -> bool {
+    [
+        desktop_file(home),
+        desktop_file(home).with_extension("jsonc"),
+        home.join("box/opencode.json"),
+        home.join("keys/settings.json"),
+    ]
+    .iter()
+    .any(|path| path.symlink_metadata().is_ok())
+}
+
+/// Read the one durable record or migrate it, under a separate lock because
+/// callers may already hold the config mutation lock. On a machine with no
+/// settings yet, leave it absent so legacy SSH adoption can still supply them.
+pub fn load(home: &Path, mac: bool) -> io::Result<Option<Map<String, Value>>> {
+    let path = home.join(FILE);
+    if let Some(kept) = read(&path, false)? {
+        return Ok(Some(kept));
+    }
+    if home.join(MIGRATED).is_file() {
+        return Ok(None);
+    }
+    let _guard = OwnedLock::acquire(
+        &home.join("run/.settings-migration.lock"),
+        Duration::from_secs(15),
+    )?;
+    if let Some(kept) = read(&path, false)? {
+        return Ok(Some(kept));
+    }
+    if home.join(MIGRATED).is_file() {
+        return Ok(None);
+    }
+    let global =
+        if mac && std::env::var_os("KUVO_HOME").is_none_or(|given| Path::new(&given) == home) {
+            std::env::var_os("KUVO_ENGINE_CONFIG")
+                .filter(|given| !given.is_empty())
+                .map_or_else(
+                    || desktop_file(home),
+                    |folder| PathBuf::from(folder).join("opencode/opencode.json"),
+                )
+        } else {
+            desktop_file(home)
+        };
+    let machine = home.join("box/opencode.json");
+    let older = home.join("keys/settings.json");
+    // The earlier machine layout move had already folded the global JSON
+    // into box/opencode.json. Do not duplicate its ordered permission rules.
+    let adopted = !mac && machine.is_file() && home.join("box/global-adopted").is_file();
+    let mut sources = if adopted {
+        vec![global.with_extension("jsonc")]
+    } else {
+        vec![global.clone(), global.with_extension("jsonc")]
+    };
+    if !mac {
+        sources.push(if machine.symlink_metadata().is_ok() {
+            machine
+        } else {
+            older
+        });
+    }
+    let mut found = false;
+    let mut fields = Map::new();
+    for source in sources {
+        if let Some(mut layer) = read(&source, true)? {
+            found = true;
+            // File references were relative to the old config, not this file.
+            // Keep the reference, not the secret it points at.
+            absolutize(&mut layer, source.parent().unwrap_or(home));
+            merge(&mut fields, layer);
+        }
+    }
+    if !found {
+        return Ok(None);
+    }
+    let bytes = serde_json::to_vec_pretty(&fields).map_err(io::Error::other)?;
+    files::write_secret(&path, &bytes)?;
+    files::write_atomic(&home.join(MIGRATED), b"")?;
+    Ok(Some(fields))
+}
+
+/// First resident start remembers even an absent source. A machine still
+/// awaiting its SSH seed can create its own record directly later.
+pub fn initialize(home: &Path, mac: bool) -> io::Result<()> {
+    load(home, mac)?;
+    if !home.join(MIGRATED).is_file() {
+        files::write_atomic(&home.join(MIGRATED), b"")?;
+    }
+    Ok(())
+}
+
+fn merge(under: &mut Map<String, Value>, over: Map<String, Value>) {
+    for (name, value) in over {
+        match (under.get_mut(&name), value) {
+            (Some(Value::Object(previous)), Value::Object(mut next)) if name == "mcp" => {
+                // Each later named MCP server replaces the earlier entry in
+                // full. Never inherit credentials or a command across types.
+                if let Some(Value::Object(servers)) = next.remove("servers") {
+                    let entries = previous
+                        .entry("servers")
+                        .or_insert_with(|| Value::Object(Map::new()));
+                    if let Value::Object(kept) = entries {
+                        kept.extend(servers);
+                    }
+                }
+                merge(previous, next);
+            }
+            (Some(Value::Array(previous)), Value::Array(next))
+                if matches!(name.as_str(), "policies" | "permissions") =>
+            {
+                previous.extend(next)
+            }
+            (Some(Value::Object(previous)), Value::Object(next)) => merge(previous, next),
+            (_, value) => {
+                under.insert(name, value);
+            }
+        }
+    }
+}
+
+fn absolutize(fields: &mut Map<String, Value>, folder: &Path) {
+    fn visit(value: &mut Value, folder: &Path) {
+        match value {
+            Value::String(text) => {
+                let mut rest = text.as_str();
+                let mut result = String::new();
+                while let Some((before, after)) = rest.split_once("{file:") {
+                    let Some((name, tail)) = after.split_once('}') else {
+                        break;
+                    };
+                    result.push_str(before);
+                    result.push_str("{file:");
+                    if name.starts_with("~/") || Path::new(name).is_absolute() {
+                        result.push_str(name);
+                    } else {
+                        result.push_str(&folder.join(name).to_string_lossy());
+                    }
+                    result.push('}');
+                    rest = tail;
+                }
+                result.push_str(rest);
+                *text = result;
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| visit(item, folder)),
+            Value::Object(fields) => absolutize(fields, folder),
+            _ => {}
+        }
+    }
+    fields.values_mut().for_each(|value| visit(value, folder));
+}
+
+pub fn value(home: &Path, mac: bool) -> io::Result<Value> {
+    Ok(Value::Object(load(home, mac)?.unwrap_or_default()))
+}
+
+pub async fn value_async(home: &Path, mac: bool) -> io::Result<Value> {
+    let home = home.to_owned();
+    tokio::task::spawn_blocking(move || value(&home, mac)).await?
+}
+
+/// Write just the settings OpenCode uses, at the moment its server starts.
+/// The per-turn permission layer and Kuvo's own MCP tools are supplied by
+/// the server in addition to this file.
+pub fn project_opencode(home: &Path) -> io::Result<()> {
+    let Some(mut settings) = load(home, is_mac(home))? else {
+        return Ok(());
+    };
+    // Newly saved relative references resolve next to Kuvo's record; the
+    // projection is in a different directory. Keep the canonical bytes as is.
+    absolutize(&mut settings, &home.join("box"));
+    // These are the only shared settings OpenCode receives from Kuvo.
+    const SHARED: &[&str] = &[
+        "agents",
+        "default_agent",
+        "mcp",
+        "permissions",
+        "policies",
+        "skills",
+    ];
+    const KUVO_ONLY: &[&str] = &[
+        "branch_prefix",
+        "commit_instructions",
+        "pull_request_instructions",
+        "worktree",
+        "subagent_model",
+        "consent",
+    ];
+    // Legacy machine files may have included OpenCode-native configuration
+    // not found in its global file. Seed those once but do not overwrite an
+    // independent edit to OpenCode's configuration on subsequent launches.
+    const NATIVE: &[&str] = &[
+        "$schema",
+        "model",
+        "small_model",
+        "agent",
+        "provider",
+        "providers",
+        "enabled_providers",
+        "disabled_providers",
+        "permission",
+        "instructions",
+        "plugin",
+        "plugins",
+        "command",
+        "commands",
+        "tools",
+        "formatter",
+        "lsp",
+        "autoupdate",
+        "share",
+        "snapshot",
+        "compaction",
+        "experimental",
+        "username",
+        "server",
+        "tui",
+        "watcher",
+        "keybinds",
+        "logLevel",
+        "theme",
+    ];
+    let file = desktop_file(home);
+    let jsonc = file.with_extension("jsonc");
+    let projected = home.join("box/opencode-projected-v1");
+    let mut fields = read_opencode(&file)?.unwrap_or_default();
+    let mut comments = read_opencode(&jsonc)?;
+    let belongs_to_kuvo = |key: &str| SHARED.contains(&key) || KUVO_ONLY.contains(&key);
+    // The JSONC layer used to override the JSON layer. Strip its migrated
+    // shared fields as well, so removed MCP servers and rules cannot return.
+    if let Some(layer) = comments.as_mut() {
+        let before = layer.len();
+        layer.retain(|key, _| !belongs_to_kuvo(key));
+        if layer.len() != before {
+            save_opencode(&jsonc, layer)?;
+        }
+    }
+    fields.retain(|key, _| !belongs_to_kuvo(key));
+    if !projected.is_file() {
+        for key in NATIVE {
+            if let Some(value) = settings.get(*key) {
+                fields
+                    .entry((*key).to_owned())
+                    .or_insert_with(|| value.clone());
+            }
+        }
+    }
+    for key in SHARED {
+        if let Some(value) = settings.get(*key) {
+            fields.insert((*key).into(), value.clone());
+        }
+    }
+    save_opencode(&file, &fields)?;
+    files::write_atomic(&projected, b"")
+}
+
+fn read_opencode(file: &Path) -> io::Result<Option<Map<String, Value>>> {
+    let Some(bytes) = files::read(file)? else {
+        if file.symlink_metadata().is_ok() {
+            return Err(invalid(file, "the file is a broken link"));
+        }
+        return Ok(None);
+    };
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Some(Map::new()));
+    }
+    let fields = if file
+        .extension()
+        .is_some_and(|extension| extension == "jsonc")
+    {
+        settings_object(&bytes)
+            .map_err(|error| invalid(file, error))?
+            .as_object()
+            .expect("parser accepts only objects")
+            .clone()
+    } else {
+        serde_json::from_slice(&bytes).map_err(|error| invalid(file, error))?
+    };
+    Ok(Some(fields))
+}
+
+fn save_opencode(file: &Path, fields: &Map<String, Value>) -> io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(fields).map_err(io::Error::other)?;
+    files::write_secret(file, &bytes)
+}
+
+pub fn settings_object(bytes: &[u8]) -> Result<Value, &'static str> {
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    let mut text = bytes.to_vec();
+    let mut input = bytes.iter().copied().enumerate().peekable();
+    let mut quoted = false;
+    while let Some((at, byte)) = input.next() {
+        match byte {
+            b'"' => quoted = !quoted,
+            b'\\' if quoted => {
+                input.next();
+            }
+            b'/' if !quoted => match input.peek().map(|item| item.1) {
+                Some(b'/') => {
+                    text[at] = b' ';
+                    while let Some((position, byte)) = input.next_if(|(_, byte)| *byte != b'\n') {
+                        text[position] = if byte == b'\r' { b'\r' } else { b' ' };
+                    }
+                }
+                Some(b'*') => {
+                    text[at] = b' ';
+                    text[at + 1] = b' ';
+                    input.next();
+                    let mut closed = false;
+                    while let Some((position, byte)) = input.next() {
+                        text[position] = if matches!(byte, b'\r' | b'\n') {
+                            byte
+                        } else {
+                            b' '
+                        };
+                        if byte == b'*'
+                            && let Some((last, _)) = input.next_if(|(_, byte)| *byte == b'/')
+                        {
+                            text[last] = b' ';
+                            closed = true;
+                            break;
+                        }
+                    }
+                    if !closed {
+                        return Err("An opening comment has no end.");
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    let mut previous = None;
+    let mut quoted = false;
+    let mut at = 0;
+    while let Some(&byte) = text.get(at) {
+        if byte == b'"' {
+            quoted = !quoted;
+        } else if quoted && byte == b'\\' {
+            at += 2;
+            continue;
+        }
+        if !quoted && !byte.is_ascii_whitespace() {
+            if matches!(byte, b']' | b'}')
+                && let Some(comma) = previous.filter(|&at| text[at] == b',')
+            {
+                text[comma] = b' ';
+            }
+            previous = Some(at);
+        }
+        at += 1;
+    }
+    let value: Value =
+        serde_json::from_slice(&text).map_err(|_| "The settings file isn't valid JSON.")?;
+    if !value.is_object() {
+        return Err("The settings file isn't a JSON object.");
+    }
+    Ok(value)
+}

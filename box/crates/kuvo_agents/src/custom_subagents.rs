@@ -88,52 +88,68 @@ impl Source {
 
     pub async fn for_directory(&self, directory: &Path) -> Subagents {
         let source = self.clone();
-        let setting = tokio::task::spawn_blocking(move || source.settings())
-            .await
-            .ok()
-            .flatten();
-        let model = setting
-            .as_ref()
-            .and_then(|setting| Model::parse(&setting["subagent_model"]));
-        let path = format!(
-            "/api/agent?location%5Bdirectory%5D={}",
-            percent_encoding::utf8_percent_encode(
-                &directory.to_string_lossy(),
-                percent_encoding::NON_ALPHANUMERIC
-            )
-        );
-        let listed = self
-            .engine
-            .call(http::Method::GET, &path, None, Duration::from_secs(10))
-            .await
-            .ok()
-            .and_then(|answer| {
-                answer
-                    .as_array()
-                    .cloned()
-                    .or_else(|| answer["data"].as_array().cloned())
-            });
-        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
-        let rows = if let Some(listed) = listed {
-            last.insert(directory.to_owned(), listed.clone());
-            listed
-        } else {
-            last.get(directory).cloned().unwrap_or_else(|| {
-                // When no engine has yet listed this folder, explicit global
-                // definitions can still be handed to a native adapter.
-                setting
-                    .as_ref()
-                    .and_then(|value| value["agents"].as_object())
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|(name, entry)| {
-                        let mut fields = entry.as_object()?.clone();
-                        fields.insert("id".into(), name.clone().into());
-                        Some(Value::Object(fields))
-                    })
-                    .collect()
-            })
+        let folder = directory.to_owned();
+        let Some((setting, from_files)) =
+            tokio::task::spawn_blocking(move || source.settings(&folder))
+                .await
+                .ok()
+                .flatten()
+        else {
+            return Subagents::default();
         };
+        let model = Model::parse(&setting["subagent_model"]);
+        // OpenCode may know more about its own Markdown roles while running.
+        // Only those file names are candidates; a stale server cannot restore
+        // a deleted Kuvo definition, or replace a freshly edited one.
+        let mut rows = if from_files.is_empty() {
+            Vec::new()
+        } else {
+            let path = format!(
+                "/api/agent?location%5Bdirectory%5D={}",
+                percent_encoding::utf8_percent_encode(
+                    &directory.to_string_lossy(),
+                    percent_encoding::NON_ALPHANUMERIC
+                )
+            );
+            let listed = self
+                .engine
+                .call(http::Method::GET, &path, None, Duration::from_secs(10))
+                .await
+                .ok()
+                .and_then(|answer| {
+                    answer
+                        .as_array()
+                        .cloned()
+                        .or_else(|| answer["data"].as_array().cloned())
+                });
+            let mut last = self.last.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(listed) = listed {
+                last.insert(directory.to_owned(), listed);
+            }
+            last.get(directory)
+                .into_iter()
+                .flatten()
+                .filter(|row| {
+                    row["id"]
+                        .as_str()
+                        .is_some_and(|name| from_files.contains(name))
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        if let Some(configured) = setting["agents"].as_object() {
+            for (name, entry) in configured {
+                if let Some(fields) = entry.as_object() {
+                    let mut fields = fields.clone();
+                    fields.insert("id".into(), name.clone().into());
+                    if let Some(listed) = rows.iter_mut().find(|row| row["id"] == name.as_str()) {
+                        *listed = Value::Object(fields);
+                    } else {
+                        rows.push(Value::Object(fields));
+                    }
+                }
+            }
+        }
         let agents = rows
             .into_iter()
             .filter_map(|row| {
@@ -156,9 +172,7 @@ impl Source {
                     .map(str::trim)
                     .unwrap_or_default()
                     .to_owned();
-                let configured = setting
-                    .as_ref()
-                    .and_then(|setting| setting["agents"].get(name));
+                let configured = setting["agents"].get(name);
                 let given = configured.is_none_or(|value| value.get("model").is_some());
                 let own = given.then(|| Model::parse(&row["model"])).flatten();
                 let rules = row["permissions"]
@@ -176,10 +190,7 @@ impl Source {
                 })
             })
             .collect();
-        let opencode = setting
-            .as_ref()
-            .map(opencode_layer)
-            .unwrap_or_else(|| json!({}));
+        let opencode = opencode_layer(&setting);
         Subagents {
             agents,
             model,
@@ -187,21 +198,55 @@ impl Source {
         }
     }
 
-    fn settings(&self) -> Option<Value> {
-        let paths = match self.location {
-            ConfigLocation::Desktop => vec![
-                self.home.join("config/opencode/opencode.json"),
-                self.home.join("config/opencode/opencode.jsonc"),
-            ],
-            ConfigLocation::Machine => vec![
-                self.home.join("box/opencode.json"),
-                self.home.join("keys/settings.json"),
-            ],
-        };
-        paths.into_iter().find_map(|path| {
-            let bytes = fs::read(path).ok()?;
-            crate::permissions::settings_object(&bytes).ok()
-        })
+    fn settings(&self, directory: &Path) -> Option<(Value, BTreeSet<String>)> {
+        let mut settings = kuvo_store::settings::load(
+            &self.home,
+            matches!(self.location, ConfigLocation::Desktop),
+        )
+        .ok()?
+        .unwrap_or_default();
+        let layers = crate::permissions::turn::project_layers(directory);
+        let mut folders = BTreeSet::from([self.home.join("config/opencode")]);
+        for file in layers {
+            if let Some(folder) = file.parent() {
+                folders.insert(folder.to_owned());
+            }
+            let Some(bytes) = kuvo_store::files::read(&file).ok()? else {
+                continue;
+            };
+            let layer = crate::permissions::settings_object(&bytes).ok()?;
+            if let Some(agents) = layer["agents"].as_object() {
+                let entry = settings.entry("agents").or_insert_with(|| json!({}));
+                let configured = entry.as_object_mut()?;
+                for (name, agent) in agents {
+                    let entry = configured.entry(name.clone()).or_insert_with(|| json!({}));
+                    if let (Some(old), Some(new)) = (entry.as_object_mut(), agent.as_object()) {
+                        old.extend(new.clone());
+                    }
+                }
+            }
+            if let Some(model) = layer.get("subagent_model") {
+                settings.insert("subagent_model".into(), model.clone());
+            }
+        }
+        let mut markdown = BTreeSet::new();
+        for folder in folders {
+            for name in ["agent", "agents"] {
+                for entry in fs::read_dir(folder.join(name))
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                {
+                    let path = entry.path();
+                    if path.extension().is_some_and(|ext| ext == "md")
+                        && let Some(name) = path.file_stem().and_then(|name| name.to_str())
+                    {
+                        markdown.insert(name.to_owned());
+                    }
+                }
+            }
+        }
+        Some((Value::Object(settings), markdown))
     }
 }
 
