@@ -469,7 +469,8 @@ pub fn frame_with(ix: usize, key: &str, body: AnyElement, last: bool, actions: O
 /// The height of a message's actions row: the gap under a row, which it fills without growing.
 const ACTIONS: gpui::Pixels = space::S5;
 
-/// What a message's row can do under the pointer: its time, Copy and Quote.
+/// What a message's row can do under the pointer: its time, Copy and Quote, and Edit on one of
+/// yours its box can take again.
 #[derive(Clone)]
 pub struct Actions {
     /// When the message was written (ms since 1970).
@@ -484,6 +485,8 @@ pub struct Actions {
     pub copy: Rc<dyn Fn(&mut Window, &mut App)>,
     /// Quotes it into the composer, as the menu's Reply does.
     pub quote: Rc<dyn Fn(&mut Window, &mut App)>,
+    /// Opens one of yours to edit and send again, where its box says it can be (`canEdit`).
+    pub edit: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
 /// The replies among `rows`: for each of the agent's rows (its words, what it did, its messages to
@@ -543,13 +546,14 @@ pub fn copyable(entry: &Entry) -> Option<(String, f64)> {
 }
 
 /// A message's actions: its time (the day too, in its tooltip, when it isn't today), then Copy and
-/// Quote, at the row's end under yours and at its start under the agent's.
+/// Quote (and Edit, on one of yours it's offered on), at the row's end under yours and at its start
+/// under the agent's.
 fn actions_row(key: &str, yours: bool, actions: &Actions, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     let clock = crate::time::clock(actions.time);
     let when = crate::time::when(actions.time, actions.now);
     let id = |what: &str| SharedString::from(format!("{what}-{key}"));
-    let (copy, quote) = (actions.copy.clone(), actions.quote.clone());
+    let (copy, quote, edit) = (actions.copy.clone(), actions.quote.clone(), actions.edit.clone());
     let time = div().id(id("message-time")).debug_selector({ let selector = format!("message-time-{key}"); move || selector }).px(space::S1).text_ui(TypeSize::Caption).text_color(c.text_faint).child(clock.clone()).when(when != clock, |d| {
         let when = SharedString::from(when.clone());
         d.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(when.clone()).build(cx))
@@ -570,6 +574,9 @@ fn actions_row(key: &str, yours: bool, actions: &Actions, cx: &App) -> AnyElemen
                 .on_click(move |_, window, cx| copy(window, cx)),
         )
         .child(Button::icon_only(id("message-quote"), IconName::Quote, "Quote").ghost().size(ButtonSize::Small).icon_size(IconSize::Nav).on_click(move |_, window, cx| quote(window, cx)))
+        .children(edit.map(|edit| {
+            Button::icon_only(id("message-edit"), IconName::Pencil, "Edit").ghost().size(ButtonSize::Small).icon_size(IconSize::Nav).on_click(move |_, window, cx| edit(window, cx))
+        }))
         .into_any_element()
 }
 

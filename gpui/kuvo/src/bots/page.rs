@@ -829,6 +829,10 @@ impl BotsView {
                 .focus_visible(|s| s.border_color(c.accent))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_look(Some(&picked), None, cx)))
+                .tooltip({
+                    let named = crate::queue::marks::color_name(color);
+                    move |_, cx| kuvo_ui::menu::Tooltip::new(named.clone()).build(cx)
+                })
                 .child(div().size(px(22.)).rounded(radius::PILL).bg(kuvo_ui::bot::swatch(color, dark)))
         });
         let colors: Vec<_> = colors.collect();

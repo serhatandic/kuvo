@@ -48,6 +48,107 @@ pub(crate) struct Inventory {
     pub events: Arc<std::sync::OnceLock<AgentEventHub>>,
 }
 
+/// Files are released only when the saved conversation store and OpenCode's old
+/// history can both account for them. Neither requires an agent process to run.
+pub(crate) struct AttachmentInventory {
+    pub store: SessionStore,
+    pub opencode: OpenCodeHistory,
+    pub home: std::path::PathBuf,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RetentionHeader {
+    id: String,
+    #[serde(rename = "parentID")]
+    parent: Option<String>,
+    metadata: Option<RetentionMetadata>,
+}
+
+#[derive(serde::Deserialize)]
+struct RetentionMetadata {
+    kuvo: Option<RetentionAncestry>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RetentionAncestry {
+    branched_from: Option<String>,
+    handoff_from: Option<String>,
+    carried_from: Option<String>,
+    started_by: Option<String>,
+    beside: Option<String>,
+}
+
+impl RetentionHeader {
+    fn conversation(self) -> kuvo_engine::AttachmentConversation {
+        let mut ancestors = Vec::new();
+        ancestors.extend(self.parent);
+        if let Some(from) = self.metadata.and_then(|metadata| metadata.kuvo) {
+            ancestors.extend(
+                [from.branched_from, from.handoff_from, from.carried_from,
+                    from.started_by, from.beside]
+                    .into_iter()
+                    .flatten(),
+            );
+        }
+        kuvo_engine::AttachmentConversation { id: self.id, ancestors }
+    }
+}
+
+impl kuvo_engine::AttachmentSource for AttachmentInventory {
+    fn conversations(
+        &self,
+    ) -> kuvo_engine::AttachmentRead<'_, Vec<kuvo_engine::AttachmentConversation>> {
+        Box::pin(async move {
+            let saved = self.store.retention_headers().await?;
+            let kept: BTreeSet<_> = saved.iter().map(|header| header.id().to_owned()).collect();
+            let home = kuvo_store::home::Home::new(self.home.clone())?;
+            let runtime = kuvo_agents::runtime::Runtime::for_home(&home);
+            if !runtime.retention_held_sessions().await?.is_subset(&kept) {
+                return Err(io::Error::other("A held coding-agent conversation couldn't be read."));
+            }
+            let older = self.opencode.retention_headers().await?;
+            saved
+                .into_iter()
+                .map(|header| header.into_fields())
+                .chain(older)
+                .map(|header| {
+                    let header: RetentionHeader = serde_json::from_value(Value::Object(header))?;
+                    Ok(header.conversation())
+                })
+                .collect()
+        })
+    }
+
+    fn transcript<'a>(
+        &'a self,
+        session: &'a str,
+    ) -> kuvo_engine::AttachmentRead<'a, Vec<Value>> {
+        Box::pin(async move {
+            let saved = self.store.retention_transcript(session).await?;
+            let older = self.opencode.retention_transcript(session).await?;
+            if saved.is_none() && older.is_none() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "A conversation changed during attachment retention.",
+                ));
+            }
+            let mut messages = saved.unwrap_or_default();
+            messages.extend(older.unwrap_or_default());
+            Ok(messages)
+        })
+    }
+
+    fn protected(&self, session: &str) -> bool {
+        kuvo_peers::moves::protects_attachments(
+            &self.home.join("run"),
+            session,
+            kuvo_peers::setup_lists::system_clock(),
+        )
+    }
+}
+
 impl Inventory {
     /// The conversation put on `model`, said on the agents' feed where it changed; false for
     /// one not here.

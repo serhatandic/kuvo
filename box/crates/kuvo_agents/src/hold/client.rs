@@ -49,7 +49,14 @@ impl Directory {
 
     pub async fn records(&self) -> io::Result<Vec<Record>> {
         let folder = self.folder.clone();
-        tokio::task::spawn_blocking(move || records(&folder)).await?
+        tokio::task::spawn_blocking(move || records(&folder, false)).await?
+    }
+
+    /// Retention cannot distinguish an unreadable holder from one still using the files.
+    /// It does not clean up stale records or write anything while checking them.
+    pub(crate) async fn retention_records(&self) -> io::Result<Vec<Record>> {
+        let folder = self.folder.clone();
+        tokio::task::spawn_blocking(move || records(&folder, true)).await?
     }
 
     /// Ask every agent held here to stop, as the box stops for good (no resident comes after it to
@@ -216,7 +223,7 @@ pub(super) fn stop_request(folder: &Path, id: &str) -> PathBuf {
     folder.join(format!("{id}.stop"))
 }
 
-fn records(folder: &Path) -> io::Result<Vec<Record>> {
+fn records(folder: &Path, strict: bool) -> io::Result<Vec<Record>> {
     let entries = match fs::read_dir(folder) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -234,24 +241,36 @@ fn records(folder: &Path) -> io::Result<Vec<Record>> {
             continue;
         };
         if !entry.file_type()?.is_file() {
+            if strict {
+                return Err(invalid("Unreadable holder record."));
+            }
             continue;
         }
-        let Ok(bytes) = fs::read(entry.path()) else {
-            continue;
+        let bytes = match fs::read(entry.path()) {
+            Ok(bytes) => bytes,
+            Err(error) if strict => return Err(error),
+            Err(_) => continue,
         };
-        let Ok(record) = serde_json::from_slice::<Record>(&bytes) else {
-            continue;
+        let record = match serde_json::from_slice::<Record>(&bytes) {
+            Ok(record) => record,
+            Err(error) if strict => return Err(error.into()),
+            Err(_) => continue,
         };
         if record.proto != PROTOCOL
             || record.holder != RUST_HOLDER
             || record.id != id
             || record.identity.process.pid != record.pid
         {
+            if strict {
+                return Err(invalid("Unrecognized holder record."));
+            }
             continue;
         }
         match record.identity.process.state() {
             ProcessState::Live => records.push(record),
+            ProcessState::Unknown if strict => return Err(invalid("A holder's state is unknown.")),
             ProcessState::Unknown => {}
+            ProcessState::Stale if strict => {}
             ProcessState::Stale => {
                 #[cfg(unix)]
                 {

@@ -489,7 +489,7 @@ test("Settings shows worktree locations and refuses a stale removal confirmation
   git(env,project,"init","-q","-b","main");
   git(env,project,"add","-A");
   git(env,project,"commit","-qm","First");
-  write(path.join(here.home,"box","opencode.json"),"{}\n");
+  write(path.join(here.home,boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"),"{}\n");
   write(path.join(here.home,"box","projects.json"),JSON.stringify({projects:[{directory:project}]}));
   const record=await here.start().ready();
   const ask=here.connect(record);
@@ -548,7 +548,7 @@ test("Remove Unused Worktrees… removes the ones with nothing uncommitted and n
   git(env,project,"init","-q","-b","main");
   git(env,project,"add","-A");
   git(env,project,"commit","-qm","First");
-  write(path.join(here.home,"box","opencode.json"),"{}\n");
+  write(path.join(here.home,boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"),"{}\n");
   write(path.join(here.home,"box","projects.json"),JSON.stringify({projects:[{directory:project}]}));
   const ask=here.connect(await here.start().ready());
   const page=async()=>{
@@ -603,7 +603,7 @@ test("new checkouts use the chosen folder and current commit, and a refused bran
   const head = git(env, project, "rev-parse", "HEAD");
   write(path.join(project, "file"), "Uncommitted\n");
   write(path.join(parent, "existing", "sentinel"), "Keep this.");
-  const config = path.join(here.home, "box", "opencode.json");
+  const config = path.join(here.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json");
   write(config, JSON.stringify({ worktree: { directory: parent }, branch_prefix: "blocked/" }));
   git(env, project, "branch", "blocked");
   const ask = here.connect(await here.start().ready());

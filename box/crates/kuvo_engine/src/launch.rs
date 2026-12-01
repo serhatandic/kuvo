@@ -48,16 +48,9 @@ fn environment(home: &Path, mut env: Environment) -> io::Result<Environment> {
     set("KUVO_HOME", home.as_os_str().to_owned());
     set("OPENCODE_CLIENT", "desktop".into());
 
-    let mac = fs::read_to_string(home.join("box/kind")).is_ok_and(|kind| kind.trim() == "mac");
-    if !mac {
-        for candidate in ["box/opencode.json", "keys/settings.json"] {
-            let settings = home.join(candidate);
-            if settings.is_file() {
-                set("OPENCODE_CONFIG", settings.into_os_string());
-                break;
-            }
-        }
-    }
+    // The server projects Kuvo's settings at each start; a leftover
+    // OPENCODE_CONFIG must not make it read the old computer settings.
+    env.retain(|name, _| !name.to_string_lossy().eq_ignore_ascii_case("OPENCODE_CONFIG"));
 
     let bin = home.join("bin");
     let path = join_path(
