@@ -643,12 +643,16 @@ impl Records {
     pub fn unprepare(&mut self) {
         self.frozen = false;
     }
-    pub async fn detach(&mut self) {
+    pub async fn detach(&mut self) -> io::Result<()> {
+        let mut result = Ok(());
         for child in self.children.values_mut() {
-            if let Some(handle) = child.handle.take() {
-                handle.detach().await;
+            if let Some(handle) = child.handle.take()
+                && let Err(error) = handle.detach().await
+            {
+                result = Err(error);
             }
         }
+        result
     }
     pub async fn restore(
         &mut self,

@@ -783,8 +783,31 @@ fn title_bar_button_and_command_b_toggle_the_same_sidebar_as_the_rail(cx: &mut T
     assert!(bounds(cx, "area-sidebar").is_some());
 }
 
-/// The sidebar toggle, back and forward are one group over the sidebar side;
-/// a thin divider ends it where the sidebar column ends, and the title starts after it. There is no
+/// The title bar's sidebar button is only on a page with a sidebar (Insights has none), and
+/// there it hides and shows that sidebar.
+#[gpui::test]
+fn the_sidebar_button_is_only_where_there_is_a_sidebar_and_toggles_it(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
+    for shown in Area::ALL {
+        workspace.update_in(cx, |workspace, window, cx| workspace.show_area(shown, window, cx));
+        cx.run_until_parked();
+        let at = area(&workspace, cx);
+        if at == Area::Insights {
+            assert!(bounds(cx, "area-sidebar").is_none(), "Insights has no sidebar");
+            assert!(bounds(cx, "toggle-sidebar").is_none(), "no sidebar button on Insights");
+            continue;
+        }
+        assert!(bounds(cx, "area-sidebar").is_some(), "{at:?} has a sidebar");
+        click(cx, "toggle-sidebar");
+        assert!(bounds(cx, "area-sidebar").is_none(), "the button hides {at:?}'s sidebar");
+        click(cx, "toggle-sidebar");
+        assert!(bounds(cx, "area-sidebar").is_some(), "and shows it again on {at:?}");
+    }
+}
+
+/// The sidebar toggle, back and forward are over the sidebar side, the toggle by the window's
+/// buttons and back and forward at its end (as Codex has them); a thin divider ends it where the
+/// sidebar column ends, and the title starts after it. There is no
 /// + in the bar (New Session is ⌘N and File › New Session), and with the sidebar hidden the group
 /// and the divider stay together, then the title.
 #[gpui::test]
@@ -803,6 +826,8 @@ fn title_bar_groups_the_sidebar_side_buttons_before_a_divider_and_the_title(cx: 
     assert!(divider.size.width <= gpui::px(2.) && divider.size.height < gpui::px(kuvo::title_bar::HEIGHT) / 2., "thin and short: {divider:?}");
     let sidebar = bounds(cx, "area-sidebar").unwrap();
     assert!((divider.right() - sidebar.right()).abs() <= gpui::px(2.), "the divider sits where the sidebar column ends: {divider:?} / {sidebar:?}");
+    assert!(divider.left() - shown[2].right() <= gpui::px(8.), "forward ends the row, against the divider: {:?} / {divider:?}", shown[2]);
+    assert!(shown[1].left() - shown[0].right() > gpui::px(40.), "back and forward stand apart from the toggle: {shown:?}");
     click(cx, "toggle-sidebar");
     let hidden = order(cx);
     for pair in hidden.windows(2) {

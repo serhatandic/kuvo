@@ -236,3 +236,19 @@ async fn kuvo_codes_tools_as_an_agent_is_given_them() {
     assert_eq!(timeout, Duration::from_secs(85));
     relay.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_missing_credential_file_never_becomes_an_empty_credential() {
+    let (home, folder, _) = machine();
+    std::fs::write(
+        folder.join("opencode.json"),
+        r#"{"mcp":{"servers":{"docs":{"type":"remote","url":"https://docs.example/mcp","oauth":false,"headers":{"Authorization":"Bearer {file:missing-token}"}}}}}"#,
+    ).unwrap();
+    let host = SettingsServers::new(home.path().to_owned(), Arc::new(Engine::default()), None);
+    assert!(host.servers(&folder, true).await.servers.is_empty());
+    std::fs::write(folder.join("missing-token"), "readable-token").unwrap();
+    let found = host.servers(&folder, true).await;
+    let docs = found.servers.iter().find(|server| server.name == "docs").unwrap();
+    let ServerKind::Remote { headers, .. } = &docs.kind else { panic!() };
+    assert_eq!(headers, &[("Authorization".to_owned(), "Bearer readable-token".to_owned())]);
+}

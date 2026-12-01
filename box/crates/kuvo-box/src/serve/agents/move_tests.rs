@@ -274,6 +274,7 @@ async fn a_saved_local_note_waits_for_agents_to_attach_without_spending_a_retry(
                 main: Some(here),
                 name: "Source".into(),
                 members: vec![Member {
+                    id: None,
                     key: peer,
                     address: Some(PEER_ADDRESS),
                     name: "Other".into(),
@@ -413,6 +414,7 @@ async fn source_deadline(deadline: SourceDeadline) {
             main: Some(here),
             name: "Source".into(),
             members: vec![Member {
+                id: None,
                 key: peer,
                 address: Some(PEER_ADDRESS),
                 name: "Destination".into(),
@@ -851,6 +853,7 @@ async fn destination_import(scenario: DestinationCase) {
             main: Some(here),
             name: "Destination".into(),
             members: vec![Member {
+                id: None,
                 key: peer,
                 address: Some(PEER_ADDRESS),
                 name: "Source".into(),

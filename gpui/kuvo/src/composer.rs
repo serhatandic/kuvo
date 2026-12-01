@@ -189,6 +189,11 @@ impl Outgoing {
         self.for_queue
     }
 
+    /// What was pasted in what was typed, where it is in the words it shows: after what it replies to.
+    pub fn pasted(&self) -> Vec<kuvo_box::parts::Pasted> {
+        kuvo_box::parts::pasted_for(&self.draft.text, &self.words, &self.draft.pasted)
+    }
+
     pub fn interruption(&self) -> Option<&str> {
         match &self.owner_receipt {
             Some(OwnerReceipt::Interrupted(message)) => Some(message),
@@ -419,7 +424,9 @@ impl Composer {
         let takes_files = !matches!(target, Target::Group { .. });
         let field = cx.new(|cx| {
             let field = TextField::new(cx).multi_line(item.map_or(1, |(lines, _)| lines), if item_editor { 12 } else { 10 }).bare().submits_on_enter(!item_editor && crate::yours::now(cx).general.send_with == crate::yours::SendWith::Return).placeholder(item.map_or_else(|| placeholder.clone(), |(_, words)| words.into()));
-            if takes_files && !item_editor { field.takes_files() } else { field }
+            // (What's pasted long is kept apart in what's sent: drawn monospaced, folded. A group
+            // chat's messages carry only words.)
+            if takes_files && !item_editor { field.takes_files().marks_pastes(kuvo_box::parts::is_long_paste) } else { field }
         });
         let pasting = cx.subscribe(&field, |this: &mut Composer, _, pasted: &Pasted, cx| this.paste(pasted.clone(), cx));
         // A picture's name is a chip in the words: one Backspace takes it, and the picture with it.
@@ -1274,6 +1281,7 @@ impl Composer {
             return self.save_edit(cx);
         }
         let text = self.text(cx);
+        let pasted: Vec<kuvo_box::parts::Pasted> = self.field.read(cx).pasted().into_iter().map(|range| kuvo_box::parts::Pasted { start: range.start, end: range.end }).collect();
         let group = matches!(self.target, Target::Group { .. });
         // (A conversation's messages queue behind each other here: Send is never held for one on
         // its way. Starting one, or a group's, is one request at a time.)
@@ -1282,6 +1290,7 @@ impl Composer {
             return;
         }
         let mut draft = Draft::new(BoxClient::new_id(), text.clone());
+        draft.pasted = pasted;
         // How it goes is its box's to work out from what it asks: for after the run (its box sends
         // it at once with nothing to wait for), or now, the step under way stopped for it.
         draft.delivery = match how {
@@ -2928,6 +2937,7 @@ pub fn attachment_strip<V: 'static>(attached: &[PathBuf], client: &BoxClient, re
                         .border_color(c.border)
                         .cursor_pointer()
                         .on_click(remove)
+                        .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("Remove").build(cx))
                         .child(Icon::new(IconName::Close).size(IconSize::Nav).color(c.text_muted)),
                 )
                 .into_any_element()

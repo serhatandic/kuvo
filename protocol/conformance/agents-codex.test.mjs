@@ -1756,7 +1756,11 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex
         { terminals: [{ processId: "p-bt1", itemId: "bt1", command: "npm run dev" }] },
       ] : [
         ["item/completed", { item: { type: "agentMessage", id: "m1", text: "Before the switch." } }],
+        item("item/started", { type: "commandExecution", id: "before", command: "printf before" }),
+        item("item/completed", { type: "commandExecution", id: "before", command: "printf before", status: "completed", exitCode: 0, aggregatedOutput: "before" }),
+        item("item/started", { type: "commandExecution", id: "c1", command: "make" }),
         { ask: ["item/commandExecution/requestApproval", { itemId: "c1", command: "make" }] },
+        item("item/completed", { type: "commandExecution", id: "c1", command: "make", status: "completed", exitCode: 0, aggregatedOutput: "done" }),
         ["item/completed", { item: { type: "agentMessage", id: "m2", text: "After the switch." } }],
       ] }));
       const { old, next, control } = twoReleases(binary, home, env, relay);
@@ -1792,6 +1796,20 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex
           const answer = await request(first, "GET", route + "/permission", undefined, headers);
           return answer.json?.data?.[0];
         }, "Codex never asked.");
+        const askedAt = async listener => {
+          const response = await request(listener, "GET", "kuvo/sessions/list", undefined, headers);
+          assert.equal(response.status, 200, response.text);
+          // The cached list can describe the previous resident; wait for the current inventory.
+          return !response.json.pending?.includes("bridge") && response.json.sessions[session]?.asked;
+        };
+        const beforeAskTime = await until(() => askedAt(first), "The list never saw what the agent asked.");
+        const beforeRows = await until(async () => {
+          const rows = await transcript(first, route);
+          return texts(rows).includes("Before the switch.") && toolCalls(rows).some(tool => tool.state.status === "completed") && toolCalls(rows).some(tool => tool.state.status === "running") && rows;
+        }, "The first words and completed tool must be saved before switching.");
+        const beforeText = steps(beforeRows).flatMap(row => row.content).find(part => part.type === "text");
+        const beforeTool = toolCalls(beforeRows).find(tool => tool.state.status === "completed");
+        const waitingTool = toolCalls(beforeRows).find(tool => tool.state.status === "running");
         const initial = heldCodex(home);
         assert.ok(initial, "Codex's holder was never recorded.");
         assert.equal(Object.values(initial.meta.turns)[0]?.turn, "msg_codex_kept");
@@ -1803,6 +1821,10 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex
           return answer.json?.data?.[0];
         }, () => "The ask didn't come again. " + keeper.log().slice(-4000));
         assert.equal(again.id, asked.id);
+        assert.equal(await until(() => askedAt(second), "The replacement did not list the ask."), beforeAskTime,
+          "The session list keeps when the agent first asked, even through a resident switch.");
+        assert.equal(asked.time?.created, beforeAskTime);
+        assert.equal(again.time?.created, beforeAskTime, "A pending ask keeps when the agent first asked.");
         const replied = await request(second, "POST", `${route}/permission/${again.id}/reply`, { decision: "once" }, headers);
         assert.ok(replied.status < 300, replied.text);
         let last;
@@ -1811,6 +1833,15 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex
           return last.at(-1)?.outcome === "succeeded" && last;
         }, () => ["The replacement resident never finished the held turn.", JSON.stringify(last?.slice(-3)), keeper.log().slice(-6000)].join("\n"), 30000);
         assert.deepEqual(texts(rows), ["Before the switch.", "After the switch."]);
+        const replayedText = steps(rows).flatMap(row => row.content).find(part => part.type === "text");
+        const replayedTool = toolCalls(rows).find(tool => tool.id === beforeTool.id);
+        assert.deepEqual(replayedText.time, beforeText.time, "Replaying saved words must not make them look newly written.");
+        assert.deepEqual(replayedTool?.time, beforeTool.time, "A completed tool keeps when it was called and ran.");
+        const answeredTool = toolCalls(rows).find(tool => tool.id === waitingTool.id);
+        assert.deepEqual({ created: answeredTool?.time.created, ran: answeredTool?.time.ran }, waitingTool.time,
+          "An asking tool keeps when it was called and ran, even when answered after the switch.");
+        assert.equal(answeredTool.state.status, "completed");
+        assert.ok(answeredTool.time.completed >= waitingTool.time.ran);
         const heard = fs.readFileSync(path.join(base.HOME, "codex-heard.jsonl"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
         // One app-server all along, initialized once, and the ask answered once.
         assert.equal(heard.filter((line) => line.argv).length, 1);
@@ -2043,6 +2074,105 @@ test("a Custom Auto turn held through a resident replacement continues down its 
       assert.equal(JSON.parse(fs.readFileSync(header)).model.providerID,"auto");
     }finally{await control(["off"]);}
   }finally{await keeper?.stop();await stopPids(residents);await stopFixtureHolders(home);await relay.close();fs.rmSync(root,{recursive:true,force:true,maxRetries:5});}
+});
+
+// Corrupt data must not be replaced with a new conversation and an empty queue.
+test("a prompt cannot overwrite an unreadable coding-agent record", {
+  timeout: 60000, skip: boxBinary().typescript && "The Rust resident refuses unreadable conversation data.",
+}, async () => {
+  const id = "ses_unreadable_agent";
+  const corrupt = '{"threads":{"codex-cli":{"state":{"codexThread":"thr_old"}}}';
+  const file = codex => path.join(codex.home, "agents/sessions", id, "agent.json");
+  await withCodex({}, async codex => {
+    const answer = await request(codex.listener, "POST", codex.route(id) + "/prompt",
+      { id: "msg_corrupt_record", text: "Do not lose the prior native ID." }, headers);
+    assert.ok(answer.status >= 400, answer.text);
+    assert.match(answer.text, /agent\.json/);
+    assert.equal(fs.readFileSync(file(codex), "utf8"), corrupt);
+    assert.equal(codex.sent("turn/start").length, 0);
+  }, codex => {
+    codex.seed(id);
+    write(file(codex), corrupt);
+  });
+});
+
+test("a restored unreadable queue still settles its uncertain handoff", {
+  timeout: 60000, skip: boxBinary().typescript && "The Rust resident reconciles the saved receipts.",
+}, async () => {
+  const id = "ses_unreadable_receipt";
+  const message = "msg_uncertain_receipt";
+  const native = "thr_uncertain";
+  const turn = "turn_uncertain";
+  const file = codex => path.join(codex.home, "agents/sessions", id, "agent.json");
+  await withCodex({}, async codex => {
+    // A queue edit is answered only after the resident completes its startup read.
+    const bad = await request(codex.listener, "DELETE", `kuvo/sessions/${id}/queue/${message}`, undefined, headers);
+    assert.ok(bad.status >= 400, bad.text);
+    write(file(codex), JSON.stringify({ threads: { [provider]: { state: { codexThread: native } } },
+      inbox: [{ id: message, text: "Already taken.", delivery: "steer",
+        steerReceipt: { provider, receipt: { thread: native, turn, message } } }] }));
+    const rows = await until(async () => {
+      const rows = await codex.rows(id);
+      const inbox = JSON.parse(fs.readFileSync(file(codex), "utf8")).inbox;
+      return rows.some(row => row.id === message) && inbox.length === 0 && rows;
+    }, "the restored uncertain handoff was not settled", 8000);
+    assert.equal(rows.filter(row => row.id === message).length, 1);
+    assert.equal(rows.find(row => row.id === message).text, "Already taken.");
+    assert.equal(codex.sent("turn/start").length, 0, "the message was sent again");
+    assert.equal(codex.sent("turn/steer").length, 0);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file(codex), "utf8")).inbox, []);
+  }, codex => {
+    codex.seed(id, { state: { codexThread: native } });
+    write(file(codex), JSON.stringify({ threads: { [provider]: { state: { codexThread: native } } }, inbox: [{}] }));
+    write(path.join(codex.root, `codex-steered-${native}.json`), JSON.stringify({
+      id: turn, status: "completed", items: [{ type: "userMessage", id: "native-message", clientId: message, content: [{ type: "text", text: "Already taken." }] }],
+    }));
+  });
+});
+
+for (const [field, record] of [
+  ["threads", { threads: [] }],
+  ["provider slot", { threads: { [provider]: "not a slot" } }],
+  ["native state", { threads: { [provider]: { state: ["lost native ID"] } } }],
+  ["inbox", { inbox: { lost: "waiting message" } }],
+]) {
+  test(`a prompt refuses parseable corruption in the saved agent's ${field}`, {
+    timeout: 60000, skip: boxBinary().typescript && "The Rust resident refuses unreadable conversation data.",
+  }, async () => {
+    const id = "ses_malformed_state";
+    const corrupt = JSON.stringify(record);
+    const file = codex => path.join(codex.home, "agents/sessions", id, "agent.json");
+    await withCodex({}, async codex => {
+      const answer = await request(codex.listener, "POST", codex.route(id) + "/prompt",
+        { id: "msg_malformed_state", text: "Keep the existing record." }, headers);
+      assert.ok(answer.status >= 400, answer.text);
+      assert.match(answer.text, /agent\.json/);
+      assert.equal(fs.readFileSync(file(codex), "utf8"), corrupt);
+      assert.equal(codex.sent("turn/start").length, 0);
+    }, codex => {
+      codex.seed(id);
+      write(file(codex), corrupt);
+    });
+  });
+}
+
+test("a prompt refuses an agent record whose symlink target cannot be read", {
+  timeout: 60000,
+  skip: boxBinary().typescript || process.platform === "win32" ? "Creating a Unix symlink requires no special permissions." : false,
+}, async () => {
+  const id = "ses_dangling_agent";
+  const file = codex => path.join(codex.home, "agents/sessions", id, "agent.json");
+  await withCodex({}, async codex => {
+    const answer = await request(codex.listener, "POST", codex.route(id) + "/prompt",
+      { id: "msg_dangling_agent", text: "Keep the unreadable file." }, headers);
+    assert.ok(answer.status >= 400, answer.text);
+    assert.match(answer.text, /agent\.json/);
+    assert.equal(fs.readlinkSync(file(codex)), "missing-agent.json");
+    assert.equal(codex.sent("turn/start").length, 0);
+  }, codex => {
+    codex.seed(id);
+    fs.symlinkSync("missing-agent.json", file(codex));
+  });
 });
 
 // Codex 0.172 uses absolute thread/revert; the older app-server uses thread/rollback.

@@ -137,6 +137,7 @@ struct Runner {
     working: BTreeMap<String, (u64, CancellationToken)>,
     notices: Option<crate::notices::Notices>,
     meeting_start: Option<String>,
+    persistence_fault: Option<String>,
     network: Option<super::peer::Network>,
 }
 
@@ -172,11 +173,13 @@ pub fn start_notifying(
     notices: Option<crate::notices::Notices>,
     network: Option<super::peer::Network>,
 ) -> Chat {
+    let mut persistence_fault = None;
     if kept.record.talking || kept.record.paused {
         kept.record.talking = false;
         kept.record.paused = true;
         if let Err(error) = Store::new(&home).save_record(&kept.record) {
             eprintln!("Kuvo could not keep interrupted group state: {error}");
+            persistence_fault = Some(error.to_string());
         }
     }
     let (commands, read) = mpsc::channel(32);
@@ -207,6 +210,7 @@ pub fn start_notifying(
         working: BTreeMap::new(),
         notices,
         meeting_start: None,
+        persistence_fault,
         network,
     };
     tokio::spawn(runner.run(read));
@@ -218,14 +222,20 @@ pub fn start_notifying(
 
 impl Runner {
     async fn run(mut self, mut read: mpsc::Receiver<Command>) {
-        if self.kept.record.turning.is_some()
+        if self.persistence_fault.is_none()
+            && self.kept.record.turning.is_some()
             && self.kept.record.visible()
             && !self.kept.record.restore_review
         {
-            self.recover();
+            if let Err(error) = self.recover() { self.persistence_failed(&error); }
         }
-        self.resume_work();
-        self.publish();
+        if self.persistence_fault.is_none() {
+            if let Err(error) = self.resume_work() {
+                self.persistence_failed(&error);
+            } else {
+                self.publish();
+            }
+        }
         loop {
             let due = self.next_meeting();
             let delay = due.map_or(Duration::from_secs(86400), |due| {
@@ -242,16 +252,16 @@ impl Runner {
                             let _ = answer.send(reply);
                             if done { break; }
                         }
-                        Command::RemoteState {generation,state}=>self.remote_state(generation,state),
-                        Command::RemoteFinished {generation,result}=>self.remote_finished(generation,result).await,
-                        Command::Progress {generation,progress} => self.progress(generation,progress),
-                        Command::Finished {generation,result} => self.finished(generation,result).await,
+                        Command::RemoteState {generation,state}=>if let Err(error) = self.remote_state(generation,state) { self.persistence_failed(&error); },
+                        Command::RemoteFinished {generation,result}=>if let Err(error) = self.remote_finished(generation,result).await { self.persistence_failed(&error); },
+                        Command::Progress {generation,progress} => if let Err(error) = self.progress(generation,progress) { self.persistence_failed(&error); },
+                        Command::Finished {generation,result} => if let Err(error) = self.finished(generation,result).await { self.persistence_failed(&error); },
                         Command::Held{task,ticket,bot,stopped}=>if self.working.get(&task).is_some_and(|(current,_)|*current==ticket){self.state.stopped.retain(|id|id!=&bot);if stopped{self.state.stopped.push(bot);}self.publish();},
-                        Command::Report {wrap_up,task,ticket,result} => if self.working.get(&task).is_some_and(|(current,_)|*current==ticket){self.report(&wrap_up,&task,result)},
+                        Command::Report {wrap_up,task,ticket,result} => if self.working.get(&task).is_some_and(|(current,_)|*current==ticket) && let Err(error) = self.report(&wrap_up,&task,result) { self.persistence_failed(&error); },
                     }
                 }
                 _ = tokio::time::sleep(delay), if due.is_some() => {
-                    if let Err(error) = self.meeting().await { eprintln!("Kuvo could not hold group meeting: {error}"); }
+                    if let Err(error) = self.meeting().await { self.persistence_failed(&error); }
                 }
             }
         }
@@ -297,6 +307,47 @@ impl Runner {
             kept,
             state: self.state.clone(),
         }));
+    }
+
+    /// A failed write fences this actor off from all further changes until it can
+    /// reload its durable record and transcript. Followers can be reattached
+    /// from those records rather than starting work again from unkept state.
+    fn persistence_failed(&mut self, error: &io::Error) {
+        eprintln!("Kuvo could not keep group chat {}: {error}", self.kept.record.group.id);
+        self.persistence_fault = Some(error.to_string());
+        if let Some(turn) = self.turn.take() {
+            turn.cancel.cancel();
+        }
+        for (_, (_, cancel)) in std::mem::take(&mut self.working) {
+            cancel.cancel();
+        }
+        self.discussion = None;
+        self.meeting_start = None;
+        self.state = State { paused: true, ..State::default() };
+        self.publish_activity();
+        if let Some(changed) = &self.changed {
+            changed.send_modify(|version| *version += 1);
+        }
+    }
+
+    fn reload_after_fault(&mut self) -> io::Result<()> {
+        let Some(fault) = &self.persistence_fault else { return Ok(()) };
+        let kept = self.store.read(&self.kept.record.group.id)?
+            .ok_or_else(|| io::Error::other(format!("The group could not be reloaded after a failed save: {fault}")))?;
+        self.kept = kept;
+        self.state = State { paused: true, ..State::default() };
+        self.persistence_fault = None;
+        let result = if self.kept.record.visible() && !self.kept.record.restore_review {
+            self.recover().and_then(|()| self.resume_work())
+        } else {
+            Ok(())
+        };
+        if let Err(error) = result {
+            self.persistence_failed(&error);
+            return Err(error);
+        }
+        self.publish();
+        Ok(())
     }
 
     fn save(&self) -> io::Result<()> {
@@ -408,6 +459,19 @@ impl Runner {
     }
 
     async fn request(&mut self, request: Request) -> Reply {
+        self.reload_after_fault().map_err(unavailable)?;
+        let reply = self.request_inner(request).await;
+        // All IO failures on request paths, including writes that have already
+        // changed self.kept, use the same fence as background failures.
+        if let Err(error) = &reply
+            && error.status == http::StatusCode::SERVICE_UNAVAILABLE
+        {
+            self.persistence_failed(&io::Error::other(error.message.clone()));
+        }
+        reply
+    }
+
+    async fn request_inner(&mut self, request: Request) -> Reply {
         match request {
             Request::Review {
                 operation,
@@ -419,7 +483,7 @@ impl Runner {
                     .map_err(unavailable)?
                     .ok_or_else(|| conflict("This group has no matching review to finish."))?;
                 self.state.paused = false;
-                self.resume_work();
+                self.resume_work().map_err(unavailable)?;
                 self.publish();
                 Ok(json!(receipt))
             }
@@ -447,7 +511,7 @@ impl Runner {
                 // Even a retried activation re-syncs the durable record.
                 self.store.save_record(&record).map_err(unavailable)?;
                 self.kept.record = record;
-                self.resume_work();
+                self.resume_work().map_err(unavailable)?;
                 self.publish();
                 Ok(json!({}))
             }
@@ -459,7 +523,7 @@ impl Runner {
                 self.store.replace(&self.kept, &kept).map_err(unavailable)?;
                 self.kept = kept;
                 self.state = State::default();
-                self.resume_work();
+                self.resume_work().map_err(unavailable)?;
                 self.publish();
                 Ok(json!({}))
             }
@@ -524,7 +588,7 @@ impl Runner {
                     self.retire_seat(bot, seat, key);
                 }
                 self.publish();
-                self.next();
+                self.next().map_err(unavailable)?;
                 Ok(json!({"group":view::listed(&self.kept,&members,&self.state)}))
             }
             Request::Send { text, named } => {
@@ -540,7 +604,7 @@ impl Runner {
                     Self::new_message(text, Kind::Message, None, named).map_err(unavailable)?;
                 self.append(message).map_err(unavailable)?;
                 // A bot answering now hears it on its next turn.
-                self.begin(false);
+                self.begin(false).map_err(|error| unavailable(format!("The message was kept, but the discussion couldn't start: {error}. Once storage is available, use Keep Going to continue.")))?;
                 Ok(json!({}))
             }
             Request::Stop => {
@@ -551,7 +615,7 @@ impl Runner {
             Request::KeepGoing => {
                 self.active()?;
                 if self.discussion.is_none() && self.turn.is_none() {
-                    self.begin(true);
+                    self.begin(true).map_err(unavailable)?;
                 }
                 Ok(json!({}))
             }
@@ -601,7 +665,7 @@ impl Runner {
                     self.retire_seat(bot, seat, key);
                 }
                 self.publish();
-                self.next();
+                self.next().map_err(unavailable)?;
                 Ok(json!({}))
             }
             Request::StartWork(message) => {
@@ -644,12 +708,19 @@ impl Runner {
         )
     }
 
-    fn begin(&mut self, resumed: bool) {
+    fn begin(&mut self, resumed: bool) -> io::Result<()> {
         let resumed = resumed || self.state.paused;
+        let mut record = self.kept.record.clone();
+        record.paused = false;
+        record.talking = true;
+        let cancel_split = self.turn.as_ref().is_some_and(|turn| turn.split.is_some());
+        if cancel_split {
+            record.turning = None;
+        }
+        self.store.save_record(&record)?;
+        self.kept.record = record;
         self.epoch += 1;
         self.state.paused = false;
-        self.kept.record.paused = false;
-        self.kept.record.talking = true;
         self.state.discussing = true;
         if let Some(discussion) = &mut self.discussion {
             discussion.asked(self.epoch);
@@ -663,14 +734,11 @@ impl Runner {
                     .is_some_and(|m| m.kind == Kind::Meeting),
             ));
         }
-        if let Some(turn) = &self.turn
-            && turn.split.is_some()
-        {
+        if cancel_split {
             self.cancel_turn();
         }
-        let _ = self.save();
         self.publish();
-        self.next();
+        self.next()
     }
 
     fn cancel_turn(&mut self) {
@@ -709,9 +777,9 @@ impl Runner {
         Ok(())
     }
 
-    fn next(&mut self) {
+    fn next(&mut self) -> io::Result<()> {
         if self.turn.is_some() {
-            return;
+            return Ok(());
         }
         let bots: Vec<_> = self
             .members()
@@ -719,21 +787,21 @@ impl Runner {
             .map(|bot| (bot.id, bot.name))
             .collect();
         let Some(discussion) = &mut self.discussion else {
-            return;
+            return Ok(());
         };
         match discussion.next(&self.kept.record.group, &self.kept.messages, &bots) {
             Next::Turn { bot, guest_of } => {
-                self.launch(bot, guest_of.is_some(), false, None, guest_of)
+                self.launch(bot, guest_of.is_some(), false, None, guest_of)?
             }
-            Next::WrapUp { lead } => self.launch(lead, false, true, None, None),
-            Next::Split { lead, message } => self.launch(lead, false, false, Some(message), None),
+            Next::WrapUp { lead } => self.launch(lead, false, true, None, None)?,
+            Next::Split { lead, message } => self.launch(lead, false, false, Some(message), None)?,
             next => {
                 self.discussion = None;
                 self.state.discussing = false;
                 self.state.paused = next == Next::Paused;
                 self.kept.record.paused = self.state.paused;
                 self.kept.record.talking = false;
-                let _ = self.save();
+                self.save()?;
                 if let Some(meeting) = self.meeting_start.take()
                     && let Some(notices) = &self.notices
                 {
@@ -759,6 +827,7 @@ impl Runner {
                 self.publish();
             }
         }
+        Ok(())
     }
 
     /// The chat as a bot is told it: its name, purpose and who's in it, the lead first.
@@ -861,10 +930,11 @@ impl Runner {
 
     /// The seat `bot` had in this chat from before bots spoke in their own conversations,
     /// retired where it lives.
-    fn retire_old_seat(&mut self, bot: &str) {
-        let group = &mut self.kept.record.group;
+    fn retire_old_seat(&mut self, bot: &str) -> io::Result<()> {
+        let mut record = self.kept.record.clone();
+        let group = &mut record.group;
         let Some(seat) = group.seats.remove(bot) else {
-            return;
+            return Ok(());
         };
         let key = group
             .seat_boxes
@@ -873,8 +943,10 @@ impl Runner {
         if let Some(seats) = &mut group.agent_seats {
             seats.retain(|id| id != &seat);
         }
-        let _ = self.save();
+        self.store.save_record(&record)?;
+        self.kept.record = record;
         self.retire_seat(bot.to_owned(), seat, key);
+        Ok(())
     }
 
     fn launch(
@@ -884,7 +956,7 @@ impl Runner {
         wrap_up: bool,
         split: Option<String>,
         guest_of: Option<String>,
-    ) {
+    ) -> io::Result<()> {
         let here = crate::bots::here::BotHere::read(&self.home.join("bots"), &bot);
         if here.is_none()
             && let Some(network) = self.network.clone()
@@ -900,19 +972,17 @@ impl Runner {
                     None,
                     None,
                 ) {
-                    let _ = self.append(note);
+                    self.append(note)?;
                 }
                 if let Some(discussion) = &mut self.discussion {
                     discussion.answered(Outcome::Absent, None);
                 }
-                self.next();
-                return;
+                return self.next();
             }
-            self.launch_remote(peer, guest, wrap_up, split, guest_of, network);
-            return;
+            return self.launch_remote(peer, guest, wrap_up, split, guest_of, network);
         }
         let Some(commands) = self.commands.upgrade() else {
-            return;
+            return Ok(());
         };
         self.generation += 1;
         let generation = self.generation;
@@ -934,7 +1004,7 @@ impl Runner {
         };
         let scratch = guest || split.is_some();
         if !scratch {
-            self.retire_old_seat(&bot);
+            self.retire_old_seat(&bot)?;
         }
         let prompt = self.voices.message_id();
         if !scratch
@@ -948,7 +1018,7 @@ impl Runner {
                 sent: Timestamp::now().as_millisecond() as u64,
                 wrap_up: wrap_up.then_some(true),
             });
-            let _ = self.save();
+            self.save()?;
         }
         let heard = (!scratch)
             .then(|| self.kept.messages.last().map(|message| message.id.clone()))
@@ -989,6 +1059,7 @@ impl Runner {
                 .send(Command::Finished { generation, result })
                 .await;
         });
+        Ok(())
     }
 
     fn launch_remote(
@@ -999,13 +1070,13 @@ impl Runner {
         split: Option<String>,
         guest_of: Option<String>,
         network: super::peer::Network,
-    ) {
+    ) -> io::Result<()> {
         use super::peer::{Kind as TurnKind, Turn as PeerTurn};
         let Some(commands) = self.commands.upgrade() else {
-            return;
+            return Ok(());
         };
         let Ok(id) = super::peer::turn_id() else {
-            return;
+            return Ok(());
         };
         self.generation += 1;
         let generation = self.generation;
@@ -1029,7 +1100,7 @@ impl Runner {
             TurnKind::Turn
         };
         if !guest && split.is_none() {
-            self.retire_old_seat(&peer.id);
+            self.retire_old_seat(&peer.id)?;
         }
         let heard = self.kept.messages.last().map(|message| message.id.clone());
         let key = peer.key;
@@ -1065,19 +1136,20 @@ impl Runner {
                 .send(Command::RemoteFinished { generation, result })
                 .await;
         });
+        Ok(())
     }
 
-    fn remote_state(&mut self, generation: u64, state: super::peer::State) {
+    fn remote_state(&mut self, generation: u64, state: super::peer::State) -> io::Result<()> {
         use super::peer::State as PeerState;
         let Some(turn) = self
             .turn
             .as_ref()
             .filter(|turn| turn.generation == generation && !turn.cancel.is_cancelled())
         else {
-            return;
+            return Ok(());
         };
         if turn.remote.is_none() {
-            return;
+            return Ok(());
         }
         match state {
             PeerState::Started => self.started(generation),
@@ -1088,31 +1160,31 @@ impl Runner {
             PeerState::Activity { activity } => {
                 self.progress(generation, Progress::Activity(activity))
             }
-            _ => (),
+            _ => Ok(()),
         }
     }
 
-    async fn remote_finished(&mut self, generation: u64, result: io::Result<super::peer::Answer>) {
+    async fn remote_finished(&mut self, generation: u64, result: io::Result<super::peer::Answer>) -> io::Result<()> {
         if result.as_ref().is_ok_and(|answer| answer.ok) {
-            self.remote_state(generation, super::peer::State::Started);
+            self.remote_state(generation, super::peer::State::Started)?;
         }
         self.finished(generation, result.and_then(super::peer::Answer::said))
-            .await;
+            .await
     }
 
     /// How the turn under way is going, as its bot's conversation says.
-    fn progress(&mut self, generation: u64, progress: Progress) {
+    fn progress(&mut self, generation: u64, progress: Progress) -> io::Result<()> {
         if !self
             .turn
             .as_ref()
             .is_some_and(|turn| turn.generation == generation && !turn.cancel.is_cancelled())
         {
-            return;
+            return Ok(());
         }
         match progress {
             Progress::Busy(busy) => {
                 if !busy {
-                    self.started(generation);
+                    self.started(generation)?;
                 }
                 if busy != self.state.busy {
                     self.state.busy = busy;
@@ -1121,7 +1193,7 @@ impl Runner {
             }
             Progress::Stopped(stopped) => {
                 let Some(bot) = self.turn.as_ref().map(|turn| turn.bot.clone()) else {
-                    return;
+                    return Ok(());
                 };
                 self.state.stopped.retain(|id| id != &bot);
                 if stopped {
@@ -1134,16 +1206,17 @@ impl Runner {
                 self.publish_activity();
             }
         }
+        Ok(())
     }
 
     /// The bot speaking has the chat's message now: what it was told is what it has heard.
-    fn started(&mut self, generation: u64) {
+    fn started(&mut self, generation: u64) -> io::Result<()> {
         let Some(turn) = self
             .turn
             .as_mut()
             .filter(|turn| turn.generation == generation && !turn.cancel.is_cancelled())
         else {
-            return;
+            return Ok(());
         };
 
         if !turn.guest && turn.split.is_none() {
@@ -1163,33 +1236,35 @@ impl Runner {
             if let Some(retracted) = &mut self.kept.record.group.retracted {
                 retracted.remove(&turn.bot);
             }
-            let _ = self.save();
+            self.save()?;
         }
         self.publish();
+        Ok(())
     }
 
-    async fn finished(&mut self, generation: u64, result: io::Result<rules::Said>) {
+    async fn finished(&mut self, generation: u64, result: io::Result<rules::Said>) -> io::Result<()> {
         if !self
             .turn
             .as_ref()
             .is_some_and(|turn| turn.generation == generation)
         {
-            return;
+            return Ok(());
         }
         // (An answer came: the bot had the chat's lines, though word of it was missed.)
         if result.is_ok() {
-            self.started(generation);
+            self.started(generation)?;
         }
         let Some(turn) = self.turn.take() else {
-            return;
+            return Ok(());
         };
         if turn.cancel.is_cancelled() {
-            let _ = self.save();
+            self.save()?;
             self.publish();
-            self.next();
-            return;
+            return self.next();
         }
-        self.kept.record.turning = None;
+        let turn_prompt = self.kept.record.turning.take()
+            .filter(|turning| turning.bot == turn.bot)
+            .map(|turning| turning.prompt);
         self.state.speaking = None;
         self.state.busy = false;
         self.state.activity.clear();
@@ -1248,17 +1323,16 @@ impl Runner {
                         .find(|message| Some(&message.id) == turn.split.as_ref())
                 {
                     message.tasks = Some(tasks);
-                    let _ = self
-                        .store
-                        .save_messages(&self.kept.record.group.id, &self.kept.messages);
+                    self.store
+                        .save_messages(&self.kept.record.group.id, &self.kept.messages)?;
                     if go && let Some(wrap_up) = turn.split.as_deref() {
-                        let _ = self.start_work(wrap_up);
+                        self.start_work(wrap_up)?;
                     }
                 }
             }
             Ok(answer) if answer.text.is_empty() && answer.error.is_some() => {
                 outcome = Outcome::Absent;
-                if let Ok(message) = Self::new_message(
+                if let Ok(mut message) = Self::new_message(
                     format!(
                         "{} couldn’t answer: {}",
                         self.name(Some(&turn.bot)),
@@ -1268,7 +1342,10 @@ impl Runner {
                     None,
                     None,
                 ) {
-                    let _ = self.append(message);
+                    if let Some(prompt) = &turn_prompt {
+                        message.other.insert("turnPrompt".into(), json!(prompt));
+                    }
+                    self.append(message)?;
                 }
             }
             Ok(answer)
@@ -1291,32 +1368,37 @@ impl Runner {
                     None,
                 ) {
                     message.steps = (!answer.steps.is_empty()).then_some(answer.steps);
-                    if self.append(message.clone()).is_ok() {
-                        self.mark_posted(&turn, answer.rows);
-                        posted = Some(message);
+                    if let Some(prompt) = &turn_prompt {
+                        message.other.insert("turnPrompt".into(), json!(prompt));
                     }
+                    self.append(message.clone())?;
+                    self.mark_posted(&turn, answer.rows);
+                    posted = Some(message);
                 }
             }
             Ok(_) => (),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => (),
             Err(error) => {
                 outcome = Outcome::Absent;
-                if let Ok(message) = Self::new_message(
+                if let Ok(mut message) = Self::new_message(
                     format!("{} couldn’t answer: {error}", self.name(Some(&turn.bot))),
                     Kind::Note,
                     None,
                     None,
                 ) {
-                    let _ = self.append(message);
+                    if let Some(prompt) = &turn_prompt {
+                        message.other.insert("turnPrompt".into(), json!(prompt));
+                    }
+                    self.append(message)?;
                 }
             }
         }
         if let Some(discussion) = &mut self.discussion {
             discussion.answered(outcome, posted.as_ref());
         }
-        let _ = self.save();
+        self.save()?;
         self.publish();
-        self.next();
+        self.next()
     }
 
     /// The answer `turn` posted, marked so in its bot's own conversation: here, or by word to the
@@ -1619,9 +1701,9 @@ impl Runner {
         });
         Ok(())
     }
-    fn resume_work(&mut self) {
+    fn resume_work(&mut self) -> io::Result<()> {
         if self.kept.record.status != Status::Active || self.kept.record.restore_review {
-            return;
+            return Ok(());
         }
         let wraps = self
             .kept
@@ -1643,10 +1725,11 @@ impl Runner {
                 .map(|task| task.id.clone())
                 .collect::<Vec<_>>();
             for id in ids {
-                let _ = self.hand_work(&wrap, &id);
+                self.hand_work(&wrap, &id)?;
             }
-            let _ = self.start_ready(&wrap);
+            self.start_ready(&wrap)?;
         }
+        Ok(())
     }
     fn cancel_missing_work(&mut self) {
         let wanted: std::collections::HashSet<_> = self
@@ -1664,14 +1747,14 @@ impl Runner {
             }
         });
     }
-    fn report(&mut self, wrap_up: &str, id: &str, result: io::Result<rules::Said>) {
+    fn report(&mut self, wrap_up: &str, id: &str, result: io::Result<rules::Said>) -> io::Result<()> {
         use super::store::TaskState::*;
         self.working.remove(id);
         let Some(task) = self
             .task_mut(wrap_up, id)
             .filter(|task| task.state == Working)
         else {
-            return;
+            return Ok(());
         };
         task.finished = Some(stamp());
         let bot = task.bot.clone();
@@ -1693,8 +1776,8 @@ impl Runner {
                             ),
                         )
                     });
-                    if self.append(message).is_ok()
-                        && let Some((notices, notice)) = notice
+                    self.append(message)?;
+                    if let Some((notices, notice)) = notice
                     {
                         notices.tell(notice);
                     }
@@ -1711,32 +1794,39 @@ impl Runner {
                     None,
                     None,
                 ) {
-                    let _ = self.append(message);
+                    self.append(message)?;
                 }
             }
         }
-        let _ = self
-            .store
-            .save_messages(&self.kept.record.group.id, &self.kept.messages);
-        let _ = self.start_ready(wrap_up);
+        self.store
+            .save_messages(&self.kept.record.group.id, &self.kept.messages)?;
+        self.start_ready(wrap_up)?;
         self.publish();
+        Ok(())
     }
 
     /// The answer a bot was giving when Kuvo stopped, followed in its own conversation: never
     /// asked again. A seat's turn from before bots spoke in their own conversations is let go.
-    fn recover(&mut self) {
+    fn recover(&mut self) -> io::Result<()> {
         let Some(turning) = self.kept.record.turning.clone() else {
-            return;
+            return Ok(());
         };
+        // The transcript may have been published just before clearing the turning
+        // marker failed. Its recorded prompt proves the answer is already here.
+        if self.kept.messages.iter().any(|message| message.other.get("turnPrompt").and_then(Value::as_str) == Some(turning.prompt.as_str())) {
+            self.kept.record.turning = None;
+            self.save()?;
+            return Ok(());
+        }
         let current = crate::bots::here::BotHere::read(&self.home.join("bots"), &turning.bot)
             .map(|bot| bot.session);
         if current.as_deref() != Some(turning.session.as_str()) {
             self.kept.record.turning = None;
-            let _ = self.save();
-            return;
+            self.save()?;
+            return Ok(());
         }
         let Some(commands) = self.commands.upgrade() else {
-            return;
+            return Ok(());
         };
         self.generation += 1;
         let generation = self.generation;
@@ -1773,10 +1863,11 @@ impl Runner {
                 .send(Command::Finished { generation, result })
                 .await;
         });
+        Ok(())
     }
 
     fn next_meeting(&self) -> Option<i64> {
-        if self.kept.record.status != Status::Active || self.kept.record.restore_review {
+        if self.persistence_fault.is_some() || self.kept.record.status != Status::Active || self.kept.record.restore_review {
             return None;
         }
         self.kept
@@ -1811,8 +1902,7 @@ impl Runner {
         let message = Self::new_message(meeting.topic, Kind::Meeting, None, None)?;
         self.meeting_start = Some(message.id.clone());
         self.append(message)?;
-        self.begin(false);
-        Ok(())
+        self.begin(false)
     }
 }
 
@@ -1958,6 +2048,60 @@ mod tests {
                 snapshot.kept.messages.iter().map(|message| &message.text).collect::<Vec<_>>()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_chat_that_cannot_keep_its_discussion_does_not_start_a_bot() {
+        let home = tempfile::tempdir().unwrap();
+        let kept = kept_fixture(home.path());
+        let group = kept.record.group.id.clone();
+        let store = Store::new(home.path());
+        store.create(&kept).unwrap();
+        let voices = Arc::new(FixtureVoices::default());
+        let chat = start(home.path().to_owned(), kept, voices.clone(), TimeZone::UTC);
+        let file = home.path().join("groups").join(&group).join("group.json");
+        let record = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let error = chat.ask(Request::Send { text: "Do the work".into(), named: None }).await.unwrap_err();
+        assert_eq!(error.status, http::StatusCode::SERVICE_UNAVAILABLE);
+        assert!(error.message.contains("message was kept"), "{}", error.message);
+        assert!(!chat.snapshot().state.discussing);
+        assert_eq!(chat.snapshot().kept.messages[0].text, "Do the work");
+        assert!(voices.told().is_empty());
+        assert_eq!(chat.ask(Request::KeepGoing).await.unwrap_err().status, http::StatusCode::SERVICE_UNAVAILABLE);
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(&file, record).unwrap();
+        chat.ask(Request::KeepGoing).await.unwrap();
+        settled(&chat, |snapshot| !snapshot.state.discussing && snapshot.kept.record.turning.is_none()
+            && snapshot.kept.messages.iter().any(|message| message.text == "We can do that.")).await;
+        let kept = store.read(&group).unwrap().unwrap();
+        assert_eq!(kept.messages.iter().filter(|message| message.text == "Do the work").count(), 1);
+        assert!(voices.told()[0].2.text.contains("Do the work"));
+    }
+
+    #[tokio::test]
+    async fn recovery_does_not_duplicate_an_answer_already_kept_before_the_record_save_failed() {
+        let home = tempfile::tempdir().unwrap();
+        let mut kept = kept_fixture(home.path());
+        let group = kept.record.group.id.clone();
+        let store = Store::new(home.path());
+        kept.record.turning = Some(Turning {
+            bot: "bot_a".into(), session: "ses_own_bot_a".into(), agents: true,
+            prompt: "msg_kept".into(), sent: 1, wrap_up: None,
+        });
+        kept.record.talking = true;
+        let mut message = Runner::new_message("We can do that.".into(), Kind::Message, Some("bot_a".into()), None).unwrap();
+        message.other.insert("turnPrompt".into(), json!("msg_kept"));
+        kept.messages.push(message);
+        store.create(&kept).unwrap();
+        let voices = Arc::new(FixtureVoices::default());
+        let chat = start(home.path().to_owned(), kept, voices, TimeZone::UTC);
+        settled(&chat, |snapshot| snapshot.kept.record.turning.is_none()).await;
+        let kept = store.read(&group).unwrap().unwrap();
+        assert!(kept.record.turning.is_none());
+        assert_eq!(kept.messages.len(), 1);
+        assert_eq!(kept.messages[0].text, "We can do that.");
     }
 
     #[tokio::test]

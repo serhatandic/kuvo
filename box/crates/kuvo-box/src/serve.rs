@@ -430,6 +430,7 @@ pub async fn run(
         },
     )
     .await?;
+    engine.attach_session_writes(work_queue.session_write_forward());
     let queue_reads = work_queue.peer_reads();
     let search_engine = engine.clone();
     let read_owner = kuvo_peers::owner_read::Service::new(
@@ -446,11 +447,13 @@ pub async fn run(
             peers.reader(),
             peers.relay_handle(),
             memory.clone(),
+            work_queue.library_forward(),
             engine.clone(),
             &mut routes,
         )
         .await,
     );
+    work_queue.serve_library(library_artifacts.library());
     let library_reader = library_artifacts.clone();
     let memory_reads = memory.serve(move |_, read| {
         let owner = read_owner.clone();
@@ -1030,6 +1033,7 @@ pub async fn run(
             }
         });
     }
+    let queue_waiting_source = work_queue.follow_waiting(peers.clone());
     let session_source = tokio::spawn(publish_local_sessions(
         home.join("run"),
         peers,
@@ -1142,6 +1146,8 @@ pub async fn run(
     peer_waiting_source.abort();
     let _ = peer_waiting_source.await;
     session_source.abort();
+    queue_waiting_source.abort();
+    let _ = queue_waiting_source.await;
     archive_source.abort();
     let _ = archive_source.await;
     if let Some(owner_requests) = owner_requests {

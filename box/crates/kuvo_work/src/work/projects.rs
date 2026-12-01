@@ -229,9 +229,10 @@ pub async fn make_project(
     }
     let directory = folder.to_string_lossy().into_owned();
     let shown = shown_path(&directory, home);
-    let kept = kuvo_services::git::read_projects(box_home).map_err(failed)?;
+    let kept = kuvo_services::git::read_projects_for_edit(box_home).map_err(failed)?;
     let here = |each: &&Map<String, Value>| {
-        each["directory"] == directory.as_str() && each.get("removed").is_none()
+        each.get("directory").and_then(Value::as_str) == Some(directory.as_str())
+            && each.get("removed").is_none()
     };
     if let Some(listed) = kept.iter().find(here) {
         let listed = listed.get("name").and_then(Value::as_str);
@@ -277,9 +278,9 @@ pub async fn make_project(
     }
     let renamed = base(&folder) != name;
     let project = kuvo_services::git::change_projects(box_home, |projects| {
-        let at = projects
-            .iter()
-            .position(|each| each["directory"] == directory.as_str());
+        let at = projects.iter().position(|each| {
+            each.get("directory").and_then(Value::as_str) == Some(directory.as_str())
+        });
         let before = at.map(|at| projects.remove(at));
         // (A new one's folders are a client's to set: until one does, those a Mac from before gives
         // its sessions stay theirs, `addedByBox`.)

@@ -74,6 +74,7 @@ pub(super) fn advertised(
     ]);
     // engine model catalog (kuvo_engine/models.rs and model_refresh.rs).
     features.extend([
+        "accounts.ended",
         "accounts.refresh",
         "models.offered",
         "models.offered.accounts",

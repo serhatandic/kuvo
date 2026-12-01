@@ -722,6 +722,69 @@ test("a bot's group answer given while Kuvo was stopped is posted as it starts, 
   assert.equal(here.agents.prompts().length,0,"The answer was followed, not asked again.");
 });
 
+test("a chat whose discussion cannot be kept doesn't start a bot", { skip: typescript }, async t => {
+  const {bench}=await import("./bench.mjs");
+  const {providers}=await import("./acp.mjs");
+  const {computer}=await bench(t,{agents:true});
+  const here=await computer("GroupStore");
+  for(const [id,name] of [["bot_ada","Ada"],["bot_ben","Ben"]]){
+    const folder=path.join(here.home,"bots",id);
+    const session="ses_"+id.slice(4);
+    here.agents.seed(session,{directory:folder,title:name});
+    write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id,name,model:{providerID:providers.grok,id:"acp-test"}}));
+    write(path.join(folder,"session"),session);
+  }
+  here.agents.script('[Group chat "',[{ update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"PASS"}} }]);
+  const resident=here.start(),record=await resident.ready();
+  const ask=(method,route,body)=>request(record,method,route,body,headers,30000);
+  const made=await ask("POST","kuvo/groups",{name:"Team",members:["bot_ada","bot_ben"]});
+  assert.equal(made.status,201,made.text);
+  const id=made.json.group.id,route=`kuvo/groups/${id}`;
+  const file=path.join(here.home,"groups",id,"group.json");
+  const saved=fs.readFileSync(file);
+  fs.unlinkSync(file);
+  fs.mkdirSync(file);
+  const sent=await ask("POST",route,{text:"Do the work"});
+  assert.equal(sent.status,503,sent.text);
+  assert.match(sent.json.message,/message was kept/);
+  const read=await ask("GET",route);
+  assert.equal(read.status,200,read.text);
+  assert.equal(read.json.discussing,false);
+  assert.deepEqual(read.json.messages.map(each=>each.text),["Do the work"]);
+  assert.equal((await ask("POST",route+"/keep-going",{})).status,503);
+  fs.rmdirSync(file);
+  write(file,saved);
+  assert.equal((await ask("POST",route+"/keep-going",{})).status,200);
+  await until(async()=>!(await ask("GET",route)).json.discussing, "The repaired chat didn't finish.");
+  const fixed=(await ask("GET",route)).json;
+  assert.equal(fixed.messages.filter(each=>each.text==="Do the work").length,1);
+});
+
+test("recovery does not duplicate a bot answer already saved before the group record failed", {timeout:90000,skip:ownOnly}, async t=>{
+  const {bench}=await import("./bench.mjs");
+  const {computer}=await bench(t,{agents:true});
+  const here=await computer("AlreadyAnswered");
+  const group="grp_answered",at=new Date().toISOString(),prompt="msg_groupturnkept";
+  await seedBot(here,"bot_ada","Ada",{messages:[
+    {type:"user",id:prompt,text:'[Group chat "Team", with the user, Ben and you. You lead it.]\n\nWhat now?',time:{created:1}},
+    {type:"assistant",id:"msg_groupanswerkept",content:[{type:"text",text:"We ship on Friday."}],time:{created:2,completed:3}},
+    {type:"idle",id:"msg_groupidlekept",outcome:"succeeded",time:{created:4}},
+  ]});
+  await seedBot(here,"bot_ben","Ben");
+  const file=path.join(here.home,"groups",group,"group.json");
+  write(file,JSON.stringify({kuvo:1,status:"active",talking:true,turning:{bot:"bot_ada",seat:"ses_ada",agents:true,prompt,sent:1},group:{id:group,name:"Team",members:["bot_ada","bot_ben"],seats:{},heard:{bot_ada:"gm_whatnow"},created:at}}));
+  write(path.join(here.home,"groups",group,"messages.json"),JSON.stringify([
+    {kind:"message",id:"gm_whatnow",text:"What now?",time:at},
+    {kind:"message",id:"gm_answer",author:"bot_ada",text:"We ship on Friday.",time:at,turnPrompt:prompt},
+  ]));
+  const resident=here.start(),record=await resident.ready();
+  const ask=(method,route,body)=>request(record,method,route,body,headers,30000);
+  await until(()=>readJSON(file).turning===undefined,()=>resident.log(),20000,300);
+  const chat=(await ask("GET","kuvo/groups/"+group)).json;
+  assert.deepEqual(chat.messages.map(message=>[message.author??null,message.text]),[[null,"What now?"],["bot_ada","We ship on Friday."]]);
+  assert.equal(here.agents.prompts().length,0,"Don't ask the bot again.");
+});
+
 // #5289: one message from you opens one round. The lead answers and each other bot adds once; a bot
 // named with & gets one reply, and a name inside that reply opens nothing. Then the chat waits for you.
 test("after one message, two bots on two computers that name each other answer lead + 1 + 1 times, then wait",{timeout:180000,skip:ownOnly},async t=>{

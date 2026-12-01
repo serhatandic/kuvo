@@ -202,6 +202,14 @@ impl Wants {
         self.change(|wanted| wanted.closed = true);
     }
 
+    /// The newest read again in `after`, unless something asks for it sooner.
+    fn again_in(&self, after: Duration) {
+        self.change(|wanted| {
+            let at = Instant::now() + after;
+            wanted.due = Some(wanted.due.map_or(at, |due| due.min(at)));
+        });
+    }
+
     /// Reads on a timer from now on (`every`): only on a box that can't keep a stream.
     fn read_every(&self, every: Duration) {
         self.change(|wanted| {
@@ -250,9 +258,15 @@ impl Backoff {
     }
     /// Waits, then waits longer next time: whether it's stopped meanwhile.
     fn wait(&mut self, stop: &Stop) -> bool {
+        let now = self.delay();
+        stop.wait(now)
+    }
+
+    /// How long to wait now; longer next time.
+    fn delay(&mut self) -> Duration {
         let now = self.next;
         self.next = (self.next * 2).min(self.timing.most).max(self.timing.retry_after);
-        stop.wait(now)
+        now
     }
 }
 
@@ -472,6 +486,10 @@ struct Shown {
     /// Whether its computer has answered a read since it was shown: a last copy then only says
     /// it's away, leaving what was shown as it is.
     live: bool,
+    /// Its events refused since they last came (another computer's: it isn't answering). The box
+    /// says a refusal once, so while they don't come it's read again in a while all the same, even
+    /// after a read that shows it: the next may say it's away.
+    unheard: bool,
 }
 
 /// The transcript boundary at disconnect, before a new feed can add messages.
@@ -724,14 +742,15 @@ fn reader(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown
             Read::Shown => {
                 backoff.reset();
                 patience.came();
-            }
-            // (Read again in a while, to catch up as soon as it answers.)
-            Read::Away => {
-                if backoff.wait(stop) {
-                    return;
+                if shown.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).unheard {
+                    wants.again_in(timing.conversation_again);
                 }
-                wants.again();
             }
+            // (Read again in a while, or as soon as its events say it's back, to catch up then. At
+            // most as long apart as a conversation read on a timer: its box answers its last copy
+            // from here at once, and may still say it's away just after its events come back, so
+            // it follows its computer's return as the list of computers does.)
+            Read::Away => wants.again_in(backoff.delay().min(timing.conversation_again)),
             Read::Gone => {
                 stop.stop();
                 return;
@@ -789,7 +808,7 @@ fn follow_conversation(client: BoxClient, session: String, timing: Timing, lates
     // (Going on from what was shown, where it was: its rows keep their revisions, the pages read
     // back stay while the newest reaches them, and what streams meanwhile goes on top of it.)
     let conversation = kept.filter(|kept| kept.place == place).unwrap_or_else(|| Conversation::new(&session, place));
-    let shown = Arc::new(Mutex::new(Shown { conversation, during: None, reconnecting: None, parts: ReadParts::default(), live: false }));
+    let shown = Arc::new(Mutex::new(Shown { conversation, during: None, reconnecting: None, parts: ReadParts::default(), live: false, unheard: false }));
 
     if !client.streams() {
         // Read now, then again on the timer, and earlier ones as asked.
@@ -803,10 +822,12 @@ fn follow_conversation(client: BoxClient, session: String, timing: Timing, lates
     // before the first read, so what comes during it is applied on top.
     let wants_events = wants.clone();
     let (theirs, told) = (shown.clone(), latest.clone());
+    let elsewhere = matches!(location, messages::Location::Peer { .. });
     let watch = client.line().watch(location.read_route(&session, place.events_route(), "events"), move |said| {
         let again = match said {
             Said::Data(event) => {
                 let mut now = theirs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                now.unheard = false;
                 let applied = now.conversation.apply(&event);
                 if applied != Applied::Nothing
                     && let Some(during) = now.during.as_mut()
@@ -819,10 +840,19 @@ fn follow_conversation(client: BoxClient, session: String, timing: Timing, lates
                 matches!(applied, Applied::ReadAgain | Applied::ChangedAndReadAgain)
             }
             // What came meanwhile may be missing: read again, bridging the gap. (Its events not
-            // ready yet: the box tries again by itself, and says the gap once they come.)
-            Said::Refused(refusal) if refusal.status >= 500 => false,
+            // ready yet: the box tries again by itself, and says the gap once they come. Another
+            // computer's not coming, it isn't answering: read again, and its nearest box answers
+            // its last copy, saying so, until it's back.)
+            Said::Refused(refusal) if refusal.status >= 500 => {
+                if elsewhere {
+                    theirs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).unheard = true;
+                }
+                elsewhere
+            }
             Said::Gap | Said::Fresh => {
-                theirs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).disconnected();
+                let mut now = theirs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                now.unheard = false;
+                now.disconnected();
                 true
             }
             Said::Refused(refusal) => {

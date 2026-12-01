@@ -237,6 +237,14 @@ pub fn started_session(started: &kuvo_box::messages::StartedSession, state: &Val
     SentMessage { to: started.title.clone(), session: Some(started.session.clone()), text, busy: false, error: None, reply: None }
 }
 
+/// A session's question answered, as the words sent to it: the session as its box names it on the
+/// step (`answeredSession`), and the answer given (a question's words, else the line why).
+pub fn answered_session(answered: &kuvo_box::messages::StartedSession, state: &Value) -> SentMessage {
+    let input = state.get("input").unwrap_or(&Value::Null);
+    let text = first_text_field(input, &["answer", "reason"]).unwrap_or_default();
+    SentMessage { to: answered.title.clone(), session: Some(answered.session.clone()), text, busy: false, error: None, reply: None }
+}
+
 /// Extracts a standalone `send_message` card (and optional waited reply) from a tool step.
 pub fn sent_message(title: Option<&str>, state: &Value) -> SentMessage {
     let input = state.get("input").unwrap_or(&Value::Null);
@@ -394,29 +402,41 @@ fn resolve_recipient(title: Option<&str>, state: &Value, input: &Value) -> Optio
     None
 }
 
+/// The name a status line's sentence ends on, `rest` being what follows "Sent to ": up to where
+/// the sentence ends (". " before the next one, or its last "."), never at its first dot, as a
+/// name can have dots ("Rust box 7.2c: updates").
+fn sentence_head(rest: &str) -> &str {
+    let rest = rest.trim_end();
+    match rest.find(". ") {
+        Some(at) => &rest[..at],
+        None => rest.strip_suffix('.').unwrap_or(rest),
+    }
+}
+
 fn recipient_from_status_line(line: &str) -> Option<String> {
     let first = line.trim();
     if let Some(rest) = first.strip_prefix("Delivered to ") {
-        let head = rest.split('.').next().unwrap_or(rest);
+        let head = sentence_head(rest);
         if let Some(name) = clean_person(head) {
             return Some(name);
         }
     }
     if let Some(rest) = first.strip_prefix("Sent to ") {
-        let head = rest.split('.').next().unwrap_or(rest);
+        let head = sentence_head(rest);
         if let Some(name) = clean_person(head) {
             return Some(name);
         }
     }
     if let Some(rest) = first.strip_prefix("On its way to ") {
-        let head = rest.split('.').next().unwrap_or(rest);
+        let head = sentence_head(rest);
         let head = head.split(" on ").next().unwrap_or(head);
         if let Some(name) = clean_person(head) {
             return Some(name);
         }
     }
     if let Some(rest) = first.strip_prefix("It didn't reach ").or_else(|| first.strip_prefix("It didn\u{2019}t reach ")) {
-        let head = rest.split([':', '.']).next().unwrap_or(rest);
+        // ("It didn't reach it: <why>" names no one.)
+        let head = if rest.starts_with("it:") { "" } else { sentence_head(rest) };
         if let Some(name) = clean_person(head) {
             return Some(name);
         }
@@ -1604,6 +1624,23 @@ mod tests {
         assert!(!is_internal_id("#231"));
         assert!(!is_internal_id("KUV-412"));
         assert!(!is_internal_id("Check groundwork branch"));
+    }
+
+    /// A session's name with dots in it is named whole on its card, never cut at its first dot
+    /// ("To Rust box 7", #988), whichever way the box says it went.
+    #[test]
+    fn a_dotted_session_name_is_named_whole() {
+        let name = "Rust box 7.2c: updates, install, uninstall (Codex)";
+        for said in [
+            format!("Sent to {name}. Its answer, if it writes one, comes to you as a message."),
+            format!("On its way to {name} on devbox. Its answer, if it writes one, comes to you as a message."),
+            format!("Delivered to {name}."),
+        ] {
+            let state = json!({ "status": "completed", "input": { "to": "ses_rb72", "text": "Ready?" }, "content": [{ "type": "text", "text": said }] });
+            assert_eq!(sent_message(Some("Sent a message"), &state).to, name, "{said}");
+        }
+        let failed = json!({ "status": "error", "input": { "to": "ses_rb72", "text": "Ready?" }, "error": format!("It didn't reach {name}.") });
+        assert_eq!(sent_message(Some("Sent a message"), &failed).to, name);
     }
 
     #[test]

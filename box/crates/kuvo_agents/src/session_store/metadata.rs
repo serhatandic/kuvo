@@ -233,7 +233,7 @@ impl SessionStore {
                 return Ok(());
             };
             let mut agent = super::read_agent(folder)?;
-            if !agent.get("threads").is_some_and(super::truthy)
+            if !agent.contains_key("threads")
                 && !super::legacy_state(&agent).is_empty()
             {
                 super::slots(folder, &header, &mut agent)?;
@@ -430,24 +430,26 @@ impl SessionStore {
                 let Some(fields) = body.as_object_mut() else {
                     return Err(io::Error::new(ErrorKind::InvalidData, "The row isn't an object."));
                 };
-                let metadata = fields.entry("metadata").or_insert_with(|| Value::Object(Map::new()));
-                if !metadata.is_object() {
-                    *metadata = Value::Object(Map::new());
-                }
-                let kuvo = metadata
+                // (Metadata it can't read as it is stays as it is: never written over.)
+                let unreadable = || io::Error::new(ErrorKind::InvalidData, "The row's metadata isn't an object.");
+                let metadata = fields
+                    .entry("metadata")
+                    .or_insert_with(|| Value::Object(Map::new()))
                     .as_object_mut()
-                    .expect("an object")
+                    .ok_or_else(unreadable)?;
+                let kuvo = metadata
                     .entry("kuvo")
-                    .or_insert_with(|| Value::Object(Map::new()));
-                if !kuvo.is_object() {
-                    *kuvo = Value::Object(Map::new());
-                }
-                let kuvo = kuvo.as_object_mut().expect("an object");
+                    .or_insert_with(|| Value::Object(Map::new()))
+                    .as_object_mut()
+                    .ok_or_else(unreadable)?;
                 if matches!(key.as_str(), "startedSessions" | "answeredSessions") {
-                    let starts = kuvo.entry(key).or_insert_with(|| serde_json::json!({}));
-                    if !starts.is_object() { *starts = serde_json::json!({}); }
+                    let starts = kuvo
+                        .entry(key)
+                        .or_insert_with(|| Value::Object(Map::new()))
+                        .as_object_mut()
+                        .ok_or_else(unreadable)?;
                     if let Value::Object(mark) = mark {
-                        starts.as_object_mut().expect("an object").extend(mark);
+                        starts.extend(mark);
                     }
                 } else {
                     kuvo.insert(key, mark);

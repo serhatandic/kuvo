@@ -181,6 +181,7 @@ impl Directory {
             || record.holder != RUST_HOLDER
             || record.identity.process.pid != record.pid
             || record.identity.process.state() != ProcessState::Live
+            || stop_request(&self.folder, &record.id).exists()
         {
             return Err(invalid("The recorded Rust holder is unavailable"));
         }
@@ -251,11 +252,21 @@ fn records(folder: &Path) -> io::Result<Vec<Record>> {
         match record.identity.process.state() {
             ProcessState::Live => records.push(record),
             ProcessState::Unknown => {}
-            ProcessState::Stale =>
-            {
+            ProcessState::Stale => {
                 #[cfg(unix)]
-                for suffix in [".json", ".journal", ".sock"] {
-                    let _ = fs::remove_file(folder.join(format!("{id}{suffix}")));
+                {
+                    if super::evidence::retain(folder, id).is_ok_and(|retained| retained) {
+                        super::evidence::report(
+                            &folder.join("lifecycle.log"),
+                            &record,
+                            &super::evidence::sessions(&record),
+                            "stale holder journal retained",
+                            serde_json::json!({}),
+                        );
+                    }
+                    for suffix in [".json", ".journal", ".sock"] {
+                        let _ = fs::remove_file(folder.join(format!("{id}{suffix}")));
+                    }
                 }
             }
         }
