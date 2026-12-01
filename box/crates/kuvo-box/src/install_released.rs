@@ -28,6 +28,10 @@ use crate::install_checks::check_stopped;
 use crate::install_checks::{check_processes_stopped, installation_busy, regular, wait_for_resident};
 
 const JOURNAL: &str = "released-machine.json";
+/// The released TypeScript machine versions this move takes a machine from (PROTOCOL.md, "For
+/// released Macs"). A machine whose `box-version` names another isn't a released one, so the
+/// move refuses it rather than guess at its layout.
+const RELEASED_MACHINE_VERSIONS: [&str; 2] = ["0.7.2", "0.8.0-beta.1"];
 
 /// `hold`: stop before the new keeper starts and say who this computer is, for its Mac to bring
 /// it into its setup (`member` then starts it).
@@ -172,7 +176,7 @@ fn upgrade(source: &Path, identity: &OsStr, hold: bool) -> Result<Outcome, Box<d
                 }
         ) || installed
             .as_deref()
-            .is_some_and(|version| !matches!(version.trim(), "0.7.2" | "0.8.0-beta.1"))
+            .is_some_and(|version| !RELEASED_MACHINE_VERSIONS.contains(&version.trim()))
             || fs::symlink_metadata(home.bin()).is_ok_and(|entry| !entry.is_dir())
             || !home.run().join("link.json").is_file() && !home.bin().join("kuvo-start").is_file()
         {
@@ -190,7 +194,7 @@ fn upgrade(source: &Path, identity: &OsStr, hold: bool) -> Result<Outcome, Box<d
         if home.run().join("update-trial").exists() {
             return Err(installation_busy().into());
         }
-        // Every released version this takes (0.7.2, beta.1): its own workers, by its records.
+        // Every released version this takes (`RELEASED_MACHINE_VERSIONS`): its own workers, by its records.
         #[cfg(target_os = "linux")]
         let workers = Some(legacy::Workers::inspect(&home)?);
         #[cfg(not(target_os = "linux"))]

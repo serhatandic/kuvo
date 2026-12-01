@@ -147,6 +147,15 @@ impl QueueView {
         false
     }
 
+    /// Where item `id`'s priority mark is drawn, for a shot to rest the pointer on it.
+    #[cfg(feature = "shots")]
+    pub fn priority_mark_for_shot(&self, id: &str) -> Option<gpui::Point<gpui::Pixels>> {
+        let ix = self.rows.iter().position(|row| matches!(row, Row::Item { item, depth: 0, .. } if item.id == id))?;
+        let bounds = self.list.bounds_for_item(ix)?;
+        // (Its row starts past the list's side padding, and its mark past the row's lead.)
+        Some(gpui::point(bounds.left() + space::S6 + LEAD + px(MARK / 2.), bounds.bottom() - px(ROW / 2.)))
+    }
+
     fn row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let Some(row) = self.rows.get(ix).cloned() else { return div().into_any_element() };
@@ -240,13 +249,24 @@ impl QueueView {
             div().flex().flex_none().items_center().justify_center().size(px(16.)).child(spinner(SharedString::from(format!("item-busy-{id}")), IconSize::Nav, c.text_muted)).into_any_element()
         } else {
             let selector = format!("item-{id}-status-{}", item.status);
-            div().debug_selector(move || selector).flex_none().child(status_mark(&item.status, cx)).into_any_element()
+            // (Its status in the box's words on hover: the mark alone says it by shape.)
+            let named = self.status_name(&item.status).unwrap_or_else(|| item.status.clone());
+            div().id(SharedString::from(format!("{selector}-mark"))).debug_selector(move || selector).flex_none()
+                .tooltip(move |_, cx| Tooltip::new(named.clone()).build(cx))
+                .child(status_mark(&item.status, cx)).into_any_element()
         };
         // Its priority, where one was set (Normal is no mark), in a place of its own.
         // (None set: three faint dashes, so the first column is never empty.)
         let set = !item.priority.is_empty() && item.priority != NORMAL;
         let priority_selector = format!("item-{id}-priority-{}", if set { item.priority.as_str() } else { "none" });
-        let priority = div().debug_selector(move || priority_selector).flex_none().w(px(MARK)).h(px(MARK)).flex().items_center().justify_center()
+        // (Its priority in words on hover: "Priority: Urgent", "No priority".)
+        let priority_words = if item.priority.is_empty() {
+            "No priority".to_owned()
+        } else {
+            format!("Priority: {}", self.priority_name(&item.priority).unwrap_or_else(|| item.priority.clone()))
+        };
+        let priority = div().id(SharedString::from(format!("{priority_selector}-mark"))).debug_selector(move || priority_selector).flex_none().w(px(MARK)).h(px(MARK)).flex().items_center().justify_center()
+            .tooltip(move |_, cx| Tooltip::new(priority_words.clone()).build(cx))
             .child(if set { priority_mark(&item.priority, cx) } else { no_priority_mark(cx) });
         // Its labels, as the box's view names them: the first ones, then how many more.
         let labels: Vec<_> = item.labels.iter().filter_map(|label| self.label(label).cloned()).collect();
@@ -270,7 +290,10 @@ impl QueueView {
         let who = item.assignee.as_ref().map(|assignee| {
             let look = assignee.look.clone().or_else(|| self.queue().and_then(|said| said.assignees.iter().find(|each| each.kind == assignee.kind && each.id == assignee.id)).and_then(|each| each.look.clone()));
             let selector = format!("item-{id}-assignee");
-            div().debug_selector(move || selector).child(who_mark(look.as_ref(), &assignee.id, &assignee.name, px(18.), cx))
+            let words = format!("For {}", assignee.name);
+            div().id(SharedString::from(selector.clone())).debug_selector(move || selector)
+                .tooltip(move |_, cx| Tooltip::new(words.clone()).build(cx))
+                .child(who_mark(look.as_ref(), &assignee.id, &assignee.name, px(18.), cx))
         });
         let due = item.due.as_ref().map(|due| {
             let selector = format!("item-{id}-due");
@@ -409,7 +432,7 @@ impl QueueView {
             return None;
         }
         let id = format!("item-{}-more", item.id);
-        let trigger = icon_trigger(&id, IconName::More, cx);
+        let trigger = icon_trigger(&id, IconName::More, cx).tooltip(|_, cx| Tooltip::new("Item actions").build(cx));
         Some(menu_of(SharedString::from(format!("{id}-popover")), trigger, entries, this, 220.).into_any_element())
     }
 
@@ -664,7 +687,7 @@ impl QueueView {
                     entries.push(MenuItemSpec::Entry { label, icon: None, checked: on.is_some(), danger: false, act: on.map_or(Act::AddFilter(filter), Act::RemoveFilter) });
                 }
             }
-            menu_of("queue-filter-popover".into(), icon_trigger("queue-filter", IconName::Sliders, cx), entries, this.clone(), 240.)
+            menu_of("queue-filter-popover".into(), icon_trigger("queue-filter", IconName::Sliders, cx).tooltip(|_, cx| Tooltip::new("Filter").build(cx)), entries, this.clone(), 240.)
         });
         // Labels are the box's to keep: made here, and the one shown changed or removed.
         let mut more = vec![MenuItemSpec::Entry { label: "New Label…".into(), icon: Some(IconName::Plus), checked: false, danger: false, act: Act::NewLabel }];
@@ -675,7 +698,7 @@ impl QueueView {
             more.push(MenuItemSpec::Entry { label: format!("Edit {}…", label.name), icon: Some(IconName::Pencil), checked: false, danger: false, act: Act::EditLabel(id.clone()) });
             more.push(MenuItemSpec::Entry { label: format!("Remove {}…", label.name), icon: Some(IconName::Trash), checked: false, danger: true, act: Act::RemoveLabel(id.clone()) });
         }
-        let more = menu_of("queue-more-popover".into(), icon_trigger("queue-more", IconName::More, cx), more, this, 240.);
+        let more = menu_of("queue-more-popover".into(), icon_trigger("queue-more", IconName::More, cx).tooltip(|_, cx| Tooltip::new("More actions").build(cx)), more, this, 240.);
         let chips = (!self.filters.is_empty()).then(|| {
             let chips: Vec<AnyElement> = self
                 .filters
@@ -708,6 +731,19 @@ impl QueueView {
             Shown::List(scope) => self.scope_name(scope),
             Shown::Item(_) => String::new(),
         };
+        // How many it shows, of how many in all: the box's counts of the view (as narrowed) and of
+        // the whole queue, each status's summed ("48 items"; "12 of 48" where it's narrowed).
+        let sum = |said: &kuvo_box::work_queue::QueueSaid| said.counts.statuses.values().sum::<usize>();
+        let all = self.queue().map(sum);
+        let shown = match &self.shown {
+            Shown::List(Scope::Status(id)) => self.view().map(|view| view.counts.statuses.get(id).copied().unwrap_or(0)),
+            _ => self.view().map(sum),
+        };
+        let total = all.zip(shown).map(|(all, shown)| match (shown == all, all) {
+            (true, 1) => "1 item".to_owned(),
+            (true, _) => format!("{all} items"),
+            (false, _) => format!("{shown} of {all}"),
+        });
         div()
             .w_full()
             .debug_selector(|| "queue-head".into())
@@ -722,7 +758,12 @@ impl QueueView {
                     .items_center()
                     .border_b_1()
                     .border_color(c.border)
-                    .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
+                    .child(div().flex_1().min_w_0().flex().items_center().gap(space::S2)
+                        .child(div().min_w_0().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
+                        .children(total.map(|total| {
+                            let selector = format!("queue-total-{total}");
+                            div().debug_selector(move || selector).flex_none().text_ui(TypeSize::Small).text_color(c.text_faint).child(total)
+                        })))
                     .when(self.queue().is_some(), |d| {
                         d.child(div().debug_selector(|| "queue-new".into()).child(Button::new("queue-new", "New item").icon(IconName::Plus).ghost().size(ButtonSize::Small).tooltip("New Item").disabled(self.client.gate().is_held()).on_click(cx.listener(|this, _, _, cx| this.act(Act::New, cx)))))
                     }),

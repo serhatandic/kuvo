@@ -210,18 +210,24 @@ start_helper() {
   [ -z "${KUVO_TEST_UNINSTALL_TOOLS-}" ] || ctl="$KUVO_TEST_UNINSTALL_TOOLS/launchctl"
   "$ctl" kickstart "$domain/$label" || "$ctl" bootstrap "$domain" "$HOME/Library/LaunchAgents/$label.plist"
 }
-# How its engine starts (`run/launch.env`), noted once. A machine's is noted by the start that
+# How a TypeScript engine starts (`run/launch.env`), noted once. A machine's is noted by the start that
 # sets it up (the session's PATH, shell and language); nothing sets a Mac's own box up so, so
 # its keeper notes the same from what its helper gives it. Without it, no engine would start.
 launch_noted() {
-  if [ -f "$R/launch.env" ] || ! own_mac; then return 0; fi
+  if rust_release || [ -f "$R/launch.env" ] || ! own_mac; then return 0; fi
   # (Each writer's own file, whole, renamed into place: a keeper and a restart at once never mix.)
   (umask 077; { env | grep -E '^(PATH|SHELL|LANG|LC_[A-Z_]+)='; printf '%s\n' 'OPENCODE_CLIENT=desktop'; } >"$R/launch.env.$$" && mv -f "$R/launch.env.$$" "$R/launch.env") || rm -f "$R/launch.env.$$"
 }
 # What it runs gets the box's own folders, as the engine does, and how Kuvo Code last
 # started it (in a subshell).
 environment() {
-  if [ -f "$R/launch.env" ]; then while IFS= read -r line; do [ -n "$line" ] && export "$line"; done <"$R/launch.env"; fi
+  # Rust owns its worker environment. The old launch file contains the beta's
+  # generated engine settings (possibly for an engine that no longer exists).
+  # Leave it on disk for pre-0.8 migration and a TypeScript reader, not as an
+  # environment source for Rust.
+  if ! rust_release && [ -f "$R/launch.env" ]; then
+    while IFS= read -r line; do [ -n "$line" ] && export "$line"; done <"$R/launch.env"
+  fi
   unset KUVO_SETTINGS
   K="$HOME/.kuvo-code"
 mkdir -p "$K" && chmod 700 "$K"

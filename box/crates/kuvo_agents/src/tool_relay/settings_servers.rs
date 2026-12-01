@@ -5,12 +5,12 @@
 //! among them (each agent is given those anyway), nor those turned off, nor a
 //! marketplace app the folder's scope leaves out.
 
+use super::sign_ins::integration_id;
 use super::{ComputerServer, ComputerServers, Launch, ServerHost, ServerKind, places::TOOL_SERVER_NAME};
 use crate::permissions::{settings_object, turn::project_layers};
 use futures_util::{FutureExt, future::BoxFuture};
 use http::Method;
 use serde_json::{Map, Value, json};
-use sha1::{Digest, Sha1};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -35,6 +35,8 @@ pub struct SettingsServers {
     home: PathBuf,
     engine: Arc<dyn EngineApi>,
     read: Mutex<HashMap<PathBuf, (Instant, ComputerServers)>>,
+    /// The servers each folder signs in to through OpenCode: their sign-ins' names, by server.
+    signing: Mutex<HashMap<PathBuf, HashMap<String, String>>>,
     sandbox: Option<Sandbox>,
 }
 
@@ -46,7 +48,7 @@ const WAIT: Duration = Duration::from_secs(10);
 impl SettingsServers {
     /// `home`: the box's. `sandbox` runs a command's server in the box's sandbox while it's on.
     pub fn new(home: PathBuf, engine: Arc<dyn EngineApi>, sandbox: Option<Sandbox>) -> Self {
-        Self { home, engine, read: Mutex::default(), sandbox }
+        Self { home, engine, read: Mutex::default(), signing: Mutex::default(), sandbox }
     }
 
     async fn read(&self, directory: &Path) -> Result<ComputerServers, String> {
@@ -67,12 +69,14 @@ impl SettingsServers {
     /// settings give one of their own. One that ran out is renewed first,
     /// which starts OpenCode (a sign-in).
     async fn sign_in(&self, servers: Vec<&mut ComputerServer>, directory: &Path) {
+        let mut signing = HashMap::new();
         for server in servers {
             let ServerKind::Remote { url, headers, expires: until } = &mut server.kind else { continue };
             if headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("authorization")) {
                 continue;
             }
             let integration = integration_id(&server.name, url);
+            signing.insert(server.name.clone(), integration.clone());
             let mut value = self.access(&integration).await;
             let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as f64;
             if value.as_ref().is_some_and(|(_, expires)| *expires > 0.0 && *expires < now + 60_000.0) {
@@ -87,33 +91,14 @@ impl SettingsServers {
                 *until = Some(UNIX_EPOCH + Duration::from_millis(expires as u64));
             }
         }
+        self.signing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(directory.to_owned(), signing);
     }
 
     /// The access token of an integration's active sign-in and when it runs
     /// out (ms), from OpenCode's database, read only.
     async fn access(&self, integration: &str) -> Option<(String, f64)> {
-        let database = std::env::var_os("KUVO_ENGINE_DATA")
-            .filter(|value| !value.is_empty())
-            .map_or_else(|| self.home.join("data/opencode"), PathBuf::from)
-            .join("opencode.db");
-        let integration = integration.to_owned();
-        let value = tokio::task::spawn_blocking(move || -> Option<String> {
-            if !database.is_file() {
-                return None;
-            }
-            let connection = kuvo_store::sqlite::open_index(&database, Duration::from_secs(2)).ok()?;
-            connection
-                .query_row(
-                    "SELECT value FROM credential WHERE integration_id = ?1 AND active = 1 ORDER BY time_updated DESC LIMIT 1",
-                    [&integration],
-                    |row| row.get(0),
-                )
-                .ok()
-        })
-        .await
-        .ok()??;
-        let value: Value = serde_json::from_str(&value).ok()?;
-        (value["type"] == "oauth").then_some(())?;
+        let (home, integration) = (self.home.clone(), integration.to_owned());
+        let (value, _) = tokio::task::spawn_blocking(move || super::sign_ins::active(&home, &integration)).await.ok()??;
         Some((value["access"].as_str()?.to_owned(), value["expires"].as_f64().unwrap_or(0.0)))
     }
 }
@@ -145,9 +130,16 @@ impl ServerHost for SettingsServers {
 
     /// For the conversation's folder and OpenCode's own: it renews your
     /// sign-in if it can, or finds it can't (and Settings › Integrations
-    /// says it needs signing in again).
+    /// says it needs signing in again). One you sign in to through OpenCode
+    /// is kept as having turned its sign-in down, so Your Servers offers a
+    /// Sign In for it unless it's renewed.
     fn reconnect<'a>(&'a self, directory: &'a Path, name: &'a str) -> BoxFuture<'a, ()> {
         async move {
+            let integration = self.signing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(directory).and_then(|named| named.get(name)).cloned();
+            if let Some(integration) = integration {
+                let home = self.home.clone();
+                let _ = tokio::task::spawn_blocking(move || super::sign_ins::mark_turned_down(&home, &integration)).await;
+            }
             let connect = format!("/api/experimental/mcp/{}/connect", encode(name));
             let wait = Duration::from_secs(30);
             for path in [located(&connect, directory), connect] {
@@ -179,7 +171,7 @@ fn layers(home: &Path, folder: &Path) -> Result<Vec<Value>, String> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(format!("{}: {error}", file.display())),
         };
-        let text = substitute(&text, file.parent().unwrap_or(folder));
+        let text = substitute(&text, file.parent().unwrap_or(folder))?;
         let settings = settings_object(text.as_bytes()).map_err(|error| format!("{}: {error}", file.display()))?;
         layers.push(settings["mcp"]["servers"].clone());
     }
@@ -189,7 +181,7 @@ fn layers(home: &Path, folder: &Path) -> Result<Vec<Value>, String> {
 /// OpenCode's variables in its settings: `{env:NAME}` (empty when unset) and
 /// `{file:path}` (relative to the file's folder; not on a `//` line), as JSON
 /// string contents.
-fn substitute(text: &str, folder: &Path) -> String {
+fn substitute(text: &str, folder: &Path) -> Result<String, String> {
     let quoted = |value: &str| json!(value).to_string().trim_matches('"').to_owned();
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -208,18 +200,14 @@ fn substitute(text: &str, folder: &Path) -> String {
                 Some(rest) => std::env::home_dir().unwrap_or_default().join(rest),
                 None => folder.join(path),
             };
-            out.push_str(&quoted(std::fs::read_to_string(path).unwrap_or_default().trim()));
+            let contents = std::fs::read_to_string(&path)
+                .map_err(|error| format!("Couldn't read a settings file reference {}: {error}", path.display()))?;
+            out.push_str(&quoted(contents.trim()));
         }
         rest = &rest[at + length + 1..];
     }
     out.push_str(rest);
-    out
-}
-
-/// OpenCode's name for a URL server's sign-in.
-fn integration_id(name: &str, url: &str) -> String {
-    let digest = Sha1::new().chain_update(name).chain_update([0]).chain_update(url).finalize();
-    format!("mcp_{}", &hex::encode(digest)[..16])
+    Ok(out)
 }
 
 /// The servers in the settings, in the order they're read, a later one's in

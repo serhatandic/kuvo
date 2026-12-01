@@ -896,3 +896,108 @@ async fn a_conversation_written_here_is_listed_at_once() {
         assert_eq!(titles(store.headers().await.unwrap())[1], json!(title));
     }
 }
+
+#[tokio::test]
+async fn an_unreadable_agent_record_cannot_be_replaced_by_a_new_native_id() {
+    use kuvo_agents::session_store::SessionStore;
+    use serde_json::json;
+
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("ses_corrupt");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(
+        folder.join("session.json"),
+        json!({"id":"ses_corrupt","location":{"directory":temp.path()}}).to_string(),
+    )
+    .unwrap();
+    let store = SessionStore::new(temp.path().to_owned());
+    let file = folder.join("agent.json");
+    let unreadable: &[&[u8]] = &[
+        br#"{"threads":{"codex-cli":{"state":{"codexThread":"thr_old"}}}"#,
+        br#"{"threads":[]}"#,
+        br#"{"threads":{"codex-cli":"bad slot"}}"#,
+        br#"{"threads":{"codex-cli":{"state":["bad state"]}}}"#,
+        br#"{"inbox":{}}"#,
+        br#"{"inbox":[{}]}"#,
+        br#"{"inboxHeld":[123]}"#,
+        br#"{"kuvoInstructions":[]}"#,
+    ];
+    let state = json!({"codexThread":"thr_new"})
+        .as_object()
+        .unwrap()
+        .clone();
+    for &unreadable in unreadable {
+        std::fs::write(&file, unreadable).unwrap();
+        let error = store
+            .save_state("ses_corrupt", "codex-cli", state.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("agent.json"));
+        assert_eq!(std::fs::read(&file).unwrap(), unreadable);
+        assert!(store.context("ses_corrupt", "codex-cli").await.is_err());
+        assert!(
+            store
+                .hold_line("ses_corrupt", vec!["msg_queued".into()], true)
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), unreadable);
+    }
+
+    // Restoring the file lets the same save succeed without losing the inbox.
+    std::fs::write(&file, br#"{"inbox":[],"codexThread":"thr_old"}"#).unwrap();
+    assert!(
+        store
+            .save_state("ses_corrupt", "codex-cli", state)
+            .await
+            .unwrap()
+    );
+    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(kept["inbox"], json!([]));
+    assert_eq!(
+        kept["threads"]["codex-cli"]["state"]["codexThread"],
+        "thr_new"
+    );
+}
+
+// Marking a group answer as posted in its bot's own conversation leaves a row whose metadata it
+// can't read as it is: the mark is refused, never written over what was there.
+#[tokio::test]
+async fn a_posted_mark_refuses_a_row_whose_metadata_it_cannot_read() {
+    use kuvo_agents::session_store::SessionStore;
+    use serde_json::json;
+
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("ses_marked");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(
+        folder.join("session.json"),
+        json!({"id":"ses_marked","location":{"directory":temp.path()}}).to_string(),
+    )
+    .unwrap();
+    let rows = [
+        json!({"id":"msg_text","type":"assistant","metadata":"kept as text"}),
+        json!({"id":"msg_list","type":"assistant","metadata":{"kuvo":["kept"]}}),
+        json!({"id":"msg_fine","type":"assistant","metadata":{"kuvo":{"news":1}}}),
+    ];
+    saved_rows(&folder, rows.clone());
+    let store = SessionStore::new(temp.path().to_owned());
+    let mark = json!({"group":"grp_team","title":"Team"});
+    for (position, id) in [(0, "msg_text"), (1, "msg_list")] {
+        let error = store
+            .mark_row("ses_marked", id, "posted", mark.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(saved_row(&folder, position), rows[position as usize]);
+    }
+    store
+        .mark_row("ses_marked", "msg_fine", "posted", mark.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        saved_row(&folder, 2)["metadata"]["kuvo"],
+        json!({"news":1,"posted":mark})
+    );
+}

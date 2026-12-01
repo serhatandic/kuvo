@@ -513,6 +513,20 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-edit-long-personality", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bot-edit-personality-picker", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bot-edit-all-options", width: 1280., height: 1320., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
+    // Delete Bot hovered, its fill the card's shape (#5327); the title bar in a wide window, back
+    // and forward at the sidebar side's end (#5315); a priority mark's tooltip and the queue's
+    // total (#5174, #5173); a long Chats list, open and folded (#5170).
+    Screen { slug: "bot-delete-row-hover", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
+    Screen { slug: "titlebar-wide", width: 1920., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "titlebar-wide-folded", width: 1920., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sidebar_folded) },
+    Screen { slug: "queue-priority-tooltip", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_all) },
+    Screen { slug: "sidebar-chats-long", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "sidebar-chats-folded", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chats_folded) },
+    // The old message cards, as main draws them now: a session's question (#5306), a send to a
+    // session with dots in its name (#988), and a send the box refused (#5050).
+    Screen { slug: "old-cards-lines", width: 1280., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(message_lines_asking) },
+    // Docs deleted from its page: the bot below it picked (#5335).
+    Screen { slug: "bot-deleted-next-picked", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_deleted) },
     Screen { slug: "bot-page", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bot-move-row", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bot-move-menu", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_menu) },
@@ -702,6 +716,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "market-servers-add-grown", width: 900., height: 700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_add) },
     Screen { slug: "market-servers-add-error", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_add_error) },
     Screen { slug: "market-servers-signing-in", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_signing_in) },
+    Screen { slug: "market-servers-sign-in-failed", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_list) },
     // Settings › Vault (`kuvo/settings/vault`), a machine's, as your other devices read it: what
     // agents wait for, its items, Pause and activity; an item's Edit and Who Can Use It sheets; Add
     // Item typed into; and the vault locked after a restart.
@@ -949,6 +964,20 @@ fn bots_folded(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
 /// A session with the sidebar folded.
 fn sidebar_folded(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.toggle_sidebar(window, cx);
+}
+
+/// Docs's page, Delete Bot asked and confirmed.
+fn bot_deleted(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "bot:bot_docs", window, cx);
+    bots_page(workspace, cx).update(cx, |page, cx| {
+        page.act(BotAct::Delete, cx);
+        page.save_editor(cx);
+    });
+}
+
+/// Chats folded under their header.
+fn chats_folded(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.toggle_project(kuvo::sidebar::CHATS, cx);
 }
 
 fn bots(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -1234,7 +1263,7 @@ fn queue(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Worksp
 }
 
 /// The Work Queue's page view.
-fn queue_page(workspace: &Workspace, cx: &Context<Workspace>) -> gpui::Entity<QueueView> {
+fn queue_page(workspace: &Workspace, cx: &gpui::App) -> gpui::Entity<QueueView> {
     workspace.area_view(Area::Queue).and_then(|view| view.read(cx).queue_page().cloned()).expect("the Work Queue")
 }
 fn queue_all(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -2895,6 +2924,30 @@ fn message_lines_opened(workspace: &mut Workspace, window: &mut Window, cx: &mut
     }
 }
 
+/// A bot's own conversation with the cases of #5306, #988 and #5050: a session's question, as
+/// the box words its news; a send to "Rust box 7.1: …", named by the box's "Sent to …" line; and
+/// a send the box refused for its missing text.
+fn stage_old_cards(stand_in: &StandIn) {
+    use serde_json::json;
+    stand_in.set_facts("ses_dark", |facts| facts["title"] = json!("Kuvo Foreman"));
+    let t = |minutes: f64| NOW - minutes * 60_000.0;
+    let add = |row: serde_json::Value| stand_in.add_message("ses_dark", row);
+    add(json!({ "type": "user", "id": "oc_ask", "time": { "created": t(30.0) },
+        "text": "[Session asks] \"Rust box 7.1: updates, install\" in api (address ses_limits) asks (ask codex-question-call_9): Run the migration on staging now? (pick one)\n- Now\n- Wait for the user\nAnswer with answer_ask (answer: a choice's label, or your own words), or tell the user in a line and carry on.",
+        "metadata": { "kuvo": { "note": { "from": "Its sessions", "line": "“Rust box 7.1: updates, install” asks something" },
+            "news": [{ "session": "ses_limits", "title": "Rust box 7.1: updates, install", "status": "asks", "said": "Run the migration on staging now?\n- Now\n- Wait for the user" }] } } }));
+    add(json!({ "type": "assistant", "id": "oc_out", "time": { "created": t(20.0), "completed": t(19.0) }, "agent": "build", "finish": "stop", "content": [
+        { "type": "tool", "id": "oc_sent", "name": "kuvo-browser_send_message", "title": "Sent a message", "doing": "Sending a message", "state": { "status": "completed",
+            "input": { "to": "ses_limits", "text": "Wait for the user: they run migrations themselves." },
+            "content": [{ "type": "text", "text": "Sent to Rust box 7.1: updates, install. Its answer, if it writes one, comes to you as a message." }] } },
+        { "type": "tool", "id": "oc_refused", "name": "kuvo-browser_send_message", "title": "Sent a message", "doing": "Sending a message", "state": { "status": "error",
+            "input": { "to": "ses_signup", "message": "Is the sign-up fix merged?" },
+            "error": "Say what to write (text)." } },
+        { "type": "text", "text": "Told the rate limits session to wait." }
+    ] }));
+    add(json!({ "type": "idle", "id": "oc_i", "time": { "created": t(19.0) }, "outcome": "succeeded" }));
+}
+
 /// A bot's own conversation for `message-lines`: every kind of message to or from another
 /// session, bot or group chat, beside your message and its replies to you.
 fn stage_message_lines(stand_in: &StandIn) {
@@ -3374,6 +3427,12 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "thinking-replies" {
                 thinking_replies(&stand_in);
             }
+            if screen.slug.starts_with("sidebar-chats-") {
+                use kuvo_box::transport::{Request, Transport as _};
+                for _ in 0..10 {
+                    stand_in.send(&Request::post("kuvo/sessions", serde_json::json!({}))).expect("a chat");
+                }
+            }
             if screen.slug == "group-busy" {
                 stand_in.group_busy("grp_launch", "bot_docs", false);
             }
@@ -3508,6 +3567,9 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug.starts_with("market-servers") {
                 stand_in.show_mcp();
+            }
+            if screen.slug == "market-servers-sign-in-failed" {
+                stand_in.with_mcp(|settings| settings.mcp_sign_in_failed("linear", "The sign-in was turned down on its page. Try again to sign in."));
             }
             if screen.slug == "settings1130-custom-auto" {
                 stand_in.add_settings_section(kuvo::stand_in::settings::custom_auto::section(), kuvo::stand_in::settings::custom_auto::page());
@@ -4273,6 +4335,9 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "agent-messages" {
                 stage_agent_messages(&stand_in);
             }
+            if screen.slug == "old-cards-lines" {
+                stage_old_cards(&stand_in);
+            }
             if screen.slug.starts_with("message-lines") {
                 stage_message_lines(&stand_in);
             }
@@ -4463,6 +4528,23 @@ fn main() -> anyhow::Result<()> {
                 cx.update_window(any, |_, window, cx| mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent {
                     position: gpui::point(px(150.), px(PROJECTS_Y)), pressed_button: None, modifiers: Modifiers::default(),
                 })))?;
+                cx.run_until_parked();
+            }
+            // The pointer resting on a row or mark, where the batch's screens say.
+            if matches!(screen.slug, "bot-delete-row-hover" | "queue-priority-tooltip") {
+                use gpui::{Modifiers, MouseMoveEvent, PlatformInput};
+                cx.update_window(any, |root, window, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    let position = if screen.slug == "bot-delete-row-hover" {
+                        bots_page(workspace.read(cx), cx).read(cx).delete_row_center().expect("Delete Bot is visible")
+                    } else {
+                        queue_page(workspace.read(cx), cx).read(cx).priority_mark_for_shot("wqi_232").expect("an urgent item")
+                    };
+                    mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }));
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
+                cx.advance_clock(std::time::Duration::from_millis(550));
                 cx.run_until_parked();
             }
             if screen.slug == "bot-wake-badge-hover" {

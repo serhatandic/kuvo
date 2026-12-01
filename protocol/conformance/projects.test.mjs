@@ -164,3 +164,36 @@ test("projects sessions' starts added for folders now gone are taken off once; t
   record = await here.start().ready();
   assert.ok((await kept(record)).some(each => each.directory === late.directory), "the tidy ran once");
 });
+
+test("an unreadable project list is kept until it is restored", { skip }, async t => {
+  const { here, beside, projects } = await computer(t, "damaged-projects");
+  const folder = path.join(beside, "mine");
+  const record = await here.start().ready();
+  const file = path.join(here.home, "box", "projects.json");
+  const route = "kuvo/projects?directory=" + encodeURIComponent(folder);
+  for (const damaged of ['{"version":1,"projects":[', '{"version":1,"projects":null}',
+    JSON.stringify({ version: 1, projects: [{ directory: folder }, { directory: "relative" }] })]) {
+    write(file, damaged);
+    const refused = await request(record, "PUT", route, { name: "Renamed" }, desktop);
+    assert.equal(refused.status, 500, refused.text);
+    assert.match(refused.json.message, /cannot read .*projects.json; its bytes were kept/);
+    assert.equal(fs.readFileSync(file, "utf8"), damaged);
+    const removed = await request(record, "DELETE", route, {}, desktop);
+    assert.equal(removed.status, 500, removed.text);
+    const addedFolder = path.join(beside, "not-created");
+    const added = await request(record, "POST", "kuvo/projects/new", { name: "New", folder: addedFolder, git: false }, desktop);
+    assert.equal(added.status, 500, added.text);
+    assert.equal(fs.existsSync(addedFolder), false);
+    assert.equal(fs.readFileSync(file, "utf8"), damaged);
+  }
+  // A path which exists but cannot be read as a file is not an absent project list.
+  fs.unlinkSync(file);
+  fs.mkdirSync(file);
+  const unreadable = await request(record, "PUT", route, { name: "Renamed" }, desktop);
+  assert.equal(unreadable.status, 500, unreadable.text);
+  assert.equal(fs.statSync(file).isDirectory(), true);
+  fs.rmdirSync(file);
+  projects([{ directory: folder, folders: [] }]);
+  const restored = await request(record, "PUT", route, { name: "Renamed" }, desktop);
+  assert.deepEqual([restored.status, restored.json.project.name], [200, "Renamed"]);
+});

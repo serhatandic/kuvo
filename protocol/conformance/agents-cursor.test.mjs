@@ -617,3 +617,38 @@ test("a Cursor turn held on an absolute gate finishes once across a resident rep
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 });
+
+// Fault the save after the real adapter requested a native agent but before the first prompt.
+// Unix directory modes keep the native record readable but prevent publishing its replacement.
+test("Cursor does not send a prompt when its native conversation ID cannot be saved", {
+  timeout: 60000,
+  skip: typescript || process.platform === "win32" || process.getuid?.() === 0
+    ? "The Rust adapter's Unix read-only-folder fault requires an unprivileged process." : false,
+}, async (t) => {
+  const cur = await scriptedCursor();
+  const id = "ses_save_failure";
+  const folder = path.join(cur.home, "agents/sessions", id);
+  cur.seed(id, { state: { cursorAskNoted: true } });
+  cur.go("hold-create");
+  t.after(async () => {
+    fs.chmodSync(folder, 0o700);
+    await cur.close();
+  });
+  await cur.start();
+
+  // Follow the user's turn so that assertions run after it has ended.
+  const { feedOf } = await import("./agent-feed.mjs");
+  const feed = await feedOf(cur.listener, id);
+  try {
+    await cur.prompt(id, "A native agent must be saved first.");
+    await until(() => cur.heard().some(e => e.op === "create"), "the adapter's native create");
+    fs.chmodSync(folder, 0o500);
+    cur.go("finish-create");
+    const ended = await feed.next(e => /^session\.execution\.(failed|interrupted|succeeded)$/.test(e.type), "the refused turn");
+    assert.deepEqual(cur.sent(), [], "Cursor ran a prompt without a saved conversation ID");
+    assert.equal(ended.type, "session.execution.failed");
+    assert.match(ended.data.error.message, /agent\.json/);
+  } finally {
+    feed.close();
+  }
+});

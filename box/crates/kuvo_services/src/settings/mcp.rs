@@ -1,6 +1,7 @@
 //! MCP server settings, using the existing config, catalog and program routes.
 use super::pages::{computer_title, said};
 use super::*;
+use kuvo_agents::tool_relay::sign_ins;
 use crate::integrations::{
     mcp_setup::{command_line, command_words, server_setups, web_address},
     upgrade::{integration_catalog, integrations_file_for},
@@ -116,16 +117,34 @@ pub async fn read(ctx: &Context) -> Value {
         })
         .collect::<Vec<_>>();
     entries.sort_by_key(|(a, _)| a.to_lowercase());
+    // Each server that signs in through OpenCode and turned its sign-in down since you last signed
+    // in (as the tools relay found, or as it was added): read off the page's thread.
+    let here = mcp_sign_in::from_app_here(ctx);
+    let flows = ctx.settings.mcp_sign_ins.now();
+    let signing = entries.iter().filter_map(|(name, entry)| Some(((*name).clone(), mcp_sign_in::signs_in(name, entry)?))).collect::<Vec<_>>();
+    let home = ctx.settings.home.clone();
+    let wanted = tokio::task::spawn_blocking(move || {
+        signing.into_iter().filter(|(_, integration)| sign_ins::wants_sign_in(&home, integration)).map(|(name, _)| name).collect::<std::collections::HashSet<_>>()
+    })
+    .await
+    .unwrap_or_default();
+    let mut sign_in = std::collections::HashSet::new();
     let items=entries.into_iter().map(|(name,entry)|{
         let on=entry["disabled"]!=true;
         let server=known.servers.as_ref().and_then(|s|s.iter().find(|s|s["name"]==name.as_str()));
         let status=server.and_then(|s|s["status"]["status"].as_str());
         let line=entry["url"].as_str().filter(|s|!s.is_empty()).map(str::to_owned).unwrap_or_else(||command(entry));
-        let mut item=json!({"id":format!("server-{name}"),"title":name,"kind":"switch","value":on,"can":true,"actions":[{"id":"edit","title":"Edit…","form":form(&known,Some(name),entry)},{"id":"remove","title":"Remove…","style":"destructive","confirm":{"title":format!("Remove {name}?"),"body":"The agent loses its tools.","button":"Remove"}}]});
+        let row=format!("server-{name}");
+        let flow=flows.iter().find(|flow|flow.row==row);
+        // It asks for a sign-in, as OpenCode says while it runs, else as it last turned one down.
+        let needs=mcp_sign_in::signs_in(name,entry).is_some()&&(matches!(status,Some("needs_auth"|"needs_client_registration"))||(status!=Some("connected")&&wanted.contains(name.as_str())));
+        if on&&needs&&flow.is_none(){sign_in.insert(row.clone());}
+        let mut item=json!({"id":row,"title":name,"kind":"switch","value":on,"can":true,"actions":[{"id":"edit","title":"Edit…","form":form(&known,Some(name),entry)},{"id":"remove","title":"Remove…","style":"destructive","confirm":{"title":format!("Remove {name}?"),"body":"The agent loses its tools.","button":"Remove"}}]});
         if !line.is_empty(){item["line"]=json!(line);}
-        let badge=if !on{Some(("Off","quiet"))}else if known.servers.is_none(){None}else{Some(match status{Some("connected")=>("Connected","good"),Some("pending")=>("Connecting…","busy"),Some("needs_auth"|"needs_client_registration")=>("Needs sign-in","warning"),Some("failed")=>("Couldn’t connect","failed"),Some("disabled")=>("Off","quiet"),_=>("Not started","quiet")})};
+        let badge=if !on{Some(("Off","quiet"))}else if needs&&!matches!(status,Some("connected"|"pending"|"failed")){Some(("Needs sign-in","warning"))}else if known.servers.is_none(){None}else{Some(match status{Some("connected")=>("Connected","good"),Some("pending")=>("Connecting…","busy"),Some("needs_auth"|"needs_client_registration")=>("Needs sign-in","warning"),Some("failed")=>("Couldn’t connect","failed"),Some("disabled")=>("Off","quiet"),_=>("Not started","quiet")})};
         if let Some((words,tone))=badge{item["badge"]=json!({"words":words,"tone":tone});}
         if on&&status==Some("failed")&&let Some(error)=server.and_then(|s|s["status"]["error"].as_str()).map(str::trim).filter(|s|!s.is_empty()){item["notice"]=json!({"words":error,"tone":"warning"});}
+        if let Some(flow)=flow{item["flow"]=mcp_sign_in::drawn(flow,here);}
         item
     }).collect::<Vec<_>>();
     let mut card = group(
@@ -139,6 +158,9 @@ pub async fn read(ctx: &Context) -> Value {
     for item in card["rows"][0]["items"].as_array_mut().into_iter().flatten() {
         if item["value"] == true && item["badge"]["tone"] == "failed" {
             item["actions"].as_array_mut().unwrap().insert(0, json!({"id":"try-again","title":"Try Again"}));
+        }
+        if item["id"].as_str().is_some_and(|row| sign_in.contains(row)) {
+            item["actions"].as_array_mut().unwrap().insert(0, json!({"id":"sign-in","title":"Sign In…"}));
         }
     }
     card["title"] = json!("Servers");
@@ -425,7 +447,32 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
         if !before.is_object() {
             return Err(stale(read(ctx).await));
         }
-        return write(ctx, vec!["mcp", "servers", name], Value::Null, before).await;
+        write(ctx, vec!["mcp", "servers", name], Value::Null, before).await?;
+        mcp_sign_in::cancel(ctx, id).await;
+        return Ok(());
+    }
+    if let Some(name) = name
+        && matches!(action, "sign-in" | "finish" | "cancel" | "dismiss")
+    {
+        if !before.is_object() {
+            return Err(stale(read(ctx).await));
+        }
+        return match action {
+            "sign-in" => {
+                let not_asked = || refused(StatusCode::CONFLICT, format!("{name} doesn't ask for a sign-in now."));
+                let integration = mcp_sign_in::signs_in(name, before).ok_or_else(not_asked)?;
+                match mcp_sign_in::start(ctx, id, name, &integration, &known.where_).await {
+                    Ok(mcp_sign_in::Started::Yes) => Ok(()),
+                    Ok(mcp_sign_in::Started::NotAsked) => Err(not_asked()),
+                    Err((status, words)) => Err(refused(status, words)),
+                }
+            }
+            "finish" => mcp_sign_in::finish(ctx, id, str_of(&at["flow"]["id"]), str_of(&values["code"]).trim()).await,
+            _ => {
+                mcp_sign_in::cancel(ctx, id).await;
+                Ok(())
+            }
+        };
     }
     if action == "try-again" {
         let name = name.ok_or_else(no_action)?;
@@ -455,11 +502,20 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
         let Some(name) = name else {
             let id = checked.id.ok_or_else(no_action)?;
             // Added by someone else since the check: a name taken, not a stale page.
-            return write(ctx, vec!["mcp", "servers", &id], checked.entry, before).await.map_err(|e| {
+            write(ctx, vec!["mcp", "servers", &id], checked.entry.clone(), before).await.map_err(|e| {
                 if e.status() != StatusCode::CONFLICT { return e; }
                 let words = format!("There's a server called {id} already.");
                 Refusal::json(StatusCode::BAD_REQUEST, json!({"message":words,"fields":[{"id":"name","words":words,"tone":"warning"}]}))
-            });
+            })?;
+            // One that asks for a sign-in is signed in to at once: its page opens where it was added.
+            // (Added all the same: one that couldn't start says why under its row.)
+            if let Some(integration) = mcp_sign_in::signs_in(&id, &checked.entry) {
+                let row = format!("server-{id}");
+                if let Err((_, words)) = mcp_sign_in::start(ctx, &row, &id, &integration, &known.where_).await {
+                    mcp_sign_in::failed(&ctx.settings, &row, &id, &integration, &words);
+                }
+            }
+            return Ok(());
         };
         return write(ctx, vec!["mcp", "servers", name], checked.entry, before).await;
     }
