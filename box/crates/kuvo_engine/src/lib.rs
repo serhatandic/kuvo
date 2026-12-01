@@ -138,7 +138,7 @@ impl Engine {
         queue::edit::register(self, list.clone(), routes);
         send::register(self, list.clone(), routes);
         sessions::register(self, routes);
-        read::register(self, routes);
+        read::register(self, list.clone(), routes);
         start_session::register(self, list.clone(), routes);
         typed::register(self, list.clone(), routes);
         let delivery = delivery::register(self, list.clone(), routes);
