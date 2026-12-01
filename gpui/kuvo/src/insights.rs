@@ -563,7 +563,7 @@ impl InsightsView {
         let change = summary.change.clone().unwrap_or_default();
         let tint = change.cache_rate.map(|rate| (rate * 100.).round() as i64).and_then(|points| match points.signum() {
             1 => Some(c.success),
-            -1 => Some(c.warning),
+            -1 => Some(c.warning_text),
             _ => None,
         });
         let block = |id: &'static str, label: &'static str, value: String, delta: Option<String>, tint: Option<Hsla>| {
@@ -865,7 +865,7 @@ fn figures(measures: &Measures, text: TypeSize, strong: bool, c: &kuvo_ui::theme
     div().flex().flex_none().items_center().gap(space::S2).text_ui(text)
         .child(cell(76.).medium().text_color(if strong { c.text } else { c.text_muted }).child(cost(measures.cost)))
         .child(cell(68.).text_color(quiet).child(tokens(measures.tokens)))
-        .child(cell(52.).text_color(if measures.low_cache { c.warning } else { quiet }).child(cache(measures.cache_rate)))
+        .child(cell(52.).text_color(if measures.low_cache { c.warning_text } else { quiet }).child(cache(measures.cache_rate)))
 }
 
 fn row_icon(row: &Row, c: &kuvo_ui::theme::Colors) -> AnyElement {

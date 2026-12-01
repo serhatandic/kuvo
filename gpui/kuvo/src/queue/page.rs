@@ -493,7 +493,7 @@ impl QueueView {
             // One that opens a menu is a control: a card with an edge (a stronger one on a dark
             // sheet, where the quiet one is lost). One that can't be changed is a fact: no edge,
             // no fill, quieter words.
-            .when(enabled && in_sheet, |d| d.border_1().border_color(if open { c.border_strong } else { c.border }).bg(c.sunken))
+            .when(enabled && in_sheet, |d| d.border_1().border_color(if open { c.border_strong } else { c.border }).bg(c.element))
             .when(enabled, |d| d.text_color(if danger { c.danger } else if set { c.text } else { c.text_muted }))
             .when(!in_sheet, |d| d.px(space::S1))
             .when(!enabled, |d| {

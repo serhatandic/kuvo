@@ -762,6 +762,14 @@ pub fn level_color(level: Level, cx: &App) -> Hsla {
     }
 }
 
+/// The colour of a level's words ("12% left"): the level's own, with the amber for words.
+pub fn level_words_color(level: Level, cx: &App) -> Hsla {
+    match level {
+        Level::Near => cx.theme().colors.warning_text,
+        other => level_color(other, cx),
+    }
+}
+
 fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<String>, state: &CardState, cx: &mut Context<Rings>) -> AnyElement {
     let account = &shown.ring;
     let c = cx.theme().colors.clone();
@@ -944,7 +952,7 @@ fn account_card(account: &Account, now: f64, updating: Option<String>, cx: &App)
     let windows = account.windows.iter().map(|window| {
         // A window that started over, as the box says: not read since, not used (PROTOCOL.md).
         let over = window.expired;
-        let color = level_color(window.level, cx);
+        let (color, words) = (level_color(window.level, cx), level_words_color(window.level, cx));
         // (A level this app doesn't know is drawn as quietly as a calm one.)
         let calm = matches!(window.level, Level::Calm | Level::Unknown);
         let left = 1. - window.used.clamp(0., 1.);
@@ -962,7 +970,7 @@ fn account_card(account: &Account, now: f64, updating: Option<String>, cx: &App)
                     .gap(space::S1_5)
                     .text_ui(TypeSize::Small)
                     .child(div().min_w_0().truncate().text_color(c.text).child(window.title.clone()))
-                    .child(div().flex_none().text_color(if calm { c.text_muted } else { color }).when(!calm, |d| d.medium()).child(said)),
+                    .child(div().flex_none().text_color(if calm { c.text_muted } else { words }).when(!calm, |d| d.medium()).child(said)),
             )
             .child(
                 // (What's left, as the ring has it; one that reset since it was read, all of it.)
@@ -1038,7 +1046,7 @@ fn toned_words(words: &[CardWord], now: f64, muted: bool, cx: &App) -> gpui::Div
         let color = match word.tone.as_deref() {
             Some("faint") => c.text_faint,
             _ if muted => c.text_muted,
-            Some("warning") => c.warning,
+            Some("warning") => c.warning_text,
             Some("danger") => c.danger,
             Some("muted") => c.text_muted,
             _ => c.text,

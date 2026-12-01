@@ -1768,7 +1768,7 @@ impl ActivityCard {
             div()
                 .debug_selector(move || selector)
                 .text_ui(TypeSize::Caption)
-                .text_color(if near { c.warning } else { c.text_faint })
+                .text_color(if near { c.warning_text } else { c.text_faint })
                 .child(words)
         });
         // (A quiet title, as every section's, and how full it is at the right.)
@@ -1777,7 +1777,7 @@ impl ActivityCard {
             .children(figures);
         // (Where the box doesn't offer the point to pick, near it says so on a line of its own.)
         let note = context.and_then(|context| context.summarize_at).filter(|_| near && summarize.is_none()).map(|at| {
-            div().debug_selector(|| "activity-context-near".into()).text_ui(TypeSize::Caption).text_color(c.warning)
+            div().debug_selector(|| "activity-context-near".into()).text_ui(TypeSize::Caption).text_color(c.warning_text)
                 .child(format!("Summarizes at {}", short_tokens(at)))
         });
         let picker = summarize.map(|summarize| self.summarize_row(summarize, near, cx));
@@ -1815,7 +1815,7 @@ impl ActivityCard {
             .cursor_pointer()
             .when(open, |d| d.bg(c.hover))
             .hover(|d| d.bg(c.hover))
-            .text_color(if near { c.warning } else { c.text })
+            .text_color(if near { c.warning_text } else { c.text })
             .child(current)
             .child(Icon::new(IconName::ChevronDown).size(IconSize::XSmall).color(if near { c.warning } else { c.text_muted }));
         let label = summarize.label.clone();
@@ -1829,7 +1829,7 @@ impl ActivityCard {
             .items_center()
             .justify_between()
             .text_ui(TypeSize::Caption)
-            .text_color(if near { c.warning } else { c.text_muted })
+            .text_color(if near { c.warning_text } else { c.text_muted })
             .child(label)
             .child(menu)
             .into_any_element()
@@ -2378,7 +2378,7 @@ impl ActivityCard {
             .leading(avatar);
         if session.state == WorkState::Asking {
             let selector = format!("activity-session-asking-{id}");
-            row = row.trailing(div().debug_selector(move || selector).child(status_dot(c.warning_text)));
+            row = row.trailing(div().debug_selector(move || selector).child(status_dot(c.warning)));
         }
         if let Some((status, color)) = status {
             row = row.trailing(div().debug_selector(move || format!("activity-session-status-{status}")).text_ui(TypeSize::Caption).text_color(color).child(status));
