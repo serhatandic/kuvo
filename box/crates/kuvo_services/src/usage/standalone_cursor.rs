@@ -382,6 +382,8 @@ impl Readers {
                 who,
             ));
         }
+        // This is Cursor's own dashboard pool, not the Grok CLI's billing
+        // reading. The latter belongs to the separate Grok account.
         let bot = self
             .cursor_optional(&mut state, "GetSandUsageStatus", &access, at)
             .await?;

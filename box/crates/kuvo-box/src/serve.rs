@@ -428,6 +428,7 @@ pub async fn run(
             memory: memory.clone(),
             owners: owners.clone(),
         },
+        limits.clone(),
     )
     .await?;
     engine.attach_session_writes(work_queue.session_write_forward());
