@@ -143,7 +143,7 @@ struct SentAgents {
 enum Change {
     Update(Arc<UpdatePublication>),
     Versions(LocalVersions, oneshot::Sender<()>),
-    Local(Arc<Local>),
+    Local(Arc<Local>, oneshot::Sender<()>),
     Notices(Arc<History>),
     Archives(Arc<Archives>),
     Dispatch(kuvo_server::Dispatcher),
@@ -434,8 +434,17 @@ impl ResidentPeers {
         let _ = self.changes.send(Change::SetupRosters(rosters)).await;
     }
 
+    /// This computer's own lists, taken in: back once its readers' view has them.
     pub async fn local(&self, local: Local) {
-        let _ = self.changes.send(Change::Local(Arc::new(local))).await;
+        let (done, taken) = oneshot::channel();
+        if self
+            .changes
+            .send(Change::Local(Arc::new(local), done))
+            .await
+            .is_ok()
+        {
+            let _ = taken.await;
+        }
     }
 
     pub async fn archives(&self, copy: Archives) {
@@ -604,7 +613,7 @@ impl Resident {
                         let _ = done.send(());
                         continue;
                     }
-                    Some(Change::Local(mut local)) => {
+                    Some(Change::Local(mut local, done)) => {
                         let incoming = Arc::make_mut(&mut local);
                         incoming.ownership.frozen.clone_from(&self.view.local.ownership.frozen);
                         incoming.ownership.journal.clone_from(&self.view.local.ownership.journal);
@@ -613,6 +622,11 @@ impl Resident {
                         if let Some(publisher) = &mut publisher {
                             publisher.request(self.view.clone(), clock(), Refresh::None);
                         }
+                        // (Readers have it before the sender hears it's taken: what's read from
+                        // the view next, this computer's bots' states among it, is read from it.)
+                        publish.send_replace(Arc::new(self.view.clone()));
+                        let _ = done.send(());
+                        continue;
                     }
                     Some(Change::Notices(notices)) => {
                         self.view.notices = notices;
