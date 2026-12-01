@@ -179,6 +179,54 @@ const keeperSource = fileURLToPath(new URL("../../box/src/keeper/kuvo-start", im
 const betaBin = "versions/0.8.0-beta.48-000000000048/bin";
 const rustBin = "versions/0.8.0-123456789abc/bin";
 
+test("the Rust keeper leaves a beta's launch environment behind on every start", { skip: process.platform === "win32" }, t => {
+  const root = scratch();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = isolatedEnv(root);
+  const home = path.join(env.HOME, ".kuvo-code");
+  const starter = path.join(home, rustBin, "kuvo-start");
+  write(starter, fs.readFileSync(keeperSource, "utf8").replaceAll("@ENGINE@", "2.2.6"), { mode: 0o700 });
+  write(path.join(home, rustBin, "..", "box.json"), '{"launch":"rust"}');
+  fs.symlinkSync(rustBin, path.join(home, "bin"));
+  write(path.join(home, "box", "kind"), "mac\n");
+  // A beta's saved launch includes its generated tool config, old engine path and settings.
+  // Keep this record for migration and older releases, but nothing from it belongs in Rust.
+  const legacy = path.join(home, "run", "launch.env");
+  const contents = 'OPENCODE_CONFIG_CONTENT={"mcp":{"servers":{"old":{}}}}\nKUVO_VERSION=2.2.5\nKUVO_TZ=Europe/London\nPATH=/usr/bin:/bin\n';
+  write(legacy, contents);
+  // The external program the real keeper launches observes the inherited environment.
+  write(path.join(home, rustBin, "kuvo-box"), '#!/bin/sh\nenv\n', { mode: 0o700 });
+  for (const verb of ["route-to", "serve", "serve"]) {
+    const ran = spawnSync("/bin/sh", [starter, verb], { env, cwd: home, encoding: "utf8" });
+    assert.equal(ran.status, 0, ran.stderr);
+    const started = verb === "serve" ? fs.readFileSync(path.join(home, "run", "serve.log"), "utf8") : ran.stdout;
+    assert.doesNotMatch(started, /^(OPENCODE_CONFIG_CONTENT|KUVO_VERSION|KUVO_TZ)=/m);
+    assert.ok(started.split("\n").includes(`PATH=${path.join(home, "bin")}:${env.PATH}`), "uses this start's PATH");
+    assert.equal(fs.readFileSync(legacy, "utf8"), contents, "the old launch stays available for migration and rollback");
+  }
+});
+
+test("the same keeper still gives the TypeScript reader its recorded launch environment", { skip: process.platform === "win32" }, t => {
+  const root = scratch();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = isolatedEnv(root);
+  const home = path.join(env.HOME, ".kuvo-code");
+  const starter = path.join(home, betaBin, "kuvo-start");
+  write(starter, fs.readFileSync(keeperSource, "utf8").replaceAll("@ENGINE@", "2.2.6"), { mode: 0o700 });
+  write(path.join(home, betaBin, "kuvo-link.js"), "// Kuvo folder layout 23 123456789abc\n// Kuvo resident serve v1\n");
+  write(path.join(home, betaBin, "..", "box.json"), '{"launch":"typescript"}');
+  write(path.join(home, "folder-version.json"), '{"version":23}\n');
+  write(path.join(home, "engine", "2.2.6", "opencode"), '#!/bin/sh\nenv\n', { mode: 0o700 });
+  fs.symlinkSync(betaBin, path.join(home, "bin"));
+  write(path.join(home, "box", "kind"), "mac\n");
+  write(path.join(home, "run", "launch.env"), "KUVO_TZ=Europe/London\nOPENCODE_CLIENT=desktop\n");
+  const ran = spawnSync("/bin/sh", [starter, "serve"], { env, cwd: home, encoding: "utf8" });
+  assert.equal(ran.status, 0, ran.stderr);
+  const started = fs.readFileSync(path.join(home, "run", "serve.log"), "utf8");
+  assert.match(started, /^KUVO_TZ=Europe\/London$/m);
+  assert.match(started, /^OPENCODE_CLIENT=desktop$/m);
+});
+
 /** A beta computer about to take the Rust release: its home, the staged pack, and the updater's mark. */
 function betaComputer(root, { setup = { managed: true, checkpointed: true } } = {}) {
   const env = isolatedEnv(root);

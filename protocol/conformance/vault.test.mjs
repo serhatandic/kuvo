@@ -10,7 +10,7 @@ import net from "node:net";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { boxBinary, isolatedEnv, launch, readJSON, request, scratch, typescriptRuntime, until, write } from "./adapter.mjs";
+import { boxBinary, helperFixtureKeeper, isolatedEnv, launch, readJSON, request, scratch, typescriptRuntime, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { sessionOf } from "./engine.mjs";
 
@@ -432,10 +432,10 @@ export BUN_BE_BUN=1 BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
 exec ${quote(typescriptRuntime())} --config=/dev/null --no-env-file ${quote(binary.file)} "$@"
 `, { mode: 0o700 });
   } else {
-    write(starter, fs.readFileSync(new URL("../../box/src/keeper/kuvo-start", import.meta.url)), { mode: 0o700 });
+    write(starter, helperFixtureKeeper(fs.readFileSync(new URL("../../box/src/keeper/kuvo-start", import.meta.url), "utf8")), { mode: 0o700 });
     fs.copyFileSync(binary.file, path.join(home, "bin/kuvo-box"));
     write(path.join(home, "box.json"), '{"launch":"rust"}\n');
-    write(path.join(home, "run/launch.env"), "KUVO_TEST_RELAY=ws://127.0.0.1:9\nKUVO_TEST_NO_PEERS=1\nKUVO_SANDBOX=off\n", { mode: 0o600 });
+    write(path.join(home, "run/helper-fixture.env"), "KUVO_TEST_RELAY=ws://127.0.0.1:9\nKUVO_TEST_NO_PEERS=1\nKUVO_SANDBOX=off\n", { mode: 0o600 });
     // The keeper's idle loop runs as shipped, with a stand-in for its power assertion.
     const tools = path.join(root, "tools");
     write(path.join(tools, "caffeinate"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
