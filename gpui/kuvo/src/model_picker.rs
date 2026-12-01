@@ -448,6 +448,9 @@ pub struct ModelPicker {
     on_pick: OnPick,
     reasoning: Option<Reasoning>,
     on_starred: Option<OnStarred>,
+    /// The side its conversation runs on, where its box doesn't say which models it can use
+    /// (`scoped`): only that side's are listed. (COMPAT: boxes before conversation-scoped offerings.)
+    side: Option<Side>,
     /// Standard | Fast shows, where the current model has a speed.
     speed: bool,
     /// The speed picked here for each provider since it opened (`None`: Standard), shown at once.
@@ -527,6 +530,7 @@ impl ModelPicker {
             on_pick,
             reasoning: None,
             on_starred: None,
+            side: None,
             speed: false,
             speeds: Default::default(),
             speed_sending: None,
@@ -595,10 +599,10 @@ impl ModelPicker {
     }
 
     /// Keep the last catalog visible while the host reads it again.
-    pub fn refresh_when_opened(self, before: Option<Offered>, scope: RefreshModels, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn refresh_when_opened(mut self, before: Option<Offered>, scope: RefreshModels, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let Some(client) = self.client.clone() else { return self };
         let wanted = self.current.clone();
-        let side = match &scope { RefreshModels::Offered { side, .. } => *side, RefreshModels::Defaults => None };
+        self.side = match &scope { RefreshModels::Offered { side, .. } => *side, RefreshModels::Defaults => None };
         let read = cx.background_executor().spawn(async move {
             match scope {
                 RefreshModels::Offered { folder, session, .. } => client.refresh_offered_models(wanted.as_ref(), folder.as_deref(), session.as_deref()),
@@ -611,6 +615,8 @@ impl ModelPicker {
         cx.spawn_in(window, async move |this, cx| {
             let Some(offered) = read.await else { return };
             this.update_in(cx, |this, window, cx| {
+                // (The side as it is now: its conversation's place may have been found meanwhile.)
+                let side = this.side;
                 let mut catalog = Catalog::new(&offered, |model| offered.scoped || side.is_none_or(|side| model.side == side));
                 catalog.unset = this.catalog.unset.clone();
                 this.replace_catalog(catalog, window, cx);
@@ -649,6 +655,28 @@ impl ModelPicker {
             return;
         }
         self.notice = notice;
+        cx.notify();
+    }
+
+    /// Its conversation found on another side than the one it opened for: that side's models, and
+    /// what's said under them, while it's open. (COMPAT: only a box before conversation-scoped
+    /// offerings lists another side's models.)
+    pub fn set_side(&mut self, side: Option<Side>, catalog: Catalog, note: Option<SharedString>, cx: &mut Context<Self>) {
+        self.side = side;
+        self.note = note;
+        if let Shown::Rail(at) = self.shown {
+            let rail = self.catalog.rails.get(at);
+            self.shown = Shown::Rail(rail.and_then(|rail| catalog.rails.iter().position(|entry| entry.id == rail.id)).unwrap_or(0));
+        }
+        self.height = list_rows(&catalog) as f32 * ROW + 8.;
+        self.catalog = Arc::new(catalog);
+        if self.query.trim().is_empty() {
+            self.show_list();
+        } else {
+            let found = matching(&self.catalog, &self.query, &AtomicBool::new(false)).unwrap_or_default();
+            self.rows = found.into_iter().map(Row::Model).collect();
+        }
+        self.selected = (!self.rows.is_empty()).then_some(0);
         cx.notify();
     }
 

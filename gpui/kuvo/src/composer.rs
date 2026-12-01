@@ -1011,8 +1011,12 @@ impl Composer {
             && *was != place
         {
             *was = place;
-            // (Its picker offers that side's models.)
+            // (Its picker offers that side's models, one open now too.)
             self.catalog = None;
+            if let Some(picker) = self.model_menu.view().and_then(|view| view.downcast::<ModelPicker>().ok()) {
+                let (catalog, note) = ((*self.catalog()).clone(), self.picker_note());
+                picker.update(cx, |picker, cx| picker.set_side(Some(Side::of(place)), catalog, note, cx));
+            }
             self.read_models(cx);
         }
     }
@@ -1055,6 +1059,12 @@ impl Composer {
     /// The models the open picker lists now, by their ids (tests).
     pub fn open_picker_models(&self, cx: &App) -> Vec<String> {
         self.model_menu.view().and_then(|view| view.downcast::<ModelPicker>().ok()).map(|picker| picker.read(cx).models_listed()).unwrap_or_default()
+    }
+
+    /// What the picker says under its list: the box's note, else (a box before conversation-scoped
+    /// offerings) that other sides' models need a new session.
+    fn picker_note(&self) -> Option<SharedString> {
+        self.models.offered.as_ref().and_then(|offered| offered.note.clone()).map(Into::into).or_else(|| self.left_out().then(|| "This conversation can use models from its own engine or coding agent. Start a new session to use other providers.".into()))
     }
 
     /// The picker, while it's open, told what it says instead of its list now.
@@ -2580,7 +2590,7 @@ impl Composer {
         let notice = self.picker_notice();
         // Another side's models (the engine's, or the coding agents') carry the conversation
         // over to a new session there, which this app can't do yet.
-        let note = self.models.offered.as_ref().and_then(|offered| offered.note.clone()).map(Into::into).or_else(|| self.left_out().then(|| "This conversation can use models from its own engine or coding agent. Start a new session to use other providers.".into()));
+        let note = self.picker_note();
         let (this, kept) = (cx.entity().downgrade(), cx.entity().downgrade());
         let (current, client) = (self.model(), self.client.clone());
         let (session, side) = match &self.target {
