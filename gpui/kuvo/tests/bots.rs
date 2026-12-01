@@ -418,7 +418,8 @@ fn profile_rows_share_cards_and_model_uses_the_provider_mark(cx: &mut TestAppCon
 
     let claude = bounds(cx, "bot-model-provider-anthropic").unwrap();
     let model = bounds(cx, "bot-model-menu").unwrap();
-    assert_eq!(claude.left(), model.left(), "the mark leads the row");
+    // (Past the row's own padding: the row spans its card, so its hover fills it side to side.)
+    assert_eq!(claude.left(), model.left() + kuvo_ui::theme::space::S4, "the mark leads the row");
     click(cx, "bot-model-menu");
     click(cx, "model-rail-openai");
     click(cx, "model-row-openai/gpt-6");
