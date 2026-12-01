@@ -445,6 +445,14 @@ sent to the box that lists `to`.
   with its own task answers after it, and the home says so (`busy`). The host asks again every
   15 s and stops the turn after 45 s of silence. A home without `groups.own` (earlier releases
   made a separate seat, `groups.seats`) is said to need an update.
+- **A round** is what one message from you (or a meeting starting, or Keep Going) opens on the
+  host: the bots it names first, then each member once in order, the lead first. A bot's &name
+  in its own turn gives the bot named one reply (a guest, one answer); a name in a reply opens
+  nothing. Then the chat waits for you. The turn limit only guards against a runaway.
+- **Posted answers.** A bot is never told its own lines again: its conversation has them. Once
+  the host posts a bot's answer it marks the rows the words came from (`metadata.kuvo.posted`,
+  `{group, title}`) where the bot lives, by word (`posted`, once, to a home that knows it) for a
+  bot on another computer, and that box tells clients `session.message.updated` to read it again.
 
 ## Moves
 
