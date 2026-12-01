@@ -138,10 +138,11 @@ impl Engine {
         Ok(providers)
     }
 
-    /// Disconnect a provider: remove only the credentials for that plan.
+    /// Disconnect a provider: remove only the credentials for that plan. A change you asked for,
+    /// so OpenCode starts for it where it has stopped since its plans were read.
     pub async fn forget_plan(&self, provider: &str) -> Result<(), Refusal> {
         let lease = self
-            .opencode(Demand::Existing)
+            .opencode(Demand::Start)
             .await
             .ok_or_else(not_running)?;
         let (plans, credentials) = tokio::try_join!(
