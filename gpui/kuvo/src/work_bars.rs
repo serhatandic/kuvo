@@ -2378,7 +2378,7 @@ impl ActivityCard {
             .leading(avatar);
         if session.state == WorkState::Asking {
             let selector = format!("activity-session-asking-{id}");
-            row = row.trailing(div().debug_selector(move || selector).child(status_dot(c.attention)));
+            row = row.trailing(div().debug_selector(move || selector).child(status_dot(c.warning_text)));
         }
         if let Some((status, color)) = status {
             row = row.trailing(div().debug_selector(move || format!("activity-session-status-{status}")).text_ui(TypeSize::Caption).text_color(color).child(status));
@@ -2985,7 +2985,7 @@ fn segmented<T: Copy + PartialEq + 'static>(
         .p(px(2.))
         .gap(px(2.))
         .rounded(radius::NAV)
-        .bg(c.sunken)
+        .bg(c.element)
         .border_1()
         .border_color(c.border)
         .children(choices.into_iter().map(|(selector, label, count, value)| {
@@ -3005,7 +3005,7 @@ fn segmented<T: Copy + PartialEq + 'static>(
                 // (The same border either way, so picking one never changes its size.)
                 .border_1()
                 .border_color(if on { c.border_strong } else { gpui::transparent_black() })
-                .when(on, |d| d.bg(c.elevated))
+                .when(on, |d| d.bg(c.element_raised))
                 .when(!on, |d| d.cursor_pointer().hover(|d| d.bg(c.hover)))
                 .text_ui(TypeSize::Caption)
                 .text_color(if on { c.text } else { c.text_muted })

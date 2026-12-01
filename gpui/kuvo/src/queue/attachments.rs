@@ -174,16 +174,17 @@ impl Cards {
             let copied = image.clone();
             let selector = format!("picture-{key}");
             let removal_file = file.clone();
+            let viewer = cx.theme().colors.viewer.clone();
             let tools = div().absolute().top(px(8.)).right(px(8.)).flex().items_center().p(px(2.))
-                .rounded(radius::PILL).bg(gpui::black().opacity(0.76))
+                .rounded(radius::PILL).bg(viewer.caption)
                 .invisible().group_hover(group.clone(), |style| style.visible())
-                .child(image_action("copy-queue-image", IconName::Copy, "Copy image", move |_, cx| {
+                .child(image_action("copy-queue-image", &viewer, IconName::Copy, "Copy image", move |_, cx| {
                     cx.write_to_clipboard(gpui::ClipboardItem::from((*copied).clone()));
                 }))
-                .child(image_action("expand-queue-image", IconName::ExpandEditor, "Open image", move |window, cx| {
+                .child(image_action("expand-queue-image", &viewer, IconName::ExpandEditor, "Open image", move |window, cx| {
                     expand.update(cx, |page, cx| page.open_picture(expanded_picture.clone(), window, cx)).ok();
                 }))
-                .when_some(remove, |tools, (url, editor)| tools.child(image_action("remove-queue-image", IconName::Trash, "Remove from description", move |_, cx| {
+                .when_some(remove, |tools, (url, editor)| tools.child(image_action("remove-queue-image", &viewer, IconName::Trash, "Remove from description", move |_, cx| {
                     queue.update(cx, |page, cx| page.remove_picture_anchor(&removal_file, &url, editor, cx)).ok();
                 })));
             return div().id(SharedString::from(selector.clone())).debug_selector(move || selector)
@@ -234,12 +235,14 @@ impl Cards {
     }
 }
 
-fn image_action(id: &'static str, icon: IconName, label: &'static str, action: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
+/// One of a picture's actions, drawn in the picture viewer's chrome (`viewer`), over the picture.
+fn image_action(id: &'static str, viewer: &kuvo_ui::theme::Viewer, icon: IconName, label: &'static str, action: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
+    let (wash, ink) = (viewer.ink.opacity(0.16), viewer.text);
     div().id(id).debug_selector(move || id.to_owned()).size(px(26.)).flex().items_center().justify_center().rounded(radius::PILL)
-        .cursor_pointer().hover(|d| d.bg(gpui::white().opacity(0.16)))
+        .cursor_pointer().hover(move |d| d.bg(wash))
         .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(label).build(cx))
         .on_click(move |_, window, cx| { cx.stop_propagation(); action(window, cx); })
-        .child(kuvo_ui::Icon::new(icon).color(gpui::white().opacity(0.9)))
+        .child(kuvo_ui::Icon::new(icon).color(ink))
 }
 
 impl QueueView {

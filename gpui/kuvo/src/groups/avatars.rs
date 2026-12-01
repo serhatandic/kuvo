@@ -92,7 +92,7 @@ pub fn faces(group: &Group, bots: &Bots, row: Hsla, cx: &App) -> AnyElement {
                     .debug_selector(move || format!("group-{group}-face-{id}"))
                     .child(
                         canvas(|_, _, _| (), move |bounds, _, window, cx| {
-                            paint_profile_bot_cutout(bounds, shape, &look.color, &pose, halo, cx.theme().appearance.is_dark(), window)
+                            paint_profile_bot_cutout(bounds, shape, &look.color, &pose, halo, &cx.theme().colors.art.bot, window)
                         })
                         .size_full(),
                     )

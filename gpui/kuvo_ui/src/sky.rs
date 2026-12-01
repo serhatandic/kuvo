@@ -11,7 +11,7 @@ use gpui::{
     point, px, size,
 };
 
-use crate::theme::{ActiveTheme, Appearance};
+use crate::theme::{ActiveTheme, Sky};
 
 /// How far apart the dots are, and how often the sky may change: every five minutes.
 const PITCH: f32 = 10.;
@@ -59,8 +59,8 @@ pub fn stepped(hour: f32) -> f32 {
 /// The sky at the local `hour`, filling its parent. Put it first, absolutely positioned, under content.
 pub fn sky(hour: f32, cx: &App) -> impl IntoElement {
     let hour = stepped(hour);
-    let dark = cx.theme().appearance == Appearance::Dark;
-    let (top, bottom) = wash(hour, dark);
+    let theme_sky: &'static Sky = cx.theme().colors.art.sky;
+    let (top, bottom) = wash(hour, theme_sky);
     div()
         .absolute()
         .top_0()
@@ -72,18 +72,18 @@ pub fn sky(hour: f32, cx: &App) -> impl IntoElement {
         .bg(linear_gradient(180., linear_color_stop(top, 0.), linear_color_stop(bottom, 1.)))
         .child(
             canvas(
-                |_bounds, _window, cx: &mut App| cx.theme().appearance == Appearance::Dark,
-                move |bounds, dark, window, _cx| {
+                |_bounds, _window, cx: &mut App| cx.theme().colors.art.sky,
+                move |bounds, theme_sky: &'static Sky, window, _cx| {
                     let width = f32::from(bounds.size.width);
                     let height = f32::from(bounds.size.height);
                     if width <= 0. || height <= 0. {
                         return;
                     }
-                    let key = (width.round() as u32, height.round() as u32, dark, (hour * STEPS_PER_HOUR) as u32);
+                    let key = (width.round() as u32, height.round() as u32, std::ptr::from_ref(theme_sky) as usize, (hour * STEPS_PER_HOUR) as u32);
                     CACHE.with(|cache| {
                         let mut cache = cache.borrow_mut();
                         if cache.0 != Some(key) {
-                            cache.1 = dots(width, height, hour, dark);
+                            cache.1 = dots(width, height, hour, theme_sky);
                             cache.0 = Some(key);
                         }
                         let (ox, oy) = (bounds.origin.x, bounds.origin.y);
@@ -103,7 +103,8 @@ pub fn sky(hour: f32, cx: &App) -> impl IntoElement {
         )
 }
 
-type Key = (u32, u32, bool, u32);
+/// (width, height, which sky, the five-minute step)
+type Key = (u32, u32, usize, u32);
 
 thread_local! {
     static CACHE: RefCell<(Option<Key>, Vec<Dot>)> = const { RefCell::new((None, Vec::new())) };
@@ -159,26 +160,23 @@ impl Rgb {
     }
 }
 
-/// The soft wash under the dots, top and bottom, blended between two times of day.
-fn wash(hour: f32, dark: bool) -> (Hsla, Hsla) {
-    let (a, b, t) = phase(hour);
-    let ((at, ata), (ab, aba)) = wash_of(a, dark);
-    let ((bt, bta), (bb, bba)) = wash_of(b, dark);
-    (at.mix(bt, t).to_hsla(ata + (bta - ata) * t), ab.mix(bb, t).to_hsla(aba + (bba - aba) * t))
+/// Where a time of day's colours are in a [`Sky`].
+fn at(time: TimeOfDay) -> usize {
+    match time {
+        TimeOfDay::Dawn => 0,
+        TimeOfDay::Day => 1,
+        TimeOfDay::Dusk => 2,
+        TimeOfDay::Night => 3,
+    }
 }
 
-fn wash_of(time: TimeOfDay, dark: bool) -> ((Rgb, f32), (Rgb, f32)) {
-    use TimeOfDay::*;
-    match (time, dark) {
-        (Day, false) => ((Rgb::hex(0x3F80DF), 0.12), (Rgb::hex(0x9BC2F2), 0.05)),
-        (Dawn, false) => ((Rgb::hex(0x7B8EB8), 0.08), (Rgb::hex(0xDFB49A), 0.06)),
-        (Dusk, false) => ((Rgb::hex(0x6C6A9A), 0.09), (Rgb::hex(0xCE9C8E), 0.06)),
-        (Night, false) => ((Rgb::hex(0x4F6386), 0.08), (Rgb::hex(0x8899B4), 0.03)),
-        (Day, true) => ((Rgb::hex(0x28436A), 0.12), (Rgb::hex(0x1E2A3B), 0.04)),
-        (Dawn, true) => ((Rgb::hex(0x2B3752), 0.11), (Rgb::hex(0x4E3B33), 0.07)),
-        (Dusk, true) => ((Rgb::hex(0x332E52), 0.12), (Rgb::hex(0x4D373A), 0.07)),
-        (Night, true) => ((Rgb::hex(0x202D46), 0.13), (Rgb::hex(0x191F2C), 0.04)),
-    }
+/// The soft wash under the dots, top and bottom, blended between two times of day.
+fn wash(hour: f32, sky: &Sky) -> (Hsla, Hsla) {
+    let (a, b, t) = phase(hour);
+    let [(at_, ata), (ab, aba)] = sky.wash[at(a)];
+    let [(bt, bta), (bb, bba)] = sky.wash[at(b)];
+    let (at_, ab, bt, bb) = (Rgb::hex(at_), Rgb::hex(ab), Rgb::hex(bt), Rgb::hex(bb));
+    (at_.mix(bt, t).to_hsla(ata + (bta - ata) * t), ab.mix(bb, t).to_hsla(aba + (bba - aba) * t))
 }
 
 // Noise, for the clouds.
@@ -229,44 +227,25 @@ fn composer_veil(u: f32, v: f32) -> f32 {
 // The sky itself.
 
 /// (zenith, mid sky, horizon, cloud highlight)
-fn palette(time: TimeOfDay, dark: bool) -> (Rgb, Rgb, Rgb, Rgb) {
-    use TimeOfDay::*;
-    match (time, dark) {
-        (Day, false) => (Rgb::hex(0x2560C4), Rgb::hex(0x4984DD), Rgb::hex(0x7EAEEB), Rgb::hex(0xB6D3F7)),
-        (Dawn, false) => (Rgb::hex(0x6B7FA8), Rgb::hex(0xA48C9C), Rgb::hex(0xC9A490), Rgb::hex(0xDFCBBF)),
-        (Dusk, false) => (Rgb::hex(0x5E5E92), Rgb::hex(0x92768D), Rgb::hex(0xBE9184), Rgb::hex(0xD6B8B0)),
-        (Night, false) => (Rgb::hex(0x4E6184), Rgb::hex(0x6D7FA0), Rgb::hex(0x98A7BF), Rgb::hex(0xBCC6D8)),
-        (Day, true) => (Rgb::hex(0x4F6D96), Rgb::hex(0x5B7698), Rgb::hex(0x6B829E), Rgb::hex(0x7E92AA)),
-        (Dawn, true) => (Rgb::hex(0x576682), Rgb::hex(0x726470), Rgb::hex(0x887066), Rgb::hex(0x937D73)),
-        (Dusk, true) => (Rgb::hex(0x5A5580), Rgb::hex(0x745E6E), Rgb::hex(0x866862), Rgb::hex(0x927670)),
-        (Night, true) => (Rgb::hex(0x465878), Rgb::hex(0x526480), Rgb::hex(0x61718A), Rgb::hex(0x708098)),
-    }
+fn palette(time: TimeOfDay, sky: &Sky) -> (Rgb, Rgb, Rgb, Rgb) {
+    let [zenith, mid, horizon, highlight] = sky.tones[at(time)];
+    (Rgb::hex(zenith), Rgb::hex(mid), Rgb::hex(horizon), Rgb::hex(highlight))
 }
 
 /// The strongest a dot gets: day in light is the ceiling the user picked; the rest stay under it.
-fn max_alpha(time: TimeOfDay, dark: bool) -> f32 {
-    use TimeOfDay::*;
-    match (time, dark) {
-        (Day, false) => 0.54,
-        (Dawn, false) => 0.45,
-        (Dusk, false) => 0.44,
-        (Night, false) => 0.42,
-        (Day, true) => 0.36,
-        (Dawn, true) => 0.34,
-        (Dusk, true) => 0.35,
-        (Night, true) => 0.32,
-    }
+fn max_alpha(time: TimeOfDay, sky: &Sky) -> f32 {
+    sky.max_alpha[at(time)]
 }
 
 /// How full a dot is at `(u, v)` (`0..1` across and down), and its colour.
-fn sample(u: f32, v: f32, time: TimeOfDay, dark: bool) -> (f32, Rgb) {
-    let (zenith, mid, horizon, highlight) = palette(time, dark);
+fn sample(u: f32, v: f32, time: TimeOfDay, sky: &Sky) -> (f32, Rgb) {
+    let (zenith, mid, horizon, highlight) = palette(time, sky);
     let between = |tone: f32| {
         if tone < 0.5 { zenith.mix(mid, smoothstep(0., 0.5, tone)) } else { mid.mix(horizon, smoothstep(0.5, 1., tone)) }
     };
 
     // Day in light: the picked baseline, as drafted.
-    if time == TimeOfDay::Day && !dark {
+    if time == TimeOfDay::Day && sky.bright_day {
         let c1 = warped_cloud(u * 1.02 - v * 0.16, v * 1.08, 3.0, 3.4, 211);
         let c2 = fbm2(u * 5.6 + 2.4, v * 6.0 - 1.2, 223);
         let cloud = smoothstep(0.34, 0.74, c1 * 0.72 + c2 * 0.28);
@@ -310,9 +289,9 @@ fn sample(u: f32, v: f32, time: TimeOfDay, dark: bool) -> (f32, Rgb) {
 }
 
 /// The staggered halftone screen at `hour`, blending the two times of day around it dot by dot.
-fn dots(width: f32, height: f32, hour: f32, dark: bool) -> Vec<Dot> {
+fn dots(width: f32, height: f32, hour: f32, sky: &Sky) -> Vec<Dot> {
     let (a, b, t) = phase(hour);
-    let alpha_ceiling = max_alpha(a, dark) + (max_alpha(b, dark) - max_alpha(a, dark)) * t;
+    let alpha_ceiling = max_alpha(a, sky) + (max_alpha(b, sky) - max_alpha(a, sky)) * t;
     let row_step = PITCH * 0.866;
     let rows = (height / row_step) as i32 + 2;
     let columns = (width / PITCH) as i32 + 2;
@@ -328,12 +307,12 @@ fn dots(width: f32, height: f32, hour: f32, dark: bool) -> Vec<Dot> {
             }
             let u = (x / width).clamp(0., 1.);
             let (density, color) = if t <= 0. || a == b {
-                sample(u, v, a, dark)
+                sample(u, v, a, sky)
             } else if t >= 1. {
-                sample(u, v, b, dark)
+                sample(u, v, b, sky)
             } else {
-                let (da, ca) = sample(u, v, a, dark);
-                let (db, cb) = sample(u, v, b, dark);
+                let (da, ca) = sample(u, v, a, sky);
+                let (db, cb) = sample(u, v, b, sky);
                 (da + (db - da) * t, ca.mix(cb, t))
             };
             if density > 0.11 {
@@ -408,8 +387,8 @@ mod tests {
         let (width, height) = (961., 775.);
         let old = crate::backdrop::dots_painted(width, height);
         for hour in [2., 6.5, 8., 12., 19., 23.] {
-            for dark in [false, true] {
-                let new = dots(width, height, hour, dark).len();
+            for colors in [crate::theme::Colors::light(), crate::theme::Colors::dark()] {
+                let new = dots(width, height, hour, colors.art.sky).len();
                 assert!(new * 2 < old, "{new} dots against the backdrop's {old} at {hour}");
             }
         }

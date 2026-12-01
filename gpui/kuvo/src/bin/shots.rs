@@ -3308,7 +3308,7 @@ fn first_run_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path
             cx.update_window(any, |_, window, _| window.refresh())?;
             cx.run_until_parked();
             let image = cx.capture_screenshot(any)?;
-            let name = format!("screens-{}-{}.png", screen.slug, if appearance.is_dark() { "dark" } else { "light" });
+            let name = format!("screens-{}-{}.png", screen.slug, appearance.slug());
             image.save(out.join(&name))?;
             println!("{name}: {}x{}", image.width(), image.height());
             cx.update_window(any, |_, window, _| window.remove_window())?;
@@ -4850,7 +4850,7 @@ fn main() -> anyhow::Result<()> {
                 cx.run_until_parked();
             }
             let image = cx.capture_screenshot(any)?;
-            let name = format!("screens-{}-{}.png", screen.slug, if appearance.is_dark() { "dark" } else { "light" });
+            let name = format!("screens-{}-{}.png", screen.slug, appearance.slug());
             image.save(out.join(&name))?;
             println!("{name}: {}x{}", image.width(), image.height());
             cx.update_window(any, |_, window, cx| {
@@ -4903,7 +4903,7 @@ fn group_faces_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::pa
         cx.update_window(any, |_, window, _| window.refresh())?;
         cx.run_until_parked();
         let image = cx.capture_screenshot(any)?;
-        let name = format!("{slug}-{}.png", if appearance.is_dark() { "dark" } else { "light" });
+        let name = format!("{slug}-{}.png", appearance.slug());
         image.save(out.join(&name))?;
         println!("{name}: {}x{}", image.width(), image.height());
         cx.update_window(any, |_, window, _| window.remove_window())?;
@@ -4988,7 +4988,7 @@ fn dots_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
             cx.update_window(any, |_, window, _| window.refresh())?;
             cx.run_until_parked();
             let image = cx.capture_screenshot(any)?;
-            let name = format!("{slug}-{}.png", if appearance.is_dark() { "dark" } else { "light" });
+            let name = format!("{slug}-{}.png", appearance.slug());
             image.save(out.join(&name))?;
             println!("{name}: {}x{}", image.width(), image.height());
             cx.update_window(any, |_, window, _| window.remove_window())?;
@@ -5013,7 +5013,7 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
         cx.update_window(any, |_, window, _| window.refresh())?;
         cx.run_until_parked();
         let image = cx.capture_screenshot(any)?;
-        let name = format!("screens-{slug}-{}.png", if appearance.is_dark() { "dark" } else { "light" });
+        let name = format!("screens-{slug}-{}.png", appearance.slug());
         image.save(out.join(&name))?;
         println!("{name}: {}x{}", image.width(), image.height());
         cx.update_window(any, |_, window, _| window.remove_window())?;
@@ -5328,7 +5328,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                 cx.run_until_parked();
             }
             let image = cx.capture_screenshot(any)?;
-            let name = format!("screens-{slug}-{}.png", if appearance.is_dark() { "dark" } else { "light" });
+            let name = format!("screens-{slug}-{}.png", appearance.slug());
             image.save(out.join(&name))?;
             println!("{name}: {}x{}", image.width(), image.height());
             cx.update_window(any, |_, window, _| window.remove_window())?;

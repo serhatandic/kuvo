@@ -17,7 +17,7 @@ use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledT
 
 use crate::entries::{self, Around, Entry, Fold};
 
-use super::{Load, glass, run};
+use super::{Load, run};
 
 /// What the Subagents tab asks of the window.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,7 +126,7 @@ impl SubagentsView {
 
     fn row(&self, id: String, title: &str, trailing: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let glass = glass(cx);
+        let tile_hover = cx.theme().colors.selected;
         let opened = id.clone();
         div()
             .id(SharedString::from(format!("subagent-{id}")))
@@ -148,7 +148,7 @@ impl SubagentsView {
                     .justify_center()
                     .size(px(24.))
                     .rounded(radius::SMALL)
-                    .bg(glass.tile_hover)
+                    .bg(tile_hover)
                     .child(Icon::new(IconName::Bot).size(IconSize::XSmall).color(c.icon)),
             )
             .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).child(if title.trim().is_empty() { "Subagent".to_owned() } else { title.to_owned() }))
@@ -173,8 +173,8 @@ impl SubagentsView {
                     .items_center()
                     .gap(space::S1_5)
                     .text_ui(TypeSize::Caption)
-                    .text_color(if active.asking { c.attention } else { c.text_faint })
-                    .child(status_dot(if active.asking { c.needs_you } else { c.success }))
+                    .text_color(if active.asking { c.warning_text } else { c.text_faint })
+                    .child(status_dot(if active.asking { c.warning } else { c.success }))
                     .child(if active.asking { "Waiting for you" } else { "Working" })
                     .into_any_element();
                 self.row(active.session.clone(), &active.title, trailing, cx)

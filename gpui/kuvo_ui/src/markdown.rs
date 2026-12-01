@@ -827,7 +827,7 @@ pub fn inline_runs(inline: &Inline, c: &Colors, color: Hsla, weight: FontWeight)
         runs.push(TextRun {
             len: range.end - range.start,
             font,
-            color: if style.link { c.accent } else { color },
+            color: if style.link { c.accent_text } else { color },
             background_color: None,
             underline: None,
             strikethrough: style.strike.then(|| StrikethroughStyle { thickness: px(1.), color: Some(color) }),
@@ -842,7 +842,7 @@ pub fn inline_runs(inline: &Inline, c: &Colors, color: Hsla, weight: FontWeight)
 
 /// The stretches of inline code, each on its fill.
 pub fn code_chips(inline: &Inline, c: &Colors) -> Vec<(Range<usize>, Hsla)> {
-    inline.spans.iter().filter(|(_, style)| style.code).map(|(range, _)| (range.clone(), c.inline_code)).collect()
+    inline.spans.iter().filter(|(_, style)| style.code).map(|(range, _)| (range.clone(), c.sunken)).collect()
 }
 
 fn text(d: &Draw, path: &[u32], inline: &Inline, color: Hsla, weight: FontWeight) -> AnyElement {

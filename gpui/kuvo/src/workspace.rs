@@ -2807,7 +2807,7 @@ impl Workspace {
     /// slides in from the right over a dimmed conversation, which closes it when clicked.
     fn panel_sheet(&self, viewport: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let glass = panel::glass(cx);
+        let (scrim, sheet_edge) = (cx.theme().colors.scrim, cx.theme().colors.border);
         let room = viewport - rail::WIDTH - CARD_EDGE;
         let width = self.panel_width.min(room - px(48.)).max(px(0.));
         div()
@@ -2819,7 +2819,7 @@ impl Workspace {
                     .debug_selector(|| "panel-scrim".into())
                     .absolute()
                     .inset_0()
-                    .bg(glass.scrim)
+                    .bg(scrim)
                     .occlude()
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.panel_open {
@@ -2840,7 +2840,7 @@ impl Workspace {
                     .flex_col()
                     .overflow_hidden()
                     .border_l_1()
-                    .border_color(glass.sheet_edge)
+                    .border_color(sheet_edge)
                     .shadow(theme.elevated_shadow())
                     .occlude()
                     .child(self.panel.clone())

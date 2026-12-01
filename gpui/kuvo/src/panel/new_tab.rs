@@ -5,7 +5,7 @@ use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, 
 use kuvo_box::BoxClient;
 use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize, theme::{radius, space}};
 
-use super::{Kind, Place, SidePanel, glass};
+use super::{Kind, Place, SidePanel};
 
 /// A tool the page offers.
 struct Tile {
@@ -41,7 +41,7 @@ fn tiles(panel: &SidePanel, computer: &BoxClient, place: Option<&Place>) -> Vec<
 pub(super) fn render(panel: &SidePanel, computer: &BoxClient, place: Option<&Place>, _window: &mut Window, cx: &mut Context<SidePanel>) -> AnyElement {
     let theme = cx.theme().clone();
     let c = &theme.colors;
-    let glass = glass(cx);
+    let (tile_fill, tile_hover, tile_edge) = (c.element, c.selected, c.border);
     let search = div()
         .id("new-tab-search")
         .debug_selector(|| "new-tab-search".into())
@@ -51,7 +51,7 @@ pub(super) fn render(panel: &SidePanel, computer: &BoxClient, place: Option<&Pla
         .rounded(radius::POPOVER)
         .bg(c.card)
         .border_1()
-        .border_color(if theme.appearance.is_dark() { c.border_strong } else { c.border })
+        .border_color(c.border)
         .shadow(theme.card_shadow())
         .flex()
         .items_center()
@@ -74,11 +74,11 @@ pub(super) fn render(panel: &SidePanel, computer: &BoxClient, place: Option<&Pla
                 .h(px(86.))
                 .p(space::S3)
                 .rounded(radius::POPOVER)
-                .bg(glass.tile)
+                .bg(tile_fill)
                 .border_1()
-                .border_color(glass.tile_edge)
+                .border_color(tile_edge)
                 .cursor_pointer()
-                .hover(move |s| s.bg(glass.tile_hover))
+                .hover(move |s| s.bg(tile_hover))
                 .on_click(cx.listener(move |this, _, _, cx| this.replace_active(kind.clone(), cx)))
                 .flex()
                 .flex_col()

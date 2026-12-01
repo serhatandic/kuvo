@@ -8,6 +8,7 @@ use gpui::{Background, Bounds, Hsla, PathBuilder, Pixels, Point, Window, linear_
 
 use super::look::{Paints, Shape, paints, radial, soften};
 use super::motion::{Glyph, Pose};
+use crate::theme::BotTone;
 
 /// The body's radius in a square of `size` points: room is left above for a hop.
 pub fn radius(size: f32) -> f32 {
@@ -147,13 +148,13 @@ impl Eye {
 }
 
 /// Paints a bot of `shape` and `color` (the box's names) in `pose`, filling a square `bounds`.
-pub fn paint_bot(bounds: Bounds<Pixels>, shape: Shape, color: &str, pose: &Pose, dark: bool, window: &mut Window) {
-    paint_in_frame(bounds, shape, color, pose, dark, Frame::new(bounds, pose), window);
+pub fn paint_bot(bounds: Bounds<Pixels>, shape: Shape, color: &str, pose: &Pose, tone: &BotTone, window: &mut Window) {
+    paint_in_frame(bounds, shape, color, pose, tone, Frame::new(bounds, pose), window);
 }
 
 /// Paint a resting profile avatar without the motion clearance used elsewhere.
 /// The silhouette retains its proportions within the square.
-pub fn paint_profile_bot(bounds: Bounds<Pixels>, shape: Shape, color: &str, pose: &Pose, dark: bool, window: &mut Window) {
+pub fn paint_profile_bot(bounds: Bounds<Pixels>, shape: Shape, color: &str, pose: &Pose, tone: &BotTone, window: &mut Window) {
     let (left, top, right, bottom) = shape.outline().iter().copied().fold(
         (0f32, 0f32, 0f32, 0f32),
         |(left, top, right, bottom), (x, y)| (left.min(x), top.min(y), right.max(x), bottom.max(y)),
@@ -164,13 +165,13 @@ pub fn paint_profile_bot(bounds: Bounds<Pixels>, shape: Shape, color: &str, pose
         r: scale,
         ..Frame::new(bounds, pose)
     };
-    paint_in_frame(bounds, shape, color, pose, dark, frame, window);
+    paint_in_frame(bounds, shape, color, pose, tone, frame, window);
 }
 
 /// Paint a resting profile avatar centered inside `bounds`, optionally painting an expanded
 /// silhouette halo in `cutout` behind the body so overlapping bots separate cleanly in their
 /// exact shape.
-pub fn paint_profile_bot_cutout(bounds: Bounds<Pixels>, shape: Shape, color: &str, pose: &Pose, cutout: Option<(Hsla, f32)>, dark: bool, window: &mut Window) {
+pub fn paint_profile_bot_cutout(bounds: Bounds<Pixels>, shape: Shape, color: &str, pose: &Pose, cutout: Option<(Hsla, f32)>, tone: &BotTone, window: &mut Window) {
     let (left, top, right, bottom) = shape.outline().iter().copied().fold(
         (0f32, 0f32, 0f32, 0f32),
         |(left, top, right, bottom), (x, y)| (left.min(x), top.min(y), right.max(x), bottom.max(y)),
@@ -192,12 +193,12 @@ pub fn paint_profile_bot_cutout(bounds: Bounds<Pixels>, shape: Shape, color: &st
         let ring: Vec<Point<Pixels>> = shape.outline().iter().map(|&(x, y)| frame.map((x * expand, y * expand))).collect();
         fill(window, &ring, bg);
     }
-    paint_in_frame(bounds, shape, color, pose, dark, frame, window);
+    paint_in_frame(bounds, shape, color, pose, tone, frame, window);
 }
 
-fn paint_in_frame(bounds: Bounds<Pixels>, shape: Shape, color: &str, pose: &Pose, dark: bool, frame: Frame, window: &mut Window) {
+fn paint_in_frame(bounds: Bounds<Pixels>, shape: Shape, color: &str, pose: &Pose, tone: &BotTone, frame: Frame, window: &mut Window) {
     let size = f32::from(bounds.size.width);
-    let p: Paints = paints(color, dark, pose.color, pose.alpha);
+    let p: Paints = paints(color, tone, pose.color, pose.alpha);
     let g = pose.glyph_amt.clamp(0., 1.);
     let glyph = if g > 0.001 { pose.glyph } else { Glyph::None };
 

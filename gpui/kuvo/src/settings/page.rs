@@ -561,7 +561,7 @@ impl SettingsView {
                     .gap(space::S0_5)
                     .p(px(2.))
                     .rounded(radius::NAV)
-                    .bg(c.sunken)
+                    .bg(c.element)
                     .children(choices.into_iter().enumerate().map(|(ix, (label, act, chosen))| {
                         let selector = format!("{key}-segment-{ix}");
                         let this = this.clone();
@@ -574,7 +574,7 @@ impl SettingsView {
                             .items_center()
                             .rounded(radius::SMALL)
                             .text_ui(TypeSize::Small)
-                            .when(chosen, |d| d.bg(c.card).text_color(c.text).medium().shadow(cx.theme().card_shadow()))
+                            .when(chosen, |d| d.bg(c.element_raised).text_color(c.text).medium().shadow(cx.theme().card_shadow()))
                             .when(!chosen, |d| d.text_color(c.text_muted))
                             .when(!chosen && act.is_some(), |d| d.cursor_pointer().hover(|d| d.text_color(c.text)))
                             .child(label)
@@ -683,17 +683,10 @@ impl SettingsView {
 /// The colours a whole's parts are drawn in, in order: the last a neutral grey, for what's left.
 fn part_color(ix: usize, count: usize, cx: &App) -> Hsla {
     let c = &cx.theme().colors;
-    let dark = cx.theme().appearance.is_dark();
     if ix + 1 == count && count > 1 {
         return c.text_faint;
     }
-    let (lightness, saturation) = if dark { (0.62, 0.70) } else { (0.52, 0.72) };
-    match ix % 4 {
-        0 => gpui::hsla(214. / 360., saturation, lightness, 1.),
-        1 => gpui::hsla(146. / 360., saturation - 0.15, lightness - 0.06, 1.),
-        2 => gpui::hsla(38. / 360., 0.88, lightness + 0.04, 1.),
-        _ => gpui::hsla(268. / 360., saturation - 0.12, lightness + 0.04, 1.),
-    }
+    c.art.parts[ix % c.art.parts.len()]
 }
 
 /// A whole by its parts: one bar of them, each its colour and share; under it each one's dot,
@@ -836,7 +829,7 @@ impl Render for SettingsView {
         if std::mem::take(&mut self.focus_confirm) && (self.confirm.is_some() || self.folder_picker.is_some()) {
             window.focus(&self.confirm_focus, cx);
         }
-        if self.dark != cx.theme().appearance.is_dark() {
+        if self.theme != cx.theme().id {
             self.rebuild(cx);
         }
         self.hear_blurs(window, cx);
