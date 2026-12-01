@@ -2,6 +2,36 @@
 
 use super::*;
 use kuvo_store::locks::{OnBusy, StaleLock};
+use std::sync::Mutex;
+
+/// A durable receipt may be unfinished while its first request is asking
+/// the user. One resident must not ask or settle it twice at the same time.
+#[derive(Clone, Default)]
+pub(in crate::queue::items) struct InFlight(Arc<Mutex<HashSet<String>>>);
+
+impl InFlight {
+    pub fn enter(&self, id: &str) -> Result<Flight, Refusal> {
+        let mut active = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if !active.insert(id.to_owned()) {
+            return Err(Refusal::json(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({"retryToolCall":true,"message":"Waiting for this Work Queue call to finish."}),
+            ));
+        }
+        Ok(Flight { active: self.0.clone(), id: id.to_owned() })
+    }
+}
+
+pub(in crate::queue::items) struct Flight {
+    active: Arc<Mutex<HashSet<String>>>,
+    id: String,
+}
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        self.active.lock().unwrap_or_else(|error| error.into_inner()).remove(&self.id);
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Operation {

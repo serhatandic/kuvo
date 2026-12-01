@@ -219,6 +219,29 @@ pub trait AgentSessionSource: Send + Sync {
         None
     }
 
+    /// A tool can reach the relay before the agent has projected its call.
+    /// Listen to durable transcript writes, not the tool's claimed metadata.
+    fn message_changes(&self) -> Option<watch::Receiver<u64>> {
+        None
+    }
+
+    /// Whether a record belongs to OpenCode, whose MCP relay uses one server key.
+    fn is_engine_tool_session(&self, _record: &Value) -> bool {
+        false
+    }
+
+    /// Ask using the root conversation's current live permission policy.
+    fn approve_queue_tool<'a>(
+        &'a self,
+        _session: &'a str,
+        _name: &'a str,
+        _writing: bool,
+        _ask: Option<&'a str>,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> AgentCall<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// The conversation as clients read it, or `None` when the coding agents
     /// don't keep it.
     fn session<'a>(&'a self, _id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {

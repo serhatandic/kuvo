@@ -103,6 +103,9 @@ pub struct SessionStore {
     listed: listed::Listed,
     /// Counts each saved change to any conversation's line, for those listing what waits there.
     lines: tokio::sync::watch::Sender<u64>,
+    /// Durable transcript writes, for a tool that reaches its MCP server
+    /// before the native event stream has projected its running block.
+    messages: tokio::sync::watch::Sender<u64>,
 }
 
 impl SessionStore {
@@ -122,6 +125,7 @@ impl SessionStore {
             unrepaired: Default::default(),
             listed: Default::default(),
             lines: tokio::sync::watch::channel(0).0,
+            messages: tokio::sync::watch::channel(0).0,
         }
     }
 
@@ -660,6 +664,10 @@ impl SessionStore {
         .await
     }
 
+    pub fn message_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.messages.subscribe()
+    }
+
     pub async fn write_messages(&self, id: &str, rows: Vec<Value>) -> io::Result<bool> {
         self.prepare(id).await;
         self.write_rows(id, rows).await
@@ -669,7 +677,7 @@ impl SessionStore {
     pub(crate) async fn write_rows(&self, id: &str, mut rows: Vec<Value>) -> io::Result<bool> {
         let attachments = self.attachments();
         let session = id.to_owned();
-        self.mutate_existing(id, move |folder| {
+        let written = self.mutate_existing(id, move |folder| {
             if let Some(attachments) = &attachments {
                 for row in &mut rows {
                     pictures::retain(attachments, &session, row);
@@ -681,7 +689,11 @@ impl SessionStore {
                 attachments.as_deref().map(|path| (path, session.as_str())),
             )
         })
-        .await
+        .await?;
+        if written && self.messages.receiver_count() > 0 {
+            self.messages.send_modify(|revision| *revision = revision.wrapping_add(1));
+        }
+        Ok(written)
     }
 
     /// Where a box keeps attachments (`<home>/attachments`), for a store in the box's own
