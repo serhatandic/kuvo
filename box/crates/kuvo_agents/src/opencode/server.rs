@@ -304,6 +304,22 @@ impl Caller {
 }
 
 impl Use {
+    /// The HTTP boundary of a stand-in OpenCode server, with no child process.
+    #[cfg(test)]
+    pub(super) fn test_http(server: Server, port: u16) -> Self {
+        Self {
+            server,
+            record: Record {
+                pid: 0,
+                port,
+                password: "test-only".into(),
+                version: "test".into(),
+                start_identity: String::new(),
+                agents: None,
+            },
+        }
+    }
+
     pub(super) async fn keep_thread(&self) -> ThreadUse {
         let mut state = self.server.0.state.lock().await;
         state.threads += 1;

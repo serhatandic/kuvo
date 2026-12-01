@@ -13,6 +13,7 @@ use std::{
 mod activity;
 mod branch;
 pub mod carry;
+mod edit_resend;
 mod handover;
 mod line;
 mod listed;
@@ -157,6 +158,14 @@ impl SessionStore {
                     else {
                         continue;
                     };
+                    // An interrupted edit owns a rollback tree even if it is
+                    // older than the ordinary seven-day history.
+                    if entry.path().join(edit_resend::JOURNAL).exists() {
+                        return Err(io::Error::new(
+                            ErrorKind::WouldBlock,
+                            "A message edit is awaiting recovery.",
+                        ));
+                    }
                     let header = match read_header(&entry.path(), &id) {
                         Ok(Some(header)) => header,
                         Ok(None) => continue,
@@ -412,6 +421,12 @@ impl SessionStore {
         limit: u32,
         order: MessageOrder,
     ) -> io::Result<Option<MessagePage>> {
+        if self.edit_pending(id) {
+            return Err(io::Error::new(
+                ErrorKind::WouldBlock,
+                "A message edit is being settled.",
+            ));
+        }
         self.prepare(id).await;
         let Some(folder) = self.folder(id) else {
             return Ok(None);
@@ -451,6 +466,12 @@ impl SessionStore {
             for message in &mut page.messages {
                 close_ended_thinking(message);
                 crate::codex::read_kept_reply(message);
+            }
+            if folder.join(edit_resend::JOURNAL).exists() {
+                return Err(io::Error::new(
+                    ErrorKind::WouldBlock,
+                    "A message edit is being settled.",
+                ));
             }
             Ok(Some(page))
         })
@@ -624,6 +645,27 @@ impl SessionStore {
         id: &str,
         change: impl FnOnce(&Path) -> io::Result<T> + Send + 'static,
     ) -> io::Result<Option<T>> {
+        self.mutate_existing_with_access(id, false, change).await
+    }
+
+    /// Only the edit transaction and its recovery can write while its journal exists.
+    async fn mutate_during_edit(
+        &self,
+        id: &str,
+        change: impl FnOnce(&Path) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<bool> {
+        Ok(self
+            .mutate_existing_with_access(id, true, change)
+            .await?
+            .is_some())
+    }
+
+    async fn mutate_existing_with_access<T: Send + 'static>(
+        &self,
+        id: &str,
+        editing: bool,
+        change: impl FnOnce(&Path) -> io::Result<T> + Send + 'static,
+    ) -> io::Result<Option<T>> {
         let Some(folder) = self.folder(id) else {
             return Ok(None);
         };
@@ -634,6 +676,12 @@ impl SessionStore {
             let _guard = OwnedLock::acquire(&lock, Duration::from_secs(1))?;
             if read_header(&folder, &id)?.is_none() {
                 return Ok(None);
+            }
+            if !editing && folder.join(edit_resend::JOURNAL).exists() {
+                return Err(io::Error::new(
+                    ErrorKind::WouldBlock,
+                    "A message edit is being settled.",
+                ));
             }
             let changed = change(&folder).map(Some);
             listed.written(&id);
