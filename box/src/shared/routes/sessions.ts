@@ -87,11 +87,13 @@ export type SessionQueue = Infer<typeof QUEUE>;
  * (left out until it is; an edit names the one it changes, `queue.edit`). `attached`: the files
  * it went with that are kept on a computer's disk, by `file://` address (as Edit gives them), so
  * a client draws its pictures as pictures; inline (`data:`) ones are left out, which would put
- * their bytes in every listing (left out when there are none). */
+ * their bytes in every listing (left out when there are none). `deliveryLine`: the box’s words
+ * for a draft still waiting for another computer, omitted once handed over. */
 export const QUEUE_ITEM = object({
   id: string, words: string, files: list(string), from: nullable(string),
   on: words("engine", "box"), delivery: words("steer", "queue"), held: bool, "revision?": number,
   "attached?": list(object({ uri: string, "name?": string })),
+  "deliveryLine?": string,
 });
 
 /** A waiting message as Edit opens it (`queue.edit`): what goes back in the composer (`draft`),
@@ -534,7 +536,7 @@ export const SESSION_ROUTES: RouteShape[] = [
   { route: "POST kuvo/sessions/:id/delivery", feature: "typed.delivery", answers: { 200: any, 202: any, 400: REFUSED, 403: REFUSED, 404: REFUSED, 405: REFUSED, 409: REFUSED, 503: REFUSED } },
   // The drafts still waiting at this box to reach the conversation's owner.
   { route: "GET kuvo/sessions/:id/delivery", feature: "typed.delivery", answers: { 200: QUEUE_SHOWN, 400: REFUSED, 403: REFUSED, 404: REFUSED } },
-  // The owner's queue plus drafts waiting here; `deliveryLine` while the owner is away.
+  // The owner's queue plus drafts waiting here; `deliveryLine` says what still waits here.
   { route: "GET kuvo/sessions/:id/delivery/events", feature: "typed.delivery", answers: { 200: QUEUE_SHOWN, 400: REFUSED, 403: REFUSED, 404: REFUSED } },
   // Take back a draft still waiting here; a `receipt` makes the removal replayable.
   { route: "DELETE kuvo/sessions/:id/delivery/:message", feature: "typed.delivery", answers: { 200: any, 403: REFUSED, 404: REFUSED, 409: REFUSED } },

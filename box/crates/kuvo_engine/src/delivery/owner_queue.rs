@@ -70,16 +70,24 @@ pub(super) fn merged(mut here: Value, owner: Option<&Value>) -> Value {
     let waiting = here["items"].as_array_mut().map(std::mem::take).unwrap_or_default();
     let mut shown = owner.clone();
     let listed = shown["items"].as_array().cloned().unwrap_or_default();
-    let mut items = listed.clone();
-    items.extend(waiting.into_iter().filter(|item| !listed.iter().any(|there| there["id"] == item["id"])));
+    let waiting = waiting.into_iter()
+        .filter(|item| !listed.iter().any(|there| there["id"] == item["id"]))
+        .collect::<Vec<_>>();
+    // If the owner already lists the draft, it is no longer "not sent", even
+    // if its durable receipt has yet to reach this computer.
+    let line = here.get("deliveryLine")
+        .filter(|line| waiting.iter().any(|item| item.get("deliveryLine") == Some(*line)))
+        .or_else(|| waiting.iter().find_map(|item| item.get("deliveryLine")));
+    if let Some(line) = line {
+        shown["deliveryLine"] = line.clone();
+    }
+    let mut items = listed;
+    items.extend(waiting);
     shown["items"] = json!(items);
     for (key, default) in [("paused", json!(false)), ("held", json!([]))] {
         if shown.get(key).is_none() {
             shown[key] = default;
         }
-    }
-    if let Some(line) = here.get("deliveryLine").filter(|line| line.is_string()) {
-        shown["deliveryLine"] = line.clone();
     }
     shown
 }
@@ -87,6 +95,25 @@ pub(super) fn merged(mut here: Value, owner: Option<&Value>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_owner_copy_no_longer_says_the_message_is_not_sent() {
+        let unsent = "Not sent yet · waiting to reach Owner";
+        let unconfirmed = "Waiting for Owner to confirm delivery";
+        let here = json!({"items": [
+            {"id": "msg_sent", "deliveryLine": unsent},
+            {"id": "msg_waiting", "deliveryLine": unconfirmed}
+        ], "deliveryLine": unsent});
+        let owner = json!({"items": [{"id": "msg_sent"}]});
+        let shown = merged(here, Some(&owner));
+        assert_eq!(shown["deliveryLine"], unconfirmed);
+        assert_eq!(shown["items"], json!([
+            {"id": "msg_sent"}, {"id": "msg_waiting", "deliveryLine": unconfirmed}
+        ]));
+        let here = json!({"items": [{"id": "msg_sent", "deliveryLine": unsent}],
+            "deliveryLine": unsent});
+        assert!(merged(here, Some(&owner)).get("deliveryLine").is_none());
+    }
 
     #[test]
     fn the_owners_queue_comes_first_and_what_waits_here_after_it_once() {
