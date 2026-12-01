@@ -1014,6 +1014,7 @@ pub async fn run(
             }
         });
     }
+    let queue_waiting_source = work_queue.follow_waiting(peers.clone());
     let session_source = tokio::spawn(publish_local_sessions(
         home.join("run"),
         peers,
@@ -1126,6 +1127,8 @@ pub async fn run(
     peer_waiting_source.abort();
     let _ = peer_waiting_source.await;
     session_source.abort();
+    queue_waiting_source.abort();
+    let _ = queue_waiting_source.await;
     archive_source.abort();
     let _ = archive_source.await;
     if let Some(owner_requests) = owner_requests {

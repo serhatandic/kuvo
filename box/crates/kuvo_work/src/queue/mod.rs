@@ -20,6 +20,7 @@ mod status;
 mod store;
 mod told;
 mod view;
+mod waiting;
 
 pub use moves::transfer as move_transfer;
 pub use forward::MarketplaceForward;

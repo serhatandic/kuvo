@@ -749,10 +749,10 @@ async fn this_computers_own_lists_are_read_from_the_view_as_soon_as_theyre_hande
         };
         let resident = ResidentPeers::start(home.path(), roster, None, None, false, Arc::new(|| 12)).await.unwrap();
         let reader = resident.reader();
-        for turn in ["ses_first", "ses_second"] {
-            let local = Local { queue_sessions: vec![turn.into()], ..Local::default() };
+        for pending in [true, false] {
+            let local = Local { catalog_pending: pending, ..Local::default() };
             resident.local(local).await;
-            assert_eq!(reader.view().local.queue_sessions, [turn], "read as soon as it's handed over");
+            assert_eq!(reader.view().local.catalog_pending, pending, "read as soon as it's handed over");
         }
     }).await.unwrap();
 }
