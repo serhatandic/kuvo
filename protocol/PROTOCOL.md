@@ -546,7 +546,11 @@ conversation transcript has a boolean `canEdit`, recalculated on each read from
 the retained snapshots (also present in delivered user message events). The client sends
 `POST kuvo/agents/api/session/<id>/edit-resend` to the owning computer with
 `{messageID, id, text, files?}` (the original message ID and a new prompt ID,
-using the ordinary prompt's text and attachment format). The owner validates
+using the ordinary prompt's text and attachment format). With no `files` and no
+`metadata`, `text` is only the new words: the owner keeps the rest of the
+original (its files, its blocks after the words and its parts; a pasted part
+stays marked where its words still are, an `&` agent no longer named goes).
+The receipt is the request as sent. The owner validates
 the snapshot, stops any running turn, restores the affected files, and cuts
 the original message and everything following it, including waiting messages.
 The accepted reply is `{data:{id}}`: the replacement is durably in the delivery
