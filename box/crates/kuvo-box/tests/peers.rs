@@ -1867,7 +1867,6 @@ mod work {
                         .collect();
                     return Ok(Admission::Permission(Permission {
                         title: "Billing".into(),
-                        sandboxed: false,
                         ask_first: self.ask_first.load(Ordering::Relaxed),
                         checks: vec![Resource {
                             action: "shell".into(),
@@ -2486,10 +2485,10 @@ mod work {
                 blocked_at_home.refused && blocked_at_home.text.starts_with("You can't allow that")
             );
 
-            let mut sandboxed = allow();
-            sandboxed.lead.free = false;
-            let blocked_sandbox = answer(&a_work, sandboxed).await;
-            assert!(blocked_sandbox.refused);
+            let mut not_full_access = allow();
+            not_full_access.lead.free = false;
+            let blocked_command = answer(&a_work, not_full_access).await;
+            assert!(blocked_command.refused);
             let mut oversized = allow();
             oversized.lead.rules = vec![rule("allow"); 301];
             assert!(answer(&a_work, oversized).await.refused);

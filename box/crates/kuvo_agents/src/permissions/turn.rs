@@ -102,9 +102,6 @@ impl TurnRules {
         interactive: bool,
     ) -> io::Result<Option<Verdict>> {
         let plan = self.plan && !native_plan;
-        if ask.sandboxed == Some(true) {
-            policy.auto_without_sandbox = false;
-        }
         let thread = self.thread.clone();
         tokio::task::spawn_blocking(move || {
             use super::Decision::Ask;

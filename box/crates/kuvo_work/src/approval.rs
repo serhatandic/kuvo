@@ -303,6 +303,7 @@ impl Approvals {
                 why: WINDOWS,
             }),
             Approval::Auto => Some(Unavailable {
+                // COMPAT (2026-11-30): the shared wire enum uses this legacy code for Auto.
                 reason: "sandbox",
                 why: NOT_IN_THIS_VERSION,
             }),
