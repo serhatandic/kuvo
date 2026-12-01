@@ -36,10 +36,6 @@
     "setup.merge": "Setup merge was never offered; not ported (rust-box.md §5)."
   },
   "pending": {
-    "accounts.ended": {
-      "row": "4.7e",
-      "why": "Legacy ended-sign-in and forget routes missing; GPUI still calls forget, and OpenCode as an agent needs a replacement for that action."
-    },
     "agents.voice": {
       "row": "4.1b",
       "why": "The old coding-agent voice capability is not registered by the resident."
