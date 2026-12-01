@@ -974,7 +974,7 @@ impl Writer {
                         let twin = all.iter().find(|other| other.id != item.id && other.removed.is_none()
                             && other.source().is_some_and(|other| writer.refs.same_source(source, other)))
                             .map(|other| {
-                                let sessions = super::sessions::Sessions::read(writer.sessions.latest_record());
+                                let sessions = super::sessions::Sessions::read(&writer.sessions);
                                 let title = (!agent).then(|| sessions.known_title(&other.owner)).flatten();
                                 let queue = title.map_or_else(|| other.owner.clone(), |title| format!("\"{title}\""));
                                 format!("in the queue of {queue}")

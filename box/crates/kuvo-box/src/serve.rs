@@ -510,7 +510,7 @@ pub async fn run(
         box_home: home.to_owned(),
         platform: kuvo_os::platform::Platform::current(),
     };
-    kuvo_services::files::register(&mut routes, places.clone());
+    kuvo_services::files::register(&mut routes, places.clone(), sessions.clone());
     kuvo_work::session_mentions::register(
         &mut routes, home.to_owned(), places, sessions.clone(), peers.reader(),
     );
@@ -1244,14 +1244,13 @@ async fn publish_local_sessions(
                 && let Ok(list) = serde::Deserialize::deserialize(&*record)
             {
                 let (run, listed) = (run.clone(), bots.clone());
-                if let Ok(mut local) = tokio::task::spawn_blocking(move || {
-                    let mut local = Local::load(&run);
+                if let Ok(local) = tokio::task::spawn_blocking(move || {
+                    let mut local = Local::load_with_list(&run, Some(list));
                     local.bots = bot_activity(&listed).0;
                     local
                 })
                 .await
                 {
-                    local.list = Some(list);
                     peers.local(local).await;
                     handed = true;
                 }

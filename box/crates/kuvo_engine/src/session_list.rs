@@ -46,6 +46,41 @@ pub struct LocalSessions {
     _tasks: Arc<ListTasks>,
 }
 
+#[derive(Clone, Default)]
+pub struct SessionCatalog(Option<Arc<Snapshot>>);
+
+impl SessionCatalog {
+    fn facts(&self, id: &str) -> Option<&Facts> {
+        Some(&self.0.as_ref()?.sessions.get(id)?.facts)
+    }
+
+    pub fn title(&self, id: &str) -> Option<&str> {
+        self.facts(id)?.extra.get("title")?.as_str().filter(|title| !title.is_empty())
+    }
+
+    pub fn line<'a>(&'a self, id: &str) -> impl DoubleEndedIterator<Item = &'a str> + use<'a> {
+        self.facts(id)
+            .and_then(|facts| facts.extra.get("line"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+    }
+
+    /// Folders used by unarchived project conversations, in inventory order.
+    pub fn project_folders(&self) -> Option<impl Iterator<Item = (&str, u64)>> {
+        Some(self.0.as_ref()?.sessions.values().filter_map(|row| {
+            let facts = &row.facts;
+            (facts.kind == Kind::Project && !facts.flag("archived"))
+                .then(|| (facts.project().filter(|project| Path::new(project).is_absolute()).unwrap_or(&facts.directory), facts.updated))
+        }))
+    }
+
+    pub fn running(&self, id: &str) -> bool {
+        self.facts(id).is_some_and(|facts| facts.flag("running"))
+    }
+}
+
 struct ListTasks {
     list: tokio::task::JoinHandle<()>,
     limits: tokio::task::JoinHandle<()>,
@@ -140,6 +175,13 @@ impl LocalSessions {
     /// copy: it was made again for each, the whole list each time (#5165).
     pub fn latest_record(&self) -> Option<Arc<Value>> {
         self.snapshot.borrow().clone()?.record()
+    }
+
+    /// An immutable typed view of the local session inventory. Readers that
+    /// only need a title, ancestry or running state need not encode or decode
+    /// the compatible on-disk representation.
+    pub fn catalog(&self) -> SessionCatalog {
+        SessionCatalog(self.snapshot.borrow().clone())
     }
 
     pub(crate) fn snapshot_now(&self) -> Option<Arc<Snapshot>> {
@@ -256,6 +298,9 @@ impl LocalSessions {
             let mut inventory: Option<(u64, Inventory, EngineFacts)> = None;
             let mut reads = JoinSet::new();
             let mut read_again = true;
+            // The kept list is a restart seed, not the live delivery channel.
+            // Checkpoint the newest published list at most once per five seconds.
+            let mut checkpoint = Checkpoint::new(&last);
             loop {
                 if read_again && reads.is_empty() {
                     read_again = false;
@@ -283,6 +328,10 @@ impl LocalSessions {
                         if at != *revisions.borrow() { continue; }
                         inventory = Some((at, rows, facts));
                     },
+                    _ = checkpoint.due() => {
+                        checkpoint.flush(&engine.home).await;
+                        continue;
+                    },
                     next = requests.recv() => {
                         if next.is_none() { break; }
                         refresh_agents(&engine, &mut agents, &agent_revision).await;
@@ -295,8 +344,7 @@ impl LocalSessions {
                     changed = thought.changed() => {
                         if changed.is_err() { break; }
                         if !first && last.apply_moments(&thought.borrow_and_update()) {
-                            let listed = publish(&updates, &last);
-                            save(&engine.home, listed).await;
+                            checkpoint.offer(&engine.home, publish(&updates, &last)).await;
                         }
                         continue;
                     },
@@ -400,7 +448,7 @@ impl LocalSessions {
                         .then(|| publish(&updates, &last))
                 };
                 if let Some(saved) = published {
-                    save(&engine.home, saved).await;
+                    checkpoint.offer(&engine.home, saved).await;
                 }
             }
         });
@@ -457,9 +505,159 @@ fn publish(updates: &watch::Sender<Option<Arc<Snapshot>>>, snapshot: &Snapshot) 
     published
 }
 
-async fn save(home: &Path, snapshot: Arc<Snapshot>) {
-    let path = home.join("run/lists/sessions.json");
-    let _ = tokio::task::spawn_blocking(move || crate::disk::write(&path, snapshot.as_ref())).await;
+const CHECKPOINT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Keep the live list and its restart seed on different cadences. Stop facts
+/// can't be recovered from an inventory scan: checkpoint those immediately.
+struct Checkpoint {
+    pending: Option<Arc<Snapshot>>,
+    attempted: Option<time::Instant>,
+    stopped: BTreeMap<String, Blocked>,
+}
+
+impl Checkpoint {
+    fn new(seed: &Snapshot) -> Self {
+        Self { pending: None, attempted: None, stopped: seed.kept_stops() }
+    }
+
+    async fn offer(&mut self, home: &Path, snapshot: Arc<Snapshot>) {
+        let urgent = self.attempted.is_none() || self.stopped != snapshot.kept_stops();
+        self.pending = Some(snapshot);
+        if urgent {
+            self.flush(home).await;
+        }
+    }
+
+    async fn due(&self) {
+        if self.pending.is_some() && let Some(at) = self.attempted {
+            time::sleep_until(at + CHECKPOINT_INTERVAL).await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    async fn flush(&mut self, home: &Path) {
+        let Some(snapshot) = self.pending.take() else { return };
+        let path = home.join("run/lists/sessions.json");
+        let writing = snapshot.clone();
+        if tokio::task::spawn_blocking(move || crate::disk::write(&path, writing.as_ref())).await.is_ok_and(|result| result.is_ok()) {
+            self.stopped = snapshot.kept_stops();
+        } else {
+            self.pending = Some(snapshot);
+        }
+        self.attempted = Some(time::Instant::now());
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_tests {
+    use super::*;
+
+    #[test]
+    fn catalog_reads_match_the_kept_list_at_two_thousand_conversations() {
+        #[derive(Deserialize)]
+        struct LegacyFacts { title: Option<String>, #[serde(default)] line: Vec<String>, #[serde(default)] running: bool }
+        #[derive(Deserialize)]
+        struct LegacyRow { facts: LegacyFacts }
+        #[derive(Deserialize)]
+        struct Legacy { sessions: BTreeMap<String, LegacyRow> }
+        let mut list = Snapshot::new();
+        for i in 0..2000 {
+            let row: Listed = serde_json::from_value(json!({
+                "seq":1,"place":"bridge","facts":{"kind":"chat","directory":"/scratch",
+                "created":1,"updated":2,"title":format!("Conversation {i}"),"running":i%3==0,
+                "line":["ses_0000","ses_0001"]}
+            })).unwrap();
+            list.sessions.insert(format!("ses_{i:04}"), Arc::new(row));
+        }
+        let record = list.record().unwrap();
+        let catalog = SessionCatalog(Some(Arc::new(list)));
+        let ids = ["ses_0002","ses_0123","ses_1999"];
+        let before = std::time::Instant::now();
+        let mut legacy_results = Vec::new();
+        for _ in 0..50 {
+            let legacy = Legacy::deserialize(record.as_ref()).unwrap();
+            for id in ids {
+                let facts = &legacy.sessions[id].facts;
+                legacy_results.push((facts.title.clone(), facts.line.clone(), facts.running));
+            }
+        }
+        let before = before.elapsed();
+        let after = std::time::Instant::now();
+        let mut results = Vec::new();
+        for _ in 0..50 {
+            for id in ids {
+                results.push((catalog.title(id).map(str::to_owned), catalog.line(id).map(str::to_owned).collect::<Vec<_>>(), catalog.running(id)));
+            }
+        }
+        let after = after.elapsed();
+        assert_eq!(results, legacy_results);
+        eprintln!("50 queue reads of three conversations from 2,000: whole JSON {before:?}, typed catalog {after:?}");
+    }
+
+    #[test]
+    fn a_moment_changes_one_revision_without_changing_the_older_view() {
+        let mut list = Snapshot::new();
+        list.seq = 1;
+        for id in ["ses_one","ses_two"] {
+            let row: Listed = serde_json::from_value(json!({
+                "seq":1,"place":"bridge","facts":{
+                    "kind":"chat","directory":"/scratch","created":1,"updated":2,"running":true
+                }
+            })).unwrap();
+            list.sessions.insert(id.to_owned(), Arc::new(row));
+        }
+        let old = list.clone();
+        let mut moments = Moments::default();
+        moments.thinking.insert("ses_one".into());
+        assert!(list.apply_moments(&moments));
+        assert!(!old.sessions["ses_one"].facts.flag("thinking"));
+        let changed = list.answer(Some(&old.cursor()));
+        assert_eq!(changed["sessions"].as_object().unwrap().keys().collect::<Vec<_>>(), ["ses_one"]);
+        assert_eq!(changed["sessions"]["ses_one"]["thinking"], true);
+        assert!(Arc::ptr_eq(&old.sessions["ses_two"], &list.sessions["ses_two"]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_burst_keeps_only_the_latest_restart_seed_but_never_loses_a_stop() {
+        let home = tempfile::tempdir().unwrap();
+        let mut list = Snapshot::new();
+        for i in 0..2000 {
+            let row: Listed = serde_json::from_value(json!({
+                "seq":1,"place":"bridge","facts":{"kind":"chat","directory":"/scratch",
+                "created":1,"updated":2,"title":format!("Conversation {i}"),"unread":2}
+            })).unwrap();
+            list.sessions.insert(format!("ses_{i:04}"), Arc::new(row));
+        }
+        let mut checkpoint = Checkpoint::new(&list);
+        let file = home.path().join("run/lists/sessions.json");
+        let mut baseline = 0;
+        for revision in 1..=20 {
+            list.seq = revision;
+            Arc::make_mut(list.sessions.get_mut("ses_0001").unwrap()).facts.extra.insert("title".into(), json!(format!("At work {revision}")));
+            baseline += serde_json::to_vec(&list).unwrap().len();
+            checkpoint.offer(home.path(), Arc::new(list.clone())).await;
+        }
+        let first = std::fs::read(&file).unwrap();
+        assert_eq!(serde_json::from_slice::<Snapshot>(&first).unwrap().seq, 1);
+        time::advance(CHECKPOINT_INTERVAL).await;
+        checkpoint.due().await;
+        checkpoint.flush(home.path()).await;
+        let latest = std::fs::read(&file).unwrap();
+        assert_eq!(serde_json::from_slice::<Snapshot>(&latest).unwrap().seq, 20);
+        eprintln!("20 header changes in 2,000 conversations: full-write bytes {baseline}, checkpoint bytes {}", first.len()+latest.len());
+        assert!(first.len()+latest.len() < baseline / 5);
+        Arc::make_mut(list.sessions.get_mut("ses_0001").unwrap()).facts.extra.insert("blocked".into(), json!("error"));
+        list.seq = 21;
+        checkpoint.offer(home.path(), Arc::new(list.clone())).await;
+        let kept = load(home.path()).await.unwrap();
+        assert_eq!(kept.seq, 21);
+        assert_eq!(kept.kept_stops().get("ses_0001"), Some(&Blocked::Error));
+        Arc::make_mut(list.sessions.get_mut("ses_0001").unwrap()).facts.extra.remove("blocked");
+        list.seq = 22;
+        checkpoint.offer(home.path(), Arc::new(list)).await;
+        assert!(load(home.path()).await.unwrap().kept_stops().is_empty());
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -478,7 +676,7 @@ pub(crate) struct Snapshot {
     epoch: String,
     seq: u64,
     floor: u64,
-    sessions: BTreeMap<String, Listed>,
+    sessions: BTreeMap<String, Arc<Listed>>,
     gone: BTreeMap<String, Gone>,
     projects: Projects,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -568,31 +766,22 @@ impl Facts {
     /// began (`wakeTurn`), and what blocks it (`blocked`): a retry while it goes on a while
     /// (`retrying`), or an error or a limit its last turn stopped on, until you've read that turn.
     /// Whether any of them changed.
-    fn moments(&mut self, id: &str, moments: &Moments) -> bool {
+    fn moment_fields(&self, id: &str, moments: &Moments) -> MomentFields {
         let running = self.flag("running");
         let retry = moments.retrying.get(id).filter(|_| running);
         let stop = moments.stopped.get(id).filter(|_| self.extra.contains_key("unread"));
-        let flags = [
-            ("thinking", running && moments.thinking.contains(id)),
-            ("wakeTurn", running && self.kind == Kind::Bot && moments.waking.contains(id)),
-            ("retrying", retry.is_some()),
-        ];
-        let blocked = retry.or(stop).map(|by| json!(by.word()));
-        let mut changed = false;
-        for (field, on) in flags {
-            changed |= on != self.flag(field);
-            if on {
-                self.extra.insert(field.into(), json!(true));
-            } else {
-                self.extra.remove(field);
-            }
+        MomentFields {
+            flags: [
+                ("thinking", running && moments.thinking.contains(id)),
+                ("wakeTurn", running && self.kind == Kind::Bot && moments.waking.contains(id)),
+                ("retrying", retry.is_some()),
+            ],
+            blocked: retry.or(stop).map(|by| by.word()),
         }
-        changed |= self.extra.get("blocked") != blocked.as_ref();
-        match blocked {
-            Some(by) => self.extra.insert("blocked".into(), by),
-            None => self.extra.remove("blocked"),
-        };
-        changed
+    }
+
+    fn moments(&mut self, id: &str, moments: &Moments) {
+        self.moment_fields(id, moments).apply(self);
     }
 
     /// What it was stopped by as kept: blocked by an error or a limit, not a retry, its turn unread.
@@ -620,17 +809,50 @@ impl Facts {
     }
 }
 
+struct MomentFields {
+    flags: [(&'static str, bool); 3],
+    blocked: Option<&'static str>,
+}
+
+impl MomentFields {
+    fn differs(&self, facts: &Facts) -> bool {
+        self.flags.iter().any(|(field, on)| *on != facts.flag(field)) ||
+            match self.blocked {
+                Some(by) => facts.extra.get("blocked").and_then(Value::as_str) != Some(by),
+                None => facts.extra.contains_key("blocked"),
+            }
+    }
+
+    fn apply(self, facts: &mut Facts) {
+        for (field, on) in self.flags {
+            if on { facts.extra.insert(field.into(), json!(true)); }
+            else { facts.extra.remove(field); }
+        }
+        if let Some(by) = self.blocked { facts.extra.insert("blocked".into(), json!(by)); }
+        else { facts.extra.remove("blocked"); }
+    }
+}
+
 impl Snapshot {
     /// This list in its on-disk shape, made once (`LocalSessions::latest_record`).
     pub(crate) fn record(&self) -> Option<Arc<Value>> {
         self.record.0.get_or_init(|| serde_json::to_value(self).ok().map(Arc::new)).clone()
     }
 
+    /// Stopped-on-error/limit facts are the one non-inventory restart seed.
+    /// Persist a transition immediately, including clearing a kept stop.
+    fn kept_stops(&self) -> BTreeMap<String, Blocked> {
+        self.sessions.iter().filter_map(|(id, row)| Some((id.clone(), row.facts.kept_stop()?))).collect()
+    }
+
     fn apply_moments(&mut self, moments: &Moments) -> bool {
         let next = self.seq + 1;
         let mut changed = false;
         for (session, row) in &mut self.sessions {
-            if row.facts.moments(session, moments) {
+            let fields = row.facts.moment_fields(session, moments);
+            if fields.differs(&row.facts) {
+                let row = Arc::make_mut(row);
+                fields.apply(&mut row.facts);
                 row.seq = next;
                 changed = true;
             }
@@ -773,7 +995,7 @@ impl Snapshot {
             changed = true;
         }
         for (id, facts) in fresh {
-            let place = inventory.place(&id, self.sessions.get(&id));
+            let place = inventory.place(&id, self.sessions.get(&id).map(Arc::as_ref));
             if self
                 .sessions
                 .get(&id)
@@ -784,13 +1006,13 @@ impl Snapshot {
             self.gone.remove(&id);
             self.sessions.insert(
                 id,
-                Listed {
+                Arc::new(Listed {
                     work: facts.work.clone(),
                     turn: Some(facts.turn),
                     facts,
                     seq: next,
                     place: Some(place.into()),
-                },
+                }),
             );
             changed = true;
         }
@@ -913,7 +1135,7 @@ fn by_project_name(left: &str, right: &str) -> std::cmp::Ordering {
     }
 }
 
-fn work_by_bot(sessions: &BTreeMap<String, Listed>) -> BTreeMap<String, Vec<String>> {
+fn work_by_bot(sessions: &BTreeMap<String, Arc<Listed>>) -> BTreeMap<String, Vec<String>> {
     let mut work = BTreeMap::<String, Vec<String>>::new();
     for (id, row) in sessions {
         let facts = &row.facts;
@@ -952,6 +1174,7 @@ async fn load(home: &Path) -> Option<Snapshot> {
     )
     .ok()?;
     for row in saved.sessions.values_mut() {
+        let row = Arc::make_mut(row);
         row.facts.work.clone_from(&row.work);
         row.facts.turn = row.turn.unwrap_or_else(|| row.facts.flag("running"));
     }

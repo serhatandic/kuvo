@@ -206,13 +206,8 @@ impl PeerAdapter {
             }
         }
         for member in &view.roster.members {
-            let Ok(raw) = fs::read_to_string(self.peer_copy_path(&encode(&member.key), "lists-v1.json")) else { continue };
-            let Ok(val) = serde_json::from_str::<Value>(&raw) else { continue };
-            for entry in val.get("sessions").and_then(Value::as_array).into_iter().flatten() {
-                let (Some(id), Some(facts)) = (entry.get("id").and_then(Value::as_str), entry.get("facts")) else { continue };
-                let line: Option<Vec<String>> = facts.get("line").and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect());
-                link(id, facts.get("parent").and_then(Value::as_str), line.as_deref());
+            for row in view.peer_sessions(&member.key).into_iter().flatten() {
+                link(&row.id, row.facts.parent.as_deref(), row.facts.line.as_deref());
             }
         }
         parents.into_iter().map(|(k, s)| (k, s.into_iter().collect())).collect()
