@@ -409,7 +409,7 @@ fn a_run_out_notice_and_the_card_tell_the_same_forecast() {
     assert!(
         matches!(
             trail.card_prediction(RESET - 30 * MIN),
-            Some(CardPrediction::RunsOut { at }) if at < RESET && at >= RESET - 5 * MIN
+            Some(CardPrediction::RunsOut { at, reset }) if reset == RESET && at < RESET && at >= RESET - 5 * MIN
         ),
         "{:?}",
         trail.card_prediction(RESET - 30 * MIN)

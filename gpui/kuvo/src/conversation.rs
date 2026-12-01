@@ -852,7 +852,7 @@ impl ConversationView {
                 }
                 Err(NotEdited::Delivered) => this.queue_failed = Some("It already went to the agent.".into()),
                 Err(NotEdited::Gone) => this.queue_failed = Some("It isn’t waiting any more.".into()),
-                Err(NotEdited::Busy) => this.queue_failed = Some("It’s being handed to the agent.".into()),
+                Err(NotEdited::Busy(said)) => this.queue_failed = Some(said),
                 Err(NotEdited::Stale(_)) => this.queue_failed = None,
                 Err(NotEdited::Failed(error)) => this.queue_failed = Some(format!("It couldn’t be opened to edit: {}", kuvo_box::accounts::said(&error))),
             }

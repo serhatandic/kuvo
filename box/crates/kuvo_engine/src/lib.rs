@@ -69,7 +69,8 @@ pub use agent_models::{
     AgentCatalog, AgentModel, AgentModelSource, AutoModel, CatalogRead, ModelAccount,
 };
 pub use agent_sessions::{
-    AgentAsk, AgentCall, AgentEdit, AgentEvent, AgentLineEdit, AgentLinePrompt, AgentPrompt,
+    AgentAsk, AgentCall, AgentEdit, AgentEvent, AgentEventHub, AgentEvents, AgentLineEdit,
+    AgentLinePrompt, AgentPrompt, NotHeard,
     AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
     NewAgentSession,
@@ -90,7 +91,7 @@ pub use notes::NoteEdits;
 pub use opencode_server::{OpenCodeServer, Requests, SERVER_EXITED, ServerUse};
 pub use ownership::{
     ComputerKey, DeviceAccess, OWNER_REQUESTS, OwnedReply, OwnedRequest, OwnerAction, OwnerMail,
-    OwnerScope, PeerReply, SessionOwner, SessionOwnership, Submitter,
+    OwnerScope, PeerReply, SessionOwner, SessionOwnership, Submitter, Unanswered,
 };
 pub use submissions::intent as submission_intent;
 pub use search::{

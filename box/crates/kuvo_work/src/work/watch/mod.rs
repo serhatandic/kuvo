@@ -206,7 +206,7 @@ impl Watcher {
         if before.is_none() {
             self.kept().change_told(|_| {}, Some(ENGINE), now());
         }
-        self.catch_up(before);
+        let look_again = self.catch_up(before);
         self.follow_left_running();
         tokio::spawn(async move {
             let _over = Over(self.inner.clone());
@@ -231,8 +231,15 @@ impl Watcher {
                             let watcher = self.clone();
                             tokio::spawn(async move { watcher.heard(event).await });
                         }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                        Err(_) => events = None,
+                        // Some went unheard (finishes and asks among them): what happened
+                        // since it last heard everything is read from the sessions themselves, as
+                        // after a restart; until then, what it hears doesn't move that time on.
+                        Err(kuvo_engine::NotHeard::Missed) => {
+                            let heard = events.as_ref().map_or(0, kuvo_engine::AgentEvents::heard_until);
+                            self.inner.caught.store(false, Ordering::Relaxed);
+                            let _ = look_again.try_send(catchup::from_heard(self.kept().told(), heard));
+                        }
+                        Err(kuvo_engine::NotHeard::Closed) => events = None,
                     },
                 }
             }
@@ -623,15 +630,17 @@ impl Watcher {
                         data["id"].as_str(),
                     ),
                 };
-                self.tell(&starter, line, true);
-                self.note_told(
-                    &session_id,
-                    Note {
-                        ask: ask.map(str::to_owned),
-                        ..Note::default()
-                    },
-                );
+                self.tell_asks_once(&session_id, &starter, vec![(ask.map(str::to_owned), line)]);
             }
+        }
+    }
+
+    /// Each of `asks` (its id, and its line) of `session` that `starter` hasn't been told, told
+    /// (`Kept::tell_asks`).
+    fn tell_asks_once(&self, session: &str, starter: &str, asks: Vec<(Option<String>, String)>) {
+        let caught = self.inner.caught.load(Ordering::Relaxed) && !self.inner.over();
+        if self.kept().tell_asks(session, starter, asks, caught.then_some(ENGINE)) {
+            self.soon(starter, GATHER);
         }
     }
 

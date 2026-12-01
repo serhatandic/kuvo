@@ -164,6 +164,11 @@ impl Service {
                 group.entry.account = entry.account.clone();
             }
             group.entry.account.label = label;
+            group.entry.account.login = group
+                .members
+                .iter()
+                .filter(|m| m.here)
+                .find_map(|m| m.entry.account.login.clone());
             for trail in ordered_trails(entry)
                 .into_iter()
                 .filter(|_| !entry.no_allowance())
@@ -395,9 +400,19 @@ impl Service {
                 *siblings.entry(view::rail_key(row).to_owned()).or_default() += 1;
             }
         }
-        for (row, entry) in rows.iter_mut().zip(&row_entries) {
+        // Number unnamed accounts by stable row identity, not which computer lists them first.
+        let mut numbered = (0..rows.len()).collect::<Vec<_>>();
+        numbered.sort_by_key(|&i| (view::rail_key(&rows[i]), rows[i]["id"].as_str()));
+        let mut next = BTreeMap::<String, usize>::new();
+        let mut numbers = vec![0; rows.len()];
+        for i in numbered {
+            let n = next.entry(view::rail_key(&rows[i]).to_owned()).or_default();
+            *n += 1;
+            numbers[i] = *n;
+        }
+        for ((row, entry), number) in rows.iter_mut().zip(&row_entries).zip(numbers) {
             let count = siblings.get(view::rail_key(row)).copied().unwrap_or(1);
-            row["card"] = view::card(entry, row, now, count);
+            row["card"] = view::card(entry, row, now, count, number);
         }
         notices.retain(|notice| {
             rows.iter()

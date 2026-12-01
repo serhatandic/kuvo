@@ -269,10 +269,35 @@ pub async fn newest(engine: &BotEngine, session: &str, limit: usize) -> Option<V
 pub(crate) const TURN_READ: u32 = 400;
 
 /// A session's messages, newest first, back as far as its latest turn begins (a long one is many
-/// steps, each a message); none when they can't be read.
+/// steps, each a message); none when they can't be read. A turn longer than `TURN_READ` is read
+/// back a page at a time to its start: what began it is never guessed, and what's before it isn't
+/// read.
 async fn latest_messages(engine: &BotEngine, session: &str) -> Option<Vec<Value>> {
-    let rows = engine.agent_recent(session, TURN_READ).await?;
-    Some(rows.into_iter().filter(|message| message["id"].is_string()).collect())
+    let ids = |rows: Vec<Value>| -> Vec<Value> {
+        rows.into_iter().filter(|message| message["id"].is_string()).collect()
+    };
+    let mut page = engine.agent_recent(session, TURN_READ).await?;
+    let mut rows = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let all_read = page.len() < TURN_READ as usize;
+        // (From the page as read: a row of it with no id still moves it on.)
+        let oldest = page.iter().rev().find_map(|row| row["id"].as_str()).map(str::to_owned);
+        rows.extend(ids(page));
+        if all_read || turn_in(&past_summaries(&rows)).1.is_some() {
+            return Some(rows);
+        }
+        // (Where it can't be read a page at a time, or a page moved it no further back: all of it.)
+        let next = match oldest.filter(|oldest| cursor.as_ref() != Some(oldest)) {
+            Some(oldest) => engine.agent_before(session, &oldest, TURN_READ).await.map(|page| (oldest, page)),
+            None => None,
+        };
+        let Some((oldest, next)) = next else {
+            return Some(ids(engine.agent_transcript(session).await?));
+        };
+        cursor = Some(oldest);
+        page = next;
+    }
 }
 
 fn said_in(message: &Value, separator: &str) -> String {
@@ -438,6 +463,84 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// A conversation whose latest turn is `steps` messages long, begun by a message at `began`.
+    struct LongTurn {
+        rows: Vec<Value>,
+        /// How many rows were read past the first page.
+        read: std::sync::atomic::AtomicUsize,
+    }
+
+    impl LongTurn {
+        fn new(steps: usize, began: u64) -> Self {
+            let at = |time: u64| json!({ "created": time });
+            // (A long conversation before it.)
+            let mut rows: Vec<Value> = (0..1_000)
+                .map(|n| json!({ "id": format!("msg_long{n}"), "type": "assistant", "content": [], "time": at(0) }))
+                .collect();
+            rows.extend([
+                json!({ "id": "msg_earlier", "type": "user", "text": "Earlier", "time": at(1) }),
+                json!({ "id": "msg_earlierReply", "type": "assistant", "content": [], "time": at(2) }),
+                json!({ "id": "idl_earlier", "type": "idle", "outcome": "interrupted", "time": at(3) }),
+                json!({ "id": "msg_began", "type": "user", "text": "[Message from Foreman] Carry on", "time": at(began) }),
+            ]);
+            rows.extend((0..steps).map(|step| {
+                json!({ "id": format!("msg_step{step}"), "type": "assistant",
+                    "content": [{ "type": "text", "text": format!("Step {step}") }], "time": at(began + 1 + step as u64) })
+            }));
+            Self { rows, read: Default::default() }
+        }
+    }
+
+    impl kuvo_engine::AgentSessionSource for LongTurn {
+        fn inventory(&self) -> kuvo_engine::AgentSessionRead<'_> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn session<'a>(&'a self, id: &'a str) -> kuvo_engine::AgentCall<'a, Option<serde_json::Map<String, Value>>> {
+            Box::pin(async move { Ok(json!({ "id": id }).as_object().cloned()) })
+        }
+        fn recent<'a>(&'a self, _: &'a str, limit: u32) -> kuvo_engine::AgentCall<'a, Vec<Value>> {
+            Box::pin(async move { Ok(self.rows.iter().rev().take(limit as usize).cloned().collect()) })
+        }
+        fn before<'a>(&'a self, _: &'a str, message: &'a str, limit: u32) -> kuvo_engine::AgentCall<'a, Option<Vec<Value>>> {
+            Box::pin(async move {
+                let at = self.rows.iter().position(|row| row["id"] == message).unwrap_or(0);
+                self.read.fetch_add(at.min(limit as usize), std::sync::atomic::Ordering::SeqCst);
+                Ok(Some(self.rows[..at].iter().rev().take(limit as usize).cloned().collect()))
+            })
+        }
+        fn transcript<'a>(&'a self, _: &'a str) -> kuvo_engine::AgentCall<'a, Option<Vec<Value>>> {
+            Box::pin(async move {
+                self.read.fetch_add(self.rows.len(), std::sync::atomic::Ordering::SeqCst);
+                Ok(Some(self.rows.clone()))
+            })
+        }
+    }
+
+    // A turn longer than the last messages read first: what began it, and when, is read from the
+    // whole conversation, not taken for unknown (a long turn of a session its bot stopped and set
+    // going again had its end dropped as still stopped).
+    #[tokio::test]
+    async fn a_turn_longer_than_the_messages_read_first_is_read_back_to_its_start() {
+        let home = tempfile::tempdir().unwrap();
+        let long = std::sync::Arc::new(LongTurn::new(TURN_READ as usize + 50, 5_000));
+        let engine = kuvo_engine::Engine::new(home.path().to_owned(), Default::default())
+            .unwrap()
+            .with_agent_sessions(long.clone());
+        let bots = engine.bot_engine().unwrap();
+        let last = last_reply(&bots, "ses_long").await.unwrap();
+        assert_eq!((last.began.kind, last.began.at), (BeganBy::Asked, Some(5_000)));
+        assert!(!last.began.ask_went_with_stop(4_000), "a stop before it began goes with it");
+        // Read back a page at a time to its start, not the whole conversation before it.
+        let read = long.read.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(read <= TURN_READ as usize, "read {read} rows past the first page");
+        // A short one is read as it was.
+        let engine = kuvo_engine::Engine::new(home.path().to_owned(), Default::default())
+            .unwrap()
+            .with_agent_sessions(std::sync::Arc::new(LongTurn::new(10, 5_000)));
+        let last = last_reply(&engine.bot_engine().unwrap(), "ses_long").await.unwrap();
+        assert_eq!(last.began.at, Some(5_000));
+    }
 
     #[test]
     fn an_ask_after_a_stop_went_with_it_only_from_the_turn_it_ended_or_one_no_one_asked_for() {

@@ -246,7 +246,7 @@ impl Agent for Claude {
         ))
     }
 
-    fn plan_sign_in(&self) -> BoxFuture<'_, Option<(String, String)>> {
+    fn plan_sign_in(&self) -> BoxFuture<'_, Option<crate::roster::PlanSignIn>> {
         Box::pin(self.program.plan_sign_in())
     }
 
@@ -255,7 +255,12 @@ impl Agent for Claude {
         explicit: bool,
     ) -> AdapterCall<'_, Option<crate::session::DirectPlanReading>> {
         Box::pin(async move {
-            let Some((before, identity)) = self.plan_sign_in().await else {
+            let Some(crate::roster::PlanSignIn {
+                mark: before,
+                identity,
+                ..
+            }) = self.plan_sign_in().await
+            else {
                 return Ok(None);
             };
             // No passive plan read starts a Claude process. File-owned Linux
@@ -268,7 +273,7 @@ impl Agent for Claude {
                     .plan_sign_in()
                     .await
                     .as_ref()
-                    .is_none_or(|(mark, who)| mark != &before || who != &identity)
+                    .is_none_or(|sign_in| sign_in.mark != before || sign_in.identity != identity)
                 {
                     return Ok(None);
                 }
@@ -282,7 +287,12 @@ impl Agent for Claude {
                 return Ok(Some(direct));
             }
             let result = model::usage(self.program.clone()).await;
-            let Some((mark, current)) = self.plan_sign_in().await else {
+            let Some(crate::roster::PlanSignIn {
+                mark,
+                identity: current,
+                ..
+            }) = self.plan_sign_in().await
+            else {
                 return Ok(None);
             };
             if identity != current {

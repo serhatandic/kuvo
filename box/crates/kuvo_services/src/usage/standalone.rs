@@ -126,6 +126,7 @@ struct Google {
     refresh: Option<String>,
     expires: Option<u64>,
     identity: Option<String>,
+    login: Option<String>,
     client_id: Option<String>,
     client_secret: Option<String>,
 }
@@ -190,8 +191,8 @@ fn google(folder: &Path) -> std::io::Result<Option<Google>> {
     if access.is_none() && refresh.is_none() {
         return Ok(None);
     }
-    let identity = str_at(&v["id_token"])
-        .or_else(|| str_at(&v["idToken"]))
+    let id_token = str_at(&v["id_token"]).or_else(|| str_at(&v["idToken"]));
+    let identity = id_token
         .and_then(jwt_subject)
         .or_else(|| access.as_deref().and_then(jwt_subject))
         .map(|id| identity("google", &id));
@@ -204,6 +205,7 @@ fn google(folder: &Path) -> std::io::Result<Option<Google>> {
         refresh,
         expires,
         identity,
+        login: claims(id_token).and_then(|v| str_at(&v["email"]).map(str::to_owned)),
         client_id: str_at(&v["client_id"]).map(str::to_owned),
         client_secret: str_at(&v["client_secret"]).map(str::to_owned),
     }))
@@ -313,7 +315,7 @@ impl Readers {
     ) -> std::io::Result<Option<Candidate>> {
         let managed = self.accounts.home(&record);
         let provider = record.provider().to_string();
-        let (service, sign_in, who, credential) = match record.kind {
+        let (service, sign_in, who, login, credential) = match record.kind {
             AgentKind::Grok => {
                 use kuvo_agents::acp::{GrokSecret, grok_installed, grok_secret};
                 // Exactly the credential and installed check Accounts uses. The
@@ -325,12 +327,15 @@ impl Readers {
                     return Ok(None);
                 }
                 let mark = secret.credential();
-                let (who, api_key) = match secret {
-                    GrokSecret::ApiKey(_) => (None, true),
+                let (who, login, api_key) = match secret {
+                    GrokSecret::ApiKey(_) => (None, None, true),
                     GrokSecret::SignedIn { key, id_token } => (
                         jwt_subject(&key)
                             .or_else(|| id_token.as_deref().and_then(jwt_subject))
                             .map(|id| identity("xai", &id)),
+                        claims(id_token.as_deref())
+                            .or_else(|| claims(Some(&key)))
+                            .and_then(|v| str_at(&v["email"]).map(str::to_owned)),
                         false,
                     ),
                 };
@@ -339,6 +344,7 @@ impl Readers {
                     Provider::Grok,
                     mark,
                     who,
+                    login,
                     Credential::Grok { home, api_key },
                 )
             }
@@ -351,6 +357,7 @@ impl Readers {
                 (
                     Provider::Cursor,
                     sign_mark(&key),
+                    None,
                     None,
                     Credential::Cursor { key },
                 )
@@ -381,6 +388,7 @@ impl Readers {
                     Provider::Antigravity,
                     mark,
                     who,
+                    credential.as_ref().and_then(|cred| cred.login.clone()),
                     Credential::Antigravity {
                         credential,
                         profile,
@@ -398,6 +406,7 @@ impl Readers {
                 label: record.label,
                 identity: who,
                 sign_in,
+                login,
                 notice_card: None,
             },
             credential,
