@@ -198,6 +198,7 @@ impl Work {
                 text: answer.text,
                 refused: answer.refused,
                 delivery: None,
+                started_session: answer.started_session,
             }),
             Ok(Outcome::Failed(why)) => Went::Failed(why),
             Ok(Outcome::Older) => Went::Older,

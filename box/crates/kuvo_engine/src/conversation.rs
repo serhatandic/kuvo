@@ -56,10 +56,10 @@ pub(crate) fn moments(
 impl crate::Engine {
     /// Rows of a conversation (a page's `data`) as clients are shown them: its summaries titled
     /// and each step in words, as the engine's pages are.
-    pub async fn shown_rows(&self, rows: Vec<Value>) -> Vec<Value> {
+    pub async fn shown_rows(&self, session: &str, rows: Vec<Value>) -> Vec<Value> {
         let mut page = json!({ "data": rows });
         compaction_page(&mut page);
-        self.tool_words.fill_page(self, &mut page).await;
+        self.tool_words.fill_page(self, Some(session), &mut page).await;
         match page["data"].take() {
             Value::Array(rows) => rows,
             _ => Vec::new(),

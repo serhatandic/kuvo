@@ -83,6 +83,52 @@ pub(super) enum Request {
     },
 }
 
+impl Request {
+    fn session(&self) -> &str {
+        match self {
+            Self::Prompt { session, .. }
+            | Self::SetDelivery { session, .. }
+            | Self::Cancel { session, .. }
+            | Self::Edit { session, .. }
+            | Self::Confirm { session, .. }
+            | Self::CancelHandoff { session, .. }
+            | Self::Interrupt { session, .. }
+            | Self::Compact { session, .. }
+            | Self::StopBackground { session, .. }
+            | Self::OwnTurn { session, .. } => session,
+        }
+    }
+
+    fn while_editing(self) {
+        let busy = || refused("A message edit is under way.");
+        match self {
+            Self::Prompt { reply, .. } | Self::SetDelivery { reply, .. } => {
+                let _ = reply.send(Err(busy()));
+            }
+            Self::Cancel { reply, .. } => {
+                let _ = reply.send(Err(busy()));
+            }
+            Self::Edit { reply, .. } => {
+                let _ = reply.send(Err(busy()));
+            }
+            Self::Confirm { reply, .. }
+            | Self::CancelHandoff { reply, .. }
+            | Self::StopBackground { reply, .. } => {
+                let _ = reply.send(Err(busy()));
+            }
+            Self::Interrupt { reply, .. } => {
+                let _ = reply.send(Err(busy()));
+            }
+            Self::Compact { reply, .. } => {
+                let _ = reply.send(Err(busy()));
+            }
+            Self::OwnTurn { reply, .. } => {
+                let _ = reply.send(Ok(false));
+            }
+        }
+    }
+}
+
 /// A turn an agent began on its own, taken: it starts once nothing runs.
 pub(super) struct OwnStart {
     model: crate::session::ModelRef,
@@ -123,6 +169,16 @@ fn missing(session: &str) -> io::Error {
 
 impl Service {
     pub(super) async fn line_request(&self, state: &mut State, request: Request) {
+        let conversation = state.conversation(request.session());
+        if conversation.editing
+            || conversation
+                .waiting_files
+                .iter()
+                .any(|command| matches!(command, Command::EditResend { .. }))
+        {
+            request.while_editing();
+            return;
+        }
         match request {
             Request::Prompt {
                 session,
@@ -233,7 +289,7 @@ impl Service {
             return false;
         };
         let conversation = state.conversation(session);
-        if closing || conversation.retired || conversation.own.is_some() {
+        if closing || conversation.retired || conversation.editing || conversation.own.is_some() {
             return false;
         }
         let taken = match &conversation.doing {
@@ -450,6 +506,15 @@ impl Service {
         if state.conversation(session).retired {
             return Err(missing(session));
         }
+        if state.conversation(session).editing
+            || state
+                .conversation(session)
+                .waiting_files
+                .iter()
+                .any(|command| matches!(command, Command::EditResend { .. }))
+        {
+            return Err(refused("An edit is already under way."));
+        }
         if let Some(header) = self.store.read(session).await? {
             if let Some(parent) = header.parent().map(str::to_owned) {
                 return self
@@ -571,6 +636,18 @@ impl Service {
         mut input: Input,
     ) -> io::Result<()> {
         use crate::subagent::Messages;
+        let parent_state = state.conversation(parent);
+        if parent_state.retired
+            || parent_state.editing
+            || parent_state
+                .waiting_files
+                .iter()
+                .any(|command| matches!(command, Command::EditResend { .. }))
+        {
+            return Err(refused(
+                "The conversation that started this subagent is being edited or deleted.",
+            ));
+        }
         // (Read from the conversation as a whole: one kept without metadata, a model or a title
         // has none, and never stops its computer's conversations.)
         let fields = Value::Object(fields);
@@ -609,7 +686,7 @@ impl Service {
                 input: Box::new(input.clone()),
             });
             let row = self.record(session, &input).await?;
-            self.delivered(session, &input.id, row);
+            self.delivered(session, &input.id, row).await;
             let resume = crate::subagent::ResumeChild {
                 store: self.store.clone(),
                 feed: self.agents.feed().clone(),
@@ -680,7 +757,7 @@ impl Service {
             input: Box::new(input.clone()),
         });
         let row = self.record(session, &input).await?;
-        self.delivered(session, &input.id, row);
+        self.delivered(session, &input.id, row).await;
         let title = fields["title"].as_str().unwrap_or("its subagent");
         let mut relay = Input::new(
             crate::session_store::SessionStore::make_id("msg")?,
@@ -987,7 +1064,7 @@ impl Service {
             .await?
             == Some(true);
         if left {
-            self.delivered(session, id, row);
+            self.delivered(session, id, row).await;
         }
         Ok(left)
     }
@@ -1009,7 +1086,15 @@ impl Service {
 
     /// Said of a message in its conversation now, and not in its line (any more): its row is
     /// there to read.
-    pub(super) fn delivered(&self, session: &str, id: &str, row: Value) {
+    pub(super) async fn delivered(&self, session: &str, id: &str, mut row: Value) {
+        if row["type"] == "user" {
+            row["canEdit"] = serde_json::json!(
+                self.store
+                    .edit_available(session, id, true)
+                    .await
+                    .unwrap_or(false)
+            );
+        }
         let _ = self.events.send(InboxEvent::Delivered {
             session: session.to_owned(),
             id: id.to_owned(),
@@ -1558,7 +1643,12 @@ impl Service {
         Ok(true)
     }
 
-    async fn interrupt(&self, state: &mut State, session: &str, resume: bool) -> Stopping {
+    pub(super) async fn interrupt(
+        &self,
+        state: &mut State,
+        session: &str,
+        resume: bool,
+    ) -> Stopping {
         let active_child = self.store.background().has_child(session);
         if (active_child || matches!(state.conversation(session).doing, Doing::Idle))
             && let Ok(Some(header)) = self.store.read(session).await

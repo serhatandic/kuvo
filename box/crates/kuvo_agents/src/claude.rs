@@ -616,6 +616,28 @@ impl Agent for Claude {
             }
         })
     }
+
+    fn rewind_state(
+        &self,
+        session: &str,
+        directory: &std::path::Path,
+        mut state: crate::session::VendorState,
+        removed: &[Value],
+    ) -> Option<crate::session::VendorState> {
+        if state.contains_key("claudeResumeAt") {
+            // The source is still the old branch, not the latest cut. Without a
+            // resolved fork we cannot be sure a second cut selects the current history.
+            return None;
+        }
+        let config = self.program.config_home(directory)?;
+        let cut = removed.first()?.get("id")?.as_str()?;
+        let at = thread::rewind_at(&config, session, &state, cut)?;
+        state.insert("claudeResumeAt".into(), at.into());
+        state.remove("claudeCost");
+        state.remove("claudeTold");
+        state.remove("claudeSubagents");
+        Some(state)
+    }
 }
 
 impl Adoption for Claude {

@@ -6,22 +6,11 @@ import path from "node:path";
 import { test } from "node:test";
 import { boxBinary, isolatedEnv, openLine, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { git } from "./engine.mjs";
+import { allowFixtureGit, git } from "./engine.mjs";
 
-// (The Rust box has no engine: its checkouts are made by OpenCode, the pinned one here, and its
-// conversations are a coding agent's, the scripted Grok's.)
+// Both computers make real checkouts; the Rust box uses Git directly and its conversations
+// are the scripted Grok's, without an OpenCode server.
 const rust = !boxBinary().typescript;
-const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
-const noOpenCode = rust && !pinned && "The Rust box's checkouts are made by OpenCode: set KUVO_CONFORMANCE_OPENCODE to the pinned one.";
-function installOpenCode(home) {
-  if (!rust) return;
-  const pin = JSON.parse(fs.readFileSync(new URL("../../box/src/shared/engine-pin.json", import.meta.url), "utf8"));
-  const program = path.join(home, "engine", pin.version, process.platform === "win32" ? "opencode.exe" : "opencode");
-  fs.mkdirSync(path.dirname(program), { recursive: true });
-  // (Windows links only with a privilege: a copy there.)
-  if (process.platform === "win32") fs.copyFileSync(fs.realpathSync(pinned), program);
-  else fs.symlinkSync(fs.realpathSync(pinned), program);
-}
 // The resident following its conversations: the stand-in engine's feed for the reference.
 const following = async here => {
   if (!rust) await until(() => here.engine.subscribers() > 0, "the resident to follow conversations");
@@ -31,6 +20,7 @@ test("worktree locations use the main checkout, distinguish projects and never c
   const { computer } = await bench(t);
   const here = await computer("worktree-locations");
   const env = isolatedEnv(path.dirname(here.home));
+  allowFixtureGit(env, here.env);
   const shop = path.join(here.home, "shop");
   const nested = path.join(shop, "web");
   const other = path.join(here.home, "elsewhere", "web");
@@ -73,11 +63,11 @@ test("worktree locations use the main checkout, distinguish projects and never c
   for (const traversal of ["../trees","..\\trees"]) assert.equal((await request(record,"GET","kuvo/worktrees/where?directory="+encodeURIComponent(traversal))).status,403);
 });
 
-test("archiving the last session saves its edits and restoring puts them back", { timeout: 60000, skip: noOpenCode }, async t => {
+test("archiving the last session saves its edits and restoring puts them back", { timeout: 60000 }, async t => {
   const { computer } = await bench(t, { agents: rust });
   const here = await computer("worktree-archive");
-  installOpenCode(here.home);
   const env = isolatedEnv(path.dirname(here.home));
+  allowFixtureGit(env, here.env);
   const project = path.join(here.home, "project");
   write(path.join(project, "file.txt"), "Committed\n");
   git(env, project, "init", "-q", "-b", "main");
@@ -86,7 +76,7 @@ test("archiving the last session saves its edits and restoring puts them back", 
   write(path.join(here.home, "box", "projects.json"), JSON.stringify({ projects: [{ directory: project, name: "Fixture" }] }));
   const record = await here.start().ready();
   await following(here);
-  const started = await request(record, "POST", "kuvo/sessions", { project: "Fixture", worktree: true, title: "Worktree edits" }, {}, 45000);
+  const started = await request(record, "POST", "kuvo/sessions", { project: "Fixture", worktree: true, title: "Worktree edits", ...(rust ? { model: { providerID: "grok-cli", id: "acp-test" } } : {}) }, {}, 45000);
   assert.equal(started.status, 200, started.text);
   const { session, worktree } = started.json;
   assert.equal(worktree.folder, worktree.root);
@@ -110,11 +100,11 @@ test("archiving the last session saves its edits and restoring puts them back", 
   assert.equal(fs.readFileSync(path.join(project, "file.txt"), "utf8"), "Committed\n");
 });
 
-test("the first worktree leaves staged files alone, followers see it and its last deleted session takes it away", { timeout: 60000, skip: noOpenCode }, async t => {
+test("the first worktree leaves staged files alone, followers see it and its last deleted session takes it away", { timeout: 60000 }, async t => {
   const { computer } = await bench(t, { agents: rust });
   const here = await computer("first-worktree");
-  installOpenCode(here.home);
   const env = isolatedEnv(path.dirname(here.home));
+  allowFixtureGit(env, here.env);
   const project = path.join(here.home, "project");
   write(path.join(project, "staged.txt"), "Staged before first commit\n");
   git(env, project, "init", "-q", "-b", "main");
@@ -181,6 +171,7 @@ test("a title heard after restart names an unpushed branch once, avoiding names 
   const { computer } = await bench(t, { agents: rust });
   const here = await computer("worktree-branch-names");
   const env = isolatedEnv(path.dirname(here.home));
+  allowFixtureGit(env, here.env);
   const project = path.join(here.home, "project");
   const tree = path.join(here.home, "rename");
   const pushed = path.join(here.home, "pushed");
@@ -215,11 +206,11 @@ test("a title heard after restart names an unpushed branch once, avoiding names 
   assert.equal(git(env, tree, "symbolic-ref", "--short", "HEAD"), "kuvo/ispravit-vhod-2");
 });
 
-test("removing and restoring a checkout preserves a commit on detached HEAD", { timeout: 60000, skip: noOpenCode }, async t => {
+test("removing and restoring a checkout preserves a commit on detached HEAD", { timeout: 60000 }, async t => {
   const { computer } = await bench(t, { agents: rust });
   const here = await computer("worktree-detached");
-  installOpenCode(here.home);
   const env = isolatedEnv(path.dirname(here.home));
+  allowFixtureGit(env, here.env);
   const project = path.join(here.home, "project");
   write(path.join(project,"file"),"First\n");
   git(env,project,"init","-q","-b","main");
@@ -290,11 +281,11 @@ test("project removal archives its filed conversations and keeps the project on 
   assert.equal(unrelatedNow.metadata?.["kuvo.archived"],undefined);
 });
 
-test("a shared checkout stays for its open or working sessions and when the run list cannot be read", { timeout: 90000, skip: noOpenCode }, async t => {
+test("a shared checkout stays for its open or working sessions and when the run list cannot be read", { timeout: 90000 }, async t => {
   const { computer } = await bench(t, { agents: rust });
   const here=await computer("shared-worktree");
-  installOpenCode(here.home);
   const env=isolatedEnv(path.dirname(here.home));
+  allowFixtureGit(env, here.env);
   const project=path.join(here.home,"project");
   write(path.join(project,"file"),"First\n");
   git(env,project,"init","-q","-b","main");
@@ -347,11 +338,11 @@ test("a shared checkout stays for its open or working sessions and when the run 
   await until(()=>!fs.existsSync(root)&&records().restorable.some(row=>row.root===root&&row.snapshot),"the last turn to end before keeping the checkout");
 });
 
-test("a saved checkout keeps the contents through the repository's normal clean and smudge filters", { timeout: 60000, skip: noOpenCode }, async t => {
+test("a saved checkout keeps the contents through the repository's normal clean and smudge filters", { timeout: 60000 }, async t => {
   const { computer }=await bench(t, { agents: rust });
   const here=await computer("worktree-filter");
-  installOpenCode(here.home);
   const env=isolatedEnv(path.dirname(here.home));
+  allowFixtureGit(env, here.env);
   const project=path.join(here.home,"project");
   write(path.join(project,"file.txt"),"initial\n");
   write(path.join(project,".gitattributes"),"file.txt filter=letters\n");
@@ -397,6 +388,7 @@ test("a retained coding-agent conversation names and keeps its checkout, and the
     return {...fixture, PATH:fixture.PATH+path.delimiter+process.env.PATH};
   });
   const env=isolatedEnv(path.dirname(here.home));
+  allowFixtureGit(env, here.env);
   const project=path.join(here.home,"project");
   const root=path.join(here.home,"tree");
   write(path.join(project,"file"),"First\n");
@@ -442,6 +434,7 @@ test("a stopped engine still previews a chosen folder for an existing repository
   const {computer}=await bench(t);
   const here=await computer("worktree-where-parked");
   const env=isolatedEnv(path.dirname(here.home));
+  allowFixtureGit(env, here.env);
   const project=path.join(here.home,"project");
   fs.mkdirSync(project);
   git(env,project,"init","-q","-b","main");
@@ -464,6 +457,7 @@ test("an old Mac record is taken over once and then follows the checkout's kept 
   const {computer}=await bench(t);
   const here=await computer("worktree-old-record");
   const env=isolatedEnv(path.dirname(here.home));
+  allowFixtureGit(env, here.env);
   const project=path.join(here.home,"project");
   const root=path.join(here.home,"tree");
   fs.mkdirSync(project);
@@ -484,11 +478,12 @@ test("an old Mac record is taken over once and then follows the checkout's kept 
   assert.equal(projects.json.worktrees[gone],project);
 });
 
-test("Settings shows worktree locations and refuses a stale removal confirmation", {timeout:60000, skip:noOpenCode}, async t=>{
+test("Settings shows worktree locations and refuses a stale removal confirmation", {timeout:60000}, async t=>{
   const {computer}=await bench(t);
   const here=await computer("worktree-settings");
-  installOpenCode(here.home);
+  if (rust) fs.rmSync(path.join(here.home, "run", "engine.json"), { force: true });
   const env=isolatedEnv(path.dirname(here.home));
+  allowFixtureGit(env, here.env);
   const project=path.join(here.home,"project");
   write(path.join(project,"file"),"Initial\n");
   git(env,project,"init","-q","-b","main");
@@ -542,11 +537,12 @@ test("Settings shows worktree locations and refuses a stale removal confirmation
   assert.deepEqual(row(reference?await page():removed.json,"worktrees").items,[]);
 });
 
-test("Remove Unused Worktrees… removes the ones with nothing uncommitted and no session in use, listed first, and leaves the rest", {timeout:90000, skip:noOpenCode || (boxBinary().typescript && "The Rust box finds them.")}, async t=>{
+test("Remove Unused Worktrees… removes the ones with nothing uncommitted and no session in use, listed first, and leaves the rest", {timeout:90000, skip:boxBinary().typescript && "The Rust box finds them."}, async t=>{
   const {computer}=await bench(t);
   const here=await computer("worktree-unused");
-  installOpenCode(here.home);
+  if (rust) fs.rmSync(path.join(here.home, "run", "engine.json"), { force: true });
   const env=isolatedEnv(path.dirname(here.home));
+  allowFixtureGit(env, here.env);
   const project=path.join(here.home,"project");
   write(path.join(project,"file"),"Initial\n");
   git(env,project,"init","-q","-b","main");
@@ -588,4 +584,89 @@ test("Remove Unused Worktrees… removes the ones with nothing uncommitted and n
   const after=row(await page(),"unused-worktrees");
   assert.equal(after.title,"No unused worktrees");
   assert.equal(after.actions[0].can.why,"None now.");
+});
+
+test("new checkouts use the chosen folder and current commit, and a refused branch leaves nothing behind", { timeout: 60000, skip: !rust && "The reference's stand-in engine chooses the checkout folder." }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const here = await computer("native-checkout");
+  const env = isolatedEnv(path.dirname(here.home));
+  allowFixtureGit(env, here.env);
+  const project = path.join(here.home, "project");
+  const parent = path.join(here.home, "chosen");
+  write(path.join(project, "file"), "First\n");
+  git(env, project, "init", "-q", "-b", "main");
+  git(env, project, "add", "-A");
+  git(env, project, "commit", "-qm", "First");
+  git(env, project, "switch", "-qc", "topic");
+  write(path.join(project, "file"), "Topic\n");
+  git(env, project, "commit", "-qam", "Topic");
+  const head = git(env, project, "rev-parse", "HEAD");
+  write(path.join(project, "file"), "Uncommitted\n");
+  write(path.join(parent, "existing", "sentinel"), "Keep this.");
+  const config = path.join(here.home, "box", "opencode.json");
+  write(config, JSON.stringify({ worktree: { directory: parent }, branch_prefix: "blocked/" }));
+  git(env, project, "branch", "blocked");
+  const ask = here.connect(await here.start().ready());
+  const before = git(env, project, "worktree", "list", "--porcelain");
+  const refused = await ask("POST", "kuvo/worktrees", { project });
+  assert.equal(refused.status, 502, refused.text);
+  assert.equal(git(env, project, "worktree", "list", "--porcelain"), before);
+  assert.deepEqual(fs.readdirSync(parent), ["existing"]);
+  assert.deepEqual((await ask("GET", "kuvo/worktrees?records=1")).json.worktrees, []);
+  assert.equal(git(env, project, "rev-parse", "blocked"), head);
+  const patched = await ask("PATCH", "kuvo/config", { changes: [{ path: ["branch_prefix"], value: "kuvo/", was: "blocked/" }] });
+  assert.equal(patched.status, 200, patched.text);
+  // Git can register a checkout and then report failure (a post-checkout hook refused it).
+  const hook = path.join(project, ".git", "hooks", "post-checkout");
+  write(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const failedCheckout = await ask("POST", "kuvo/worktrees", { project });
+  assert.equal(failedCheckout.status, 502, failedCheckout.text);
+  assert.equal(git(env, project, "worktree", "list", "--porcelain"), before);
+  assert.deepEqual(fs.readdirSync(parent), ["existing"]);
+  assert.deepEqual((await ask("GET", "kuvo/worktrees?records=1")).json.worktrees, []);
+  // Simulate a branch becoming occupied as the checkout is made. The generated folder name
+  // needn't be predictable, and the existing branch must not be switched or deleted.
+  write(hook, '#!/bin/sh\nif ! git symbolic-ref --quiet HEAD >/dev/null; then git branch "kuvo/$(basename "$PWD")" main; fi\n', { mode: 0o755 });
+  const roots = [];
+  for (let i = 0; i < 2; ++i) {
+    const made = await ask("POST", "kuvo/worktrees", { project });
+    assert.equal(made.status, 200, made.text);
+    const { root, branch, base } = made.json;
+    assert.equal(fs.realpathSync(path.dirname(root)), fs.realpathSync(parent));
+    assert.equal(base, "topic");
+    const inUse = "kuvo/" + path.basename(root);
+    if (i === 0) {
+      assert.equal(branch, inUse + "-2");
+      assert.equal(git(env, project, "rev-parse", inUse), git(env, project, "rev-parse", "main"));
+      fs.rmSync(hook);
+    } else {
+      assert.ok(branch === inUse || branch === inUse + "-2", branch);
+    }
+    assert.equal(git(env, root, "rev-parse", "HEAD"), head);
+    assert.equal(fs.readFileSync(path.join(root, "file"), "utf8"), "Topic\n");
+    roots.push(root);
+  }
+  assert.notEqual(roots[0], roots[1]);
+  assert.equal(fs.readFileSync(path.join(parent, "existing", "sentinel"), "utf8"), "Keep this.");
+  assert.equal(fs.readFileSync(path.join(project, "file"), "utf8"), "Uncommitted\n");
+  assert.equal(git(env, project, "symbolic-ref", "--short", "HEAD"), "topic");
+  // On Unix, temporarily make the native inventory unreadable without changing its contents.
+  // (Windows file watchers can hold the directory open against rename.)
+  if (process.platform !== "win32") {
+    const sessions = path.join(here.home, "agents", "sessions");
+    const kept = sessions + "-kept";
+    const existed = fs.existsSync(sessions);
+    if (existed) fs.renameSync(sessions, kept);
+    write(sessions, "Not a directory.");
+    try {
+      assert.equal((await ask("GET", "kuvo/worktrees")).status, 503);
+      assert.equal((await ask("POST", "kuvo/worktrees/remove", { path: roots[0] })).status, 503);
+      assert.ok(roots.every(root => fs.existsSync(root)));
+    } finally {
+      fs.rmSync(sessions);
+      if (existed) fs.renameSync(kept, sessions);
+    }
+    assert.equal((await ask("GET", "kuvo/worktrees")).status, 200);
+  }
+  assert.equal(here.engine.asked.some(row => row.path === "/api/worktree"), false);
 });

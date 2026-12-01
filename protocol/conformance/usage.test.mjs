@@ -4020,6 +4020,98 @@ test('Codex uses each account’s own folder and only ChatGPT sign-ins have plan
   fs.unlinkSync(path.join(work,'auth.json'));assert.ok(!byProvider(await get())['codex-cli@a1']);
 });
 
+test('a Codex usage refresh follows a live sign-in switch without ending the old turn',async t=>{
+  if(boxBinary().typescript)return t.skip('Rust native account app-server fixture.');
+  const {seedCodexAuth}=await import('./codex.mjs');
+  const {createHash}=await import('node:crypto');
+  const codex=await scriptedCodex({signedIn:false});t.after(()=>codex.close());
+  const first='first@example.test',second='second@example.test';
+  const identity=email=>createHash('sha256').update('kuvo-code plan limits account v1\nchatgpt:'+email).digest('hex').slice(0,16);
+  const sign=email=>seedCodexAuth(path.join(codex.root,'.codex'),{type:'chatgpt',email,planType:'plus'});
+  const reset=Math.floor(Date.now()/1000)+7200;
+  const limits=used=>({rateLimits:{planType:'plus',primary:{usedPercent:used,windowDurationMins:300,resetsAt:reset}}});
+  write(path.join(codex.root,'codex-limits-by-account.json'),JSON.stringify({[first]:limits(71),[second]:limits(3)}));
+  sign(first);
+  const id='ses_codex_switch',listener=await codex.start(),base='kuvo/agents/api/kuvo/limits';
+  const read=async()=>{const r=await request(listener,'GET',base);assert.equal(r.status,200,r.text);return r.json.data;};
+  const refresh=async()=>{
+    assert.equal((await request(listener,'POST',base+'/refresh',{})).status,200);
+    return until(async()=>{const data=await read();return !data.refreshPending&&data;},'The reading did not settle');
+  };
+  const rows=d=>d.rows.filter(r=>r.provider==='codex-cli');
+  let result=rows(await refresh());assert.equal(result[0].identity,identity(first));assert.equal(result[0].rings.short.used,.71);
+  codex.seed(id);
+  codex.script('Keep working',[{until:'finish-old-turn'},['account/rateLimits/updated',{rateLimits:limits(99).rateLimits}],['item/completed',{item:{type:'agentMessage',id:'done',text:'Finished on the old server.'}}]]);
+  await codex.prompt(id,'Keep working');
+  const start=await until(()=>codex.heard().find(r=>r.message?.method==='turn/start'),'The old turn did not start');
+  // The second press arrives during a read that started with A. It must
+  // not be mistaken for a repeat press for the same sign-in.
+  const own=path.join(codex.root,'.codex');
+  write(path.join(own,'codex-limits-held'),'');
+  const oldRead=request(listener,'POST',base+'/refresh',{});
+  try {
+    await until(()=>codex.sent('account/rateLimits/read').length===2,'The old account read did not start');
+    sign(second);
+    const reply=await request(listener,'POST',base+'/refresh',{});
+    assert.equal(reply.status,200,reply.text);
+    const waiting=await read();assert.equal(waiting.refreshPending,true);
+    assert.ok(!rows(waiting).some(r=>r.identity===identity(second)&&r.rings.short?.used===.71),'A reading must never be attributed to B');
+  } finally {write(path.join(own,'codex-limits-release'),'');}
+  assert.equal((await oldRead).status,200);
+  try {
+    const settled=await until(async()=>{const d=await read();return !d.refreshPending&&d;},'The two refreshes did not settle');
+    result=rows(settled);assert.equal(result.length,1);assert.equal(result[0].identity,identity(second));assert.equal(result[0].rings.short?.used,.03,JSON.stringify(result));
+    assert.equal((await codex.rows(id)).filter(r=>r.type==='idle').length,0,'Refreshing usage interrupted the old turn');
+    assert.ok(codex.heard().some(r=>r.pid!==start.pid&&r.message?.method==='account/rateLimits/read'));
+  } finally {codex.go('finish-old-turn');}
+  const transcript=await codex.idles(id);assert.ok(JSON.stringify(transcript).includes('Finished on the old server.'));
+  result=rows(await read());assert.equal(result.length,1);assert.equal(result[0].identity,identity(second));assert.equal(result[0].rings.short.used,.03);
+});
+
+test('a Codex circle on another computer follows a sign-in switch even across a resident replacement',{timeout:120000},async t=>{
+  if(boxBinary().typescript)return t.skip('Rust native holder and limit reader.');
+  const {standInCodex,seedCodexAuth}=await import('./codex.mjs');
+  const {isolatedEnv}=await import('./adapter.mjs');
+  const {createHash}=await import('node:crypto');
+  const fs=await import('node:fs');
+  const {computer,leases}=await bench(t,{agents:true});
+  const a=await computer('Viewing',undefined,isolated);
+  const b=await computer('RunningCodex',undefined,folder=>{
+    const env=isolatedEnv(folder),bin=standInCodex(env.HOME,{signedIn:false});
+    return {...isolated(folder),CODEX_HOME:path.join(env.HOME,'.codex'),KUVO_CODEX_ROOT:env.HOME,PATH:[bin,process.platform==='win32'?path.join(env.SystemRoot,'System32'):'/usr/bin:/bin'].join(path.delimiter)};
+  });
+  const sign=email=>seedCodexAuth(b.env.CODEX_HOME,{type:'chatgpt',email,planType:'plus'});
+  const first='first@example.test',second='second@example.test';
+  const identity=email=>createHash('sha256').update('kuvo-code plan limits account v1\nchatgpt:'+email).digest('hex').slice(0,16);
+  const reset=Math.floor(Date.now()/1000)+7200;
+  const limits=used=>({rateLimits:{planType:'plus',primary:{usedPercent:used,windowDurationMins:300,resetsAt:reset}}});
+  write(path.join(b.env.HOME,'codex-limits-by-account.json'),JSON.stringify({[first]:limits(71),[second]:limits(3)}));
+  sign(first);
+  const main=a.connect(await a.start().ready()),base='kuvo/agents/api/kuvo/limits';
+  const setup=await main('GET','kuvo/setup'),invite=await main('POST','kuvo/computers/add/code',{}, {'x-kuvo-from':'mac'});
+  assert.equal(invite.status,201,invite.text);await until(()=>leases.leaseFor(setup.json.setup),'Viewing computer lease missing');
+  const joined=await b.join(invite.json.code);assert.equal(joined.code,0,joined.log);
+  let resident=b.start(),call=b.connect(await resident.ready());
+  const read=async call=>{const r=await call('GET',base);assert.equal(r.status,200,r.text);return r.json.data;};
+  const row=(data,email)=>data.rows.find(r=>r.identity===identity(email));
+  const refresh=async call=>assert.equal((await call('POST',base+'/refresh',{})).status,200);
+  await refresh(call);
+  await until(async()=>row(await read(main),first)?.rings.short?.used===.71,'First account did not reach viewing computer',30000,100);
+  // A held app-server is deliberately still signed in as A after the resident goes.
+  const heard=()=>fs.readFileSync(path.join(b.env.HOME,'codex-heard.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
+  const old=heard().find(r=>r.message?.method==='account/rateLimits/read').pid;
+  resident.child.kill('SIGKILL');await resident.exited;
+  assert.doesNotThrow(()=>process.kill(old,0),'The original app-server must still be held');
+  sign(second);
+  resident=b.start();call=b.connect(await resident.ready());
+  await until(async()=>{const data=await read(main);return row(data,second)&&!row(data,first);},'New sign-in did not reach viewing computer',30000,100);
+  await refresh(main);
+  const next=await until(async()=>{const data=await read(main),shown=row(data,second);return shown?.rings.short&&shown;},'New account did not get its next reading',30000,100);
+  assert.equal(next.rings.short.used,.03,JSON.stringify(next));
+  assert.ok(heard().some(r=>r.pid!==old&&r.message?.method==='account/rateLimits/read'),'The new sign-in needs its own reader');
+  assert.ok(!row(await read(main),first));
+});
+
 test('an engine API key with no coding plan is omitted and an expired OAuth account is not contacted',async t=>{
   if(boxBinary().typescript)return t.skip('The scratch bridge disables engine quota calls.');
   const {refresh,seen}=await engineQuotaFixture(t,'NoCodingPlan',req=>{

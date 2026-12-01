@@ -205,6 +205,21 @@ fn model_picker(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
 fn model_picker_open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     model_picker(workspace, window, cx);
 }
+/// A conversation on another computer that isn't answering, its last copy shown: its picker says
+/// so instead of listing models it can't be put on now (#5309).
+fn model_picker_away(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = workspace.conversation().expect("the conversation").clone();
+    let client = view.read(cx).client().clone();
+    let mut conversation = kuvo::conversation::read_now(&client, "ses_signup").expect("the conversation");
+    conversation.away = Some(kuvo_box::messages::Away {
+        computer: kuvo_box::messages::AwayComputer { id: "key_minilocal".into(), name: "mini-local".into() },
+        last_seen: Some(NOW - 12. * 60_000.),
+        updating: false,
+        back_at: None,
+    });
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(conversation), cx));
+    model_picker(workspace, window, cx);
+}
 fn model_picker_search(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(picker) = model_picker(workspace, window, cx) {
         picker.update(cx, |picker, cx| picker.type_search("son", cx));
@@ -316,6 +331,7 @@ const SCREENS: &[Screen] = &[
     // The model picker (#775): open on the conversation's provider, searching, another provider;
     // and the composer's row with a message written (the paperclip, the picks and Send on one line).
     Screen { slug: "model-picker", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_open) },
+    Screen { slug: "model-picker-away", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_away) },
     Screen { slug: "model-picker-search", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_search) },
     Screen { slug: "model-picker-accounts-one", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
     Screen { slug: "model-picker-accounts-two", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
@@ -370,6 +386,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "msgfix-sent-editing", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(msgfix_sent_editing) },
     Screen { slug: "msgfix-edit-ask", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(msgfix_edit_ask) },
     Screen { slug: "msgfix-already-went", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(msgfix_already_went) },
+    // Yours not yet off this computer, its conversation's computer away: the box's line under each.
+    Screen { slug: "not-sent-yet", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "send-while-working-menu", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Also keep the focus on the email field after the error shows"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(send_menu_open) },
     // What the agent did between its words, grouped: folded to a line (one that failed shows
     // anyway; the one under way on its line), then opened; and messages from other agents as cards.
@@ -389,6 +407,10 @@ const SCREENS: &[Screen] = &[
     // Unified From / To agent message cards: received message, sent mid-turn outside the step
     // group, sent with waited reply, and a failed send.
     Screen { slug: "agent-messages", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // A bot's conversation with every kind of message line, collapsed but a question still
+    // waiting; and the same with one opened.
+    Screen { slug: "message-lines", width: 1280., height: 1180., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(message_lines_asking) },
+    Screen { slug: "message-lines-opened", width: 1280., height: 1180., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(message_lines_opened) },
     Screen { slug: "text-overflow", width: 1080., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(text_overflow_open) },
     Screen { slug: "work-item-hover", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "reply-items", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(hover_reply) },
@@ -630,6 +652,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings1130-custom-auto", width: 1280., height: 2600., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1130_custom_auto) },
     Screen { slug: "settings1130-agent-menu", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
     Screen { slug: "settings1130-bell", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1130_bell) },
+    Screen { slug: "settings1201-search-all", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1201_search_all) },
+    Screen { slug: "settings1201-search-none", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1201_search_none) },
     Screen { slug: "bell1201-notices", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell1201_notices) },
     Screen { slug: "settings1129-search-sleep", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_search_sleep) },
     Screen { slug: "settings-row-storage", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage) },
@@ -1518,6 +1542,10 @@ macro_rules! settings_shot {
         }
     };
 }
+// (#5285) One search for all: your own topics, This Mac's and devbox's tabs, and the computers
+// that couldn't be asked; and one that finds nothing.
+settings_shot!(settings1201_search_all, "box//permissions", "sign");
+settings_shot!(settings1201_search_none, "box//permissions", "zzzz");
 settings_shot!(settings1129_general, "yours/general", "");
 settings_shot!(settings1129_appearance, "yours/appearance", "");
 settings_shot!(settings1129_notifications, "yours/notifications", "");
@@ -2805,6 +2833,78 @@ fn hover_reply(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context
     }
 }
 
+/// Its Activity heard, a session still asking it.
+fn message_lines_asking(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(view) = workspace.conversation() {
+        let bars = view.read(cx).bars().clone();
+        bars.update(cx, |bars, cx| bars.read_at_once(cx));
+    }
+}
+
+/// As [`message_lines_asking`], with the message from another session opened.
+fn message_lines_opened(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    message_lines_asking(workspace, window, cx);
+    if let Some(view) = workspace.conversation() {
+        view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Card("ml_mail_in".to_owned(), 0), cx));
+    }
+}
+
+/// A bot's own conversation for `message-lines`: every kind of message to or from another
+/// session, bot or group chat, beside your message and its replies to you.
+fn stage_message_lines(stand_in: &StandIn) {
+    use serde_json::json;
+    stand_in.set_facts("ses_dark", |facts| facts["title"] = json!("Kuvo Foreman"));
+    let t = |minutes: f64| NOW - minutes * 60_000.0;
+    let idle = |id: &str, at: f64| json!({ "type": "idle", "id": id, "time": { "created": at }, "outcome": "succeeded" });
+    let add = |row: serde_json::Value| stand_in.add_message("ses_dark", row);
+    // Yours, and its reply to you.
+    add(json!({ "type": "user", "id": "ml_you", "time": { "created": t(40.0) }, "text": "How's the VPS plan going?" }));
+    add(json!({ "type": "assistant", "id": "ml_reply", "time": { "created": t(39.5), "completed": t(39.0) }, "agent": "build", "finish": "stop", "content": [
+        { "type": "text", "text": "I took it to the Kuvo VPS Setup chat with VPS Manager; I'll bring back what we agree." }] }));
+    add(idle("ml_i0", t(39.0)));
+    // A group's new lines, and its answer posted there.
+    let said = "User: Here's the plan for the VPS. What do you two think?\n\nVPS Manager: I'd start with DNS: Bitwarden needs its own DNS-only record, or a wildcard hands out the server's real address.";
+    add(json!({ "type": "user", "id": "ml_group_in", "time": { "created": t(31.0) },
+        "text": format!("[Group chat \"Kuvo VPS Setup\", with the user, VPS Manager and you.]\n\n{said}"),
+        "metadata": { "kuvo": { "news": [{ "title": "Kuvo VPS Setup", "said": said, "group": "grp_launch" }] } } }));
+    add(json!({ "type": "assistant", "id": "ml_group_out", "time": { "created": t(30.5), "completed": t(30.0) }, "agent": "build", "finish": "stop",
+        "metadata": { "kuvo": { "posted": { "group": "grp_launch", "title": "Kuvo VPS Setup" } } },
+        "content": [{ "type": "text", "text": "Plan for the VPS side, in the order I'd do it:\n\n1. **DNS.** Give Bitwarden its own DNS-only record, as &VPS Manager says.\n2. **Hardening.** Cloudflare in front of `link` and `api` with Full (strict).\n3. **Website move.** From Vercel to the server, with GA4.\n\nWhat I need from you: the go for step 1." }] }));
+    add(idle("ml_i1", t(30.0)));
+    // A message from another session.
+    add(json!({ "type": "user", "id": "ml_mail_in", "time": { "created": t(24.0) },
+        "text": "[From &Check the other forms] The profile form has the same bug.",
+        "metadata": { "kuvo": { "parts": { "words": "The profile form has the same bug: `Profile.tsx` calls `reset(profile)` on any error, so a taken username clears it too.\n\nI left it alone; it's yours if you want it in the same fix.", "mail": { "name": "Check the other forms", "session": "ses_sub" } } } } }));
+    // Its message to a session, which waited for the answer; and a session it started with a task.
+    add(json!({ "type": "assistant", "id": "ml_out", "time": { "created": t(23.5), "completed": t(22.0) }, "agent": "build", "finish": "stop", "content": [
+        { "type": "tool", "id": "ml_send", "name": "kuvo-browser_send_message", "title": "Sent a message", "doing": "Sending a message", "state": { "status": "completed",
+            "input": { "to": "&Release helper (ses_rel)", "wait": true, "text": "Is beta.55 green on macOS and Linux?" },
+            "content": [{ "type": "text", "text": "Release helper answered:\n\nBoth builds are green and notarized. Good to tag when ready." }] } },
+        { "type": "tool", "id": "ml_start", "name": "kuvo-browser_start_session", "title": "Started a session", "doing": "Starting a session",
+            "startedSession": { "session": "ses_signup", "title": "Profile form fix", "computer": { "id": "here", "name": "Studio" } },
+            "state": { "status": "completed", "input": { "task": "Fix the profile form the same way: keep what was typed when the server turns it down." },
+            "content": [{ "type": "text", "text": "Started a session. It's on it now." }] } },
+        { "type": "text", "text": "Both forms are covered now, and beta.55 is green." }
+    ] }));
+    add(idle("ml_i2", t(22.0)));
+    // A session it started, finished; another asking it, still waiting; and a wake-up of its own.
+    add(json!({ "type": "user", "id": "ml_news", "time": { "created": t(12.0) },
+        "text": "[Session finished] \"Profile form fix\" (address ses_signup):\nThe profile form keeps what was typed; its test fails on main and passes with the fix.",
+        "metadata": { "kuvo": { "note": { "from": "Its sessions", "line": "“Profile form fix” finished" },
+            "news": [{ "session": "ses_signup", "title": "Profile form fix", "status": "finished", "said": "The profile form keeps what was typed; its test fails on main and passes with the fix." }] } } }));
+    add(json!({ "type": "user", "id": "ml_ask", "time": { "created": t(9.0) },
+        "text": "[Session asks] \"Rate limits per API key\" (address ses_limits): The fix adds a column. Run the migration on staging now, or wait for the user?",
+        "metadata": { "kuvo": { "note": { "from": "Its sessions", "line": "“Rate limits per API key” asks" },
+            "news": [{ "session": "ses_limits", "title": "Rate limits per API key", "status": "asks", "said": "The fix adds a column. Run the migration on the staging database now, or wait for the user?" }] } } }));
+    stand_in.set_background("ses_dark", json!({ "activity": { "working": 0, "asking": 1, "sessions": [{ "session": "ses_limits", "title": "Rate limits per API key", "state": "asking" }] } }), &[]);
+    add(json!({ "type": "user", "id": "ml_wake", "time": { "created": t(5.0) },
+        "text": "[Wake-up] Check the VPS chat: if the user gave the go for step 1, start it.",
+        "metadata": { "kuvo": { "wake": { "summary": "Check the VPS chat", "note": "Check the VPS chat: if the user gave the go for step 1, start it." } } } }));
+    add(json!({ "type": "assistant", "id": "ml_last", "time": { "created": t(4.5), "completed": t(4.0) }, "agent": "build", "finish": "stop", "content": [
+        { "type": "text", "text": "No go for step 1 yet, and the rate limits session waits on a migration call. I'll look again after lunch." }] }));
+    add(idle("ml_i3", t(4.0)));
+}
+
 /// The messages from other agents in view, the longer one opened.
 fn agent_letters(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(view) = workspace.conversation() {
@@ -3319,6 +3419,14 @@ fn main() -> anyhow::Result<()> {
                     serde_json::json!({ "id": "msg_w0", "words": "Check the error copy against the tone guide too", "files": [], "keyword": null, "from": null, "on": "engine", "delivery": "steer", "held": false }),
                     serde_json::json!({ "id": "msg_w1", "words": "Then do the same for the password field: keep it, and say what's wrong with it", "files": [], "keyword": null, "from": null, "on": "engine", "delivery": "queue", "held": false }),
                     serde_json::json!({ "id": "msg_w2", "words": "The design review is at 3: the error copy should match the new tone guide.", "files": ["tone-guide.pdf"], "keyword": null, "from": "Mira", "on": "box", "delivery": "queue", "held": false }),
+                ]);
+            }
+            if screen.slug == "not-sent-yet" {
+                stand_in.set_edits_in_place(true);
+                let line = "Not sent yet · waiting to reach mini-local";
+                stand_in.set_queue("ses_signup", vec![
+                    serde_json::json!({ "id": "msg_w0", "words": MSGFIX_SENT, "files": [], "keyword": null, "from": null, "on": "box", "delivery": "steer", "held": false, "deliveryLine": line }),
+                    serde_json::json!({ "id": "msg_w1", "words": MSGFIX_QUEUED, "files": [], "keyword": null, "from": null, "on": "box", "delivery": "queue", "held": false, "deliveryLine": line }),
                 ]);
             }
             if screen.slug.starts_with("msgfix-") {
@@ -4050,6 +4158,9 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug == "agent-messages" {
                 stage_agent_messages(&stand_in);
+            }
+            if screen.slug.starts_with("message-lines") {
+                stage_message_lines(&stand_in);
             }
             if screen.slug == "text-overflow" {
                 stage_text_overflow(&stand_in);

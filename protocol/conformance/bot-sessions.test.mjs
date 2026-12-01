@@ -327,3 +327,118 @@ describe("a bot whose box hears none of its sessions' events", { skip }, () => {
     assert.match(done, /All done, unheard\./);
   });
 });
+
+// A real start is attached to its running step, survives completion and needs no reply wording.
+test("a started session's step names the session and its computer", { timeout: 90000, skip }, async t => {
+  const {bench}=await import("./bench.mjs");
+  const {computer}=await bench(t,{agents:true});
+  const lab=await computer("Lab");
+  const botFolder=path.join(lab.home,"bots","bot_foreman");
+  const dir=path.join(botFolder,"workspace");
+  fs.mkdirSync(dir,{recursive:true});
+  lab.agents.seed("ses_lead",{directory:dir,title:"Foreman"});
+  write(path.join(botFolder,"bot.json"),JSON.stringify({kuvo:1,id:"bot_foreman",name:"Foreman",model:{providerID:"grok-cli",id:"acp-test"},created:"2026-10-22T08:00:00Z"}));
+  for(const [file,value] of [["directory",dir],["session","ses_lead"],["via","bridge"],["MEMORY.md",""]]) write(path.join(botFolder,file),value);
+  const record=await lab.start().ready();
+  const ask=lab.connect(record);
+  const args={chat:true,title:'Fix the "profile" form',task:"Fix the form",wake:"none"};
+  await lab.agents.holdTurn("ses_lead",{name:"start_session",args});
+  const call={session:"ses_lead",name:"start_session",arguments:args,operation:"start-for-form"};
+  const started=await ask("POST","kuvo/agent-tools",call);
+  assert.equal(started.status,200,started.text);
+  assert.equal(started.json.isError,false,started.text);
+  const key=(await ask("GET","kuvo/setup")).json.you.key;
+  const child=fs.readdirSync(path.join(lab.home,"agents/sessions")).map(id=>{
+    try { return JSON.parse(fs.readFileSync(path.join(lab.home,"agents/sessions",id,"session.json"))); }
+    catch(error) { if(error.code==="ENOENT")return null; throw error; }
+  }).find(row=>row?.title===args.title);
+  assert.ok(child,started.text);
+  await lab.agents.finishTurn("ses_lead");
+  const rows=await lab.agents.rows(record,"ses_lead");
+  const step=rows.flatMap(row=>row.content??[]).find(step=>step.name==="kuvo-browser_start_session");
+  assert.equal(step.state.status,"completed");
+  const identity={session:child.id,title:args.title,computer:{id:key,name:"Lab"}};
+  assert.deepEqual(step.startedSession,identity);
+
+  // An old receipt retried while another identical step runs must not mark that step.
+  await lab.agents.holdTurn("ses_lead",{name:"start_session",args});
+  assert.deepEqual((await ask("POST","kuvo/agent-tools",call)).json,started.json);
+  const again=await lab.agents.rows(record,"ses_lead");
+  const calls=again.flatMap(row=>row.content??[]).filter(step=>step.name==="kuvo-browser_start_session");
+  assert.equal(calls.length,2);
+  assert.deepEqual(calls[0].startedSession,identity);
+  assert.equal(calls[1].startedSession,undefined);
+  await lab.agents.finishTurn("ses_lead");
+
+  // A start without a requested title names the actual child, also on a textless step.
+  const untitled={chat:true,task:"Start without a title",wake:"none"};
+  await lab.agents.holdTurn("ses_lead",{name:"start_session",args:untitled});
+  const made=await ask("POST","kuvo/agent-tools",{session:"ses_lead",name:"start_session",arguments:untitled,operation:"start-untitled"});
+  assert.equal(made.status,200,made.text);
+  assert.equal(made.json.isError,false,made.text);
+  const id=/\(address (ses_\w+)\)/.exec(made.json.text)[1];
+  const header=JSON.parse(fs.readFileSync(path.join(lab.home,"agents/sessions",id,"session.json")));
+  await lab.agents.finishTurn("ses_lead");
+  const all=await lab.agents.rows(record,"ses_lead");
+  const final=all.flatMap(row=>row.content??[]).filter(step=>step.name==="kuvo-browser_start_session").at(-1);
+  assert.deepEqual(final.startedSession,{session:id,title:header.title??"New Session",computer:{id:key,name:"Lab"}});
+});
+
+// A successful start on another computer has the same step shape, with that computer's key.
+test("a started session's step names the other computer where the session was made",{timeout:120000,skip},async t=>{
+  const {bench}=await import("./bench.mjs");
+  const {computer,leases}=await bench(t,{agents:true});
+  const studio=await computer("Studio"),lab=await computer("Lab");
+  studio.agents.seed("ses_lead",{directory:studio.home,title:"Foreman"});
+  const studioRecord=await studio.start().ready(),ask=studio.connect(studioRecord);
+  const setup=await ask("GET","kuvo/setup");
+  const invite=await ask("POST","kuvo/computers/add/code",{},{"x-kuvo-from":"mac"});
+  assert.equal(invite.status,201,invite.text);
+  await until(()=>leases.leaseFor(setup.json.setup),"Studio never claimed its lease.");
+  const joined=await lab.join(invite.json.code);assert.equal(joined.code,0,joined.log);
+  const project=path.join(lab.home,"..","project");
+  fs.mkdirSync(project,{recursive:true});
+  write(path.join(lab.home,"box","projects.json"),JSON.stringify({projects:[{directory:project,name:"Project"}]}));
+  const record=await lab.start().ready(),there=lab.connect(record);
+  const key=(await there("GET","kuvo/setup")).json.you.key;
+  let last;
+  await until(async()=>{
+    last=await ask("POST","kuvo/agent-tools",{session:"ses_lead",name:"list_projects",arguments:{computer:"Lab"}});
+    return !last.json?.isError&&last.json?.text?.includes("Project:");
+  },()=>`Lab's projects never came: ${JSON.stringify(last?.json)}`,60000,500);
+  const args={computer:"Lab",project:"Project",title:"Remote task",task:"Work there.",wake:"none"};
+  await studio.agents.holdTurn("ses_lead",{name:"start_session",args});
+  const started=await ask("POST","kuvo/agent-tools",{session:"ses_lead",name:"start_session",arguments:args});
+  assert.equal(started.status,200,started.text);
+  assert.equal(started.json.isError,false,started.text);
+  const child=fs.readdirSync(path.join(lab.home,"agents/sessions")).map(id=>{
+    try { return JSON.parse(fs.readFileSync(path.join(lab.home,"agents/sessions",id,"session.json"))); }
+    catch(error) { if(error.code==="ENOENT")return null; throw error; }
+  }).find(row=>row?.title===args.title);
+  assert.ok(child,started.text);
+  await studio.agents.finishTurn("ses_lead");
+  const rows=await studio.agents.rows(studioRecord,"ses_lead");
+  const step=rows.flatMap(row=>row.content??[]).find(step=>step.name==="kuvo-browser_start_session");
+  assert.deepEqual(step.startedSession,{session:child.id,title:args.title,computer:{id:key,name:"Lab"}});
+});
+
+// Older stored steps lack a structured mark: the box can still identify a start from its
+// canonical answer. The client never has to read those words.
+test("an older stored start step names its started session",{timeout:60000,skip},async t=>{
+  const {bench}=await import("./bench.mjs");
+  const {computer}=await bench(t,{agents:true});
+  const lab=await computer("Lab");
+  lab.agents.seed("ses_child",{directory:lab.home,title:'Fix the "profile" form'});
+  lab.agents.seed("ses_lead",{directory:lab.home,title:"Foreman",messages:[
+    {type:"assistant",id:"msg_start",time:{created:1,completed:2},content:[
+      {type:"tool",id:"call_start",name:"kuvo-browser_start_session",state:{status:"completed",input:{task:"Fix the form"},content:[{type:"text",text:'Started "Fix the "profile" form" (address ses_child). It\'s on it now.'}]}},
+      {type:"tool",id:"call_failed",name:"kuvo-browser_start_session",state:{status:"error",input:{task:"Try again"},error:"Not started."}}
+    ]}
+  ]});
+  const record=await lab.start().ready();
+  const key=(await lab.connect(record)("GET","kuvo/setup")).json.you.key;
+  const rows=await lab.agents.rows(record,"ses_lead");
+  const steps=rows.find(row=>row.id==="msg_start").content;
+  assert.deepEqual(steps[0].startedSession,{session:"ses_child",title:'Fix the "profile" form',computer:{id:key,name:"Lab"}});
+  assert.equal(steps[1].startedSession,undefined);
+});

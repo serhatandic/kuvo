@@ -219,6 +219,8 @@ struct Pending {
 pub struct Answer {
     pub text: String,
     pub refused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "startedSession")]
+    pub started_session: Option<kuvo_engine::StartedSession>,
 }
 
 impl Answer {
@@ -226,6 +228,7 @@ impl Answer {
         Self {
             text: text.into(),
             refused: true,
+            started_session: None,
         }
     }
 
@@ -237,6 +240,7 @@ impl Answer {
                 return Self {
                     text,
                     refused: false,
+                    started_session: None,
                 };
             }
             if rows.len() > 1 {
@@ -1026,6 +1030,11 @@ impl Calls {
             answer: Answer {
                 text: mail.letter.text,
                 refused: mail.letter.refused,
+                started_session: (queued.call.tool == Tool::StartSession && !mail.letter.refused)
+                    .then(|| mail.letter.other.get("startedSession"))
+                    .flatten()
+                    .and_then(|value| serde_json::from_value::<kuvo_engine::StartedSession>(value.clone()).ok())
+                    .filter(|started| session(&started.session) && started.computer.id == encode(&key)),
             },
             note: !queued.call.tool.is_list(),
         })
@@ -1191,6 +1200,9 @@ fn answer_letter(id: &Id, done: &Completed, here: &str, now: Millis) -> Option<E
         "id":format!("{}-a", id.as_str()), "to":done.lead, "answers":id,
         "at":now, "text":answer.text, "refused":answer.refused,
     });
+    if let Some(started) = &answer.started_session {
+        letter["startedSession"] = json!(started);
+    }
     if done.tool.is_list() {
         letter["read"] = json!({});
         if packet(json!({"letter":letter, "at":now})).encode().len() > MAX_PLAINTEXT {
@@ -1207,6 +1219,12 @@ fn answer_letter(id: &Id, done: &Completed, here: &str, now: Millis) -> Option<E
             letter["note"]["about"] = json!([session]);
         }
         letter["made"] = done.at.into();
+    }
+    if letter.get("startedSession").is_some()
+        && packet(json!({"letter":letter, "at":now})).encode().len() > MAX_PLAINTEXT
+    {
+        // An exceptionally long title must not stop the existing tool answer reaching its lead.
+        if let Some(fields) = letter.as_object_mut() { fields.remove("startedSession"); }
     }
     Some(packet(json!({"letter":letter, "at":now})))
 }
