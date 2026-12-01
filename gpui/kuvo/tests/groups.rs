@@ -283,14 +283,23 @@ fn editing_a_chat_sends_only_what_changed_and_delete_is_asked_first(cx: &mut Tes
     });
     assert_eq!(members, Some(2));
 
-    // Delete: asked first, then gone.
+    // Delete: asked first, then gone, and the chat below it in the sidebar picked (or the one
+    // above where it was the last; #5335).
+    let listed: Vec<String> = workspace.read_with(cx, |workspace, cx| match workspace.area_view(Area::Bots).unwrap().read(cx).bots() {
+        kuvo::areas::Reading::Ready(bots) => bots.groups.iter().map(|group| group.id.clone()).collect(),
+        _ => Vec::new(),
+    });
+    let at = listed.iter().position(|id| id == "grp_launch").expect("listed");
+    let next = listed.get(at + 1).or_else(|| at.checked_sub(1).and_then(|above| listed.get(above))).cloned().expect("another chat");
     click(cx, "group-edit");
     click(cx, "group-delete");
     assert!(shown(cx, "group-delete-ask"));
     click(cx, "group-delete-confirm");
     assert_eq!(stand_in.seen_at("DELETE", "kuvo/groups/grp_launch").len(), 1);
     assert!(!shown(cx, "group-grp_launch"), "gone from the sidebar");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("Bots"));
+    let selected = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Bots).unwrap().read(cx).selected().map(str::to_owned));
+    assert_eq!(selected, Some(format!("group:{next}")), "the next chat picked");
+    assert!(shown(cx, "group-chat"));
 }
 
 #[gpui::test]
@@ -438,4 +447,32 @@ fn a_chat_of_one_bot_keeps_the_same_width(cx: &mut TestAppContext) {
     let (three, _) = faces_drawn(cx, "grp_launch", &["bot_mira", "bot_release", "bot_docs"]);
     assert_eq!(design, ["bot_inbox"]);
     assert_eq!((one.left(), one.size.width), (three.left(), kuvo::groups::avatars::WIDTH));
+}
+
+/// Deleting the last group chat in the sidebar picks the one above it; with none left, none is
+/// picked (#5335).
+#[gpui::test]
+fn deleting_the_last_chat_picks_the_one_above_and_none_left_picks_none(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let listed = |cx: &mut VisualTestContext| -> Vec<String> {
+        workspace.read_with(cx, |workspace, cx| match workspace.area_view(Area::Bots).unwrap().read(cx).bots() {
+            kuvo::areas::Reading::Ready(bots) => bots.groups.iter().map(|group| group.id.clone()).collect(),
+            _ => Vec::new(),
+        })
+    };
+    let selected = |cx: &mut VisualTestContext| workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Bots).unwrap().read(cx).selected().map(str::to_owned));
+    let mut chats = listed(cx);
+    assert!(chats.len() >= 2, "the stand-in has chats: {chats:?}");
+    while let Some(last) = chats.last().cloned() {
+        chat(&workspace, cx, &last);
+        click(cx, "group-edit");
+        click(cx, "group-delete");
+        click(cx, "group-delete-confirm");
+        assert!(!shown(cx, &format!("group-{last}")), "{last} gone");
+        let above = chats.len().checked_sub(2).map(|at| format!("group:{}", chats[at]));
+        assert_eq!(selected(cx), above, "after {last}");
+        chats = listed(cx);
+    }
+    assert!(!shown(cx, "group-chat"), "no chat's page left");
 }
