@@ -51,6 +51,21 @@ impl JsonStatus<200> for SyntheticNote {
     type Body = Value;
 }
 
+struct RevertStatus;
+impl RouteSpec for RevertStatus {
+    type Body = ();
+    const ROUTE: &'static Route = &Route {
+        method: "GET",
+        path: "kuvo/agents/api/session/:id/revert/status/:message",
+        feature: "agents.undo.status",
+        answers: &[(200, &Shape::Primitive(Primitive::Any))],
+        body: None,
+    };
+}
+impl JsonStatus<200> for RevertStatus {
+    type Body = Value;
+}
+
 struct StageRevert;
 impl RouteSpec for StageRevert {
     type Body = Value;
@@ -152,6 +167,19 @@ pub(crate) fn register(
                 directory,
             );
             Ok(RouteReply::json::<200>(serde_json::json!({"data":copy})))
+        }
+    });
+    let status = runs.clone();
+    routes.register::<RevertStatus, _, _>(Access::DesktopOrPaired, move |call| {
+        let runs = status.clone();
+        async move {
+            let session = session_id(call.param("id"))?;
+            let message = session_id(call.param("message"))?;
+            let answer = runs
+                .revert_status(&session, &message)
+                .await
+                .map_err(super::refuse)?;
+            Ok(RouteReply::json::<200>(serde_json::json!({"data":answer})))
         }
     });
     let undo = runs.clone();

@@ -15,16 +15,19 @@ use std::{
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub(crate) struct Note {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    before: Option<String>,
+    pub(super) before: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    at: Option<u64>,
+    pub(super) at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     files: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     failed: bool,
 }
 
-fn notes(agent: &Map<String, Value>) -> BTreeMap<String, Note> {
+const UNDO_WARNING: &str = "Files from before this message are no longer kept (Undo keeps 7 days). You can still take the conversation back to here; your files stay as they are now.";
+const INCOMPLETE_WARNING: &str = "Kuvo couldn't keep what the files were around one of these messages. You can still take the conversation back to here; your files stay as they are now.";
+
+pub(super) fn notes(agent: &Map<String, Value>) -> BTreeMap<String, Note> {
     agent
         .get("snapshots")
         .and_then(Value::as_object)
@@ -245,7 +248,7 @@ impl SessionStore {
 
     /// All rows starting at the requested user message, in their saved order.
     /// The SQLite path reads only the IDs; no tool outputs or pictures.
-    async fn after_user(&self, id: &str, message: &str) -> io::Result<Vec<String>> {
+    async fn after_user(&self, id: &str, message: &str) -> io::Result<(Vec<String>, Option<u64>)> {
         let folder = self.folder(id).ok_or(ErrorKind::NotFound)?;
         let message = message.to_owned();
         tokio::task::spawn_blocking(move || {
@@ -257,14 +260,73 @@ impl SessionStore {
                 let row: Value = serde_json::from_str(&body)?;
                 if row["type"] != "user" { return Err(missing()); }
                 let mut stmt = db.prepare("SELECT id FROM message WHERE position >= (SELECT position FROM message WHERE id=?1) ORDER BY position").map_err(io::Error::other)?;
-                stmt.query_map([message], |row| row.get(0)).map_err(io::Error::other)?.collect::<Result<Vec<String>, _>>().map_err(io::Error::other)
+                let ids = stmt.query_map([message], |row| row.get(0)).map_err(io::Error::other)?.collect::<Result<Vec<String>, _>>().map_err(io::Error::other)?;
+                Ok((ids, row["time"]["created"].as_u64()))
             } else {
                 let bytes = files::read(&folder.join("messages.json"))?.ok_or_else(missing)?;
                 let rows: Vec<Value> = serde_json::from_slice(&bytes)?;
                 let start = rows.iter().position(|row| row["id"] == message && row["type"] == "user").ok_or_else(missing)?;
-                Ok(rows.into_iter().skip(start).filter_map(|row| row["id"].as_str().map(str::to_owned)).collect())
+                let at = rows[start]["time"]["created"].as_u64();
+                Ok((rows.into_iter().skip(start).filter_map(|row| row["id"].as_str().map(str::to_owned)).collect(), at))
             }
         }).await?
+    }
+
+    /// Read-only preflight for a single user message. Stage repeats this check
+    /// on the owning conversation's line, rather than trusting client state.
+    pub(crate) async fn revert_status(&self, id: &str, message: &str) -> io::Result<Value> {
+        self.prepare(id).await;
+        let header = self.read(id).await?.ok_or(ErrorKind::NotFound)?;
+        let directory = PathBuf::from(header.directory().ok_or(ErrorKind::NotFound)?);
+        let (after, at) = self.after_user(id, message).await?;
+        let agent = self.snapshot_agent(id).await?;
+        let notes = notes(&agent);
+        let mut answer = self.undo_availability(&directory, message, &after, at, &notes).await?;
+        if answer["canRestoreFiles"] == true {
+            let paths: BTreeSet<_> = after.iter().filter_map(|id| notes.get(id))
+                .filter_map(|note| note.files.as_ref()).flatten().cloned().collect();
+            answer["paths"] = json!(paths);
+        }
+        Ok(answer)
+    }
+
+    async fn undo_availability(
+        &self,
+        directory: &Path,
+        message: &str,
+        after: &[String],
+        at: Option<u64>,
+        notes: &BTreeMap<String, Note>,
+    ) -> io::Result<Value> {
+        let mut answer = json!({"canRestoreFiles": false, "canRestoreConversation": true});
+        let expired = |at: u64| at < crate::snapshots::cutoff(crate::turn_projection::now());
+        let before = notes.get(message);
+        if at.is_some_and(expired)
+            || before.and_then(|note| note.at).is_some_and(expired)
+        {
+            answer["warning"] = json!(UNDO_WARNING);
+            return Ok(answer);
+        }
+        let Some(tree) = before.and_then(|note| note.before.as_deref()) else {
+            answer["warning"] = json!(INCOMPLETE_WARNING);
+            return Ok(answer);
+        };
+        if !self.snapshots.available(directory, tree).await? {
+            answer["warning"] = json!(UNDO_WARNING);
+            return Ok(answer);
+        }
+        // A failed/incomplete later capture is not an expired target: doing
+        // only part of a file revert can undo unrelated later edits.
+        if after
+            .iter()
+            .filter_map(|row| notes.get(row))
+            .any(|note| note.failed || note.files.is_none() || note.before.is_none())
+        {
+            answer["warning"] = json!(INCOMPLETE_WARNING);
+            return Ok(answer);
+        }
+        answer["canRestoreFiles"] = json!(true);
+        Ok(answer)
     }
 
     /// Stage Undo: only files changed by the marked turns follow the transcript.
@@ -274,29 +336,27 @@ impl SessionStore {
         let header = self.read(id).await?.ok_or(ErrorKind::NotFound)?;
         let directory = PathBuf::from(header.directory().ok_or(ErrorKind::NotFound)?);
         let header = header.into_fields();
-        let after = self.after_user(id, message).await?;
+        let (after, message_at) = self.after_user(id, message).await?;
         let agent = self.snapshot_agent(id).await?;
         let notes = notes(&agent);
+        let _pin = self.snapshots.pin(&directory).await?;
+        let availability = self
+            .undo_availability(&directory, message, &after, message_at, &notes)
+            .await?;
+        let can_restore = availability["canRestoreFiles"] == true;
         let mut paths = BTreeSet::new();
-        let mut kept = false;
         for row in after {
             let Some(note) = notes.get(&row) else {
                 continue;
             };
-            kept = true;
-            let files = note.files.as_ref().filter(|_| !note.failed && note.before.is_some()).ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "Kuvo couldn't keep what the files were around one of these messages, so Undo can't put them back."))?;
-            paths.extend(files.iter().cloned());
+            if can_restore && let Some(files) = &note.files {
+                paths.extend(files.iter().cloned());
+            }
         }
         let before = notes.get(message).filter(|note| note.before.is_some());
-        if kept && before.is_none() {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                "This message went into the turn before it: undo from that one.",
-            ));
-        }
         let paths: Vec<_> = paths.into_iter().collect();
         let mut diffs = vec![];
-        if let Some(before) = before.filter(|_| !paths.is_empty()) {
+        if let Some(before) = before.filter(|_| can_restore && !paths.is_empty()) {
             let tree = before.before.as_deref().expect("known tree");
             let at = crate::turn_projection::now();
             let now =
@@ -355,7 +415,9 @@ impl SessionStore {
                 }
             }
         }
-        let revert = json!({"messageID": message, "files": diffs});
+        let mut revert = availability;
+        revert["messageID"] = json!(message);
+        revert["files"] = json!(diffs);
         let shown = revert.clone();
         self.change_header(id, move |header| {
             header.insert("revert".into(), shown);
@@ -371,20 +433,33 @@ impl SessionStore {
         if header.get("revert").is_none_or(Value::is_null) {
             return Ok(());
         }
+        let _pin = self.snapshots.pin(&directory).await?;
         let agent = self.snapshot_agent(id).await?;
         if let Some(tree) = agent.get("revertNow").and_then(Value::as_str) {
             let files: Vec<String> = agent
                 .get("revertFiles")
                 .and_then(|value| serde_json::from_value(value.clone()).ok())
                 .unwrap_or_default();
-            self.snapshots
-                .restore(
-                    &directory,
-                    tree,
-                    &files,
-                    agent.get("revertAt").and_then(Value::as_u64),
-                )
-                .await?;
+            if agent
+                .get("revertAt")
+                .and_then(Value::as_u64)
+                .is_none_or(|at| at >= crate::snapshots::cutoff(crate::turn_projection::now()))
+                && self.snapshots.available(&directory, tree).await?
+            {
+                self.snapshots
+                    .restore(
+                        &directory,
+                        tree,
+                        &files,
+                        agent.get("revertAt").and_then(Value::as_u64),
+                    )
+                    .await?;
+            } else {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "Files from before Undo are no longer kept (Undo keeps 7 days). Redo cannot put them back.",
+                ));
+            }
         }
         self.change_header(id, |header| {
             header.remove("revert");
