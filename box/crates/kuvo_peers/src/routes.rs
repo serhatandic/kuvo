@@ -553,6 +553,7 @@ fn computers(
     let crate::manage::Listing {
         wipe_pending: pending_wipes,
         manage,
+        ssh_connections,
         joining,
     } = listing;
     use GetKuvoComputersStatus200ComputersItemReach4 as Reach;
@@ -581,6 +582,10 @@ fn computers(
     local.kuvo = view.local_running_version().map(str::to_owned);
     local.app_check.clone_from(&view.versions.app_check);
     local.system = view.system.as_deref().map(str::to_owned);
+    let destinations = kuvo_os::ssh_address::Destinations::here();
+    local.ssh = (!destinations.addresses.is_empty()).then_some(destinations.addresses);
+    local.ssh_distro = destinations.wsl.as_ref().and_then(|wsl| wsl.distro.clone());
+    local.wsl = destinations.wsl.and_then(|wsl| serde_json::from_value(json!(wsl)).ok());
     local.fleet_update = view.local_update_row().cloned();
     let features = view.features();
     local.compatibility = computer_compatibility(&features);
@@ -645,6 +650,29 @@ fn computers(
                 };
             }
         }
+        let saved = ssh_connections.get(&row.key);
+        row.id = saved.map(|saved| saved.destination.clone()).or_else(|| peer.id.clone());
+        let facts = said.and_then(|said| said.computer.as_ref());
+        let wsl = facts.and_then(|facts| facts.wsl.as_ref());
+        let distro = saved.and_then(|saved| saved.distro.clone())
+            .or_else(|| wsl.and_then(|wsl| wsl.distro.clone()));
+        let addresses = if wsl.is_some() || saved.is_some_and(|saved| saved.distro.is_some()) {
+            wsl.and_then(|wsl| wsl.host.as_ref()).into_iter().collect::<Vec<_>>()
+        } else {
+            facts.and_then(|facts| facts.addresses.as_ref()).into_iter().flatten().collect()
+        };
+        let mut ssh = Vec::new();
+        for destination in saved.map(|saved| &saved.destination).into_iter().chain(addresses) {
+            if kuvo_os::ssh_address::problem(destination).is_none() && !ssh.contains(destination) {
+                ssh.push(destination.clone());
+            }
+            if ssh.len() == 8 { break; }
+        }
+        if !ssh.is_empty() && (wsl.is_none() || distro.is_some()) {
+            row.ssh = Some(ssh);
+            row.ssh_distro = distro;
+        }
+        row.wsl = wsl.and_then(|wsl| serde_json::from_value(json!(wsl)).ok());
         rows.push(row);
     }
     let manage = crate::manage::Manage::new(&manage, view, &here.name, now);

@@ -520,16 +520,17 @@ async fn this_computers_own_lists_are_read_from_the_view_as_soon_as_theyre_hande
             main: Some(public(RUST_KEY)),
             name: "Here".into(),
             members: vec![Member {
+                id: None,
                 key: public(PEER_KEY), address: Some(PEER_ADDRESS), name: "Other".into(),
                 kind: ComputerKind::Machine,
             }],
         };
         let resident = ResidentPeers::start(home.path(), roster, None, None, false, Arc::new(|| 12)).await.unwrap();
         let reader = resident.reader();
-        for turn in ["ses_first", "ses_second"] {
-            let local = Local { queue_sessions: vec![turn.into()], ..Local::default() };
+        for pending in [true, false] {
+            let local = Local { catalog_pending: pending, ..Local::default() };
             resident.local(local).await;
-            assert_eq!(reader.view().local.queue_sessions, [turn], "read as soon as it's handed over");
+            assert_eq!(reader.view().local.catalog_pending, pending, "read as soon as it's handed over");
         }
     }).await.unwrap();
 }
@@ -563,6 +564,7 @@ async fn a_destination_replays_only_the_committed_bundles_receipt() {
                 main: Some(public(RUST_KEY)),
                 name: "Destination".into(),
                 members: vec![Member {
+                    id: None,
                     key: public(PEER_KEY), address: Some(PEER_ADDRESS), name: "Source".into(),
                     kind: ComputerKind::Machine,
                 }],
@@ -629,6 +631,7 @@ async fn staged_move_parts_survive_a_restart_and_only_acknowledge_the_bound_bund
         let roster = || Roster {
             here: Some(public(RUST_KEY)), main: Some(public(RUST_KEY)), name: "Destination".into(),
             members: vec![Member {
+                id: None,
                 key: public(PEER_KEY), address: Some(PEER_ADDRESS), name: "Source".into(),
                 kind: ComputerKind::Machine,
             }],
@@ -733,6 +736,7 @@ async fn temporary_reads_leave_saved_reach_alone_but_conversation_replies_clear_
                 ]
                 .into_iter()
                 .map(|(key, address)| Member {
+                    id: None,
                     key,
                     address: Some(address),
                     name: encode(&key),
@@ -834,7 +838,7 @@ async fn owner_forwarding_binds_the_peer_to_the_accepted_setup_and_operation() {
         let (relay, mut test) = TestRelay::connect().await;
         let resident = ResidentPeers::start(home.path(), Roster {
             here: Some(here), main: Some(here), name: "Owner".into(),
-            members: vec![Member { key: peer, address: Some(PEER_ADDRESS), name: "Peer".into(), kind: ComputerKind::Machine }],
+            members: vec![Member { id: None, key: peer, address: Some(PEER_ADDRESS), name: "Peer".into(), kind: ComputerKind::Machine }],
         }, Some(relay), None, false, Arc::new(|| 12)).await.unwrap();
         let devices = Devices::load(home.path(), "Owner".into(), ComputerKind::Machine).await.unwrap().devices;
         let accepted = SetupState {
@@ -985,6 +989,7 @@ async fn owner_submission_recovery_is_advertised_when_attached() {
                 main: Some(public(RUST_KEY)),
                 name: "Owner".into(),
                 members: vec![Member {
+                    id: None,
                     key: public(PEER_KEY),
                     address: Some(PEER_ADDRESS),
                     name: "Peer".into(),
@@ -1089,6 +1094,7 @@ async fn owner_forwarding_carries_the_full_draft_in_each_direction() {
             main: Some(key),
             name: "This computer".into(),
             members: vec![Member {
+                id: None,
                 key: remote.key,
                 address: Some(remote.address),
                 name: "Other computer".into(),
@@ -1417,12 +1423,14 @@ async fn a_quiet_peers_move_disappears_from_a_followed_list() {
                 name: "Observer".into(),
                 members: vec![
                     Member {
+                        id: None,
                         key: peer,
                         address: Some(PEER_ADDRESS),
                         name: "Source".into(),
                         kind: ComputerKind::Machine,
                     },
                     Member {
+                        id: None,
                         key: other,
                         address: None,
                         name: "Destination".into(),
@@ -1554,6 +1562,7 @@ async fn move_snapshots_refresh_on_a_minute_and_on_request() {
                 main: Some(here),
                 name: "Receiver".into(),
                 members: vec![Member {
+                    id: None,
                     key: peer,
                     address: Some(PEER_ADDRESS),
                     name: "Sender".into(),
@@ -1695,12 +1704,14 @@ async fn a_saved_letter_retries_each_minute_until_its_recipient_replies() {
             name: "Source".into(),
             members: vec![
                 Member {
+                    id: None,
                     key: peer,
                     address: Some(PEER_ADDRESS),
                     name: "Recipient".into(),
                     kind: ComputerKind::Machine,
                 },
                 Member {
+                    id: None,
                     key: other,
                     address: Some(other_address),
                     name: "Another computer".into(),
@@ -1888,6 +1899,7 @@ async fn incomplete_and_complete_copies_wait_on_different_deadlines() {
                 main: Some(here),
                 name: "Receiver".into(),
                 members: vec![Member {
+                    id: None,
                     key: peer,
                     address: Some(PEER_ADDRESS),
                     name: "Sender".into(),
@@ -2008,6 +2020,7 @@ async fn switch_retry_survives_wall_clock_changes() {
                 main: Some(here),
                 name: "Source".into(),
                 members: vec![Member {
+                    id: None,
                     key: peer,
                     address: Some(PEER_ADDRESS),
                     name: "Destination".into(),

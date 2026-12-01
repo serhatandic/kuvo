@@ -144,6 +144,7 @@ enum Change {
     Update(Arc<UpdatePublication>),
     Versions(LocalVersions, oneshot::Sender<()>),
     Local(Arc<Local>, oneshot::Sender<()>),
+    QueueWaiting(Arc<lists::QueueWaiting>),
     Notices(Arc<History>),
     Archives(Arc<Archives>),
     Dispatch(kuvo_server::Dispatcher),
@@ -263,6 +264,7 @@ impl ResidentPeers {
         bridge: Option<BridgeAdmission>,
         served: &[&'static str],
     ) -> io::Result<Self> {
+        kuvo_os::ssh_address::Destinations::prepare().await;
         let run = home.join("run");
         let files = Arc::new(run.clone());
         let endpoint = relay.as_ref().map(|relay| Arc::new(relay.endpoint.clone()));
@@ -447,6 +449,10 @@ impl ResidentPeers {
         }
     }
 
+    pub async fn queue_waiting(&self, waiting: lists::QueueWaiting) {
+        let _ = self.changes.send(Change::QueueWaiting(Arc::new(waiting))).await;
+    }
+
     pub async fn archives(&self, copy: Archives) {
         let _ = self.changes.send(Change::Archives(Arc::new(copy))).await;
     }
@@ -509,6 +515,7 @@ impl Resident {
             roster: Arc::new(roster),
             local_lists: local.publication().map(Arc::new),
             local: Arc::new(local),
+            queue_waiting: Arc::default(),
             reach: Arc::new(Reach::load(&run)),
             lists,
             notice_copies,
@@ -627,6 +634,10 @@ impl Resident {
                         publish.send_replace(Arc::new(self.view.clone()));
                         let _ = done.send(());
                         continue;
+                    }
+                    Some(Change::QueueWaiting(waiting)) => {
+                        if self.view.queue_waiting == waiting { continue; }
+                        self.view.queue_waiting = waiting;
                     }
                     Some(Change::Notices(notices)) => {
                         self.view.notices = notices;

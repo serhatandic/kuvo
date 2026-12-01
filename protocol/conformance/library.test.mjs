@@ -707,3 +707,44 @@ test("marketplace, programs and mcp catalog routes match across boxes", async t 
     assert.equal((await appAsk("DELETE", "kuvo/marketplace/skills/places", { index: 0 })).status, 200);
   });
 });
+
+test("Remove from Library hides an item on the computer that keeps it", { timeout: 60000 }, async t => {
+  const { computer, relay } = await bench(t);
+  const studio = await computer("Studio"), lab = await computer("Lab");
+  const { main } = seedPeerSetup(studio.home, relay.url, 1, 2);
+  seedPeerSetup(lab.home, relay.url, 2, 2);
+  const file = path.join(realpathSync(studio.home), "notes.txt");
+  writeFileSync(file, "notes");
+  const id = libId(file);
+  seedLibrary(studio.home, [{ id, path: file, name: "notes.txt", kind: "document",
+    type: "text/plain", how: "shown", session: "ses_notes", at: "2026-10-26T10:00:00.000Z" }]);
+  const owner = studio.connect(await studio.start().ready());
+  const record = await lab.start().ready();
+  const client = lab.connect(record);
+  await until(async () => {
+    const list = await client("GET", "kuvo/library");
+    return list.json?.items?.some(item => item.id === id && item.computer?.name === "Studio");
+  }, "Lab never saw Studio's Library item.", 35000);
+  const watch = Buffer.from(JSON.stringify({ library: "kuvo/setup/library/events" })).toString("base64url");
+  const line = await openLine(record, "?watch=" + watch, "kuvo/line", { "x-kuvo-from": "app" }, 40000);
+  t.after(() => line.close());
+  const frames = line.frames();
+  const shown = async present => {
+    for (;;) {
+      const { done, value } = await frames.next();
+      assert.equal(done, false, "The Library line ended.");
+      if (value?.t === "library" && value.d?.items?.some(item => item.id === id) === present) return;
+    }
+  };
+  await shown(true);
+  const removed = await client("POST", `kuvo/library/${id}/hide?computer=${main.key}`, { hidden: true }, { "x-kuvo-from": "mac" });
+  assert.equal(removed.status, 200, removed.text);
+  assert.equal(typeof removed.json.hidden, "number");
+  const items = await owner("GET", "kuvo/library");
+  assert.equal(items.status, 200, items.text);
+  assert.ok(!items.json.items.some(item => item.id === id), "The item is still in Studio's Library");
+  await until(async () => !(await client("GET", "kuvo/library")).json?.items?.some(item => item.id === id),
+    "The removed item stayed in Lab's Library.");
+  await shown(false);
+  assert.equal(readFileSync(file, "utf8"), "notes");
+});

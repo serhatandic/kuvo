@@ -381,6 +381,9 @@ kinds belong to the main, and a Work Queue item belongs to its queue.
   `202`, and the owner's receipt carries `acceptedAt`. Pending messages and receipts survive a
   restart. If nobody can know whether the owner accepted it, the client shows "interrupted" and opens
   the owner's conversation before it offers to send again.
+- Queue hold, resume and reorder, and wake-up add, pause and cancel, follow the current
+  conversation owner. The serving box returns that computer's answer; a move still in progress
+  fences the change.
 
 ### Offline field edits
 
