@@ -294,6 +294,8 @@ test("a bot's reply is system-only, but an agent update is news for the bell", {
     const update = await until(async () => (await history()).find(entry => entry.notice.category === "update" && entry.notice.data?.notice === "codex-available-2.0.0"), "The update did not reach the notice stream.", 30000, 100);
     assert.equal(update.notice.title, "Codex 2.0.0 is available");
     assert.notEqual(update.notice.data.bell, "0");
+    // It names its agent, offers Update, and is worth a system notification too.
+    assert.deepEqual(update.notice.data, { notice: "codex-available-2.0.0", service: "codex", provider, update: "available", action: "update" });
     const line = await openLine(box.listener, "", "kuvo/setup/notices/events", headers, 30000);
     try {
       assert.equal(line.status, 200);
@@ -396,10 +398,24 @@ test("update notices, on: nothing is raised for what's out; once it updated itse
       return notices.length && notices;
     }, "No notice was raised.");
     assert.deepEqual(notices.map((each) => [each.id, each.title, each.body, each.action]), [
-      ["codex-updated-2.0.0", "Codex updated to 2.0.0", "It was 1.0.0. It updates itself, as set in Settings › Computer.", undefined],
+      // (The frozen TypeScript box keeps its longer line; the Rust box says only the version.)
+      ["codex-updated-2.0.0", "Codex updated to 2.0.0", boxBinary().typescript ? "It was 1.0.0. It updates itself, as set in Settings › Computer." : "It was 1.0.0.", undefined],
     ]);
     await box.rows(true);
     assert.equal((await box.notices()).length, 1);
+  }));
+
+test("an agent that updated itself is news for the bell, but not a system notification", { skip: boxBinary().typescript, timeout: 90000 }, () =>
+  withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: (codex) => write(path.join(codex.home, "box", "agents-update-themselves.json"), "true") }, async (box) => {
+    await box.known();
+    terminalUpdate(box.codex, "2.0.0");
+    await box.rows(true);
+    const told = await until(async () => {
+      const answer = await request(box.listener, "GET", "kuvo/notices", undefined, headers, 30000);
+      return answer.json?.notices?.find((entry) => entry.notice.category === "update");
+    }, "The update never reached the notice history.", 30000, 100);
+    assert.equal(told.notice.title, "Codex updated to 2.0.0");
+    assert.deepEqual(told.notice.data, { notice: "codex-updated-2.0.0", service: "codex", provider, update: "updated", system: "0" });
   }));
 
 test("the agents' events reach a client following them on the line: an update said as it starts and as it ends", { skip, timeout: 90000 }, () =>

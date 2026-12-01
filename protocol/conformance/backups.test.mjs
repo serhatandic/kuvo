@@ -18,6 +18,17 @@ import { seedPeerSetup } from "./peer-fixture.mjs";
 const app = { "x-kuvo-from": "app" };
 const prefix = "kuvo/box/backups";
 
+// Either peer can announce first. Backup mail needs both computers to know
+// each other's membership and capability, not just the sending computer.
+async function waitForRelayBackups(first, firstKey, second, secondKey) {
+  await until(async () => {
+    const [here, there] = await Promise.all([first("GET", prefix), second("GET", prefix)]);
+    return here.status === 200 && there.status === 200
+      && here.json.computers.some(computer => computer.key === secondKey && computer.relay)
+      && there.json.computers.some(computer => computer.key === firstKey && computer.relay);
+  }, "The two computers did not advertise Relay backups to each other", 30000);
+}
+
 test("the before-Rust backup preserves work beside a Unix route socket", async t => {
   const binary = boxBinary();
   if (process.platform === "win32" || binary.typescript) return t.skip("Uses the Rust Unix switch backup.");
@@ -263,7 +274,7 @@ test("a relay point survives the source and restores through its replacement mem
   const receiverProc = receiver.start();
   const primary = receiver.connect(await receiverProc.ready());
   const on = async (ask, method, route, body, expected = 200) => {
-    const reply = await ask(method, route, body, app);
+    const reply = await ask(method, route, body, app, 30000);
     assert.equal(reply.status, expected, reply.text);
     return reply.json;
   };
@@ -279,6 +290,9 @@ test("a relay point survives the source and restores through its replacement mem
   };
   const old = await add(original);
   const { key: primaryKey } = setup.you;
+  const relayReady = member => waitForRelayBackups(
+    (method, route) => primary(method, route, undefined, app, 30000), primaryKey,
+    (method, route) => member.ask(method, route, undefined, app, 30000), member.key);
   const destination = { kind: "computer", computer: primaryKey };
   const notes = "A backup point made before the source disk was lost.\n";
   const payload = Buffer.alloc(280_001, 19);
@@ -294,10 +308,7 @@ test("a relay point survives the source and restores through its replacement mem
   ];
   for (const [name, bytes] of data) write(path.join(original.home, name), bytes);
   const project = seedProject(path.dirname(original.home));
-  await until(async () => {
-    const status = await on(old.ask, "GET", prefix);
-    return status.computers.some(computer => computer.key === primaryKey && computer.relay);
-  }, "The receiving computer did not advertise Relay backups", 20_000);
+  await relayReady(old);
   const kept = await on(old.ask, "POST", prefix + "/destination", { confirm: true, destination, projects: [project] });
   const { point } = await on(old.ask, "POST", prefix + "/now", {});
   const input = { source: kept.source, destination, id: point.id, recoveryKey: kept.recoveryKey, confirm: true };
@@ -318,9 +329,14 @@ test("a relay point survives the source and restores through its replacement mem
 
   await old.proc.stop();
   fs.renameSync(original.home, original.home + "-gone");
-  const gone = await primary("DELETE", "kuvo/computers/" + old.key, undefined, app);
+  const gone = await primary("DELETE", "kuvo/computers/" + old.key, undefined, app, 30000);
   assert.ok([200, 202].includes(gone.status), gone.text);
+  await until(async () => {
+    const current = await on(primary, "GET", "kuvo/setup");
+    return !current.computers.some(computer => computer.key === old.key);
+  }, "The receiving computer did not remove the original membership");
   const fresh = await add(replacement);
+  await relayReady(fresh);
   await on(primary, "POST", prefix + "/match", { source: kept.source, previous: old.key, replacement: fresh.key });
   await until(() => {
     const current = readJSON(path.join(replacement.home, "run", "link.json"));
@@ -328,7 +344,7 @@ test("a relay point survives the source and restores through its replacement mem
     return assigned["replacement:" + old.key]?.computer === fresh.key;
   }, "The replacement did not save the main computer’s backup match", 20_000);
   await until(async () => {
-    const points = await fresh.ask("POST", prefix + "/points", input, app);
+    const points = await fresh.ask("POST", prefix + "/points", input, app, 30000);
     return points.status === 200 && points.json.points.includes(point.id);
   }, "The replacement did not receive its accepted backup match", 20_000);
   const result = await on(fresh.ask, "POST", prefix + "/restore", input);
@@ -356,7 +372,10 @@ test("restoring a removed issuer recovers its receipt without bringing back a mo
   source.agents.seed(session, { directory, title: "Kept conversation", updated: Date.now() });
   const managed = path.join(source.home, "attachments", session, "proof.txt");
   write(managed, "Move these bytes once.");
-  const sourceProcess = source.start(), mainProcess = main.start(), replacementProcess = replacement.start();
+  // Restore requires a stopped legacy engine/bridge/keeper. The replacement
+  // has no running conversations; only its resident needs to be online.
+  const sourceProcess = source.start(), mainProcess = main.start();
+  const replacementProcess = replacement.start(undefined, {}, { bridge: false });
   const [original, primary, restoreTo] = await Promise.all([sourceProcess.ready(), mainProcess.ready(), replacementProcess.ready()]);
   const ask = (computer, method, route, body) => request(computer, method, route, body, app, 30000);
   await until(() => leases.leaseFor(setup), "The receiving computer did not lease the setup");
@@ -400,10 +419,10 @@ test("restoring a removed issuer recovers its receipt without bringing back a mo
   }
 
   const destination = { kind: "computer", computer: owner.key };
-  await until(async () => {
-    const status = await ask(original, "GET", prefix);
-    return status.json?.computers?.some(computer => computer.key === owner.key && computer.relay);
-  }, "The receiving computer did not advertise relay backups", 20000);
+  const relayReady = (listener, key) => waitForRelayBackups(
+    (method, route) => ask(primary, method, route), owner.key,
+    (method, route) => ask(listener, method, route), key);
+  await relayReady(original, retired.key);
   const keep = await ask(original, "POST", prefix + "/destination", { destination, confirm: true });
   assert.equal(keep.status, 200, keep.text);
   const saved = await ask(original, "POST", prefix + "/now", {});
@@ -437,6 +456,11 @@ test("restoring a removed issuer recovers its receipt without bringing back a mo
   fs.renameSync(source.home, source.home + "-lost");
   const removed = await ask(primary, "DELETE", "kuvo/computers/" + retired.key);
   assert.ok([200, 202].includes(removed.status), removed.text);
+  await until(async () => {
+    const current = await ask(primary, "GET", "kuvo/setup");
+    return current.status === 200 && !current.json.computers.some(computer => computer.key === retired.key);
+  }, "The main computer did not remove the issuer's membership");
+  await relayReady(restoreTo, fresh.key);
   const matched = await ask(primary, "POST", prefix + "/match", { source: archive.source, previous: retired.key, replacement: fresh.key });
   assert.equal(matched.status, 200, matched.text);
   await until(() => {
@@ -445,7 +469,9 @@ test("restoring a removed issuer recovers its receipt without bringing back a mo
   }, "The replacement did not accept the backup match", 20000);
   const owned = createHash("sha256").update(session).digest("base64url").slice(0, 6);
   await until(() => {
-    const told = readJSON(path.join(replacement.home, "run/peer-agents.json"))[owner.key];
+    const announcements = path.join(replacement.home, "run/peer-agents.json");
+    if (!fs.existsSync(announcements)) return false;
+    const told = readJSON(announcements)[owner.key];
     return told?.owns?.match(/.{6}/g)?.includes(owned) ?? told?.list?.some(agent => agent.session === session);
   }, "The current owner did not announce the moved conversation to the replacement", 20000);
   const restored = await ask(restoreTo, "POST", prefix + "/restore", archive);

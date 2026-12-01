@@ -154,6 +154,16 @@ pub enum Show {
 impl Show {
     pub const ALL: [Show; 3] = [Show::Everywhere, Show::InKuvo, Show::Never];
 
+    /// The choices for `kind`: a session finishing and bots' news are a conversation's, never the
+    /// bell's, so a notification or none (the user's pick, #5322).
+    pub fn offered(kind: kuvo_box::notices::NoticeKind) -> &'static [Show] {
+        use kuvo_box::notices::NoticeKind;
+        match kind {
+            NoticeKind::Finished | NoticeKind::Bots => &[Show::Everywhere, Show::Never],
+            NoticeKind::NeedsYou | NoticeKind::Usage => &Show::ALL,
+        }
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             Show::Everywhere => "In Kuvo and as a notification",
@@ -204,7 +214,10 @@ impl Notifications {
             NoticeKind::NeedsYou => self.needs_you,
             NoticeKind::Bots => self.bots,
         };
-        set.unwrap_or(if self.sessions { Show::Everywhere } else { Show::Never })
+        let show = set.unwrap_or(if self.sessions { Show::Everywhere } else { Show::Never });
+        // A conversation's news is never the bell's, so "In Kuvo only" was no notification: kept
+        // from before, it reads as Never (the sidebar shows it either way).
+        if show == Show::InKuvo && !Show::offered(kind).contains(&Show::InKuvo) { Show::Never } else { show }
     }
 
     /// Whether a notification shows while Kuvo is in front too.
