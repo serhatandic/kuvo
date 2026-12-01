@@ -950,7 +950,14 @@ impl Service {
         // Repair transactions before any saved line can send its next message.
         if let Ok(headers) = self.store.headers().await {
             for header in headers {
-                if let Err(error) = self.store.recover_edit(header.id()).await {
+                if let Err(error) = async {
+                    self.store.recover_edit(header.id()).await?;
+                    self.store
+                        .recover_revert(header.id(), self.agents.roster())
+                        .await
+                }
+                .await
+                {
                     eprintln!(
                         "Kuvo could not recover an interrupted edit in {}: {error}",
                         header.id()
@@ -1264,7 +1271,12 @@ impl Service {
                         }
                         service
                             .store
-                            .edit_resend(&session, &message, (*input).clone())
+                            .edit_resend(
+                                &session,
+                                &message,
+                                (*input).clone(),
+                                Some(service.agents.roster()),
+                            )
                             .await?;
                         Ok(serde_json::json!({"id":input.id}))
                     }
@@ -1760,13 +1772,12 @@ impl Service {
                 .get("revert")
                 .is_some_and(|value| !value.is_null())
         {
-            // Native histories don't support removing an arbitrary suffix.
-            // Close the native threads before starting a fresh one from the kept rows.
+            // Close the old holders before durably preparing native rewind.
             let roster = self.agents.roster();
             for entry in roster.all() {
                 entry.agent.close_thread(session).await?;
             }
-            if let Some(cut) = self.store.commit_revert(session).await? {
+            if let Some(cut) = self.store.commit_revert(session, roster).await? {
                 self.agents.feed().emit_from(
                     "session.revert.committed",
                     serde_json::json!({"sessionID":session,"to":cut}),

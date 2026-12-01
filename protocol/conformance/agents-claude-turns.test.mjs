@@ -2,6 +2,7 @@
 // context and usage", "Claude Code's reply", "summarizing on its own, as the conversation fills up").
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,11 +10,103 @@ import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, test } from "node:test";
 import {
   answerSessionAsk, askFirst, assertCommandCard, assertMatch, canUse, headers, sessionAsks, hook, idles, result, scriptedClaude, steps, streams, texts,
-  toolCalls, toolResult,
+  stopFixtureHolders, toolCalls, toolResult,
 } from "./claude.mjs";
 import { boxBinary, request, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
 
 const skip = boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
+
+for (const mode of ["edit", "undo", "crash"]) {
+  test(`Claude Code: ${mode === "crash" ? "Interrupted fork" : mode === "edit" ? "Edit and resend" : "Undo then send"} keeps the native context before the cut`, {
+    skip: boxBinary().typescript && "Native rewind is a Rust box feature.", timeout: 90000,
+  }, async t => {
+    const claude = await scriptedClaude({ nativeHistory: true });
+    t.after(() => claude.close());
+    if (process.platform === "win32") {
+      const git = execFileSync("where.exe", ["git"], { encoding: "utf8" }).trim().split(/\r?\n/)[0];
+      claude.env.PATH += path.delimiter + path.dirname(git);
+    }
+    const id = "ses_claude_native_cut";
+    const directory = path.join(claude.home, "projects", id);
+    fs.mkdirSync(directory, { recursive: true });
+    execFileSync("git", ["-C", directory, "init", "-q"], { env: claude.env });
+    write(path.join(directory, "kept.txt"), "before\n");
+    claude.seed(id, { directory, model: "default" });
+    for (const text of ["Continue", "Replacement", "Earlier", "At the cut", "Later"]) {
+      claude.script(text, [...streams("$UUID", [{ type: "text", text: "Answered " + text }]), result(["$UUID"])]);
+    }
+    await claude.start();
+    const send = async (message, text, count) => {
+      await claude.prompt(id, text, { id: message });
+      await claude.idles(id, count);
+      await until(() => {
+        try {
+          return Array.isArray(JSON.parse(fs.readFileSync(path.join(claude.home, "agents", "sessions", id, "agent.json"), "utf8")).snapshots[message].files);
+        } catch { return false; }
+      }, "The turn's snapshot was not ready.");
+    };
+    await send("msg_earlier", "Earlier", 1);
+    await send("msg_cut", "At the cut", 2);
+    await send("msg_later", "Later", 3);
+    const heard = claude.heard().filter(row => row.beforePrompt);
+    const prior = heard[1].context;
+    const ask = (suffix, body) => request(claude.listener, "POST", claude.route(id) + suffix, body, headers, 45000);
+    if (mode === "crash") claude.stopsAsItStarts("", {until: "hold-fork-before-init"});
+    if (mode !== "undo") {
+      const answer = await ask("/edit-resend", { messageID: "msg_cut", id: "msg_replacement", text: "Replacement" });
+      assert.equal(answer.status, 200, answer.text);
+    } else {
+      const answer = await ask("/revert/stage", { messageID: "msg_cut" });
+      assert.equal(answer.status, 200, answer.text);
+      await claude.prompt(id, "Replacement", { id: "msg_replacement" });
+    }
+    if (mode === "crash") {
+      const attempted = await until(() => !fs.existsSync(path.join(claude.env.HOME, "claude-start.json")) && claude.heard().find(row => row.resumeAt), "Claude never tried to open the fork");
+      await claude.crash();
+      await stopFixtureHolders(claude.home);
+      await claude.start();
+      await claude.prompt(id, "Continue", {id: "msg_continue"});
+      await until(() => claude.heard().filter(row => row.beforePrompt).length >= 4, () => claude.log(), 30000);
+      const first = claude.heard().filter(row => row.beforePrompt)[3];
+      const retried = claude.heard().find(row => row.pid === first.pid && row.resumeAt);
+      assert.equal(retried?.resumed, heard[0].native);
+      assert.equal(retried?.resumeAt, attempted.resumeAt);
+      assert.notEqual(retried.native, attempted.native, "The uninitialized fork was discarded");
+      assert.deepEqual(first.context.map(row => row.message), prior.map(row => row.message));
+      assert.doesNotMatch(JSON.stringify(first.context), /At the cut|Later/);
+      return;
+    }
+    await until(async () => {
+      const rows = await claude.rows(id);
+      return rows.at(-1)?.type === "idle" && rows.filter(row => row.type === "idle").length === 2 && rows.some(row => row.id === "msg_replacement");
+    }, () => claude.log(), 30000);
+    const replacement = claude.heard().filter(row => row.beforePrompt).at(-1);
+    const fork = claude.heard().find(row => row.pid === replacement.pid && row.resumeAt);
+    assert.equal(fork?.resumed, heard[0].native, "The existing session was not resumed");
+    assert.equal(fork?.resumeAt, prior.at(-1).uuid, "The resumed session ended at the wrong message");
+    assert.notEqual(replacement.native, heard[0].native, "The old session should be left intact");
+    assert.deepEqual(replacement.context.map(row => row.message), prior.map(row => row.message));
+    const context = JSON.stringify(replacement.context);
+    assert.match(context, /native-only:Earlier/);
+    assert.doesNotMatch(context, /At the cut|Later/);
+    const rows = await claude.rows(id);
+    assert.deepEqual(rows.filter(row => row.type === "user").map(row => row.id), ["msg_earlier", "msg_replacement"]);
+    assert.ok(texts(rows).includes("Answered Replacement"));
+
+    // After closing the new session's holder and starting again, the new fork is the
+    // one resumed. Neither discarded prompt can reappear in its native context.
+    await claude.stop();
+    await stopFixtureHolders(claude.home);
+    await claude.start();
+    await claude.prompt(id, "Continue", { id: "msg_continue" });
+    await claude.idles(id, 3);
+    const next = claude.heard().filter(row => row.beforePrompt).at(-1);
+    assert.equal(next.native, replacement.native);
+    assert.notEqual(next.pid, replacement.pid, "The fork must survive closing the holder");
+    assert.match(JSON.stringify(next.context), /native-only:Replacement/);
+    assert.doesNotMatch(JSON.stringify(next.context), /At the cut|Later/);
+  });
+}
 
 /**
  * One resident for a describe's cases, with sessions seeded before it starts (the reference

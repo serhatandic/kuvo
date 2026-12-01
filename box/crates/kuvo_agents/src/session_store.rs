@@ -10,6 +10,13 @@ use std::{
     time::Duration,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VendorSave {
+    Continued,
+    Imported,
+    Fresh,
+}
+
 mod activity;
 mod branch;
 pub mod carry;
@@ -487,7 +494,8 @@ impl SessionStore {
         provider: &str,
         state: VendorState,
     ) -> io::Result<bool> {
-        self.save_vendor_state(id, provider, state, false).await
+        self.save_vendor_state(id, provider, state, VendorSave::Continued)
+            .await
     }
 
     /// Import a native conversation together with its transcript: the native
@@ -498,7 +506,18 @@ impl SessionStore {
         provider: &str,
         state: VendorState,
     ) -> io::Result<bool> {
-        self.save_vendor_state(id, provider, state, true).await
+        self.save_vendor_state(id, provider, state, VendorSave::Imported)
+            .await
+    }
+
+    pub(crate) async fn save_fresh_state(
+        &self,
+        id: &str,
+        provider: &str,
+        state: VendorState,
+    ) -> io::Result<bool> {
+        self.save_vendor_state(id, provider, state, VendorSave::Fresh)
+            .await
     }
 
     async fn save_vendor_state(
@@ -506,7 +525,7 @@ impl SessionStore {
         id: &str,
         provider: &str,
         state: VendorState,
-        imported: bool,
+        kind: VendorSave,
     ) -> io::Result<bool> {
         let session = id.to_owned();
         let provider = crate::accounts::Provider::slot(provider);
@@ -522,7 +541,14 @@ impl SessionStore {
             }
             if let Some(slot) = slot.as_object_mut() {
                 slot.insert("state".into(), Value::Object(state));
-                if imported && let Some(last) = last_message_id(folder)? {
+                if kind == VendorSave::Fresh || kind == VendorSave::Imported {
+                    slot.remove("seen");
+                    slot.remove("seenSteers");
+                    slot.remove("beforePrompts");
+                }
+                if kind == VendorSave::Imported
+                    && let Some(last) = last_message_id(folder)?
+                {
                     slot.insert("seen".into(), last.into());
                 }
             }
@@ -776,6 +802,167 @@ fn slots<'a>(
         *threads = Value::Object(Map::new());
     }
     Ok(threads.as_object_mut().expect("the slots are an object"))
+}
+
+/// Plan every native lane against the same inclusive cutoff while the old
+/// transcript is still available. No maker is contacted inside the transaction.
+fn cut_threads(
+    folder: &Path,
+    header: &SessionHeader,
+    agent: &mut Map<String, Value>,
+    cut: &CutRows,
+    roster: Option<&crate::roster::Roster>,
+) -> io::Result<()> {
+    let directory = Path::new(header.directory().ok_or(ErrorKind::NotFound)?);
+    let removed_ids: std::collections::HashSet<_> = cut
+        .removed
+        .iter()
+        .filter_map(|row| row["id"].as_str())
+        .collect();
+    let first = cut
+        .removed
+        .first()
+        .and_then(|row| row["id"].as_str())
+        .ok_or(ErrorKind::NotFound)?;
+    let threads = slots(folder, header, agent)?;
+    threads.retain(|provider, slot| {
+        let Some(entry) =
+            roster.and_then(|roster| roster.find(&crate::accounts::Provider::of_model(provider)?))
+        else {
+            return false;
+        };
+        let Some(slot) = slot.as_object_mut() else {
+            return false;
+        };
+        let Some(state) = slot.get("state").and_then(Value::as_object).cloned() else {
+            return false;
+        };
+        let Some(state) = entry
+            .agent
+            .rewind_state(header.id(), directory, state, &cut.removed)
+        else {
+            return false;
+        };
+        let checkpoint = slot
+            .get("beforePrompts")
+            .and_then(|saved| saved.get(first))
+            .cloned();
+        if let Some(checkpoint) = checkpoint {
+            // This is the cursor before the whole native prompt, including its
+            // handover of other makers' replies or previously missed steers.
+            slot.remove("seen");
+            if let Some(seen) = checkpoint["seen"]
+                .as_str()
+                .filter(|seen| !removed_ids.contains(seen))
+            {
+                slot.insert("seen".into(), Value::String(seen.into()));
+            }
+            let steers: Vec<_> = checkpoint["seenSteers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|id| id.as_str().is_some_and(|id| !removed_ids.contains(id)))
+                .cloned()
+                .collect();
+            slot.insert("seenSteers".into(), Value::Array(steers));
+        } else {
+            // Older boxes didn't save the pre-prompt cursor. An ordinary
+            // completed single-prompt turn on this maker is a known boundary;
+            // ambiguous mixed-maker or steered history takes portable replay.
+            let seen_removed = slot
+                .get("seen")
+                .and_then(Value::as_str)
+                .is_some_and(|seen| removed_ids.contains(seen));
+            if seen_removed {
+                if let Some(last) = &cut.kept_last {
+                    if cut.legacy_provider.as_deref() != Some(provider.as_str()) {
+                        return false;
+                    }
+                    slot.insert("seen".into(), Value::String(last.clone()));
+                } else {
+                    slot.remove("seen");
+                }
+            } else if slot.get("seen").is_none() && cut.kept_last.is_some() {
+                return false;
+            }
+            slot.remove("seenSteers");
+        }
+        if let Some(saved) = slot.get_mut("beforePrompts").and_then(Value::as_object_mut) {
+            saved.retain(|id, _| !removed_ids.contains(id.as_str()));
+        }
+        slot.insert("state".into(), Value::Object(state));
+        true
+    });
+    Ok(())
+}
+
+struct CutRows {
+    removed: Vec<Value>,
+    kept_last: Option<String>,
+    legacy_provider: Option<String>,
+}
+
+/// Read the actual rows that disappear and enough of the retained boundary to
+/// recognize a single completed native turn in a pre-checkpoint transcript.
+fn cut_rows(db: &rusqlite::Connection, cut: &str) -> io::Result<CutRows> {
+    let mut stmt = db.prepare("SELECT body FROM message WHERE position >= (SELECT position FROM message WHERE id=?1) ORDER BY position").map_err(io::Error::other)?;
+    let removed = stmt
+        .query_map([cut], |row| row.get::<_, String>(0))
+        .map_err(io::Error::other)?
+        .map(|row| -> io::Result<Value> {
+            Ok(serde_json::from_str(&row.map_err(io::Error::other)?)?)
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let mut stmt = db.prepare("SELECT body FROM message WHERE position < (SELECT position FROM message WHERE id=?1) ORDER BY position DESC").map_err(io::Error::other)?;
+    let mut rows = stmt.query([cut]).map_err(io::Error::other)?;
+    let mut next = || -> io::Result<Option<Value>> {
+        rows.next()
+            .map_err(io::Error::other)?
+            .map(|row| {
+                Ok(serde_json::from_str(
+                    &row.get::<_, String>(0).map_err(io::Error::other)?,
+                )?)
+            })
+            .transpose()
+    };
+    let last = next()?;
+    let kept_last = last
+        .as_ref()
+        .and_then(|row| row["id"].as_str())
+        .map(str::to_owned);
+    let mut legacy_provider = None;
+    if last
+        .as_ref()
+        .is_some_and(|row| row["type"] == "idle" && row["outcome"] == "succeeded")
+    {
+        let mut users = 0;
+        let mut provider: Option<String> = None;
+        let mut mixed = false;
+        while let Some(row) = next()? {
+            match row["type"].as_str() {
+                Some("idle") => break,
+                Some("user") => users += 1,
+                Some("assistant") => {
+                    if let Some(id) = row["model"]["providerID"].as_str() {
+                        let id = crate::accounts::Provider::slot(id);
+                        mixed |= provider.as_ref().is_some_and(|prior| prior != &id);
+                        provider = Some(id);
+                    } else {
+                        mixed = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if users == 1 && !mixed {
+            legacy_provider = provider;
+        }
+    }
+    Ok(CutRows {
+        removed,
+        kept_last,
+        legacy_provider,
+    })
 }
 
 fn truthy(value: &Value) -> bool {

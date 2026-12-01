@@ -29,12 +29,10 @@ use crate::{
 use super::{
     carried::{Carried, Under},
     events::{Ended, Projection, model_ref},
+    rewind::{self, LEGACY_SESSION, SESSION},
     server::{self, Event, Kind, Server, ThreadUse, Use},
 };
 
-/// Its session's ID, as kept in the conversation's state (`acpSession`: as an earlier box kept it).
-const SESSION: &str = "opencodeSession";
-const LEGACY_SESSION: &str = "acpSession";
 const INSTRUCTIONS: &str = "opencodeInstructions";
 /// Told to stop, it's taken as stopped if it doesn't say it has by then.
 const STOP: Duration = Duration::from_secs(10);
@@ -283,6 +281,11 @@ impl Inner {
                 let mut prompt = prompt.clone();
                 sink.handover(&prompt.id, fresh).await?.apply(&mut prompt);
                 // One native request ID, also the one saved for this attempt's replay.
+                if prompt.id != first {
+                    let mut state = self.state.lock().await;
+                    rewind::remember_attempt(&mut state, &prompt.id, first);
+                    sink.save_state(state.clone()).await?;
+                }
                 prompt.id = first.to_owned();
                 listener.note_sent(&prompt.id);
                 turn.send(&prompt).await.map_err(io::Error::from)?;
@@ -447,14 +450,29 @@ impl Inner {
                 )
                 .await
             {
-                Ok(_) => {
-                    if state.get(SESSION).and_then(Value::as_str) != Some(&native) {
-                        state.insert(SESSION.into(), native.clone().into());
-                        sink.save_state(state.clone()).await?;
+                Ok(info) => {
+                    if rewind::apply(
+                        &mut state,
+                        &native,
+                        &info["data"],
+                        used,
+                        &self.directory,
+                        sink.as_ref(),
+                    )
+                    .await?
+                    {
+                        if state.get(SESSION).and_then(Value::as_str) != Some(&native) {
+                            state.insert(SESSION.into(), native.clone().into());
+                            sink.save_state(state.clone()).await?;
+                        }
+                        return Ok((native, false));
                     }
-                    return Ok((native, false));
                 }
-                Err(failure) if failure.status == Some(404) => {}
+                Err(failure) if failure.status == Some(404) => {
+                    let fresh = VendorState::new();
+                    sink.save_fresh_state(fresh.clone()).await?;
+                    *state = fresh;
+                }
                 Err(failure) => return Err(failure.into()),
             }
         }
@@ -500,7 +518,7 @@ impl Inner {
         state.insert(SESSION.into(), native.clone().into());
         state.remove(LEGACY_SESSION);
         state.remove(INSTRUCTIONS);
-        sink.save_state(state.clone()).await?;
+        sink.save_fresh_state(state.clone()).await?;
         Ok((native, true))
     }
 
@@ -1361,7 +1379,7 @@ mod tests {
             InboxDelivery::Steer,
         );
         store
-            .edit_resend(id, "msg_remove", input.clone())
+            .edit_resend(id, "msg_remove", input.clone(), None)
             .await
             .unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "before");

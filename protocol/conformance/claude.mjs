@@ -229,6 +229,12 @@ export async function scriptedClaude(fixture = {}) {
       await bridge?.stop();
       resident = bridge = undefined;
     },
+    async crash() {
+      resident.child.kill("SIGKILL");
+      await resident.exited;
+      await bridge?.stop();
+      resident = bridge = undefined;
+    },
     async close() {
       await claude.stop();
       await stopFixtureHolders(home);

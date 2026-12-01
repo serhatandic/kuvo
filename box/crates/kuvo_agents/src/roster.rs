@@ -109,6 +109,19 @@ pub trait Agent: Adoption {
         vec![]
     }
 
+    /// Prepare a durable native cut without changing the native history. The
+    /// adapter applies the plan on its next start, before sending any prompt,
+    /// and saves the resolved state. None means replay the retained rows.
+    fn rewind_state(
+        &self,
+        _session: &str,
+        _directory: &Path,
+        _state: crate::session::VendorState,
+        _removed: &[serde_json::Value],
+    ) -> Option<crate::session::VendorState> {
+        None
+    }
+
     /// Open or resume the conversation identified by this Kuvo session. After
     /// adoption this returns the thread associated with any recovered holder.
     fn open_thread(&self, _context: SessionContext) -> AdapterCall<'_, Arc<dyn Thread>> {
