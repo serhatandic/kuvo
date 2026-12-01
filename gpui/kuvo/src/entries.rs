@@ -723,7 +723,8 @@ enum Said {
     /// Words written, its unit's place among the message's selectable text.
     Words { text: String, unit: u32 },
     /// What was pasted (`parts.pasted`, its `part`th): its lines as laid out (the first
-    /// [`output::MOST`], each whole: they scroll sideways), and how many it has.
+    /// [`output::MOST`], each to [`PASTED_LINE_MOST`] characters: they scroll sideways), and how
+    /// many it has.
     Pasted { text: String, lines: usize, unit: u32, part: usize },
 }
 
@@ -753,7 +754,7 @@ fn said(words: &str, pasted: &[Pasted], label: &dyn Fn(&str) -> String) -> Vec<S
         written(&words[after..each.start], &mut shown, &mut unit);
         let pasted = words[each.range()].trim_matches(['\n', '\r']);
         let lines: Vec<&str> = pasted.split('\n').collect();
-        let text = lines.iter().take(output::MOST).copied().collect::<Vec<_>>().join("\n");
+        let text = lines.iter().take(output::MOST).map(|line| cut(line, PASTED_LINE_MOST)).collect::<Vec<_>>().join("\n");
         if !text.trim().is_empty() {
             shown.push(Said::Pasted { text, lines: lines.len(), unit: unit(), part });
         }
@@ -780,6 +781,18 @@ fn said_units(words: &str, pasted: &[Pasted], items: Option<&Items>) -> Vec<Unit
 /// paste that's marked as one (over 14 lines, or 1,500 characters).
 fn words_fold(words: &str) -> bool {
     kuvo_box::parts::is_long_paste(words.trim())
+}
+
+/// The most characters of a pasted line drawn: a minified file's one line, laid out whole, would
+/// hold up the conversation (Copy still takes all of it).
+const PASTED_LINE_MOST: usize = 4_000;
+
+/// `line`, cut to `most` characters, ending in "…" where it was.
+fn cut(line: &str, most: usize) -> Cow<'_, str> {
+    match line.char_indices().nth(most) {
+        Some((at, _)) => format!("{}…", &line[..at]).into(),
+        None => line.into(),
+    }
 }
 
 /// The fold of a message `key` that has nothing pasted (its words folded whole).
