@@ -930,6 +930,32 @@ fn open_transcript(file: &Path) -> io::Result<rusqlite::Connection> {
 fn write_messages(folder: &Path, rows: Vec<Value>) -> io::Result<()> {
     write_messages_retaining(folder, rows, None)
 }
+
+/// The transcript row `row` of the conversation kept in `folder`, as saved.
+fn read_row(folder: &Path, row: &str) -> io::Result<Option<Value>> {
+    use rusqlite::OptionalExtension;
+    let transcript = folder.join(TRANSCRIPT);
+    if transcript.try_exists()? {
+        let db = sqlite::open_agent_index(&transcript, Duration::from_secs(1))
+            .map_err(io::Error::other)?;
+        let body: Option<String> = db
+            .query_row(
+                "SELECT body FROM message WHERE id = ?1 ORDER BY position DESC LIMIT 1",
+                [row],
+                |found| found.get(0),
+            )
+            .optional()
+            .map_err(io::Error::other)?;
+        return body
+            .map(|body| serde_json::from_str(&body).map_err(io::Error::from))
+            .transpose();
+    }
+    let Some(raw) = files::read(&folder.join("messages.json"))? else {
+        return Ok(None);
+    };
+    let rows: Vec<Value> = serde_json::from_slice(&raw)?;
+    Ok(rows.into_iter().find(|each| each["id"] == row))
+}
 fn write_messages_retaining(
     folder: &Path,
     rows: Vec<Value>,
