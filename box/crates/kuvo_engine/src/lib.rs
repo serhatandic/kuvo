@@ -59,6 +59,7 @@ pub const FEATURES: &[&str] = &[
     "search",
     "search.setup",
     "sessions.models",
+    "sessions.move",
     "typed",
     "typed.draft",
     "typed.delivery",
@@ -135,7 +136,7 @@ impl Engine {
         queue::register(self, routes);
         queue::edit::register(self, list.clone(), routes);
         send::register(self, list.clone(), routes);
-        sessions::register(self, routes);
+        sessions::register(self, list.clone(), routes);
         read::register(self, routes);
         start_session::register(self, list.clone(), routes);
         typed::register(self, list.clone(), routes);

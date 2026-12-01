@@ -245,3 +245,97 @@ fn new_resident_reclaims_discovery_and_ipc_after_a_process_is_cut_off() {
     let info: Value = serde_json::from_str(answer["body"].as_str().unwrap()).unwrap();
     assert_eq!(info["serverGeneration"], current["generation"]);
 }
+
+// The resident reads/writes actual saved headers and transcripts; no coding agent is started.
+#[test]
+fn a_chat_moves_into_a_project_with_its_history_and_folder_bound_chats_do_not() {
+    use serde_json::json;
+    let (_scratch, home) = scratch();
+    let chat = home.join("chats");
+    let project = home.join("project");
+    std::fs::create_dir_all(&chat).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(home.join("box")).unwrap();
+    let extra = home.join("other-folder");
+    let unlisted = home.join("unlisted");
+    let removed = home.join("removed");
+    let other = home.join("other-project");
+    for folder in [&extra, &unlisted, &removed, &other] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::write(home.join("box/projects.json"), serde_json::to_vec(&json!({
+        "formatVersion": 1, "projects": [{"directory":project,"folders":[extra]},
+            {"directory":removed,"removed":true}, {"directory":other}]
+    })).unwrap()).unwrap();
+    let history = json!([{"type":"user","id":"msg_1","time":{"created":1},"text":"Keep this chat."}]);
+    for (id, provider) in [("ses_move", "openai"), ("ses_bound", "codex-cli")] {
+        let folder = home.join("agents/sessions").join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("session.json"), serde_json::to_vec(&json!({
+            "formatVersion": 1, "id": id, "title": "History",
+            "location": {"directory": chat}, "time": {"created":1,"updated":2},
+            "model":{"providerID":provider,"id":"test"}, "metadata":{"kuvo":{"chat":chat}}
+        })).unwrap()).unwrap();
+        std::fs::write(folder.join("messages.json"), serde_json::to_vec(&history).unwrap()).unwrap();
+    }
+    kuvo_store::layout::publish(&kuvo_store::home::Home::new(home.clone()).unwrap()).unwrap();
+    let (_server, _) = start(&home, None);
+    let record = read_record(&home);
+    let port = record["port"].as_u64().unwrap().try_into().unwrap();
+    let password = record["password"].as_str().unwrap();
+    assert!(get(port, password, "kuvo/info")["features"].as_array().unwrap().iter().any(|feature| feature == "sessions.move"));
+    let menu = |id| get(port, password, &format!("kuvo/sessions/{id}/actions"));
+    let moved = |id, directory: &Path| {
+        let body = json!({"directory": directory}).to_string();
+        let mut socket = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let token = STANDARD.encode(format!("opencode:{password}"));
+        write!(socket, "POST /kuvo/sessions/{id}/move HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nx-kuvo-route-version: 1\r\nx-kuvo-from: app\r\nAuthorization: Basic {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        let mut reply = String::new();
+        socket.read_to_string(&mut reply).unwrap();
+        let (headers, body) = reply.split_once("\r\n\r\n").unwrap();
+        (headers.split_whitespace().nth(1).unwrap().parse::<u16>().unwrap(), serde_json::from_str::<Value>(body).unwrap())
+    };
+    assert!(menu("ses_move")["actions"].as_array().unwrap().iter().any(|action| action["id"] == "move"));
+    assert!(!menu("ses_bound")["actions"].as_array().unwrap().iter().any(|action| action["id"] == "move"));
+    let denied = moved("ses_bound", &project);
+    assert_eq!(denied.0, 409);
+    assert_eq!(denied.1["message"], "Moving a chat into a project isn't available in sessions with this agent.");
+    for invalid in [&unlisted, &removed] {
+        let (status, answer) = moved("ses_move", invalid);
+        assert_eq!(status, 404);
+        assert_eq!(answer["message"], "That project isn't listed here.");
+    }
+    let (status, answer) = moved("ses_move", &project);
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["session"], "ses_move");
+    assert_eq!(answer["directory"], json!(project));
+    assert_eq!(answer["info"]["location"]["directory"], json!(project));
+    assert_eq!(answer["info"]["title"], "History");
+    assert!(answer["info"]["metadata"]["kuvo"]["chat"].is_null());
+    assert!(answer["info"]["permissions"].as_array().unwrap().iter().any(|rule|
+        rule["action"] == "external_directory" && rule["resource"] == json!(extra.join("*")) && rule["effect"] == "allow"));
+    let saved: Value = serde_json::from_slice(&std::fs::read(home.join("agents/sessions/ses_move/session.json")).unwrap()).unwrap();
+    assert_eq!(saved["location"]["directory"], json!(project));
+    let kept: Value = serde_json::from_slice(&std::fs::read(home.join("agents/sessions/ses_move/messages.json")).unwrap()).unwrap();
+    assert_eq!(kept, history);
+    let list = get(port, password, "kuvo/sessions/list");
+    assert_eq!(list["sessions"]["ses_move"]["kind"], "project");
+    assert_eq!(list["sessions"]["ses_move"]["directory"], json!(project));
+    assert_eq!(list["sessions"]["ses_bound"]["kind"], "chat");
+    assert!(!menu("ses_move")["actions"].as_array().unwrap().iter().any(|action| action["id"] == "move"));
+    let (status, refused) = moved("ses_move", &other);
+    assert_eq!(status, 409);
+    assert_eq!(refused["message"], "Only an open chat of its own moves into a project.");
+    // The next turn may already have started a new native thread when the
+    // app retries a request whose response was lost. None of that is lost.
+    let agent_file = home.join("agents/sessions/ses_move/agent.json");
+    let mut agent: Value = serde_json::from_slice(&std::fs::read(&agent_file).unwrap()).unwrap();
+    agent["threads"]["openai"] = json!({"state":{"native":"new"}});
+    std::fs::write(&agent_file, serde_json::to_vec(&agent).unwrap()).unwrap();
+    let (status, retried) = moved("ses_move", &project);
+    assert_eq!(status, 200);
+    assert_eq!(retried["directory"], json!(project));
+    let kept: Value = serde_json::from_slice(&std::fs::read(&agent_file).unwrap()).unwrap();
+    assert_eq!(kept, agent);
+}
