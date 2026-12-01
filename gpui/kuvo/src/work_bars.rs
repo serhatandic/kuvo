@@ -33,6 +33,8 @@ use crate::wakes::{self, WakeSchedule};
 
 /// Opens a session's conversation (the workspace's, handed in).
 pub type Opener = Rc<dyn Fn(&str, Option<&str>, &mut Window, &mut App)>;
+/// Opens a group chat by its id (the workspace's, handed in).
+pub type GroupOpener = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 /// Opens what the side panel shows for this conversation: a process's output, its subagents, a side
 /// chat (the workspace's, handed in).
 pub type PanelOpener = Rc<dyn Fn(crate::panel::Arrival, &mut Window, &mut App)>;
@@ -82,6 +84,7 @@ pub struct WorkBars {
     background_reads: u64,
     work_reads: u64,
     opener: Option<Opener>,
+    group_opener: Option<GroupOpener>,
     panel: Option<PanelOpener>,
     bot_look: Option<BotLook>,
     _background_follow: Option<Follow<Followed<Background>>>,
@@ -167,6 +170,7 @@ impl WorkBars {
             background_reads: 0,
             work_reads: 0,
             opener: None,
+            group_opener: None,
             panel: None,
             bot_look: None,
             _background_follow: None,
@@ -239,6 +243,18 @@ impl WorkBars {
 
     pub fn set_opener(&mut self, opener: Opener) {
         self.opener = Some(opener);
+    }
+
+    pub fn set_group_opener(&mut self, opener: GroupOpener) {
+        self.group_opener = Some(opener);
+    }
+
+    /// Opens group chat `group` (from a bot's answer posted there).
+    pub fn open_group(&self, group: &str, window: &mut Window, cx: &mut App) {
+        if let Some(opener) = self.group_opener.clone() {
+            let group = group.to_owned();
+            window.defer(cx, move |window, cx| opener(&group, window, cx));
+        }
     }
 
     pub(crate) fn set_bot_look(&mut self, lookup: BotLook) {

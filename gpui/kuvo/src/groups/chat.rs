@@ -532,7 +532,7 @@ pub fn drawn(said: &GroupMessage) -> Message {
         (Some(_), _) => {
             let mut content: Vec<Content> = said.steps.iter().filter_map(|step| serde_json::from_value(step.clone()).ok()).filter(|step| matches!(step, Content::Tool { .. })).collect();
             content.push(Content::Text(said.text.clone()));
-            Message::Assistant(Step { id: said.id.clone(), time, agent: None, model: None, content, finish: None, error: None })
+            Message::Assistant(Step { id: said.id.clone(), time, agent: None, model: None, content, finish: None, error: None, metadata: None })
         }
         // A note, a meeting, or a kind a newer box adds: its words, quietly.
         (None, _) => Message::System(kuvo_box::messages::Note { id: said.id.clone(), time, text: said.text.clone(), description: None, metadata: None }),

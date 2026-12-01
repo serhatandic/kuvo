@@ -206,6 +206,25 @@ pub struct Step {
     pub finish: Option<String>,
     #[serde(default)]
     pub error: Option<Value>,
+    /// Kuvo Code's marks on it, as its box keeps them (`kuvo.posted`).
+    #[serde(default)]
+    pub metadata: Option<Value>,
+}
+
+impl Step {
+    /// The group chat its words were posted to, as its box marked them (`kuvo.posted`): a bot's
+    /// answer to one of its groups. None for any other step, and from a box that marks none.
+    pub fn posted(&self) -> Option<Posted> {
+        let posted = self.metadata.as_ref()?.get("kuvo")?.get("posted")?.clone();
+        serde_json::from_value(posted).ok()
+    }
+}
+
+/// The group chat a bot's words were posted to: its id, and its name then.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Posted {
+    pub group: String,
+    pub title: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -608,6 +627,7 @@ impl Conversation {
                         content: Vec::new(),
                         finish: None,
                         error: None,
+                        metadata: None,
                     }));
                 }
                 Applied::Changed
@@ -691,6 +711,8 @@ impl Conversation {
             | "session.compaction.ended"
             | "session.revert.committed"
             | "session.instructions.updated"
+            // (One of its rows marked by its box: a bot's answer posted to its group.)
+            | "session.message.updated"
             | "session.agent.selected" => Applied::ReadAgain,
             // Its model was changed (here or by another client): read it again, and its messages.
             "session.model.selected" => {
@@ -986,6 +1008,27 @@ mod tests {
         assert!(matches!(&step.content[2], Content::Other { kind, .. } if kind == "image"));
         assert!(matches!(&page.data[2], Message::Idle { outcome, .. } if outcome == "succeeded"));
         assert!(matches!(&page.data[3], Message::Other { kind, id, .. } if kind == "agent-switched" && id == "m4"));
+    }
+
+    // #5290: a bot's answer its box marks as posted to a group, after the answer was shown.
+    #[test]
+    fn a_step_its_box_marks_later_is_read_again_and_drawn_anew() {
+        let page = |posted: Option<serde_json::Value>| -> Vec<Message> {
+            let mut row = serde_json::json!({ "type": "assistant", "id": "m2", "time": { "created": 2 }, "content": [{ "type": "text", "text": "Friday works." }] });
+            if let Some(posted) = posted {
+                row["metadata"] = serde_json::json!({ "kuvo": { "posted": posted } });
+            }
+            serde_json::from_value(serde_json::json!([row])).unwrap()
+        };
+        let mut conversation = Conversation::new("ses_1", Where::Engine);
+        conversation.catch_up(page(None), None, &[], Some(true));
+        let before = conversation.revision("m2");
+        let marked = serde_json::json!({ "type": "session.message.updated", "data": { "sessionID": "ses_1", "messageID": "m2" } });
+        assert_eq!(conversation.apply(&marked), Applied::ReadAgain);
+        conversation.catch_up(page(Some(serde_json::json!({ "group": "grp_a", "title": "Launch crew" }))), None, &[], Some(true));
+        assert!(conversation.revision("m2") > before);
+        let Some(Message::Assistant(step)) = conversation.messages.iter().find(|message| message.id() == "m2") else { panic!() };
+        assert_eq!(step.posted(), Some(Posted { group: "grp_a".into(), title: "Launch crew".into() }));
     }
 
     #[test]
