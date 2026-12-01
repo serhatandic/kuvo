@@ -276,13 +276,14 @@ pub enum Content {
     /// before it did. `failure`: a failed step's line and whole error, as its box words them
     /// (PROTOCOL.md, "Tool steps"); none from a box before it did, or until the step's read again.
     /// `started`: the session a `start_session` step made, as its box names it (`startedSession`);
-    /// none for any other step, and from a box that names none.
-    Tool { id: String, name: String, state: Value, title: Option<String>, doing: Option<String>, failure: Option<Failure>, started: Option<StartedSession> },
+    /// none for any other step, and from a box that names none. `answered`: the session an
+    /// `answer_ask` step answered, as its box names it (`answeredSession`), likewise.
+    Tool { id: String, name: String, state: Value, title: Option<String>, doing: Option<String>, failure: Option<Failure>, started: Option<StartedSession>, answered: Option<StartedSession> },
     Other { kind: String, raw: Value },
 }
 
-/// The session a `start_session` step made, as its box names it on the step: its address, its
-/// title then, and the computer it was started on.
+/// The session a `start_session` step made (or an `answer_ask` step answered), as its box names it
+/// on the step: its address, its title then, and the computer it was started on (or answered on).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct StartedSession {
     pub session: String,
@@ -335,11 +336,17 @@ impl<'de> Deserialize<'de> for Content {
                 title: raw.get("title").and_then(Value::as_str).filter(|title| !title.trim().is_empty()).map(str::to_owned),
                 doing: raw.get("doing").and_then(Value::as_str).filter(|doing| !doing.trim().is_empty()).map(str::to_owned),
                 failure: raw.get("failure").cloned().and_then(|failure| serde_json::from_value::<Failure>(failure).ok()).filter(|failure| !failure.line.trim().is_empty()),
-                started: raw.get("startedSession").cloned().and_then(|started| serde_json::from_value::<StartedSession>(started).ok()).filter(|started| !started.session.is_empty()),
+                started: named_session(&raw, "startedSession"),
+                answered: named_session(&raw, "answeredSession"),
             },
             _ => Content::Other { kind, raw },
         })
     }
+}
+
+/// A session a step names (`startedSession`, `answeredSession`), where it names one.
+fn named_session(raw: &Value, field: &str) -> Option<StartedSession> {
+    raw.get(field).cloned().and_then(|named| serde_json::from_value::<StartedSession>(named).ok()).filter(|named| !named.session.is_empty())
 }
 
 fn tool_name(name: &str) -> &str {
@@ -760,7 +767,7 @@ impl Conversation {
                 *previous = name.to_owned();
             } else {
                 step.content.push(Content::Tool {
-                    id: id.to_owned(), name: name.to_owned(), state: serde_json::json!({ "status": "streaming", "input": "" }), title: None, doing: None, failure: None, started: None,
+                    id: id.to_owned(), name: name.to_owned(), state: serde_json::json!({ "status": "streaming", "input": "" }), title: None, doing: None, failure: None, started: None, answered: None,
                 });
             }
             return Applied::Changed;

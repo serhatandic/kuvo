@@ -2942,7 +2942,14 @@ fn stage_message_lines(stand_in: &StandIn) {
         "text": "[Session asks] \"Rate limits per API key\" (address ses_limits): The fix adds a column. Run the migration on staging now, or wait for the user?",
         "metadata": { "kuvo": { "note": { "from": "Its sessions", "line": "“Rate limits per API key” asks" },
             "news": [{ "session": "ses_limits", "title": "Rate limits per API key", "status": "asks", "said": "The fix adds a column. Run the migration on the staging database now, or wait for the user?" }] } } }));
-    stand_in.set_background("ses_dark", json!({ "activity": { "working": 0, "asking": 1, "sessions": [{ "session": "ses_limits", "title": "Rate limits per API key", "state": "asking" }] } }), &[]);
+    stand_in.set_background("ses_dark", json!({ "activity": { "working": 0, "asking": 1, "sessions": [{ "session": "ses_limits", "title": "Rate limits per API key", "state": "asking", "asking": { "messageID": "ml_ask" } }] } }), &[]);
+    // Its answer to another session's question, the session named by its box on the step.
+    add(json!({ "type": "assistant", "id": "ml_answer", "time": { "created": t(7.0), "completed": t(6.5) }, "agent": "build", "finish": "stop", "content": [
+        { "type": "tool", "id": "ml_answer_ask", "name": "kuvo-browser_answer_ask", "title": "Answered a session", "doing": "Answering a session",
+            "answeredSession": { "session": "ses_copy", "title": "Pricing page copy", "computer": { "id": "here", "name": "Studio" } },
+            "state": { "status": "completed", "input": { "session": "Pricing page copy", "ask": "ask_1", "answer": "Keep the yearly price first, as the brief says.", "reason": "The brief settles it." },
+            "content": [{ "type": "text", "text": "Answered." }] } }
+    ] }));
     add(json!({ "type": "user", "id": "ml_wake", "time": { "created": t(5.0) },
         "text": "[Wake-up] Check the VPS chat: if the user gave the go for step 1, start it.",
         "metadata": { "kuvo": { "wake": { "summary": "Check the VPS chat", "note": "Check the VPS chat: if the user gave the go for step 1, start it." } } } }));
