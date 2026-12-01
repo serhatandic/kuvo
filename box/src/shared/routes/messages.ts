@@ -19,6 +19,8 @@ export const MESSAGE_PARTS = object({
   "agents?": list(object({ name: string, session: string })),
   "phone?": literal(true),
   "mail?": object({ name: string, session: string }),
+  // What was pasted (a log, some code), by UTF-8 byte offsets in the words: drawn apart from what was typed.
+  "pasted?": list(object({ start: number, end: number })),
 });
 
 export const MESSAGE_ROUTES: RouteShape[] = [

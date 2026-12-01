@@ -2,7 +2,7 @@
 
 use kuvo_ui::motion::{MotionExt as _, Direction};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Focusable as _, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, list,
+    AnyElement, App, AppContext as _, Context, Focusable as _, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, list,
     prelude::FluentBuilder as _, px,
 };
 use kuvo_box::areas::{Bot, Look};
@@ -11,6 +11,7 @@ use kuvo_ui::{
     ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
     button::{Button, ButtonSize},
     menu::{Menu, MenuEntry, PopoverMenu, Tooltip},
+    row::{CardCorners as _, card_hairline, card_piece},
     small::{spinner, status_dot},
     theme::{radius, space},
 };
@@ -125,10 +126,12 @@ impl BotsView {
             Item::Row { row, first, last } if matches!(self.shown, Shown::Bot(_) | Shown::Elsewhere(_)) => self.profile_row(*row, first, last, cx),
             Item::Row { row, first, last } => self.row(*row, first, last, cx),
             Item::Session { session, project, ago, first, last } => self.session(session, project, ago, first, last, cx),
-            Item::More { count } => grouped_row(false, true, cx)
+            Item::More { count } => card_piece(false, true, cx)
                 .child(div().id("work-more")
                     .debug_selector(|| "work-more".into())
+                    .px(space::S4)
                     .py(space::S3)
+                    .card_corners(false, true)
                     .tab_index(0)
                     .cursor_pointer()
                     .hover(|s| s.bg(c.hover))
@@ -304,6 +307,12 @@ impl BotsView {
     }
 
     #[cfg(feature = "shots")]
+    pub fn delete_row_center(&self) -> Option<gpui::Point<gpui::Pixels>> {
+        let ix = self.items.iter().position(|item| matches!(item, Item::Row { row, .. } if row.key == "bot-delete"))?;
+        Some(self.list.bounds_for_item(ix)?.center())
+    }
+
+    #[cfg(feature = "shots")]
     pub fn scroll_to_end(&self) {
         self.list.scroll_to_end();
     }
@@ -314,25 +323,29 @@ impl BotsView {
         let content = match control {
             Control::Delete => {
                 let ready = self.can_open_editor();
-                self.navigation_row(&key, "bot-delete-button", title, detail, None, ready, cx)
+                self.navigation_row(&key, "bot-delete-button", title, detail, None, ready, (first, last), cx)
                     .when(ready, |d| d.tab_index(0).on_click(cx.listener(|this, _, _, cx| this.act(Act::Delete, cx))))
                     .into_any_element()
             }
             control @ (Control::Menu { .. } | Control::Model { .. }) => {
-                self.control(&key, control, Some((title, detail)), cx)
+                self.control(&key, control, Some((title, detail, first, last)), cx)
             }
             other => {
                 let value = self.control(&key, other, None, cx);
-                self.navigation_row(&key, &key, title, detail, Some(value), false, cx).into_any_element()
+                self.navigation_row(&key, &key, title, detail, Some(value), false, (first, last), cx).into_any_element()
             }
         };
-        grouped_row(first, last, cx)
+        card_piece(first, last, cx)
             .when(danger, |d| d.mt(space::S5))
-            .child(row_divider(last, cx).child(content))
+            .child(content)
+            .when(!last, |d| d.child(card_hairline(space::S4, cx)))
             .into_any_element()
     }
 
-    fn navigation_row(&self, key: &str, selector: &str, title: String, detail: String, value: Option<AnyElement>, opens: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
+    /// A row of a bot's card, its full width (`edges`: whether it's the card's first and last row,
+    /// for the corners its hover takes).
+    #[allow(clippy::too_many_arguments)]
+    fn navigation_row(&self, key: &str, selector: &str, title: String, detail: String, value: Option<AnyElement>, opens: bool, (first, last): (bool, bool), cx: &App) -> gpui::Stateful<gpui::Div> {
         let c = &cx.theme().colors;
         let icon = match key {
             "bot-model" => IconName::Bot,
@@ -376,7 +389,9 @@ impl BotsView {
             .items_center()
             .gap(space::S3)
             .min_h(px(44.))
+            .px(space::S4)
             .py(space::S2)
+            .card_corners(first, last)
             .when(opens, |d| d.cursor_pointer().hover(|s| s.bg(c.hover)).focus_visible(|s| s.bg(c.hover)))
             .child(div().flex_none().child(leading))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(space::S0_5)
@@ -428,7 +443,7 @@ impl BotsView {
             .into_any_element()
     }
 
-    fn control(&mut self, key: &str, control: Control, navigation: Option<(String, String)>, cx: &mut Context<Self>) -> AnyElement {
+    fn control(&mut self, key: &str, control: Control, navigation: Option<(String, String, bool, bool)>, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         match control {
             Control::Delete => Button::new("bot-delete-button", "Delete…")
@@ -501,12 +516,12 @@ impl BotsView {
                             }))
                         })
                 };
-                if let Some((title, detail)) = navigation {
+                if let Some((title, detail, first, last)) = navigation {
                     let value = div().truncate().debug_selector({
                         let shown = shown.clone();
                         move || format!("bot-model-value-{shown}")
                     }).child(shown);
-                    let trigger = self.navigation_row(key, &format!("{key}-menu"), title, detail, Some(value.into_any_element()), true, cx);
+                    let trigger = self.navigation_row(key, &format!("{key}-menu"), title, detail, Some(value.into_any_element()), true, (first, last), cx);
                     PopoverMenu::view(SharedString::from(format!("{key}-popover")), trigger, open).fill().align_right().into_any_element()
                 } else {
                     crate::model_picker::setting_button(key, shown, open, cx)
@@ -516,9 +531,9 @@ impl BotsView {
                 let this = cx.entity().downgrade();
                 let id = SharedString::from(format!("{key}-menu"));
                 let fill = navigation.is_some();
-                let trigger = if let Some((title, detail)) = navigation {
+                let trigger = if let Some((title, detail, first, last)) = navigation {
                     let value = div().truncate().child(shown).into_any_element();
-                    self.navigation_row(key, &id, title, detail, Some(value), true, cx).into_any_element()
+                    self.navigation_row(key, &id, title, detail, Some(value), true, (first, last), cx).into_any_element()
                 } else { div()
                     .id(id.clone())
                     .debug_selector({
@@ -598,6 +613,8 @@ impl BotsView {
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
             .w_full()
+            .px(space::S4)
+            .card_corners(first, last)
             .tab_index(0)
             .cursor_pointer()
             .hover(|s| s.bg(c.hover))
@@ -621,8 +638,9 @@ impl BotsView {
                     .child(div().flex_none().debug_selector(move || ago_selector).text_ui(TypeSize::Caption).text_color(c.text_faint).child(ago))
                     .child(Icon::new(IconName::ChevronRight).color(c.icon)),
             );
-        grouped_row(first, last, cx)
-            .child(row_divider(last, cx).child(row))
+        card_piece(first, last, cx)
+            .child(row)
+            .when(!last, |d| d.child(card_hairline(space::S4, cx)))
             .into_any_element()
     }
 
@@ -737,6 +755,7 @@ impl BotsView {
         div()
             .id(SharedString::from(format!("bot-sheet-{:?}-{subject_id}", std::mem::discriminant(&sheet))))
             .debug_selector(|| "bot-sheet".into())
+            .occlude()
             .track_focus(&self.sheet_focus)
             .when(matches!(sheet, Sheet::Personality(_)), |d| d.tab_group().capture_key_down(cx.listener(|this, event, window, cx| {
                 let focus = window.focused(cx);
@@ -873,23 +892,6 @@ fn profile_face(id: &str, look: &Look, size: gpui::Pixels) -> AnyElement {
     .into_any_element()
 }
 
-fn grouped_row(first: bool, last: bool, cx: &App) -> gpui::Div {
-    let c = &cx.theme().colors;
-    div()
-        .w_full()
-        .px(space::S4)
-        .bg(c.card)
-        .border_color(c.border)
-        .border_l_1()
-        .border_r_1()
-        .when(first, |d| d.rounded_t(radius::POPOVER).border_t_1())
-        .when(last, |d| d.rounded_b(radius::POPOVER).border_b_1())
-}
-
-fn row_divider(last: bool, cx: &App) -> gpui::Div {
-    div().when(!last, |d| d.border_b_1().border_color(cx.theme().colors.border))
-}
-
 impl Render for BotsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = cx.theme().colors.clone();
@@ -940,7 +942,7 @@ impl Render for BotsView {
         });
         let sheet = self.sheet().cloned().map(|sheet| {
             let content = self.sheet_content(sheet, cx);
-            div().id("bots-sheet").absolute().inset_0().flex().items_center().justify_center().p(space::S6).bg(dim(cx)).occlude().child(content)
+            crate::overlay::sheet("bots-sheet", content, cx)
         });
         div()
             .id("bots-page")
@@ -953,9 +955,4 @@ impl Render for BotsView {
             .children(problem)
             .children(sheet)
     }
-}
-
-/// What's under a sheet is dimmed by.
-pub fn dim(cx: &App) -> Hsla {
-    if cx.theme().appearance.is_dark() { gpui::hsla(0., 0., 0., 0.45) } else { gpui::hsla(0., 0., 0., 0.12) }
 }

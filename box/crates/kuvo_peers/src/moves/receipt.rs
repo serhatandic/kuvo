@@ -267,10 +267,34 @@ pub(super) fn dropped_here(
         Err(error) => return Err(error.into()),
     }
     let legacy = run.join("moves/ended.json");
-    if let Some(Value::Object(records)) = read_json(&legacy)? {
-        for value in records.into_values() {
-            if value.is_object() {
-                collect(RECEIPT.decode(value)?, &mut sessions);
+    if let Some(records) = read_json(&legacy)? {
+        let Value::Object(records) = records else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Legacy move decisions could not be read",
+            ).into());
+        };
+        #[derive(Deserialize)]
+        struct LegacyHint {
+            #[serde(rename = "as")]
+            decided: Decided,
+            at: Millis,
+            #[serde(default)]
+            sessions: Vec<String>,
+        }
+        for (id, value) in records {
+            let hint = RECEIPT.decode(value).map_err(Error::from).and_then(|record| {
+                serde_json::from_value::<LegacyHint>(record.fields.into()).map_err(Error::Invalid)
+            });
+            match hint {
+                Ok(hint)
+                    if hint.decided == Decided::Dropped
+                        && now.saturating_sub(hint.at) < super::ROUTING_FOR =>
+                {
+                    sessions.extend(hint.sessions);
+                }
+                Ok(_) => {}
+                Err(error) => eprintln!("Ignoring unreadable legacy move receipt {id}: {error}"),
             }
         }
     }

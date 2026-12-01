@@ -924,7 +924,7 @@ impl ConversationView {
                 (item, files, pictures)
             })
             .map(|(item, files, pictures)| (Entry::Outgoing {
-                id: item.id.clone(), words: item.words.clone(), files, pictures,
+                id: item.id.clone(), words: item.words.clone(), pasted: Vec::new(), files, pictures,
                 failed: None, interruption: None, waits: running, held: false, editing: false, delivery_line: item.delivery_line.clone(),
             }, if running { u64::MAX - 2 } else { u64::MAX })));
         // (The one the composer holds to change says so where it's drawn.)
@@ -1841,7 +1841,7 @@ impl ConversationView {
     /// A question of one of its sessions that still waits on it stays open, and collapses like the
     /// rest once it's answered (its box no longer says that session asks, or it asked again).
     fn keep_asks_open(&mut self, cx: &mut Context<Self>) {
-        let asking = self.bars.read(cx).asking_sessions();
+        let asking = self.bars.read(cx).waiting_questions();
         let waiting = entries::waiting_asks(&self.entries, &asking);
         if waiting == self.waiting_asks {
             return;

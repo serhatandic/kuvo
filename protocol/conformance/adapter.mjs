@@ -98,6 +98,19 @@ export function isolatedEnv(root) {
 }
 
 /**
+ * The real debug Mac Helper deliberately gives children a clean environment.
+ * Only its copied fixture keeper gets this extra input, for local test feeds
+ * and stand-ins. Production Rust keepers never export a saved launch file.
+ */
+export function helperFixtureKeeper(script) {
+  return script.replace("#!/bin/sh\n", `#!/bin/sh
+if [ -f "$HOME/.kuvo-code/run/helper-fixture.env" ]; then
+  while IFS= read -r line; do [ -n "$line" ] && export "$line"; done <"$HOME/.kuvo-code/run/helper-fixture.env"
+fi
+`);
+}
+
+/**
  * The environment a released box's resident runs in, as a computer's start gives it (`kuvo-start`'s
  * `environment()`, its `run/launch.env`) with its engine's settings (`engine-config tools`, as
  * `kuvo-launch` exports them: Kuvo's browser program started through `sh -c`), for `home`, the

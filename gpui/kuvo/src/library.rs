@@ -865,6 +865,7 @@ impl LibraryView {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
+                .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("More actions").build(cx))
                 .child(Icon::new(IconName::More).size(IconSize::Nav).color(c.text)),
             build,
         )

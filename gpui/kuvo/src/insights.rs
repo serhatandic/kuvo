@@ -698,6 +698,7 @@ impl InsightsView {
                     if !this.expanded.remove(&id) { this.expanded.insert(id.clone()); }
                     cx.notify();
                 }))
+                .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(if open { "Hide sessions" } else { "Show sessions" }).build(cx))
                 .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::XSmall).color(c.icon))
                 .into_any_element()
         } else if nested {

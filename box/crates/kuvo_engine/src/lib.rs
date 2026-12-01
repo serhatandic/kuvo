@@ -12,6 +12,7 @@ mod context;
 mod conversation;
 mod delivery;
 mod disk;
+mod ended_sign_ins;
 mod external_asks;
 mod launch;
 mod lifetime;
@@ -64,7 +65,7 @@ pub const FEATURES: &[&str] = &[
     "typed.submission-recovery",
 ];
 
-pub use active_tool::{ActiveTool, StartedComputer, StartedSession};
+pub use active_tool::{ActiveTool, QueueToolOrigin, StartedComputer, StartedSession};
 pub use agent_models::{
     AgentCatalog, AgentModel, AgentModelSource, AutoModel, CatalogRead, ModelAccount,
 };
@@ -91,7 +92,7 @@ pub use notes::NoteEdits;
 pub use opencode_server::{OpenCodeServer, Requests, SERVER_EXITED, ServerUse};
 pub use ownership::{
     ComputerKey, DeviceAccess, OWNER_REQUESTS, OwnedReply, OwnedRequest, OwnerAction, OwnerMail,
-    OwnerScope, PeerReply, SessionOwner, SessionOwnership, Submitter, Unanswered,
+    OwnerScope, OwnerWriteHere, PeerReply, SessionOwner, SessionOwnership, SessionWriteForward, Submitter, Unanswered,
 };
 pub use submissions::intent as submission_intent;
 pub use search::{
@@ -128,6 +129,7 @@ impl Engine {
         parts::register(routes);
         model_preferences::register(self, routes);
         model_refresh::register(self, routes);
+        ended_sign_ins::register(self, routes);
         models::register(self, list.clone(), routes);
         search::register(self, routes);
         queue::register(self, routes);

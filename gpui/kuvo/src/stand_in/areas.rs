@@ -68,6 +68,8 @@ pub struct Areas {
     pub to_set_up: Vec<String>,
     /// The computers it lists as Macs (`kind: mac`), by key.
     pub as_macs: Vec<String>,
+    /// The SSH destination each computer is listed at (`id`), by key, where the sample has another.
+    pub ids: Vec<(String, String)>,
     /// Override `system` strings for computers, by key (`None` removes `system`).
     pub systems: Vec<(String, Option<String>)>,
     /// The older computers it can't bring up itself, by key, with why in its words (no action).
@@ -579,6 +581,9 @@ fn listed(areas: &Areas) -> Vec<Value> {
             }
             if areas.as_macs.iter().any(|key| computer["key"] == json!(key)) {
                 computer["kind"] = json!("mac");
+            }
+            if let Some((_, id)) = areas.ids.iter().find(|(key, _)| computer["key"] == json!(key)) {
+                computer["id"] = json!(id);
             }
             if let Some((_, system)) = areas.systems.iter().find(|(key, _)| computer["key"] == json!(key)) {
                 match system {

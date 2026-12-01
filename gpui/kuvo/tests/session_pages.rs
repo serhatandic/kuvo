@@ -158,3 +158,66 @@ fn a_subagent_sits_under_its_session_and_says_what_it_runs_with(cx: &mut TestApp
     click(cx, "open-parent");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)), Some("ses_signup".to_owned()));
 }
+
+/// What shows under Chats: its chats, then "more" where it shows.
+fn chat_rows(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    let lines = workspace.read_with(cx, |workspace, cx| kuvo::sidebar::lines(workspace, cx));
+    let Some(at) = lines.iter().position(|line| *line == Line::Header("Chats")) else { return Vec::new() };
+    lines[at + 1..]
+        .iter()
+        .take_while(|line| !matches!(line, Line::Project(_) | Line::Header(_)))
+        .map(|line| match line {
+            Line::Session { id, .. } => id.clone(),
+            Line::More(_) => "more".into(),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+/// A long Chats list shows its first few and "Show all", as a project's list does, and its header
+/// folds it away and back (#5170).
+#[gpui::test]
+fn a_long_chats_list_shows_its_first_few_and_folds_under_its_header(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    // The stand-in's two chats, and ten more.
+    for _ in 0..10 {
+        stand_in.send(&Request::post("kuvo/sessions", json!({}))).unwrap();
+    }
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let rows = chat_rows(&workspace, cx);
+    assert_eq!(sessions(&rows), kuvo::sidebar::SHOWN, "the first few: {rows:?}");
+    assert_eq!(rows.last().map(String::as_str), Some("more"));
+    assert!(bounds(cx, "more-chats").is_some());
+
+    click(cx, "more-chats");
+    let rows = chat_rows(&workspace, cx);
+    assert_eq!(sessions(&rows), 12, "all of them: {rows:?}");
+    click(cx, "more-chats");
+    assert_eq!(sessions(&chat_rows(&workspace, cx)), kuvo::sidebar::SHOWN, "fewer again");
+
+    click(cx, "header-Chats");
+    assert!(chat_rows(&workspace, cx).is_empty(), "folded under its header");
+    assert!(bounds(cx, "header-Chats").is_some() && bounds(cx, "session-chat-ses_recipes").is_none());
+    click(cx, "header-Chats");
+    assert_eq!(sessions(&chat_rows(&workspace, cx)), kuvo::sidebar::SHOWN, "open again");
+
+    // The keyboard does the same: Return on "Show all", then on the header.
+    let walk_to = |cx: &mut VisualTestContext, key: &str, by: isize| {
+        for _ in 0..200 {
+            if workspace.read_with(cx, |workspace, _| workspace.walked() == Some(key)) {
+                return;
+            }
+            workspace.update_in(cx, |workspace, window, cx| workspace.walk(by, window, cx));
+            cx.run_until_parked();
+        }
+        panic!("the keyboard never reached {key}");
+    };
+    walk_to(cx, "more:chats", 1);
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_walked(window, cx));
+    cx.run_until_parked();
+    assert_eq!(sessions(&chat_rows(&workspace, cx)), 12, "all of them, from the keyboard");
+    walk_to(cx, "header:Chats", -1);
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_walked(window, cx));
+    cx.run_until_parked();
+    assert!(chat_rows(&workspace, cx).is_empty(), "folded from the keyboard");
+}

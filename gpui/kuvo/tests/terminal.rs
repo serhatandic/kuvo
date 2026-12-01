@@ -258,6 +258,22 @@ fn one_that_couldnt_start_says_why_and_tries_again(cx: &mut TestAppContext) {
     assert_eq!(state(&view, cx), TerminalState::Running);
 }
 
+/// Every computer on the same version: a refusal says the box's own words, or that it said no,
+/// never that a newer Kuvo Code is needed (nothing says that computer is behind).
+#[gpui::test]
+fn a_refused_terminal_on_a_computer_as_new_says_the_boxs_words_never_newer(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.terminals_refused_as(Some((404, json!({ "message": "That conversation’s computer can’t be reached for a terminal." }))));
+    let (view, cx) = open(cx, &stand_in);
+    assert_eq!(state(&view, cx), TerminalState::Ended("That conversation’s computer can’t be reached for a terminal.".into()));
+
+    stand_in.terminals_refused_as(Some((404, json!({}))));
+    click(cx, "terminal-start-again");
+    let TerminalState::Ended(why) = state(&view, cx) else { panic!("it couldn't start") };
+    assert_eq!(why, "It said no (404).");
+    assert!(!why.contains("newer"), "nothing says its computer is behind");
+}
+
 #[gpui::test]
 fn hidden_it_keeps_its_shell_and_reads_what_it_prints(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

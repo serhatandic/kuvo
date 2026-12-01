@@ -153,7 +153,21 @@ impl Notes {
             }
             "stopped" => ("stopped by you", "You stopped it.".to_owned()),
             "asks" => {
-                // `asks to <what> (ask per_1). Answer with …`, or `asks: <question> (ask frm_1). …`
+                // A question, as the box words it (`form_line`): `asks (ask frm_1): <question>`,
+                // its choices on the lines after, and how to answer it on the last. A permission:
+                // `asks to <what> (ask per_1). Answer with …`; from older boxes, `asks: <question>
+                // (ask frm_1). …`.
+                let question = rest
+                    .strip_prefix("asks (ask ")
+                    .and_then(|after| after.split_once("): "))
+                    .map(|(_, question)| question.rsplit_once('\n').map_or(question, |(question, _)| question));
+                // (A question is shown as it was asked, its choices a line each, without how its
+                // lead is to answer it.)
+                if let Some(question) = question.map(str::trim).filter(|question| !question.is_empty()) {
+                    let lines: Vec<&str> = question.lines().map(without_how).collect();
+                    let question = lines.join("\n");
+                    return Some(("asks", if lines.len() == 1 { sentence(&question) } else { question }));
+                }
                 let said = rest.rfind(" (ask ").map_or(rest, |at| &rest[..at]);
                 let said = said.strip_prefix("asks: ").unwrap_or(said).trim();
                 ("asks", sentence(if said.is_empty() { "asks something" } else { said }))
@@ -162,6 +176,26 @@ impl Notes {
             _ => return None,
         })
     }
+}
+
+/// How the lead is told to answer a question's part, as `form_line`'s question words end each
+/// part's line with it (kuvo_work's `Part::how`): not the user's to read.
+const HOW_TO_ANSWER: [&str; 7] = [
+    "yes or no",
+    "only the user can answer it, on a page they open",
+    "your own words",
+    "pick one, or your own words",
+    "pick one",
+    "pick one or more, or your own words",
+    "pick one or more",
+];
+
+/// A question's line without the " (pick one)" its lead is told to answer it by.
+fn without_how(line: &str) -> &str {
+    HOW_TO_ANSWER
+        .iter()
+        .find_map(|how| line.strip_suffix(&format!(" ({how})")))
+        .unwrap_or(line)
 }
 
 fn group_id(id: &str) -> bool {
@@ -234,6 +268,26 @@ mod tests {
         assert_eq!(row["metadata"]["kuvo"]["news"], json!([
             {"session": "ses_1", "title": "Parser", "status": "finished", "said": "All done."},
             {"session": "ses_2", "title": "New Session", "status": "stopped", "said": "Stopped: out of memory."},
+        ]));
+        // A question as the box words it (`form_line`), its choices and all, without how the
+        // lead answers it; several at once; one in its own words; a permission; and the older
+        // form (#5306).
+        let how = "Answer with answer_ask (answer: a choice's label, or your own words), or tell the user in a line and carry on.";
+        let text = [
+            format!("[Session asks] \"Rust box 7.1\" in app (address ses_4) asks (ask codex-question-call_9): Run the migration on staging now? (pick one)\n- Now\n- Wait for the user\n{how}"),
+            format!("[Session asks] \"Deploy\" in app (address ses_6) asks (ask frm_2): 2 questions:\n1. Which region? (pick one)\n   - EU\n   - US\n2. Anything else? (your own words)\nAnswer every part at once with answer_ask, answer as JSON by part number: {{\"1\": \"<label or words>\", \"2\": \"<label or words>\"}}, or tell the user in a line and carry on."),
+            format!("[Session asks] \"Notes\" in app (address ses_7) asks (ask frm_3): what should the title say (your own words)\n{how}"),
+            "[Session asks] \"Lint\" in app (address ses_5) asks to run a command (ask per_1). Answer with answer_ask if it's yours to allow, or tell the user in a line and carry on.".to_owned(),
+            "[Session asks] \"Old\" (address ses_8) asks: Keep the cache? (ask frm_4). Answer with answer_ask.".to_owned(),
+        ].join("\n\n");
+        let mut asks = json!({"type": "user", "text": text});
+        notes.fill(&mut asks);
+        assert_eq!(asks["metadata"]["kuvo"]["news"], json!([
+            {"session": "ses_4", "title": "Rust box 7.1", "status": "asks", "said": "Run the migration on staging now?\n- Now\n- Wait for the user"},
+            {"session": "ses_6", "title": "Deploy", "status": "asks", "said": "2 questions:\n1. Which region?\n   - EU\n   - US\n2. Anything else?"},
+            {"session": "ses_7", "title": "Notes", "status": "asks", "said": "What should the title say."},
+            {"session": "ses_5", "title": "Lint", "status": "asks", "said": "Asks to run a command."},
+            {"session": "ses_8", "title": "Old", "status": "asks", "said": "Keep the cache?"},
         ]));
         let mut wake = json!({"type": "user", "text": "[Wake-up] **Check** the build v1.2 now. Then more.", "metadata": {"kuvo": {"wake": {"summary": "  "}}}});
         notes.fill(&mut wake);

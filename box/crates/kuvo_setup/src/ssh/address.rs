@@ -3,31 +3,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const INVALID: &str = "Give a host name, or user@host. For a port or an IPv6 address, add a Host for the machine to ~/.ssh/config and give its name.";
-
 #[derive(Clone, Eq, PartialEq)]
 pub(super) struct Address(String);
 
 impl Address {
     pub(super) fn read(text: &str) -> Result<Self, &'static str> {
         let text = text.trim_matches([' ', '\t']);
-        if text.is_empty() {
-            return Err("Give a host name, or user@host.");
-        }
-        if text.encode_utf16().count() > 320 {
-            return Err("That's too long for a host's name.");
-        }
-        if text.starts_with(['-', '@'])
-            || text.ends_with('@')
-            || text.bytes().filter(|b| *b == b'@').count() > 1
-            || !text
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._@%+=,~-".contains(&b))
-        {
-            return Err(INVALID);
-        }
-        if text.eq_ignore_ascii_case("this-mac.localhost") {
-            return Err("That’s this computer.");
+        if let Some(problem) = kuvo_os::ssh_address::problem(text) {
+            return Err(problem);
         }
         Ok(Self(text.into()))
     }
