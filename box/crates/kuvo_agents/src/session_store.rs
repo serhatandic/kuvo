@@ -939,6 +939,13 @@ fn cut_threads(
         .and_then(|row| row["id"].as_str())
         .ok_or(ErrorKind::NotFound)?;
     let threads = slots(folder, header, agent)?;
+    // (A slot it can't read is refused, never dropped: its native IDs stay as they were.)
+    if threads.values().any(|slot| !slot.is_object()) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "The saved agent slot is not an object.",
+        ));
+    }
     threads.retain(|provider, slot| {
         let Some(entry) =
             roster.and_then(|roster| roster.find(&crate::accounts::Provider::of_model(provider)?))
@@ -1582,4 +1589,37 @@ fn valid_id(id: &str) -> bool {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    // Undo and edit cut every agent's native lane in one go: a slot that isn't an object refuses
+    // the cut and keeps the record as it was, rather than going quietly with its native IDs.
+    #[test]
+    fn a_cut_refuses_a_slot_it_cannot_read_and_keeps_every_slot() {
+        let folder = tempfile::tempdir().unwrap();
+        let header = SessionHeader {
+            id: "ses_cut".into(),
+            fields: json!({"id":"ses_cut","location":{"directory":folder.path()}})
+                .as_object()
+                .unwrap()
+                .clone(),
+        };
+        let saved = json!({"threads":{
+            "codex-cli":"not a slot",
+            "claude-code":{"state":{"claudeSession":"kept"},"seen":"msg_before"},
+        }});
+        let mut agent = saved.as_object().unwrap().clone();
+        let cut = CutRows {
+            removed: vec![json!({"id":"msg_cut","type":"user"})],
+            kept_last: Some("msg_before".into()),
+            legacy_provider: None,
+        };
+        let error = cut_threads(folder.path(), &header, &mut agent, &cut, None).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert_eq!(Value::Object(agent), saved);
+    }
 }
