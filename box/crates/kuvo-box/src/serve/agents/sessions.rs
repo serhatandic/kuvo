@@ -862,7 +862,7 @@ pub(crate) fn register(
                     "The conversation couldn't be read. Try again in a moment.",
                 ));
             }
-            let page = sessions
+            let mut page = sessions
                 .message_page(&id, query.after, query.limit, query.order)
                 .await
                 .map_err(|error| {
@@ -873,6 +873,9 @@ pub(crate) fn register(
                     )
                 })?
                 .ok_or_else(|| missing(&id))?;
+            sessions
+                .mark_editable(&id, &mut page.messages, query.order)
+                .await;
             let next = page
                 .messages
                 .last()
