@@ -832,6 +832,19 @@ pub(super) fn rail(rows: &[Value]) -> Vec<Value> {
 }
 pub(super) fn merged_facts(members: &[Member]) -> crate::usage::plan_facts::Facts {
     use crate::usage::plan_facts::Facts;
+    let go_entitlement = members.first()
+        .filter(|m| m.entry.account.service == Provider::Opencode)
+        .and_then(|_| crate::usage::plan_facts::latest_go_entitlement(
+            members.iter().map(|m| &m.entry.facts),
+        ));
+    if let Some(entitlement) = go_entitlement.filter(|e| e.ended) {
+        let mut facts = members.iter().find(|m| m.entry.facts.go_entitlement() == Some(entitlement))
+            .expect("entitlement observation").entry.facts.clone();
+        facts.problem = Some(crate::usage::plan_facts::Problem::new(
+            ProblemKind::Ended, "Subscription ended",
+        ));
+        return facts;
+    }
     if members.len() == 1 {
         return members[0].entry.facts.clone();
     }
@@ -902,9 +915,12 @@ pub(super) fn merged_facts(members: &[Member]) -> crate::usage::plan_facts::Fact
         .iter()
         .all(|m| m.entry.facts.problem.is_some())
         .then(|| order.first().and_then(|m| m.entry.facts.problem.clone()))
-        .flatten();
+        .flatten()
+        .filter(|problem| !(go_entitlement.is_some_and(|e| !e.ended)
+            && problem.kind == ProblemKind::Ended));
     Facts {
         plan,
+        go_entitlement,
         no_allowance: order.iter().find_map(|m| m.entry.facts.no_allowance),
         balance,
         extras,

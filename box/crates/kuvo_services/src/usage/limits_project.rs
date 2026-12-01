@@ -253,6 +253,19 @@ impl Service {
         book.groups.retain(|id, _| group_ids.contains_key(id));
         for (id, index) in group_ids {
             let group = &mut groups[index];
+            // An explicit Go entitlement refusal is not a transient read failure.
+            // A stale reading from another holder cannot keep its circle alive.
+            if group.entry.account.service == Provider::Opencode
+                && let Some(entitlement) = super::super::plan_facts::latest_go_entitlement(
+                    group.members.iter().map(|m| &m.entry.facts),
+                )
+                && entitlement.ended
+            {
+                book.groups.remove(&id);
+                group.entry.trails.clear();
+                group.entry.window_order.clear();
+                continue;
+            }
             group.no_allowance = group
                 .members
                 .iter()
@@ -583,7 +596,15 @@ pub(super) fn project(entry: &Entry, key: &str, name: &str, now: u64) -> (Value,
     if let Ok(Value::Object(mut facts)) = serde_json::to_value(&entry.facts) {
         facts.shift_remove("partial");
         facts.shift_remove("valuesRead");
+        facts.shift_remove("goEntitlement");
         local.as_object_mut().expect("account").extend(facts);
+    }
+    if acc.service == Provider::Opencode
+        && entry.facts.go_entitlement().is_some_and(|entitlement| entitlement.ended)
+    {
+        local["problem"] = json!(super::super::plan_facts::Problem::new(
+            super::super::plan_facts::ProblemKind::Ended, "Subscription ended",
+        ));
     }
     let mut box_record = json!({"key":key,"name":name,"provider":acc.provider,"here":true});
     if let Some(account) = &acc.account {
@@ -674,11 +695,9 @@ pub(super) fn project(entry: &Entry, key: &str, name: &str, now: u64) -> (Value,
             row["level"] = json!(level(used));
         }
     }
-    if entry
-        .facts
-        .problem
-        .as_ref()
-        .is_some_and(|p| p.kind == super::super::plan_facts::ProblemKind::Ended)
+    if entry.facts.subscription_ended()
+        || acc.service == Provider::Opencode
+            && entry.facts.go_entitlement().is_some_and(|entitlement| entitlement.ended)
     {
         row["ended"] = json!(true);
         row["windows"] = json!([]);

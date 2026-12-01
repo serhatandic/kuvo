@@ -428,6 +428,7 @@ pub async fn run(
             memory: memory.clone(),
             owners: owners.clone(),
         },
+        limits.clone(),
     )
     .await?;
     let queue_reads = work_queue.peer_reads();
