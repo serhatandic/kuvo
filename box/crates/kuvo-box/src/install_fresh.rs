@@ -528,7 +528,8 @@ fn prepare_launch(home: &Home) -> Result<(), Box<dyn std::error::Error>> {
     files::create_private_dirs(&run)?;
     let launch = run.join("launch.env");
     regular(&launch, false)?;
-    // (A Unix keeper's environment; Windows' keeper takes its account's.)
+    // Compatibility record for older Unix keepers. The Rust keeper takes its
+    // current environment instead of exporting this file.
     if cfg!(unix) && !has_entry(&launch)? {
         let mut env = String::from("OPENCODE_CLIENT=desktop\n");
         for (name, value) in std::env::vars_os() {

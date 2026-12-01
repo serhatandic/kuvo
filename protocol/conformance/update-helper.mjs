@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { boxBinary, isolatedEnv, launch, readJSON, request, scratch, startBox, until, write } from "./adapter.mjs";
+import { boxBinary, helperFixtureKeeper, isolatedEnv, launch, readJSON, request, scratch, startBox, until, write } from "./adapter.mjs";
 
 const read = file => { try { return fs.readFileSync(file, "utf8"); } catch { return ""; } };
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -454,10 +454,10 @@ test("a real disposable Swift Helper renews its own signed bundle", { timeout: 6
   write(path.join(home, "box.json"), '{"launch":"rust"}\n');
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(run, "mac-link.json"), '{"phones":false,"relay":"ws://127.0.0.1:9"}\n');
-  write(path.join(run, "launch.env"), "KUVO_TEST_RELAY=ws://127.0.0.1:9\nKUVO_TEST_NO_PEERS=1\nKUVO_SANDBOX=off\n");
+  write(path.join(run, "helper-fixture.env"), "KUVO_TEST_RELAY=ws://127.0.0.1:9\nKUVO_TEST_NO_PEERS=1\nKUVO_SANDBOX=off\n");
   write(path.join(home, "bin/kuvo-box"), fs.readFileSync(binary.file), { mode: 0o700 });
-  write(path.join(home, "bin/kuvo-start"), fs.readFileSync(pathOf("../../box/src/keeper/kuvo-start"), "utf8")
-    .replaceAll("@ENGINE@", "2.2.6"), { mode: 0o700 });
+  write(path.join(home, "bin/kuvo-start"), helperFixtureKeeper(fs.readFileSync(pathOf("../../box/src/keeper/kuvo-start"), "utf8")
+    .replaceAll("@ENGINE@", "2.2.6")), { mode: 0o700 });
   write(path.join(home, "bin/kuvo-setsid"), fs.readFileSync(pathOf("../../box/src/keeper/kuvo-setsid")), { mode: 0o700 });
 
   const bundle = path.join(home, "bin/Kuvo Helper.app");
