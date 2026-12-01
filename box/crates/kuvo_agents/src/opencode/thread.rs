@@ -88,14 +88,16 @@ impl Conversation {
 /// A reversible event boundary before the resident checkpoints every native child.
 pub(super) struct Frozen {
     decision: Option<oneshot::Sender<bool>>,
-    detached: oneshot::Receiver<()>,
+    detached: oneshot::Receiver<io::Result<()>>,
 }
 impl Frozen {
-    pub async fn commit(mut self) {
+    pub async fn commit(mut self) -> io::Result<()> {
         if let Some(decision) = self.decision.take() {
             let _ = decision.send(true);
         }
-        let _ = (&mut self.detached).await;
+        (&mut self.detached)
+            .await
+            .map_err(|_| io::Error::other("OpenCode stopped before saving its subagents."))?
     }
 }
 impl Drop for Frozen {
@@ -616,7 +618,7 @@ enum Control {
     Freeze {
         ready: oneshot::Sender<()>,
         decided: oneshot::Receiver<bool>,
-        done: oneshot::Sender<()>,
+        done: oneshot::Sender<io::Result<()>>,
     },
 }
 
@@ -791,7 +793,9 @@ impl Listener {
                         // (Its resident went, making way for the next, which takes the turn up:
                         // nothing of it ends here, and its asks wait for that one.)
                         Err(_) => {
-                            self.detach_children().await;
+                            if let Err(error) = self.detach_children().await {
+                                eprintln!("Could not save OpenCode's subagents: {error}");
+                            }
                             self.asks.abort_all();
                             return;
                         }
@@ -809,12 +813,12 @@ impl Listener {
                     Some(Control::Freeze { ready, decided, done }) => {
                         let _ = ready.send(());
                         if decided.await.unwrap_or(false) {
-                            self.detach_children().await;
+                            let result = self.detach_children().await;
                             self.asks.abort_all();
-                            let _ = done.send(());
+                            let _ = done.send(result);
                             // Keep the old root sink open until the resident goes. The new owner replays the native records.
                             std::future::pending::<()>().await;
-                        } else { let _ = done.send(()); }
+                        } else { let _ = done.send(Ok(())); }
                     }
                     Some(Control::Stopped) | None => break Outcome::Interrupted,
                 },
@@ -945,12 +949,16 @@ impl Listener {
         Ok(true)
     }
 
-    async fn detach_children(&mut self) {
+    async fn detach_children(&mut self) -> io::Result<()> {
+        let mut result = Ok(());
         for child in self.children.values_mut() {
-            if let Some(run) = child.run.take() {
-                run.turn.detach().await;
+            if let Some(run) = child.run.take()
+                && let Err(error) = run.turn.detach().await
+            {
+                result = Err(error);
             }
         }
+        result
     }
 
     fn ask_port(&self, native: &str) -> Arc<dyn AskSink> {

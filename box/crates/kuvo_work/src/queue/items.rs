@@ -105,9 +105,11 @@ struct Writer {
         )>,
     >,
     marketplace: Arc<tokio::sync::OnceCell<Arc<MarketplaceService>>>,
+    library: Arc<tokio::sync::OnceCell<kuvo_services::library::LibraryHandle>>,
     owners: ownership::Handle,
     revisions: Arc<offline::Revisions>,
     retell: told::Retell,
+    tool_operations: tools::InFlight,
 }
 
 pub(super) fn register(
@@ -128,12 +130,14 @@ pub(super) fn register(
     } = &reads;
     let writer = Writer {
         retell,
+        tool_operations: Default::default(),
         revisions: Arc::new(offline::Revisions::new()),
         numbers: Numbers::new(store, setup.clone(), peers.clone()),
         files: Arc::new(ClientFiles::new()),
         forward: Forward::new(store.clone(), owners.clone(), relay.clone()),
         archives: Default::default(),
         marketplace: Default::default(),
+        library: Default::default(),
         owners,
         sessions: sessions.clone(),
         engine: engine.clone(),
@@ -236,7 +240,10 @@ pub struct Runtime {
             kuvo_server::WeakDispatcher,
         )>,
     >,
+    pub(super) session_write_forward: Arc<dyn kuvo_engine::SessionWriteForward>,
     pub(super) archive_forward: Arc<dyn kuvo_services::settings::ArchiveForward>,
+    pub(super) library_forward: super::forward::LibraryForward,
+    pub(super) library: Arc<tokio::sync::OnceCell<kuvo_services::library::LibraryHandle>>,
     pub(super) marketplace_forward: super::forward::MarketplaceForward,
     pub(super) marketplace: Arc<tokio::sync::OnceCell<Arc<MarketplaceService>>>,
 }
@@ -265,8 +272,11 @@ impl Writer {
         let link = session_links::StartLink(self.clone());
         let archives = self.archives.clone();
         let archive_forward = Arc::new(self.forward.clone());
+        let session_write_forward = Arc::new(self.forward.clone());
         let marketplace_forward = super::forward::MarketplaceForward(self.forward.clone());
         let marketplace = self.marketplace.clone();
+        let library = self.library.clone();
+        let library_forward = super::forward::LibraryForward(self.forward.clone());
         let task = tokio::spawn(async move {
             let mut exchange = Exchange::default();
             let mut setup = self.setup.clone();
@@ -377,6 +387,9 @@ impl Writer {
             review,
             archives,
             archive_forward,
+            session_write_forward,
+            library_forward,
+            library,
             marketplace_forward,
             marketplace,
         }
@@ -507,7 +520,7 @@ impl Writer {
             && let Some(act) = queue.get("act").and_then(Act::parse)
         {
             let id = act.id.clone();
-            let answer = match self.respond_to_act(&by, act, now).await {
+            let answer = match self.respond_to_act(&by, act, now, None).await {
                 Ok(answer) => answer,
                 Err(error) => {
                     eprintln!("Work Queue forwarded action: {error}");

@@ -1588,6 +1588,7 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "hmac 0.12.1",
+ "hostname",
  "jiff",
  "landlock",
  "libc",

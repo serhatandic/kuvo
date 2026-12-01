@@ -12,6 +12,7 @@
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
     collections::{HashMap, HashSet},
+    io,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::Duration,
@@ -216,6 +217,13 @@ fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
     kuvo_store::files::write_secret(file, text.as_bytes())
 }
 
+fn remove_if_present(file: &Path) -> io::Result<()> {
+    match std::fs::remove_file(file) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
 /// What this process remembers of what's held: when each went, how many times a computer said its
 /// bot isn't there, the edits being taken now; and how it reaches your other computers.
 #[derive(Default)]
@@ -223,6 +231,7 @@ pub(super) struct State {
     sent: Mutex<HashMap<String, (String, Instant)>>,
     not_there: Mutex<HashMap<String, u32>>,
     taking: Mutex<HashSet<String>>,
+    pending_receipts: Mutex<HashMap<String, Value>>,
     reach: OnceLock<Reach>,
     nudge: Notify,
 }
@@ -230,6 +239,25 @@ pub(super) struct State {
 struct Reach {
     owners: ownership::Handle,
     relay: RelayHandle,
+}
+
+/// One edit is handled at a time, including checking and saving its receipt.
+/// The guard releases the id on every return path, without holding a mutex across mail.
+struct Taking<'a> {
+    ids: &'a Mutex<HashSet<String>>,
+    key: String,
+}
+
+impl<'a> Taking<'a> {
+    fn claim(ids: &'a Mutex<HashSet<String>>, key: &str) -> Option<Self> {
+        ids.lock().expect("taking").insert(key.into()).then(|| Self { ids, key: key.into() })
+    }
+}
+
+impl Drop for Taking<'_> {
+    fn drop(&mut self) {
+        self.ids.lock().expect("taking").remove(&self.key);
+    }
 }
 
 fn bot_recipients_changed(before: &View, after: &View) -> bool {
@@ -289,8 +317,11 @@ impl Bots {
         None
     }
 
-    fn read_held(&self, bot: &str, link: &Link) -> Option<Held> {
-        let held: Held = serde_json::from_value(read_json(&self.held_file(bot))?).ok()?;
+    fn read_held(&self, bot: &str, link: &Link) -> io::Result<Option<Held>> {
+        let file = self.held_file(bot);
+        let Some(bytes) = kuvo_store::files::read(&file)? else { return Ok(None) };
+        let held: Held = serde_json::from_slice(&bytes)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {error}", file.display())))?;
         let valid = held.bot == bot
             && is_edit(&held.id)
             && (held.deletes() || held.change.is_some())
@@ -301,15 +332,18 @@ impl Bots {
             && held.scope.as_ref().is_none_or(|scope| {
                 scope["setup"].is_string() && submitter_of_value(&scope["submitter"]).is_some()
             });
-        (valid && sealed(held.seal.as_deref(), &held.sealed_parts(), link)).then_some(held)
+        if !valid || !sealed(held.seal.as_deref(), &held.sealed_parts(), link) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Unrecognized held bot edit: {}", file.display())));
+        }
+        Ok(Some(held))
     }
 
-    fn write_held(&self, mut held: Held, link: &Link) -> Option<Held> {
-        let secret = link.secret.as_ref()?;
+    fn write_held(&self, mut held: Held, link: &Link) -> io::Result<Held> {
+        let secret = link.secret.as_ref().ok_or_else(|| io::Error::other("The computer's secret isn't available"))?;
         held.seal = Some(seal_with(&held.sealed_parts(), secret));
-        let text = serde_json::to_string(&held).ok()?;
-        write_private(&self.held_file(&held.bot), &text).ok()?;
-        Some(held)
+        let text = serde_json::to_string(&held)?;
+        write_private(&self.held_file(&held.bot), &text)?;
+        Ok(held)
     }
 
     /// Every edit held here, as kept (unsealed ones left out), the oldest first.
@@ -317,7 +351,13 @@ impl Bots {
         let mut all: Vec<Held> = crate::wakes::folder::names(&self.held_dir())
             .iter()
             .filter_map(|name| name.strip_suffix(".json").filter(|bot| is_bot(bot)))
-            .filter_map(|bot| self.read_held(bot, link))
+            .filter_map(|bot| match self.read_held(bot, link) {
+                Ok(held) => held,
+                Err(error) => {
+                    eprintln!("Kuvo could not read a held bot edit: {error}");
+                    None
+                }
+            })
             .collect();
         all.sort_by_key(|held| held.since);
         all
@@ -458,6 +498,10 @@ impl Bots {
             .collect();
         let refused = self
             .read_refused(now, &link)
+            .unwrap_or_else(|error| {
+                eprintln!("Kuvo could not read refused bot edits: {error}");
+                Vec::new()
+            })
             .into_iter()
             .map(|mut each| {
                 let kept = each.get("name").is_some().then(|| {
@@ -547,9 +591,10 @@ impl Bots {
             return no(503, &cant);
         };
         let now = now_ms();
-        let before = self
-            .read_held(bot, &link)
-            .filter(|before| Self::stopped_why(before, &link).is_none());
+        let before = match self.read_held(bot, &link) {
+            Ok(before) => before.filter(|before| Self::stopped_why(before, &link).is_none()),
+            Err(error) => return no(503, &format!("Couldn't read the existing held change: {error}")),
+        };
         if before.as_ref().is_some_and(|before| before.scope != scope) {
             return no(
                 409,
@@ -611,8 +656,16 @@ impl Bots {
             stopped: None,
             seal: None,
         };
-        let Some(held) = self.write_held(held, &link) else {
-            return no(503, &cant);
+        let refused = match self.read_refused(now, &link) {
+            Ok(refused) => refused,
+            Err(error) => return no(503, &format!("Couldn't read earlier bot edit refusals: {error}")),
+        };
+        let held = match self.write_held(held, &link) {
+            Ok(held) => held,
+            Err(error) => {
+                eprintln!("Kuvo could not keep a bot edit: {error}");
+                return no(503, &cant);
+            }
         };
         self.state().sent.lock().expect("sent").remove(bot);
         self.state()
@@ -620,7 +673,12 @@ impl Bots {
             .lock()
             .expect("not there")
             .remove(bot);
-        self.drop_refusal(bot, &link);
+        if let Err(error) = self.drop_refusal(bot, refused, &link) {
+            // The edit is already durable; don't pretend to have cleared its earlier refusal.
+            self.changed();
+            self.send_held_soon();
+            return no(503, &format!("The edit was kept, but its earlier refusal couldn't be cleared: {error}"));
+        }
         let said = Self::view_of(&view, &held, &link, &Self::known_elsewhere(&view, now));
         drop(_lock);
         self.changed();
@@ -837,20 +895,26 @@ impl Bots {
                     sooner(&mut next, Duration::from_secs(5));
                     continue;
                 };
-                if self
-                    .read_held(&held.bot, &link)
-                    .is_none_or(|now| now.id != held.id)
-                {
-                    continue;
+                match self.read_held(&held.bot, &link) {
+                    Ok(Some(now)) if now.id == held.id => (),
+                    Ok(_) => continue,
+                    Err(error) => {
+                        eprintln!("Kuvo could not read a held bot edit: {error}");
+                        continue;
+                    }
                 }
                 let moved = Held {
                     to: keeper,
                     on: None,
                     ..held.clone()
                 };
-                let Some(moved) = self.write_held(moved, &link) else {
-                    sooner(&mut next, Duration::from_secs(5));
-                    continue;
+                let moved = match self.write_held(moved, &link) {
+                    Ok(moved) => moved,
+                    Err(error) => {
+                        eprintln!("Kuvo could not keep a moved bot edit: {error}");
+                        sooner(&mut next, Duration::from_secs(5));
+                        continue;
+                    }
                 };
                 held = moved;
                 self.state().sent.lock().expect("sent").remove(&held.bot);
@@ -964,11 +1028,13 @@ impl Bots {
         let Some(_lock) = self.held_lock().await else {
             return;
         };
-        let Some(held) = self
-            .read_held(bot, &link)
-            .filter(|held| held.id == id && held.to == sender)
-        else {
-            return;
+        let held = match self.read_held(bot, &link) {
+            Ok(Some(held)) if held.id == id && held.to == sender => held,
+            Ok(_) => return,
+            Err(error) => {
+                eprintln!("Kuvo could not read the answered bot edit: {error}");
+                return;
+            }
         };
         let state = self.state();
         let changed;
@@ -1003,11 +1069,14 @@ impl Bots {
                         to: encode(&keeper.key),
                         ..held
                     };
-                    if self.write_held(moved, &link).is_some() {
-                        state.sent.lock().expect("sent").remove(bot);
-                        drop(_lock);
-                        self.changed();
-                        self.send_held_soon();
+                    match self.write_held(moved, &link) {
+                        Ok(_) => {
+                            state.sent.lock().expect("sent").remove(bot);
+                            drop(_lock);
+                            self.changed();
+                            self.send_held_soon();
+                        }
+                        Err(error) => eprintln!("Kuvo could not keep a moved bot edit: {error}"),
                     }
                     return;
                 }
@@ -1025,20 +1094,14 @@ impl Bots {
                 .map_or(SUBMITTER_REVOKED.to_owned(), |message| {
                     message.chars().take(500).collect()
                 });
-            changed = self
-                .write_held(
-                    Held {
-                        stopped: Some(stopped),
-                        ..held
-                    },
-                    &link,
-                )
-                .is_some();
+            changed = match self.write_held(Held { stopped: Some(stopped), ..held }, &link) {
+                Ok(_) => true,
+                Err(error) => {
+                    eprintln!("Kuvo could not keep a stopped bot edit: {error}");
+                    false
+                }
+            };
         } else {
-            state.not_there.lock().expect("not there").remove(bot);
-            let _ = std::fs::remove_file(self.held_file(bot));
-            state.sent.lock().expect("sent").remove(bot);
-            changed = true;
             let why: String = given["message"]
                 .as_str()
                 .map(|message| {
@@ -1079,13 +1142,23 @@ impl Bots {
                 refusal["message"] = json!(message);
                 refusal["at"] = json!(now);
                 let mut refused = vec![refusal];
-                refused.extend(
-                    self.read_refused(now, &link)
-                        .into_iter()
-                        .filter(|each| each["bot"] != bot),
-                );
-                self.write_refused(refused, &link);
+                let saved = self.read_refused(now, &link).and_then(|previous| {
+                    refused.extend(previous.into_iter().filter(|each| each["bot"] != bot));
+                    self.write_refused(refused, &link)
+                });
+                if let Err(error) = saved {
+                    // Keep the original edit until its answer can be kept.
+                    eprintln!("Kuvo could not keep a refused bot edit: {error}");
+                    return;
+                }
             }
+            if let Err(error) = remove_if_present(&self.held_file(bot)) {
+                eprintln!("Kuvo could not retire an answered bot edit: {error}");
+                return;
+            }
+            state.not_there.lock().expect("not there").remove(bot);
+            state.sent.lock().expect("sent").remove(bot);
+            changed = true;
         }
         drop(_lock);
         if changed {
@@ -1097,48 +1170,43 @@ impl Bots {
         self.held_dir().join("refused.json")
     }
 
-    fn read_refused(&self, now: i64, link: &Link) -> Vec<Value> {
-        let Some(kept) = read_json(&self.refused_file()) else {
-            return Vec::new();
+    fn read_refused(&self, now: i64, link: &Link) -> io::Result<Vec<Value>> {
+        let file = self.refused_file();
+        let Some(bytes) = kuvo_store::files::read(&file)? else {
+            return Ok(Vec::new());
         };
-        let Some(refused) = kept["refused"].as_array() else {
-            return Vec::new();
-        };
-        if !sealed(kept["seal"].as_str(), &kept["refused"], link) {
-            return Vec::new();
+        let kept: Value = serde_json::from_slice(&bytes)?;
+        let refused = kept["refused"].as_array()
+            .filter(|_| sealed(kept["seal"].as_str(), &kept["refused"], link))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Unrecognized refused bot edits"))?;
+        if refused.iter().any(|each| {
+            !["bot", "box", "computer", "message"].iter().all(|key| each[*key].is_string())
+                || each["at"].as_i64().is_none()
+        }) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Unrecognized refused bot edit"));
         }
-        refused
+        Ok(refused
             .iter()
-            .filter(|each| {
-                ["bot", "box", "computer", "message"]
-                    .iter()
-                    .all(|key| each[*key].is_string())
-                    && each["at"]
-                        .as_i64()
-                        .is_some_and(|at| now - at < REFUSAL_SHOWS)
-            })
+            .filter(|each| each["at"].as_i64().is_some_and(|at| now.saturating_sub(at) < REFUSAL_SHOWS))
             .cloned()
-            .collect()
+            .collect())
     }
 
-    fn write_refused(&self, mut refused: Vec<Value>, link: &Link) {
+    fn write_refused(&self, mut refused: Vec<Value>, link: &Link) -> io::Result<()> {
         if refused.is_empty() {
-            let _ = std::fs::remove_file(self.refused_file());
-            return;
+            return remove_if_present(&self.refused_file());
         }
         refused.truncate(MOST_REFUSALS);
         let refused = Value::Array(refused);
-        if let Some(secret) = &link.secret {
-            let seal = seal_with(&refused, secret);
-            let _ = write_private(
-                &self.refused_file(),
-                &json!({ "refused": refused, "seal": seal }).to_string(),
-            );
-        }
+        let secret = link.secret.as_ref().ok_or_else(|| io::Error::other("The computer's secret isn't available"))?;
+        let seal = seal_with(&refused, secret);
+        write_private(
+            &self.refused_file(),
+            &json!({ "refused": refused, "seal": seal }).to_string(),
+        )
     }
 
-    fn drop_refusal(&self, bot: &str, link: &Link) {
-        let refused = self.read_refused(now_ms(), link);
+    fn drop_refusal(&self, bot: &str, refused: Vec<Value>, link: &Link) -> io::Result<()> {
         if refused.iter().any(|each| each["bot"] == bot) {
             self.write_refused(
                 refused
@@ -1146,32 +1214,51 @@ impl Bots {
                     .filter(|each| each["bot"] != bot)
                     .collect(),
                 link,
-            );
+            )?;
         }
+        Ok(())
     }
 
     fn taken_file(&self) -> PathBuf {
         self.inner.run.join("bots-held-taken.json")
     }
 
-    fn read_taken(&self, now: i64) -> Map<String, Value> {
-        let kept = read_json(&self.taken_file()).and_then(|kept| kept.as_object().cloned());
-        kept.unwrap_or_default()
-            .into_iter()
+    fn read_taken(&self, now: i64) -> io::Result<Map<String, Value>> {
+        let Some(bytes) = kuvo_store::files::read(&self.taken_file())? else {
+            return Ok(Map::new());
+        };
+        let kept: Map<String, Value> = serde_json::from_slice(&bytes)?;
+        if kept.values().any(|each| each["until"].as_i64().is_none()
+            || !each["status"].as_u64().is_some_and(|status| (200..=599).contains(&status))) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Unrecognized bot edit receipt"));
+        }
+        Ok(kept.into_iter()
             .filter(|(_, each)| {
                 each["until"].as_i64().is_some_and(|until| until > now)
                     && each["status"].is_number()
             })
-            .collect()
+            .collect())
     }
 
-    fn keep_taken(&self, key: &str, taken: Value, now: i64) {
-        let mut kept = self.read_taken(now);
+    fn keep_taken(&self, key: &str, taken: Value, now: i64) -> io::Result<()> {
+        // Serialize different edits' reads and writes, and retain the exact
+        // already-applied answer in memory until it has been durably published.
+        let mut pending = self.state().pending_receipts.lock().expect("pending receipts");
+        pending.insert(key.into(), taken.clone());
+        let mut kept = self.read_taken(now)?;
         kept.remove(key);
         kept.insert(key.into(), taken);
-        let skip = kept.len().saturating_sub(MOST_TAKEN);
-        let kept: Map<String, Value> = kept.into_iter().skip(skip).collect();
-        let _ = write_private(&self.taken_file(), &Value::Object(kept).to_string());
+        // Discard the oldest expiry, never the just-saved receipt.
+        while kept.len() > MOST_TAKEN {
+            let oldest = kept.iter().filter(|(id, _)| id.as_str() != key)
+                .min_by_key(|(_, each)| each["until"].as_i64())
+                .map(|(id, _)| id.clone());
+            let Some(oldest) = oldest else { break };
+            kept.remove(&oldest);
+        }
+        write_private(&self.taken_file(), &Value::Object(kept).to_string())?;
+        pending.remove(key);
+        Ok(())
     }
 
     /// An edit another of your computers held for this one, done here as a client's would be,
@@ -1194,13 +1281,39 @@ impl Bots {
         };
         let now = now_ms();
         let key = format!("{sender} {id}");
-        if self.state().taking.lock().expect("taking").contains(&key) {
+        let Some(_taking) = Taking::claim(&self.state().taking, &key) else {
             return;
+        };
+        let kept = match self.read_taken(now) {
+            Ok(kept) => kept,
+            Err(error) => {
+                eprintln!("Kuvo could not read the bot edit receipts: {error}");
+                return self.mail(sender, answer(503, Some("Couldn't read previous edit receipts. Try again.".into()))).await;
+            }
+        };
+        let pending = self.state().pending_receipts.lock().expect("pending receipts").get(&key).cloned();
+        if let Some(taken) = pending {
+            let message = taken["message"].as_str().map(str::to_owned);
+            let status = taken["status"].as_u64().unwrap_or(200) as u16;
+            let answer = match self.keep_taken(&key, taken, now) {
+                Ok(()) => answer(status, message),
+                Err(error) => {
+                    eprintln!("Kuvo could not keep a bot edit receipt: {error}");
+                    answer(503, Some("Couldn't keep the edit receipt. Try again.".into()))
+                }
+            };
+            return self.mail(sender, answer).await;
         }
-        if let Some(kept) = self.read_taken(now).get(&key) {
+        if let Some(kept) = kept.get(&key) {
             let message = kept["message"].as_str().map(str::to_owned);
             let status = kept["status"].as_u64().unwrap_or(200) as u16;
             return self.mail(sender, answer(status, message)).await;
+        }
+        // Bound unsaved receipts without dropping any; an existing receipt
+        // must be saved before this computer can accept more at the limit.
+        let full = self.state().pending_receipts.lock().expect("pending receipts").len() >= MOST_TAKEN;
+        if full {
+            return self.mail(sender, answer(503, Some("Previous edit receipts couldn't be kept. Try again.".into()))).await;
         }
         let scope = given.get("scope").filter(|_| scoped);
         let setup = self.link().setup.map(|(id, _)| id);
@@ -1252,11 +1365,6 @@ impl Bots {
                     .await;
             }
         }
-        self.state()
-            .taking
-            .lock()
-            .expect("taking")
-            .insert(key.clone());
         let admit = || matches!(authority(), PairingState::Allowed);
         let admit: &(dyn Fn() -> bool + Send + Sync) = &admit;
         let mut done = if given["delete"] == true {
@@ -1272,7 +1380,7 @@ impl Bots {
         {
             done = Err((403, SUBMITTER_REVOKED.into()));
         }
-        let (status, message) = match done {
+        let (mut status, mut message) = match done {
             Ok((status, value)) => (status, value["message"].as_str().map(str::to_owned)),
             Err((status, message)) => (status, Some(message)),
         };
@@ -1282,10 +1390,13 @@ impl Bots {
             if let Some(message) = &message {
                 taken["message"] = json!(message);
             }
-            self.keep_taken(&key, taken, now);
+            if let Err(error) = self.keep_taken(&key, taken, now) {
+                eprintln!("Kuvo could not keep a bot edit receipt: {error}");
+                status = 503;
+                message = Some("Couldn't keep the edit receipt. Try again.".into());
+            }
         }
         self.mail(sender, answer(status, message)).await;
-        self.state().taking.lock().expect("taking").remove(&key);
     }
 
     /// Only what was given after it last changed here (a change made here meanwhile stays), and

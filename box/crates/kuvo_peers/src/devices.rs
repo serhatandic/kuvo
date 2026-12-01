@@ -32,6 +32,14 @@ pub fn released_macs(fields: &serde_json::Map<String, Value>) -> usize {
     legacy::enrollers(fields).len()
 }
 
+/// Computers named by a released Mac's accepted legacy word, outside a setup.
+pub fn legacy_members(fields: &serde_json::Map<String, Value>, static_key: Option<&str>) -> Vec<Member> {
+    let here = static_key
+        .and_then(decode_exact::<32>)
+        .map(|key| Identity::from_bytes(key, [0; 32]).public());
+    legacy::members(fields, here)
+}
+
 /// Who keeps the machine records of a computer with this link outside a
 /// setup; `static_key` is the link's own private key.
 pub fn record_writer(fields: &serde_json::Map<String, Value>, static_key: Option<&str>) -> RecordWriter {
@@ -91,6 +99,7 @@ struct Setup {
 
 #[derive(Deserialize)]
 struct SavedMember {
+    id: Option<Value>,
     key: String,
     address: Option<String>,
     kind: ComputerKind,
@@ -641,6 +650,8 @@ fn load(home: &Path, fallback_name: String, kind: ComputerKind) -> io::Result<Lo
                 continue;
             }
             members.push(Member {
+                id: member.id.as_ref().and_then(Value::as_str)
+                    .filter(|id| !id.is_empty()).map(|id| id.chars().take(200).collect()),
                 key,
                 address: member.address.as_deref().and_then(decode_exact),
                 kind: member.kind,

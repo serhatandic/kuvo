@@ -21,9 +21,19 @@ pub const PRIMARY_UNLINK: &str = "Add another computer to this setup before unli
 pub struct Listing {
     pub wipe_pending: Vec<kuvo_protocol::routes::types::GetKuvoComputersStatus200WipePendingItem>,
     pub manage: ManageFacts,
+    /// Local SSH bindings, independent of this computer's current authority to add.
+    pub ssh_connections: std::collections::BTreeMap<String, SavedSsh>,
+
     /// Machines this box is bringing in that aren't members yet (a released one waiting to finish
     /// its update), by the name it saved them under.
     pub joining: Vec<(String, kuvo_protocol::routes::types::GetKuvoComputersStatus200ComputersItemJoining)>,
+}
+
+/// A locally saved SSH destination, with the Windows-hosted distribution if applicable.
+#[derive(Clone, Debug)]
+pub struct SavedSsh {
+    pub destination: String,
+    pub distro: Option<String>,
 }
 
 /// What the setup knows of who keeps the machines' records, worked out once per list.

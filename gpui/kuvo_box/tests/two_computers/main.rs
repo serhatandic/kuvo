@@ -336,67 +336,6 @@ fn bs_settings_are_read_and_changed_from_the_app_on_a() {
     assert_eq!(mode_of(&two.app().settings_page("permissions").expect("A's own page")), Some(json!("askFirst")));
 }
 
-/// Settings' search (#5285): each computer's box finds what's on its own settings, and B's is
-/// asked from A as Settings reaches it.
-#[test]
-fn bs_settings_are_searched_by_b_from_the_app_on_a() {
-    let two = TwoComputers::start();
-    std::fs::create_dir_all(two.b.home.join("box")).unwrap();
-    std::fs::write(two.b.home.join("box/opencode.json"), json!({ "agents": { "Reviewer": { "description": "Reviews changes on the second computer.", "mode": "subagent" } } }).to_string()).unwrap();
-    let b = two.b_from_a();
-    b.connect().expect("B's kuvo/info, from A");
-    let searched = until("B to find its agent", Duration::from_secs(30), || b.settings_search("reviews CHANGES").ok().filter(|searched| searched.found.iter().flatten().any(|found| found.section == "agents")));
-    let found = searched.found.unwrap();
-    let agent = found.iter().find(|found| found.section == "agents").unwrap();
-    assert!(agent.line.as_deref().is_some_and(|line| line.ends_with("Reviews changes on the second computer.")), "{agent:?}");
-    assert!(agent.row.is_some(), "{agent:?}");
-    // A's own box finds nothing of B's, and a section by its own words.
-    let here = two.app().settings_search("reviews changes").expect("A's search");
-    assert_eq!(here.found, Some(Vec::new()));
-    let mode = two.app().settings_search("full access").expect("A's search");
-    assert!(mode.found.unwrap().iter().any(|found| found.section == "permissions" && found.row.is_none()));
-}
-
-// MARK: A message written while B is away says it isn't sent yet (#5281)
-
-/// A message for a conversation on B, written on A while B is off: A's box keeps it and the app on
-/// A reads, with it, the box's words for where it is ("Not sent yet · waiting to reach B"), the
-/// line the app draws under it. B back, it goes, and the line with it.
-#[test]
-fn a_message_written_while_b_is_away_says_not_sent_yet_until_b_is_back() {
-    let two = TwoComputers::start();
-    let session = "ses_notSentYet";
-    let words = |text: &str| json!({ "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } } });
-    two.agents("B", "agents.seed", json!([session, { "directory": two.b.home }]));
-    two.agents("B", "agents.script", json!(["Before B went", [words("On it")]]));
-    let b = two.b_from_a();
-    until("B to list the conversation", Duration::from_secs(30), || b.where_is(session).ok());
-    let delivery = DeliveryBox::new(two.app(), Some(two.b.key.clone())).expect("A delivers to your other computers");
-    // (One sent while B answers, so A knows where the conversation is.)
-    delivery.send(session, &Draft::new(BoxClient::new_id(), "Before B went"), None).expect("sent from A");
-    until("the first message to reach B", Duration::from_secs(30), || {
-        delivery.queue(session).ok().filter(|queue| queue.items.as_ref().is_some_and(|items| items.is_empty())).map(|_| ())
-    });
-
-    two.stop_box("B");
-    let id = BoxClient::new_id();
-    delivery.send(session, &Draft::new(id.clone(), "Written while B is away"), None).expect("A takes it at once");
-    // (While a try is on its way the box says it waits for B to confirm it; between tries, that
-    // it isn't sent yet.)
-    let mut last = None;
-    until("A's box to say the message isn't sent yet", Duration::from_secs(90), || {
-        let queue = delivery.queue(session).ok()?;
-        last = queue.items?.into_iter().find(|item| item.id == id)?.delivery_line;
-        last.as_deref().filter(|line| line.starts_with("Not sent yet · waiting to reach ")).map(|_| ())
-    });
-
-    two.start_box("B");
-    until("the line to go once B is back", Duration::from_secs(120), || {
-        let queue = delivery.queue(session).ok()?;
-        queue.items?.iter().all(|item| item.id != id || item.delivery_line.is_none()).then_some(())
-    });
-}
-
 // MARK: A server added to B from the app on A signs in (#5310)
 
 /// The stand-in server on the web that you sign in to (`oauth-mcp.mjs`), its sign-in page named at
@@ -552,4 +491,138 @@ fn a_server_added_to_b_from_the_app_on_a_signs_in_on_a_and_an_agent_on_b_uses_it
     let through = calls.iter().filter(|call| call["method"] == "tools/list").collect::<Vec<_>>();
     assert_eq!(through.len(), listed_before + 1, "{calls:?}");
     assert!(through.last().unwrap()["authorization"].as_str().is_some_and(|said| said.starts_with("Bearer ")), "{calls:?}");
+}
+
+/// Settings' search (#5285): each computer's box finds what's on its own settings, and B's is
+/// asked from A as Settings reaches it.
+#[test]
+fn bs_settings_are_searched_by_b_from_the_app_on_a() {
+    let two = TwoComputers::start();
+    std::fs::create_dir_all(two.b.home.join("box")).unwrap();
+    std::fs::write(two.b.home.join("box/opencode.json"), json!({ "agents": { "Reviewer": { "description": "Reviews changes on the second computer.", "mode": "subagent" } } }).to_string()).unwrap();
+    let b = two.b_from_a();
+    b.connect().expect("B's kuvo/info, from A");
+    let searched = until("B to find its agent", Duration::from_secs(30), || b.settings_search("reviews CHANGES").ok().filter(|searched| searched.found.iter().flatten().any(|found| found.section == "agents")));
+    let found = searched.found.unwrap();
+    let agent = found.iter().find(|found| found.section == "agents").unwrap();
+    assert!(agent.line.as_deref().is_some_and(|line| line.ends_with("Reviews changes on the second computer.")), "{agent:?}");
+    assert!(agent.row.is_some(), "{agent:?}");
+    // A's own box finds nothing of B's, and a section by its own words.
+    let here = two.app().settings_search("reviews changes").expect("A's search");
+    assert_eq!(here.found, Some(Vec::new()));
+    let mode = two.app().settings_search("full access").expect("A's search");
+    assert!(mode.found.unwrap().iter().any(|found| found.section == "permissions" && found.row.is_none()));
+}
+
+// MARK: B switched off and on, with its conversation open in the app on A (#5325)
+
+/// How long A's list of computers may take to say B is away: about 40 s, with room for a busy
+/// test machine.
+const AWAY_WITHIN: Duration = Duration::from_secs(75);
+/// How much later than the list the open conversation may say it: one read on its timer, with
+/// room for a busy test machine.
+const AS_THE_LIST: Duration = Duration::from_secs(10);
+
+#[test]
+fn a_conversation_on_b_open_in_the_app_on_a_says_b_is_away_as_the_list_does_and_goes_on_once_its_back() {
+    let two = TwoComputers::start();
+    let session = "ses_awayAndBackOnB";
+    two.agents("B", "agents.seed", json!([session, { "directory": two.b.home }]));
+    two.agents("B", "agents.script", json!(["sent while B was off", [words("Back on B.")]]));
+    // Opened as the app on A opens another computer's conversation: through A's box, which keeps
+    // its last copy for while B is away.
+    let app = two.app();
+    until("A to list the conversation on B", Duration::from_secs(30), || app.where_is(session).ok().filter(|location| matches!(location, kuvo_box::messages::Location::Peer { .. })));
+    let follow = app.follow_conversation(session, FollowTiming::default());
+    let mut shown: Option<Conversation> = None;
+    let take = |shown: &mut Option<Conversation>| {
+        while let Ok(update) = follow.updates().try_recv() {
+            match update {
+                ConversationUpdate::Conversation(conversation) => *shown = Some(conversation),
+                ConversationUpdate::Gone(refusal) => panic!("the conversation on B is gone from A: {refusal:?}"),
+                ConversationUpdate::Failed(_) | ConversationUpdate::EarlierFailed(_) => {}
+            }
+        }
+    };
+    until("the conversation on B to open in the app on A", Duration::from_secs(30), || {
+        take(&mut shown);
+        shown.as_ref().filter(|conversation| conversation.away.is_none()).map(|_| ())
+    });
+
+    // B switched off: the open conversation says so, as A's list of computers does.
+    two.stop_box("B");
+    let listed_away = || app.computers().ok()?.into_iter().find(|row| row.key == two.b.key).filter(|row| row.reach == "away").map(|_| ());
+    let (mut listed, mut said) = (None, None);
+    until("A's list and the open conversation to say B isn't answering", AWAY_WITHIN, || {
+        take(&mut shown);
+        let now = std::time::Instant::now();
+        listed = listed.or_else(|| listed_away().map(|_| now));
+        said = said.or_else(|| shown.as_ref().and_then(|conversation| conversation.away.as_ref()).map(|_| now));
+        listed.zip(said)
+    });
+    let (listed, said) = (listed.unwrap(), said.unwrap());
+    assert!(said <= listed + AS_THE_LIST, "the conversation said B is away {:?} after the list did", said - listed);
+    let away = shown.as_ref().and_then(|conversation| conversation.away.clone()).unwrap();
+    assert_eq!(away.computer.name, "B", "{away:?}");
+
+    // Sent meanwhile: it waits on A, said not sent yet (#5281).
+    let delivery = DeliveryBox::new(app.clone(), Some(two.b.key.clone())).expect("A delivers to your other computers");
+    let sent = delivery.send(session, &Draft::new(BoxClient::new_id(), "sent while B was off"), None).expect("kept on A");
+    assert!(matches!(sent, Sent::Pending { .. }), "it can't reach B yet: {sent:?}");
+    let line = until("the queue to say it's not sent yet", Duration::from_secs(30), || delivery.queue(session).ok()?.delivery_line);
+    assert!(line.starts_with("Not sent yet"), "{line}");
+    take(&mut shown);
+    assert!(shown.as_ref().is_some_and(|conversation| conversation.away.is_some()), "still away");
+
+    // B switched on again: the line goes, the message reaches it, and its reply streams in on A.
+    two.start_box("B");
+    until("the open conversation to say B is back", AWAY_WITHIN, || {
+        take(&mut shown);
+        shown.as_ref().filter(|conversation| conversation.away.is_none()).map(|_| ())
+    });
+    until("B's reply to the message sent while it was off, in the app on A", Duration::from_secs(60), || {
+        take(&mut shown);
+        shown.as_ref().and_then(last_words).filter(|words| words == "Back on B.").map(|_| ())
+    });
+    until("nothing to wait on A any more", Duration::from_secs(30), || delivery.queue(session).ok().filter(|queue| queue.delivery_line.is_none()).map(|_| ()));
+}
+
+// MARK: A message written while B is away says it isn't sent yet (#5281)
+
+/// A message for a conversation on B, written on A while B is off: A's box keeps it and the app on
+/// A reads, with it, the box's words for where it is ("Not sent yet · waiting to reach B"), the
+/// line the app draws under it. B back, it goes, and the line with it.
+#[test]
+fn a_message_written_while_b_is_away_says_not_sent_yet_until_b_is_back() {
+    let two = TwoComputers::start();
+    let session = "ses_notSentYet";
+    let words = |text: &str| json!({ "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } } });
+    two.agents("B", "agents.seed", json!([session, { "directory": two.b.home }]));
+    two.agents("B", "agents.script", json!(["Before B went", [words("On it")]]));
+    let b = two.b_from_a();
+    until("B to list the conversation", Duration::from_secs(30), || b.where_is(session).ok());
+    let delivery = DeliveryBox::new(two.app(), Some(two.b.key.clone())).expect("A delivers to your other computers");
+    // (One sent while B answers, so A knows where the conversation is.)
+    delivery.send(session, &Draft::new(BoxClient::new_id(), "Before B went"), None).expect("sent from A");
+    until("the first message to reach B", Duration::from_secs(30), || {
+        delivery.queue(session).ok().filter(|queue| queue.items.as_ref().is_some_and(|items| items.is_empty())).map(|_| ())
+    });
+
+    two.stop_box("B");
+    let id = BoxClient::new_id();
+    delivery.send(session, &Draft::new(id.clone(), "Written while B is away"), None).expect("A takes it at once");
+    // (While a try is on its way the box says it waits for B to confirm it; between tries, that
+    // it isn't sent yet.)
+    let mut last = None;
+    until("A's box to say the message isn't sent yet", Duration::from_secs(90), || {
+        let queue = delivery.queue(session).ok()?;
+        last = queue.items?.into_iter().find(|item| item.id == id)?.delivery_line;
+        last.as_deref().filter(|line| line.starts_with("Not sent yet · waiting to reach ")).map(|_| ())
+    });
+
+    two.start_box("B");
+    until("the line to go once B is back", Duration::from_secs(120), || {
+        let queue = delivery.queue(session).ok()?;
+        queue.items?.iter().all(|item| item.id != id || item.delivery_line.is_none()).then_some(())
+    });
 }

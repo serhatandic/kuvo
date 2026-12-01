@@ -155,7 +155,11 @@ process.stdin.on("data", (chunk) => {
     if (method === "initialize") answer({ protocolVersion: 1, authMethods: name === "grok" ? [{ id: "cached_token" }, { id: "xai.api_key" }] : [{ id: "oauth-personal" }], agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} }, mcpCapabilities: { http: true }, auth: { logout: name === "agy" }, ...read("acp-capabilities.json", {}) } });
     else if (method === "authenticate") signedIn() ? answer({}) : refuse(-32000, "Authentication required");
     else if (method === "logout") { fs.rmSync(path.join(process.env.GEMINI_HOME, "agy-signed-in"), { force: true }); answer({}); }
-    else if (method === "session/new") signedIn() ? answer(setup("acp-" + process.pid + "-" + ++made)) : refuse(-32000, "Authentication required");
+    else if (method === "session/new") {
+      const opened = () => signedIn() ? answer(setup("acp-" + process.pid + "-" + ++made)) : refuse(-32000, "Authentication required");
+      if (fs.existsSync(own("hold-session-new"))) wait("finish-session-new").then(opened);
+      else opened();
+    }
     else if (method === "session/load" || method === "session/resume") {
       for (const update of read("acp-replay.json", [])) send({ method: "session/update", params: { sessionId: params.sessionId, update, _meta: { isReplay: true } } });
       answer(setup(params.sessionId));

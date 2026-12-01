@@ -376,6 +376,12 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "side-chat-quote-1129", width: 1400., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(side_chat_quote) },
     Screen { slug: "quotes-answers", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Then run the sign-up tests again"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(quotes_answered) },
     // Then sent: each answer under its quote in the conversation, in the order written.
+    // #5282: a long paste in its own box, folded and whole; long words with nothing pasted, faded.
+    Screen { slug: "long-messages", width: 1280., height: 820., session: Some("ses_webhook"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "long-messages-whole", width: 1280., height: 820., session: Some("ses_webhook"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(long_message_whole) },
+    Screen { slug: "long-messages-whole-end", width: 1280., height: 820., session: Some("ses_webhook"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(long_message_whole_end) },
+    Screen { slug: "long-messages-typed", width: 1280., height: 820., session: Some("ses_webhook"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "long-messages-typed-whole", width: 1280., height: 820., session: Some("ses_webhook"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(long_message_whole_end) },
     Screen { slug: "quotes-sent", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Then run the sign-up tests again"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(quotes_sent) },
     // #5060, #5107 (`queue.edit`): one sent while it works shows in the conversation with its quiet
     // line, one queued beside it; the same once the agent has it; each open in the composer to
@@ -469,6 +475,7 @@ const SCREENS: &[Screen] = &[
     // The side panel (#796), each tab as it shows, as draft 1 drew them.
     Screen { slug: "panel-browser", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_browser) },
     Screen { slug: "panel-terminal", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_terminal) },
+    Screen { slug: "panel-terminal-refused", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_terminal) },
     Screen { slug: "panel-new-tab", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_new_tab) },
     Screen { slug: "panel-file", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_file) },
     Screen { slug: "panel-changes", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(changes) },
@@ -507,6 +514,20 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-edit-long-personality", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bot-edit-personality-picker", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bot-edit-all-options", width: 1280., height: 1320., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
+    // Delete Bot hovered, its fill the card's shape (#5327); the title bar in a wide window, back
+    // and forward at the sidebar side's end (#5315); a priority mark's tooltip and the queue's
+    // total (#5174, #5173); a long Chats list, open and folded (#5170).
+    Screen { slug: "bot-delete-row-hover", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
+    Screen { slug: "titlebar-wide", width: 1920., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "titlebar-wide-folded", width: 1920., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sidebar_folded) },
+    Screen { slug: "queue-priority-tooltip", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_all) },
+    Screen { slug: "sidebar-chats-long", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "sidebar-chats-folded", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(chats_folded) },
+    // The old message cards, as main draws them now: a session's question (#5306), a send to a
+    // session with dots in its name (#988), and a send the box refused (#5050).
+    Screen { slug: "old-cards-lines", width: 1280., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(message_lines_asking) },
+    // Docs deleted from its page: the bot below it picked (#5335).
+    Screen { slug: "bot-deleted-next-picked", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_deleted) },
     Screen { slug: "bot-page", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bot-move-row", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bot-move-menu", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_menu) },
@@ -946,6 +967,20 @@ fn sidebar_folded(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
     workspace.toggle_sidebar(window, cx);
 }
 
+/// Docs's page, Delete Bot asked and confirmed.
+fn bot_deleted(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "bot:bot_docs", window, cx);
+    bots_page(workspace, cx).update(cx, |page, cx| {
+        page.act(BotAct::Delete, cx);
+        page.save_editor(cx);
+    });
+}
+
+/// Chats folded under their header.
+fn chats_folded(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.toggle_project(kuvo::sidebar::CHATS, cx);
+}
+
 fn bots(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "bot:bot_mira", window, cx);
 }
@@ -1229,7 +1264,7 @@ fn queue(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Worksp
 }
 
 /// The Work Queue's page view.
-fn queue_page(workspace: &Workspace, cx: &Context<Workspace>) -> gpui::Entity<QueueView> {
+fn queue_page(workspace: &Workspace, cx: &gpui::App) -> gpui::Entity<QueueView> {
     workspace.area_view(Area::Queue).and_then(|view| view.read(cx).queue_page().cloned()).expect("the Work Queue")
 }
 fn queue_all(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -2890,6 +2925,30 @@ fn message_lines_opened(workspace: &mut Workspace, window: &mut Window, cx: &mut
     }
 }
 
+/// A bot's own conversation with the cases of #5306, #988 and #5050: a session's question, as
+/// the box words its news; a send to "Rust box 7.1: …", named by the box's "Sent to …" line; and
+/// a send the box refused for its missing text.
+fn stage_old_cards(stand_in: &StandIn) {
+    use serde_json::json;
+    stand_in.set_facts("ses_dark", |facts| facts["title"] = json!("Kuvo Foreman"));
+    let t = |minutes: f64| NOW - minutes * 60_000.0;
+    let add = |row: serde_json::Value| stand_in.add_message("ses_dark", row);
+    add(json!({ "type": "user", "id": "oc_ask", "time": { "created": t(30.0) },
+        "text": "[Session asks] \"Rust box 7.1: updates, install\" in api (address ses_limits) asks (ask codex-question-call_9): Run the migration on staging now? (pick one)\n- Now\n- Wait for the user\nAnswer with answer_ask (answer: a choice's label, or your own words), or tell the user in a line and carry on.",
+        "metadata": { "kuvo": { "note": { "from": "Its sessions", "line": "“Rust box 7.1: updates, install” asks something" },
+            "news": [{ "session": "ses_limits", "title": "Rust box 7.1: updates, install", "status": "asks", "said": "Run the migration on staging now?\n- Now\n- Wait for the user" }] } } }));
+    add(json!({ "type": "assistant", "id": "oc_out", "time": { "created": t(20.0), "completed": t(19.0) }, "agent": "build", "finish": "stop", "content": [
+        { "type": "tool", "id": "oc_sent", "name": "kuvo-browser_send_message", "title": "Sent a message", "doing": "Sending a message", "state": { "status": "completed",
+            "input": { "to": "ses_limits", "text": "Wait for the user: they run migrations themselves." },
+            "content": [{ "type": "text", "text": "Sent to Rust box 7.1: updates, install. Its answer, if it writes one, comes to you as a message." }] } },
+        { "type": "tool", "id": "oc_refused", "name": "kuvo-browser_send_message", "title": "Sent a message", "doing": "Sending a message", "state": { "status": "error",
+            "input": { "to": "ses_signup", "message": "Is the sign-up fix merged?" },
+            "error": "Say what to write (text)." } },
+        { "type": "text", "text": "Told the rate limits session to wait." }
+    ] }));
+    add(json!({ "type": "idle", "id": "oc_i", "time": { "created": t(19.0) }, "outcome": "succeeded" }));
+}
+
 /// A bot's own conversation for `message-lines`: every kind of message to or from another
 /// session, bot or group chat, beside your message and its replies to you.
 fn stage_message_lines(stand_in: &StandIn) {
@@ -2937,7 +2996,14 @@ fn stage_message_lines(stand_in: &StandIn) {
         "text": "[Session asks] \"Rate limits per API key\" (address ses_limits): The fix adds a column. Run the migration on staging now, or wait for the user?",
         "metadata": { "kuvo": { "note": { "from": "Its sessions", "line": "“Rate limits per API key” asks" },
             "news": [{ "session": "ses_limits", "title": "Rate limits per API key", "status": "asks", "said": "The fix adds a column. Run the migration on the staging database now, or wait for the user?" }] } } }));
-    stand_in.set_background("ses_dark", json!({ "activity": { "working": 0, "asking": 1, "sessions": [{ "session": "ses_limits", "title": "Rate limits per API key", "state": "asking" }] } }), &[]);
+    stand_in.set_background("ses_dark", json!({ "activity": { "working": 0, "asking": 1, "sessions": [{ "session": "ses_limits", "title": "Rate limits per API key", "state": "asking", "asking": { "messageID": "ml_ask" } }] } }), &[]);
+    // Its answer to another session's question, the session named by its box on the step.
+    add(json!({ "type": "assistant", "id": "ml_answer", "time": { "created": t(7.0), "completed": t(6.5) }, "agent": "build", "finish": "stop", "content": [
+        { "type": "tool", "id": "ml_answer_ask", "name": "kuvo-browser_answer_ask", "title": "Answered a session", "doing": "Answering a session",
+            "answeredSession": { "session": "ses_copy", "title": "Pricing page copy", "computer": { "id": "here", "name": "Studio" } },
+            "state": { "status": "completed", "input": { "session": "Pricing page copy", "ask": "ask_1", "answer": "Keep the yearly price first, as the brief says.", "reason": "The brief settles it." },
+            "content": [{ "type": "text", "text": "Answered." }] } }
+    ] }));
     add(json!({ "type": "user", "id": "ml_wake", "time": { "created": t(5.0) },
         "text": "[Wake-up] Check the VPS chat: if the user gave the go for step 1, start it.",
         "metadata": { "kuvo": { "wake": { "summary": "Check the VPS chat", "note": "Check the VPS chat: if the user gave the go for step 1, start it." } } } }));
@@ -3251,6 +3317,71 @@ fn thinking_replies(stand_in: &StandIn) {
     ] }));
 }
 
+/// The long message in a conversation (`long_messages`) shown whole: what was pasted in it, or its
+/// words with nothing pasted.
+fn long_message_open(workspace: &mut Workspace, top: bool, cx: &mut Context<Workspace>) {
+    let Some(view) = workspace.conversation() else { return };
+    view.update(cx, |view, cx| {
+        let typed = view.entries().iter().any(|entry| matches!(entry, kuvo::entries::Entry::Message(message) if matches!(&**message, kuvo_box::messages::Message::User(user) if user.id == "msg_lm3" && user.parts().pasted.is_empty())));
+        view.toggle(kuvo::entries::Fold::Said("msg_lm3".to_owned(), if typed { usize::MAX } else { 0 }), cx);
+        if top {
+            let at = view.entries().iter().position(|entry| entry.key() == "msg_lm3").unwrap_or(0);
+            let list = view.list().list_state();
+            list.pause_following_tail();
+            list.scroll_to(gpui::ListOffset { item_ix: at.saturating_sub(1), offset_in_item: px(0.) });
+        }
+    });
+}
+
+/// Its paste shown whole, from its start.
+fn long_message_whole(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    long_message_open(workspace, true, cx);
+}
+
+/// Shown whole, at its end (its Show less).
+fn long_message_whole_end(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    long_message_open(workspace, false, cx);
+}
+
+/// A short message, a reply, a long one (`typed`: 21 lines written; else a line written and a
+/// 150-line log pasted under it, marked as pasted), and the reply to it.
+fn long_messages(stand_in: &StandIn, typed: bool) {
+    let t = NOW - 20.0 * 60_000.;
+    let user = |id: &str, at: f64, words: &str, pasted: serde_json::Value| {
+        let mut parts = serde_json::json!({ "words": words });
+        if !pasted.is_null() {
+            parts["pasted"] = pasted;
+        }
+        serde_json::json!({ "type": "user", "id": id, "time": { "created": at }, "text": words, "metadata": { "kuvo": { "parts": parts } } })
+    };
+    let reply = |id: &str, at: f64, words: &str| serde_json::json!({ "type": "assistant", "id": id, "time": { "created": at, "completed": at + 20_000. }, "agent": "build", "model": { "providerID": "anthropic", "id": "claude-opus-5-5" }, "finish": "stop", "content": [{ "type": "text", "text": words }] });
+    stand_in.add_message("ses_webhook", user("msg_lm1", t, "The retry test failed again on the build machine overnight. Can you see why?", serde_json::Value::Null));
+    stand_in.add_message("ses_webhook", reply("msg_lm2", t + 1000., "It passes here every time. Could you paste what the machine logged around 3am? I suspect it slept through the retry window."));
+    if typed {
+        let words = (1..=21).map(|n| format!("{n}. The retry waits 30 seconds, then asks again; the test gives it 45 seconds in all.")).collect::<Vec<_>>().join("\n");
+        stand_in.add_message("ses_webhook", user("msg_lm3", t + 60_000., &words, serde_json::Value::Null));
+    } else {
+        let mut log = String::new();
+        let mut minute = 0u32;
+        for n in 0..150u32 {
+            minute += 3 + (n * 13) % 7;
+            let (h, m, s) = (minute / 60 % 24, minute % 60, (n * 17) % 60);
+            let line = match n % 5 {
+                0 | 3 => format!("2026-11-30 {h:02}:{m:02}:{s:02} +0300 Wake Requests        [process=mDNSResponder request=Maintenance deltaSecs={} wakeAt=2026-11-30 {h:02}:{:02}:00]", 3200 + (n * 7) % 40, (m + 54) % 60),
+                1 => format!("2026-11-30 {h:02}:{m:02}:{s:02} +0300 Assertions           PID 63931(Microsoft Edge) Created NoDisplaySleepAssertion \"Video Wake Lock\" 00:00:00 id:0x0x{:x} [System: PrevIdle DeclUser kDisp]", 0x5000a0000u64 + n as u64),
+                2 => format!("2026-11-30 {h:02}:{m:02}:{s:02} +0300 Assertions           PID 63931(Microsoft Edge) Released NoDisplaySleepAssertion \"Video Wake Lock\" 00:00:0{} id:0x0x{:x} [System: PrevIdle DeclUser kDisp]", n % 9, 0x5000a0000u64 + n as u64),
+                _ => format!("2026-11-30 {h:02}:{m:02}:{s:02} +0300 DarkWake             DarkWake from Deep Idle [CDNP] : due to EC.RTC (Alarm)/Maintenance Using AC (Charge:100%) {}s", 30 + n % 25),
+            };
+            log.push_str(&line);
+            log.push('\n');
+        }
+        let lead = "Here's pmset -g log from the build machine, last night:\n\n";
+        let words = format!("{lead}{}", log.trim_end());
+        stand_in.add_message("ses_webhook", user("msg_lm3", t + 60_000., &words, serde_json::json!([{ "start": lead.len(), "end": words.len() }])));
+    }
+    stand_in.add_message("ses_webhook", reply("msg_lm4", t + 61_000., "That's it: the machine goes into DarkWake for maintenance every hour, and the retry's 30-second timer is suspended while it sleeps, so the retry fires late and the test's 45-second deadline passes. I'll make the test's clock a fake one, so sleep can't move it."));
+}
+
 fn main() -> anyhow::Result<()> {
     let only: Vec<String> = std::env::args().skip(1).collect();
     let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../shots");
@@ -3304,6 +3435,12 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "thinking-replies" {
                 thinking_replies(&stand_in);
             }
+            if screen.slug.starts_with("sidebar-chats-") {
+                use kuvo_box::transport::{Request, Transport as _};
+                for _ in 0..10 {
+                    stand_in.send(&Request::post("kuvo/sessions", serde_json::json!({}))).expect("a chat");
+                }
+            }
             if screen.slug == "group-busy" {
                 stand_in.group_busy("grp_launch", "bot_docs", false);
             }
@@ -3338,6 +3475,9 @@ fn main() -> anyhow::Result<()> {
             }
             if matches!(screen.slug, "ui1127-use-reset" | "ui1127b-rail-two-accounts") {
                 stand_in.set_usage_sample(kuvo::stand_in::areas::UsageSample::Cards);
+            }
+            if let Some(rest) = screen.slug.strip_prefix("long-messages") {
+                long_messages(&stand_in, rest.starts_with("-typed"));
             }
             if screen.slug == "warn-failed-send" {
                 stand_in.fail_sends();
@@ -4203,8 +4343,15 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "agent-messages" {
                 stage_agent_messages(&stand_in);
             }
+            if screen.slug == "old-cards-lines" {
+                stage_old_cards(&stand_in);
+            }
             if screen.slug.starts_with("message-lines") {
                 stage_message_lines(&stand_in);
+            }
+            if screen.slug == "panel-terminal-refused" {
+                // (Its computer answers a new terminal with a bare 404: every computer on one version.)
+                stand_in.terminals_refused_as(Some((404, serde_json::json!({}))));
             }
             if screen.slug == "text-overflow" {
                 stage_text_overflow(&stand_in);
@@ -4393,6 +4540,23 @@ fn main() -> anyhow::Result<()> {
                 cx.update_window(any, |_, window, cx| mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent {
                     position: gpui::point(px(150.), px(PROJECTS_Y)), pressed_button: None, modifiers: Modifiers::default(),
                 })))?;
+                cx.run_until_parked();
+            }
+            // The pointer resting on a row or mark, where the batch's screens say.
+            if matches!(screen.slug, "bot-delete-row-hover" | "queue-priority-tooltip") {
+                use gpui::{Modifiers, MouseMoveEvent, PlatformInput};
+                cx.update_window(any, |root, window, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    let position = if screen.slug == "bot-delete-row-hover" {
+                        bots_page(workspace.read(cx), cx).read(cx).delete_row_center().expect("Delete Bot is visible")
+                    } else {
+                        queue_page(workspace.read(cx), cx).read(cx).priority_mark_for_shot("wqi_232").expect("an urgent item")
+                    };
+                    mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }));
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
+                cx.advance_clock(std::time::Duration::from_millis(550));
                 cx.run_until_parked();
             }
             if screen.slug == "bot-wake-badge-hover" {

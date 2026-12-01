@@ -288,6 +288,9 @@ pub struct BotChange {
     pub job_details: Option<String>,
 }
 
+/// A box that takes a bot's job line and details apart says this.
+const JOB_FIELDS: &str = "bots.job-fields";
+
 impl BotChange {
     fn body(&self) -> Value {
         let mut body = Map::new();
@@ -494,7 +497,14 @@ impl BoxClient {
     /// Changes a bot. Asked of a box it doesn't live on, the box holds it for that computer.
     pub fn change_bot(&self, bot: &str, change: &BotChange) -> Result<Outcome> {
         let request = Request { method: "PATCH".into(), path: format!("kuvo/bots/{bot}"), headers: Vec::new(), body: Some(change.body()) };
-        self.bot_outcome(request)
+        match self.bot_outcome(request) {
+            // Behind only as the box says: it answered nothing for the job fields, and its features
+            // leave them out.
+            Err(Error::Refused(refusal)) if refusal.older_box && (change.job_line.is_some() || change.job_details.is_some()) && !self.has_feature(JOB_FIELDS).unwrap_or(true) => {
+                Err(Error::NeedsUpdating { missing: vec![JOB_FIELDS.to_owned()] })
+            }
+            outcome => outcome,
+        }
     }
 
     /// Deletes a bot, as Delete Bot… does. Asked of a box it doesn't live on, it's held too.

@@ -1829,7 +1829,8 @@ impl Workspace {
 
     /// "Show more" under a project's list, or "Show fewer" where it's opened.
     pub fn toggle_all(&mut self, project: &str, cx: &mut Context<Self>) {
-        if self.pages_lists() {
+        // (Chats aren't paged by the box: all of them are listed, the first few shown.)
+        if self.pages_lists() && project != crate::sidebar::CHATS {
             return if self.pages.contains_key(project) && self.more_of(project).is_none() { self.show_fewer(project, cx) } else { self.show_more(project, cx) };
         }
         if !self.showing_all.remove(project) {
@@ -3009,7 +3010,9 @@ impl Workspace {
     /// goes back to the search.
     pub fn walk(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
         let lines = sidebar::lines(self, cx);
-        let walkable: Vec<usize> = lines.iter().enumerate().filter(|(_, line)| line.walkable()).map(|(ix, _)| ix).collect();
+        // (Archived chats don't fold: their header isn't a stop there.)
+        let archived = self.archived_filter();
+        let walkable: Vec<usize> = lines.iter().enumerate().filter(|(_, line)| line.walkable() && !(archived && matches!(line, Line::Header(_)))).map(|(ix, _)| ix).collect();
         if walkable.is_empty() {
             return;
         }
@@ -3051,7 +3054,9 @@ impl Workspace {
                 self.walked = Some(Line::Project(directory.clone()).key());
                 self.toggle_project(&directory, cx);
             }
-            Some(Line::More(directory)) if self.pages_lists() => self.show_more(&directory, cx),
+            // (Chats fold as a project does, from their header.)
+            Some(Line::Header("Chats")) if !self.archived_filter() => self.toggle_project(sidebar::CHATS, cx),
+            Some(Line::More(directory)) if self.pages_lists() && directory != sidebar::CHATS => self.show_more(&directory, cx),
             Some(Line::More(directory)) => self.toggle_all(&directory, cx),
             Some(Line::Fewer(directory)) => self.show_fewer(&directory, cx),
             Some(Line::Session { id, .. }) | Some(Line::Found { id, .. }) | Some(Line::Needs { id, .. }) => {
@@ -4643,8 +4648,14 @@ impl Workspace {
             && (self.area == Area::Settings || self.blocked(cx).is_none_or(|blocked| blocked.kind != "held"))
     }
 
+    /// Whether the page shown has a sidebar to show or hide (Insights has none; nor has a window
+    /// still setting up or waiting on its computer): the title bar's toggle is only there then.
+    pub fn sidebar_here(&self, cx: &App) -> bool {
+        self.area != Area::Insights && self.sidebar_available(cx)
+    }
+
     fn visible_sidebar_width(&self, viewport: Pixels, cx: &App) -> Option<Pixels> {
-        (self.area != Area::Insights && self.sidebar_shown() && self.sidebar_available(cx)).then(|| self.sidebar_width(viewport, cx))
+        (self.sidebar_here(cx) && self.sidebar_shown()).then(|| self.sidebar_width(viewport, cx))
     }
 
     fn compact_sidebar_visible(&self, viewport: Pixels, cx: &App) -> bool {
@@ -4671,7 +4682,7 @@ impl Workspace {
     /// by side, the panel slides over them (a header button opening one closes the other instead).
     pub fn panel_docks(&self, wide: Pixels, cx: &App) -> bool {
         let activity = if self.activity.is_some() { crate::work_bars::COLUMN_NARROWEST } else { px(0.) };
-        let shows_sidebar = self.area != Area::Insights && self.sidebar_shown() && self.sidebar_available(cx);
+        let shows_sidebar = self.sidebar_here(cx) && self.sidebar_shown();
         let sidebar = if shows_sidebar { self.sidebar_width_within(wide - panel::NARROWEST - CARD_EDGE - activity, cx) } else { px(0.) };
         wide - rail::WIDTH - CARD_EDGE - sidebar - panel::CONVERSATION_NARROWEST - activity - CARD_EDGE >= panel::NARROWEST
     }
