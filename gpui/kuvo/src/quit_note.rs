@@ -8,7 +8,7 @@
 //! Kuvo Helper draws in the menu bar); the app only remembers that you've seen it.
 
 use kuvo_ui::motion::{MotionExt as _, Direction};
-use gpui::{AnyElement, App, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Styled, Window, div, px};
+use gpui::{AnyElement, App, InteractiveElement, KeyDownEvent, ParentElement, Styled, Window, div, px};
 use kuvo_ui::{ActiveTheme, Button, StyledType, TypeSize, theme::{radius, space}};
 
 /// Quit (⌘Q, its menu): through the window's [`crate::Home`] where it's open (which notes the
@@ -46,7 +46,6 @@ pub fn note_seen(cx: &mut App) {
 /// Cancel (Escape) and Quit (Return).
 pub fn card(focus: &gpui::FocusHandle, cancel: impl Fn(&mut Window, &mut App) + Clone + 'static, quit: impl Fn(&mut Window, &mut App) + Clone + 'static, cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
-    let dim = crate::settings::page::dim(cx);
     let (on_cancel, on_quit) = (cancel.clone(), quit.clone());
     let keys = move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| match event.keystroke.key.as_str() {
         "escape" => cancel(window, cx),
@@ -79,19 +78,12 @@ pub fn card(focus: &gpui::FocusHandle, cancel: impl Fn(&mut Window, &mut App) + 
         )
         .child(div().w(px(46.)).h(px(6.)).rounded(radius::PILL).bg(c.border_strong))
         .child(div().w(px(30.)).h(px(6.)).rounded(radius::PILL).bg(c.border_strong));
-    div()
-        .absolute()
-        .inset_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(space::S6)
-        .bg(dim)
-        .occlude()
-        .child(
+    crate::overlay::sheet(
+        "quit-note-backdrop",
             div()
                 .id("quit-note")
                 .debug_selector(|| "quit-note".into())
+                .occlude()
                 .track_focus(focus)
                 .on_key_down(keys)
                 .w(px(380.))
@@ -118,6 +110,6 @@ pub fn card(focus: &gpui::FocusHandle, cancel: impl Fn(&mut Window, &mut App) + 
                         .child(Button::new("quit-note-quit", "Quit").primary().on_click(move |_, window, cx| on_quit(window, cx))),
                 )
                 .animate_in(Direction::FromTop, true),
-        )
-        .into_any_element()
+        cx,
+    )
 }
