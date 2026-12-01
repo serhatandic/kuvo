@@ -246,6 +246,11 @@ pub enum Control {
     /// choose (`browse`) and common values to pick (`picks`); a change on its way (`busy`) is a
     /// spinner in it, the field kept; and buttons beside it (`more`: a secret's Cancel).
     Field { unit: Option<String>, lines: Option<(usize, usize)>, masked: bool, value: String, placeholder: String, revision: String, save: Act, more: Vec<Push>, browse: Option<Act>, picks: Vec<Push>, busy: Option<String> },
+    /// A theme for light or for dark, from Kuvo's own: the name of the one picked, and each one's
+    /// id and name, whether it's it, and what picking it does. Pointing at one (or moving to it
+    /// with the keys) tries it in every window; closing the menu without picking puts back the
+    /// one picked.
+    Themes { shown: String, choices: Vec<(&'static str, &'static str, bool, Act)> },
     /// A short choice of two or three, side by side: each one's words, what picking it does
     /// (none where it can't be picked from here), and whether it's it.
     Segments(Vec<(String, Option<Act>, bool)>),
@@ -501,16 +506,24 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
             use crate::yours::{TextSize, Theme};
             let now = &facts.yours.appearance;
             let picked = now.theme.unwrap_or(Theme::System);
-            let themes = [(Theme::Light, "Light"), (Theme::Dark, "Dark"), (Theme::System, "System")];
+            let modes = [(Theme::Light, "Light"), (Theme::Dark, "Dark"), (Theme::System, "Follow System")];
             let theme = Row::new(
                 "row-theme",
-                "Theme",
-                "System follows this Mac’s light or dark as it changes. ⌘⇧L switches between light and dark.",
-                Control::Menu {
-                    shown: themes.iter().find(|(theme, _)| *theme == picked).map(|(_, label)| (*label).to_owned()),
-                    choices: themes.iter().map(|(theme, label)| ((*label).to_owned(), None, None, Some(Act::Yours(Change::Theme(*theme))), *theme == picked)).collect(),
-                },
+                "Light or dark",
+                "Follow System switches as this Mac does. ⌘⇧L switches between light and dark.",
+                Control::Segments(modes.iter().map(|(mode, label)| ((*label).to_owned(), Some(Act::Yours(Change::Theme(*mode))), *mode == picked)).collect()),
             );
+            // A theme for each: the one picked shows while the app is light (or dark).
+            let themes = |appearance: kuvo_ui::Appearance| {
+                let picks = now.picks();
+                let picked = kuvo_ui::Theme::named(picks.of(appearance).unwrap_or(""), appearance).id;
+                Control::Themes {
+                    shown: kuvo_ui::Theme::named(picked, appearance).name.to_owned(),
+                    choices: kuvo_ui::theme::of_appearance(appearance).map(|theme| (theme.id, theme.name, theme.id == picked, Act::Yours(Change::ThemeFor(appearance, theme.id.to_owned())))).collect(),
+                }
+            };
+            let light = Row::new("row-light-theme", "Light theme", "Shown while Kuvo is light. Point at one to try it.", themes(kuvo_ui::Appearance::Light));
+            let dark = Row::new("row-dark-theme", "Dark theme", "Shown while Kuvo is dark.", themes(kuvo_ui::Appearance::Dark));
             let size = Row::new(
                 "row-text-size",
                 "Text size",
@@ -528,7 +541,8 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
                 Row::new(format!("row-show-{}", area.slug()), area.name(), "", Control::Switch { on, act: Some(act) })
             }).collect();
             vec![
-                Block::Group(String::new(), String::new(), vec![theme, size, dots]),
+                Block::Group(String::new(), String::new(), vec![theme, light, dark]),
+                Block::Group(String::new(), String::new(), vec![size, dots]),
                 Block::Group("Show in Sidebar".into(), "A hidden one still opens from its keyboard shortcut.".into(), areas),
             ]
         }

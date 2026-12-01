@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Light and dark read better: faint words (times, section labels, placeholders) and links are easier to read, the accent is a calmer blue, the sidebar's search field and other fields show on every surface, the usage rings are quieter in dark and clearer in light, and what waits on you is one amber everywhere.
+- Colour themes: Settings › Appearance picks a theme for light and one for dark, from Kuvo Light and Dark, Paper, Dusk and High Contrast Light and Dark. Pointing at a theme shows the whole app in it at once, and Esc puts back yours. Follow System switches between your two as this Mac turns light or dark, and your choice is kept on this device.
 - The sidebar's Chats header, shown now even before your first chat, has a + that starts a new chat in no project, and a chat's menu has Move to Project…, which moves the whole conversation into one of that computer's projects.
 - You can choose which sections show in the left rail: right-click one ("Hide Work Queue"), or use Show in Sidebar in Settings › Appearance. A hidden section still opens from its keyboard shortcut, and your choice is kept on this device.
 - A project can be removed: Remove Project… in its ••• menu in the sidebar (or a right-click on it). It asks first and says what happens: the project leaves Kuvo and its sessions are archived, while its folder and files stay on disk.

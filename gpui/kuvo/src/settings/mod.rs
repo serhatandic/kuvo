@@ -985,6 +985,8 @@ impl SettingsView {
         self.items.iter().find_map(|item| match item {
             Item::Row { row, .. } if row.key == key => match &row.control {
                 rows::Control::Menu { shown, .. } => shown.clone(),
+                rows::Control::Themes { shown, .. } => Some(shown.clone()),
+                rows::Control::Segments(choices) => choices.iter().find(|(_, _, chosen)| *chosen).map(|(label, ..)| label.clone()),
                 _ => None,
             },
             _ => None,

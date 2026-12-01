@@ -25,7 +25,7 @@ mod colors;
 mod palette;
 
 pub use colors::{Art, BotTone, Colors, Shadows, Sky, Thumb, Viewer, look_tint, mix};
-pub use palette::{BUILT_IN, BuiltIn, Palette, Syntax, built_in, default_for};
+pub use palette::{BUILT_IN, BuiltIn, Palette, Syntax, built_in, default_for, of_appearance};
 
 /// Light or dark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -308,6 +308,40 @@ pub struct Theme {
 
 impl Global for Theme {}
 
+/// The theme picked for light and the one for dark, by their ids (none: Kuvo Light or Kuvo
+/// Dark). Kept as a global, so whatever switches light and dark (the system, ⌘⇧L) shows the one
+/// picked for it. An id this app doesn't know (a newer app's theme) shows the default.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThemePicks {
+    pub light: Option<String>,
+    pub dark: Option<String>,
+}
+
+impl Global for ThemePicks {}
+
+impl ThemePicks {
+    /// The id picked for `appearance`, if one was.
+    pub fn of(&self, appearance: Appearance) -> Option<&str> {
+        match appearance {
+            Appearance::Light => self.light.as_deref(),
+            Appearance::Dark => self.dark.as_deref(),
+        }
+    }
+
+    /// Picks the theme `id` for `appearance`.
+    pub fn set(&mut self, appearance: Appearance, id: String) {
+        match appearance {
+            Appearance::Light => self.light = Some(id),
+            Appearance::Dark => self.dark = Some(id),
+        }
+    }
+}
+
+/// The appearance shown when no theme is being tried (see [`Theme::preview`]).
+struct Shown(Appearance);
+
+impl Global for Shown {}
+
 impl Theme {
     /// The default theme of an appearance: Kuvo Light or Kuvo Dark.
     pub fn new(appearance: Appearance) -> Self {
@@ -319,19 +353,55 @@ impl Theme {
         Self::built_in(palette::built_in(id).unwrap_or_else(|| palette::default_for(appearance)))
     }
 
+    /// The theme picked for `appearance` ([`ThemePicks`]), else its default.
+    pub fn picked(appearance: Appearance, cx: &App) -> Self {
+        match cx.try_global::<ThemePicks>().and_then(|picks| picks.of(appearance)) {
+            Some(id) => Self::named(id, appearance),
+            None => Self::new(appearance),
+        }
+    }
+
     fn built_in(theme: &BuiltIn) -> Self {
         Self { id: theme.id, name: theme.name, appearance: theme.appearance, colors: Colors::of(theme.appearance, &(theme.palette)()) }
     }
 
-    /// Installs the theme for the given appearance.
+    /// Installs the theme picked for the given appearance.
     pub fn init(appearance: Appearance, cx: &mut App) {
-        cx.set_global(Self::new(appearance));
+        cx.set_global(Shown(appearance));
+        cx.set_global(Self::picked(appearance, cx));
     }
 
-    /// Switches every window to the other appearance.
+    /// Switches every window to `appearance`, in the theme picked for it (a theme being tried is
+    /// put away).
     pub fn set_appearance(appearance: Appearance, cx: &mut App) {
-        cx.set_global(Self::new(appearance));
+        cx.set_global(Shown(appearance));
+        cx.set_global(Self::picked(appearance, cx));
         cx.refresh_windows();
+    }
+
+    /// Keeps the themes picked for light and dark, and shows the one for the appearance shown.
+    pub fn set_picks(picks: ThemePicks, cx: &mut App) {
+        cx.set_global(picks);
+        Self::set_appearance(Self::shown(cx), cx);
+    }
+
+    /// The appearance shown when no theme is being tried.
+    pub fn shown(cx: &App) -> Appearance {
+        cx.try_global::<Shown>().map(|shown| shown.0).or_else(|| cx.try_global::<Theme>().map(|theme| theme.appearance)).unwrap_or_default()
+    }
+
+    /// Tries the theme `id` in every window at once, nothing kept; none puts back the one picked
+    /// for the appearance shown.
+    pub fn preview(id: Option<&str>, cx: &mut App) {
+        let shown = Self::shown(cx);
+        let theme = match id {
+            Some(id) => Self::named(id, shown),
+            None => Self::picked(shown, cx),
+        };
+        if cx.try_global::<Theme>().map(|now| now.id) != Some(theme.id) {
+            cx.set_global(theme);
+            cx.refresh_windows();
+        }
     }
 
     /// The soft shadow under things lifted above the content (menus, popovers, hover cards).
