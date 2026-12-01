@@ -6,6 +6,8 @@ import { test } from "node:test";
 import { boxBinary, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { sessionOf } from "./engine.mjs";
+import { opencodePid } from "./opencode-model.mjs";
+import { stopPids } from "./claude.mjs";
 
 test("a model starred on a member is signed by the main and appears in both pickers", { timeout: 90000 }, async t => {
   const { computer, leases } = await bench(t);
@@ -728,23 +730,182 @@ test("first run knows a free model is not an account and a plan's ended sign-in 
   paid.engine.models.push({ providerID: "github-copilot", id: "paid", name: "Paid" });
   paid.engine.integrations.push({ id: "github-copilot", name: "GitHub Copilot", methods: [{ type: "oauth", id: "device", label: "Sign in" }], connections: [{ type: "credential", id: "cred_1", method: "oauth", label: "Work" }] });
   const route = "kuvo/setup/ready";
-  const freeRecord = await free.start().ready();
-  const freeReady = await request(freeRecord, "GET", route);
-  assert.equal(freeReady.status, 200, freeReady.text);
-  assert.equal(freeReady.json.ready, false);
-  assert.equal(freeReady.json.runs, false);
-  assert.deepEqual(freeReady.json.needsYou, []);
-  assert.ok(!freeReady.json.pending.includes("engine"));
-  const paidRecord = await paid.start().ready();
-  const paidReady = await request(paidRecord, "GET", route);
-  assert.equal(paidReady.status, 200, paidReady.text);
-  assert.equal(paidReady.json.runs, true);
-  assert.deepEqual(paidReady.json.needsYou, []);
-  assert.ok(!paidReady.json.pending.includes("engine"));
-  write(path.join(paid.home, "run", "ended-sign-ins.json"), JSON.stringify({ "github-copilot": "cred_1" }));
-  const ended = await request(paidRecord, "GET", route);
-  assert.equal(ended.status, 200, ended.text);
-  assert.equal(ended.json.ready, false);
-  assert.equal(ended.json.runs, true);
-  assert.deepEqual(ended.json.needsYou, ["github-copilot"]);
+  installProviderEngine(free);
+  installProviderEngine(paid);
+  const freeBox = free.start();
+  const paidBox = paid.start();
+  try {
+    const freeRecord = await freeBox.ready();
+    const ready = async (record, runs) => {
+      // The resident reads the provider inventory on demand and the model list only
+      // while OpenCode is running. Accounts opens that inventory before first-run reads it.
+      await until(async () => {
+        const account = await request(record, "GET", "kuvo/accounts/catalog");
+        return account.status === 200 && !account.json.engineDown;
+      }, "Accounts to finish reading its providers");
+      return until(async () => {
+        const reply = await request(record, "GET", route);
+        return reply.status === 200 && !reply.json.pending.includes("engine") && reply.json.runs === runs && reply;
+      }, "First run to finish reading its engine");
+    };
+    const freeReady = await ready(freeRecord, false);
+    assert.equal(freeReady.status, 200, freeReady.text);
+    assert.equal(freeReady.json.ready, false);
+    assert.equal(freeReady.json.runs, false);
+    assert.deepEqual(freeReady.json.needsYou, []);
+    assert.ok(!freeReady.json.pending.includes("engine"));
+    const paidRecord = await paidBox.ready();
+    const paidReady = await ready(paidRecord, true);
+    assert.equal(paidReady.status, 200, paidReady.text);
+    assert.equal(paidReady.json.runs, true);
+    assert.deepEqual(paidReady.json.needsYou, []);
+    assert.ok(!paidReady.json.pending.includes("engine"));
+    write(path.join(paid.home, "run", "ended-sign-ins.json"), JSON.stringify({ "github-copilot": "cred_1" }));
+    const ended = await request(paidRecord, "GET", route);
+    assert.equal(ended.status, 200, ended.text);
+    assert.equal(ended.json.ready, false);
+    assert.equal(ended.json.runs, true);
+    assert.deepEqual(ended.json.needsYou, ["github-copilot"]);
+  } finally {
+    await stopProviderEngine(free, freeBox);
+    await stopProviderEngine(paid, paidBox);
+  }
+});
+
+// The Rust resident discovers providers through OpenCode's own server (not the old engine
+// record). Give it an executable that forwards its HTTP calls and event stream to our fixture.
+function installProviderEngine(here) {
+  if (boxBinary().typescript) return;
+  const pin = JSON.parse(fs.readFileSync(new URL("../../box/src/shared/engine-pin.json", import.meta.url), "utf8"));
+  const program = path.join(here.home, "engine", pin.version, process.platform === "win32" ? "opencode.exe" : "opencode");
+  fs.mkdirSync(path.dirname(program), { recursive: true });
+  if (process.platform === "win32") fs.copyFileSync(process.execPath, program);
+  else fs.symlinkSync(process.execPath, program);
+  write(path.join(here.home, "workspace", "serve"), `
+const http = require("node:http");
+const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
+http.createServer((req, res) => {
+  const upstream = http.request({ hostname: "127.0.0.1", port: ${here.engine.record.port},
+    method: req.method, path: req.url, headers: req.headers }, reply => {
+    res.writeHead(reply.statusCode, reply.headers); reply.pipe(res);
+  });
+  upstream.on("error", () => res.writeHead(502).end());
+  res.on("close", () => upstream.destroy());
+  req.pipe(upstream);
+}).listen(port, "127.0.0.1");
+`);
+}
+
+async function stopProviderEngine(here, box) {
+  const pid = opencodePid(here.home);
+  await box.stop();
+  if (pid) await stopPids([pid]);
+}
+
+test("a plan whose sign-in was refused shows Sign-in ended until a step works again", { timeout: 45000 }, async t => {
+  const { computer } = await bench(t);
+  const here = await computer("ended-plan");
+  const provider = "github-copilot";
+  const model = reference(provider, "paid");
+  const id = "ses_ended";
+  const other = "ses_other";
+  const unrelated = "ses_unrelated";
+  here.engine.providers.push({ id: provider });
+  here.engine.models.push({ ...model, name: "Paid" });
+  here.engine.sessions.push(session(here, id, model), session(here, other, model),
+    session(here, unrelated, reference("other-provider", "unrelated")));
+  const connection = { type: "credential", method: "oauth", id: "cred_first", label: "Work" };
+  here.engine.integrations.push({ id: provider, name: "GitHub Copilot",
+    methods: [{ type: "oauth", id: "device" }], connections: [connection] });
+  installProviderEngine(here);
+  const box = here.start();
+  try {
+    const record = await box.ready();
+    const account = async (route = "kuvo/accounts/catalog") => {
+      const result = await request(record, "GET", route);
+      return (result.json?.engine ?? result.json?.accounts ?? []).find(row => row.id === provider);
+    };
+    await until(async () => (await account())?.state === "signedIn", "the plan to be listed as signed in");
+    await until(() => here.engine.subscribers() > 0, "the computer to follow its provider's events");
+    const failed = () => here.engine.emit({ type: "session.execution.failed", data: {
+      sessionID: id, error: { type: "provider.auth", message: "Request failed with status 401" },
+    } });
+    failed();
+    const ended = await until(async () => {
+      const row = await account();
+      return row?.state === "ended" && row;
+    }, "the refused plan to be listed as Sign-in ended");
+    assert.equal(ended.line, "Sign-in ended");
+    assert.equal(ended.actions.find(a => a.id === "signInAgain")?.label, "Sign In Again");
+    assert.equal((await account("kuvo/sign-in/accounts")).state, "ended");
+    assert.deepEqual((await request(record, "GET", "kuvo/accounts/ended")).json, { providers: [provider] });
+    assert.deepEqual((await request(record, "GET", "kuvo/setup/ready")).json.needsYou, [provider]);
+
+    // A different credential must not inherit the old one's failure.
+    connection.id = "cred_second";
+    assert.equal((await account()).state, "signedIn");
+    assert.deepEqual((await request(record, "GET", "kuvo/accounts/ended")).json, { providers: [] });
+    // Successful steps on another provider do not clear this plan's failure.
+    for (let i = 0; i < 32; i++) {
+      here.engine.emit({ type: "session.step.ended", data: { sessionID: unrelated } });
+    }
+    failed();
+    await until(async () => (await account())?.state === "ended", "the second credential's refusal to be recorded");
+    here.engine.emit({ type: "session.step.ended", data: { sessionID: id } });
+    await until(async () => (await account())?.state === "signedIn", "a successful step to clear the prior refusal");
+    assert.deepEqual((await request(record, "GET", "kuvo/accounts/ended")).json, { providers: [] });
+
+    // The Rust observer also orders a failure and a subsequent success in different
+    // conversations on the same plan. Hold the latter lookup: the failure must already
+    // have been recorded, and it must clear once that lookup completes.
+    if (!boxBinary().typescript) {
+      let accepted = false, release;
+      const gate = new Promise(resolve => { release = resolve; });
+      here.engine.holdSessionRead = { when: session => session === other,
+        accepted: () => { accepted = true; }, release: gate };
+      try {
+        failed();
+        here.engine.emit({ type: "session.step.ended", data: { sessionID: other } });
+        await until(() => accepted, "the successful step to ask for its conversation's model");
+        assert.equal((await account()).state, "ended");
+      } finally { release(); }
+      await until(async () => (await account())?.state === "signedIn", "the later success to clear the earlier failure");
+    }
+  } finally { await stopProviderEngine(here, box); }
+});
+
+test("Disconnect removes only a plan's saved sign-ins and keys", { timeout: 45000 }, async t => {
+  const { computer } = await bench(t);
+  const here = await computer("disconnect-plan");
+  const provider = "github-copilot";
+  const credential = { id: "cred_plan", integrationID: provider, label: "Work", active: true, value: { type: "oauth" } };
+  const other = { id: "cred_other", integrationID: "other", label: "Other", active: true, value: { type: "key" } };
+  here.engine.credentials.push(credential, { ...credential, id: "cred_plan_backup", active: false }, other);
+  here.engine.integrations.push({ id: provider, name: "GitHub Copilot",
+    methods: [{ type: "oauth", id: "device" }], connections: [{ type: "credential", id: credential.id, method: "oauth" }] },
+    { id: "other", metadata: { source: "mcp" } });
+  write(path.join(here.home, "run", "ended-sign-ins.json"), JSON.stringify({ [provider]: credential.id }));
+  installProviderEngine(here);
+  const box = here.start();
+  try {
+    const record = await box.ready();
+    const forget = id => request(record, "POST", `kuvo/accounts/${id}/forget`, {});
+    // Ensure the live engine has been discovered before making the change.
+    await until(async () => (await request(record, "GET", "kuvo/accounts/catalog")).json?.engine?.some(a => a.id === provider),
+      "the plan to be listed before disconnecting");
+    const refused = await forget("other");
+    assert.equal(refused.status, 404, refused.text);
+    // A partly refused Disconnect doesn't erase the failure of the sign-in still there.
+    here.engine.refuseCredentialDeletes = new Set([credential.id]);
+    const partial = await forget(provider);
+    assert.equal(partial.status, 502, partial.text);
+    assert.equal(partial.json.message, "The engine didn't remove a sign-in. Try again.");
+    assert.deepEqual(here.engine.credentials, [credential, other]);
+    assert.deepEqual((await request(record, "GET", "kuvo/accounts/ended")).json, { providers: [provider] });
+    here.engine.refuseCredentialDeletes.clear();
+    const removed = await forget(provider);
+    assert.equal(removed.status, 200, removed.text);
+    assert.deepEqual(here.engine.credentials, [other]);
+    assert.deepEqual((await request(record, "GET", "kuvo/accounts/ended")).json, { providers: [] });
+  } finally { await stopProviderEngine(here, box); }
 });

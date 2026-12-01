@@ -12,6 +12,7 @@ mod context;
 mod conversation;
 mod delivery;
 mod disk;
+mod ended_sign_ins;
 mod external_asks;
 mod launch;
 mod lifetime;
@@ -128,6 +129,7 @@ impl Engine {
         parts::register(routes);
         model_preferences::register(self, routes);
         model_refresh::register(self, routes);
+        ended_sign_ins::register(self, routes);
         models::register(self, list.clone(), routes);
         search::register(self, routes);
         queue::register(self, routes);

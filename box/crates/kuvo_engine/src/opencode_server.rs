@@ -80,6 +80,7 @@ impl Engine {
         // (What it says of its sign-ins and models, its lists read again for; and its work ending,
         // which a Refresh Models waits for.)
         let catalogs = self.catalogs.clone();
+        let sign_ins = crate::ended_sign_ins::watch(self.clone());
         let (refresh, _refreshing) = crate::model_refresh::watch(self.clone());
         let (state, version) = (self.state.clone(), self.version.clone());
         tokio::spawn(async move {
@@ -102,6 +103,7 @@ impl Engine {
                     (false, _) => false,
                 });
                 catalogs.event(&kind, &data);
+                sign_ins.hear(&kind, &data);
                 if crate::model_refresh::work_ended(&kind) {
                     let _ = refresh.try_send(());
                 }
