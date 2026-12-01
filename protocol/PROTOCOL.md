@@ -530,6 +530,22 @@ and restores the saved files if any were changed; it refuses if those Redo files
 are no longer kept. Send all three requests to the owning computer, using its
 ordinary authenticated connection (including through the relay).
 
+For computers advertising `agents.edit-resend`, each user entry returned by the
+conversation transcript has a boolean `canEdit`, recalculated on each read from
+the retained snapshots (also present in delivered user message events). The client sends
+`POST kuvo/agents/api/session/<id>/edit-resend` to the owning computer with
+`{messageID, id, text, files?}` (the original message ID and a new prompt ID,
+using the ordinary prompt's text and attachment format). The owner validates
+the snapshot, stops any running turn, restores the affected files, and cuts
+the original message and everything following it, including waiting messages.
+The accepted reply is `{data:{id}}`: the replacement is durably in the delivery
+line and starts in a fresh native conversation with the retained history.
+No staged revert is shown. Before acceptance, an interrupted edit rolls back
+the cut and file restoration; an already-stopped turn remains stopped. After
+acceptance ordinary prompt delivery and agent failures follow the usual rules. Retry with the same replacement ID
+and payload after a lost response. An expired or missing snapshot is refused,
+not turned into a conversation-only cut.
+
 ### A conversation's asks
 
 The box words every card. A client never makes the first answer of the box's own asks the default.
