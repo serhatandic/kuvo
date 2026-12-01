@@ -64,10 +64,21 @@ if (args[0] === "update") {
 if (args[0] !== "app-server") process.exit(2);
 const startedVersion = fs.existsSync(own("codex-version")) ? fs.readFileSync(own("codex-version"), "utf8").trim() : "0.1.0";
 heard({ argv: args, script: process.argv[1], startedVersion, env: { CODEX_HOME: process.env.CODEX_HOME ?? null, originator: process.env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE ?? null } });
+// Opt-in: a maker whose usage follows the sign-in loaded at app-server startup,
+// even if another CLI replaces auth.json while this process is running.
+let startedAccount;
+try { startedAccount = JSON.parse(fs.readFileSync(nativeAuth, "utf8")).tokens?.account_id; } catch {}
 const read = (file, fallback) => { try { return JSON.parse(fs.readFileSync(path.join(root, file), "utf8")); } catch { return fallback; } };
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\n");
 const waiting = new Map();
 const threads = new Map();
+// Only rewind cases need durable native history and explicit history modes.
+const rewindMode = fs.existsSync(own("codex-rewind-mode")) ? fs.readFileSync(own("codex-rewind-mode"), "utf8") : null;
+const historyFile = thread => own("codex-history-" + thread + ".json");
+const saveHistory = thread => { if (rewindMode) fs.writeFileSync(historyFile(thread), JSON.stringify(threads.get(thread))); };
+const historyMode = rewindMode === "paginated" ? { historyMode: "paginated" } : {};
+const recordedContext = thread => (threads.get(thread) ?? []).map(turn => turn.items.filter(item => item.type === "userMessage").map(item => item.clientId)).flat();
+const recordedOutputs = thread => (threads.get(thread) ?? []).flatMap(turn => turn.items.filter(item => item.type === "commandExecution").map(item => item.aggregatedOutput));
 /** What each thread left running in background terminals, as a script step set it. */
 const terminals = new Map();
 let asked = 0, turns = 0, made = 0, sleeps = 0;
@@ -178,6 +189,10 @@ async function play(threadId, turnId, steps) {
       await new Promise((resolve) => waiting.set(id, resolve));
       continue;
     }
+    if (rewindMode && step[0] === "item/completed" && step[1].item?.type === "commandExecution") {
+      threads.get(threadId)?.find(turn => turn.id === turnId)?.items.push(step[1].item);
+      saveHistory(threadId);
+    }
     send({ method: step[0], params: fill(step[1]) });
   }
   if (running?.turnId !== turnId) return;
@@ -212,7 +227,10 @@ process.stdin.on("data", (chunk) => {
         }
         const own = path.join(home, "codex-limits.json");
         if (fs.existsSync(path.join(home, "codex-limits-refused"))) refuse(-32000, "Fixture maker unavailable");
-        else answer(fs.existsSync(own) ? JSON.parse(fs.readFileSync(own,"utf8")) : read("codex-limits.json", {}));
+        else {
+          const byAccount = read("codex-limits-by-account.json", null);
+          answer(byAccount ? byAccount[startedAccount] ?? {} : fs.existsSync(own) ? JSON.parse(fs.readFileSync(own,"utf8")) : read("codex-limits.json", {}));
+        }
       };
       // Hold the maker answer while the resident processes an outside sign-in.
       if (fs.existsSync(path.join(home, "codex-limits-held")))
@@ -262,10 +280,35 @@ process.stdin.on("data", (chunk) => {
     } else if (method === "thread/start") {
       const thread = "0199a000-0000-7000-8000-" + String(process.pid % 100000).padStart(6, "0") + String(++made).padStart(6, "0");
       threads.set(thread, []);
-      answer({ thread: { id: thread } });
+      saveHistory(thread);
+      answer({ thread: { id: thread, ...historyMode } });
     } else if (method === "thread/resume") {
       if (read("codex-gone.json", []).includes(params.threadId)) refuse(-32600, "no rollout found for thread id " + params.threadId);
-      else { if (!threads.has(params.threadId)) threads.set(params.threadId, []); answer({ thread: { id: params.threadId } }); }
+      else {
+        if (!threads.has(params.threadId)) threads.set(params.threadId, rewindMode ? read("codex-history-" + params.threadId + ".json", []) : []);
+        answer({ thread: { id: params.threadId, ...historyMode } });
+      }
+    } else if (method === "thread/turns/list") {
+      if (rewindMode !== "paginated") refuse(-32601, "Unknown method");
+      else {
+        const kept = threads.get(params.threadId) ?? [];
+        // A page at a time, even when Kuvo requests a larger page.
+        const cursor = Number(params.cursor ?? 0);
+        const sorted = params.sortDirection === "asc" ? kept : [...kept].reverse();
+        answer({ data: sorted.slice(cursor, cursor + 1).map(turn => ({ ...turn, itemsView: "full" })), nextCursor: cursor + 1 < sorted.length ? String(cursor + 1) : null });
+      }
+    } else if (method === "thread/revert" || method === "thread/rollback") {
+      if ((method === "thread/revert" && rewindMode !== "paginated") || (method === "thread/rollback" && rewindMode !== "legacy")) {
+        refuse(-32601, "Unknown method"); continue;
+      }
+      const kept = threads.get(params.threadId) ?? [];
+      const at = method === "thread/revert" ? kept.findIndex(turn => turn.id === params.beforeTurnId) : kept.length - params.numTurns;
+      if (at < 0 || at >= kept.length) { refuse(-32600, "No such turn"); continue; }
+      threads.set(params.threadId, kept.slice(0, at)); saveHistory(params.threadId);
+      heard({ rewound: params.threadId, context: recordedContext(params.threadId) });
+      const result = { thread: { id: params.threadId, ...historyMode } };
+      if (fs.existsSync(own("codex-rewind-hold-ack"))) void wait("codex-rewind-release-ack").then(() => answer(result));
+      else answer(result);
     } else if (method === "turn/start") {
       // A model that refuses before accepting a user message, unlike one that starts and later fails.
       const refusal = read("codex-turn-refusals.json", {})[params.model];
@@ -273,7 +316,9 @@ process.stdin.on("data", (chunk) => {
 
       const turnId = "u" + ++turns + "-" + process.pid;
       const text = params.input?.[0]?.text ?? "";
+      if (rewindMode) heard({ incoming: params.clientUserMessageId, context: recordedContext(params.threadId), outputs: recordedOutputs(params.threadId), threadId: params.threadId, turnId });
       threads.get(params.threadId)?.push({ id: turnId, status: "inProgress", items: [{ type: "userMessage", id: "m" + turnId, clientId: params.clientUserMessageId, content: params.input }] });
+      saveHistory(params.threadId);
       running = { threadId: params.threadId, turnId, input: params.input, client: params.clientUserMessageId };
       quirk(params.threadId).steers = 0;
       const script = read("codex-script.json", {});

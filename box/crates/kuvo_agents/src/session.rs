@@ -654,6 +654,12 @@ pub trait TurnSink: AskSink {
     /// native conversation.
     fn save_state(&self, state: VendorState) -> AdapterCall<'_, ()>;
 
+    /// Save a new native thread together with the fact that it has not seen
+    /// any retained transcript yet. Recovery must never use the old cursor.
+    fn save_fresh_state(&self, state: VendorState) -> AdapterCall<'_, ()> {
+        self.save_state(state)
+    }
+
     /// The prior conversation this agent hasn't seen; a fresh native thread sees none of it yet.
     fn handover<'a>(&'a self, _prompt: &'a str, _fresh: bool) -> AdapterCall<'a, Handover> {
         Box::pin(async { Ok(Handover::default()) })

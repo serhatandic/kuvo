@@ -3,6 +3,7 @@
 // box runs them on its engine; the Rust box on the OpenCode agent (on `opencode serve`). Both must give
 // the app the same: these cases assert only what it reads.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -243,6 +244,38 @@ describe("OpenCode conversations", { skip }, () => {
   const lastUser = asked => asked.messages.filter(message => message.role === "user").at(-1);
   const words = message => typeof message.content === "string" ? message.content
     : (message.content ?? []).map(part => part.text ?? "").join("");
+
+  test("Edit and resend: OpenCode sees only the kept history and the new words", {
+    timeout: 120000, skip: binary.typescript,
+  }, async () => {
+    execFileSync("git", ["-C", work, "init", "-q"], { env: isolatedEnv(root) });
+    const file = path.join(work, "edit-undo.txt");
+    fs.writeFileSync(file, "before\n");
+    const id = await begin();
+    script.push({ text: ["Working on original.", { wait: "edit-undo-finish" }, "Original done."] });
+    await send(id, "Original editable words", "msg_originalEdit");
+    try {
+      await answered(id, "Working on original.");
+      fs.writeFileSync(file, "after\n");
+    } finally { model.open("edit-undo-finish"); }
+    const note = path.join(home, "agents/sessions", id, "agent.json");
+    await until(() => {
+      try { return Array.isArray(JSON.parse(fs.readFileSync(note, "utf8")).snapshots.msg_originalEdit.files); }
+      catch { return false; }
+    }, "OpenCode's snapshot did not finish.", 30000);
+    assert.equal((await messages(id)).find(row => row.id === "msg_originalEdit").canEdit, true);
+    script.push({ text: "Replacement done." });
+    const response = await call("POST", `kuvo/agents/api/session/${id}/edit-resend`, {
+      messageID: "msg_originalEdit", id: "msg_editedOpenCode", text: "Replacement editable words",
+    });
+    assert.equal(response.status, 200, response.text);
+    const rows = await answered(id, "Replacement done.");
+    assert.deepEqual(rows.filter(row => role(row) === "user").map(row => row.id), ["msg_editedOpenCode"]);
+    assert.equal(fs.readFileSync(file, "utf8"), "before\n");
+    const asked = JSON.stringify(lastTurn()?.messages);
+    assert.ok(asked.includes("Replacement editable words"), asked);
+    assert.ok(!asked.includes("Original editable words"), asked);
+  });
 
   test("its question is the app's card; the answer chosen there is what it hears", { timeout: 90000 }, async () => {
     script.push(

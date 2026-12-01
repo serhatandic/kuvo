@@ -1533,6 +1533,16 @@ impl Actor {
             .map(str::to_owned);
         let resume =
             native.is_some() && self.state.get("claudeStarted") == Some(&Value::Bool(true));
+        let resume_at = self
+            .state
+            .get("claudeResumeAt")
+            .map(|at| {
+                at.as_str()
+                    .filter(|id| resume && is_uuid(id))
+                    .map(str::to_owned)
+                    .ok_or_else(|| io::Error::other("Claude Code's saved rewind point is invalid."))
+            })
+            .transpose()?;
         // A new conversation counts its cost from nothing, and has the instructions it's given now.
         if !resume {
             self.state.remove("claudeCost");
@@ -1543,7 +1553,8 @@ impl Actor {
         let sign_in = self.program.sign_in_mark().await;
         let (start, _staged) = tokio::task::spawn_blocking(move || {
             turn_launch(
-                program, session, directory, provider, native, resume, compact_at, plan, subagents,
+                program, session, directory, provider, native, resume, resume_at, compact_at, plan,
+                subagents,
             )
         })
         .await??;
@@ -2120,9 +2131,27 @@ impl Actor {
             Delivery::Live
         };
         let prior_state = self.state.clone();
+        let fork_init = !message["parent_tool_use_id"].is_string()
+            && message["type"] == "system"
+            && message["subtype"] == "init"
+            && self.state.contains_key("claudeResumeAt");
+        if fork_init
+            && (!message["session_id"].as_str().is_some_and(is_uuid)
+                || self.state.get("claudeSession") == message.get("session_id"))
+        {
+            return Err(io::Error::other(
+                "Claude Code did not open the requested fork.",
+            ));
+        }
         let events =
             turn.projection
                 .frame(message, &turn.model, &mut self.state, &mut self.noticed);
+        // A fork leaves the old transcript alone. Keep the cut in durable state until the
+        // new session announces itself: if startup is interrupted, retry from the same old
+        // transcript, or recover its init frame from the holder journal.
+        if fork_init {
+            self.state.remove("claudeResumeAt");
+        }
         self.passed.extend(turn.projection.take_passed());
         for id in turn.projection.take_backgrounded() {
             mark_child_background(&mut self.children, &mut self.child_tasks, &id);
@@ -2615,6 +2644,63 @@ fn transcript_has(config: &Path, native: &str, message: &str) -> io::Result<bool
     Ok(false)
 }
 
+/// The SDK's `resume_session_at` is inclusive: select the native transcript message immediately
+/// preceding the cut prompt (its parent), not the prompt itself. The prompt UUID is the one we
+/// assigned when writing it. Missing, ambiguous or first-message cuts have no safe native point.
+pub(super) fn rewind_at(
+    config: &Path,
+    session: &str,
+    state: &VendorState,
+    cut: &str,
+) -> Option<String> {
+    if state.get("claudeStarted") != Some(&Value::Bool(true)) {
+        return None;
+    }
+    let native = state
+        .get("claudeSession")?
+        .as_str()
+        .filter(|id| is_uuid(id))?;
+    let prompt = prompt_id(session, cut.into());
+    let mut found = None;
+    for project in fs::read_dir(config.join("projects")).ok()? {
+        let project = project.ok()?.path();
+        if !project
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_dir())
+        {
+            continue;
+        }
+        let file = project.join(format!("{native}.jsonl"));
+        let Ok(metadata) = file.symlink_metadata() else {
+            continue;
+        };
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            continue;
+        }
+        let mut preceding = HashSet::new();
+        for line in BufReader::new(fs::File::open(file).ok()?).lines() {
+            let row: Value = serde_json::from_str(&line.ok()?).ok()?;
+            if row["isSidechain"] == true || row["parent_tool_use_id"].is_string() {
+                continue;
+            }
+            let Some(id) = row["uuid"].as_str().filter(|id| is_uuid(id)) else {
+                continue;
+            };
+            if id == prompt && row["type"] == "user" {
+                let parent = row["parentUuid"].as_str()?;
+                if found.is_some() || !preceding.contains(parent) {
+                    return None;
+                }
+                found = Some(parent.to_owned());
+            }
+            if matches!(row["type"].as_str(), Some("user" | "assistant" | "system")) {
+                preceding.insert(id.to_owned());
+            }
+        }
+    }
+    found
+}
+
 fn turn_note(note: Option<&TurnNote>) -> io::Result<Metadata> {
     let turns: BTreeMap<_, _> = note.map(|note| ("main", note)).into_iter().collect();
     Ok(Metadata::from_iter([(
@@ -2631,6 +2717,7 @@ fn turn_launch(
     provider: String,
     native: String,
     resume: bool,
+    resume_at: Option<String>,
     compact_at: Option<u64>,
     plan: bool,
     subagents: crate::custom_subagents::ClaudeSettings,
@@ -2670,6 +2757,12 @@ fn turn_launch(
         .into_iter()
         .map(PathBuf::from),
     );
+    // Claude Agent SDK's resume_session_at / fork_session options use these CLI flags.
+    // Fork, so repeating an interrupted startup never mutates the original history.
+    if resume && let Some(at) = resume_at {
+        command.push(format!("--resume-session-at={at}").into());
+        command.push("--fork-session".into());
+    }
     env.retain(|name, _| {
         !name.eq_ignore_ascii_case("NODE_OPTIONS")
             && !name.eq_ignore_ascii_case("CLAUDE_CODE_SUBAGENT_MODEL")

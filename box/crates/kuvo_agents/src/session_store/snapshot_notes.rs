@@ -24,6 +24,15 @@ pub(crate) struct Note {
     failed: bool,
 }
 
+// Once committing Undo has published the native cut plan, Redo must not
+// restore files in the middle of that forward-only recovery.
+fn committing_revert(header: &Map<String, Value>, agent: &Map<String, Value>) -> bool {
+    header
+        .get("revert")
+        .and_then(|value| value["messageID"].as_str())
+        .is_some_and(|cut| agent.get("revertCommit").and_then(Value::as_str) == Some(cut))
+}
+
 const UNDO_WARNING: &str = "Files from before this message are no longer kept (Undo keeps 7 days). You can still take the conversation back to here; your files stay as they are now.";
 const INCOMPLETE_WARNING: &str = "Kuvo couldn't keep what the files were around one of these messages. You can still take the conversation back to here; your files stay as they are now.";
 
@@ -84,7 +93,7 @@ impl TurnSnapshots {
 }
 
 impl SessionStore {
-    async fn snapshot_agent(&self, id: &str) -> io::Result<Map<String, Value>> {
+    pub(super) async fn snapshot_agent(&self, id: &str) -> io::Result<Map<String, Value>> {
         let folder = self.folder(id).ok_or(ErrorKind::NotFound)?;
         tokio::task::spawn_blocking(move || read_agent(&folder)).await?
     }
@@ -248,7 +257,11 @@ impl SessionStore {
 
     /// All rows starting at the requested user message, in their saved order.
     /// The SQLite path reads only the IDs; no tool outputs or pictures.
-    async fn after_user(&self, id: &str, message: &str) -> io::Result<(Vec<String>, Option<u64>)> {
+    async fn after_user(
+        &self,
+        id: &str,
+        message: &str,
+    ) -> io::Result<(Vec<String>, Option<u64>, Vec<String>)> {
         let folder = self.folder(id).ok_or(ErrorKind::NotFound)?;
         let message = message.to_owned();
         tokio::task::spawn_blocking(move || {
@@ -259,17 +272,131 @@ impl SessionStore {
                 let body: String = db.query_row("SELECT body FROM message WHERE id=?1", [&message], |row| row.get(0)).map_err(|_| missing())?;
                 let row: Value = serde_json::from_str(&body)?;
                 if row["type"] != "user" { return Err(missing()); }
-                let mut stmt = db.prepare("SELECT id FROM message WHERE position >= (SELECT position FROM message WHERE id=?1) ORDER BY position").map_err(io::Error::other)?;
-                let ids = stmt.query_map([message], |row| row.get(0)).map_err(io::Error::other)?.collect::<Result<Vec<String>, _>>().map_err(io::Error::other)?;
-                Ok((ids, row["time"]["created"].as_u64()))
+                let mut stmt = db.prepare("SELECT id, json_extract(body, '$.type') FROM message WHERE position >= (SELECT position FROM message WHERE id=?1) ORDER BY position").map_err(io::Error::other)?;
+                let ids = stmt.query_map([message], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))).map_err(io::Error::other)?.collect::<Result<Vec<_>, _>>().map_err(io::Error::other)?;
+                let users = ids.iter().filter(|(_, kind)| kind.as_deref() == Some("user")).map(|(id, _)| id.clone()).collect();
+                Ok((ids.into_iter().map(|(id, _)| id).collect(), row["time"]["created"].as_u64(), users))
             } else {
                 let bytes = files::read(&folder.join("messages.json"))?.ok_or_else(missing)?;
                 let rows: Vec<Value> = serde_json::from_slice(&bytes)?;
                 let start = rows.iter().position(|row| row["id"] == message && row["type"] == "user").ok_or_else(missing)?;
                 let at = rows[start]["time"]["created"].as_u64();
-                Ok((rows.into_iter().skip(start).filter_map(|row| row["id"].as_str().map(str::to_owned)).collect(), at))
+                let users = rows.iter().skip(start).filter(|row| row["type"] == "user").filter_map(|row| row["id"].as_str().map(str::to_owned)).collect();
+                Ok((rows.into_iter().skip(start).filter_map(|row| row["id"].as_str().map(str::to_owned)).collect(), at, users))
             }
         }).await?
+    }
+
+    /// Eligibility uses the same snapshot marks as the edit itself. Open marks
+    /// are allowed before Stop; the interrupted turn must finalize them first.
+    async fn edit_candidates(
+        &self,
+        id: &str,
+        earliest: &str,
+        allow_open: bool,
+    ) -> io::Result<Option<(PathBuf, BTreeMap<String, String>)>> {
+        self.prepare(id).await;
+        let Some(header) = self.read(id).await? else {
+            return Ok(None);
+        };
+        let Some(directory) = header.directory().map(PathBuf::from) else {
+            return Ok(None);
+        };
+        if self.edit_pending(id)
+            || header.parent().is_some()
+            || header
+                .into_fields()
+                .get("revert")
+                .is_some_and(|v| !v.is_null())
+        {
+            return Ok(None);
+        }
+        let (after, earliest_at, users) = self.after_user(id, earliest).await?;
+        let users: BTreeSet<_> = users.into_iter().collect();
+        let notes = notes(&self.snapshot_agent(id).await?);
+        let cutoff = crate::snapshots::cutoff(crate::turn_projection::now());
+        let mut candidates = BTreeMap::new();
+        // Walk once from the newest row: a missing or unfinished mark makes
+        // every earlier cut incomplete.
+        for row in after.into_iter().rev() {
+            let note = notes.get(&row);
+            let user = users.contains(&row);
+            if note.is_some_and(|note| {
+                note.failed || note.before.is_none() || (!allow_open && note.files.is_none())
+            }) || user && note.is_none()
+            {
+                break;
+            }
+            if user
+                && let Some(note) = note
+                && note.at.is_none_or(|at| at >= cutoff)
+                && (row != earliest || earliest_at.is_none_or(|at| at >= cutoff))
+                && let Some(tree) = &note.before
+            {
+                candidates.insert(row, tree.clone());
+            }
+        }
+        Ok(Some((directory, candidates)))
+    }
+
+    pub(crate) async fn edit_available(
+        &self,
+        id: &str,
+        message: &str,
+        allow_open: bool,
+    ) -> io::Result<bool> {
+        let Some((directory, candidates)) = self.edit_candidates(id, message, allow_open).await?
+        else {
+            return Ok(false);
+        };
+        let Some(tree) = candidates.get(message) else {
+            return Ok(false);
+        };
+        self.snapshots.available(&directory, tree).await
+    }
+
+    /// Derived on every transcript read, so expiration doesn't require rewriting rows.
+    /// All rows on the page share the suffix scan and one Git tree-availability check.
+    pub async fn mark_editable(&self, id: &str, rows: &mut [Value], order: super::MessageOrder) {
+        for row in rows.iter_mut().filter(|row| row["type"] == "user") {
+            row["canEdit"] = json!(false);
+        }
+        let earliest = match order {
+            super::MessageOrder::OldestFirst => rows.iter().find(|row| row["type"] == "user"),
+            super::MessageOrder::NewestFirst => rows.iter().rev().find(|row| row["type"] == "user"),
+        }
+        .and_then(|row| row["id"].as_str());
+        let Some(earliest) = earliest else {
+            return;
+        };
+        let Ok(Some((directory, candidates))) = self.edit_candidates(id, earliest, true).await
+        else {
+            return;
+        };
+        let trees: BTreeSet<String> = rows
+            .iter()
+            .filter_map(|row| {
+                row["id"]
+                    .as_str()
+                    .and_then(|id| candidates.get(id))
+                    .cloned()
+            })
+            .collect();
+        let Ok(available) = self.snapshots.available_trees(&directory, &trees).await else {
+            return;
+        };
+        let cutoff = crate::snapshots::cutoff(crate::turn_projection::now());
+        for row in rows.iter_mut().filter(|row| row["type"] == "user") {
+            row["canEdit"] = json!(
+                row["time"]["created"]
+                    .as_u64()
+                    .is_none_or(|at| at >= cutoff)
+                    && row["id"]
+                        .as_str()
+                        .and_then(|id| candidates.get(id))
+                        .is_some_and(|tree| available.contains(tree))
+            );
+        }
     }
 
     /// Read-only preflight for a single user message. Stage repeats this check
@@ -278,7 +405,7 @@ impl SessionStore {
         self.prepare(id).await;
         let header = self.read(id).await?.ok_or(ErrorKind::NotFound)?;
         let directory = PathBuf::from(header.directory().ok_or(ErrorKind::NotFound)?);
-        let (after, at) = self.after_user(id, message).await?;
+        let (after, at, _) = self.after_user(id, message).await?;
         let agent = self.snapshot_agent(id).await?;
         let notes = notes(&agent);
         let mut answer = self.undo_availability(&directory, message, &after, at, &notes).await?;
@@ -336,8 +463,14 @@ impl SessionStore {
         let header = self.read(id).await?.ok_or(ErrorKind::NotFound)?;
         let directory = PathBuf::from(header.directory().ok_or(ErrorKind::NotFound)?);
         let header = header.into_fields();
-        let (after, message_at) = self.after_user(id, message).await?;
+        let (after, message_at, _) = self.after_user(id, message).await?;
         let agent = self.snapshot_agent(id).await?;
+        if committing_revert(&header, &agent) {
+            return Err(io::Error::new(
+                ErrorKind::WouldBlock,
+                "Undo is being committed.",
+            ));
+        }
         let notes = notes(&agent);
         let _pin = self.snapshots.pin(&directory).await?;
         let availability = self
@@ -435,6 +568,12 @@ impl SessionStore {
         }
         let _pin = self.snapshots.pin(&directory).await?;
         let agent = self.snapshot_agent(id).await?;
+        if committing_revert(&header, &agent) {
+            return Err(io::Error::new(
+                ErrorKind::WouldBlock,
+                "Undo is being committed.",
+            ));
+        }
         if let Some(tree) = agent.get("revertNow").and_then(Value::as_str) {
             let files: Vec<String> = agent
                 .get("revertFiles")
@@ -473,9 +612,31 @@ impl SessionStore {
         .await
     }
 
-    /// A new message after Undo takes the cut transcript and all native slots
-    /// away: the next native conversation sees only the surviving history.
-    pub(crate) async fn commit_revert(&self, id: &str) -> io::Result<Option<String>> {
+    pub(crate) async fn recover_revert(
+        &self,
+        id: &str,
+        roster: std::sync::Arc<crate::roster::Roster>,
+    ) -> io::Result<()> {
+        let agent = self.snapshot_agent(id).await?;
+        if agent.contains_key("revertCommit") {
+            let header = self
+                .read(id)
+                .await?
+                .ok_or(ErrorKind::NotFound)?
+                .into_fields();
+            if committing_revert(&header, &agent) {
+                self.commit_revert(id, roster).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Commit the cut and durably prepare native rewind before the next prompt.
+    pub(crate) async fn commit_revert(
+        &self,
+        id: &str,
+        roster: std::sync::Arc<crate::roster::Roster>,
+    ) -> io::Result<Option<String>> {
         let header = self
             .read(id)
             .await?
@@ -489,29 +650,63 @@ impl SessionStore {
             return Ok(None);
         };
         let cut_row = cut.clone();
+        let session = id.to_owned();
         self.mutate_existing(id, move |folder| {
             let db = folder.join(TRANSCRIPT);
-            if !db.exists() { write_messages(folder, vec![])?; }
+            if !db.exists() {
+                write_messages(folder, vec![])?;
+            }
             let mut db = open_transcript(&db)?;
+            db.pragma_update(None, "synchronous", "FULL")
+                .map_err(io::Error::other)?;
             let tx = db.transaction().map_err(io::Error::other)?;
-            let mut stmt = tx.prepare("SELECT id FROM message WHERE position >= (SELECT position FROM message WHERE id=?1)").map_err(io::Error::other)?;
-            let removed = stmt.query_map([&cut_row], |row| row.get::<_, String>(0)).map_err(io::Error::other)?.collect::<Result<BTreeSet<_>, _>>().map_err(io::Error::other)?;
-            drop(stmt);
-            tx.execute("DELETE FROM message WHERE position >= (SELECT position FROM message WHERE id=?1)", [&cut_row]).map_err(io::Error::other)?;
-            tx.commit().map_err(io::Error::other)?;
             let mut agent = read_agent(folder)?;
-            let mut notes = notes(&agent);
-            notes.retain(|id, _| !removed.contains(id));
-            agent.insert("snapshots".into(), json!(notes));
-            agent.insert("threads".into(), json!({}));
-            for key in ["revertNow", "revertAt", "revertFiles"] { agent.remove(key); }
-            for key in super::LEGACY { agent.remove(key); }
-            files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)
-        }).await?;
+            if agent.get("revertCommit").and_then(Value::as_str) != Some(&cut_row) {
+                let rows = super::cut_rows(&tx, &cut_row)?;
+                if rows.removed.is_empty() {
+                    return Err(ErrorKind::NotFound.into());
+                }
+                let header = super::read_header(folder, &session)?.ok_or(ErrorKind::NotFound)?;
+                super::cut_threads(folder, &header, &mut agent, &rows, Some(&roster))?;
+                let removed = rows
+                    .removed
+                    .iter()
+                    .filter_map(|row| row["id"].as_str())
+                    .collect::<BTreeSet<_>>();
+                let mut notes = notes(&agent);
+                notes.retain(|id, _| !removed.contains(id.as_str()));
+                agent.insert("snapshots".into(), json!(notes));
+                for key in ["revertNow", "revertAt", "revertFiles"] {
+                    agent.remove(key);
+                }
+                // The durable plan is the forward recovery record. If the
+                // process stops before the SQLite commit or header write,
+                // finish the same cut without planning a second rewind.
+                agent.insert("revertCommit".into(), json!(cut_row));
+                files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
+            }
+            tx.execute(
+                "DELETE FROM message WHERE position >= (SELECT position FROM message WHERE id=?1)",
+                [&cut_row],
+            )
+            .map_err(io::Error::other)?;
+            tx.commit().map_err(io::Error::other)
+        })
+        .await?;
         self.change_header(id, |header| {
             header.remove("revert");
         })
         .await?;
+        // The header is the completion point. A crash before removing this
+        // marker is harmless; recovery only acts on a matching staged Undo.
+        if let Err(error) = self
+            .snapshot_edit(id, |agent| {
+                agent.remove("revertCommit");
+            })
+            .await
+        {
+            eprintln!("Kuvo could not clear the completed Undo record for {id}: {error}");
+        }
         Ok(Some(cut))
     }
 }

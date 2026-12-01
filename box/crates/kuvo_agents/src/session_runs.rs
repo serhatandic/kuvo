@@ -105,6 +105,12 @@ enum Command {
         message: Option<String>,
         reply: Reply<Value>,
     },
+    EditResend {
+        session: String,
+        message: String,
+        input: Box<Input>,
+        reply: Reply<Value>,
+    },
     /// A message handed to a turn: what its agent said.
     Steered(Box<line::Steered>),
     ChildInputFinished {
@@ -191,6 +197,7 @@ struct Conversation {
     relays: BTreeMap<String, line::Relay>,
     retired: bool,
     waiting_files: Vec<Command>,
+    editing: bool,
     checking: bool,
     /// A next-step delivery may be waiting; idle step notifications do not read disk.
     step_waiting: bool,
@@ -755,6 +762,22 @@ impl SessionRuns {
         staged
     }
 
+    /// Replace a delivered user message, using the ordinary durable delivery line.
+    pub async fn edit_resend(
+        &self,
+        session: String,
+        message: String,
+        input: Input,
+    ) -> io::Result<Value> {
+        self.call(|reply| Command::EditResend {
+            session,
+            message,
+            input: Box::new(input),
+            reply,
+        })
+        .await
+    }
+
     pub async fn clear_revert(&self, session: String) -> io::Result<()> {
         self.call(|reply| Command::Revert {
             session,
@@ -861,7 +884,16 @@ struct Service {
 }
 
 type Prepared = (String, io::Result<Live>, Option<Reply<RunningTurn>>);
-type KeptFiles = (String, bool, io::Result<Value>, Reply<Value>);
+enum FileOperation {
+    Staged,
+    Cleared,
+    Edited {
+        message: String,
+        input: Box<Input>,
+        directory: PathBuf,
+    },
+}
+type KeptFiles = (String, FileOperation, io::Result<Value>, Reply<Value>);
 
 /// The actor's state: every conversation it knows of now, and the tasks it
 /// waits on.
@@ -915,6 +947,25 @@ impl Service {
                 }
             }
         }
+        // Repair transactions before any saved line can send its next message.
+        if let Ok(headers) = self.store.headers().await {
+            for header in headers {
+                if let Err(error) = async {
+                    self.store.recover_edit(header.id()).await?;
+                    self.store
+                        .recover_revert(header.id(), self.agents.roster())
+                        .await
+                }
+                .await
+                {
+                    eprintln!(
+                        "Kuvo could not recover an interrupted edit in {}: {error}",
+                        header.id()
+                    );
+                    state.conversation(header.id()).retired = true;
+                }
+            }
+        }
         let resumed = self.take_up(&mut state, update).await;
         self.wake_saved(&mut state, &resumed).await;
         loop {
@@ -940,8 +991,8 @@ impl Service {
                     }
                 }
                 files = state.files.join_next(), if !state.files.is_empty() => {
-                    if let Some(Ok((session, staged, result, reply))) = files {
-                        self.files_ended(&mut state, session, staged, result, reply).await;
+                    if let Some(Ok((session, operation, result, reply))) = files {
+                        self.files_ended(&mut state, session, operation, result, reply).await;
                     }
                 }
                 ended = state.turns.join_next(), if !state.turns.is_empty() => {
@@ -990,7 +1041,13 @@ impl Service {
                 self.spawn_start(state, session, input, policy, note, shown, reply);
             }
             Command::Retire { session, reply } => {
-                if matches!(state.conversation(&session).doing, Doing::Files) {
+                if matches!(state.conversation(&session).doing, Doing::Files)
+                    || state
+                        .conversation(&session)
+                        .waiting_files
+                        .iter()
+                        .any(|command| matches!(command, Command::EditResend { .. }))
+                {
                     state
                         .conversation(&session)
                         .waiting_files
@@ -1040,7 +1097,11 @@ impl Service {
                     conversation.doing = Doing::Files;
                     let store = self.store.clone();
                     state.files.spawn(async move {
-                        let staged = message.is_some();
+                        let operation = if message.is_some() {
+                            FileOperation::Staged
+                        } else {
+                            FileOperation::Cleared
+                        };
                         let result = if let Some(message) = message {
                             store.stage_revert(&session, &message).await
                         } else {
@@ -1049,9 +1110,188 @@ impl Service {
                                 .await
                                 .map(|_| serde_json::json!({}))
                         };
-                        (session, staged, result, reply)
+                        (session, operation, result, reply)
                     });
                 }
+            }
+            Command::EditResend {
+                session,
+                message,
+                input,
+                reply,
+            } => {
+                let closing = state.closing;
+                let conversation = state.conversation(&session);
+                if closing || conversation.retired {
+                    let _ = reply.send(Err(ErrorKind::NotFound.into()));
+                    return;
+                }
+                if conversation.editing
+                    || conversation
+                        .waiting_files
+                        .iter()
+                        .any(|command| matches!(command, Command::EditResend { .. }))
+                {
+                    let _ = reply.send(Err(io::Error::new(
+                        ErrorKind::AlreadyExists,
+                        "An edit is already under way.",
+                    )));
+                    return;
+                }
+                let preflight = async {
+                    if self.store.edit_receipt(&session, &message, &input).await? {
+                        return Ok(None);
+                    }
+                    if self.store.has_message(&session, &input.id).await?
+                        || self
+                            .store
+                            .line(&session)
+                            .await?
+                            .is_some_and(|line| line.iter().any(|item| item.id == input.id))
+                        || input.id == message
+                    {
+                        return Err(io::Error::new(
+                            ErrorKind::InvalidInput,
+                            "Give the replacement a new message ID.",
+                        ));
+                    }
+                    if !self.store.edit_available(&session, &message, true).await? {
+                        return Err(io::Error::new(
+                            ErrorKind::InvalidInput,
+                            "The files from before that message are no longer available.",
+                        ));
+                    }
+                    let header = self
+                        .store
+                        .read(&session)
+                        .await?
+                        .ok_or(ErrorKind::NotFound)?;
+                    let directory = PathBuf::from(header.directory().ok_or(ErrorKind::NotFound)?);
+                    let (turn, _) = crate::turn_setup::turn_setup(
+                        &self.settings.home,
+                        directory.clone(),
+                        &header.into_fields(),
+                        &input.id,
+                        TurnKind::Prompt(input.prompt()),
+                    )?;
+                    if turn.model.provider == "auto" {
+                        if !crate::custom_auto::Store::new(&self.settings.home)
+                            .has_models(&turn.model.id)
+                            .await?
+                        {
+                            return Err(io::Error::new(
+                                ErrorKind::InvalidInput,
+                                crate::custom_auto::EMPTY,
+                            ));
+                        }
+                    } else {
+                        let provider =
+                            Provider::of_model(&turn.model.provider).ok_or(ErrorKind::NotFound)?;
+                        if self.agents.roster().find(&provider).is_none()
+                            || self.signed_out(&turn.model.provider).await.is_some()
+                        {
+                            return Err(io::Error::new(
+                                ErrorKind::PermissionDenied,
+                                "The selected agent is not available.",
+                            ));
+                        }
+                    }
+                    Ok(Some(directory))
+                }
+                .await;
+                let directory = match preflight {
+                    Ok(Some(directory)) => directory,
+                    Ok(None) => {
+                        let _ = reply.send(Ok(serde_json::json!({"id":input.id})));
+                        return;
+                    }
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                        return;
+                    }
+                };
+                let conversation = state.conversation(&session);
+                if conversation.checking
+                    || !conversation.handing.is_empty()
+                    || !conversation.child_inputs.is_empty()
+                    || self
+                        .store
+                        .line(&session)
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_some_and(|line| line.iter().any(|item| item.steer_receipt.is_some()))
+                {
+                    let _ = reply.send(Err(io::Error::new(
+                        ErrorKind::WouldBlock,
+                        "Wait for the messages being delivered to settle.",
+                    )));
+                    return;
+                }
+                if !matches!(state.conversation(&session).doing, Doing::Idle) {
+                    state
+                        .conversation(&session)
+                        .waiting_files
+                        .push(Command::EditResend {
+                            session: session.clone(),
+                            message,
+                            input,
+                            reply,
+                        });
+                    if let line::Stopping::Turn(turn) = self.interrupt(state, &session, false).await
+                    {
+                        tokio::spawn(async move {
+                            let _ = turn.interrupt().await;
+                        });
+                    }
+                    return;
+                }
+                let conversation = state.conversation(&session);
+                conversation.doing = Doing::Files;
+                conversation.editing = true;
+                let service = self.clone();
+                state.files.spawn(async move {
+                    let result = async {
+                        if service.store.background().keeps_working(&session) {
+                            return Err(io::Error::new(
+                                ErrorKind::WouldBlock,
+                                "Stop the agent's background work first.",
+                            ));
+                        }
+                        for entry in service.agents.roster().all() {
+                            if entry.agent.keeps_working(&session).await? {
+                                return Err(io::Error::new(
+                                    ErrorKind::WouldBlock,
+                                    "Stop the agent's background work first.",
+                                ));
+                            }
+                        }
+                        for entry in service.agents.roster().all() {
+                            entry.agent.close_thread(&session).await?;
+                        }
+                        service
+                            .store
+                            .edit_resend(
+                                &session,
+                                &message,
+                                (*input).clone(),
+                                Some(service.agents.roster()),
+                            )
+                            .await?;
+                        Ok(serde_json::json!({"id":input.id}))
+                    }
+                    .await;
+                    (
+                        session,
+                        FileOperation::Edited {
+                            message,
+                            input,
+                            directory,
+                        },
+                        result,
+                        reply,
+                    )
+                });
             }
             Command::Line(request) => self.line_request(state, request).await,
             Command::Steered(steered) => self.steered(state, *steered).await,
@@ -1196,6 +1436,9 @@ impl Service {
                 let conversation = state.conversation(&session);
                 if !conversation.retired {
                     self.settle_relays(state, &session, None).await;
+                    for command in std::mem::take(&mut state.conversation(&session).waiting_files) {
+                        Box::pin(self.handle(state, command)).await;
+                    }
                     self.advance(state, &session, None).await;
                     self.emit_idle(state, &session);
                 }
@@ -1210,33 +1453,63 @@ impl Service {
         &self,
         state: &mut State,
         session: String,
-        staged: bool,
+        operation: FileOperation,
         result: io::Result<Value>,
         reply: Reply<Value>,
     ) {
         let conversation = state.conversation(&session);
         conversation.doing = Doing::Idle;
+        conversation.editing = false;
         let waiting = std::mem::take(&mut conversation.waiting_files);
-        if let Ok(value) = &result {
-            let directory = self
-                .store
-                .read(&session)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|header| header.directory().map(str::to_owned));
-            let (kind, data) = if staged {
-                (
-                    "session.revert.staged",
-                    serde_json::json!({"sessionID":session,"revert":value}),
-                )
-            } else {
-                (
-                    "session.revert.cleared",
-                    serde_json::json!({"sessionID":session}),
-                )
-            };
-            self.agents.feed().emit_from(kind, data, directory);
+        match operation {
+            FileOperation::Edited {
+                message,
+                input,
+                directory,
+            } => {
+                if result.is_ok() {
+                    let conversation = state.conversation(&session);
+                    conversation.continue_after_exit = false;
+                    conversation.own = None;
+                    conversation.auto_resume = None;
+                    self.agents.feed().emit_from(
+                        "session.revert.committed",
+                        serde_json::json!({"sessionID":session,"to":message}),
+                        Some(directory.to_string_lossy().into_owned()),
+                    );
+                    let _ = self.events.send(InboxEvent::Enqueued {
+                        session: session.clone(),
+                        input,
+                    });
+                    self.wake(state, &session).await;
+                } else if self.store.edit_pending(&session) {
+                    // A failed rollback isn't safe to continue from.
+                    state.conversation(&session).retired = true;
+                }
+            }
+            operation => {
+                if let Ok(value) = &result {
+                    let directory = self
+                        .store
+                        .read(&session)
+                        .await
+                        .ok()
+                        .flatten()
+                        .and_then(|header| header.directory().map(str::to_owned));
+                    let (kind, data) = if matches!(operation, FileOperation::Staged) {
+                        (
+                            "session.revert.staged",
+                            serde_json::json!({"sessionID":session,"revert":value}),
+                        )
+                    } else {
+                        (
+                            "session.revert.cleared",
+                            serde_json::json!({"sessionID":session}),
+                        )
+                    };
+                    self.agents.feed().emit_from(kind, data, directory);
+                }
+            }
         }
         let _ = reply.send(result);
         for command in waiting {
@@ -1504,13 +1777,12 @@ impl Service {
                 .get("revert")
                 .is_some_and(|value| !value.is_null())
         {
-            // Native histories don't support removing an arbitrary suffix.
-            // Close the native threads before starting a fresh one from the kept rows.
+            // Close the old holders before durably preparing native rewind.
             let roster = self.agents.roster();
             for entry in roster.all() {
                 entry.agent.close_thread(session).await?;
             }
-            if let Some(cut) = self.store.commit_revert(session).await? {
+            if let Some(cut) = self.store.commit_revert(session, roster).await? {
                 self.agents.feed().emit_from(
                     "session.revert.committed",
                     serde_json::json!({"sessionID":session,"to":cut}),
@@ -1671,7 +1943,7 @@ impl Service {
                         // (One its agent began is in no line to leave as its start fails: it's
                         // in its conversation now, and said so.)
                         if recorded.is_ok() && matches!(input.kind, TurnKind::AgentStarted) {
-                            self.delivered(session, &input.id, row);
+                            self.delivered(session, &input.id, row).await;
                         }
                     }
                     return Err(error);
@@ -1694,13 +1966,13 @@ impl Service {
         // The user row now durably confirms the handoff. Until that write,
         // the selected input remains in the saved line. The agent hasn't
         // received the prompt, so the repository capture is still before it.
-        // It's delivered now, and said so: out of the line (one its agent began has none), before
-        // anything after it can fail.
+        // Settle the before mark before telling the user row's editability.
+        let snapshots = self.capture_snapshot(session, input, &directory).await;
         match input.kind {
             TurnKind::Prompt(_) | TurnKind::Compact => {
                 self.leave_line(session, &input.id, row, None).await?;
             }
-            TurnKind::AgentStarted => self.delivered(session, &input.id, row),
+            TurnKind::AgentStarted => self.delivered(session, &input.id, row).await,
             _ => {}
         }
         if auto.is_some() {
@@ -1713,7 +1985,6 @@ impl Service {
         for notice in notices {
             writer.notice(notice).await?;
         }
-        let snapshots = self.capture_snapshot(session, input, &directory).await;
         let writer = writer.with_snapshots(snapshots.clone());
         let id = input.id.clone();
         let compacting = matches!(input.kind, TurnKind::Compact);

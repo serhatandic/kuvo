@@ -437,12 +437,23 @@ impl SessionStore {
                     .or_insert_with(|| Value::Object(Map::new()))
                     .as_object_mut()
                     .ok_or_else(unreadable)?;
-                metadata
+                let kuvo = metadata
                     .entry("kuvo")
                     .or_insert_with(|| Value::Object(Map::new()))
                     .as_object_mut()
-                    .ok_or_else(unreadable)?
-                    .insert(key, mark);
+                    .ok_or_else(unreadable)?;
+                if key == "startedSessions" {
+                    let starts = kuvo
+                        .entry(key)
+                        .or_insert_with(|| Value::Object(Map::new()))
+                        .as_object_mut()
+                        .ok_or_else(unreadable)?;
+                    if let Value::Object(mark) = mark {
+                        starts.extend(mark);
+                    }
+                } else {
+                    kuvo.insert(key, mark);
+                }
                 super::write_messages(folder, vec![body])?;
                 Ok(Some(
                     read_header(folder, &session)?

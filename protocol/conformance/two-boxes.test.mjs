@@ -534,7 +534,7 @@ test("a Claude Code turn on another computer reads its words as its reply and it
   for (const part of parts("reasoning")) assert.ok(part.time?.completed, JSON.stringify(part));
 });
 
-test("Undo from Studio restores the files and conversation on its owning computer Lab", {
+for (const edit of [false, true]) test((edit ? "Edit and resend" : "Undo") + " from Studio restores the files and conversation on its owning computer Lab", {
   timeout: 150000, skip: boxBinary().typescript || !hasWire(),
 }, async t => {
   const binary = boxBinary();
@@ -589,23 +589,32 @@ test("Undo from Studio restores the files and conversation on its owning compute
   const status = await ask("GET", "/revert/status/msg_farSecond");
   assert.equal(status.status, 200, JSON.stringify(status));
   assert.deepEqual(status.json.data, { canRestoreFiles: true, canRestoreConversation: true, paths: ["a.txt"] });
-  const undo = await ask("POST", "/revert/stage", { messageID: "msg_farSecond" });
-  assert.equal(undo.status, 200, JSON.stringify(undo));
-  assert.equal(undo.json.data.canRestoreFiles, true);
-  assert.equal(fs.readFileSync(file, "utf8"), "first\n");
-  assert.equal(fs.readFileSync(localFile, "utf8"), "Studio stays as it is\n");
-  assert.equal((await ask("GET", "")).json.data.revert.messageID, "msg_farSecond");
-  assert.equal((await ask("DELETE", "/revert")).status, 200);
-  assert.equal(fs.readFileSync(file, "utf8"), "second\n");
-  assert.equal((await ask("GET", "")).json.data.revert ?? null, null);
-  assert.equal((await ask("POST", "/revert/stage", { messageID: "msg_farSecond" })).status, 200);
+  if (!edit) {
+    const undo = await ask("POST", "/revert/stage", { messageID: "msg_farSecond" });
+    assert.equal(undo.status, 200, JSON.stringify(undo));
+    assert.equal(undo.json.data.canRestoreFiles, true);
+    assert.equal(fs.readFileSync(file, "utf8"), "first\n");
+    assert.equal(fs.readFileSync(localFile, "utf8"), "Studio stays as it is\n");
+    assert.equal((await ask("GET", "")).json.data.revert.messageID, "msg_farSecond");
+    assert.equal((await ask("DELETE", "/revert")).status, 200);
+    assert.equal(fs.readFileSync(file, "utf8"), "second\n");
+    assert.equal((await ask("GET", "")).json.data.revert ?? null, null);
+    assert.equal((await ask("POST", "/revert/stage", { messageID: "msg_farSecond" })).status, 200);
+  } else {
+    assert.equal((await rows()).find(row => row.id === "msg_farSecond").canEdit, true);
+  }
   // The stand-in matches the first scripted line of a prompt. The fresh
   // native thread also gets the surviving prior conversation, so remove
   // the earlier scripts before asking it to continue.
   write(path.join(other.env.HOME, "claude-script.json"), JSON.stringify({
     "Continue": [...streams("$UUID", [{ type: "text", text: "Continued." }]), result(["$UUID"])],
   }));
-  await send("msg_farContinue", "Continue");
+  if (edit) {
+    const response = await ask("POST", "/edit-resend", { messageID: "msg_farSecond", id: "msg_farContinue", text: "Continue" });
+    assert.equal(response.status, 200, JSON.stringify(response));
+    assert.equal((await ask("GET", "")).json.data.revert ?? null, null);
+    assert.equal(fs.readFileSync(localFile, "utf8"), "Studio stays as it is\n");
+  } else await send("msg_farContinue", "Continue");
   let last = [];
   const final = await until(async () => {
     last = await rows();

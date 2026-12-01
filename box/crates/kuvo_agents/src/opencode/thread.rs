@@ -29,12 +29,10 @@ use crate::{
 use super::{
     carried::{Carried, Under},
     events::{Ended, Projection, model_ref},
+    rewind::{self, LEGACY_SESSION, SESSION},
     server::{self, Event, Kind, Server, ThreadUse, Use},
 };
 
-/// Its session's ID, as kept in the conversation's state (`acpSession`: as an earlier box kept it).
-const SESSION: &str = "opencodeSession";
-const LEGACY_SESSION: &str = "acpSession";
 const INSTRUCTIONS: &str = "opencodeInstructions";
 /// Told to stop, it's taken as stopped if it doesn't say it has by then.
 const STOP: Duration = Duration::from_secs(10);
@@ -285,6 +283,11 @@ impl Inner {
                 let mut prompt = prompt.clone();
                 sink.handover(&prompt.id, fresh).await?.apply(&mut prompt);
                 // One native request ID, also the one saved for this attempt's replay.
+                if prompt.id != first {
+                    let mut state = self.state.lock().await;
+                    rewind::remember_attempt(&mut state, &prompt.id, first);
+                    sink.save_state(state.clone()).await?;
+                }
                 prompt.id = first.to_owned();
                 listener.note_sent(&prompt.id);
                 turn.send(&prompt).await.map_err(io::Error::from)?;
@@ -449,14 +452,29 @@ impl Inner {
                 )
                 .await
             {
-                Ok(_) => {
-                    if state.get(SESSION).and_then(Value::as_str) != Some(&native) {
-                        state.insert(SESSION.into(), native.clone().into());
-                        sink.save_state(state.clone()).await?;
+                Ok(info) => {
+                    if rewind::apply(
+                        &mut state,
+                        &native,
+                        &info["data"],
+                        used,
+                        &self.directory,
+                        sink.as_ref(),
+                    )
+                    .await?
+                    {
+                        if state.get(SESSION).and_then(Value::as_str) != Some(&native) {
+                            state.insert(SESSION.into(), native.clone().into());
+                            sink.save_state(state.clone()).await?;
+                        }
+                        return Ok((native, false));
                     }
-                    return Ok((native, false));
                 }
-                Err(failure) if failure.status == Some(404) => {}
+                Err(failure) if failure.status == Some(404) => {
+                    let fresh = VendorState::new();
+                    sink.save_fresh_state(fresh.clone()).await?;
+                    *state = fresh;
+                }
                 Err(failure) => return Err(failure.into()),
             }
         }
@@ -502,7 +520,7 @@ impl Inner {
         state.insert(SESSION.into(), native.clone().into());
         state.remove(LEGACY_SESSION);
         state.remove(INSTRUCTIONS);
-        sink.save_state(state.clone()).await?;
+        sink.save_fresh_state(state.clone()).await?;
         Ok((native, true))
     }
 
@@ -1278,6 +1296,277 @@ fn envelope(event: TurnEvent) -> EventEnvelope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The store, cut, native-slot handling and request builder are real.
+    // Only the OpenCode executable's HTTP server is replaced.
+    #[tokio::test]
+    async fn an_edited_message_opens_a_fresh_opencode_session_with_only_the_kept_history() {
+        use crate::{
+            inbox::{Delivery as InboxDelivery, Input},
+            permissions::{
+                ConfigLocation, Policy,
+                turn::{Settings, TurnRules},
+            },
+            session_store::{SessionStore, TurnSnapshots},
+            turn_sink::ResidentSink,
+        };
+        use http_body_util::{BodyExt, Full};
+        use hyper::{
+            Request, Response,
+            body::{Bytes, Incoming},
+            service::service_fn,
+        };
+        use std::{convert::Infallible, sync::Mutex as Plain};
+        use tokio::net::TcpListener;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path();
+        let project = home.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&project)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let file = project.join("note.txt");
+        std::fs::write(&file, "before").unwrap();
+        let id = "ses_openEdit";
+        let root = home.join("agents/sessions");
+        let folder = root.join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        let now = crate::turn_projection::now();
+        std::fs::write(folder.join("session.json"), json!({
+            "id":id, "projectID":"test", "agent":"build", "location":{"directory":project},
+            "model":{"providerID":"opencode-agent","id":"default"}, "time":{"created":now,"updated":now},
+        }).to_string()).unwrap();
+        let store = SessionStore::new(root);
+        assert!(
+            store
+                .snapshot_start(id, "msg_remove", &project)
+                .await
+                .unwrap()
+        );
+        let user = |id: &str, text: &str| json!({"type":"user","id":id,"text":text,"time":{"created":now}});
+        let answer = |id: &str, text: &str| json!({"type":"assistant","id":id,"content":[{"type":"text","text":text}]});
+        assert!(
+            store
+                .write_messages(
+                    id,
+                    vec![
+                        user("msg_keep", "Keep this earlier message"),
+                        answer("asst_keep", "Earlier answer stays"),
+                        user("msg_remove", "Remove these original words"),
+                        answer("asst_remove", "Discard this answer"),
+                    ]
+                )
+                .await
+                .unwrap()
+        );
+        std::fs::write(&file, "after").unwrap();
+        TurnSnapshots::new(vec!["msg_remove".into()])
+            .finish(&store, id)
+            .await
+            .unwrap();
+        assert!(
+            store
+                .save_state(
+                    id,
+                    "opencode-agent",
+                    json!({"opencodeSession":id}).as_object().unwrap().clone()
+                )
+                .await
+                .unwrap()
+        );
+        let input = Input::new(
+            "msg_edit".into(),
+            "Replacement words".into(),
+            vec![],
+            InboxDelivery::Steer,
+        );
+        store
+            .edit_resend(id, "msg_remove", input.clone(), None)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "before");
+        // The ordinary turn writer records the accepted prompt before the native request.
+        assert!(
+            store
+                .write_messages(id, vec![user(&input.id, &input.text)])
+                .await
+                .unwrap()
+        );
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let heard = Arc::new(Plain::new(Vec::<(String, Value)>::new()));
+        let server_heard = heard.clone();
+        let http = tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let heard = server_heard.clone();
+                tokio::spawn(async move {
+                    let service = service_fn(move |request: Request<Incoming>| {
+                        let heard = heard.clone();
+                        async move {
+                            let path = request.uri().path().to_owned();
+                            let method = request.method().to_string();
+                            let bytes = request.into_body().collect().await.unwrap().to_bytes();
+                            let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                            heard
+                                .lock()
+                                .unwrap()
+                                .push((format!("{method} {path}"), body.clone()));
+                            let (status, answer): (u16, Value) = match path.as_str() {
+                                "/api/session" if body["id"] == id => {
+                                    (409, json!({"message":"ID already exists"}))
+                                }
+                                "/api/session" if body.get("id").is_none() => {
+                                    (200, json!({"data":{"id":"ses_fresh"}}))
+                                }
+                                "/api/session/ses_fresh/prompt" => (200, json!({})),
+                                _ => (400, json!({"message":"Unexpected native request"})),
+                            };
+                            Ok::<_, Infallible>(
+                                Response::builder()
+                                    .status(status)
+                                    .body(Full::new(Bytes::from(answer.to_string())))
+                                    .unwrap(),
+                            )
+                        }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(hyper_util::rt::TokioIo::new(tcp), service)
+                        .await;
+                });
+            }
+        });
+        let server = Server::new(
+            home,
+            super::super::OpenCodeProgram {
+                executable: home.join("unused-opencode"),
+                env: Default::default(),
+            },
+        );
+        let used = Use::test_http(server.clone(), port);
+        let context = store.context(id, "opencode-agent").await.unwrap().unwrap();
+        let carried = Arc::new(Carried::load(home));
+        let conversation = Conversation::new(
+            server,
+            "opencode-agent".into(),
+            context,
+            Box::new(|_| Box::pin(async {})),
+            carried.clone(),
+        );
+        let policy = Arc::new(TurnRules {
+            settings: Settings {
+                home: home.into(),
+                location: ConfigLocation::Desktop,
+            },
+            current: Policy::new(project.clone(), None),
+            plan: false,
+            thread: Arc::new(conversation.clone()),
+            remembered: tokio::sync::watch::channel(vec![]).0,
+            store: store.clone(),
+            session: id.into(),
+        });
+        let asks = crate::live_asks::LiveAsks::start().for_turn(id.into(), input.id.clone());
+        let (sink, _writes) = ResidentSink::channel(
+            id.into(),
+            "opencode-agent".into(),
+            store,
+            None,
+            asks,
+            None,
+            None,
+            policy,
+        );
+        let sink: Arc<dyn TurnSink> = sink;
+        let model = ModelRef {
+            provider: "opencode-agent".into(),
+            id: "default".into(),
+            variant: None,
+        };
+        let (native, fresh) = conversation.0.native(&used, &model, &sink).await.unwrap();
+        assert_eq!((native.as_str(), fresh), ("ses_fresh", true));
+        let (control, _controls) = mpsc::unbounded_channel();
+        let turn = Arc::new(Live {
+            caller: used.caller(),
+            native: native.clone(),
+            directory: project,
+            control,
+            session: id.into(),
+            carried: carried.clone(),
+        });
+        let mut reader = Listener {
+            session: id.into(),
+            carried,
+            _used: used,
+            after: Box::pin(async {}),
+            sink: sink.clone(),
+            native: native.clone(),
+            provider: "opencode-agent".into(),
+            model: model.clone(),
+            projection: Projection::default(),
+            children: HashMap::new(),
+            pending_children: HashMap::new(),
+            delivered: HashSet::new(),
+            sent: HashSet::new(),
+            first: String::new(),
+            asks: tokio::task::JoinSet::new(),
+            turn: turn.clone(),
+        };
+        let turn_input = TurnInput {
+            id: input.id.clone(),
+            kind: TurnKind::Prompt(input.prompt()),
+            model,
+            instructions: String::new(),
+            permissions: crate::session::PermissionMode::AskFirst,
+            plan: false,
+            auto: false,
+            start_cancel: Default::default(),
+        };
+        conversation
+            .0
+            .send_first(
+                &turn_input,
+                &sink,
+                &turn,
+                &mut reader,
+                &native,
+                &input.id,
+                fresh,
+            )
+            .await
+            .unwrap();
+        http.abort();
+        let heard = heard.lock().unwrap();
+        assert_eq!(
+            heard
+                .iter()
+                .map(|(path, _)| path.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "POST /api/session",
+                "POST /api/session",
+                "POST /api/session/ses_fresh/prompt"
+            ]
+        );
+        let prompt = &heard[2].1;
+        assert_eq!(prompt["id"], input.id);
+        let text = prompt["text"].as_str().unwrap();
+        assert!(
+            text.contains("Keep this earlier message")
+                && text.contains("Earlier answer stays")
+                && text.contains("Replacement words"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("Remove these original words") && !text.contains("Discard this answer"),
+            "{text}"
+        );
+    }
 
     #[test]
     fn its_question_form_is_the_apps_card() {

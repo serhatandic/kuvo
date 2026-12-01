@@ -180,7 +180,9 @@ pub struct Wake {
 }
 
 /// One of a lead's sessions telling it what it did: which session (its address, "" where it isn't
-/// known), what happened in a word or two ("finished", "asks"), and what it said.
+/// known), what happened in a word or two ("finished", "asks"), and what it said. A group chat's
+/// new lines in a bot's conversation are one too, `group` naming the chat (its id; none from an
+/// older card the box couldn't name it on).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct News {
     #[serde(default)]
@@ -190,6 +192,8 @@ pub struct News {
     pub status: Option<String>,
     #[serde(default)]
     pub said: String,
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -271,8 +275,29 @@ pub enum Content {
     /// says them for a tool that isn't the engine's own (PROTOCOL.md, "Tool steps"); none from a box
     /// before it did. `failure`: a failed step's line and whole error, as its box words them
     /// (PROTOCOL.md, "Tool steps"); none from a box before it did, or until the step's read again.
-    Tool { id: String, name: String, state: Value, title: Option<String>, doing: Option<String>, failure: Option<Failure> },
+    /// `started`: the session a `start_session` step made, as its box names it (`startedSession`);
+    /// none for any other step, and from a box that names none.
+    Tool { id: String, name: String, state: Value, title: Option<String>, doing: Option<String>, failure: Option<Failure>, started: Option<StartedSession> },
     Other { kind: String, raw: Value },
+}
+
+/// The session a `start_session` step made, as its box names it on the step: its address, its
+/// title then, and the computer it was started on.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct StartedSession {
+    pub session: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub computer: Option<StartedComputer>,
+}
+
+/// The computer a session was started on: its key (`here` on an unpaired computer) and its name.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct StartedComputer {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
 }
 
 /// A failed tool step as its box words it: `line`, one short line for its row ("Ran 1 command ·
@@ -310,6 +335,7 @@ impl<'de> Deserialize<'de> for Content {
                 title: raw.get("title").and_then(Value::as_str).filter(|title| !title.trim().is_empty()).map(str::to_owned),
                 doing: raw.get("doing").and_then(Value::as_str).filter(|doing| !doing.trim().is_empty()).map(str::to_owned),
                 failure: raw.get("failure").cloned().and_then(|failure| serde_json::from_value::<Failure>(failure).ok()).filter(|failure| !failure.line.trim().is_empty()),
+                started: raw.get("startedSession").cloned().and_then(|started| serde_json::from_value::<StartedSession>(started).ok()).filter(|started| !started.session.is_empty()),
             },
             _ => Content::Other { kind, raw },
         })
@@ -734,7 +760,7 @@ impl Conversation {
                 *previous = name.to_owned();
             } else {
                 step.content.push(Content::Tool {
-                    id: id.to_owned(), name: name.to_owned(), state: serde_json::json!({ "status": "streaming", "input": "" }), title: None, doing: None, failure: None,
+                    id: id.to_owned(), name: name.to_owned(), state: serde_json::json!({ "status": "streaming", "input": "" }), title: None, doing: None, failure: None, started: None,
                 });
             }
             return Applied::Changed;

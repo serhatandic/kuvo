@@ -27,32 +27,29 @@ use crate::time;
 
 impl SettingsView {
     /// The sidebar: the search, this app's topics, then your computers by name, each with how
-    /// it's reached; under them, Add a Machine…. While searching, only what it finds, and the
-    /// computer shown's tabs that have something.
+    /// it's reached; under them, Add a Machine…. While searching, the page shows what's found
+    /// (`search.rs`) and none of them is picked; picking one leaves the search.
     pub fn sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let searching = self.is_searching();
-        let open = (self.side() == Side::Yours).then(|| self.section().to_owned());
+        let open = (self.side() == Side::Yours && !searching).then(|| self.section().to_owned());
         let mut rows: Vec<AnyElement> = Vec::new();
         let nav = |selector: String, row: NavRow, open: bool| -> AnyElement {
             // The open one under the theme's own selected wash (not a raised card, #723).
             div().debug_selector(move || selector).pb(space::S0_5).child(div().rounded(radius::NAV).when(open, |d| d.bg(c.selected)).child(row)).into_any_element()
         };
-        for entry in self.sections_found(Side::Yours) {
+        for entry in self.entries(Side::Yours) {
             let selector = format!("setting-{}", entry.id);
             let place = yours_key(&entry.id);
-            let row = NavRow::new(SharedString::from(selector.clone()), entry.title.clone()).icon(entry.icon).on_click(cx.listener(move |_, _, _, cx| {
+            let row = NavRow::new(SharedString::from(selector.clone()), entry.title.clone()).icon(entry.icon).on_click(cx.listener(move |this, _, _, cx| {
+                this.leave_search(cx);
                 cx.emit(Pick { place: place.clone(), record: true });
             }));
             rows.push(nav(selector, row, open.as_deref() == Some(entry.id.as_str())));
         }
-        // Your computers, each once; while searching, the last one shown, with the tabs the search
-        // finds on it.
-        let last = self.computer_key().map(str::to_owned);
-        let shown = (self.side() == Side::Computer).then(|| last.clone());
-        let found_tabs = if searching { self.sections_found(Side::Computer) } else { Vec::new() };
-        let is_last = |computer: &kuvo_box::areas::Computer| if computer.here { last.is_none() } else { last.as_deref() == Some(computer.key.as_str()) };
-        let computers: Vec<_> = self.listed_computers().into_iter().filter(|computer| !searching || is_last(computer) && !found_tabs.is_empty()).collect();
+        // Your computers, each once.
+        let shown = (self.side() == Side::Computer).then(|| self.computer_key().map(str::to_owned));
+        let computers = self.listed_computers();
         if !computers.is_empty() {
             rows.push(div().pt(space::S2).child(SectionHeader::new("settings-computers", "Computers")).into_any_element());
         }
@@ -69,23 +66,15 @@ impl SettingsView {
                 .icon(if computer.is_mac() { IconName::Computer } else { IconName::Terminal })
                 .muted(!reached)
                 .trailing(div().flex().items_center().gap(space::S2).when(!reached, |d| d.child(div().text_role(TextRole::Meta).text_color(c.text_faint).child("away"))).child(dot))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(Pick { place: place.clone(), record: true })));
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.leave_search(cx);
+                    cx.emit(Pick { place: place.clone(), record: true });
+                }));
             rows.push(nav(selector, row, is_shown && !searching));
-            for tab in found_tabs.iter().filter(|_| searching && is_last(&computer)) {
-                let selector = format!("settings-found-{}", tab.id);
-                let place = box_key(key.as_deref().unwrap_or_default(), &tab.id);
-                let row = NavRow::new(SharedString::from(selector.clone()), tab.title.clone()).icon(tab.icon).on_click(cx.listener(move |_, _, _, cx| cx.emit(Pick { place: place.clone(), record: true })));
-                rows.push(div().pl(space::S4).child(nav(selector, row, is_shown && self.section() == tab.id)).into_any_element());
-            }
         }
-        if !searching {
-            let add = NavRow::new("settings-add-machine", "Add a Machine…").icon(IconName::Plus).muted(true).on_click(cx.listener(|_, _, _, cx| cx.emit(AddMachine)));
-            rows.push(div().debug_selector(|| "settings-add-machine".into()).child(add).into_any_element());
-        }
+        let add = NavRow::new("settings-add-machine", "Add a Machine…").icon(IconName::Plus).muted(true).on_click(cx.listener(|_, _, _, cx| cx.emit(AddMachine)));
+        rows.push(div().debug_selector(|| "settings-add-machine".into()).child(add).into_any_element());
         let quiet = |words: String| div().px(space::S2).pt(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child(words).into_any_element();
-        if searching && rows.is_empty() {
-            rows.push(quiet("No settings match.".into()));
-        }
         if let Some(why) = self.sections_problem() {
             let name = self.computer_name();
             rows.push(div().debug_selector(|| "settings-sections-problem".into()).child(quiet(format!("{name}’s settings couldn’t be read: {why}"))).into_any_element());
@@ -162,7 +151,7 @@ impl SettingsView {
                 .children(busy.then(|| div().pt(px(3.)).child(spinner("settings-reading", IconSize::Nav, c.text_muted))))
                 .child(div().flex_1().min_w_0().child(words))
                 .into_any_element(),
-            Item::Nothing(query) => div().pt(space::S4).text_ui(TypeSize::Body).text_color(c.text_muted).child(format!("Nothing on this page matches “{query}”.")).into_any_element(),
+            Item::Nothing(query) => div().debug_selector(|| "settings-nothing-found".into()).pt(space::S4).text_ui(TypeSize::Body).text_color(c.text_muted).child(format!("No settings match “{query}”.")).into_any_element(),
             Item::Aside { key, icon, title, words } => div()
                 .debug_selector(move || key.into())
                 .h(px(560.))

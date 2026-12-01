@@ -840,7 +840,11 @@ impl Actor {
             compaction: compaction.id(),
             subagents,
         };
-        if self.native.is_some() && self.loaded && self.loaded_with.as_ref() == Some(&loaded) {
+        if self.native.is_some()
+            && self.loaded
+            && self.loaded_with.as_ref() == Some(&loaded)
+            && !self.state.contains_key(super::rewind::KEY)
+        {
             return Ok(server);
         }
         let common = json!({
@@ -850,16 +854,12 @@ impl Actor {
             let mut resume = common.clone();
             resume["threadId"] = json!(native);
             resume["excludeTurns"] = json!(true);
-            match server
+            let resumed = match server
                 .rpc
                 .request("thread/resume", Some(resume.clone()), Some(LOAD))
                 .await
             {
-                Ok(_) => {
-                    self.loaded = true;
-                    self.loaded_with = Some(loaded);
-                    return Ok(server);
-                }
+                Ok(answer) => Some(answer),
                 Err(Failure::Refused(error))
                     if error.message.to_lowercase().contains("archived")
                         || error.message.to_lowercase().contains("unarchive") =>
@@ -872,17 +872,40 @@ impl Actor {
                             Some(LOAD),
                         )
                         .await;
-                    server
-                        .rpc
-                        .request("thread/resume", Some(resume), Some(LOAD))
-                        .await?;
+                    Some(
+                        server
+                            .rpc
+                            .request("thread/resume", Some(resume), Some(LOAD))
+                            .await?,
+                    )
+                }
+                // Gone (deleted, or another Codex's): a new thread, without what came before.
+                Err(Failure::Refused(_)) => None,
+                Err(error) => return Err(error.into()),
+            };
+            if let Some(answer) = resumed {
+                if super::rewind::apply(
+                    &server.rpc,
+                    &native,
+                    answer["thread"]["historyMode"] == "paginated",
+                    &mut self.state,
+                    sink.as_ref(),
+                )
+                .await?
+                {
                     self.loaded = true;
                     self.loaded_with = Some(loaded);
                     return Ok(server);
                 }
-                // Gone (deleted, or another Codex's): a new thread, without what came before.
-                Err(Failure::Refused(_)) => {}
-                Err(error) => return Err(error.into()),
+                // There was no exact native cut. Don't let this thread take another turn.
+                let _ = server
+                    .rpc
+                    .request(
+                        "thread/unsubscribe",
+                        Some(json!({"threadId": native})),
+                        Some(STOP),
+                    )
+                    .await;
             }
         }
         let started = server
@@ -896,12 +919,15 @@ impl Actor {
         if self.native.as_ref().is_some_and(|native| *native != id) {
             self.terminals.reset();
         }
+        let mut saved = self.state.clone();
+        saved.insert("codexThread".into(), json!(id));
+        saved.remove(super::rewind::KEY);
+        // A new thread has the instructions it's given now.
+        saved.insert("codexTold".into(), json!(instructions));
+        sink.save_fresh_state(saved.clone()).await?;
+        self.state = saved;
         self.native = Some(id.clone());
         self.route();
-        self.state.insert("codexThread".into(), json!(id));
-        // A new thread has the instructions it's given now.
-        self.state.insert("codexTold".into(), json!(instructions));
-        sink.save_state(self.state.clone()).await?;
         self.loaded = true;
         self.loaded_with = Some(loaded);
         Ok(server)
@@ -1267,6 +1293,7 @@ impl Actor {
                 method,
                 params,
                 sequence,
+                sign_in,
             } => {
                 if self
                     .server
@@ -1276,7 +1303,7 @@ impl Actor {
                 {
                     return Ok(());
                 }
-                self.notification(&method, &params, sequence).await
+                self.notification(&method, &params, sequence, sign_in).await
             }
         }
     }
@@ -2043,6 +2070,7 @@ impl Actor {
         method: &str,
         params: &Value,
         sequence: u64,
+        sign_in: Option<String>,
     ) -> io::Result<()> {
         if method == "thread/started" {
             if let Some(native) = params["thread"]["id"].as_str() {
@@ -2217,13 +2245,7 @@ impl Actor {
                 // Where the plan's limits stand, for the account the turn runs on, under the
                 // sign-in it was heard under.
                 let windows = super::account::windows(&params["rateLimits"]);
-                let sign_in = self
-                    .shared
-                    .program
-                    .credentials()
-                    .await
-                    .map(|found| super::program::fingerprint(&found.token));
-                if windows.is_empty() {
+                if windows.is_empty() || sign_in.is_none() {
                     return Ok(());
                 }
                 let event =

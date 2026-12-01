@@ -1000,6 +1000,7 @@ impl Runner {
             from: self.kept.record.group.name.clone(),
             text: rules::told(&bot, &self.context(), &said),
             card: Some(card),
+            group: Some(self.kept.record.group.id.clone()),
         };
         let scratch = guest || split.is_some();
         if !scratch {
@@ -1667,6 +1668,7 @@ impl Runner {
                         from: group,
                         text,
                         card: None,
+                        group: None,
                     };
                     voices.tell(&task.bot, &prompt, told).await?;
                 }
@@ -1841,8 +1843,10 @@ impl Runner {
             remote: None,
         });
         let voices = self.voices.clone();
+        let group = self.kept.record.group.id.clone();
         self.publish();
         tokio::spawn(async move {
+            let _ = voices.grouped(&turning.bot, &turning.prompt, &group).await;
             let events = commands.clone();
             let watch = Watch::new(move |progress| {
                 let _ = events.try_send(Command::Progress {
@@ -1854,6 +1858,7 @@ impl Runner {
             let result = voices
                 .follow(&turning.bot, &turning.prompt, &cancel, Some(watch))
                 .await;
+            let _ = voices.grouped(&turning.bot, &turning.prompt, &group).await;
             let _ = commands
                 .send(Command::Finished { generation, result })
                 .await;

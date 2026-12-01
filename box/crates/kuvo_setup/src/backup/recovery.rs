@@ -344,7 +344,9 @@ fn same(a: &Path, b: &Path) -> Result<bool> {
     Ok(ah.finalize() == bh.finalize())
 }
 
-fn place(from: &Path, to: &Path, replace: bool) -> Result<()> {
+// Publish without clobbering a file that another resident task may have
+// created while we prepared the recovered copy.
+fn try_place(from: &Path, to: &Path, replace: bool) -> Result<bool> {
     let parent = to
         .parent()
         .ok_or(Error::Message("Invalid recovery path."))?;
@@ -357,12 +359,48 @@ fn place(from: &Path, to: &Path, replace: bool) -> Result<()> {
     } else {
         match fs::hard_link(partial.path(), to) {
             Ok(()) => (),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && same(to, from)? => (),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if !same(to, from)? {
+                    return Ok(false);
+                }
+            }
             Err(error) => return Err(error.into()),
         }
         files::sync_parent(to)?;
     }
-    Ok(())
+    Ok(true)
+}
+
+fn place(from: &Path, to: &Path, replace: bool) -> Result<()> {
+    if try_place(from, to, replace)? {
+        Ok(())
+    } else {
+        Err(Error::Message("A recovered record location is occupied."))
+    }
+}
+
+// The hard link, rather than an earlier existence check, decides whether the
+// live name was free. Preserve a conflicting local record and keep the backup
+// copy for review, including when a resident creates the file during restore.
+fn place_record(
+    from: &Path,
+    to: &Path,
+    recovery: &Path,
+    entry: &str,
+    replace: bool,
+) -> Result<Option<Unavailable>> {
+    if try_place(from, to, replace)? {
+        return Ok(None);
+    }
+    Ok(Some(hold_conflict(from, recovery, entry)?))
+}
+
+fn hold_conflict(from: &Path, recovery: &Path, entry: &str) -> Result<Unavailable> {
+    place(from, &output(recovery, entry)?, false)?;
+    Ok(Unavailable {
+        entry: entry.into(),
+        reason: "existing local record; recovered copy held for review".into(),
+    })
 }
 
 pub(super) fn restore(
@@ -947,12 +985,18 @@ pub(super) fn restore(
             place(&paused, &target, false)?;
         }
     }
-    for Placement {
-        entry,
-        from,
-        to,
-        engine,
-    } in attachments.into_values().chain(placements)
+    for (
+        addressed_attachment,
+        Placement {
+            entry,
+            from,
+            to,
+            engine,
+        },
+    ) in attachments
+        .into_values()
+        .map(|placement| (true, placement))
+        .chain(placements.into_iter().map(|placement| (false, placement)))
     {
         if let Some(id) = entry
             .strip_prefix("home/run/work-queue/files/")
@@ -969,7 +1013,17 @@ pub(super) fn restore(
             && let Some(scope) = &insights
         {
             let exists = stat(&to)?.is_some();
-            if sqlite::merge_insights(exists.then_some(to.as_path()), &from, scope).is_err() {
+            let merged = sqlite::merge_insights(exists.then_some(to.as_path()), &from, scope);
+            let installed = if merged.is_err() {
+                false
+            } else if exists || try_place(&from, &to, false)? {
+                true
+            } else {
+                // The usage reader initialized its index during the restore.
+                // Merge into it instead of overwriting or failing the backup.
+                sqlite::merge_insights(Some(&to), &from, scope).is_ok()
+            };
+            if !installed {
                 place(&from, &output(&recovery, &entry)?, false)?;
                 result.unavailable.push(Unavailable {
                     entry,
@@ -978,9 +1032,6 @@ pub(super) fn restore(
                             .into(),
                 });
                 continue;
-            }
-            if !exists {
-                place(&from, &to, false)?;
             }
             result.installed += 1;
             continue;
@@ -996,18 +1047,27 @@ pub(super) fn restore(
                 result.installed += 1;
                 continue;
             }
+            if addressed_attachment {
+                // The staged transcript already names this exact path.
+                // A conflicting local file must not become its attachment.
+                return Err(Error::Message("A recovered record location is occupied."));
+            }
             replace = engine && sqlite::prepare_bootstrap(&to);
             if !replace {
-                place(&from, &output(&recovery, &entry)?, false)?;
-                result.unavailable.push(Unavailable {
-                    entry,
-                    reason: "existing local record; recovered copy held for review".into(),
-                });
+                result
+                    .unavailable
+                    .push(hold_conflict(&from, &recovery, &entry)?);
                 continue;
             }
         }
-        place(&from, &to, replace)?;
-        result.installed += 1;
+        if addressed_attachment {
+            place(&from, &to, false)?;
+            result.installed += 1;
+        } else if let Some(conflict) = place_record(&from, &to, &recovery, &entry, replace)? {
+            result.unavailable.push(conflict);
+        } else {
+            result.installed += 1;
+        }
     }
     if let Some(plan) = project_plan {
         result.unavailable.extend(plan.finish(&recovery)?);
@@ -1065,5 +1125,33 @@ fn truthy(value: Option<&Value>) -> bool {
         Some(Value::Number(number)) => number.as_f64() != Some(0.0),
         Some(Value::String(text)) => !text.is_empty(),
         _ => true,
+    }
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+
+    #[test]
+    fn a_record_created_before_publication_keeps_both_copies() {
+        let root = tempfile::tempdir().unwrap();
+        let saved = root.path().join("saved");
+        let live = root.path().join("artifacts/log/month.jsonl");
+        let recovery = root.path().join("recovered");
+        let entry = "artifacts/log/month.jsonl";
+        files::write_new(&saved, b"archived data").unwrap();
+        assert!(stat(&live).unwrap().is_none());
+        // A resident writes its local record after the restore planned a
+        // placement, but before the final atomic publication.
+        files::write_new(&live, b"local data").unwrap();
+        assert_eq!(
+            place_record(&saved, &live, &recovery, entry, false).unwrap(),
+            Some(Unavailable {
+                entry: entry.into(),
+                reason: "existing local record; recovered copy held for review".into(),
+            })
+        );
+        assert_eq!(fs::read(&live).unwrap(), b"local data");
+        assert_eq!(fs::read(recovery.join(entry)).unwrap(), b"archived data");
     }
 }

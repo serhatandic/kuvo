@@ -52,6 +52,47 @@ impl Notes {
         row["metadata"]["kuvo"][key] = card;
     }
 
+    /// Older group messages had only a title. The posted rows of the very same turn
+    /// identify its group, unlike a lookup by title (groups may have been renamed or reused).
+    pub(super) async fn recover_group(&self, engine: &crate::Engine, session: &str, row: &mut Value) {
+        if !row["text"].as_str().is_some_and(|text| text.starts_with("[Group chat \"")) {
+            return;
+        }
+        let Some(_) = row["metadata"]["kuvo"]["news"].as_array().and_then(|cards| {
+            (cards.len() == 1 && cards[0]["group"].is_null() && cards[0]["title"].is_string()).then(|| &cards[0])
+        }) else { return; };
+        // A resumed turn's owner had the exact prompt and group id.
+        if let Some(group) = row["metadata"]["kuvo"]["groupCard"].as_str().filter(|id| group_id(id)) {
+            row["metadata"]["kuvo"]["news"][0]["group"] = json!(group);
+            return;
+        }
+        let Some(mut after) = row["id"].as_str().map(str::to_owned) else { return; };
+        let Some(source) = engine.agent_source() else { return; };
+        let mut group: Option<String> = None;
+        'turn: loop {
+            let Ok(rows) = source.after(session, &after, 200).await else { return; };
+            for row in &rows {
+                if matches!(row["type"].as_str(), Some("user" | "idle")) { break 'turn; }
+                if row["type"] == "assistant" {
+                    if let Some(id) = row["metadata"]["kuvo"]["posted"]["group"].as_str() {
+                        if group.as_deref().is_some_and(|prior| prior != id) { return; }
+                        group = Some(id.to_owned());
+                    }
+                }
+            }
+            if rows.len() < 200 { break; }
+            let Some(next) = rows.last().and_then(|row| row["id"].as_str()) else { return; };
+            if next == after { return; }
+            after = next.to_owned();
+        }
+        if let Some(group) = group {
+            // This is an id of a recorded group, not a title guessed from the conversation.
+            if group_id(&group) {
+                row["metadata"]["kuvo"]["news"][0]["group"] = json!(group);
+            }
+        }
+    }
+
     /// Each session's news in a note to a lead, in order; none where it tells of none in words
     /// this box reads (a client shows such a note's text whole).
     fn news(&self, text: &str) -> Option<Vec<Value>> {
@@ -121,6 +162,12 @@ impl Notes {
             _ => return None,
         })
     }
+}
+
+fn group_id(id: &str) -> bool {
+    id.strip_prefix("grp_").is_some_and(|tail| {
+        !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    })
 }
 
 /// Whether `text` is the box's note of a lead's sessions' news: as its mark says, or, from before

@@ -2,6 +2,16 @@
 use super::*;
 
 impl Service {
+    /// A reader may have had to start again under a new sign-in during a
+    /// round. Check admission before attempting to keep that reader's facts.
+    pub fn is_confirmed(&self, account: &Account) -> bool {
+        self.state
+            .lock()
+            .expect("limits lock")
+            .entries
+            .get(&account.provider)
+            .is_some_and(|entry| same_sign_in(account, &entry.account))
+    }
     /// Only current sign-ins may expose kept readings after restart.
     pub fn confirm_accounts(&self, accounts: &[Account], now: u64) {
         self.confirm_group(accounts, &Default::default(), false, now)
@@ -35,6 +45,28 @@ impl Service {
             .map(|(id, e)| (id.clone(), e.account.clone()))
             .collect::<BTreeMap<_, _>>();
         let old_order = state.order.clone();
+        let old_log_accounts = state.codex_log_accounts.clone();
+        // A retired (or external) app-server may still append log events
+        // after a switch, including to a newly created rollout. A timestamp
+        // cannot prove their maker account. Keep logs for history in this
+        // folder, but no longer use their unproven quota readings.
+        if !standalone {
+            for account in before.values().chain(accounts).filter(|account| {
+                account.service == Provider::Codex
+                    && account.account.is_some()
+                    && account.identity.is_some()
+            }) {
+                let identity = account.identity.clone();
+                let first = state
+                    .codex_log_accounts
+                    .entry(account.provider.clone())
+                    .or_insert_with(|| identity.clone());
+                if *first != identity {
+                    *first = None;
+                }
+            }
+        }
+        let log_accounts_changed = state.codex_log_accounts != old_log_accounts;
         state.entries.retain(|provider, entry| {
             !belongs(&entry.account)
                 || unreadable.contains(provider)
@@ -44,6 +76,10 @@ impl Service {
         });
         let mut imported = false;
         for account in accounts {
+            let ambiguous_logs = state
+                .codex_log_accounts
+                .get(&account.provider)
+                .is_some_and(Option::is_none);
             let entry = state
                 .entries
                 .entry(account.provider.clone())
@@ -69,6 +105,12 @@ impl Service {
                 entry.trails = trails;
                 entry.window_order = order;
                 imported = true;
+            }
+            // Unlike a never-read sign-in (which may get its first reading
+            // from a log), a replacement account needs a new maker read on
+            // the next demand cycle, even though it has no stale trails yet.
+            if ambiguous_logs && entry.facts.checked.is_none() && entry.facts.next.is_none() {
+                entry.facts.next = Some(now);
             }
             // Cursor's stable maker identity is learned during the token exchange.
             // The same unchanged key keeps that identity between demand reads.
@@ -123,7 +165,7 @@ impl Service {
                 .iter()
                 .any(|(id, e)| before.get(id) != Some(&e.account))
             || old_order != state.order;
-        if !changed && !imported {
+        if !changed && !imported && !log_accounts_changed {
             return;
         }
         // Persist imports, removals and changed sign-ins, even when the account count stays equal.
@@ -133,7 +175,7 @@ impl Service {
                 .get(id)
                 .is_none_or(|e| a.sign_in != e.account.sign_in || !same_sign_in(a, &e.account))
         });
-        if (imported || removed && self.file.exists())
+        if (imported || log_accounts_changed || removed && self.file.exists())
             && self.cache_error.is_none()
             && let Ok(bytes) = serde_json::to_vec(&*state)
             && let Err(error) = kuvo_store::files::write_secret(&self.file, &bytes)
@@ -359,14 +401,17 @@ impl Service {
         true
     }
     pub fn needs_native_refresh(&self, provider: &str, now: u64) -> bool {
-        self.state
-            .lock()
-            .expect("limits lock")
-            .entries
-            .get(provider)
-            .is_some_and(|entry| {
-                !entry.no_allowance() && entry.trails.values().any(|t| !t.current.fresh(now))
-            })
+        let state = self.state.lock().expect("limits lock");
+        state.entries.get(provider).is_some_and(|entry| {
+            !entry.no_allowance()
+                && (entry.trails.values().any(|t| !t.current.fresh(now))
+                    || state
+                        .codex_log_accounts
+                        .get(provider)
+                        .is_some_and(Option::is_none)
+                        && entry.trails.is_empty()
+                        && entry.facts.next.is_none_or(|at| at <= now))
+        })
     }
     pub fn defer_passive_provider(&self, provider: &str, now: u64, every: u64) -> bool {
         let account = self
