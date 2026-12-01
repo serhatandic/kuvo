@@ -885,21 +885,39 @@ impl Resident {
                 let Some(peer) = self.view.roster.member(&key) else {
                     return Ok(Received::default());
                 };
-                // Conversation stream parts and in-memory queue reads do
-                // not change the durable reach projection.
+                // Temporary queue reads deliberately leave durable reach alone.
                 if payload
-                    .get("sessionFollow")
-                    .and_then(|value| value.get("part"))
-                    .is_some_and(Value::is_object)
-                    || payload
-                        .get("workQueue")
-                        .and_then(|value| value.get("memory"))
-                        .and_then(Value::as_bool)
-                        == Some(true)
+                    .get("workQueue")
+                    .and_then(|value| value.get("memory"))
+                    .and_then(Value::as_bool)
+                    == Some(true)
                 {
                     return Ok(Received::default());
                 }
                 let id = encode(&key);
+                let needs_heard_stamp = self.view.announced.get(&id).is_some_and(|entry| {
+                    entry.heard.is_none_or(|heard| {
+                        now.saturating_sub(heard) >= HEARD_EVERY
+                            || self
+                                .view
+                                .reaching
+                                .get(&key)
+                                .is_some_and(|asked| heard < *asked)
+                    })
+                });
+                // An authenticated conversation reply is mail from its computer too.
+                // Stream chunks and heartbeats can be frequent: only revisit durable
+                // reach when the peer was away or its last-heard stamp needs renewing.
+                if payload
+                    .get("sessionFollow")
+                    .and_then(|value| value.get("part"))
+                    .is_some_and(Value::is_object)
+                    && self.view.reach.away_since(&id).is_none()
+                    && self.view.reach.last_found_away(&id).is_none()
+                    && !needs_heard_stamp
+                {
+                    return Ok(Received::default());
+                }
                 // (Back from a switch to a new release: how long it took says when the next is.)
                 if self.view.announced.get(&id).and_then(Announcement::release).is_some() {
                     let seen = self.view.lists.get(&key).map(|copy| copy.seen);
@@ -916,8 +934,7 @@ impl Resident {
                     .filter(|entry| entry.at > before.map_or(0, |entry| entry.at));
                 if let Some(entry) = announced.or_else(|| {
                     let before = before?;
-                    let heard = before.heard?;
-                    if now.saturating_sub(heard) < HEARD_EVERY {
+                    if !back && !needs_heard_stamp {
                         return None;
                     }
                     Some(Announcement {

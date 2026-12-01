@@ -218,6 +218,8 @@ are unchanged.
   only when the conversation is unknown, and `503` while its own list can't say yet. To read the
   conversation through the nearest box, use `kuvo/peer-session/<computer>/<session>/<resource>`, as
   a GET or a line topic. Actions go to the owner's own routes.
+  Read the owner's `place`, rather than assuming it from its agent: on the Rust box even OpenCode
+  conversations are at `agents`; `engine` belongs to earlier boxes.
 - **Its last copy** (`line.kept-conversation`). The nearest box keeps the newest `messages` page it
   carried of each such conversation (64 for each computer, 2 MiB each, inline attachments cut).
   While that computer isn't answering, the same read answers `200` at once with that copy and
