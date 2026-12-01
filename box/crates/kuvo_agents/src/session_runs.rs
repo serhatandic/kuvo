@@ -950,19 +950,24 @@ impl Service {
         // Repair transactions before any saved line can send its next message.
         if let Ok(headers) = self.store.headers().await {
             for header in headers {
-                if let Err(error) = async {
-                    self.store.recover_edit(header.id()).await?;
-                    self.store
+                let recovered = match self.store.recover_edit(header.id()).await {
+                    Ok(()) => self
+                        .store
                         .recover_revert(header.id(), self.agents.roster())
                         .await
-                }
-                .await
-                {
+                        // (An agent record it can't read is refused, with its file named, by
+                        // everything that would change the conversation: not hidden as gone.)
+                        .map_err(|error| (error.kind() != ErrorKind::InvalidData, error)),
+                    Err(error) => Err((true, error)),
+                };
+                if let Err((retire, error)) = recovered {
                     eprintln!(
                         "Kuvo could not recover an interrupted edit in {}: {error}",
                         header.id()
                     );
-                    state.conversation(header.id()).retired = true;
+                    if retire {
+                        state.conversation(header.id()).retired = true;
+                    }
                 }
             }
         }
@@ -1546,7 +1551,12 @@ impl Service {
             Ok(outcome) => outcome,
             Err(error) => {
                 eprintln!("Kuvo could not finish coding-agent session {session}: {error}");
-                None
+                Some(Outcome::Failed(crate::session::TurnError {
+                    kind: "agent".into(),
+                    message: error.to_string(),
+                    status: None,
+                    limit: None,
+                }))
             }
         };
         let _ = self.events.send(InboxEvent::Ended {

@@ -528,8 +528,10 @@ impl Actor {
             .await?;
         if !approving && self.state.get("cursorAskNoted") != Some(&Value::Bool(true)) {
             emit_batch(&sink, vec![TurnEvent::Notice("Cursor can't stop to ask you before it acts here: it runs what its sandbox allows and declines the rest.".into())], None, Delivery::Live).await;
-            self.state.insert("cursorAskNoted".into(), json!(true));
-            let _ = sink.save_state(self.state.clone()).await;
+            let mut state = self.state.clone();
+            state.insert("cursorAskNoted".into(), json!(true));
+            sink.save_state(state.clone()).await?;
+            self.state = state;
         }
         sink.handover(&prompt.id, previous.as_deref() != Some(agent_id.as_str()))
             .await?
@@ -701,13 +703,18 @@ impl Actor {
         }
         let agent_id =
             agent_id.ok_or_else(|| io::Error::other("Cursor didn't create an agent."))?;
+        let mut state = self.state.clone();
         if saved.is_some() && !resumed {
-            self.state.remove("cursorInstructions");
-            self.state.remove("cursorInstructed");
+            state.remove("cursorInstructions");
+            state.remove("cursorInstructed");
         }
-        if self.state.get("cursorAgent").and_then(Value::as_str) != Some(agent_id.as_str()) {
-            self.state.insert("cursorAgent".into(), json!(agent_id));
-            let _ = sink.save_state(self.state.clone()).await;
+        state.insert("cursorAgent".into(), json!(agent_id));
+        if state != self.state {
+            if let Err(error) = sink.save_state(state.clone()).await {
+                self.stop_worker().await;
+                return Err(error);
+            }
+            self.state = state;
         }
         if let Some(w) = self.worker.as_mut() {
             w.agent_id = Some(agent_id.clone());
@@ -876,10 +883,14 @@ impl Actor {
                     "Cursor's turn no longer fits in the holder journal.",
                 ));
             }
+            let mut result = Ok(());
             for (_, child) in live.children.drain() {
-                child.handle.detach().await;
+                if let Err(error) = child.handle.detach().await {
+                    result = Err(error);
+                }
             }
             self.handed_over.push(live.sink.clone());
+            result?;
         }
         Ok(())
     }
@@ -937,7 +948,7 @@ impl Actor {
                         let mut live = self.live.take().expect("live");
                         self.clear_holder_turns().await;
                         let aborted = live.aborted.load(Ordering::SeqCst);
-                        let (events, took) = match params.get("error").filter(|v| !v.is_null()) {
+                        let (mut events, took) = match params.get("error").filter(|v| !v.is_null()) {
                             Some(err) => live.projection.finish_error(
                                 err,
                                 aborted,
@@ -953,7 +964,7 @@ impl Actor {
                             ),
                         };
                         live.finish_children().await;
-                        self.commit_instructions(&mut live, took).await;
+                        self.commit_instructions(&mut live, took, &mut events).await;
                         emit_batch(&live.sink, events, Some(sequence), delivery).await;
                         self.after_turn_ended().await;
                     }
@@ -1009,7 +1020,7 @@ impl Actor {
             return;
         }
         let msg = worker::stderr_tail(&stderr, "Cursor stopped.");
-        let (events, took) = live.projection.finish_error(
+        let (mut events, took) = live.projection.finish_error(
             &json!({ "message": msg }),
             live.aborted.load(Ordering::SeqCst),
             true,
@@ -1017,15 +1028,37 @@ impl Actor {
             now_ms(),
         );
         live.finish_children().await;
-        self.commit_instructions(&mut live, took).await;
+        self.commit_instructions(&mut live, took, &mut events).await;
         emit_batch(&live.sink, events, None, Delivery::Live).await;
     }
 
-    async fn commit_instructions(&mut self, live: &mut LiveTurn, took: bool) {
+    async fn commit_instructions(
+        &mut self,
+        live: &mut LiveTurn,
+        took: bool,
+        events: &mut [TurnEvent],
+    ) {
         if took && let Some(instr) = live.pending_instructions.take() {
-            self.state.insert("cursorInstructions".into(), json!(instr));
-            self.state.remove("cursorInstructed");
-            let _ = live.sink.save_state(self.state.clone()).await;
+            let mut state = self.state.clone();
+            state.insert("cursorInstructions".into(), json!(instr));
+            state.remove("cursorInstructed");
+            match live.sink.save_state(state.clone()).await {
+                Ok(()) => self.state = state,
+                Err(error) => {
+                    let message = format!("Could not save Cursor's conversation state: {error}");
+                    eprintln!("{message}");
+                    for event in events {
+                        if let TurnEvent::Finished(result) = event {
+                            result.outcome = Outcome::Failed(TurnError {
+                                kind: "agent".into(),
+                                message: message.clone(),
+                                status: None,
+                                limit: None,
+                            });
+                        }
+                    }
+                }
+            }
         }
     }
 
