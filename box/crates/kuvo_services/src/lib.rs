@@ -16,6 +16,7 @@ pub mod mac_permissions;
 pub mod marketplace;
 pub mod programs;
 pub mod settings;
+pub mod sign_in_return;
 pub mod skills;
 pub mod terminals;
 pub mod usage;
