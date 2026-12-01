@@ -1273,21 +1273,32 @@ impl ConversationView {
                     }
                 });
             }
-            ConversationUpdate::Failed(error) => match error.refusal() {
-                // Its coding agents restarting: not an error. What's shown stays (and a line about
-                // them goes), as it's read again.
-                Some(refusal) if refusal.agents_restarting() => {
-                    if matches!(self.problem, Some(Problem::Failed(..))) {
-                        self.problem = None;
+            ConversationUpdate::Failed(error) => {
+                match error.refusal() {
+                    // Its coding agents restarting: not an error. What's shown stays (and a line
+                    // about them goes), as it's read again.
+                    Some(refusal) if refusal.agents_restarting() => {
+                        if matches!(self.problem, Some(Problem::Failed(..))) {
+                            self.problem = None;
+                        }
                     }
+                    // Else the box's words as they are, with what it offers to do about it.
+                    Some(refusal) => self.problem = Some(Problem::Failed(refusal.message.clone(), refusal.action.clone())),
+                    None => self.problem = Some(Problem::Failed(error.to_string(), None)),
                 }
-                // Else the box's words as they are, with what it offers to do about it.
-                Some(refusal) => self.problem = Some(Problem::Failed(refusal.message.clone(), refusal.action.clone())),
-                None => self.problem = Some(Problem::Failed(error.to_string(), None)),
-            },
+                // (Where it runs not found yet: the picker says why, not that it's being found.)
+                if let Some(Problem::Failed(words, _)) = &self.problem {
+                    let words = words.clone();
+                    self.composer.update(cx, |composer, cx| composer.set_place_failed(Some(words), cx));
+                }
+            }
             ConversationUpdate::Gone(refusal) => {
+                let words = refusal.message.clone();
                 self.problem = Some(Problem::Gone(refusal.message));
-                self.composer.update(cx, |composer, cx| composer.set_running(false, cx));
+                self.composer.update(cx, |composer, cx| {
+                    composer.set_running(false, cx);
+                    composer.set_place_failed(Some(words), cx);
+                });
             }
             ConversationUpdate::EarlierFailed(error) => {
                 self.earlier_failed = Some(error.to_string());

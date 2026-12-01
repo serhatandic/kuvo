@@ -205,6 +205,21 @@ fn model_picker(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
 fn model_picker_open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     model_picker(workspace, window, cx);
 }
+/// A conversation on another computer that isn't answering, its last copy shown: its picker says
+/// so instead of listing models it can't be put on now (#5309).
+fn model_picker_away(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = workspace.conversation().expect("the conversation").clone();
+    let client = view.read(cx).client().clone();
+    let mut conversation = kuvo::conversation::read_now(&client, "ses_signup").expect("the conversation");
+    conversation.away = Some(kuvo_box::messages::Away {
+        computer: kuvo_box::messages::AwayComputer { id: "key_minilocal".into(), name: "mini-local".into() },
+        last_seen: Some(NOW - 12. * 60_000.),
+        updating: false,
+        back_at: None,
+    });
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(conversation), cx));
+    model_picker(workspace, window, cx);
+}
 fn model_picker_search(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(picker) = model_picker(workspace, window, cx) {
         picker.update(cx, |picker, cx| picker.type_search("son", cx));
@@ -316,6 +331,7 @@ const SCREENS: &[Screen] = &[
     // The model picker (#775): open on the conversation's provider, searching, another provider;
     // and the composer's row with a message written (the paperclip, the picks and Send on one line).
     Screen { slug: "model-picker", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_open) },
+    Screen { slug: "model-picker-away", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_away) },
     Screen { slug: "model-picker-search", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_search) },
     Screen { slug: "model-picker-accounts-one", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
     Screen { slug: "model-picker-accounts-two", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
