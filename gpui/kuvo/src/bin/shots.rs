@@ -370,6 +370,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "msgfix-sent-editing", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(msgfix_sent_editing) },
     Screen { slug: "msgfix-edit-ask", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(msgfix_edit_ask) },
     Screen { slug: "msgfix-already-went", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(msgfix_already_went) },
+    // Yours not yet off this computer, its conversation's computer away: the box's line under each.
+    Screen { slug: "not-sent-yet", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "send-while-working-menu", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Also keep the focus on the email field after the error shows"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(send_menu_open) },
     // What the agent did between its words, grouped: folded to a line (one that failed shows
     // anyway; the one under way on its line), then opened; and messages from other agents as cards.
@@ -3299,6 +3301,14 @@ fn main() -> anyhow::Result<()> {
                     serde_json::json!({ "id": "msg_w0", "words": "Check the error copy against the tone guide too", "files": [], "keyword": null, "from": null, "on": "engine", "delivery": "steer", "held": false }),
                     serde_json::json!({ "id": "msg_w1", "words": "Then do the same for the password field: keep it, and say what's wrong with it", "files": [], "keyword": null, "from": null, "on": "engine", "delivery": "queue", "held": false }),
                     serde_json::json!({ "id": "msg_w2", "words": "The design review is at 3: the error copy should match the new tone guide.", "files": ["tone-guide.pdf"], "keyword": null, "from": "Mira", "on": "box", "delivery": "queue", "held": false }),
+                ]);
+            }
+            if screen.slug == "not-sent-yet" {
+                stand_in.set_edits_in_place(true);
+                let line = "Not sent yet · waiting to reach mini-local";
+                stand_in.set_queue("ses_signup", vec![
+                    serde_json::json!({ "id": "msg_w0", "words": MSGFIX_SENT, "files": [], "keyword": null, "from": null, "on": "box", "delivery": "steer", "held": false, "deliveryLine": line }),
+                    serde_json::json!({ "id": "msg_w1", "words": MSGFIX_QUEUED, "files": [], "keyword": null, "from": null, "on": "box", "delivery": "queue", "held": false, "deliveryLine": line }),
                 ]);
             }
             if screen.slug.starts_with("msgfix-") {
