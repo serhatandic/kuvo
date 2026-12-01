@@ -1841,7 +1841,7 @@ impl ConversationView {
     /// A question of one of its sessions that still waits on it stays open, and collapses like the
     /// rest once it's answered (its box no longer says that session asks, or it asked again).
     fn keep_asks_open(&mut self, cx: &mut Context<Self>) {
-        let asking = self.bars.read(cx).asking_sessions();
+        let asking = self.bars.read(cx).waiting_questions();
         let waiting = entries::waiting_asks(&self.entries, &asking);
         if waiting == self.waiting_asks {
             return;
