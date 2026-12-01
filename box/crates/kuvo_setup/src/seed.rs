@@ -182,14 +182,26 @@ impl SshSeedCopy {
         Ok(kept)
     }
 
-    pub async fn import(&self, keys: usize, input: &[u8]) -> Result<SshSeedReport, crate::Error> {
-        self.check()?;
+    /// The first phase can omit OpenCode altogether when no provider sign-ins were
+    /// selected. Older senders do not say, so keep their original ready handshake.
+    pub fn needs_opencode(&self) -> bool {
+        self.given["openCodeSignIns"] != Value::Bool(false) && !self.files.path(MARK).exists()
+    }
+
+    fn credential_input(input: &[u8]) -> Result<Value, crate::Error> {
         let given: Value = serde_json::from_slice(input)
             .map_err(|_| crate::Error::Invalid("SSH credential copy"))?;
-        if input.len() > source::MAX_BYTES
-            || given["formatVersion"] != 1
-            || !given["credentials"].is_array()
-        {
+        if input.len() > source::MAX_BYTES || given["formatVersion"] != 1 || !given["credentials"].is_array() {
+            return Err(crate::Error::Invalid("SSH credential copy"));
+        }
+        Ok(given)
+    }
+
+    pub async fn import(&self, keys: usize, input: &[u8]) -> Result<SshSeedReport, crate::Error> {
+        self.check()?;
+        let given = Self::credential_input(input)?;
+        if self.given["openCodeSignIns"] == Value::Bool(false)
+            && given["credentials"].as_array().is_some_and(|entries| !entries.is_empty()) {
             return Err(crate::Error::Invalid("SSH credential copy"));
         }
         let answer = take_selected(&self.files, &given, true).await;
@@ -417,11 +429,28 @@ async fn existing_accounts(files: &Files) -> Option<(Client, Engine, HashSet<Str
 }
 
 fn open_engine(files: &Files) -> Option<(Client, Engine)> {
-    let engine = files
-        .read::<Engine>("run/engine.json")
-        .ok()
-        .flatten()
-        .filter(|engine| engine.port != 0 && !engine.password.is_empty())?;
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Running {
+        #[serde(flatten)]
+        engine: Engine,
+        pid: u32,
+        start_identity: String,
+    }
+    let engine = match files.read::<Running>("run/agents/opencode/server.json").ok()? {
+        Some(running) => {
+            let identity = kuvo_os::process::ProcessIdentity::read(running.pid).ok().flatten()?;
+            if identity.start_identity != running.start_identity {
+                return None;
+            }
+            running.engine
+        }
+        // COMPAT: older TypeScript boxes and released versions wrote this record.
+        None => files.read::<Engine>("run/engine.json").ok().flatten()?,
+    };
+    if engine.port == 0 || engine.password.is_empty() {
+        return None;
+    }
     let client = Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())

@@ -751,6 +751,61 @@ fn accounts_read_again_while_the_agents_restart_and_list_them_once_back(cx: &mut
     assert!(shown(cx, "account-claude-code") && !shown(cx, "note-agents-restarting"));
 }
 
+/// While the box says it's still reading its providers, Accounts says the box's sentence and asks
+/// again a second on, then more slowly up to every four seconds, and lists them once they come;
+/// then it stops asking soon.
+#[gpui::test]
+fn accounts_ask_again_soon_while_the_providers_are_read_and_list_them_once_read(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.providers_reading(true);
+    let client = BoxClient::new(stand_in.clone());
+    let window = cx.add_window(move |window, cx| Workspace::new(client, true, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.executor().allow_parking();
+    cx.simulate_resize(size(px(1280.), px(1800.)));
+    cx.run_until_parked();
+    side(&workspace, cx, Side::Computer);
+    cx.run_until_parked();
+    click(cx, "settings-tab-accounts");
+    cx.run_until_parked();
+    let reads = |stand_in: &StandIn| stand_in.seen_at("GET", "kuvo/accounts/catalog").len();
+    assert!(shown(cx, "note-engine-down") && !shown(cx, "account-openrouter"));
+    let first = reads(&stand_in);
+    // A second on, asked again; still reading, two seconds after that.
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(reads(&stand_in), first + 1, "asked again a second on");
+    cx.executor().advance_clock(std::time::Duration::from_millis(1500));
+    cx.run_until_parked();
+    assert_eq!(reads(&stand_in), first + 1, "then more slowly");
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(reads(&stand_in), first + 2, "two seconds on");
+    // Then every four seconds, no slower.
+    for n in 3..5 {
+        cx.executor().advance_clock(std::time::Duration::from_millis(3900));
+        cx.run_until_parked();
+        assert_eq!(reads(&stand_in), first + n - 1, "not before four seconds");
+        cx.executor().advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        assert_eq!(reads(&stand_in), first + n, "every four seconds");
+    }
+    // Read: the list comes on the next ask, and the asking slows to its usual pace.
+    stand_in.providers_reading(false);
+    cx.executor().advance_clock(std::time::Duration::from_secs(4));
+    cx.run_until_parked();
+    assert_eq!(reads(&stand_in), first + 5);
+    assert!(shown(cx, "account-openrouter") && !shown(cx, "note-engine-down"));
+    cx.executor().advance_clock(std::time::Duration::from_secs(10));
+    cx.run_until_parked();
+    assert_eq!(reads(&stand_in), first + 5, "no more asking soon once listed");
+}
+
 #[gpui::test]
 fn the_coding_agents_down_say_the_boxs_sentence_once_with_try_again(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

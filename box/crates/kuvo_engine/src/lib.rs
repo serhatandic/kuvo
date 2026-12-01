@@ -80,7 +80,7 @@ pub use external_asks::{
     AskResult, ExternalAsk, ExternalAskKind, ExternalAsks, ExternalCard, ExternalDecision,
     ExternalReply, ExternalWaiting,
 };
-pub use launch::{agent_program, pinned_version};
+pub use launch::agent_program;
 pub use lifetime::{Engine, EngineEvent, State};
 pub use queue::{WorkStopped, WorkStops};
 pub use read::Read;

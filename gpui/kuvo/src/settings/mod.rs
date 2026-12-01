@@ -187,6 +187,8 @@ pub struct SettingsView {
     accounts_visible: bool,
     account_events: Vec<Follow<()>>,
     update_progress_unavailable: bool,
+    /// How many times in a row the box said it's still reading its providers.
+    providers_tries: u32,
     config: Reading<Config>,
     /// The anonymous usage switch, as the window's computer has it for all yours.
     analytics: Reading<kuvo_box::settings::Analytics>,
@@ -377,6 +379,7 @@ impl SettingsView {
             accounts_visible: false,
             account_events: Vec::new(),
             update_progress_unavailable: false,
+            providers_tries: 0,
             config: Reading::NotYet,
             analytics: Reading::NotYet,
             offered: Reading::NotYet,
@@ -1438,6 +1441,7 @@ impl SettingsView {
     }
 
     fn stop_account_refresh(&mut self) {
+        self.providers_tries = 0;
         self.account_events.clear();
         self.tasks.remove("account-events-engine");
         self.tasks.remove("account-events-agents");
@@ -1474,10 +1478,15 @@ impl SettingsView {
         if !self.update_progress_unavailable {
             self.accounts = reading(read, &self.accounts);
         }
+        // (Shown still reading its providers: asked again soon, more slowly each time, until they come.)
+        let providers_reading = matches!(&self.accounts, Reading::Ready(accounts) if accounts.providers_reading());
+        let tries = self.providers_tries;
+        self.providers_tries = if providers_reading { tries.saturating_add(1) } else { 0 };
         // The slower poll also covers transports without a stream and events missed on reconnect.
         let delay = match &self.accounts {
             _ if self.update_progress_unavailable => Duration::from_secs(15),
             Reading::Ready(accounts) if updating(accounts) => Duration::from_secs(1),
+            _ if providers_reading => kuvo_box::accounts::providers_again(tries),
             Reading::Ready(accounts) if accounts.agents_down.as_ref().is_some_and(kuvo_box::Refusal::agents_restarting) => AGENTS_AGAIN,
             _ => Duration::from_secs(30),
         };

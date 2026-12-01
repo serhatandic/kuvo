@@ -380,6 +380,11 @@ impl Bots {
                         activity.insert(field.into(), value.clone());
                     }
                 }
+                if let Some(scope) = kuvo_services::marketplace::bots::marketplace_scope(
+                    &self.inner.bots.join(&id).join("workspace"),
+                ) {
+                    activity.insert("marketplaceAgent".into(), json!(scope.agent));
+                }
                 Some((id, Value::Object(activity)))
             })
             .collect();

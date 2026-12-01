@@ -297,7 +297,7 @@ fn packed_files(
         if given.kuvo != "box/1"
             || given.launch != "rust"
             || given.version != reference.version
-            || given.engine != signed.engine()
+            || (!given.engine.is_empty() && given.engine != signed.engine())
         {
             return Err(super::damaged());
         }

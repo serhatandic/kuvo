@@ -48,14 +48,6 @@ pub(crate) fn active_ids(data: &Value) -> Option<Vec<&str>> {
     }
 }
 
-/// OpenCode's one server, started where it isn't running.
-pub(crate) async fn start(engine: &Engine) -> Result<Lease, Refusal> {
-    engine
-        .opencode(Demand::Start)
-        .await
-        .ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running."))
-}
-
 #[derive(Debug)]
 pub(crate) enum Error {
     Transport(reqwest::Error),
@@ -171,7 +163,12 @@ impl Engine {
     /// The kept model list is not a provider catalogue: it can have only the model providers
     /// used here, with no sign-in methods or connections. Even a formerly complete copy can
     /// be stale. Never use it for an Accounts page.
+    /// OpenCode is optional: where it isn't installed there are no providers, and it isn't
+    /// started for them.
     pub async fn opencode_accounts(&self) -> Result<Vec<Value>, Refusal> {
+        if !self.opencode_installed() {
+            return Ok(Vec::new());
+        }
         let mut answer = self.call_started(Method::GET, "api/integration", None, WAIT).await?;
         match answer["data"].take() {
             Value::Array(accounts) => Ok(accounts),

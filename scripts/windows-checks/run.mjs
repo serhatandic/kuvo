@@ -31,8 +31,13 @@ if (kind === "conformance") {
   const binary = path.join(repo, ".windows-checks", native ? "kuvo-box.exe" : "kuvo-box");
   // Run the published engine with stand-in models, never with installed accounts.
   async function pinnedEngine() {
-    const pin = JSON.parse(fs.readFileSync(path.join(repo, "box/src/shared/engine-pin.json"), "utf8"));
-    const build = pin[native ? "windows" : "linux"].x86_64;
+    // The historical conformance scenarios were recorded on 2.2.6. This is a test
+    // input, not the version installed or required by a Rust release.
+    const version = "2.2.6";
+    const metadata = await fetch(`https://registry.npmjs.org/@opencode/cli-${native ? "windows" : "linux"}-x64/${version}`);
+    if (!metadata.ok) throw new Error("OpenCode fixture metadata unavailable.");
+    const {dist} = await metadata.json();
+    const build = {url: dist.tarball, integrity: dist.integrity};
     const folder = fs.mkdtempSync(path.join(process.env.TEMP, "opencode-"));
     const archive = path.join(folder, "engine.tgz");
     const reply = await fetch(build.url);

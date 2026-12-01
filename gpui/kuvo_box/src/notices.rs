@@ -83,12 +83,13 @@ pub struct Notice {
     pub subtitle: Option<String>,
     #[serde(default)]
     pub body: Option<String>,
-    /// `permission`, `question`, `ask`, `finished`, `failed`, `report`, `blocked`, `message` or
-    /// `usage`; a client shows one it doesn't know plainly.
+    /// `permission`, `question`, `ask`, `finished`, `failed`, `report`, `blocked`, `message`,
+    /// `update` or `usage`; a client shows one it doesn't know plainly.
     pub category: String,
     #[serde(default)]
     pub thread: Option<String>,
-    /// Where it opens (`session`, `group`), and how it's shown (`quiet: "1"`: without a sound).
+    /// Where it opens (`session`, `group`), and how it's shown (`quiet: "1"`: without a sound;
+    /// `bell: "0"`: as a system notification only, never in the bell).
     /// Only the string values are kept.
     #[serde(default, deserialize_with = "strings")]
     pub data: HashMap<String, String>,
@@ -103,6 +104,18 @@ impl Notice {
     /// About your accounts' limits (sent by the box's Usage notices), not a session.
     pub fn is_usage(&self) -> bool {
         self.category == "usage"
+    }
+
+    /// That one of your coding agents has an update (sent by the box's agent updater), not a
+    /// session's news.
+    pub fn is_update(&self) -> bool {
+        self.category == "update"
+    }
+
+    /// Listed in the bell: all but a conversation's news (`bell: "0"`), which the box marks to
+    /// show only as a system notification.
+    pub fn in_bell(&self) -> bool {
+        self.data.get("bell").is_none_or(|bell| bell != "0")
     }
 
     /// Which kind of news it is, for which of your notification settings it follows. One a

@@ -10,15 +10,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { integrationsCatalog, mcpCatalog } from "../shared/integrations/catalogs";
 
-/** The engine a version of the box runs (`shared/engine-pin.json`): its version, and its builds
+/** COMPAT: only the frozen TypeScript bridge and older Rust release readers use this engine data.
+ * Remove it when updates from both are retired. The engine a legacy version of the box runs (`shared/engine-pin.json`): its version, and its builds
  * for Linux and for Macs, by `uname -m`'s kinds, each with npm's `dist.integrity` for it. */
 export interface EnginePin {
   version: string;
   linux: Record<string, { url: string; integrity: string }>;
   darwin: Record<string, { url: string; integrity: string }>;
   windows?: Record<string, { url: string; integrity: string }>;
-  /** The engine the release before ran (N-1), for the release check (scripts/engine-check.mjs):
-   * moved here as the pin moves to a newer engine. */
+  /** Historical field retained for legacy pack validation only. */
   previous?: Omit<EnginePin, "previous">;
 }
 
@@ -63,21 +63,6 @@ export function enginePin(root: string): EnginePin {
     }
   }
   return pin;
-}
-
-/** What the release check of its engines found (scripts/engine-check.mjs, its file named by
- * `ENGINE_CHECK`): the engines its link and bridge answered on, the pinned one first, then the one
- * before; and whether the one before opens what the pinned one wrote. Without a check, the pinned
- * engine alone (a box running another takes it with its engine, once nothing's at work). */
-export function engineCheck(pin: EnginePin, file = process.env.ENGINE_CHECK): { engines: string[]; downgradeSafe?: true } {
-  if (!file) return { engines: [pin.version] };
-  const found = JSON.parse(fs.readFileSync(file, "utf8"));
-  const engines: unknown = found?.engines;
-  const expected = [pin.version, ...(pin.previous && pin.previous.version !== pin.version ? [pin.previous.version] : [])];
-  // (The pinned one alone where its code doesn't run on the one before.)
-  const alone = JSON.stringify([pin.version]);
-  if (!Array.isArray(engines) || (JSON.stringify(engines) !== JSON.stringify(expected) && JSON.stringify(engines) !== alone)) throw new Error(`${file} isn't the check of engines ${expected.join(" and ")}: run scripts/engine-check.mjs again.`);
-  return { engines: engines as string[], ...(found.downgradeSafe === true && engines.length > 1 ? { downgradeSafe: true as const } : {}) };
 }
 
 /** Those of the keeper's files that name the engine's version, each once: never a version written
@@ -145,11 +130,20 @@ export function boxFiles(root: string, version: string, rust?: RustProgram): Box
       { path: "bin/kuvo-agents.js", mode: 0o644, data: marked(built(root, "box/dist/kuvo-agents.js")) },
     );
   }
+  // Rust's npm tools can use system Node/npm or the separately installed Bun runtime.
+  // Only the legacy TypeScript pack falls back to OpenCode's embedded runtime.
+  const tool = (name: string): Buffer => {
+    const legacy = keeperFile(root, name, pin.version);
+    if (!rust || name === "kuvo-wake") return legacy;
+    const data = legacy.toString("utf8");
+    const old = `"$HOME/.kuvo-code/engine/${pin.version}/opencode"`;
+    return Buffer.from(data.replace(`BUN_BE_BUN=1 exec ${old}`, 'KUVO_HOME="${KUVO_HOME:-$HOME/.kuvo-code}" exec "${KUVO_HOME:-$HOME/.kuvo-code}/bin/kuvo-box" bun'));
+  };
   const files: BoxFile[] = [
     ...boot.map(({ name, data }) => ({ path: `bin/${name}`, mode: 0o700, data })),
     // What says which keeper files a box has: a hash over their names and bytes, in this order.
     { path: "bin/.kuvo-boot", mode: 0o644, data: Buffer.from(sha256(Buffer.concat(boot.flatMap(({ name, data }, index) => [Buffer.from(`${index ? "\n" : ""}${name}\n`), data])))) },
-    ...TOOLS.map(name => ({ path: `bin/${name}`, mode: 0o755, data: keeperFile(root, name, pin.version) })),
+    ...TOOLS.map(name => ({ path: `bin/${name}`, mode: 0o755, data: tool(name) })),
     // The engine's plugin, which gives the commands an agent runs your own folders back.
     { path: "config/opencode/plugins/kuvo-code.js", mode: 0o644, data: fs.readFileSync(path.join(root, "box/src/plugins/kuvo-code.js")) },
     ...programs,
@@ -170,16 +164,15 @@ export function boxFiles(root: string, version: string, rust?: RustProgram): Box
 export function boxManifest(root: string, version: string, files: BoxFile[], rust = false): string {
   const pin = enginePin(root);
   if (rust && !pin.windows) throw new Error("box/src/shared/engine-pin.json needs a Windows build for Rust releases.");
-  const checked = engineCheck(pin);
+  // COMPAT: both older Rust and TypeScript readers need these fields, not the new Rust box.
   const builds = (system: EnginePin["linux"]) =>
     Object.fromEntries(["aarch64", "x86_64"].map(kind => [kind, { integrity: system[kind]!.integrity, url: system[kind]!.url }]));
   return JSON.stringify({
     formatVersion: boxFilesFormat.version,
     ...(rust ? { kuvo: "box/1", launch: "rust", windows: pin.windows } : {}),
     darwin: builds(pin.darwin),
-    ...(checked.downgradeSafe ? { downgradeSafe: true } : {}),
     engine: pin.version,
-    engines: checked.engines,
+    engines: [pin.version],
     files: Object.fromEntries(files.map(file => [file.path, sha256(file.data)])),
     linux: builds(pin.linux),
     version,

@@ -4,7 +4,7 @@ bun_version=$(cat box/.bun-version)
 build_bun_version() { BUN_BE_BUN=1 "$1" --version 2>/dev/null || true; }
 
 if [ -z "${BUN:-}" ]; then
-    for candidate in bun "$HOME/.bun/bin/bun" "$HOME/Library/Application Support/run.kuvo.code."*/engine/*/opencode; do
+    for candidate in bun "$HOME/.bun/bin/bun"; do
         candidate=$(command -v "$candidate") || continue
         if [ "$(build_bun_version "$candidate")" = "$bun_version" ]; then
             BUN=$candidate

@@ -25,9 +25,8 @@
 # KUVO_HEAVY_SWAP MB a second (10 unless set) or its memory pressure critical, for
 # KUVO_HEAVY_MEMORY_WAIT_FOR (2 minutes) at most (below; KUVO_HEAVY_MEMORY=0 for never). It waits
 # for a busy Mac (its load over the last minute above KUVO_HEAVY_LOAD) or for less than
-# KUVO_HEAVY_MEMORY% of memory available only when those are set: low priority (below) is
-# what keeps the Mac usable, and on the Mini, with a dozen sessions, both were true all day, so jobs
-# only waited. These waits happen before a job holds its lane's lock.
+# KUVO_HEAVY_MEMORY% of memory available only when those are set: on the Mini, with a dozen
+# sessions, both were true all day, so jobs only waited. These waits happen before a job holds its lane's lock.
 #
 # mac-build has two slots the same way, for every caller (no older script says mac-build, so there is
 # no one to keep apart): slot 1 is kuvo-code-heavy-mac-build-<uid>.lock, slot 2
@@ -73,8 +72,8 @@
 #                       queue's guard, two seconds at most)
 #   KUVO_HEAVY_DIR      where the locks are (for the helper's own tests)
 #
-# Jobs never starve the box: every
-# job runs at low priority, its children too (a job inside another gets it too). macOS:
+# Jobs run at normal priority. KUVO_HEAVY_LOW=1 restores low priority for jobs and their
+# children (a job inside another gets it too). macOS:
 # `taskpolicy -c utility nice -n 20`, utility QoS at the lowest nice: below the box's own processes,
 # at default priority, which win over it, but on every core. Not background QoS (`taskpolicy -b`,
 # as before #557): on Apple silicon that runs only on the efficiency cores, with its I/O throttled,
@@ -285,14 +284,14 @@ MAX_LOAD="${KUVO_HEAVY_LOAD:-}"
 WAITS="${KUVO_HEAVY_WAIT:-1}"
 case "$kind" in mac) DEFAULT_LIMIT=45m ;; mac-build | rust | rust-box) DEFAULT_LIMIT=90m ;; box) DEFAULT_LIMIT=40m ;; pc) DEFAULT_LIMIT=60m ;; lokum) DEFAULT_LIMIT=30m ;; esac
 
-# What every job runs under, so it never takes the CPU or the disk from the box: low priority (a
-# prefix: `$LOW "$@"`; its children keep it). macOS: utility QoS (lower CPU and I/O priority than
-# the box's default, on every core: `nice` alone leaves the I/O alone) at nice 20. Linux: nice and
-# ionice.
+# Jobs run at normal priority (user 12-01: at the lowest priority they got only leftovers on a busy
+# Mini and took 2–3 times longer). KUVO_HEAVY_LOW=1 puts a job at low priority again (a prefix:
+# `$LOW "$@"`; its children keep it). macOS: utility QoS at nice 20. Linux: nice and ionice.
 LOW=
-case "${remote_lane:+remote}$(uname -s 2>/dev/null)" in
-    remote*) ;;
-    Darwin)
+case "${KUVO_HEAVY_LOW:-0}${remote_lane:+remote}$(uname -s 2>/dev/null)" in
+    0*) ;;
+    *remote*) ;;
+    *Darwin)
         if command -v taskpolicy >/dev/null 2>&1; then LOW="taskpolicy -c utility nice -n 20"; else LOW="nice -n 15"; fi
         ;;
     *)
