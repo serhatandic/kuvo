@@ -42,7 +42,10 @@ use std::{
     io::{self, BufRead, Write},
     path::PathBuf,
     pin::Pin,
-    sync::{Arc, Mutex, MutexGuard, Weak},
+    sync::{
+        Arc, Mutex, MutexGuard, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -196,6 +199,7 @@ impl Default for RelayTiming {
 pub struct ToolRelay(Arc<Inner>);
 
 struct Inner {
+    next_holder: AtomicU64,
     record: Option<PathBuf>,
     source: Arc<dyn ToolSource>,
     state: Mutex<State>,
@@ -274,6 +278,7 @@ impl ToolRelay {
             .build()
             .map_err(io::Error::other)?;
         Ok(Self(Arc::new(Inner {
+            next_holder: AtomicU64::new(1),
             record,
             source,
             state: Mutex::new(State::default()),
@@ -283,6 +288,12 @@ impl ToolRelay {
             client,
             host,
         })))
+    }
+
+    /// Allocate an identity for an adapter thread. All adapters sharing this relay use
+    /// one sequence; zero is reserved for the resident's engine.
+    pub fn allocate_holder(&self) -> Holder {
+        self.0.next_holder.fetch_add(1, Ordering::Relaxed)
     }
 
     pub fn set_timing(&self, timing: RelayTiming) {
