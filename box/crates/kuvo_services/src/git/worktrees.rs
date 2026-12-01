@@ -88,6 +88,15 @@ fn storage(error: impl std::fmt::Display) -> Refusal {
     refusal(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
 }
 
+fn inventory_unknown(tree: &Tree, error: std::io::Error) -> Refusal {
+    let why = if error.kind() == std::io::ErrorKind::NotConnected {
+        format!("The engine isn't running, so the worktree of {} stays. Try again once it's started.", tree.branch)
+    } else {
+        format!("It couldn't be told whether an agent is working in the worktree of {}, so it stays. Try again in a moment.", tree.branch)
+    };
+    refusal(StatusCode::SERVICE_UNAVAILABLE, why)
+}
+
 fn rows<T: serde::de::DeserializeOwned>(fields: &Map<String, Value>, key: &str) -> Vec<T> {
     fields
         .get(key)
@@ -497,7 +506,11 @@ impl Owner {
         let rows = if raw || records.worktrees.is_empty() {
             Vec::new()
         } else {
-            self.engine.worktree_sessions().await.unwrap_or_default()
+            // An unread conversation inventory is not evidence that these checkouts are unused.
+            self.engine
+                .worktree_sessions()
+                .await
+                .map_err(|error| inventory_unknown(&records.worktrees[0], error))?
         };
         let mut worktrees = Vec::new();
         for tree in records.worktrees {
@@ -543,9 +556,15 @@ impl Owner {
             .map(Path::new)
             .filter(|p| p.is_absolute() && p.is_dir())
             .ok_or_else(|| bad("Send the project's folder on this machine as {\"project\"}."))?;
-        let _turn = self.turn.lock().await;
-        read(&self.home)?;
-        self.engine.create_worktree(project).await
+        let owner = self.clone();
+        let project = project.to_owned();
+        tokio::spawn(async move {
+            let _turn = owner.turn.lock().await;
+            read(&owner.home)?;
+            owner.engine.create_worktree(&project).await
+        })
+        .await
+        .map_err(storage)?
     }
 
     async fn record(&self, body: &Value) -> Result<Value, Refusal> {
@@ -626,12 +645,8 @@ impl Owner {
                     .is_some_and(|p| Path::new(p) == tree.root)
             })
             .ok_or_else(missing)?;
-        let rows = self.engine.worktree_sessions().await.map_err(|error| {
-            let why = if error.kind() == std::io::ErrorKind::NotConnected {
-                format!("The engine isn't running, so the worktree of {} stays. Try again once it's started.",tree.branch)
-            } else { format!("It couldn't be told whether an agent is working in the worktree of {}, so it stays. Try again in a moment.", tree.branch) };
-            refusal(StatusCode::SERVICE_UNAVAILABLE, why)
-        })?;
+        let rows = self.engine.worktree_sessions().await
+            .map_err(|error| inventory_unknown(&tree, error))?;
         if let Some(was) = body.get("was") {
             let mut now = json!({"record":tree});
             if let Some(value) = dirty(&tree).await {
@@ -734,7 +749,7 @@ impl Owner {
         let removed: Result<(), Refusal> = async {
             if gone {
                 let _ = git(&tree.project, &["worktree", "prune"]).await;
-            } else if tree.restored == Some(true) {
+            } else {
                 let root = tree.root.to_string_lossy();
                 let mut args = vec!["worktree", "remove"];
                 if discard || keep {
@@ -744,11 +759,6 @@ impl Owner {
                 asked(&tree.project, &args).await.ok_or_else(|| {
                     refusal(StatusCode::BAD_GATEWAY, "Its folder couldn't be removed.")
                 })?;
-            } else {
-                self.engine
-                    .remove_worktree(&tree.project, &tree.root, discard || keep)
-                    .await
-                    .map_err(|why| refusal(StatusCode::BAD_GATEWAY, why))?;
             }
             Ok(())
         }
