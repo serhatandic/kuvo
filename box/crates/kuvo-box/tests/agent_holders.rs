@@ -346,7 +346,7 @@ fn scans_only_live_rust_holders_and_leaves_typescript_records_alone() {
     let mut stale = json!({
         "proto":"hold/1","holder":"kuvo-box/1","id":"aaaaaaaaaaaa","kind":"raw",
         "pid":pid,"child":null,"program":"fixture","cwd":null,"started":1,"bridge":null,
-        "generation":1,"exited":null,"meta":{},"key":"fixture-only-key",
+        "generation":1,"exited":null,"meta":{"turns":{"native":{"session":"ses_held","turn":"msg_old","from":0}}},"key":"fixture-only-key",
         "process":{"pid":pid,"startIdentity":"1"},
     });
     let stale_record = folder.join("aaaaaaaaaaaa.json");
@@ -368,6 +368,18 @@ fn scans_only_live_rust_holders_and_leaves_typescript_records_alone() {
     assert!(runtime.block_on(directory.records()).unwrap().is_empty());
     assert_eq!(stale_record.exists(), cfg!(windows));
     assert_eq!(stale_journal.exists(), cfg!(windows));
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            fs::read_to_string(folder.join("evidence/aaaaaaaaaaaa.journal")).unwrap(),
+            "left by the old holder\n"
+        );
+        let lifecycle = fs::read_to_string(folder.join("lifecycle.log")).unwrap();
+        let evidence: serde_json::Value = serde_json::from_str(lifecycle.trim()).unwrap();
+        assert_eq!(evidence["id"], "aaaaaaaaaaaa");
+        assert_eq!(evidence["sessions"], json!(["ses_held"]));
+        assert!(!lifecycle.contains("fixture-only-key"));
+    }
     assert_eq!(
         fs::read_to_string(legacy_record).unwrap(),
         stale.to_string()

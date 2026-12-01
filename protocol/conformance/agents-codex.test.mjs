@@ -1756,7 +1756,11 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex
         { terminals: [{ processId: "p-bt1", itemId: "bt1", command: "npm run dev" }] },
       ] : [
         ["item/completed", { item: { type: "agentMessage", id: "m1", text: "Before the switch." } }],
+        item("item/started", { type: "commandExecution", id: "before", command: "printf before" }),
+        item("item/completed", { type: "commandExecution", id: "before", command: "printf before", status: "completed", exitCode: 0, aggregatedOutput: "before" }),
+        item("item/started", { type: "commandExecution", id: "c1", command: "make" }),
         { ask: ["item/commandExecution/requestApproval", { itemId: "c1", command: "make" }] },
+        item("item/completed", { type: "commandExecution", id: "c1", command: "make", status: "completed", exitCode: 0, aggregatedOutput: "done" }),
         ["item/completed", { item: { type: "agentMessage", id: "m2", text: "After the switch." } }],
       ] }));
       const { old, next, control } = twoReleases(binary, home, env, relay);
@@ -1792,6 +1796,20 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex
           const answer = await request(first, "GET", route + "/permission", undefined, headers);
           return answer.json?.data?.[0];
         }, "Codex never asked.");
+        const askedAt = async listener => {
+          const response = await request(listener, "GET", "kuvo/sessions/list", undefined, headers);
+          assert.equal(response.status, 200, response.text);
+          // The cached list can describe the previous resident; wait for the current inventory.
+          return !response.json.pending?.includes("bridge") && response.json.sessions[session]?.asked;
+        };
+        const beforeAskTime = await until(() => askedAt(first), "The list never saw what the agent asked.");
+        const beforeRows = await until(async () => {
+          const rows = await transcript(first, route);
+          return texts(rows).includes("Before the switch.") && toolCalls(rows).some(tool => tool.state.status === "completed") && toolCalls(rows).some(tool => tool.state.status === "running") && rows;
+        }, "The first words and completed tool must be saved before switching.");
+        const beforeText = steps(beforeRows).flatMap(row => row.content).find(part => part.type === "text");
+        const beforeTool = toolCalls(beforeRows).find(tool => tool.state.status === "completed");
+        const waitingTool = toolCalls(beforeRows).find(tool => tool.state.status === "running");
         const initial = heldCodex(home);
         assert.ok(initial, "Codex's holder was never recorded.");
         assert.equal(Object.values(initial.meta.turns)[0]?.turn, "msg_codex_kept");
@@ -1803,6 +1821,10 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex
           return answer.json?.data?.[0];
         }, () => "The ask didn't come again. " + keeper.log().slice(-4000));
         assert.equal(again.id, asked.id);
+        assert.equal(await until(() => askedAt(second), "The replacement did not list the ask."), beforeAskTime,
+          "The session list keeps when the agent first asked, even through a resident switch.");
+        assert.equal(asked.time?.created, beforeAskTime);
+        assert.equal(again.time?.created, beforeAskTime, "A pending ask keeps when the agent first asked.");
         const replied = await request(second, "POST", `${route}/permission/${again.id}/reply`, { decision: "once" }, headers);
         assert.ok(replied.status < 300, replied.text);
         let last;
@@ -1811,6 +1833,15 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex
           return last.at(-1)?.outcome === "succeeded" && last;
         }, () => ["The replacement resident never finished the held turn.", JSON.stringify(last?.slice(-3)), keeper.log().slice(-6000)].join("\n"), 30000);
         assert.deepEqual(texts(rows), ["Before the switch.", "After the switch."]);
+        const replayedText = steps(rows).flatMap(row => row.content).find(part => part.type === "text");
+        const replayedTool = toolCalls(rows).find(tool => tool.id === beforeTool.id);
+        assert.deepEqual(replayedText.time, beforeText.time, "Replaying saved words must not make them look newly written.");
+        assert.deepEqual(replayedTool?.time, beforeTool.time, "A completed tool keeps when it was called and ran.");
+        const answeredTool = toolCalls(rows).find(tool => tool.id === waitingTool.id);
+        assert.deepEqual({ created: answeredTool?.time.created, ran: answeredTool?.time.ran }, waitingTool.time,
+          "An asking tool keeps when it was called and ran, even when answered after the switch.");
+        assert.equal(answeredTool.state.status, "completed");
+        assert.ok(answeredTool.time.completed >= waitingTool.time.ran);
         const heard = fs.readFileSync(path.join(base.HOME, "codex-heard.jsonl"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
         // One app-server all along, initialized once, and the ask answered once.
         assert.equal(heard.filter((line) => line.argv).length, 1);
