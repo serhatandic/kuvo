@@ -55,9 +55,13 @@ fn get(port: u16, password: &str, route: &str) -> Value {
     serde_json::from_str(body).unwrap()
 }
 
-fn start(home: &Path) -> (Server, Value) {
+fn start(home: &Path, relay: Option<&str>) -> (Server, Value) {
+    let mut command = box_command(home);
+    if let Some(relay) = relay {
+        command.env("KUVO_TEST_RELAY", relay);
+    }
     let mut server = Server(
-        box_command(home)
+        command
             .arg("serve")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -91,7 +95,10 @@ fn read_record(home: &Path) -> Value {
 #[test]
 fn serve_answers_info_with_the_fields_the_desktop_reads() {
     let (_scratch, home) = scratch();
-    let (server, ready) = start(home.as_path());
+    // A pairable computer advertises the pairing route. Pairing is a
+    // conditional capability, so exercise a configured (loopback-only)
+    // relay rather than a fresh computer with no relay configured.
+    let (server, ready) = start(home.as_path(), Some("ws://127.0.0.1:1"));
     let record = read_record(home.as_path());
     let port: u16 = record["port"].as_u64().unwrap().try_into().unwrap();
     assert_eq!(ready["url"], format!("http://127.0.0.1:{port}"));
@@ -213,13 +220,13 @@ fn serve_answers_info_with_the_fields_the_desktop_reads() {
 #[test]
 fn new_resident_reclaims_discovery_and_ipc_after_a_process_is_cut_off() {
     let (_scratch, home) = scratch();
-    let (mut first, _) = start(home.as_path());
+    let (mut first, _) = start(home.as_path(), None);
     let previous = read_record(home.as_path());
     first.0.kill().unwrap();
     first.0.wait().unwrap();
     assert!(home.as_path().join("run/.client-owner").is_dir());
 
-    let (second, _) = start(home.as_path());
+    let (second, _) = start(home.as_path(), None);
     let current = read_record(home.as_path());
     assert_eq!(current["pid"], second.0.id());
     assert_ne!(current["generation"], previous["generation"]);

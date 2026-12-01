@@ -43,6 +43,9 @@ pub(super) mod side_questions;
 pub(super) mod tools;
 pub(super) mod turns;
 
+#[cfg(test)]
+mod move_tests;
+
 /// What a resident making way leaves for the next about the coding agents'
 /// turns that go on.
 pub(super) fn handover_file(home: &std::path::Path) -> std::path::PathBuf {
