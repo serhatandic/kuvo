@@ -272,7 +272,13 @@ impl Settings {
                         }
                         self.mcp.sent.push(Value::Object(values.clone()));
                         let id: String = text(&values["name"]).trim().replace(' ', "-");
-                        self.mcp.servers.push(Server { name: id, entry: Mcp::entry(&values, &json!({})), status: "pending".into(), error: None });
+                        let entry = Mcp::entry(&values, &json!({}));
+                        // One on the web that signs in when it asks is signed in to at once, as a box does.
+                        let signs_in = entry["type"] == json!("remote") && entry["oauth"] != json!(false) && entry["headers"].get("Authorization").is_none();
+                        if signs_in {
+                            self.mcp.flow = Some(SignInFlow { server: id.clone(), state: "waiting", line: String::new() });
+                        }
+                        self.mcp.servers.push(Server { name: id, entry, status: if signs_in { "needs_auth" } else { "pending" }.into(), error: None });
                         self.mcp.servers.sort_by(|a, b| a.name.cmp(&b.name));
                     }
                     (_, "edit", Some(name)) => {
@@ -302,6 +308,11 @@ impl Settings {
             }
             _ => refused(405, "Read it with GET, or change a row with PATCH."),
         })
+    }
+
+    /// A server's sign-in ended without signing in, in the box's words.
+    pub fn mcp_sign_in_failed(&mut self, name: &str, line: &str) {
+        self.mcp.flow = Some(SignInFlow { server: name.into(), state: "failed", line: line.into() });
     }
 
     /// A server's sign-in went through: done, and it's connected.

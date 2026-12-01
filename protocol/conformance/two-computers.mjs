@@ -11,12 +11,16 @@
 //
 // KUVO_BOX_BIN: the box both run. KUVO_TEST_CHROME_BUILD (optional): a Chrome for Testing build, as
 // a box keeps one (its `chromium-version` beside it), given to B as its browser, read only.
+// KUVO_TEST_OPENCODE (optional): the pinned OpenCode, installed on B (linked, read only), started
+// there on demand and stopped with the rest.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { stopPids } from "./claude.mjs";
+import { opencodePid } from "./opencode-model.mjs";
 
 const cleanups = [];
 let ending;
@@ -42,10 +46,19 @@ const starting = setTimeout(() => { console.error("The two computers didn't star
 try {
   const { computer, leases, relay } = await bench({ after: (cleanup) => cleanups.push(cleanup) }, { agents: true });
   const chrome = process.env.KUVO_TEST_CHROME_BUILD;
+  const opencode = process.env.KUVO_TEST_OPENCODE;
   // (A shell with no profile to ask questions, whoever runs the tests.)
   const shell = { SHELL: "/bin/bash", BASH_SILENCE_DEPRECATION_WARNING: "1" };
   const a = await computer("A", undefined, () => shell);
-  const b = await computer("B", undefined, () => ({ ...shell, ...(chrome ? { KUVO_BROWSER_IDLE: "60", KUVO_BROWSER_TAB_IDLE: "3600" } : {}) }));
+  const b = await computer("B", undefined, () => ({ ...shell, ...(chrome ? { KUVO_BROWSER_IDLE: "60", KUVO_BROWSER_TAB_IDLE: "3600" } : {}), ...(opencode ? { OPENCODE_DISABLE_MODELS_FETCH: "1" } : {}) }));
+  if (opencode) {
+    const pin = JSON.parse(fs.readFileSync(new URL("../../box/src/shared/engine-pin.json", import.meta.url), "utf8"));
+    const program = path.join(b.home, "engine", pin.version, "opencode");
+    fs.mkdirSync(path.dirname(program), { recursive: true });
+    fs.symlinkSync(fs.realpathSync(opencode), program);
+    // (OpenCode outlives the box that started it: stopped by the process B recorded.)
+    cleanups.push(async () => { const pid = opencodePid(b.home); if (pid) await stopPids([pid]); });
+  }
   if (chrome) {
     fs.mkdirSync(path.join(b.home, "browser"), { recursive: true });
     fs.symlinkSync(fs.realpathSync(chrome), path.join(b.home, "browser", "current"));
@@ -57,6 +70,12 @@ try {
   await until(() => leases.leaseFor(setup.setup), "A never claimed its setup on the relay.");
   const joined = await b.join(invite.json.code);
   assert.equal(joined.code, 0, joined.log);
+  // (With OpenCode, B has settings of its own from the start, as a computer set up a while has:
+  // OpenCode reads them as it starts.)
+  if (opencode) {
+    fs.mkdirSync(path.join(b.home, "box"), { recursive: true });
+    fs.writeFileSync(path.join(b.home, "box", "opencode.json"), JSON.stringify({ mcp: { servers: {} } }));
+  }
   const theirs = b.connect(await b.start().ready());
   const key = { A: setup.you.key, B: (await theirs("GET", "kuvo/setup")).json.you.key };
   for (const [here, there] of [[ask, key.B], [theirs, key.A]]) {

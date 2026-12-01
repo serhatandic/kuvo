@@ -9,6 +9,7 @@ mod computer;
 mod custom_auto;
 mod kit;
 mod mcp;
+mod mcp_sign_in;
 mod new_sessions;
 mod pages;
 mod permissions;
@@ -36,8 +37,8 @@ use tokio_util::sync::CancellationToken;
 use crate::config::CHANGED_SINCE;
 use kit::*;
 
-/// The resident serves the pages, the vault's forms and Custom Auto's kept lists.
-/// The MCP OAuth owner will add settings.flows; list execution is a separate feature.
+/// The resident serves the pages, the vault's forms and Custom Auto's kept lists. Your Servers'
+/// sign-ins are its flows (`settings.flows`, advertised with the box's routes).
 pub const FEATURES: &[&str] = &["settings", "settings.vault", "auto.lists", "claude-code"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -150,6 +151,8 @@ struct Settings {
     turns: [Mutex<()>; Section::ALL.len()],
     changed: watch::Sender<u64>,
     measurement: Arc<sizes::Measurement>,
+    /// Your Servers' sign-ins under way, and those that ended a moment ago.
+    mcp_sign_ins: mcp_sign_in::SignIns,
 }
 
 impl Settings {
@@ -657,6 +660,7 @@ pub fn register(
         turns: std::array::from_fn(|_| Mutex::new(())),
         changed: watch::channel(0).0,
         measurement: Arc::new(sizes::Measurement::default()),
+        mcp_sign_ins: Default::default(),
     });
     custom_auto::register(routes, settings.clone());
     let state = settings.clone();

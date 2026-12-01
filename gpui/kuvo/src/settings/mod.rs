@@ -1698,11 +1698,9 @@ impl SettingsView {
                             // A flow this started: its page opened here, once (any other client
                             // shows its button).
                             if let Ok(Changed::Done(page)) = &done
-                                && let Some(flow) = page.row(&at.row).and_then(|row| row.flow.clone())
-                                && flow.state == kuvo_box::settings_pages::FlowState::Waiting
+                                && let Some(flow) = page.row(&at.row).and_then(|row| row.flow.as_ref())
                                 && flow_before.as_deref() != Some(flow.id.as_str())
-                                && let Some(address) = flow.opens.clone()
-                                && (address.starts_with("https://") || address.starts_with("http://"))
+                                && let Some(address) = sign_in_page(flow)
                             {
                                 this.act(Act::OpenSignIn(address), cx);
                             }
@@ -2080,6 +2078,14 @@ impl SettingsView {
         }
     }
 
+    /// The rows the page `section` shows as read, a list's items too, by id.
+    fn rows_of(&self, section: &str) -> Vec<String> {
+        match self.pages.get(section) {
+            Some(Reading::Ready(page)) => page.rows().map(|row| row.id.clone()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The title of what `row` offers as `action` on the page `section` as read, where it makes
     /// sure it's you first (`verified`).
     fn verified_action(&self, section: &str, row: &str, action: &str) -> Option<String> {
@@ -2097,11 +2103,18 @@ impl SettingsView {
         let was = form.revision.clone().unwrap_or_else(|| at.revision.clone());
         let target = form::Target { section: at.section.clone(), row: at.row.clone(), was, action };
         let sheet = cx.new(|cx| FormSheet::new(client, self.live, target, form, cx));
+        let rows_before = self.rows_of(&at.section);
         self.form_events = Some(cx.subscribe(&sheet, move |this: &mut SettingsView, _, event: &FormEvent, cx| {
             match event {
                 FormEvent::Done(changed) => {
                     this.form = None;
                     this.form_events = None;
+                    // A sign-in it started (a server added that asks for one): its page opened here.
+                    if let Changed::Done(page) = changed
+                        && let Some(address) = added_sign_in(page, &rows_before)
+                    {
+                        this.act(Act::OpenSignIn(address), cx);
+                    }
                     this.take_changed(&at.section, &at.row, Ok(changed.clone()), cx);
                 }
                 // (What it shows changed meanwhile: the page under it is the box's now; the sheet
@@ -2172,6 +2185,17 @@ impl SettingsView {
         self.sign_in = Some(sheet);
         cx.notify();
     }
+}
+
+/// The page to finish a sign-in on: one waiting, with a web page.
+fn sign_in_page(flow: &kuvo_box::settings_pages::Flow) -> Option<String> {
+    (flow.state == kuvo_box::settings_pages::FlowState::Waiting).then(|| flow.opens.clone()).flatten().filter(|address| address.starts_with("https://") || address.starts_with("http://"))
+}
+
+/// The page of a sign-in that started as a form added a row: a row that wasn't on the page before
+/// (`before`, by id) with a waiting flow.
+fn added_sign_in(page: &kuvo_box::settings_pages::Page, before: &[String]) -> Option<String> {
+    page.rows().filter(|row| !before.contains(&row.id)).find_map(|row| row.flow.as_ref().and_then(sign_in_page))
 }
 
 /// The key of a model setting's row.
