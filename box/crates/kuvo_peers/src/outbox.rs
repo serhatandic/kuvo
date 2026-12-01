@@ -513,7 +513,10 @@ impl Outbox {
                     None => ".".into(),
                 };
                 let text = format!("[Not delivered] {line}{suffix}");
-                let note = json!({"from":"Your other computers", "words":text, "line":line, "delivery":"queue"});
+                let note = json!({
+                    "from":"Your other computers", "words":text, "line":line, "delivery":"queue",
+                    "sendResult": kuvo_engine::SendResult::failed(name),
+                });
                 self.enqueue(
                     &notice_id,
                     &Letter {

@@ -4193,6 +4193,9 @@ test("a refused letter becomes one queued note to the conversation that sent it"
   const rows = await prompts();
   assert.equal(rows[0].text, `[Not delivered] ${line}: ${member.name} said "That conversation doesn't take messages."`);
   assert.deepEqual(rows[0].metadata.kuvo.note, { from: "Your other computers", line });
+  if (!boxBinary().typescript) assert.deepEqual(rows[0].metadata.kuvo.sendResult, {
+    outcome: "failed", target: "that chat", words: "It wasn't delivered.",
+  });
   assert.ok(!fs.existsSync(file));
   assert.equal(rows.length, 1);
   assert.deepEqual(await agentUsers(there, recipient), []);
