@@ -137,6 +137,12 @@ impl Notice {
         self.data.get("service").map(String::as_str).filter(|service| !service.is_empty())
     }
 
+    /// An agent's update: `available` (a version is out) or `updated` (it updated itself); none
+    /// from a box from before it said so.
+    pub fn update_kind(&self) -> Option<&str> {
+        self.is_update().then(|| self.data.get("update").map(String::as_str)).flatten()
+    }
+
     /// An agent's update a client may start (`action: "update"`), with the agent it updates.
     pub fn offers_update(&self) -> Option<&str> {
         (self.is_update() && self.data.get("action").is_some_and(|action| action == "update")).then(|| self.provider()).flatten()

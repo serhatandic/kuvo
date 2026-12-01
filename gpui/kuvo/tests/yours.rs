@@ -724,6 +724,56 @@ fn an_update_from_the_bell_that_fails_says_why_and_can_be_tried_again(cx: &mut T
     assert_eq!(stand_in.seen_at("POST", "kuvo/agents/api/kuvo/updates/claude-code").len(), 2);
 }
 
+/// An update whose outcome its box no longer has (it started again meanwhile) is over, at the
+/// version the agent has now; and what's done, or was only news, goes once the bell is seen.
+#[gpui::test]
+fn an_update_whose_outcome_is_gone_ends_and_whats_over_goes_once_seen(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_agent_metadata("claude-code", json!({ "latestVersion": "2.4.2", "outdated": true, "updates": true }));
+    let (notifier, cx) = home_over(cx, stand_in.clone());
+    cx.update(|window, _| window.activate_window());
+    notifier.update(cx, |notifier, cx| notifier.take_notices("", told(true, &[]), cx));
+    notifier.update(cx, |notifier, cx| notifier.take_notices("", agents_updates(), cx));
+    cx.run_until_parked();
+    notifier.update(cx, |notifier, cx| notifier.update_in_kuvo("ntc_out", cx));
+    cx.run_until_parked();
+    stand_in.set_agent_metadata("claude-code", json!({ "programUpdate": null, "version": "2.4.2", "outdated": false }));
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    let acts = |notifier: &Entity<Notifier>, cx: &mut VisualTestContext| notifier.read_with(cx, |notifier, _| notifier.in_kuvo().iter().map(|each| (each.id.clone(), each.act.clone())).collect::<Vec<_>>());
+    assert_eq!(acts(&notifier, cx), [("ntc_itself".to_owned(), Act::Nothing), ("ntc_out".to_owned(), Act::Update(Updating::Done("2.4.2".into())))]);
+    // No longer asked after.
+    let reads = stand_in.seen_at("GET", "kuvo/accounts/catalog").len();
+    cx.executor().advance_clock(std::time::Duration::from_secs(30));
+    cx.run_until_parked();
+    assert_eq!(stand_in.seen_at("GET", "kuvo/accounts/catalog").len(), reads);
+    notifier.update(cx, |notifier, cx| notifier.seen(cx));
+    assert!(acts(&notifier, cx).is_empty(), "the bell is empty again");
+}
+
+/// Update runs on the computer whose notice it is; one this app can't reach now says so. An
+/// older box's update notice, which says nothing of Update, still opens its computer.
+#[gpui::test]
+fn update_in_the_bell_asks_the_notices_own_computer(cx: &mut TestAppContext) {
+    let (notifier, _desk) = notifier(cx);
+    let asked = Rc::new(RefCell::new(Vec::<String>::new()));
+    let keys = asked.clone();
+    notifier.update(cx, |notifier, _| notifier.reach_with(move |key| {
+        keys.borrow_mut().push(key.to_owned());
+        None
+    }));
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_devbox", told(true, &[]), cx));
+    let mut news = agents_updates();
+    let older = json!({ "id": "ntc_older", "at": 3, "notice": { "title": "Grok 1.1 is available", "category": "update", "data": { "notice": "grok-available-1.1" } } });
+    news.notices.push(serde_json::from_value(older).unwrap());
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_devbox", news, cx));
+    notifier.update(cx, |notifier, cx| notifier.update_in_kuvo("ntc_out", cx));
+    assert_eq!(*asked.borrow(), ["key_devbox"]);
+    let act = |id: &str, notifier: &Entity<Notifier>, cx: &mut TestAppContext| notifier.read_with(cx, |notifier, _| notifier.in_kuvo().iter().find(|each| each.id == id).map(|each| each.act.clone()));
+    assert_eq!(act("ntc_out", &notifier, cx), Some(Act::Update(Updating::Failed("Its computer can’t be reached now.".into()))));
+    assert_eq!(act("ntc_older", &notifier, cx), Some(Act::Open));
+}
+
 /// An older app's one switch, off, still means none of a session's news, for each kind not set
 /// since; set, a kind follows its own setting. An older app's "always" is notifications in front
 /// too.

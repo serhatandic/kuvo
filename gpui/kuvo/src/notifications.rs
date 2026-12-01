@@ -125,6 +125,12 @@ const BELL_HOLDS: usize = 20;
 const UPDATE_ASKED_EVERY: Duration = Duration::from_secs(1);
 const UPDATE_ASKED_AGAIN: Duration = Duration::from_secs(15);
 
+/// How many reads in a row may fail before the bell stops asking after an update.
+const UPDATE_READS_MAY_FAIL: usize = 4;
+
+/// What an update's row says once its computer can't say how it went (as Settings › Agents does).
+const CANT_CHECK: &str = "Can’t check update progress";
+
 /// A notice in Kuvo's bell: its id, where it opens, its words, the coding agent it's about (its
 /// sign-in, and its mark by the box's service id), and what its button does.
 #[derive(Clone, Debug, PartialEq)]
@@ -145,7 +151,7 @@ pub enum Act {
     Open,
     /// Update, for an agent whose update is out: where it's got to since.
     Update(Updating),
-    /// Nothing to do (an agent that updated itself).
+    /// Nothing to do (an agent that updated itself, or one Kuvo can't update): it goes once seen.
     Nothing,
 }
 
@@ -158,6 +164,8 @@ pub enum Updating {
     Started,
     /// Done: the version it has now.
     Done(String),
+    /// Asked for, but it had the newest already: that version.
+    Current(String),
     /// It couldn't: why, in its computer's words.
     Failed(String),
 }
@@ -316,14 +324,17 @@ impl Notifier {
         // A conversation's news only as a notification: the bell holds notices.
         if notice.in_bell() {
             self.unlist(&told.id, cx);
+            // (An older box's update says neither: it opens its computer, as before.)
             let act = match notice.offers_update() {
                 Some(_) => Act::Update(Updating::Offered),
-                None if notice.is_update() => Act::Nothing,
+                None if notice.is_update() && notice.update_kind().is_some() => Act::Nothing,
                 None => Act::Open,
             };
             let (provider, service) = (notice.provider().map(str::to_owned), notice.service().map(str::to_owned));
             self.in_kuvo.insert(0, InKuvo { id: told.id.clone(), open: open.clone(), title: title.clone(), body: body.clone(), provider, service, act });
-            self.in_kuvo.truncate(BELL_HOLDS);
+            for gone in self.in_kuvo.drain(BELL_HOLDS.min(self.in_kuvo.len())..) {
+                self.updating.remove(&gone.id);
+            }
             self.unseen = (self.unseen + 1).min(self.in_kuvo.len());
             cx.notify();
         }
@@ -345,10 +356,13 @@ impl Notifier {
         self.unseen
     }
 
-    /// The bell was opened, and closed: what it lists is seen.
+    /// The bell was opened, and closed: what it lists is seen, and what was only news, or is
+    /// done, goes (an agent that updated itself, an update that went through).
     pub fn seen(&mut self, cx: &mut Context<Self>) {
-        if self.unseen > 0 {
+        let over = |each: &InKuvo| matches!(each.act, Act::Nothing | Act::Update(Updating::Done(_) | Updating::Current(_)));
+        if self.unseen > 0 || self.in_kuvo.iter().any(over) {
             self.unseen = 0;
+            self.in_kuvo.retain(|each| !over(each));
             cx.notify();
         }
     }
@@ -383,25 +397,54 @@ impl Notifier {
                     Ok(()) => Updating::Started,
                     Err(error) => Updating::Failed(said(&error)),
                 };
+                let mut failed_reads = 0;
                 while now == Updating::Started {
                     // (Gone from the bell: no longer asked after.)
                     if !this.update(cx, |this, _| this.in_kuvo.iter().any(|each| each.id == id)).unwrap_or(false) {
                         return;
                     }
                     let asking = (client.clone(), provider.clone());
-                    let read = cx.background_executor().spawn(async move { asking.0.sign_in_accounts().map(|accounts| accounts.agents.into_iter().find(|entry| entry.integration.id == asking.1).and_then(|entry| entry.program_update())) }).await;
+                    let read = cx
+                        .background_executor()
+                        .spawn(async move {
+                            asking.0.sign_in_accounts().map(|accounts| {
+                                let entry = accounts.agents.into_iter().find(|entry| entry.integration.id == asking.1);
+                                entry.map(|entry| (entry.program_update(), entry.program_version().map(str::to_owned))).unwrap_or_default()
+                            })
+                        })
+                        .await;
                     let wait = match read {
-                        Ok(Some(ProgramUpdate::Updated { version } | ProgramUpdate::Current { version })) => {
+                        Ok((Some(ProgramUpdate::Updating), _)) => {
+                            failed_reads = 0;
+                            UPDATE_ASKED_EVERY
+                        }
+                        Ok((Some(ProgramUpdate::Updated { version }), _)) => {
                             now = Updating::Done(version);
                             break;
                         }
-                        Ok(Some(ProgramUpdate::Failed { message, .. })) => {
+                        Ok((Some(ProgramUpdate::Current { version }), _)) => {
+                            now = Updating::Current(version);
+                            break;
+                        }
+                        Ok((Some(ProgramUpdate::Failed { message, .. }), _)) => {
                             now = Updating::Failed(message);
                             break;
                         }
-                        Ok(_) => UPDATE_ASKED_EVERY,
-                        // (Its computer can't say now: asked again, less often.)
-                        Err(_) => UPDATE_ASKED_AGAIN,
+                        // Its outcome is gone (its box started again, say): it's over, at the
+                        // version the agent has now, where its box says.
+                        Ok((None, version)) => {
+                            now = version.map_or_else(|| Updating::Failed(CANT_CHECK.to_owned()), Updating::Done);
+                            break;
+                        }
+                        // (Its computer can't say now: asked again, less often, a few times.)
+                        Err(_) => {
+                            failed_reads += 1;
+                            if failed_reads >= UPDATE_READS_MAY_FAIL {
+                                now = Updating::Failed(CANT_CHECK.to_owned());
+                                break;
+                            }
+                            UPDATE_ASKED_AGAIN
+                        }
                     };
                     cx.background_executor().timer(wait).await;
                 }

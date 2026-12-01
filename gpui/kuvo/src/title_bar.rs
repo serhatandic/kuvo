@@ -202,8 +202,9 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
                 .child("Updating…");
             (notice.body.clone(), Some(busy.into_any_element()))
         }
-        Act::Update(Updating::Done(version)) => {
+        Act::Update(Updating::Done(version) | Updating::Current(version)) => {
             let selector = format!("notice-updated-{id}");
+            let said = if matches!(notice.act, Act::Update(Updating::Current(_))) { "Up to date" } else { "Updated" };
             let done = div()
                 .debug_selector(move || selector)
                 .flex()
@@ -212,7 +213,7 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
                 .text_ui(TypeSize::Small)
                 .text_color(c.text_muted)
                 .child(Icon::new(IconName::Check).size(IconSize::Nav).color(c.success))
-                .child("Updated");
+                .child(said);
             (format!("You have {version}."), Some(done.into_any_element()))
         }
         Act::Nothing => (notice.body.clone(), None),
