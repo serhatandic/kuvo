@@ -463,6 +463,8 @@ pub(super) fn peer_roster(link: &Link, identity: Option<&Identity>) -> Option<Ro
             name = title;
         } else if let Some(key) = decode_exact(&peer.key) {
             members.push(Member {
+                id: peer.extra.get("id").and_then(Value::as_str)
+                    .filter(|id| !id.is_empty()).map(|id| id.chars().take(200).collect()),
                 key,
                 address: decode_exact(&peer.address),
                 name: title,

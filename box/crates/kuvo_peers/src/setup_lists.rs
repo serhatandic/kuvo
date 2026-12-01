@@ -264,6 +264,7 @@ impl ResidentPeers {
         bridge: Option<BridgeAdmission>,
         served: &[&'static str],
     ) -> io::Result<Self> {
+        kuvo_os::ssh_address::Destinations::prepare().await;
         let run = home.join("run");
         let files = Arc::new(run.clone());
         let endpoint = relay.as_ref().map(|relay| Arc::new(relay.endpoint.clone()));
