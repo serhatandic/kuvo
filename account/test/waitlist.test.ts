@@ -99,10 +99,28 @@ describe("the waitlist", () => {
 
     await setCapacity(1);
     assert.deepEqual(roomMails(), ["sam@example.com"]);
-    // Joining while there's room: the mail at once.
+    // Joining from the website while there's room mails nothing then (so the answer takes as long
+    // as for an address already waiting): the entry hears the next time room opens.
     await setCapacity(3);
     await join("uma@example.com", "starter");
+    await minuteJob();
+    assert.deepEqual(roomMails(), ["sam@example.com", "tia@example.com"]);
+    await setCapacity(4);
     assert.deepEqual(roomMails(), ["sam@example.com", "tia@example.com", "uma@example.com"]);
+  });
+
+  it("the website's form can't put back an entry already mailed, nor change its plan, nor mail it again", async () => {
+    await setCapacity(1);
+    const token = await signIn("vic@example.com");
+    await call("POST", "/v1/waitlist", { token, body: { plan: "starter" } });
+    assert.deepEqual(roomMails(), ["vic@example.com"]);
+    for (let i = 0; i < 3; i++) await join("vic@example.com", "pro", `192.0.2.${50 + i}`);
+    await minuteJob();
+    assert.deepEqual(roomMails(), ["vic@example.com"]);
+    assert.deepEqual({ ...db().get<object>("SELECT plan, notified_at IS NOT NULL AS mailed FROM waitlist WHERE email = 'vic@example.com'") }, { plan: "starter", mailed: 1 });
+    // Vic, signed in, can join again for the next room (and, as there's room now, hears at once).
+    await call("POST", "/v1/waitlist", { token, body: { plan: "starter" } });
+    assert.deepEqual(roomMails(), ["vic@example.com", "vic@example.com"]);
   });
 
   it("the website's form can't change or reveal an entry: an address on the list already keeps its plan", async () => {

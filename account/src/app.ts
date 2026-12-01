@@ -219,6 +219,9 @@ export function createService(deps: Deps): Service {
     return json({ joined: true }, 202);
   });
 
+  // Confirmation links mailed before single opt-in: their entries count already (migration 0005).
+  route("GET", "/v1/waitlist/confirm", () => html("<p>You're on the list. There's nothing more to confirm.</p>"));
+
   // The unsubscribe link in a release list's mail. Opening it unsubscribes at once and lands on the
   // website's page saying so; posting to it is the mail app's own button (RFC 8058: List-Unsubscribe-Post,
   // body `List-Unsubscribe=One-Click`). The token in the link is all it needs.

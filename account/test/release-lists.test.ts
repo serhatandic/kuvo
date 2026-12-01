@@ -102,9 +102,13 @@ describe("release lists", () => {
     assert.ok(Number(limited.headers.get("retry-after")) > 0);
   });
 
-  it("the confirmation links are gone", async () => {
-    assert.equal((await call("GET", "/v1/waitlist/confirm?token=rlc_x")).status, 404);
-    assert.equal((await call("POST", "/v1/waitlist/confirm", { body: { token: "rlc_x" } })).status, 404);
+  it("a confirmation link mailed before single opt-in opens a page saying the person is on the list", async () => {
+    const page = await call("GET", "/v1/waitlist/confirm?token=rlc_x");
+    assert.equal(page.status, 200);
+    assert.match(page.text, /You're on the list\. There's nothing more to confirm\./);
+    assert.match(page.headers.get("content-security-policy") ?? "", /default-src 'none'/);
+    // Its old button posted here: nothing to do any more.
+    assert.equal((await call("POST", "/v1/waitlist/confirm", { body: { token: "rlc_x" } })).status, 405);
   });
 
   it("CORS: kuvo.run's pages may post a join, other sites' pages may not, and no other route answers them", async () => {
@@ -171,9 +175,8 @@ describe("the mail when a release is out, and unsubscribing", () => {
       assert.ok(sent.html!.includes(`href="${download}"`));
       assert.ok(sent.html!.includes(`href="${link}"`));
       assert.deepEqual(sent.headers, { "List-Unsubscribe": `<${link}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" });
-      // The link is on this service, and doesn't hold the address in plain sight.
+      // The link is on this service; it holds the address (base64url), signed.
       assert.ok(link.startsWith("http://localhost:8791/v1/unsubscribe?token="));
-      assert.ok(!link.includes("lea"));
     }
   });
 

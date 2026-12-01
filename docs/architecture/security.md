@@ -34,12 +34,13 @@ container caps, backups) live in `relay/nginx/`, `account/nginx/` and the compos
 | 18 | Relay: push kinds stay open for the retired phone app | Low | Closed (user 11-28): dropped unread, never kept or answered; APNs settings gone | Done |
 | 19 | nginx access logs keep visitors' addresses | Low | A short retention for the Kuvo hosts' logs | In the server steps |
 | 20 | Account: Creem read-backs could land out of order (a slow answer from before a refund) and bring an ended sandbox back | High | One read-back per subscription at a time, so the last applied is Creem's latest | Done |
-| 21 | Account: one inbox could get 480 codes a day, and a waitlist link every 10 minutes, from many IPs | Medium | 10 codes and 3 links a day per inbox | Done |
-| 22 | Account: the website's waitlist form changed a member's plan, and said whether an address was on the list | Medium | The same answer for every address; a plan counts once its mailed link is opened | Done |
+| 21 | Account: one inbox could get 480 codes a day, and a waitlist link every 10 minutes, from many IPs | Medium | 10 codes a day per inbox; the waitlist mails nothing at sign-up (single opt-in, user 12-01) | Done |
+| 22 | Account: the website's waitlist form changed a member's plan, and said whether an address was on the list | Medium | The same answer, as fast, for every address; a website join only adds an address not on the list and mails nothing | Done |
 | 23 | Account: a trialing subscription made a sandbox before any payment | Low | A sandbox only once Creem says `active` | Done |
 | 24 | Account: JSON was read whatever its type, so any site's form could post a join; its pages could be framed | Low | `application/json` only; pages with a strict CSP and no referrer | Done |
 | 25 | Account: sessions never expire; Turnstile is optional | Low | An idle expiry; require `TURNSTILE_SECRET` in production | User's decision |
 | 26 | Box: junk mail from an unknown address is tried against every roster key (`box/crates/kuvo_peers/src/relay.rs:619-626`): up to 65 Noise opens each, for anyone who knows the address | Low | Try the sender address's key only, or limit failed opens per sender | Open |
+| 27 | Account: single opt-in (user 12-01): anyone can put a stranger's address on a list, which then gets that list's one mail (with an unsubscribe link), or the sandbox waitlist's room mail. The unsubscribe link holds the address (encoded) and is signed with `SIGNIN_SECRET` | Low | Turnstile and 10 joins per IP every 15 minutes; one mail per list; nginx keeps no log of `/v1/unsubscribe` | Accepted |
 
 ## A second update key (gap 15)
 

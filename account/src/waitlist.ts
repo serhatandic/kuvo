@@ -11,21 +11,25 @@ import { salesState } from "./sales.ts";
 const LOOK_AHEAD = 200;
 
 /**
- * Joins (or changes plan, keeping the place). Someone already mailed joins again at the back.
- * `proven`: the address is proven (a signed-in join), so it may change the entry's plan. An
- * unproven join (the website's form) adds an address not on the list and changes nothing about one
- * that is, so nobody can change someone else's entry; it answers the same either way.
+ * Joins (or changes plan, keeping the place). `proven`: the address is proven (a signed-in join):
+ * it may change the entry's plan, join again at the back once mailed, and is mailed at once if
+ * there's room. An unproven join (the website's form) only adds an address that isn't on the list,
+ * so nobody can change, move or have mailed again someone else's entry. It mails nothing, so it
+ * answers the same either way, as fast: the entry hears of room the next time some opens.
  */
 export async function joinWaitlist(deps: Deps, email: string, plan: PlanId, proven: boolean): Promise<void> {
+  const now = deps.clock.now();
+  if (!proven) {
+    deps.db.run("INSERT INTO waitlist (email, plan, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (email) DO NOTHING", email, plan, now);
+    return;
+  }
   deps.db.transaction(() => {
     deps.db.run("DELETE FROM waitlist WHERE email = ?1 AND notified_at IS NOT NULL", email);
     deps.db.run(
-      proven
-        ? "INSERT INTO waitlist (email, plan, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (email) DO UPDATE SET plan = excluded.plan"
-        : "INSERT INTO waitlist (email, plan, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (email) DO NOTHING",
+      "INSERT INTO waitlist (email, plan, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (email) DO UPDATE SET plan = excluded.plan",
       email,
       plan,
-      deps.clock.now(),
+      now,
     );
   });
   // Joining while there is room (a stale page, say) gets the mail at once.

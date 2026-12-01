@@ -87,6 +87,7 @@ in `src/errors.ts`, plus `Retry-After` where waiting helps.
 | `POST /signin/start` | anyone | `{email}` + `Idempotency-Key` header: mails a code; the same answer for every email |
 | `POST /signin/verify` | anyone | `{challengeId, code, label?}`: a session token, making the account if new |
 | `POST /waitlist` | anyone | `{plan, email, turnstileToken}` from the website (the sandbox waitlist), or `{list, email, turnstileToken}` with `list` one of `launch`, `windows`, `linux` (a release list): joined at once, nothing mailed, the same answer whether or not the address was on the list. Signed in: `{plan}` or `{list}`. The one route the website's pages call (CORS for `WEBSITE_ORIGINS`) |
+| `GET /waitlist/confirm` | a link mailed before single opt-in | A page saying the person is on the list (migration 0005 counted them) |
 | `GET /unsubscribe?token=` | the link in a release list's mail | Takes that address off that list and redirects to `WEBSITE_URL/unsubscribed/` |
 | `POST /unsubscribe?token=` | the mail app | The same, as RFC 8058's one-click unsubscribe (`List-Unsubscribe-Post`) |
 | `POST /webhooks/creem` | Creem | Its events, `creem-signature` checked |
@@ -147,15 +148,17 @@ in `src/errors.ts`, plus `Retry-After` where waiting helps.
   overview). 3 disputes in 24 hours pause all new sales; so do the admin's switch and (slice 4)
   boat's alarms. Only the admin ends a pause.
 - **Waitlist** (`src/waitlist.ts`): single opt-in. Website joins pass Turnstile (when
-  `TURNSTILE_SECRET` is set) and count at once, with nothing mailed; a website join for an address
-  already on the list changes nothing (only the signed-in app changes a plan). When room opens,
-  entries are mailed in order, counting each one's plan against the free units.
+  `TURNSTILE_SECRET` is set) and count at once. A website join only adds an address that isn't on
+  the list (even one already mailed stays as it is: only the signed-in app changes a plan or joins
+  again) and mails nothing, so every address gets the same answer as fast; it hears of room the
+  next time some opens. When room opens, entries are mailed in order, counting each one's plan
+  against the free units; a signed-in join while there's room is mailed at once.
 - **Release lists** (`src/release-lists.ts`): the same checks and limits as the waitlist's website
   joins, one entry per address and list, never mailed when room opens. Each list gets one mail when
   its release is out (`releaseOutMail` in `src/mail.ts` renders it; sending it to a list is not
   built yet), with an unsubscribe link and `List-Unsubscribe` headers. The link's token is the
-  address and list signed with `SIGNIN_SECRET` (nothing stored; changing that secret ends old
-  links), and opening it takes the address off at once: each list gets one mail, so a mail scanner
+  address (base64url, so readable) and list signed with `SIGNIN_SECRET` (nothing stored; changing
+  that secret ends old links; nginx keeps no log of it), and opening it takes the address off at once: each list gets one mail, so a mail scanner
   opening it after delivery takes off nothing still to come.
 - **The minute job** (`everyMinute` in `src/app.ts`, on a timer in `src/server.ts`): holds that
   ran out, subscriptions to read back, boat's alarms, and old rows.
