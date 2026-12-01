@@ -71,12 +71,33 @@ The picker still ships. Its approved removal depends on these changes:
   once the request left counts as maybe there: no answer in time, that computer gone (the relay
   says it left), the relay closing. The relay's "unreachable" (it couldn't hand it on: that
   computer isn't connected) leaves it here's, as does one stopped here before it went or that its
-  computer refused. (An "unreachable" names no packet: in a rare case it answers an earlier one
-  and that computer took this one after connecting again; its next try settles it.)
-  Opening it for Edit reads its words at once, without waiting.
-- Each lane waits on its own: for its messages to change, for its computer's reach (only while
-  it waits for that computer), or for its next try (5 s after one that couldn't go). The outbox's
-  own writes don't wake it. A lane whose task ended is started again on the next read.
+  computer refused. The relay's "unreachable" names no packet; owner requests bracket their
+  packets with self-echo markers, so only an unreachable within that request's markers can
+  mark it unsent. An unrelated failure is still a reach observation, not a receipt.
+  Multipart requests to earlier boxes remain unconfirmed if a part failed, since an
+  earlier partial try may complete the assembly.
+  Opening it for Edit reads its words at once, without waiting. If a change was already waiting
+  on a try cut off by a receiving computer waking, it can wait through the next try while that
+  computer appears reachable; otherwise it answers busy.
+- Each lane waits on its own: for its messages or ownership to change, for a relay reconnect,
+  or for its next try (5 s after one that couldn't go). A remembered unreachable computer is
+  not a delivery hold: it may already be back without having sent a copy of its lists (the
+  regular peer-copy heartbeat is 60 s). Only a frozen ownership decision waits for a change.
+  The outbox's own writes don't wake it. A lane whose task ended is started again on the next
+  read.
+- On system resume, including a background wake, the platform seam tells the relay to discard
+  its old connection or backoff and reconnect immediately; every waiting lane tries again,
+  and a lost relay connection ends an unanswered request without waiting out its timeout.
+  While remote messages wait, relay reconnect delays are at most 2 s (otherwise at most 60 s).
+  Opening a connection still depends on the network (each attempt allows up to 15 s).
+- The remote outbox holds off idle system sleep for one continuous episode of waiting, up to
+  five minutes, releasing the platform's idle-only assertion as soon as no remote message
+  waits. Lid close and explicit sleep still work. More messages during the same episode do
+  not extend the deadline.
+- The queue names a draft that has not reached its computer: `Not sent yet · waiting to reach
+  {computer}`. One that may have arrived instead says it is waiting for confirmation.
+  The queue's `deliveryLine` summarizes the waiting drafts, and their individual queue items
+  carry the same field; an owner's acknowledged queue copy takes precedence.
 - The computer a message reaches keeps where it waited in its draft receipt
   (`run/draft-receipts`): the computer it came from, when it was saved there, and when it came.
 - The nearest box keeps the newest page it carried of each such conversation

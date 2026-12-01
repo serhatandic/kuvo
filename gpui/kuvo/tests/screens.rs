@@ -238,6 +238,53 @@ fn earlier_messages_go_above_without_moving_what_youre_reading(cx: &mut TestAppC
     assert!(matches!(entries[0], Entry::Earlier));
 }
 
+/// A long conversation opens at its newest page, asked for once; scrolled up to its top, the page
+/// before is asked for by itself as the way back comes into view, and goes above what was read, on
+/// back to its first message. Followed live, as the app follows it.
+#[gpui::test]
+fn scrolling_up_a_long_conversation_reads_the_pages_before_as_they_come_into_view(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let client = BoxClient::new(stand_in.clone());
+    let window = cx.add_window(move |window, cx| Workspace::new(client, true, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_session("ses_lighthouse", window, cx));
+    until(cx, &workspace, |cx| workspace.read_with(cx, |workspace, _| workspace.conversation().is_some()));
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
+    until(cx, &view, |cx| view.read_with(cx, |view, _| !view.entries().is_empty()));
+    let pages = || stand_in.seen_at("GET", "api/session/ses_lighthouse/message").into_iter().map(|seen| seen.path).collect::<Vec<_>>();
+    let shown = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.entries().iter().map(|entry| entry.key().to_owned()).collect::<Vec<_>>());
+    // Its newest page, and nothing before it.
+    assert!(pages().iter().all(|path| !path.contains("cursor=")), "{:?}", pages());
+    assert!(!shown(cx).iter().any(|key| key == "msg_h010a"));
+    assert!(matches!(view.read_with(cx, |view, _| view.entries()[0].clone()), Entry::Earlier));
+
+    // Scrolled up as you'd read back: each page before comes as the top comes into view.
+    for oldest in ["msg_h010a", "msg_h000a"] {
+        for _ in 0..200 {
+            if view.read_with(cx, |view, _| view.list().list_state().logical_scroll_top().item_ix) == 0 {
+                break;
+            }
+            view.read_with(cx, |view, _| view.list().scroll_by(px(-600.)));
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        until(cx, &view, |cx| shown(cx).iter().any(|key| key == oldest));
+    }
+    let earlier: Vec<_> = pages().into_iter().filter(|path| path.contains("cursor=")).collect();
+    assert_eq!(earlier.len(), 2, "each page before asked for once: {earlier:?}");
+    // Back to its first message, and no way back past it.
+    let keys = shown(cx);
+    assert_eq!(keys.iter().filter(|key| key.starts_with("msg_h") && key.ends_with('a')).count(), 70);
+    assert!(!view.read_with(cx, |view, _| view.entries().iter().any(|entry| matches!(entry, Entry::Earlier))));
+}
+
 /// The composer floats over the conversation, as the user asked (11-23): at the end, the last
 /// message ends above it; scrolled up a little, what's read goes on under it instead of being cut
 /// off at its top.

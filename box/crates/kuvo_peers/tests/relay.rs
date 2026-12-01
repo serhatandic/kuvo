@@ -179,6 +179,54 @@ impl TestRelay {
         }
     }
 
+    /// Return the next owner request after echoing its two self-addressed fences,
+    /// as the real relay does. Inject a failure before the first echo for an
+    /// earlier packet, or between the echoes for the request itself.
+    async fn owner_request(&mut self, stale: bool, unreachable: bool) -> serde_json::Value {
+        let own = keys::address_of(&RUST_SECRET);
+        let mut started = false;
+        let mut request = None;
+        loop {
+            let sent = self.binary().await;
+            if sent.first() != Some(&2) {
+                continue;
+            }
+            let Some(to) = sent.get(1..17) else {
+                continue;
+            };
+            if to == own && sent[17..].starts_with(b"kuvo-fence:") {
+                if started {
+                    let packet = request.expect("the request must be sent between its fences");
+                    self.send(sent).await;
+                    return packet;
+                }
+                if stale {
+                    self.send([&[3][..], &PEER_ADDRESS].concat()).await;
+                }
+                self.send(sent).await;
+                started = true;
+            } else if to == PEER_ADDRESS
+                && let Some((Kind::Mail, _, body)) = frames::read_frame(&sent[17..])
+            {
+                let mail = Envelope::open(body, &PEER_KEY, &public(RUST_KEY)).unwrap();
+                if let Some(packet) = mail.0.get("workQueue").and_then(|queue| queue.get("ownerRequest")) {
+                    if !started {
+                        // A previously unfenced sender receives the same stale
+                        // or correlated failure, with no way to tell them apart.
+                        if stale || unreachable {
+                            self.send([&[3][..], &PEER_ADDRESS].concat()).await;
+                        }
+                        return packet.clone();
+                    }
+                    assert!(request.replace(packet.clone()).is_none());
+                    if unreachable {
+                        self.send([&[3][..], &PEER_ADDRESS].concat()).await;
+                    }
+                }
+            }
+        }
+    }
+
     async fn paired(&mut self, number: u32) -> noise::Transport {
         let mut ik = noise::Initiator::new(PEER_KEY, public(RUST_KEY), noise::PROLOGUE);
         let payload = serde_json::to_vec(&hello()).unwrap();
@@ -1045,20 +1093,15 @@ async fn owner_forwarding_binds_the_peer_to_the_accepted_setup_and_operation() {
         outcome.action = Action::Outcome { issuer: former, query: json!({"handle":"issued"}) };
         let client = owner.clone();
         let asking = tokio::spawn(async move { client.request(peer, outcome, Duration::from_secs(2)).await });
-        loop {
-            let (kind, _, body) = test.frame().await;
-            if kind != Kind::Mail { continue; }
-            let mail = Envelope::open(&body, &PEER_KEY, &here).unwrap();
-            if let Some(packet) = mail.0.get("workQueue").and_then(|queue| queue.get("ownerRequest")) {
-                assert_eq!(packet["to"], encode(&peer));
-                for (key, body) in [(encode(&[6; 32]), json!({"forged":true})), (operation, reply.body.clone())] {
-                    let answer = json!({"at":12,"ownerReply":{"to":encode(&here),"nonce":packet["nonce"],"setup":setup,
-                        "operation":key,"reply":{"status":200,"body":body}}});
-                    let bytes = Envelope(answer.as_object().unwrap().clone()).seal(&PEER_KEY, &here).unwrap();
-                    test.send(frames::relay_send(&PEER_ADDRESS,&bytes)).await;
-                }
-                break;
-            }
+        // A delayed failure for an earlier packet must not classify this
+        // request as unsent, even if both packets had the same destination.
+        let packet = test.owner_request(true, false).await;
+        assert_eq!(packet["to"], encode(&peer));
+        for (key, body) in [(encode(&[6; 32]), json!({"forged":true})), (operation, reply.body.clone())] {
+            let answer = json!({"at":12,"ownerReply":{"to":encode(&here),"nonce":packet["nonce"],"setup":setup,
+                "operation":key,"reply":{"status":200,"body":body}}});
+            let bytes = Envelope(answer.as_object().unwrap().clone()).seal(&PEER_KEY, &here).unwrap();
+            test.send(frames::relay_send(&PEER_ADDRESS,&bytes)).await;
         }
         assert_eq!(asking.await.unwrap().unwrap(), reply);
 
@@ -1071,27 +1114,25 @@ async fn owner_forwarding_binds_the_peer_to_the_accepted_setup_and_operation() {
         // What the relay says once it went pins each branch: "unreachable" (it couldn't hand it on)
         // is not sent; "gone" (that computer left, maybe after taking it) and no answer in time
         // may be there.
-        for (said, wait) in [(Some(vec![3]), 2_000), (Some(vec![7]), 2_000), (None, 300)] {
+        // Without a reply, an unrelated earlier unreachable leaves delivery
+        // uncertain. Only a failure between this request's fences is unsent.
+        for (stale, said, wait) in [
+            (true, None, 300),
+            (false, Some(3), 2_000),
+            (false, Some(7), 2_000),
+            (false, None, 300),
+        ] {
             let client = owner.clone();
             let asked = outcome_request(&setup, session, former);
             let asking = tokio::spawn(async move { client.request(peer, asked, Duration::from_millis(wait)).await });
-            loop {
-                let (kind, _, body) = test.frame().await;
-                if kind != Kind::Mail { continue; }
-                let mail = Envelope::open(&body, &PEER_KEY, &here).unwrap();
-                if mail.0.get("workQueue").and_then(|queue| queue.get("ownerRequest")).is_some() {
-                    match said.as_deref() {
-                        Some([3]) => test.send([&[3][..], &PEER_ADDRESS].concat()).await,
-                        Some([7]) => test.send([&[7][..], &PEER_ADDRESS, &[1]].concat()).await,
-                        _ => {}
-                    }
-                    break;
-                }
+            test.owner_request(stale, said == Some(3)).await;
+            if said == Some(7) {
+                test.send([&[7][..], &PEER_ADDRESS, &[1]].concat()).await;
             }
             let failed = asking.await.unwrap();
-            match said.as_deref() {
-                Some([3]) => assert!(matches!(failed, Err(Failed::Unsent(Error::Unreachable))), "{failed:?}"),
-                Some([7]) => assert!(matches!(failed, Err(Failed::Unanswered(Error::Gone))), "{failed:?}"),
+            match said {
+                Some(3) => assert!(matches!(failed, Err(Failed::Unsent(Error::Unreachable))), "{failed:?}"),
+                Some(7) => assert!(matches!(failed, Err(Failed::Unanswered(Error::Gone))), "{failed:?}"),
                 _ => assert!(matches!(failed, Err(Failed::Unanswered(Error::Timeout))), "{failed:?}"),
             }
         }

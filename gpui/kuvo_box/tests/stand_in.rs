@@ -302,6 +302,62 @@ fn a_conversation_streams_its_words_and_is_read_again_as_steps_end() {
     drop(follow);
 }
 
+// Opened again, a conversation shows what it showed last at once, as its box is read again: a long
+// one on a busy or far computer isn't "Loading the conversation…" each time it's opened. What its
+// box says then goes on from it: a row changed since is drawn again, as changed.
+#[test]
+fn a_conversation_opened_again_shows_what_it_showed_at_once_as_its_box_is_read_again() {
+    use std::sync::{Arc, Condvar, Mutex};
+    // Whether its box answers a read of its messages now; one asked meanwhile waits.
+    let open = Arc::new((Mutex::new(true), Condvar::new()));
+    let stored = Arc::new(Mutex::new(json!([assistant("msg_2", "Hello there.", 2.0), user("msg_1", "Hi", 1.0)])));
+    let (gate, messages) = (open.clone(), stored.clone());
+    let stand_in = StandInBox::start(move |seen| match seen.route() {
+        "kuvo/info" => Answer::json(200, mac_info(current_features())),
+        "kuvo/sessions/ses_1/location" => Answer::json(200, json!({ "place": "engine", "running": false })),
+        "api/session/ses_1/message" => {
+            let (answers, opened) = &*gate;
+            drop(opened.wait_while(answers.lock().unwrap(), |answers| !*answers).unwrap());
+            Answer::json(200, json!({ "data": messages.lock().unwrap().clone(), "cursor": null }))
+        }
+        _ => Answer::json(404, json!({})),
+    });
+    let _events = stand_in.stream_for("api/event");
+    let (_home, _serve, client) = this_mac(&stand_in);
+    let first = client.follow_conversation("ses_1", at_once());
+    assert_eq!(last_words(&first.next_blocking().unwrap()).as_deref(), Some("Hello there."));
+    drop(first);
+
+    // Its box slow to answer now: what it showed comes first, at once.
+    *open.0.lock().unwrap() = false;
+    let again = client.follow_conversation("ses_1", at_once());
+    // (A guard, not a clock the test leans on: a follow that shows nothing until its box answers
+    // would leave it waiting for good, so the run ends, saying so.)
+    let (shown_now, guard) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if guard.recv_timeout(Duration::from_secs(60)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            eprintln!("nothing was shown until its box answered: the test stops here");
+            std::process::exit(101);
+        }
+    });
+    let ConversationUpdate::Conversation(shown) = again.next_blocking().unwrap() else { panic!("what it showed, at once") };
+    drop(shown_now);
+    assert_eq!(shown.messages.iter().map(Message::id).collect::<Vec<_>>(), ["msg_1", "msg_2"]);
+    let before = shown.revision("msg_2");
+
+    // Its box answers, with what changed since: that goes on from it.
+    *stored.lock().unwrap() = json!([assistant("msg_3", "And more.", 3.0), assistant("msg_2", "Hello there, again.", 2.0), user("msg_1", "Hi", 1.0)]);
+    *open.0.lock().unwrap() = true;
+    open.1.notify_all();
+    let now = (0..20)
+        .find_map(|_| match again.next_blocking().unwrap() {
+            ConversationUpdate::Conversation(now) if now.messages.len() == 3 => Some(now),
+            _ => None,
+        })
+        .expect("what its box says now");
+    assert_eq!(now.messages.iter().map(Message::id).collect::<Vec<_>>(), ["msg_1", "msg_2", "msg_3"]);
+    assert!(now.revision("msg_2") > before, "a row changed since is drawn again");
+}
 
 #[test]
 fn a_running_conversation_keeps_delivery_and_live_steps_across_reconnect() {
