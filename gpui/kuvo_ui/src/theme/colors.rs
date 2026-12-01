@@ -206,6 +206,20 @@ pub fn look_tint(color: &str) -> Hsla {
     })
 }
 
+/// A fill's step under the pointer or pressed: `fill` mixed towards `toward`, or, where that
+/// changes nothing (a white fill lightened, a black one darkened), the other way, so every step
+/// shows.
+fn step(fill: Hsla, toward: Hsla, amount: f32) -> Hsla {
+    let stepped = mix(fill, toward, amount);
+    let (a, b): (Rgba, Rgba) = (fill.into(), stepped.into());
+    let moved = (a.r - b.r).abs() + (a.g - b.g).abs() + (a.b - b.b).abs();
+    if moved > 0.02 {
+        return stepped;
+    }
+    let other = if toward.l > 0.5 { black() } else { white() };
+    mix(fill, other, amount.max(0.08))
+}
+
 fn white() -> Hsla {
     hex(0xFFFFFF)
 }
@@ -215,12 +229,14 @@ fn black() -> Hsla {
 }
 
 impl Colors {
-    /// Kuvo Light's colours.
+    /// Kuvo Light's colours (for tests: the app reads the theme's).
+    #[cfg(test)]
     pub fn light() -> Self {
         Self::of(Appearance::Light, &super::palette::kuvo_light())
     }
 
-    /// Kuvo Dark's colours.
+    /// Kuvo Dark's colours (for tests: the app reads the theme's).
+    #[cfg(test)]
     pub fn dark() -> Self {
         Self::of(Appearance::Dark, &super::palette::kuvo_dark())
     }
@@ -232,11 +248,11 @@ impl Colors {
         // stay readable; the primary lightens (it's dark in light themes, light in dark ones,
         // and lighter reads as "on" either way).
         let (primary_hover, primary_pressed) = if dark {
-            (mix(p.primary, white(), 0.6), mix(p.primary, black(), 0.1))
+            (step(p.primary, white(), 0.6), step(p.primary, black(), 0.1))
         } else {
-            (mix(p.primary, white(), 0.08), mix(p.primary, black(), 0.3))
+            (step(p.primary, white(), 0.08), step(p.primary, black(), 0.3))
         };
-        let steps = |fill: Hsla| (mix(fill, black(), 0.08), mix(fill, black(), 0.16));
+        let steps = |fill: Hsla| (step(fill, black(), 0.08), step(fill, black(), 0.16));
         let (accent_hover, accent_pressed) = steps(p.accent);
         let (danger_hover, danger_pressed) = steps(p.danger_fill);
         Self {
@@ -397,7 +413,7 @@ fn viewer(dark: bool) -> Viewer {
     }
 }
 
-const SKY_LIGHT: Sky = Sky {
+static SKY_LIGHT: Sky = Sky {
     tones: [
         [0x6B7FA8, 0xA48C9C, 0xC9A490, 0xDFCBBF],
         [0x2560C4, 0x4984DD, 0x7EAEEB, 0xB6D3F7],
@@ -414,7 +430,7 @@ const SKY_LIGHT: Sky = Sky {
     bright_day: true,
 };
 
-const SKY_DARK: Sky = Sky {
+static SKY_DARK: Sky = Sky {
     tones: [
         [0x576682, 0x726470, 0x887066, 0x937D73],
         [0x4F6D96, 0x5B7698, 0x6B829E, 0x7E92AA],

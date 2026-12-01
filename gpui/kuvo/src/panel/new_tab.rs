@@ -51,7 +51,7 @@ pub(super) fn render(panel: &SidePanel, computer: &BoxClient, place: Option<&Pla
         .rounded(radius::POPOVER)
         .bg(c.card)
         .border_1()
-        .border_color(c.border)
+        .border_color(c.border_strong)
         .shadow(theme.card_shadow())
         .flex()
         .items_center()

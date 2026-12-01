@@ -153,7 +153,7 @@ impl SettingsView {
                 .items_start()
                 .gap(space::S2)
                 .text_ui(TypeSize::Small)
-                .text_color(if warning { c.warning } else { c.text_muted })
+                .text_color(if warning { c.warning_text } else { c.text_muted })
                 .children(busy.then(|| div().pt(px(3.)).child(spinner("settings-reading", IconSize::Nav, c.text_muted))))
                 .child(div().flex_1().min_w_0().child(words))
                 .into_any_element(),
@@ -796,6 +796,7 @@ fn windows(key: &str, meters: &[Meter], now: f64, cx: &App) -> AnyElement {
             let selector = format!("{key}-window-{ix}");
             // Its colour is the box's level, as the rail's rings.
             let color = crate::rail::level_color(meter.level, cx);
+            let words = crate::rail::level_words_color(meter.level, cx);
             let calm = matches!(meter.level, Level::Calm | Level::Unknown);
             let resets = meter.resets_at.map(|at| format!("Resets in {}", time::until(at, now)));
             div()
@@ -811,7 +812,7 @@ fn windows(key: &str, meters: &[Meter], now: f64, cx: &App) -> AnyElement {
                         .gap(space::S2)
                         .text_ui(TypeSize::Small)
                         .child(div().min_w_0().truncate().text_color(c.text).child(meter.title.clone()))
-                        .child(div().flex_none().text_color(if calm { c.text_muted } else { color }).child(meter.said.clone())),
+                        .child(div().flex_none().text_color(if calm { c.text_muted } else { words }).child(meter.said.clone())),
                 )
                 .child(div().h(px(4.)).w_full().rounded(radius::PILL).bg(c.border).child(div().h_full().w(gpui::relative(meter.share)).rounded(radius::PILL).bg(color)))
                 .children(resets.map(|resets| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(resets)))

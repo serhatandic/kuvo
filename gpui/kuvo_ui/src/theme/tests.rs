@@ -61,10 +61,17 @@ fn text_levels_pass_on_every_surface_and_selected_row() {
             assert!(contrast(c.icon, surface) >= 3.0, "{name}: icon on {surface:?}: {:.2}", contrast(c.icon, surface));
             assert!(contrast(c.icon, surface) < contrast(c.text_muted, surface), "{name}: icon louder than muted text");
         }
-        // The rail's selected place: its icon and words.
-        let rail = c.background.blend(c.selected);
-        assert!(contrast(c.text_muted, rail) >= 4.5, "{name}: muted on the rail's selection");
-        assert!(contrast(c.icon, rail) >= 3.0, "{name}: icon on the rail's selection");
+        // Rows elsewhere, hovered or picked: a menu's or a picker's highlighted row, a list's on
+        // content or a card. Their words keep 4.5:1, and a hint on them (a shortcut, a detail
+        // line) 3:1. (Kuvo Dark's faint level on a menu's highlighted row is 3.15:1, under the
+        // 3.3 the sidebar's rows get; and on a selected row of a menu, 2.78:1, which no row
+        // uses today: both are the approved palette's, left for the user.)
+        let highlighted = [c.background.blend(c.selected), c.surface.blend(c.hover), c.surface.blend(c.selected), c.card.blend(c.hover), c.card.blend(c.selected), c.elevated.blend(c.hover)];
+        for row in highlighted {
+            assert!(contrast(c.text_muted, row) >= 4.5, "{name}: muted on a highlighted row {row:?}: {:.2}", contrast(c.text_muted, row));
+            assert!(contrast(c.text_faint, row) >= 3.0, "{name}: faint on a highlighted row {row:?}: {:.2}", contrast(c.text_faint, row));
+            assert!(contrast(c.icon, row) >= 3.0, "{name}: icon on a highlighted row {row:?}: {:.2}", contrast(c.icon, row));
+        }
         // Links and the accent's words, on what they're written on.
         for surface in [c.surface, c.sidebar, c.card, c.elevated, c.background] {
             assert!(contrast(c.accent_text, surface) >= 4.5, "{name}: link on {surface:?}: {:.2}", contrast(c.accent_text, surface));
@@ -137,10 +144,12 @@ fn one_amber_told_from_the_accent() {
     }
 }
 
-/// The surfaces step evenly and in order, so each is told from the next.
+/// Kuvo's own two themes' style, beyond the floors every theme meets: the surfaces step evenly
+/// and in order, the washes step in order, and an open place's icon is told from those at rest
+/// without the text's own colour. (A high-contrast theme may set these otherwise.)
 #[test]
-fn surfaces_step_in_order() {
-    for theme in themes() {
+fn kuvo_themes_step_in_order() {
+    for theme in themes().into_iter().filter(|theme| theme.id.starts_with("kuvo-")) {
         let c = &theme.colors;
         let name = theme.name;
         if theme.appearance == Appearance::Dark {
@@ -155,16 +164,41 @@ fn surfaces_step_in_order() {
             assert!(luminance(c.sidebar) > luminance(c.background), "{name}: sidebar on the window");
             assert!(luminance(c.surface) > luminance(c.sidebar), "{name}: content on the sidebar");
         }
-        // Washes in order: hover lighter than selected, selected lighter than pressed, and a
-        // selected row told from the surface and from a hovered row beside it.
+        assert!(contrast(c.icon_on, c.icon) >= 1.4, "{name}: icon_on {:.2}", contrast(c.icon_on, c.icon));
+        assert!(c.icon_on != c.text, "{name}");
+    }
+}
+
+/// Every theme's washes step in order, a selected row is told from the surface and from a hovered
+/// row beside it, and every hover and pressed step of a fill shows.
+#[test]
+fn washes_and_steps_show() {
+    for theme in themes() {
+        let c = &theme.colors;
+        let name = theme.name;
         assert!(c.hover.a < c.selected.a && c.selected.a < c.pressed.a, "{name}: washes");
         for surface in [c.background, c.sidebar] {
             let (selected, hover) = (surface.blend(c.selected), surface.blend(c.hover));
             assert!(contrast(selected, surface) >= 1.1, "{name}: selected on {surface:?}: {:.3}", contrast(selected, surface));
             assert!(contrast(selected, hover) >= 1.04, "{name}: selected beside hover on {surface:?}: {:.3}", contrast(selected, hover));
         }
-        // An open place's icon is told from those at rest, without the text's own colour.
-        assert!(contrast(c.icon_on, c.icon) >= 1.4, "{name}: icon_on {:.2}", contrast(c.icon_on, c.icon));
-        assert!(c.icon_on != c.text, "{name}");
+        for (fill, hover, pressed) in [(c.primary, c.primary_hover, c.primary_pressed), (c.accent, c.accent_hover, c.accent_pressed), (c.danger_fill, c.danger_hover, c.danger_pressed)] {
+            for step in [hover, pressed] {
+                assert!(contrast(step, fill) >= 1.05, "{name}: a step of {fill:?} doesn't show: {:.3}", contrast(step, fill));
+            }
+        }
+    }
+}
+
+/// A fill that's already white or black still steps (High Contrast's primary, in step 2).
+#[test]
+fn a_white_or_black_fill_still_steps() {
+    for fill in [palette::hex(0xFFFFFF), palette::hex(0x000000)] {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let colors = Colors::of(appearance, &Palette { primary: fill, accent: fill, danger_fill: fill, ..palette::kuvo_light() });
+            for step in [colors.primary_hover, colors.primary_pressed, colors.accent_hover, colors.accent_pressed] {
+                assert!(contrast(step, fill) >= 1.05, "{fill:?} in {appearance:?}: {:.3}", contrast(step, fill));
+            }
+        }
     }
 }

@@ -650,7 +650,7 @@ impl GroupChatView {
                     .px(space::S1_5)
                     .h(kuvo_ui::theme::scaled(px(18.)))
                     .rounded(radius::PILL)
-                    .bg(c.sunken)
+                    .bg(c.element)
                     .text_ui(TypeSize::Caption)
                     .text_color(c.text_muted)
                     .child(Icon::new(icon).size(IconSize::Nav).color(c.icon))

@@ -1669,7 +1669,7 @@ impl ModelPicker {
                             let selector = format!("model-permission-detail-{detail}");
                             div().debug_selector(move || selector).text_ui(TypeSize::Small).text_color(c.text_muted).child(detail)
                         })
-                        .children(held.map(|why| div().text_ui(TypeSize::Small).text_color(c.warning).child(format!("Asks first for now. {why}")))),
+                        .children(held.map(|why| div().text_ui(TypeSize::Small).text_color(c.warning_text).child(format!("Asks first for now. {why}")))),
                 )
                 .into_any_element(),
         )

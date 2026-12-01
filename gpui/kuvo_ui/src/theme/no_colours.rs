@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 /// What a colour, or a branch on the appearance, looks like in source.
 const PATTERNS: &[(&str, &str)] = &[
     ("is_dark()", "a branch on light or dark: use a theme colour"),
+    ("Appearance::Dark", "a branch on light or dark: use a theme colour"),
+    ("Appearance::Light", "a branch on light or dark: use a theme colour"),
     ("rgb(0x", "a colour literal"),
     ("rgba(0x", "a colour literal"),
     ("hsla(", "a colour literal"),
@@ -19,6 +21,11 @@ const PATTERNS: &[(&str, &str)] = &[
     ("Rgba { r:", "a colour literal"),
     ("white()", "a colour literal"),
     ("black()", "a colour literal"),
+    ("red()", "a colour literal"),
+    ("green()", "a colour literal"),
+    ("blue()", "a colour literal"),
+    ("yellow()", "a colour literal"),
+    ("opaque_grey(", "a colour literal"),
     ("0x", "a colour as a hex number"),
 ];
 
@@ -31,11 +38,16 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("kuvo_ui/src/text_field/layout.rs", "gpui::black()", "text shaped only to be measured: never drawn"),
     ("kuvo_ui/src/bot/look.rs", "Rgba { r: enc(r)", "OKLCH turned into a colour: a conversion, not a colour of its own"),
     ("kuvo/src/terminal/palette.rs", "Rgba { r: rgb.r", "a colour a terminal program set itself, turned into one to draw"),
+    ("kuvo_ui/src/icon.rs", "appearance == crate::theme::Appearance::Dark", "the Kuvo mark is a picture, black or white for the theme's appearance"),
+    ("kuvo/src/yours/mod.rs", "kuvo_ui::Appearance::Light => Theme::Light", "your light or dark pick, kept as a setting: no colour"),
+    ("kuvo/src/yours/mod.rs", "kuvo_ui::Appearance::Dark => Theme::Dark", "your light or dark pick, kept as a setting: no colour"),
 ];
 
 /// Where a pattern is found in a line, if it is: a pattern that's the end of a longer name
-/// (`transparent_black()`, `paint_hsla(`) isn't it, and a hex number is a colour only at six or
-/// eight digits (a hash's constants are longer, or written in groups).
+/// (`transparent_black()`, `paint_hsla(`) isn't it, a hex number is a colour only at six or eight
+/// digits (a hash's constants are longer, or written in groups), and an appearance is a branch
+/// only where it's compared (`== Appearance::Dark`, `matches!`) or matched on (`Appearance::Dark =>`),
+/// not where one is named (`Theme::new(Appearance::Dark)`, a list of both for shots).
 fn finds(line: &str, pattern: &str) -> bool {
     let mut from = 0;
     while let Some(at) = line[from..].find(pattern).map(|at| at + from) {
@@ -51,8 +63,18 @@ fn finds(line: &str, pattern: &str) -> bool {
         }
         if pattern == "0x" {
             let digits = line[from..].chars().take_while(|c| c.is_ascii_hexdigit()).count();
-            let next = line[from + digits..].chars().next();
+            let rest = &line[from + digits..];
+            let rest = rest.strip_prefix("u32").unwrap_or(rest);
+            let next = rest.chars().next();
             if !matches!(digits, 6 | 8) || next.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                continue;
+            }
+        }
+        if pattern.starts_with("Appearance::") {
+            let path = line[..at].trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == ':');
+            let compared = path.trim_end().ends_with("==") || path.trim_end().ends_with("!=") || line[..at].contains("matches!(");
+            let matched = line[from..].trim_start().starts_with("=>");
+            if !compared && !matched {
                 continue;
             }
         }
@@ -147,6 +169,12 @@ fn the_scan_finds_colours_and_nothing_else() {
         ".bg(black())",
         "const RED: u32 = 0xC42B1C;",
         "const RED: u32 = 0xC42B1CFF;",
+        "let tint = 0x3A64D8u32;",
+        "let dark = theme.appearance == Appearance::Dark;",
+        "if cx.theme().appearance != kuvo_ui::Appearance::Light {",
+        "Appearance::Dark => c.text,",
+        "matches!(theme.appearance, Appearance::Dark)",
+        ".bg(gpui::red())",
     ] {
         assert!(PATTERNS.iter().any(|(pattern, _)| finds(code_of(line), pattern)), "missed {line}");
     }
@@ -157,6 +185,9 @@ fn the_scan_finds_colours_and_nothing_else() {
         "let mask = 0xff;",
         "fn paint_hsla(color: Hsla) {}",
         "pub fn color(self, cx: &App) -> Hsla {",
+        "Theme::init(Appearance::Light, cx);",
+        "for appearance in [Appearance::Light, Appearance::Dark] {",
+        "Theme::Dark => kuvo_ui::Appearance::Dark,",
         "hsla(h, s, l, alpha.clamp(0., 1.))",
         "Color::Spec(rgb) => hsla(rgb),",
         "// a comment about rgb(0x292929)",
