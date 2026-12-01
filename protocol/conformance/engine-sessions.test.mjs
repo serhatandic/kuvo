@@ -1418,7 +1418,7 @@ test("assistant tool steps carry the same words on message pages", { timeout: 45
     ["Read Mira’s conversation", "Reading Mira’s conversation"],
     ["Added “Fix the sign-in” to the Work Queue", "Adding “Fix the sign-in” to the Work Queue"],
     ["Ran a command with vault values", "Running a command with vault values"],
-    ["Asked to run a command outside the sandbox", "Asking to run a command outside the sandbox"],
+    boxBinary().typescript ? ["Asked to run a command outside the sandbox", "Asking to run a command outside the sandbox"] : ["Asked to run a command", "Asking to run a command"],
     ["Jira and Confluence · List issues", "Jira and Confluence · List issues"],
   ];
   cases.push({ name: "tool catalogs and the longest configured prefix", message: { type: "assistant", id: "msg_extra", content: extra },

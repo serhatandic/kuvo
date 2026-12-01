@@ -283,6 +283,7 @@ describe("Kuvo Code's tools for Claude Code", { skip: boxBinary().typescript ? "
     const listed = await call({ jsonrpc: "2.0", id: 2, method: "tools/list" }, opened.session);
     const names = (listed.json.result?.tools ?? []).map(tool => tool.name);
     assert.ok(names.includes("start_session"), JSON.stringify(listed.json).slice(0, 400));
+    if (!boxBinary().typescript) assert.doesNotMatch(JSON.stringify(listed.json.result.tools), /sandbox/i);
   });
 });
 
@@ -1261,6 +1262,21 @@ describe("Claude Code's background commands", { skip }, () => {
       const read = await box.claude.work(output);
       return read.state === "ended" && read;
     }, "Its end never showed."), { command: { command: "npm run dev" }, state: "ended" });
+  });
+
+  test("stopping a background command uses its own description in the conversation", { skip: boxBinary().typescript }, async () => {
+    const { id } = await box.begin([
+      bash("tool_build", "npm run build"),
+      started("t_build", "tool_build", { description: "Build the project" }),
+      ...streams("$UUID", [{ type: "tool_use", id: "tool_stop", name: "TaskStop", input: { task_id: "t_build" } }]),
+      toolResult("tool_stop", "Stopped."),
+      ended("t_build", "tool_build", { status: "stopped" }), live([]),
+      result(["$UUID"]),
+    ]);
+    await box.claude.idles(id, 1);
+    const stopped = toolCalls(await box.claude.rows(id)).find(tool => tool.name === "taskstop");
+    assertMatch(stopped, { title: "Stopped a background command", doing: "Stopping a background command",
+      state: { input: { title: "Build the project" } } });
   });
 
   // (claude.test.ts: "a command it leaves running shows in the bar; when it ends, the turn it starts

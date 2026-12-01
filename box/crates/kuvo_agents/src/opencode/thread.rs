@@ -1134,7 +1134,6 @@ impl Listener {
             save: strings(&data["save"]),
             message: data["message"].as_str().map(str::to_owned),
             metadata: data["metadata"].as_object().cloned().unwrap_or_default(),
-            sandboxed: None,
             already_weighed: false,
             unclassified: false,
         };

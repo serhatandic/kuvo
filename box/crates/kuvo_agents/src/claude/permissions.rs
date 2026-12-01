@@ -253,7 +253,6 @@ fn permission(
         save: Vec::new(),
         message,
         metadata,
-        sandboxed: None,
         already_weighed: false,
         unclassified: false,
     }

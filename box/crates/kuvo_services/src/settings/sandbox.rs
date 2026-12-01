@@ -1,11 +1,11 @@
-//! Compatibility answers while the sandbox and Auto are postponed.
+//! COMPAT (2026-11-30): old clients may still request these retired settings.
 //! Existing Also Allowed records can be listed and removed, not added.
 use super::*;
 use kuvo_store::files;
 use std::path::Path;
 
 fn state() -> Value {
-    json!({"on":false,"able":false,"agents":false,"reason":"windows","why":"Coming soon on Windows.","needsYou":true})
+    json!({"on":false,"able":false,"agents":false,"reason":"windows","why":"No longer available.","needsYou":false})
 }
 fn read(home: &Path) -> Vec<Value> {
     std::fs::read(home.join("box/sandbox-allowed.json"))

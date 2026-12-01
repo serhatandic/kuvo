@@ -36,6 +36,7 @@ impl<'de> Deserialize<'de> for Asks {
 pub enum Ask {
     Permission(Permission),
     Question(Question),
+    // COMPAT (2026-11-30): older computers can still send this card.
     Sandbox(Sandbox),
     Vault(Vault),
     /// Anything else it waits on you for (a form a card can't take, an MCP server's), answered where
