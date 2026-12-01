@@ -30,8 +30,13 @@ pub(in crate::queue) struct SignIn {
     directory: PathBuf,
     attempt: Arc<Mutex<Option<Attempt>>>,
     account: Arc<Mutex<Option<(Instant, bool)>>>,
+    /// An explicit Accounts read can take longer than a client's request. Keep just that read
+    /// until the next request takes its answer, not a provider catalogue on disk.
+    provider_read: Arc<Mutex<Option<ProviderRead>>>,
     pattern: Arc<Regex>,
 }
+
+type ProviderRead = tokio::task::JoinHandle<(Instant, Result<Vec<Value>, Value>)>;
 
 struct Attempt {
     id: String,
@@ -141,8 +146,12 @@ impl SignIn {
             let service = service.clone();
             async move {
                 let agents = query(&call.request.path, "agents").as_deref() == Some("1");
-                let (engine, listed, computer) = service.sides(&call.request, call.dispatcher()).await;
-                let side = if agents { listed } else { engine };
+                let computer = service.computer(&call.request.caller);
+                let side = if agents {
+                    agents_accounts(&call.request, call.dispatcher()).await
+                } else {
+                    service.engine_accounts().await
+                };
                 let accounts = side.map_err(|why| Refusal::json(StatusCode::SERVICE_UNAVAILABLE, why))?;
                 let facts: Vec<Value> = super::account_facts::describe(&accounts, agents, &computer)
                     .into_iter()
@@ -177,7 +186,11 @@ impl SignIn {
                 if let Some(integration) = provider(&call.request.path) {
                     let side = service.side(&call.request, call.dispatcher())?;
                     let asker = service.asker(&call.request);
-                    return typed(super::providers::start(&side, &integration, &body, &asker, &service.returns).await?);
+                    let started = super::providers::start(&side, &integration, &body, &asker, &service.returns).await?;
+                    if !side.agents() {
+                        service.forget_provider_read().await;
+                    }
+                    return typed(started);
                 }
                 require_integration(&call.request.path)?;
                 let owner = asking(&call.request.caller, &call.request.headers)?;
@@ -211,7 +224,11 @@ impl SignIn {
                     let asker = service.asker(&call.request);
                     let wait = Duration::from_secs(wait);
                     let said = super::providers::status(&side, &integration, attempt.trim(), wait, &asker, &service.returns, &call.cancel);
-                    return typed(said.await?);
+                    let progress = said.await?;
+                    if !side.agents() && progress["status"] == "complete" {
+                        service.forget_provider_read().await;
+                    }
+                    return typed(progress);
                 }
                 require_integration(&call.request.path)?;
                 let owner = asking(&call.request.caller, &call.request.headers)?;
@@ -256,7 +273,11 @@ impl SignIn {
                     let (method, path, body) = action.request(&provider);
                     // (A coding agent's may download its program first.)
                     let wait = Duration::from_secs(if side.agents() { 120 } else { 60 });
-                    return typed(side.call(method, &path, body.as_ref(), wait).await?);
+                    let answer = side.call(method, &path, body.as_ref(), wait).await?;
+                    if !side.agents() {
+                        service.forget_provider_read().await;
+                    }
+                    return typed(answer);
                 }
                 require_integration(&call.request.path)?;
                 if body["action"] != "cancel" {
@@ -286,7 +307,11 @@ impl SignIn {
                 if given["agents"] != true && service.engine.is_none() {
                     return Err(refused());
                 }
-                typed(service.returns.take(&given, owner.as_deref(), opencode, &agents).await?)
+                let answer = service.returns.take(&given, owner.as_deref(), opencode, &agents).await?;
+                if given["agents"] != true {
+                    service.forget_provider_read().await;
+                }
+                typed(answer)
             }
         });
     }
@@ -302,6 +327,7 @@ impl SignIn {
             directory,
             attempt: Arc::default(),
             account: Arc::default(),
+            provider_read: Arc::default(),
             pattern: Arc::new(
                 Regex::new(r"(?i)One-time code\s*:\s*([A-Z0-9]{4}-[A-Z0-9]{4})")
                     .expect("device code"),
@@ -430,21 +456,63 @@ impl SignIn {
         dispatcher: kuvo_server::Dispatcher,
     ) -> (Result<Vec<Value>, Value>, Result<Vec<Value>, Value>, String) {
         let computer = self.computer(&asked.caller);
-        let mut engine = match &self.engine {
-            Some(engine) => match engine.opencode_accounts().await {
-                Ok(accounts) => Ok(accounts),
-                Err(refusal) => Err(said(refusal.reply()).await.1),
-            },
-            None => Ok(Vec::new()),
-        };
-        if let Ok(accounts) = &mut engine {
-            let github = self.integration().await;
-            if !github.is_null() {
-                accounts.push(github);
-            }
-        }
-        let agents = agents_accounts(asked, dispatcher).await;
+        let (engine, agents) = tokio::join!(
+            self.engine_accounts(),
+            agents_accounts(asked, dispatcher),
+        );
         (engine, agents, computer)
+    }
+
+    /// Only Accounts asks for discovery. A read in flight is shared across requests. If it
+    /// takes longer than an ordinary page read, say so and let it finish; the next request
+    /// takes its answer. A completed answer left unread for over a minute is too old.
+    async fn engine_accounts(&self) -> Result<Vec<Value>, Value> {
+        let mut accounts = if let Some(engine) = &self.engine {
+            let reading = || json!({
+                "message": "Reading OpenCode’s providers. This may take a few seconds.",
+                "reason": "providersReading",
+            });
+            let Ok(mut pending) = self.provider_read.try_lock() else {
+                return Err(reading());
+            };
+            loop {
+                let task = pending.get_or_insert_with(|| {
+                    let engine = engine.clone();
+                    tokio::spawn(async move {
+                        let answer = match engine.opencode_accounts().await {
+                            Ok(accounts) => Ok(accounts),
+                            Err(refusal) => Err(said(refusal.reply()).await.1),
+                        };
+                        (Instant::now(), answer)
+                    })
+                });
+                match timeout(Duration::from_secs(2), task).await {
+                    Err(_) => return Err(reading()),
+                    Ok(joined) => {
+                        *pending = None;
+                        let (at, answer) = joined.map_err(|_| json!({
+                            "message": "The accounts couldn’t be read. Try again.",
+                        }))?;
+                        if at.elapsed() < Duration::from_secs(60) {
+                            break answer?;
+                        }
+                    }
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        let github = self.integration().await;
+        if !github.is_null() {
+            accounts.push(github);
+        }
+        Ok(accounts)
+    }
+
+    /// A sign-in has changed: the page that reads again must not take an older completed
+    /// discovery. Let a task that was still starting OpenCode finish, but forget its answer.
+    async fn forget_provider_read(&self) {
+        self.provider_read.lock().await.take();
     }
 
     /// Where `asked`'s sign-in is: a coding agent's (`agents=1`), else on OpenCode's server.
