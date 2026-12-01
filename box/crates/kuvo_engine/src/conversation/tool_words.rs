@@ -9,7 +9,7 @@ use regex::{Regex, RegexSet};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::{Engine, disk};
+use crate::Engine;
 
 const OWN: &str = "kuvo-browser";
 
@@ -67,15 +67,7 @@ impl ToolWords {
         if !messages.iter().any(|row| row["type"] == "assistant") {
             return;
         }
-        let relative = if engine.is_mac_box().await {
-            "config/opencode/opencode.json"
-        } else {
-            "box/opencode.json"
-        };
-        let settings = disk::read::<Value>(&engine.home.join(relative))
-            .await
-            .ok()
-            .flatten()
+        let settings = kuvo_store::settings::value_async(&engine.home, engine.is_mac_box().await).await
             .unwrap_or_default();
         let servers = Servers::new(&settings);
         let needs_late_answers = messages.iter().any(|row| {

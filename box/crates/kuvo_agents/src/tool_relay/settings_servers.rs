@@ -154,17 +154,18 @@ impl ServerHost for SettingsServers {
     }
 }
 
-/// The settings OpenCode reads for a folder, in its order: this computer's
-/// (`config/opencode`, then on a machine the file the box hands it), then the
+/// The computer’s own settings, then the
 /// project's, from its repository's top down. Each `mcp.servers`.
 fn layers(home: &Path, folder: &Path) -> Result<Vec<Value>, String> {
-    let mut files = vec![home.join("config/opencode/opencode.json"), home.join("config/opencode/opencode.jsonc")];
-    let mac = std::fs::read_to_string(home.join("box/kind")).is_ok_and(|kind| kind.trim() == "mac");
-    if !mac {
-        files.extend(["box/opencode.json", "keys/settings.json"].map(|file| home.join(file)).into_iter().find(|file| file.is_file()));
-    }
-    files.extend(project_layers(folder));
     let mut layers = Vec::new();
+    let mac = kuvo_store::settings::is_mac(home);
+    if let Some(settings) = kuvo_store::settings::load(home, mac).map_err(|error| error.to_string())? {
+        let text = serde_json::to_string(&settings).map_err(|error| error.to_string())?;
+        let text = substitute(&text, &home.join("box"))?;
+        let settings = settings_object(text.as_bytes()).map_err(str::to_owned)?;
+        layers.push(settings["mcp"]["servers"].clone());
+    }
+    let files = project_layers(folder);
     for file in files {
         let text = match std::fs::read_to_string(&file) {
             Ok(text) => text,

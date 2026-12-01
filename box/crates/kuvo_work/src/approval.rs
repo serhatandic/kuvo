@@ -197,7 +197,6 @@ pub struct Kept {
 #[derive(Clone)]
 pub struct Approvals {
     home: PathBuf,
-    settings: PathBuf,
     /// On a machine, its settings are its own only once their file is there.
     owns_settings_by_file: bool,
     is_mac: bool,
@@ -207,11 +206,6 @@ impl Approvals {
     pub fn new(home: &Path, is_mac: bool) -> Self {
         Self {
             home: home.to_owned(),
-            settings: if is_mac {
-                home.join("config/opencode/opencode.json")
-            } else {
-                home.join("box/opencode.json")
-            },
             owns_settings_by_file: !is_mac,
             is_mac,
         }
@@ -346,24 +340,17 @@ impl Approvals {
         (approval, held)
     }
 
-    /// This box's Settings › Permissions, or none where they can't be read or aren't its own yet.
-    pub fn permissions_here(&self) -> Option<Vec<Rule>> {
-        if self.owns_settings_by_file && !self.settings.exists() {
+    fn local_settings(&self) -> Option<Value> {
+        let settings = kuvo_store::settings::load(&self.home, self.is_mac).ok()?;
+        if self.owns_settings_by_file && settings.is_none() {
             return None;
         }
-        let settings = match std::fs::read_to_string(&self.settings) {
-            Ok(text) if text.trim().is_empty() => json!({}),
-            Ok(text) => serde_json::from_str::<Value>(&text)
-                .ok()
-                .filter(Value::is_object)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if std::fs::symlink_metadata(&self.settings).is_ok() {
-                    return None;
-                }
-                json!({})
-            }
-            Err(_) => return None,
-        };
+        Some(Value::Object(settings.unwrap_or_default()))
+    }
+
+    /// This box's Settings › Permissions, or none where they can't be read or aren't its own yet.
+    pub fn permissions_here(&self) -> Option<Vec<Rule>> {
+        let settings = self.local_settings()?;
         let rules = settings["permissions"]
             .as_array()
             .cloned()
@@ -375,22 +362,7 @@ impl Approvals {
     /// not replace the last set the group kept, even though ordinary approval
     /// views tolerate incomplete rules.
     pub(crate) fn group_permissions_here(&self) -> Option<Vec<Rule>> {
-        if self.owns_settings_by_file && !self.settings.exists() {
-            return None;
-        }
-        let settings = match std::fs::read_to_string(&self.settings) {
-            Ok(text) if text.trim().is_empty() => json!({}),
-            Ok(text) => serde_json::from_str::<Value>(&text)
-                .ok()
-                .filter(Value::is_object)?,
-            Err(error)
-                if error.kind() == std::io::ErrorKind::NotFound
-                    && std::fs::symlink_metadata(&self.settings).is_err() =>
-            {
-                json!({})
-            }
-            Err(_) => return None,
-        };
+        let settings = self.local_settings()?;
         let Some(rules) = settings.get("permissions").filter(|rules| !rules.is_null()) else {
             return Some(vec![]);
         };

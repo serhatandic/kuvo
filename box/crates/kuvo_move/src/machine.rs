@@ -18,6 +18,7 @@ const EXISTING_MACHINE: &[&str] = &[
     "bin/kuvo-start",
     "config/opencode/opencode.json",
     "box/opencode.json",
+    kuvo_store::settings::FILE,
     "keys/settings.json",
     "data/opencode/opencode.db",
 ];

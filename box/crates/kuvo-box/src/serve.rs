@@ -56,6 +56,10 @@ pub async fn run(
     } else {
         ComputerKind::Machine
     };
+    // Migrate computer settings independently of whether OpenCode ever starts.
+    if let Err(error) = kuvo_store::settings::initialize(home, kind == ComputerKind::Mac) {
+        eprintln!("Kuvo could not read the computer's settings: {error}");
+    }
     #[cfg(target_os = "macos")]
     let helper_watch =
         if kind == ComputerKind::Mac && helper_ended.is_some() && !vault_launch.helper_renews() {
