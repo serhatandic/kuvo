@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Remove Project archives the sessions in its own folders, keeps the files by default, and offers a separate confirmation to move the source folder to the Trash where it can safely be removed.
+
 - OpenCode chats can move into a project on the same computer, keeping their conversation history. Sessions whose agent keeps its original folder cannot be moved this way.
 
 - The Work Queue on one computer lists every item kept on your other computers again, Done ones included, more as you scroll, with their real counts: since the Rust box it showed only the 100 most recently closed. Agents' queue_list lists every item too, a page of 200 at a time.
