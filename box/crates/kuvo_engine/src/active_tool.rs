@@ -4,7 +4,7 @@ use crate::Engine;
 use serde_json::Value;
 use std::{io, path::PathBuf};
 
-/// The session a successful start made, at the time it was made.
+/// A session identity as it was at the time of a successful tool call.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StartedSession {
     pub session: String,
@@ -99,6 +99,32 @@ impl Engine {
         })
     }
 
+    /// A native agent may not project its tool block until after the call returns.
+    /// Keep the exact answer against its arguments and successful result in that
+    /// conversation, so a later read need not guess which session a name meant.
+    pub async fn remember_late_answer(
+        &self, session: &str, input: &Value, text: &str, identity: &Value,
+    ) -> Result<(), kuvo_server::Refusal> {
+        let Some(engine) = self.bot_engine() else { return Ok(()); };
+        let _turn = self.note_turn(session).await;
+        let _write = crate::session_move::admit(self, session, None).await?;
+        let key = answer_key(input, text);
+        engine.rewrite(session, |header| {
+            let mut kept = header["metadata"]["kuvo"]["lateAnswers"].as_object().cloned().unwrap_or_default();
+            kept.shift_remove(&key);
+            kept.insert(key, identity.clone());
+            // Only calls whose native block wasn't yet available use this recovery.
+            while kept.len() > 100 {
+                let Some(oldest) = kept.keys().next().cloned() else { break; };
+                kept.shift_remove(&oldest);
+            }
+            Some(crate::NoteEdits {
+                kuvo: [("lateAnswers".into(), Some(Value::Object(kept)))].into(),
+                ..Default::default()
+            })
+        }).await
+    }
+
     /// Resolve a handoff recipient in the local session catalog.
     pub async fn tool_session_owner(
         &self,
@@ -153,4 +179,8 @@ fn above(record: &Value) -> Option<&str> {
         .as_str()
         .or_else(|| record["metadata"]["kuvo"]["engineFor"].as_str())
         .filter(|value| session_id(value))
+}
+
+pub(crate) fn answer_key(input: &Value, text: &str) -> String {
+    kuvo_wire::keys::encode(&kuvo_wire::json::digest(&serde_json::json!([input, text])))
 }

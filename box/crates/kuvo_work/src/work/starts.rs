@@ -283,6 +283,7 @@ impl Work {
             return Ok(Answer {
                 text: done.text,
                 refused: done.refused,
+                answered_session: None,
                 started_session: done.started_session.or_else(|| {
                     if done.refused { return None; }
                     self.started_session(&kept.as_ref()?.making.as_ref()?["started"])
@@ -336,6 +337,7 @@ impl Work {
             text: done.text,
             refused: done.refused,
             started_session: done.started_session,
+            answered_session: None,
         })
     }
 

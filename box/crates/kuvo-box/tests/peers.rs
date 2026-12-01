@@ -1969,6 +1969,7 @@ mod work {
                     text: text.into(),
                     refused: false,
                     started_session: None,
+                    answered_session: None,
                 })
             })
         }

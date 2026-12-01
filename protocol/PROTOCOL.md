@@ -577,6 +577,10 @@ A successful `start_session` tool step carries optional `startedSession: {sessio
 key, or `here` on an unpaired computer). This is kept on the step, including remote starts and
 receipt replays. For completed steps without a saved identity the box supplies it when recoverable;
 the client never reads it from the reply wording.
+A successful `answer_ask` step similarly carries optional `answeredSession: {session, title, computer: {id, name}}`,
+resolved on the computer that answered the ask (even when the tool was given a name), and kept on
+the calling step across completion and receipt replays. Where the native step arrives late, the box
+recovers the saved identity from the exact successful call rather than looking up its current title.
 
 ### Session lists
 
@@ -663,6 +667,12 @@ included (to Claude Code too, which runs none of its own commands on it). A clie
 ## Work
 
 Bots lead sessions; this is how the box keeps that work.
+
+An Activity session row in state `asking` may carry `asking: {messageID}`: the message in its
+lead’s conversation that tells of the exact pending ask. If the news has no assigned message ID
+or cannot be identified, this field is absent; never substitute earlier news. The message may still
+be in delivery. Answering removes the association from current Activity, and another ask names its
+own news once assigned. Other computers receive the same Activity facts.
 
 - A bot's session and everything under it carry `kuvo: {startedBy, by: {bot, name}, depth}`, and a
   client marks rows by `kuvo.by`. A session's finish is told to its starter once, however it's heard.

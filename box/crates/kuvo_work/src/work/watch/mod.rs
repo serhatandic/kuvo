@@ -291,12 +291,15 @@ impl Watcher {
                     .map(|now| now.lines.clone())
                     .unwrap_or_default(),
             );
-            let asks = waiting.asks || now.is_some_and(|now| now.asks);
+            let mut ask_lines = waiting.ask_lines;
+            let asks = waiting.asks || now.as_ref().is_some_and(|now| now.asks);
+            if let Some(now) = now { ask_lines.extend(now.ask_lines); }
             let back = Waiting {
                 lines,
                 asks,
                 since: waiting.since,
                 tried: waiting.tried,
+                ask_lines,
             };
             all.insert(starter.to_owned(), json!(back));
         });
@@ -386,6 +389,9 @@ impl Watcher {
                     words: &line,
                     steer: asks,
                 };
+                // Reserve the exact news id before delivery: it may be held, or
+                // its delivery acknowledgement lost. The queue retries this same id.
+                self.kept().note_ask_news(lines.iter().filter_map(|line| waiting.ask_lines.get(line).cloned()), &id);
                 let told = engine.tell(starter, message).await;
                 told.map(drop).map_err(|_| Some(id))
             }
@@ -405,6 +411,7 @@ impl Watcher {
                     asks: asks || rest_asks,
                     since: waiting.since,
                     tried,
+                    ask_lines: waiting.ask_lines,
                 };
                 self.put_back(starter, back);
                 let tries = {
@@ -431,6 +438,7 @@ impl Watcher {
         self.put_back(
             starter,
             Waiting {
+                ask_lines: waiting.ask_lines.into_iter().filter(|(line, _)| rest.contains(line)).collect(),
                 lines: rest,
                 asks: rest_asks,
                 since: waiting.since,
