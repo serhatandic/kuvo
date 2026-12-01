@@ -13,6 +13,7 @@ mod new_sessions;
 mod pages;
 mod permissions;
 mod sandbox;
+mod search;
 mod sizes;
 mod skills;
 mod storage;
@@ -662,7 +663,15 @@ pub fn register(
     let state = settings.clone();
     routes.register::<get_kuvo_settings::Spec, _, _>(Access::Any, move |call| {
         let ctx = Context::new(state.clone(), &call);
-        async move { Ok(typed(pages::sections(&ctx).await)) }
+        async move {
+            let mut sections = pages::sections(&ctx).await;
+            // With `q`, also what's found on its pages (`search.rs`).
+            let query = call.request.path.split_once('?').map_or("", |(_, query)| query);
+            if let Some((_, words)) = form_urlencoded::parse(query.as_bytes()).find(|(key, _)| key == "q") {
+                sections["found"] = json!(search::found(&ctx, &sections, &words).await);
+            }
+            Ok(typed(sections))
+        }
     });
     let state = settings.clone();
     routes.register::<get_kuvo_settings_section::Spec, _, _>(Access::Any, move |call| {

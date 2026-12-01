@@ -781,6 +781,9 @@ What a client must know that the routes don't say.
   box describes its own settings pages (`kuvo/settings`): its sections, rows by kind, and every word
   and icon by name. A client shows them under that computer, never one computer's under another's
   name. Changes are checked against the revision read, and go through the box's own routes.
+  A search is asked of each computer's box (`kuvo/settings?q=`), which finds on its own pages; a
+  client keeps no index of them. A box answering no `found` doesn't search: its sections' own words
+  are all a client finds it by.
 - **Your time zone.** One pick for all your computers, carried in the agents mail. A pick is counted
   past what the box had, and is at least its time in ms. The higher count wins, then the name that
   sorts later, so every box keeps the same one. Until you pick one, each box goes by its own clock.

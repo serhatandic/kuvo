@@ -267,6 +267,37 @@ test("Advanced: the logs opened on the computer itself, diagnostics to copy, and
   assert.deepEqual([approval.last, approval.fullAccess], [undefined, true]);
 });
 
+test("a search finds this computer's sections by their words, and the rows and list items on its pages", { skip: !rust && "The Rust box searches." }, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Search");
+  write(path.join(box.home, "box/opencode.json"), JSON.stringify({ agents: { Reviewer: { description: "Reviews changes before they merge.", mode: "subagent" } } }));
+  const ask = box.connect(await box.start().ready());
+  const search = async q => {
+    const answer = await ask("GET", `kuvo/settings?q=${encodeURIComponent(q)}`);
+    assert.equal(answer.status, 200, answer.text);
+    assert.ok(answer.json.sections.length > 0, "its sections, as without a search");
+    return answer.json.found;
+  };
+  // Without a query, nothing's searched; with one of only spaces, nothing's found.
+  assert.equal((await ask("GET", "kuvo/settings")).json.found, undefined);
+  assert.deepEqual(await search("   "), []);
+  // A section by its own words, first; then its rows, each with its card's title.
+  const engine = await search("Search ENGINE");
+  assert.deepEqual(engine[0], { section: "browser", title: "Browser", line: "The browser's search engine, and offering to save sign-ins." });
+  assert.ok(engine.some(f => f.section === "browser" && f.row === "search-engine" && f.title === "Search engine"), JSON.stringify(engine));
+  // Every word, in the row's own words or with its card's and page's.
+  const branch = await search("branch prefix");
+  assert.ok(branch.some(f => f.section === "git" && f.row === "branch-prefix"), JSON.stringify(branch));
+  assert.ok(!branch.some(f => f.row === "commit-instructions"), "not every row on the page");
+  // A list's item, by its own line.
+  const reviewer = await until(async () => (await search("reviews changes")).find(f => f.section === "agents"), "The agent was never found.", 30000);
+  assert.match(reviewer.line, /Reviews changes before they merge\.$/);
+  assert.ok(reviewer.row);
+  // Archived sessions are the sessions list's to find.
+  assert.ok(!(await search("archive")).some(f => f.section === "archived"));
+  assert.deepEqual(await search("nothing-is-called-this"), []);
+});
+
 test("settings lists sections and keeps the conversation threshold with its own revision", async t => {
   const { computer } = await bench(t);
   const box = await computer("Settings");
