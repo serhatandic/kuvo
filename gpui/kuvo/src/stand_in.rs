@@ -2664,6 +2664,35 @@ impl StandIn {
             }
             return answer(status, value);
         }
+        // The box's projects, each with its folders (`GET kuvo/projects`).
+        if (method, route) == ("GET", "kuvo/projects") {
+            let projects: Vec<Value> = state.projects.iter().map(|(directory, project)| {
+                let mut listed = json!({ "directory": directory, "folders": project.get("folders").cloned().unwrap_or_else(|| json!([])) });
+                if let Some(name) = project.get("name") {
+                    listed["name"] = name.clone();
+                }
+                listed
+            }).collect();
+            return answer(200, json!({ "projects": projects, "worktrees": {} }));
+        }
+        // Remove Project, as the box does it (`DELETE kuvo/projects`): its sessions archived, the
+        // project off the list; nothing on disk is touched.
+        if (method, route) == ("DELETE", "kuvo/projects") {
+            let Some(directory) = query(path, "directory").map(decoded).filter(|directory| directory.starts_with('/')) else {
+                return answer(400, json!({ "message": "Say which folder (directory)." }));
+            };
+            let mut archived = Vec::new();
+            for (id, facts) in state.sessions.iter_mut() {
+                if facts["kind"] == json!("project") && facts["project"] == json!(directory) && facts["archived"] != json!(true) {
+                    facts["archived"] = json!(true);
+                    archived.push(id.clone());
+                }
+            }
+            archived.sort();
+            state.projects.remove(&directory);
+            state.list_changed();
+            return answer(200, json!({ "archived": archived.len(), "sessions": archived }));
+        }
         // A folder kept as a project, as the box's `PUT kuvo/projects` keeps it (one kept stays).
         if (method, route) == ("PUT", "kuvo/projects") {
             let Some(directory) = query(path, "directory").map(decoded).filter(|directory| directory.starts_with('/')) else {

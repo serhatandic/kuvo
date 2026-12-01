@@ -393,6 +393,8 @@ pub struct Workspace {
     quick_search: Option<quick_search::QuickSearch>,
     /// Create Project's sheet, while it's open, and what follows what it says.
     create_project: Option<(Entity<crate::create_project::CreateProject>, Subscription)>,
+    /// Remove Project's confirm, while it's open.
+    pub(crate) removing_project: Option<crate::remove_project::Removing>,
     /// Keep the bot strip beside a session opened with the compact sidebar's search.
     session_with_bot_strip: bool,
     /// The area open, the other areas' sidebars (kept while hidden), and the accounts' rings.
@@ -678,6 +680,7 @@ impl Workspace {
             sidebar_drag: None,
             quick_search: None,
             create_project: None,
+            removing_project: None,
             session_with_bot_strip: false,
             area: Area::Sessions,
             areas,
@@ -1216,6 +1219,11 @@ impl Workspace {
         }
         self.box_changed(cx);
         cx.notify();
+    }
+
+    /// Whether it talks to a box over the wire (false: a stand-in answers at once, in tests).
+    pub fn live(&self) -> bool {
+        self.live
     }
 
     pub fn client(&self) -> &BoxClient {
@@ -4307,7 +4315,7 @@ impl Workspace {
         !self.client.gate().is_held()
     }
 
-    fn refresh_list_after_action(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_list_after_action(&mut self, cx: &mut Context<Self>) {
         if !self.live {
             self.refresh_list_now(cx);
             return;
@@ -5064,6 +5072,7 @@ impl Render for Workspace {
             )
             .children(self.render_quick_search(cx))
             .children(self.create_project.as_ref().map(|(sheet, _)| sheet.clone()))
+            .children(self.render_remove_project(cx))
             .child(self.moves.clone())
             .child(self.image_viewer.clone())
             .children(whats_new)
