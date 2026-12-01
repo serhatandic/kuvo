@@ -593,9 +593,10 @@ impl Readers {
             }
             let result = match &source.credential {
                 Credential::Grok { home, api_key } => {
-                    if !explicit && !service.needs_native_refresh(&source.account.provider, at) {
-                        continue;
-                    }
+                    // Unlike the conversation-driven Codex reader, Grok's plan is
+                    // read here even before a first window exists. A paid plan can
+                    // appear on the same sign-in after an ended or free reading.
+                    // The shared demand schedule above already limits these reads.
                     match grok_native::read(home.clone(), self.isolated, *api_key).await {
                         Ok(grok_native::Answer::Billing(body)) => grok(&body, at),
                         Ok(grok_native::Answer::Expired) => Err(problem(

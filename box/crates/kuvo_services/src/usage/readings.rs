@@ -134,6 +134,10 @@ struct Sample {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Trail {
     pub current: Window,
+    /// Old Codex logs and authenticated turn events both used Source::Turn.
+    /// Only the box's authenticated turn path may set this local proof.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) codex_account_proven: bool,
     // An uncorroborated early refill is not a current reading.
     candidate: Option<Window>,
     samples: Vec<Sample>,
@@ -227,6 +231,7 @@ impl Trail {
         first.used = first.used.clamp(0.0, 1.0);
         let mut trail = Self {
             current: first,
+            codex_account_proven: false,
             candidate: None,
             samples: vec![],
             pace: Pace::Unknown,
@@ -332,6 +337,7 @@ impl Trail {
             }
         }
         self.current = next;
+        self.codex_account_proven = false;
         self.note();
         if restarted {
             self.notice_under = Some(under);
