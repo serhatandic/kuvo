@@ -1,0 +1,502 @@
+//! Revisioned list mail. A recipient applies a delta only to its exact base.
+//! An acknowledged copy is the sender's only baseline; a missed reply or a
+//! reconnect falls back to a complete compatible copy.
+use super::*;
+use lists::{BotActivity, Catalog, Project, Queued, Session, Waiting};
+
+pub const FEATURE: &str = "line.setup-list-deltas";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct Delta {
+    pub base: Millis,
+    pub at: Millis,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sessions: Vec<Session>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    gone: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    projects: Option<Vec<Project>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting: Option<Vec<Waiting>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queues: Option<Vec<Queued>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    catalog: Option<Catalog>,
+    // A delta is sent only after the sender's bot inventory is ready.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bots: Option<BTreeMap<String, BotActivity>>,
+}
+
+impl Delta {
+    pub fn between(before: &Lists, after: &Lists, base: Millis, at: Millis) -> Self {
+        let old: BTreeMap<_, _> = before
+            .sessions
+            .iter()
+            .map(|row| (row.id.as_str(), row))
+            .collect();
+        let new: BTreeSet<_> = after.sessions.iter().map(|row| row.id.as_str()).collect();
+        Self {
+            base,
+            at,
+            sessions: after
+                .sessions
+                .iter()
+                .filter(|row| old.get(row.id.as_str()).copied() != Some(*row))
+                .cloned()
+                .collect(),
+            gone: old
+                .keys()
+                .filter(|id| !new.contains(*id))
+                .map(|id| (*id).to_owned())
+                .collect(),
+            projects: (before.projects != after.projects).then(|| after.projects.clone()),
+            waiting: (before.waiting != after.waiting).then(|| after.waiting.clone()),
+            queues: (before.queues != after.queues).then(|| after.queues.clone()),
+            catalog: (before.catalog != after.catalog).then(|| after.catalog.clone()),
+            bots: (before.bots != after.bots)
+                .then(|| after.bots.clone())
+                .flatten(),
+        }
+    }
+
+    pub fn empty(&self) -> bool {
+        self.sessions.is_empty()
+            && self.gone.is_empty()
+            && self.projects.is_none()
+            && self.waiting.is_none()
+            && self.queues.is_none()
+            && self.catalog.is_none()
+            && self.bots.is_none()
+    }
+
+    pub fn apply(self, copy: &Copy<Lists>, seen: Millis) -> Option<Copy<Lists>> {
+        if copy.at != self.base || self.at <= self.base {
+            return None;
+        }
+        let mut value = copy.value.clone();
+        if !self.sessions.is_empty() || !self.gone.is_empty() {
+            let mut rows: BTreeMap<_, _> = value
+                .sessions
+                .into_iter()
+                .map(|row| (row.id.clone(), row))
+                .collect();
+            for id in self.gone {
+                rows.remove(&id);
+            }
+            for row in self.sessions {
+                rows.insert(row.id.clone(), row);
+            }
+            value.sessions = rows.into_values().collect();
+        }
+        if let Some(projects) = self.projects {
+            value.projects = projects;
+        }
+        if let Some(waiting) = self.waiting {
+            value.waiting = waiting;
+        }
+        if let Some(queues) = self.queues {
+            value.queues = queues;
+        }
+        if let Some(catalog) = self.catalog {
+            value.catalog = catalog;
+        }
+        if let Some(bots) = self.bots {
+            value.bots = Some(bots);
+        }
+        Some(Copy {
+            at: self.at,
+            seen,
+            value,
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct SendState {
+    acknowledged: Option<(Millis, Arc<Lists>)>,
+    pending: Option<(Millis, Millis, Arc<Lists>)>, // revision, send time, list
+    latest_revision: Millis,
+    legacy: Option<([u8; 32], Millis)>,
+}
+impl SendState {
+    pub fn acknowledge(&mut self, at: Millis) -> bool {
+        if self.pending.as_ref().is_some_and(|(rev, _, _)| *rev == at) {
+            let (_, _, lists) = self.pending.take().expect("matching pending");
+            self.acknowledged = Some((at, lists));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Old peers get the original whole-copy spelling. Both formats share
+    /// one sequence, including attempts that fail halfway through.
+    pub async fn publish_legacy(
+        &mut self,
+        relay: &relay::Sender,
+        host: &Host,
+        mut content: Value,
+        now: Millis,
+        forced: bool,
+    ) {
+        self.acknowledged = None;
+        self.pending = None;
+        let digest = Sha256::digest(content.to_string()).into();
+        if !forced
+            && self
+                .legacy
+                .is_some_and(|(old, sent)| old == digest && now.saturating_sub(sent) < 60_000)
+        {
+            return;
+        }
+        let at = now.max(self.latest_revision.saturating_add(1));
+        self.latest_revision = at;
+        content["at"] = json!(at);
+        if send_content(relay, host, "setupLists", &content, now).await {
+            self.legacy = Some((digest, now));
+        }
+    }
+
+    pub async fn publish(
+        &mut self,
+        relay: &relay::Sender,
+        host: &Host,
+        current: Arc<Lists>,
+        now: Millis,
+        forced: bool,
+    ) {
+        self.legacy = None;
+        // Avoid an unbounded inflight queue when the recipient is away.
+        // A missing acknowledgement is repaired by the next heartbeat.
+        let expired = self
+            .pending
+            .as_ref()
+            .is_some_and(|(_, sent, _)| now.saturating_sub(*sent) >= 60_000);
+        if !forced && self.pending.is_some() && !expired {
+            return;
+        }
+        let at = now.max(self.latest_revision.saturating_add(1));
+        let base = if forced || expired {
+            None
+        } else {
+            self.acknowledged.as_ref()
+        };
+        let (field, content) = if let Some((base, old)) = base {
+            if Arc::ptr_eq(old, &current) && now.saturating_sub(*base) < 60_000 {
+                return;
+            }
+            let delta = Delta::between(old, &current, *base, at);
+            if delta.empty() && now.saturating_sub(*base) < 60_000 {
+                return;
+            }
+            (
+                "setupListsDelta",
+                serde_json::to_value(delta).expect("delta serializes"),
+            )
+        } else {
+            let mut value = serde_json::to_value(current.as_ref()).expect("lists serialize");
+            value["at"] = json!(at);
+            ("setupLists", value)
+        };
+        // Never reuse a revision, even when a multipart send failed.
+        self.latest_revision = at;
+        if send_content(relay, host, field, &content, now).await {
+            self.pending = Some((at, now, current));
+        } else {
+            // Some parts might have landed; don't try another delta until a
+            // fresh complete copy has established the baseline.
+            self.pending = None;
+            self.acknowledged = None;
+        }
+    }
+}
+
+const JOURNAL_FILE: &str = "lists-deltas-v1.jsonl";
+const JOURNAL_LIMIT: u64 = 1024 * 1024;
+
+#[derive(Serialize, Deserialize)]
+struct Entry {
+    seen: Millis,
+    delta: Delta,
+}
+
+/// The full copy remains a compatible restart seed; accepted changes live in
+/// a bounded, synced journal beside it. After a crash replay only complete,
+/// contiguous entries. An older binary ignores this additive file.
+#[derive(Default)]
+pub(super) struct Journals(BTreeMap<ComputerKey, u64>);
+
+impl Journals {
+    pub fn replay(&mut self, run: &Path, copies: &mut BTreeMap<ComputerKey, Arc<Copy<Lists>>>) {
+        use std::io::BufRead;
+        for (key, current) in copies.iter_mut() {
+            let path = copy_path(run, key, JOURNAL_FILE);
+            let Ok(file) = fs::File::open(path) else {
+                continue;
+            };
+            let mut reader = io::BufReader::new(file);
+            let mut length = 0u64;
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                let Ok(bytes) = reader.read_until(b'\n', &mut line) else {
+                    break;
+                };
+                if bytes == 0 || line.last() != Some(&b'\n') {
+                    break;
+                }
+                let Ok(Entry { seen, delta }) = serde_json::from_slice::<Entry>(&line) else {
+                    break;
+                };
+                if delta.at > current.at {
+                    let Some(next) = delta.apply(current, seen) else {
+                        break;
+                    };
+                    *current = Arc::new(next);
+                }
+                length += bytes as u64;
+            }
+            self.0.insert(*key, length);
+        }
+    }
+
+    pub fn clear(&mut self, run: &Path, key: ComputerKey) -> io::Result<()> {
+        let path = copy_path(run, &key, JOURNAL_FILE);
+        let result = kuvo_store::files::remove_file_synced(&path);
+        if result.is_ok() || !path.exists() {
+            self.0.remove(&key);
+        }
+        result
+    }
+
+    fn append(
+        &mut self,
+        run: &Path,
+        key: ComputerKey,
+        entry: &Entry,
+        copy: &Copy<Lists>,
+    ) -> io::Result<()> {
+        let mut bytes = serde_json::to_vec(entry).map_err(io::Error::other)?;
+        bytes.push(b'\n');
+        let length = self.0.get(&key).copied().unwrap_or(0);
+        if length.saturating_add(bytes.len() as u64) >= JOURNAL_LIMIT {
+            // Checkpoint first: if interrupted before removing the journal,
+            // all its old revisions are skipped by replay.
+            kept::write(&copy_path(run, &key, LIST_FILE), copy)?;
+            // The new seed is already durable; a cleanup failure cannot
+            // invalidate it. Replay skips all earlier journal revisions.
+            if let Err(error) = self.clear(run, key) {
+                eprintln!("Removing covered list journal: {error}");
+            }
+            return Ok(());
+        }
+        kuvo_store::files::append_staged_line(&copy_path(run, &key, JOURNAL_FILE), length, &bytes)?;
+        self.0.insert(key, length + bytes.len() as u64);
+        Ok(())
+    }
+}
+
+/// Take a delta, or explicitly ask for a full copy if its base was missed.
+pub(super) fn take(
+    run: &Path,
+    key: ComputerKey,
+    value: Value,
+    now: Millis,
+    pending: &mut BTreeMap<ComputerKey, Parts>,
+    copies: &mut BTreeMap<ComputerKey, Arc<Copy<Lists>>>,
+    journals: &mut Journals,
+) -> io::Result<Option<Millis>> {
+    let delta: Option<Delta> = if let Some(part) = value.get("part") {
+        serde_json::from_value::<Part>(part.clone())
+            .ok()
+            .and_then(|part| pending.entry(key).or_default().add(part))
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    } else {
+        serde_json::from_value(value).ok()
+    };
+    let Some(delta) = delta else { return Ok(None) };
+    if let Some(before) = copies.get(&key) {
+        if before.at >= delta.at {
+            return Ok(Some(before.at)); // duplicate or delayed mail
+        }
+        if let Some(copy) = delta.clone().apply(before, now) {
+            journals.append(run, key, &Entry { seen: now, delta }, &copy)?;
+            copies.insert(key, Arc::new(copy));
+            return Ok(Some(copies[&key].at));
+        }
+    }
+    // Zero isn't a usable revision: the sender must send a complete copy.
+    Ok(Some(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inventory() -> Lists {
+        let local = json!({
+            "epoch":"fixture","seq":1,"gone":{},"projects":{},
+            "sessions": (0..2000).map(|n| (format!("ses_{n:04}"), json!({
+                "facts":{"kind":"chat","directory":"/scratch","created":1,"updated":2,"title":format!("Conversation {n}")},
+                "place":"bridge",
+            }))).collect::<BTreeMap<_,_>>()
+        });
+        lists::Local {
+            list: Some(serde_json::from_value(local).unwrap()),
+            bots: Some(BTreeMap::new()),
+            ..Default::default()
+        }
+        .publication()
+        .unwrap()
+    }
+
+    #[test]
+    fn three_computers_take_a_changed_row_and_a_missed_change_resyncs() {
+        let scratch = tempfile::tempdir().unwrap();
+        let initial = inventory();
+        let mut changed = initial.clone();
+        changed.sessions[123].facts.title = Some("A changed conversation".into());
+        let delta = Delta::between(&initial, &changed, 10, 11);
+        let whole_bytes = serde_json::to_vec(&initial).unwrap().len();
+        let delta_bytes = serde_json::to_vec(&delta).unwrap().len();
+        eprintln!(
+            "three recipients: full {} bytes, delta {} bytes",
+            whole_bytes * 3,
+            delta_bytes * 3
+        );
+        assert!(delta_bytes < 512);
+        let key = [1; 32];
+        let mut copies = BTreeMap::new();
+        let mut parts = BTreeMap::new();
+        let mut journals = Journals::default();
+        let full = |lists: &Lists, at: i64| {
+            let mut value = serde_json::to_value(lists).unwrap();
+            value["at"] = json!(at);
+            value
+        };
+        take_copy(
+            scratch.path(),
+            key,
+            LIST_FILE,
+            Some(full(&initial, 10)),
+            10,
+            &mut parts,
+            &mut copies,
+        )
+        .unwrap();
+        assert_eq!(
+            take(
+                scratch.path(),
+                key,
+                serde_json::to_value(&delta).unwrap(),
+                11,
+                &mut parts,
+                &mut copies,
+                &mut journals,
+            )
+            .unwrap(),
+            Some(11)
+        );
+        assert_eq!(copies[&key].value, changed);
+        let full_path = copy_path(scratch.path(), &key, LIST_FILE);
+        let journal_path = copy_path(scratch.path(), &key, JOURNAL_FILE);
+        let mut restarted = BTreeMap::from([(
+            key,
+            Arc::new(kept::read::<Copy<Lists>>(&full_path).unwrap()),
+        )]);
+        let mut replay = Journals::default();
+        replay.replay(scratch.path(), &mut restarted);
+        assert_eq!(restarted[&key].value, changed);
+        eprintln!(
+            "receiver write: full {} bytes, journal {} bytes",
+            fs::metadata(full_path).unwrap().len(),
+            fs::metadata(journal_path).unwrap().len()
+        );
+        // Duplicate mail doesn't change or remove rows, but acknowledges the kept revision.
+        assert_eq!(
+            take(
+                scratch.path(),
+                key,
+                serde_json::to_value(&delta).unwrap(),
+                12,
+                &mut parts,
+                &mut copies,
+                &mut journals,
+            )
+            .unwrap(),
+            Some(11)
+        );
+        let mut next = changed.clone();
+        next.sessions.remove(1000);
+        let mut newest = next.clone();
+        newest.sessions[1].facts.title = Some("After the missing change".into());
+        let skipped = Delta::between(&next, &newest, 12, 13);
+        assert_eq!(
+            take(
+                scratch.path(),
+                key,
+                serde_json::to_value(skipped).unwrap(),
+                13,
+                &mut parts,
+                &mut copies,
+                &mut journals,
+            )
+            .unwrap(),
+            Some(0)
+        );
+        assert_eq!(copies[&key].value, changed);
+        take_copy(
+            scratch.path(),
+            key,
+            LIST_FILE,
+            Some(full(&newest, 14)),
+            14,
+            &mut parts,
+            &mut copies,
+        )
+        .unwrap();
+        journals.clear(scratch.path(), key).unwrap();
+        assert_eq!(copies[&key].value, newest);
+        let kept = kept::read::<Copy<Lists>>(&copy_path(scratch.path(), &key, LIST_FILE)).unwrap();
+        assert_eq!(kept.value, newest);
+        // Losing power during append leaves at most an unacknowledged torn
+        // tail. The next accepted append truncates it, even after restart.
+        let mut latest = newest.clone();
+        latest.sessions[1].facts.title = Some("After reboot".into());
+        let entry = Delta::between(&newest, &latest, 14, 15);
+        let path = copy_path(scratch.path(), &key, JOURNAL_FILE);
+        fs::write(&path, b"{torn").unwrap();
+        journals.replay(scratch.path(), &mut copies);
+        assert_eq!(
+            take(
+                scratch.path(),
+                key,
+                serde_json::to_value(entry).unwrap(),
+                15,
+                &mut parts,
+                &mut copies,
+                &mut journals
+            )
+            .unwrap(),
+            Some(15)
+        );
+        let mut from_disk = BTreeMap::from([(key, Arc::new(kept))]);
+        Journals::default().replay(scratch.path(), &mut from_disk);
+        assert_eq!(from_disk[&key].value, latest);
+        // If the full seed reached disk but retirement of its old journal
+        // didn't, replay must not roll it backwards or apply it twice.
+        kept::write(
+            &copy_path(scratch.path(), &key, LIST_FILE),
+            copies[&key].as_ref(),
+        )
+        .unwrap();
+        let mut from_checkpoint = BTreeMap::from([(
+            key,
+            Arc::new(
+                kept::read::<Copy<Lists>>(&copy_path(scratch.path(), &key, LIST_FILE)).unwrap(),
+            ),
+        )]);
+        Journals::default().replay(scratch.path(), &mut from_checkpoint);
+        assert_eq!(from_checkpoint[&key].value, latest);
+    }
+}

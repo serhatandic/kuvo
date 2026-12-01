@@ -190,6 +190,15 @@ Features `line.setup-lists`, `line.merged-sessions` and `line.merged-waiting`. T
 merges what every computer in the setup last told it. A client follows the merged topics on that
 one box's line (`kuvo/setup/…/events`). Each topic sends a whole snapshot.
 
+Between boxes, `line.setup-list-deltas` negotiates revisioned list mail. A full `setupLists`
+establishes an `at` revision; `setupListsAck: at` acknowledges the kept copy. A
+`setupListsDelta` names `base` and `at`, changed session rows in `sessions`, deleted
+IDs in `gone`, and replacement sections (projects, waiting, queues, catalog, bots) only
+where changed. The receiver applies it only to the exact base, acknowledges the result,
+or asks for a full copy with `setupListsAck: 0`. Reconnects and missing acknowledgements
+fall back to full copies; old peers keep receiving the original full format. Client topics
+are unchanged.
+
 - Every row has `computer: {id, name}`; key rows by computer and row id. The answering box's rows
   have `here: true`. Another computer's have `away`, and while it's away `lastSeen` (ms). One rule
   says it, the box's (`standingOf`): a computer quiet under a minute isn't away, nor one that said
