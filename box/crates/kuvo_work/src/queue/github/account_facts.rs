@@ -461,6 +461,29 @@ mod tests {
     }
 
     #[test]
+    fn an_ended_sign_in_and_an_ended_subscription_each_end_the_saved_key() {
+        let go = json!({
+            "id": "opencode-go", "name": "OpenCode Go",
+            "methods": [{"type": "api", "label": "API key"}],
+            "connections": [{"type": "credential", "id": "cred_1", "method": "api"}],
+        });
+        let stands = |ended: Option<&str>, subscription: bool, agents: bool| {
+            let ended: Map<String, Value> = ended.map(|id| ("opencode-go".to_owned(), json!(id))).into_iter().collect();
+            let subscriptions: BTreeSet<String> = subscription.then(|| "opencode-go".to_owned()).into_iter().collect();
+            let (_, facts) = describe(std::slice::from_ref(&go), agents, &ended, "Studio", &subscriptions).remove(0);
+            (facts["state"].clone(), facts["line"].clone(), facts["connections"][0]["state"].clone())
+        };
+        let ended = |line: &str| (json!("ended"), json!(line), json!("ended"));
+        assert_eq!(stands(Some("cred_1"), false, false), ended("Sign-in ended"));
+        assert_eq!(stands(None, true, false), ended("Subscription ended"));
+        // Both at once: the plan's answer names why (as the Go fix shows it).
+        assert_eq!(stands(Some("cred_1"), true, false), ended("Subscription ended"));
+        // Another saved sign-in that ended doesn't end this one.
+        assert_ne!(stands(Some("cred_9"), false, false).0, json!("ended"));
+        assert_ne!(stands(None, false, false).0, json!("ended"));
+    }
+
+    #[test]
     fn each_account_is_what_the_box_says_it_is() {
         for case in vectors()["accounts"].as_array().unwrap() {
             let agents = case["agents"] == true;
