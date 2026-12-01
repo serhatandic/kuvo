@@ -126,7 +126,12 @@ export const QUEUE_OWNER = object({ owner: string, kind: words("bot", "session",
  * (by its kind), on each computer (by its key, this box's own too), and how many are deleted. */
 export const QUEUE_COUNTS = object({ open: number, statuses: map(number), priorities: map(number), labels: map(number), sources: map(number), computers: map(number), removed: number });
 
-/** An owner's view; with `counts=1`, its counts too; with `q`, only what the words are in. */
+/** An owner's view; with `counts=1`, its counts too (of all of it, however far it lists); with `q`,
+ * only what the words are in. With `rows=n` each status (and Deleted, `removed`) lists its first
+ * n, `more=done:300,…` further for some, and `more` says how many each has beyond what's listed:
+ * a client asks further as it's scrolled. Each other computer that answers is asked for its part
+ * (filtered and sorted there); one that doesn't is listed from what it last told, `untold` saying
+ * how much that left out. `newest=1` lists what's closed latest first. */
 export const QUEUE_VIEW = object({ ...PENDING_COMPUTERS, owner: string, statuses: list(QUEUE_STATUS), priorities: list(QUEUE_PRIORITY), labels: list(QUEUE_LABEL),
   /** The colours a label may be (the looks' names), in the order a picker offers them. */
   colors: list(string),
@@ -138,7 +143,8 @@ export const QUEUE_VIEW = object({ ...PENDING_COMPUTERS, owner: string, statuses
   /** The filters it was asked with, as taken. */
   "filters?": object({ "computers?": list(string), "sources?": list(string), "owners?": list(string), "labels?": list(string) }),
   items: list(QUEUE_ITEM), owners: list(QUEUE_OWNER), removed: list(QUEUE_ITEM),
-  computers: list(object({ ...COMPUTER.object, at: number, "away?": number })), "counts?": QUEUE_COUNTS, "q?": string });
+  computers: list(object({ ...COMPUTER.object, at: number, "away?": number, "untold?": number })), "counts?": QUEUE_COUNTS, "q?": string,
+  "more?": map(number) });
 
 const REF_FACTS = object({ id: string, "number?": number, "numberPending?": bool, "numberAliases?": NUMBER_ALIASES, "source?": SOURCE, "seen?": SEEN, "struck?": bool, "closesOn?": string, title: string, status: string, owner: string, "removed?": bool, "computer?": COMPUTER });
 const REFS = object({ refs: map(nullable(REF_FACTS)), "aliases?": map(list(REF_FACTS)) });

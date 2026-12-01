@@ -35,6 +35,7 @@ pub struct PeerReads {
     pub(super) sessions: LocalSessions,
     pub(super) peers: Reader,
     pub(super) transport: Handle,
+    pub(super) pages: super::pages::Pages,
 }
 
 struct Target {
@@ -113,6 +114,9 @@ impl PeerReads {
         if read.area.is_some() {
             if self.serves_ownership(&read) {
                 return self.restore_labels.answer_peer(read).await;
+            }
+            if read.area.as_deref() == Some(super::pages::AREA) {
+                return self.pages.answer(read).await;
             }
             return Answer {
                 status: 404,
@@ -261,8 +265,8 @@ impl PeerReads {
                     .filter(|answer| answer.status == 200 && answer.value["item"].is_object())
                 {
                     // Read live, it's what every list shows of it too: no lane lags its page.
-                    let (here, key, raw, before) = (self.clone(), target.key, answer.value["item"].clone(), target.item.clone());
-                    let _ = blocking(move || Ok(told::apply_reply(&here.store, &key, &raw, false, &before)?)).await;
+                    let (here, key, raw) = (self.clone(), target.key, answer.value["item"].clone());
+                    let _ = blocking(move || Ok(told::apply_reply(&here.store, &key, &raw, false)?)).await;
                     return Ok(self.item_there(
                         answer.value["item"].clone(),
                         target.computer,

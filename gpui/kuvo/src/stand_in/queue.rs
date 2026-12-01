@@ -6,6 +6,7 @@
 //! may be done to each item (`can`) and refuses itself: the app draws what it says.
 
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 use super::{DAY, HOUR, MINUTE};
 use crate::time;
@@ -121,6 +122,8 @@ struct Filters {
     sources: Option<Vec<String>>,
     owners: Option<Vec<String>>,
     labels: Option<Vec<String>>,
+    rows: Option<usize>,
+    further: HashMap<String, usize>,
 }
 
 impl Filters {
@@ -346,6 +349,17 @@ impl Queue {
     }
 
     /// The sample queue with many more labels than a menu shows at once.
+    /// `count` more Done items, after the rest (`wqi_d0`…).
+    pub fn add_done(&mut self, count: usize, now: f64) {
+        for ix in 0..count {
+            self.items.push(json!({
+                "id": format!("wqi_d{ix}"), "number": 1_000 + ix, "owner": "usr_you", "title": format!("Finished task {ix}"), "status": "done", "order": 1_000 + ix, "priority": "normal", "labels": [],
+                "sessions": [], "created": { "at": now - 9.0 * DAY, "by": { "user": true } }, "updated": { "at": now - 8.0 * DAY, "by": { "user": true } }, "doneAt": now - 8.0 * DAY,
+                "body": "", "notes": [], "events": [], "files": [], "links": [], "handed": [],
+            }));
+        }
+    }
+
     pub fn add_many_labels(&mut self) {
         for (ix, name) in ["Accessibility", "Billing", "Performance", "Security", "Onboarding", "Mobile", "Infrastructure", "Research", "Support", "Growth", "Compliance", "Localisation", "Analytics", "Editor"].iter().enumerate() {
             self.labels.push(json!({ "id": format!("lbl_m{ix}"), "name": name, "color": COLORS[ix % COLORS.len()] }));
@@ -382,7 +396,13 @@ impl Queue {
                 // Its filters, each a list separated by commas (an empty name is this box, among
                 // computers; nothing, among the rest).
                 let list = |name: &str| super::query(path, name).map(|said| said.split(',').map(super::decoded).map(|each| each.trim().to_owned()).filter(|each| !each.is_empty() || name == "computers").collect::<Vec<_>>());
-                let filters = Filters { computers: list("computers"), sources: list("sources"), owners: list("owners"), labels: list("labels") };
+                // How far down each status it lists (`rows`, and `more=status:n` for some), as a box does.
+                let rows = super::query(path, "rows").and_then(|rows| rows.parse().ok());
+                let further = super::query(path, "more").map(super::decoded).map(|said| said.split(',').filter_map(|pair| {
+                    let (status, rows) = pair.split_once(':')?;
+                    Some((status.to_owned(), rows.parse().ok()?))
+                }).collect()).unwrap_or_default();
+                let filters = Filters { computers: list("computers"), sources: list("sources"), owners: list("owners"), labels: list("labels"), rows, further };
                 (200, self.view(words.as_deref(), &filters, now))
             }
             ("POST", ["refs"]) => (200, json!({ "mentions": self.mention_replies.get(body["text"].as_str().unwrap_or_default()).cloned().unwrap_or_else(|| json!([])) })),
@@ -492,6 +512,21 @@ impl Queue {
         } else {
             json!([])
         };
+        // Each status as far down as asked, and how many more it has.
+        let mut more = serde_json::Map::new();
+        if let Some(rows) = filters.rows {
+            let mut listed = HashMap::<String, usize>::new();
+            let window = |status: &str| filters.further.get(status).copied().unwrap_or(0).max(rows);
+            items.retain(|item| {
+                let status = item["status"].as_str().unwrap_or_default();
+                let shown = listed.entry(status.to_owned()).or_default();
+                *shown += 1;
+                *shown <= window(status)
+            });
+            for (status, all) in listed.iter().filter(|(status, all)| **all > window(status)) {
+                more.insert(status.clone(), json!(all - window(status)));
+            }
+        }
         let mut view = json!({
             "owner": "all",
             "statuses": statuses,
@@ -512,6 +547,9 @@ impl Queue {
         });
         if let Some(q) = q {
             view["q"] = json!(q);
+        }
+        if !more.is_empty() {
+            view["more"] = more.into();
         }
         if let Some(filters) = filters.said() {
             view["filters"] = filters;
