@@ -1,4 +1,4 @@
-//! OpenCode, the pinned program Kuvo Code downloads (never one of your own), as a coding agent: its
+//! OpenCode, an independently updated coding agent, as a coding agent: its
 //! own server (`opencode serve`), one process for every OpenCode conversation, sign-in and model
 //! refresh on the computer, started only when one of them needs it. Its accounts are its own
 //! providers (`opencode-go`, `anthropic`…), its MCP servers the computer's settings it reads
@@ -40,22 +40,11 @@ use crate::{
 
 pub use server::Server;
 
-/// What the box runs OpenCode as: the pinned program and its environment.
+/// What the box runs OpenCode as: its program and environment.
 #[derive(Clone)]
 pub struct OpenCodeProgram {
     pub executable: PathBuf,
     pub env: Environment,
-}
-
-impl OpenCodeProgram {
-    /// Its version: the folder it's kept in (`engine/<version>/opencode`).
-    pub fn version(&self) -> String {
-        self.executable
-            .parent()
-            .and_then(|folder| folder.file_name())
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    }
 }
 
 /// OpenCode asks the box before the tools Ask First is about, and the box answers by the
@@ -162,7 +151,7 @@ impl OpenCode {
     fn installed(&self) -> Option<&Server> {
         self.server
             .as_ref()
-            .filter(|server| server.program().executable.is_file())
+            .filter(|server| server.executable().is_file())
     }
 
     /// Whether the picker has OpenCode's models without it: a list the box keeps of them, or its
@@ -180,6 +169,20 @@ impl OpenCode {
 }
 
 impl Agent for OpenCode {
+    fn program(&self) -> Option<crate::program_updates::Definition> {
+        crate::program_updates::opencode_definition(self.home.root())
+    }
+
+
+    fn program_updated(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async move {
+            if let Some(server) = &self.server {
+                server.prune_if_stopped().await;
+            }
+            Ok(())
+        })
+    }
+
     /// Ready once its program is here: its sign-ins are its providers', each its own.
     fn probe_account(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>> {
         Box::pin(async move {
@@ -464,10 +467,13 @@ mod tests {
 
     #[test]
     fn its_version_is_the_folder_its_kept_in() {
-        let program = OpenCodeProgram {
-            executable: PathBuf::from("/h/engine/2.2.6/opencode"),
-            env: Environment::new(),
-        };
-        assert_eq!(program.version(), "2.2.6");
+        let home = tempfile::tempdir().unwrap();
+        let name = if cfg!(windows) { "opencode.exe" } else { "opencode" };
+        for version in ["2.2.6", "2.4.3", "2.10.0"] {
+            let dir = home.path().join("engine").join(version);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        assert_eq!(kuvo_store::home::opencode_executable(home.path()), Some(home.path().join("engine/2.10.0").join(name)));
     }
 }

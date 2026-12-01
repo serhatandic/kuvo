@@ -6,11 +6,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, test } from "node:test";
-import { boxBinary, callKuvoTool } from "./adapter.mjs";
+import { boxBinary, callKuvoTool, request, write } from "./adapter.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
 import { result, scriptedClaude, streams } from "./claude.mjs";
 import { scriptedCodex } from "./codex.mjs";
-import { scriptedCursor } from "./cursor.mjs";
+import { CURSOR_PROVIDER, resolveCursorBun, seedCursorAuth, scriptedCursor, writeStandInCursorSdk } from "./cursor.mjs";
 
 const skip = boxBinary().typescript ? "The reference bridge runs without its link's tools relay here."
   : process.platform === "win32" ? "A released start's environment is Unix's here." : false;
@@ -117,7 +117,6 @@ describe("Kuvo's tools for every agent, on a box started as a released one is", 
   });
 });
 
-
 test("an unreadable file credential never reaches an agent as an empty credential", { timeout: 90000, skip }, async () => {
   const claude = await scriptedClaude({ released: true });
   try {
@@ -145,4 +144,37 @@ test("an unreadable file credential never reaches an agent as an empty credentia
   } finally {
     await claude.close();
   }
+});
+
+// Both adapters can keep the same conversation open after a model switch. Signing one out
+// must not revoke the other's already-issued tools connection.
+test("Signing Codex out leaves Cursor's tools working in the same conversation", { skip, timeout: 90000 }, async t => {
+  const codex = await scriptedCodex({ released: true });
+  t.after(() => codex.close());
+  const id = "ses_sharedTools";
+  codex.seed(id, { directory: folder(codex.home, id) });
+  seedCursorAuth(codex.home);
+  writeStandInCursorSdk(codex.home, codex.root);
+  codex.env.KUVO_CURSOR_BUN = resolveCursorBun(path.join(codex.root, "bin"));
+  codex.script("Codex turn", [["item/completed", { item: { type: "agentMessage", id: "first", text: "Hi." } }]]);
+  write(path.join(codex.root, "cursor-script.json"), JSON.stringify({
+    "Cursor turn": { steps: [{ type: "text-delta", text: "Hello." }], result: { status: "finished" } },
+  }));
+  await codex.start();
+  await codex.prompt(id, "Codex turn");
+  assert.equal((await codex.idles(id)).at(-1).outcome, "succeeded");
+  await reaches(codex.sent("thread/start").at(-1)?.params.config?.["mcp_servers.kuvo-browser"], "Codex did not receive tools");
+  const headers = { "x-kuvo-from": "app" };
+  const selected = await request(codex.listener, "POST", codex.route(id) + "/model",
+    { model: { providerID: CURSOR_PROVIDER, id: "composer-2" } }, headers);
+  assert.equal(selected.status, 200, selected.text);
+  await codex.prompt(id, "Cursor turn");
+  assert.equal((await codex.idles(id, 2)).at(-1).outcome, "succeeded");
+  const heard = fs.readFileSync(path.join(codex.root, "cursor-heard.jsonl"), "utf8")
+    .trim().split("\n").map(JSON.parse);
+  const tools = heard.filter(line => line.op === "create" || line.op === "resume").at(-1)?.mcpServers?.["kuvo-browser"];
+  await reaches(tools, "Cursor did not receive tools");
+  const out = await request(codex.listener, "POST", "kuvo/agents/api/integration/codex-cli/disconnect", {}, headers);
+  assert.equal(out.status, 200, out.text);
+  await reaches(tools, "Cursor's key was revoked when Codex signed out");
 });

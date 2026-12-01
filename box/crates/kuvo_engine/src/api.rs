@@ -167,31 +167,20 @@ impl Engine {
         }
     }
 
-    /// OpenCode's accounts, each with its ways in and its sign-ins: read live while its server runs,
-    /// else as last kept; started for them only where it never ran here and none are kept (as the
-    /// picker's list is).
+    /// Provider discovery for Accounts: ask OpenCode itself, starting its server if needed.
+    /// The kept model list is not a provider catalogue: it can have only the model providers
+    /// used here, with no sign-in methods or connections. Even a formerly complete copy can
+    /// be stale. Never use it for an Accounts page.
+    /// OpenCode is optional: where it isn't installed there are no providers, and it isn't
+    /// started for them.
     pub async fn opencode_accounts(&self) -> Result<Vec<Value>, Refusal> {
-        let listed = |mut answer: Value| match answer["data"].take() {
+        if !self.opencode_installed() {
+            return Ok(Vec::new());
+        }
+        let mut answer = self.call_started(Method::GET, "api/integration", None, WAIT).await?;
+        match answer["data"].take() {
             Value::Array(accounts) => Ok(accounts),
             _ => Err(Refusal::new(StatusCode::BAD_GATEWAY, "The accounts couldn’t be read. Try again.")),
-        };
-        if let Some(lease) = self.opencode(Demand::Passive).await
-            && let Ok(answer) = self.call_raw(&lease, Method::GET, "api/integration", None, WAIT).await
-        {
-            return listed(answer);
-        }
-        let home = self.home.clone();
-        let (kept, ran) = tokio::task::spawn_blocking(move || {
-            let kept = crate::models::kept::read(&home).map(|(_, raw)| raw.accounts);
-            (kept, crate::models::kept::known(&home))
-        })
-        .await
-        .map_err(|_| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "The accounts couldn’t be read. Try again."))?;
-        match (kept, ran) {
-            (Some(accounts), _) => Ok(accounts),
-            // (Never ran here: started for its list.)
-            (None, false) => listed(self.call_started(Method::GET, "api/integration", None, WAIT).await?),
-            (None, true) => Ok(Vec::new()),
         }
     }
 

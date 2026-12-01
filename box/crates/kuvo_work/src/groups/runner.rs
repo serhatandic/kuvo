@@ -7,7 +7,7 @@ use super::{
     rules,
     store::{Kept, Kind, Message, Status, Store, Turning},
     view::{self, Member, State},
-    voice::{Port, Progress, Told, Watch},
+    voice::{Port, Posted, Progress, Told, Watch},
 };
 use crate::bots::job::stamp;
 use jiff::{Timestamp, tz::TimeZone};
@@ -116,7 +116,8 @@ struct Turn {
     cancel: CancellationToken,
     /// The chat's last message as the bot is told it: what it has heard once it reads it.
     heard: Option<String>,
-    remote: bool,
+    /// Asked of its bot's own computer: which, and the turn's id there.
+    remote: Option<(kuvo_peers::directory::ComputerKey, String)>,
 }
 
 struct Runner {
@@ -724,15 +725,8 @@ impl Runner {
         if let Some(discussion) = &mut self.discussion {
             discussion.asked(self.epoch);
         } else {
-            let begun = self
-                .kept
-                .messages
-                .iter()
-                .rposition(|m| m.kind != Kind::Note)
-                .unwrap_or(0);
             self.discussion = Some(Discussion::new(
                 self.epoch,
-                begun,
                 resumed,
                 self.kept
                     .messages
@@ -883,6 +877,11 @@ impl Runner {
             .filter(|_| !group.seats.contains_key(bot))
             .and_then(|id| all.iter().position(|message| &message.id == id))
             .map(|at| at + 1);
+        // (What it said itself is in its own conversation already: never told or shown again.)
+        let others: Vec<&Message> = all[heard.unwrap_or(0)..]
+            .iter()
+            .filter(|message| message.author.as_deref() != Some(bot))
+            .collect();
         let text = if split {
             let members = group
                 .members
@@ -909,7 +908,7 @@ impl Runner {
             rules::turn_text(
                 bot,
                 group,
-                &all[start..],
+                &others,
                 wrap_up,
                 &name,
                 rules::named_blocks(&all[start..]).as_deref(),
@@ -926,7 +925,7 @@ impl Runner {
                 rules::TOLD_BUDGET,
             )
         };
-        (text, rules::card(&all[heard.unwrap_or(0)..], &name))
+        (text, rules::card(&others, &name))
     }
 
     /// The seat `bot` had in this chat from before bots spoke in their own conversations,
@@ -976,7 +975,7 @@ impl Runner {
                     self.append(note)?;
                 }
                 if let Some(discussion) = &mut self.discussion {
-                    discussion.answered(&bot, guest, Outcome::Absent);
+                    discussion.answered(Outcome::Absent, None);
                 }
                 return self.next();
             }
@@ -1031,7 +1030,7 @@ impl Runner {
             split,
             cancel: cancel.clone(),
             heard,
-            remote: false,
+            remote: None,
         });
         self.state.speaking = Some(bot.clone());
         self.state.busy = false;
@@ -1103,6 +1102,7 @@ impl Runner {
             self.retire_old_seat(&peer.id)?;
         }
         let heard = self.kept.messages.last().map(|message| message.id.clone());
+        let key = peer.key;
         let turn = PeerTurn {
             id: id.clone(),
             chat: self.context(),
@@ -1119,7 +1119,7 @@ impl Runner {
             split,
             cancel: cancel.clone(),
             heard,
-            remote: true,
+            remote: Some((key, id)),
         });
         self.state.speaking = Some(peer.id);
         self.state.busy = false;
@@ -1147,7 +1147,7 @@ impl Runner {
         else {
             return Ok(());
         };
-        if !turn.remote {
+        if turn.remote.is_none() {
             return Ok(());
         }
         match state {
@@ -1269,6 +1269,7 @@ impl Runner {
         self.state.activity.clear();
         self.turn_ended(&turn.bot);
         let mut outcome = Outcome::Passed;
+        let mut posted = None;
         match result {
             Ok(answer) if turn.split.is_some() => {
                 let names: Vec<_> = self
@@ -1369,7 +1370,9 @@ impl Runner {
                     if let Some(prompt) = &turn_prompt {
                         message.other.insert("turnPrompt".into(), json!(prompt));
                     }
-                    self.append(message)?;
+                    self.append(message.clone())?;
+                    self.mark_posted(&turn, answer.rows);
+                    posted = Some(message);
                 }
             }
             Ok(_) => (),
@@ -1390,11 +1393,32 @@ impl Runner {
             }
         }
         if let Some(discussion) = &mut self.discussion {
-            discussion.answered(&turn.bot, turn.guest, outcome);
+            discussion.answered(outcome, posted.as_ref());
         }
         self.save()?;
         self.publish();
         self.next()
+    }
+
+    /// The answer `turn` posted, marked so in its bot's own conversation: here, or by word to the
+    /// bot's computer, which knows the rows it's from.
+    fn mark_posted(&self, turn: &Turn, rows: Vec<String>) {
+        let posted = Posted {
+            group: self.kept.record.group.id.clone(),
+            title: self.kept.record.group.name.clone(),
+        };
+        if let Some((key, id)) = &turn.remote {
+            if let Some(network) = &self.network {
+                network.posted(*key, id.clone(), posted);
+            }
+            return;
+        }
+        let (voices, bot) = (self.voices.clone(), turn.bot.clone());
+        tokio::spawn(async move {
+            if let Err(error) = voices.posted(&bot, &rows, posted).await {
+                eprintln!("Kuvo could not mark a group answer as posted: {error}");
+            }
+        });
     }
 
     /// A turn's mark that its bot's conversation is stopped goes with it, unless the bot's work
@@ -1814,7 +1838,7 @@ impl Runner {
             split: None,
             cancel: cancel.clone(),
             heard: None,
-            remote: false,
+            remote: None,
         });
         let voices = self.voices.clone();
         self.publish();
@@ -1893,6 +1917,9 @@ mod tests {
         busy_until: Option<Arc<tokio::sync::Notify>>,
         /// Its conversation stopped by you while the message waits.
         stopped: bool,
+        /// Each bot ends every answer naming the other.
+        naming: bool,
+        posted: std::sync::Mutex<Vec<(String, Vec<String>, Posted)>>,
     }
 
     impl FixtureVoices {
@@ -1945,9 +1972,15 @@ mod tests {
                 if cancel.is_cancelled() {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
-                let text = if bot == "bot_a" { "We can do that." } else { "PASS" };
+                let text = match (bot, self.naming) {
+                    ("bot_a", true) => "&Ben, can you check the firewall?",
+                    (_, true) => "&Ada, it's fine. Can you check DNS?",
+                    ("bot_a", false) => "We can do that.",
+                    _ => "PASS",
+                };
                 Ok(rules::Said {
                     text: text.into(),
+                    rows: vec![format!("row_{bot}")],
                     ..Default::default()
                 })
             })
@@ -1955,6 +1988,20 @@ mod tests {
         fn retire<'a>(&'a self, seat: &'a str, _: &'a str, _: &'a str) -> AgentCall<'a, ()> {
             Box::pin(async move {
                 self.retired.lock().unwrap().push(seat.into());
+                Ok(())
+            })
+        }
+        fn posted<'a>(
+            &'a self,
+            bot: &'a str,
+            rows: &'a [String],
+            posted: Posted,
+        ) -> AgentCall<'a, ()> {
+            Box::pin(async move {
+                self.posted
+                    .lock()
+                    .unwrap()
+                    .push((bot.into(), rows.to_vec(), posted));
                 Ok(())
             })
         }
@@ -2093,6 +2140,89 @@ mod tests {
         assert!(store.read(&group).unwrap().unwrap().messages.is_empty());
         chat.ask(Request::Delete).await.unwrap();
         assert!(store.read(&group).unwrap().is_none());
+    }
+
+    // #5289: after one message from you, two bots that name each other in every answer speak
+    // lead + 1 + 1 times, then the chat waits; it used to go on until the guard paused it.
+    #[tokio::test]
+    async fn one_message_opens_one_round_even_when_bots_name_each_other() {
+        let home = tempfile::tempdir().unwrap();
+        let kept = kept_fixture(home.path());
+        Store::new(home.path()).create(&kept).unwrap();
+        let voices = Arc::new(FixtureVoices {
+            naming: true,
+            ..Default::default()
+        });
+        let chat = start(home.path().to_owned(), kept, voices.clone(), TimeZone::UTC);
+        for (text, count) in [("Is the server ready?", 4), ("And the backups?", 8)] {
+            chat.ask(Request::Send {
+                text: text.into(),
+                named: None,
+            })
+            .await
+            .unwrap();
+            settled(&chat, |snapshot| {
+                !snapshot.state.discussing && snapshot.kept.messages.len() >= count
+            })
+            .await;
+        }
+        let snapshot = chat.snapshot();
+        let authors: Vec<_> = snapshot
+            .kept
+            .messages
+            .iter()
+            .map(|message| message.author.as_deref())
+            .collect();
+        let round = [None, Some("bot_a"), Some("bot_b"), Some("bot_a")];
+        assert_eq!(authors, [round, round].concat());
+        assert!(!snapshot.state.paused, "The round ended on its own.");
+    }
+
+    // #5290: a bot's own words in its group come back to it neither in what it's told nor on
+    // its card, and the answer it posted is marked so in its own conversation.
+    #[tokio::test]
+    async fn a_bot_is_not_told_its_own_words_again_and_its_posted_answer_is_marked() {
+        let home = tempfile::tempdir().unwrap();
+        let kept = kept_fixture(home.path());
+        let group = kept.record.group.id.clone();
+        Store::new(home.path()).create(&kept).unwrap();
+        let voices = Arc::new(FixtureVoices::default());
+        let chat = start(home.path().to_owned(), kept, voices.clone(), TimeZone::UTC);
+        for (text, count) in [("First", 2), ("Second", 4)] {
+            chat.ask(Request::Send {
+                text: text.into(),
+                named: None,
+            })
+            .await
+            .unwrap();
+            settled(&chat, |snapshot| {
+                !snapshot.state.discussing && snapshot.kept.messages.len() >= count
+            })
+            .await;
+        }
+        let told = voices.told();
+        let (_, _, second) = told
+            .iter()
+            .find(|(bot, _, told)| {
+                bot == "bot_a" && told.text.contains("Second") && !told.text.contains("For the app")
+            })
+            .unwrap();
+        assert_eq!(second.card.as_deref(), Some("User: Second"));
+        assert!(!second.text.contains("We can do that."), "{}", second.text);
+        // (Ben's PASS and the app's split posted nothing, and mark nothing.)
+        let posted = Posted {
+            group,
+            title: "Plan".into(),
+        };
+        let marked = || (String::from("bot_a"), vec!["row_bot_a".to_owned()], posted.clone());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while voices.posted.lock().unwrap().len() < 2 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(*voices.posted.lock().unwrap(), vec![marked(), marked()]);
     }
 
     #[tokio::test]

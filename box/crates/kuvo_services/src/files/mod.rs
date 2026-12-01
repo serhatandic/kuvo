@@ -50,8 +50,8 @@ pub const TEXT_LIMIT: u64 = 4 * 1024 * 1024;
 
 const CHANGED: &str = "The file changed while it was being read.";
 
-pub fn register(registry: &mut Registry, places: Places) {
-    register_folders(registry, &places);
+pub fn register(registry: &mut Registry, places: Places, sessions: kuvo_engine::LocalSessions) {
+    register_folders(registry, &places, sessions);
     registry.register::<get_kuvo_file_info::Spec, _, _>(Access::Any, |call| {
         let query = Query::of(&call.request.path);
         async move { blocking(move || info(&query)).await }
@@ -84,7 +84,7 @@ pub async fn list_for_mentions(
     Some((tree.files, tree.modified))
 }
 
-fn register_folders(registry: &mut Registry, places: &Places) {
+fn register_folders(registry: &mut Registry, places: &Places, sessions: kuvo_engine::LocalSessions) {
     let here = places.clone();
     registry.register::<get_kuvo_folders::Spec, _, _>(Access::Any, move |call| {
         let (places, query) = (here.clone(), Query::of(&call.request.path));
@@ -113,7 +113,8 @@ fn register_folders(registry: &mut Registry, places: &Places) {
     let here = places.clone();
     registry.register::<get_kuvo_folders_suggested::Spec, _, _>(Access::Any, move |_| {
         let places = here.clone();
-        async move { blocking(move || typed::<_, 200>(suggested::answer(&places))).await }
+        let catalog = sessions.catalog();
+        async move { blocking(move || typed::<_, 200>(suggested::answer(&places, catalog))).await }
     });
     let here = places.clone();
     registry.register::<get_kuvo_files_find::Spec, _, _>(Access::Any, move |call| {

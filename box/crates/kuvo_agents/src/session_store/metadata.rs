@@ -410,6 +410,49 @@ impl SessionStore {
         .await?
     }
 
+    /// Kuvo Code's mark `key` on row `row` of `id`'s conversation (`metadata.kuvo.<key>`). The
+    /// conversation's folder (none where it has none) once marked; `None` where there's no such
+    /// row.
+    pub async fn mark_row(
+        &self,
+        id: &str,
+        row: &str,
+        key: &str,
+        mark: Value,
+    ) -> io::Result<Option<Option<String>>> {
+        self.prepare(id).await;
+        let (session, row, key) = (id.to_owned(), row.to_owned(), key.to_owned());
+        let marked = self
+            .mutate_existing_with(id, move |folder| {
+                let Some(mut body) = super::read_row(folder, &row)? else {
+                    return Ok(None);
+                };
+                let Some(fields) = body.as_object_mut() else {
+                    return Err(io::Error::new(ErrorKind::InvalidData, "The row isn't an object."));
+                };
+                let metadata = fields.entry("metadata").or_insert_with(|| Value::Object(Map::new()));
+                if !metadata.is_object() {
+                    *metadata = Value::Object(Map::new());
+                }
+                let kuvo = metadata
+                    .as_object_mut()
+                    .expect("an object")
+                    .entry("kuvo")
+                    .or_insert_with(|| Value::Object(Map::new()));
+                if !kuvo.is_object() {
+                    *kuvo = Value::Object(Map::new());
+                }
+                kuvo.as_object_mut().expect("an object").insert(key, mark);
+                super::write_messages(folder, vec![body])?;
+                Ok(Some(
+                    read_header(folder, &session)?
+                        .and_then(|header| header.directory().map(str::to_owned)),
+                ))
+            })
+            .await?;
+        Ok(marked.flatten())
+    }
+
     /// Whether a step of `id`'s conversation names `child`'s session, as a
     /// fork's copied steps do.
     pub(crate) async fn shows_subagent(&self, id: &str, child: &str) -> io::Result<bool> {

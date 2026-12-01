@@ -18,7 +18,7 @@ mod sys;
 mod sys;
 
 mod priority;
-pub use priority::{wait_for_background_memory, wait_for_background_memory_or_cancel};
+pub use priority::{background_command, wait_for_background_memory, wait_for_background_memory_or_cancel};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

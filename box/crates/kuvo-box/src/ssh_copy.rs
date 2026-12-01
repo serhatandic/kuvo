@@ -10,26 +10,40 @@ pub async fn apply(home: &Home) -> Result<SshSeedReport, kuvo_setup::Error> {
         .map_err(|source| failed(home, "reading the SSH copy for", source))?;
     let copy = SshSeedCopy::read(home, &settings)?;
     drop(settings);
-    kuvo_keeper::provision_pinned_engine(home)
-        .await
-        .map_err(|source| failed(home, "provisioning the engine at", source))?;
     let keys = copy.settings()?;
+    // Preserve the two-phase ready handshake for actual provider sign-ins; nothing
+    // installs or starts for a copy of settings and integration keys alone.
+    let receive = || -> io::Result<Vec<u8>> {
+        let mut output = io::stdout().lock();
+        output.write_all(b"{\"ready\":true}\n")?;
+        output.flush()?;
+        drop(output);
+        read_phase(&mut input)
+    };
+    let mut receive = receive;
+    if !copy.needs_opencode() {
+        let credentials =
+            receive().map_err(|source| failed(home, "reading the selected sign-ins at", source))?;
+        return copy.import(keys, &credentials).await;
+    }
+    let installed = kuvo_agents::program_updates::install_opencode(home.root()).await;
+    if !installed.installed {
+        return Err(failed(
+            home,
+            "installing OpenCode at",
+            io::Error::other(installed.message.unwrap_or_default()),
+        ));
+    }
     let (engine, server) =
-        coordinator(home).map_err(|source| failed(home, "preparing the engine at", source))?;
+        coordinator(home).map_err(|source| failed(home, "preparing OpenCode at", source))?;
     let copied = engine
         .with_install_engine(async {
-            {
-                let mut output = io::stdout().lock();
-                output.write_all(b"{\"ready\":true}\n")?;
-                output.flush()?;
-            }
-            let credentials = read_phase(&mut input)?;
+            let credentials = receive()?;
             copy.import(keys, &credentials)
                 .await
                 .map_err(io::Error::other)
         })
         .await;
-    // (OpenCode was started for the copy alone: it doesn't stay for the resident.)
     server.stop().await;
     copied.map_err(|source| failed(home, "copying the selected sign-ins at", source))
 }
@@ -66,14 +80,13 @@ fn environment() -> kuvo_os::platform::Environment {
 }
 
 /// The engine for the copy, on OpenCode's one server.
-fn coordinator(
-    home: &Home,
-) -> io::Result<(kuvo_engine::Engine, kuvo_agents::opencode::Server)> {
+fn coordinator(home: &Home) -> io::Result<(kuvo_engine::Engine, kuvo_agents::opencode::Server)> {
     let server = crate::serve::agents::opencode_server(home.root(), environment(), None)
         .ok_or_else(|| io::Error::other("OpenCode isn't set up on this computer."))?;
-    let engine = kuvo_engine::Engine::new(home.root().to_owned(), environment())?.with_opencode_server(
-        std::sync::Arc::new(crate::serve::agents::OpenCodePort(server.clone())),
-    );
+    let engine = kuvo_engine::Engine::new(home.root().to_owned(), environment())?
+        .with_opencode_server(std::sync::Arc::new(crate::serve::agents::OpenCodePort(
+            server.clone(),
+        )));
     Ok((engine, server))
 }
 

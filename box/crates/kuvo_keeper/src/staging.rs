@@ -20,7 +20,6 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     Release, SELECTOR,
-    engine_pack::{EnginePack, check_installer_engine},
     manifest::{ReleaseRef, SignedRelease, sha256},
 };
 
@@ -60,11 +59,14 @@ pub(crate) fn keep_bridge_place(_: &Path) -> io::Result<()> {
 struct Contents {
     kuvo: String,
     version: String,
+    // COMPAT: old release receipts and pack readers. Remove when those readers retire.
+    #[serde(default)]
     engine: String,
     launch: String,
     files: BTreeMap<String, String>,
     #[serde(default)]
     bundles: BTreeMap<String, BTreeMap<String, String>>,
+    // COMPAT: retained for old rollback readers, not consulted when staging a Rust release.
     #[serde(default)]
     engines: Vec<String>,
     #[serde(default)]
@@ -89,20 +91,12 @@ pub fn read_release(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
 }
 
 /// Verify the signed media carried by the installer before reporting its status.
-pub fn check_install_media(home: &Home, source: &Path, key: &str) -> io::Result<()> {
-    let checked: io::Result<(SignedRelease, &str)> = (|| {
+pub fn check_install_media(_home: &Home, source: &Path, key: &str) -> io::Result<()> {
+    let checked: io::Result<()> = (|| {
         let envelope = read_release(&source.join("boxes.json"), MAX_ENVELOPE)?;
         let signed = SignedRelease::verify(&envelope, &[key])?;
-        if !signed.launches_rust() {
-            return Err(damaged());
-        }
+        if !signed.launches_rust() { return Err(damaged()); }
         let target = crate::manifest::local_target()?;
-        if let Some(engine) = signed.engine_build(target)
-            && !reqwest::Url::parse(&engine.url)
-                .is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
-        {
-            return Err(damaged());
-        }
         let pack = signed.pack_for(target)?;
         let archive = File::open(source.join(pack.filename()?))?;
         let metadata = archive.metadata()?;
@@ -114,15 +108,14 @@ pub fn check_install_media(home: &Home, source: &Path, key: &str) -> io::Result<
         if size > MAX_PACK || pack.sha256 != format!("{:x}", digest.finalize()) {
             return Err(damaged());
         }
-        Ok((signed, target))
+        Ok(())
     })();
-    let (signed, target) = checked.map_err(|_| {
+    checked.map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             "This copy of Kuvo is damaged. Download it again, then try again.",
         )
-    })?;
-    check_installer_engine(home, &signed, target)
+    })
 }
 
 /// Probe the new programs in a private folder and leave the selected release in place.
@@ -181,24 +174,13 @@ fn prepare_pack(
     if matches!(purpose, StageFor::Install) && !actual.contains_key("bin/kuvo-start") {
         return Err(io::Error::other("The selected release has no keeper."));
     }
-    if matches!(purpose, StageFor::Fleet) {
-        check_downgrade(home, &contents)?;
-    }
     let binary = format!("bin/kuvo-box{}", std::env::consts::EXE_SUFFIX);
-    let probe = tempfile::Builder::new()
-        .prefix(".probe-")
-        .tempdir_in(&versions)?;
-    let engine = EnginePack::find_or_fetch(home, signed, target, probe.path(), || {
-        step(crate::update_status::Step::DownloadingEngine)
-    })?;
     step(crate::update_status::Step::CheckingIt);
-    let cwd = Some(home.root());
-    check_engine(engine.executable(), cwd, "The new engine doesn't run here.")?;
     probe_program(
         &draft.path().join(&binary),
-        &["selftest", "--engine", &contents.engine],
-        cwd,
-        "The new box doesn't run with its engine here.",
+        &["selftest"],
+        Some(home.root()),
+        "The new box doesn't run here.",
         Duration::from_secs(10),
     )?;
     let bin = draft.path().join("bin");
@@ -224,7 +206,6 @@ fn prepare_pack(
     });
     let receipt = serde_json::to_vec(&receipt)?;
     files::write_secret(&bin.join(".installed.json"), &receipt)?;
-    engine.publish(home)?;
     publish(home, draft.path(), &release, &receipt, &actual)?;
     let folder = release.folder(home.root());
     files::write_secret(&folder.join("pack"), bytes)?;
@@ -254,7 +235,7 @@ fn unpack_checked(
     if contents.kuvo != "box/1"
         || contents.launch != "rust"
         || contents.version != reference.version
-        || contents.engine != signed.engine()
+        || (!contents.engine.is_empty() && contents.engine != signed.engine())
     {
         return Err(damaged());
     }
@@ -273,7 +254,7 @@ fn unpack_checked(
     Ok((contents, actual))
 }
 
-/// The released-app move consumes a sealed release tree and its pinned engine
+/// The released-app move consumes a sealed release tree
 /// beneath the installer's folder. The separate install lock outlives the move.
 #[cfg(target_os = "macos")]
 pub fn prepare_install(home: &Home, signed: &SignedRelease, source: &Path) -> io::Result<Home> {
@@ -299,25 +280,15 @@ pub fn prepare_install(home: &Home, signed: &SignedRelease, source: &Path) -> io
     let release = media.root().join("release");
     files::create_private_dirs(&release)?;
     unpack_checked(&release, signed, &reference, &bytes)?;
-    let probe = tempfile::Builder::new()
-        .prefix(".probe-")
-        .tempdir_in(&install)?;
-    let engine = EnginePack::find_or_fetch(&media, signed, target, probe.path(), || {})?;
-    check_engine(
-        engine.executable(),
-        None,
-        "Kuvo's engine doesn't run on this Mac.",
-    )?;
     probe_program(
         &release.join("bin/kuvo-box"),
-        &["selftest", "--engine", signed.engine()],
+        &["selftest"],
         None,
-        "The new box doesn't run with its engine here.",
+        "The new box doesn't run here.",
         Duration::from_secs(10),
     )?;
-    // The engine downloader's temporary file belongs to the install folder.
-    // Seal it before publishing the pair that the move will open.
-    engine.publish(&Home::new(install.clone())?)?;
+    // Fresh installations have no coding-agent program yet.
+    files::create_private_dirs(&media.root().join("engine"))?;
     files::sync_tree(draft.path(), home.root())?;
     files::replace_synced(draft.path(), published.root())?;
     Ok(published)
@@ -351,7 +322,7 @@ pub fn select_install(
     let current = contents(&installed)?;
     if current.launch != "rust"
         || current.version != reference.version
-        || current.engine != signed.engine()
+        || (!current.engine.is_empty() && current.engine != signed.engine())
     {
         return Err(changed());
     }
@@ -506,46 +477,6 @@ pub fn select_first_release(home: &Path, runtime: &[&str]) -> io::Result<()> {
 /// Keeps a release's signed record in its folder.
 fn keep_signed(folder: &Path, envelope: &[u8]) -> io::Result<()> {
     files::write_secret(&folder.join(SIGNED), envelope)
-}
-
-fn check_downgrade(home: &Home, next: &Contents) -> io::Result<()> {
-    let read = |path: &Path, field: &str| -> io::Result<Option<String>> {
-        files::read(path)?
-            .map(|bytes| {
-                serde_json::from_slice::<serde_json::Value>(&bytes)
-                    .map(|entry| entry[field].as_str().map(str::to_owned))
-            })
-            .transpose()
-            .map(Option::flatten)
-            .map_err(io::Error::from)
-    };
-    let selected = Release::read(&home.root().join(SELECTOR))?.map_or_else(
-        || home.bin().join("../box.json"),
-        |release| release.folder(home.root()).join("box.json"),
-    );
-    let current = match read(&home.run().join("engine.json"), "version")? {
-        Some(running) => Some(running),
-        None => read(&selected, "engine")?,
-    };
-    if current.is_some_and(|version| {
-        version != next.engine && !(next.downgrade_safe && next.engines.contains(&version))
-    }) {
-        return Err(io::Error::other(
-            "The new engine hasn't been checked for going back to the engine running here.",
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn check_engine(program: &Path, cwd: Option<&Path>, failure: &str) -> io::Result<()> {
-    // The signed SHA-512 pins the download. The probe only checks that it runs.
-    probe_program(
-        program,
-        &["--version"],
-        cwd,
-        failure,
-        Duration::from_secs(120),
-    )
 }
 
 fn probe_program(

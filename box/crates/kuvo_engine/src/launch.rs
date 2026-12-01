@@ -1,38 +1,16 @@
-//! The pinned OpenCode: where its program is, and the environment it runs in (the computer's one
+//! OpenCode: where its program is, and the environment it runs in (the computer's one
 //! server is started with them, `kuvo_agents::opencode::Server`).
 
 use std::{ffi::OsString, fs, io, path::{Path, PathBuf}};
 
 use kuvo_os::platform::{Environment, Platform, env_value, join_path};
-use serde::Deserialize;
-
-const ENGINE_EXE: &str = if cfg!(windows) {
-    "opencode.exe"
-} else {
-    "opencode"
-};
-
-#[derive(Deserialize)]
-struct Pin {
-    version: String,
-}
-
-pub fn pinned_version() -> String {
-    serde_json::from_str::<Pin>(include_str!("../../../src/shared/engine-pin.json"))
-        .expect("checked-in engine pin")
-        .version
-}
-
-pub(crate) fn executable(home: &Path, version: &str) -> PathBuf {
-    home.join("engine").join(version).join(ENGINE_EXE)
-}
-
-/// The pinned OpenCode as the box runs it: its program, and its environment without Kuvo Code's
-/// tools (its server is given those).
+/// OpenCode's program and contained environment, without Kuvo Code's tools.
 pub fn agent_program(home: &Path, env: Environment) -> io::Result<(PathBuf, Environment)> {
     let mut env = environment(home, env)?;
     env.retain(|name, _| !name.to_string_lossy().eq_ignore_ascii_case("OPENCODE_CONFIG_CONTENT"));
-    Ok((executable(home, &pinned_version()), env))
+    let executable = kuvo_store::home::opencode_executable(home)
+        .unwrap_or_else(|| home.join("engine/uninstalled").join(if cfg!(windows) {"opencode.exe"} else {"opencode"}));
+    Ok((executable, env))
 }
 
 fn environment(home: &Path, mut env: Environment) -> io::Result<Environment> {

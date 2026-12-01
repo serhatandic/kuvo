@@ -146,51 +146,6 @@ pub fn mentions<'a>(text: &str, bots: impl IntoIterator<Item = (&'a str, &'a str
     found.into_iter().map(|(_, id)| id.to_owned()).collect()
 }
 
-pub fn next_speaker(
-    group: &Group,
-    all: &[Message],
-    members: &[String],
-    quiet: &HashSet<String>,
-    names: &HashMap<String, String>,
-) -> Option<String> {
-    let last = all.iter().rev().find(|message| message.kind != Kind::Note);
-    let author = last.and_then(|message| message.author.as_deref());
-    let missed_you = |bot: &str| {
-        let heard = group
-            .heard
-            .get(bot)
-            .and_then(|id| all.iter().rposition(|message| &message.id == id))
-            .map_or(0, |at| at + 1);
-        all[heard..]
-            .iter()
-            .any(|message| message.author.is_none() && message.kind == Kind::Message)
-    };
-    let candidates: Vec<_> = members
-        .iter()
-        .filter(|bot| (Some(bot.as_str()) != author || missed_you(bot)) && !quiet.contains(*bot))
-        .collect();
-    if let Some(last) = last {
-        let named = mentions(
-            &own_words(&last.text),
-            candidates
-                .iter()
-                .filter_map(|id| names.get(*id).map(|name| (id.as_str(), name.as_str()))),
-        );
-        if let Some(first) = named.into_iter().next() {
-            return Some(first);
-        }
-    }
-    let Some(at) = author.and_then(|author| group.members.iter().position(|bot| bot == author))
-    else {
-        return candidates.first().map(|bot| (*bot).clone());
-    };
-    group.members[at + 1..]
-        .iter()
-        .chain(&group.members[..at])
-        .find(|bot| candidates.contains(bot))
-        .cloned()
-}
-
 pub fn limit(members: usize) -> usize {
     members.saturating_mul(3).clamp(4, 16)
 }
@@ -251,18 +206,6 @@ mod tests {
                     bots.iter().map(|(id, name)| (id.as_str(), *name))
                 )),
                 case["ids"],
-                "{case}"
-            );
-        }
-        for case in vectors["nextSpeaker"].as_array().unwrap() {
-            let group = serde_json::from_value(case["group"].clone()).unwrap();
-            let messages: Vec<Message> = serde_json::from_value(case["messages"].clone()).unwrap();
-            let members: Vec<String> = serde_json::from_value(case["members"].clone()).unwrap();
-            let quiet = serde_json::from_value(case["quiet"].clone()).unwrap();
-            let names = serde_json::from_value(case["names"].clone()).unwrap();
-            assert_eq!(
-                json!(next_speaker(&group, &messages, &members, &quiet, &names)),
-                case["next"],
                 "{case}"
             );
         }
@@ -332,6 +275,7 @@ mod tests {
         for case in vectors["turnText"].as_array().unwrap() {
             let group: Group = serde_json::from_value(case["group"].clone()).unwrap();
             let all: Vec<Message> = serde_json::from_value(case["unheard"].clone()).unwrap();
+            let all: Vec<&Message> = all.iter().collect();
             let name = |author: Option<&str>| {
                 author.map_or_else(
                     || "User".into(),
@@ -527,7 +471,7 @@ pub fn named_blocks(messages: &[Message]) -> Option<String> {
 pub fn turn_text(
     bot: &str,
     group: &Group,
-    unheard: &[Message],
+    unheard: &[&Message],
     wrap_up: bool,
     name: impl Fn(Option<&str>) -> String,
     named: Option<&str>,
@@ -658,18 +602,20 @@ pub struct Said {
     pub text: String,
     pub error: Option<String>,
     pub steps: Vec<serde_json::Value>,
+    /// The rows of its conversation its words are from (none for words that came from elsewhere).
+    pub rows: Vec<String>,
 }
 
 /// A bot's final words in each part of its turn (a message it read partway starts a part), not
 /// its asides.
 pub fn said(messages: &[serde_json::Value]) -> Said {
     let mut result = Said::default();
-    let mut part = String::new();
+    let mut part = (String::new(), None::<String>);
     let mut found = Vec::new();
     for message in messages {
         match message["type"].as_str() {
             Some("user") => {
-                if !part.is_empty() {
+                if !part.0.is_empty() {
                     found.push(std::mem::take(&mut part));
                 }
             }
@@ -691,26 +637,29 @@ pub fn said(messages: &[serde_json::Value]) -> Said {
                     .collect::<Vec<_>>()
                     .join("\n\n");
                 if !words.trim().is_empty() {
-                    part = words.trim().to_owned();
+                    part = (
+                        words.trim().to_owned(),
+                        message["id"].as_str().map(str::to_owned),
+                    );
                 }
                 result.error = message["error"]["message"].as_str().map(str::to_owned);
             }
             _ => (),
         }
     }
-    if !part.is_empty() {
+    if !part.0.is_empty() {
         found.push(part);
     }
-    let kept: Vec<_> = found
+    let mut kept: Vec<_> = found.iter().filter(|(words, _)| !is_pass(words)).collect();
+    if kept.is_empty() {
+        kept.extend(found.last());
+    }
+    result.text = kept
         .iter()
-        .filter(|words| !is_pass(words))
-        .map(String::as_str)
-        .collect();
-    result.text = if kept.is_empty() {
-        found.pop().unwrap_or_default()
-    } else {
-        kept.join("\n\n")
-    };
+        .map(|(words, _)| words.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    result.rows = kept.iter().filter_map(|(_, row)| row.clone()).collect();
     result
 }
 
@@ -810,16 +759,18 @@ pub fn told(me: &str, chat: &super::peer::Context, said: &str) -> String {
     text += concat!(
         "Your answer to this message is posted to the group as your message, so write it to the group: a few sentences, ",
         "plain and to the point, like a colleague in a team chat. Add something new: build on what others said instead of ",
-        "repeating it, disagree when you do, and ask someone directly with &Name (an ampersand, never @Name). Write to the ",
-        "user as \"you\". If you have nothing new to add, answer with just PASS. Talk it through first: don't change files or ",
-        "start the work until the user says go. Then each of you gets its part as a message of its own, does it with all ",
-        "its tools, and reports back.\n\n"
+        "repeating it, and disagree when you do. If you'd only agree or repeat, answer with just PASS. Each of you speaks ",
+        "once a round, and a round ends when everyone has. Ask another bot with &Name (an ampersand, never @Name) only what it alone can ",
+        "answer: it replies once, and then the chat waits for the user. When what's left is the user's call (a go-ahead, a ",
+        "yes or no, a time), say in a line what you need from the user and stop; don't hand it to another bot. Write to the ",
+        "user as \"you\". Talk it through first: don't change files or start the work until the user says go. Then each of ",
+        "you gets its part as a message of its own, does it with all its tools, and reports back.\n\n"
     );
     if lead.is_some_and(|lead| lead.id == me) {
         text += concat!(
-            "You lead this chat. When the user brings something up, you go first: frame it in a line or two and say who should ",
-            "weigh in on what. Keep it moving and short. When you're asked to wrap up, sum up what was decided, what's still open ",
-            "and who does what.\n\n"
+            "You lead this chat. When the user brings something up, you go first: frame it in a line or two; the others each ",
+            "add after you. Keep it short. When you're asked to wrap up, sum up what was decided, what's still open and who ",
+            "does what.\n\n"
         );
     }
     text + said
@@ -827,9 +778,10 @@ pub fn told(me: &str, chat: &super::peer::Context, said: &str) -> String {
 
 /// What the card in a bot's conversation shows of what was said in its group: the latest messages,
 /// each with who said it.
-pub fn card(messages: &[Message], name: impl Fn(Option<&str>) -> String) -> String {
+pub fn card(messages: &[&Message], name: impl Fn(Option<&str>) -> String) -> String {
     let shown: Vec<_> = messages
         .iter()
+        .copied()
         .filter(|message| message.kind != Kind::Note)
         .rev()
         .take(10)

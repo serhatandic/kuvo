@@ -223,6 +223,17 @@ impl Runtime {
     pub fn archive_forward(&self) -> Arc<dyn kuvo_services::settings::ArchiveForward> {
         self._writer.archive_forward.clone()
     }
+    pub fn marketplace_forward(&self) -> super::MarketplaceForward {
+        self._writer.marketplace_forward.clone()
+    }
+
+    pub fn serve_marketplace(
+        &self,
+        marketplace: Arc<kuvo_services::marketplace::routes::MarketplaceService>,
+    ) {
+        let _ = self._writer.marketplace.set(marketplace);
+    }
+
     pub fn serve_archives(
         &self,
         settings: kuvo_services::settings::ArchiveHandle,
@@ -285,7 +296,7 @@ impl Views {
 
     fn visible_sources(&self, query: &Query) -> Result<Vec<Value>, Error> {
         let view = self.peers.view();
-        let sessions = Sessions::read(self.sessions.latest_record());
+        let sessions = Sessions::read(&self.sessions);
         let all = self.store.items()?;
         let elsewhere = told::items_elsewhere(
             &self.store,
@@ -337,7 +348,7 @@ impl Views {
                 &query,
                 &key,
                 &here.parser,
-                &Sessions::read(here.sessions.latest_record()),
+                &Sessions::read(&here.sessions),
                 here.setup.queue_setup().as_ref(),
                 &here.peers.view(),
             )

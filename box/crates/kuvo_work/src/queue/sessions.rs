@@ -1,39 +1,16 @@
-use serde::Deserialize;
-use serde_json::Value;
-use std::collections::HashMap;
+use kuvo_engine::{LocalSessions, SessionCatalog};
 
-/// Work Queue views use the engine's in-memory session catalog.
-#[derive(Default, Deserialize)]
-pub(super) struct Sessions {
-    sessions: HashMap<String, Row>,
-}
-
-#[derive(Deserialize)]
-struct Row {
-    facts: Facts,
-}
-
-#[derive(Deserialize)]
-struct Facts {
-    title: Option<String>,
-    #[serde(default)]
-    line: Vec<String>,
-    #[serde(default)]
-    running: bool,
-}
+/// Work Queue views read the engine's immutable in-memory catalog.
+#[derive(Default)]
+pub(super) struct Sessions(SessionCatalog);
 
 impl Sessions {
-    pub fn read(snapshot: Option<std::sync::Arc<Value>>) -> Self {
-        snapshot
-            .and_then(|snapshot| Self::deserialize(&*snapshot).ok())
-            .unwrap_or_default()
+    pub fn read(sessions: &LocalSessions) -> Self {
+        Self(sessions.catalog())
     }
 
     pub fn known_title(&self, id: &str) -> Option<&str> {
-        self.sessions
-            .get(id)
-            .and_then(|row| row.facts.title.as_deref())
-            .filter(|title| !title.is_empty())
+        self.0.title(id)
     }
 
     pub fn title(&self, id: &str) -> &str {
@@ -41,18 +18,15 @@ impl Sessions {
     }
 
     pub fn started_by(&self, id: &str) -> Option<&str> {
-        self.sessions.get(id)?.facts.line.last().map(String::as_str)
+        self.0.line(id).next_back()
     }
 
     pub fn under<'a>(&'a self, root: &str, mut id: &'a str) -> bool {
         for _ in 0..20 {
-            let Some(row) = self.sessions.get(id) else {
-                return false;
-            };
-            if row.facts.line.iter().any(|ancestor| ancestor == root) {
+            if self.0.line(id).any(|ancestor| ancestor == root) {
                 return true;
             }
-            let Some(parent) = row.facts.line.last() else {
+            let Some(parent) = self.0.line(id).next_back() else {
                 return false;
             };
             id = parent;
@@ -61,6 +35,6 @@ impl Sessions {
     }
 
     pub fn running(&self, id: &str) -> bool {
-        self.sessions.get(id).is_some_and(|row| row.facts.running)
+        self.0.running(id)
     }
 }

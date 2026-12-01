@@ -13,6 +13,7 @@ import { promisify } from "node:util";
 import { boxBinary, helperFixtureKeeper, isolatedEnv, launch, readJSON, request, scratch, typescriptRuntime, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { sessionOf } from "./engine.mjs";
+import { providers, seedAcpSession } from "./acp.mjs";
 
 const run = promisify(execFile);
 const vault = "kuvo/vault";
@@ -219,6 +220,19 @@ function calling(box, session, name, input, callID) {
   }]);
 }
 
+// The scratch-only vault agent gate verifies the calling tool through its HTTP
+// stand-in. Session cards, unlike that gate, now find conversations in the
+// agent store. Give both readers the same identity; no engine installation or
+// agent process is needed for a pending vault call.
+function seedVaultSession(box, session) {
+  box.engine.sessions.push(session);
+  if (!boxBinary().typescript) {
+    seedAcpSession(box.home, session.id, providers.grok, {
+      title: session.title, directory: session.location.directory, parent: session.parentID,
+    });
+  }
+}
+
 test("a conversation lists and answers its child's vault ask through the live holder", { timeout: 45000 }, async t => {
   const { computer } = await bench(t);
   const box = await computer("Session vault", boxBinary(), () => ({ KUVO_VAULT_AGENTS: "1", KUVO_TEST_LOGIN_ENV: "off" }));
@@ -227,7 +241,7 @@ test("a conversation lists and answers its child's vault ask through the live ho
   const root = sessionOf({ id: "ses_vaultRoot", title: "Release", directory: project });
   const child = sessionOf({ id: "ses_vaultChild", title: "Find sign-in", directory: project, parent: root.id });
   const other = sessionOf({ id: "ses_vaultUnrelated", title: "Other work", directory: project });
-  box.engine.sessions.push(root, child, other);
+  for (const session of [root, child, other]) seedVaultSession(box, session);
   const secret = value();
   const { ask, item } = await create(box, secret);
   const args = { need: "site login", why: "Check the authorized fixture." };
@@ -272,10 +286,13 @@ test("conversation vault cards offer a lasting grant only for a project", { time
   const project = path.join(box.home, "project");
   const account = path.join(path.dirname(box.home), "account");
   fs.mkdirSync(project);
+  const scopes = [["ses_vaultHome", account, false], ["ses_vaultProject", project, true]];
+  for (const [id, directory] of scopes) {
+    seedVaultSession(box, sessionOf({ id, title: "Check authorized scope", directory }));
+  }
   const { ask, item } = await create(box, value());
-  for (const [id, directory, lasting] of [["ses_vaultHome", account, false], ["ses_vaultProject", project, true]]) {
-    const session = sessionOf({ id, title: "Check authorized scope", directory });
-    box.engine.sessions.push(session);
+  for (const [id, , lasting] of scopes) {
+    const session = box.engine.sessions.find(row => row.id === id);
     const args = { command: "printf '%s' \"$FIXTURE\"", variables: { FIXTURE: item.name }, why: "Verify the approval choices." };
     calling(box, session, "vault_run", args, "call_" + id);
     const pending = ask("POST", vault + "/tools", { session: id, name: "vault_run", arguments: args });
