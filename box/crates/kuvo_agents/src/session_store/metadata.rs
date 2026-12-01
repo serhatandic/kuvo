@@ -430,19 +430,19 @@ impl SessionStore {
                 let Some(fields) = body.as_object_mut() else {
                     return Err(io::Error::new(ErrorKind::InvalidData, "The row isn't an object."));
                 };
-                let metadata = fields.entry("metadata").or_insert_with(|| Value::Object(Map::new()));
-                if !metadata.is_object() {
-                    *metadata = Value::Object(Map::new());
-                }
-                let kuvo = metadata
+                // (Metadata it can't read as it is stays as it is: never written over.)
+                let unreadable = || io::Error::new(ErrorKind::InvalidData, "The row's metadata isn't an object.");
+                let metadata = fields
+                    .entry("metadata")
+                    .or_insert_with(|| Value::Object(Map::new()))
                     .as_object_mut()
-                    .expect("an object")
+                    .ok_or_else(unreadable)?;
+                metadata
                     .entry("kuvo")
-                    .or_insert_with(|| Value::Object(Map::new()));
-                if !kuvo.is_object() {
-                    *kuvo = Value::Object(Map::new());
-                }
-                kuvo.as_object_mut().expect("an object").insert(key, mark);
+                    .or_insert_with(|| Value::Object(Map::new()))
+                    .as_object_mut()
+                    .ok_or_else(unreadable)?
+                    .insert(key, mark);
                 super::write_messages(folder, vec![body])?;
                 Ok(Some(
                     read_header(folder, &session)?
