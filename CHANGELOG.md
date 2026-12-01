@@ -9,6 +9,16 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A conversation on another of your computers says that computer isn't answering as soon as your list of computers does, when it's switched off while the conversation is open, and goes on by itself once it's back. Before, it could act as if that computer were still there.
 - Try Again on a computer's failed setup, update or uninstall over SSH tries it again on that computer, and its page shows the new try as it goes, instead of doing nothing or listing it apart from the computer.
 - A long message you send no longer fills the conversation. What you paste long, such as a log or some code, shows in a box of its own in your message: in a monospaced font with no line wrapping, the first 12 lines with "Show all N lines" under them, and "Show less" to fold it again. A long message with nothing pasted in it fades out after 12 lines, with "Show more". Copy still takes the whole message.
+- Adding an MCP server on the web that asks you to sign in (Marketplace › Your Servers) opens its sign-in page in your browser right away, also when you add it to another of your computers (there, paste the address the last page ends on). Once you're signed in, agents can use its tools. A server whose sign-in was turned down, cancelled or never done shows Sign In on its row.
+- Deleting a bot or a group chat from its page moves to the one below it in the sidebar (or above, if it was the last), or to the empty Bots page when none is left, instead of staying on a page saying the bot is gone.
+- A session's question in its bot's conversation shows the question and its choices, instead of just "Asks.".
+- A message to a session whose name has a dot in it names the session whole ("To Rust box 7.2c: updates…"), not cut at the dot.
+- The Work Queue's header says how many items there are ("48 items"), or how many of them show ("12 of 48") when a search, filter, label or status narrows the list.
+- Chats in the sidebar fold under their header and show the first six with "Show all", as a project's sessions do.
+- Icon-only marks and buttons say what they are on hover: the Work Queue's priority bars, status rings and assignees, the marks beside sessions in the sidebar (not sent yet, at work, waiting on you, new reply, pinned), the ••• and × buttons, and the › on a message line.
+- The sidebar button is shown only on pages that have a sidebar: Insights no longer shows it.
+- Back and forward sit at the right end of the sidebar's side of the top bar, as in Codex, with the sidebar button on the left.
+- A hovered row on a bot's page, such as Delete Bot, fills the whole row up to the card's rounded corners, with no unhovered strips at its sides; the first and last bots in a group chat's list take the card's corners too.
 - Restoring a backup no longer fails when the replacement computer has just made a record with the same name: Kuvo keeps the local record and recovers the backup copy for review.
 
 - A message that hasn't left your computer yet says so under it, for example "Not sent yet · waiting to reach mini-local", instead of "Reaches it after this step", until it has gone.

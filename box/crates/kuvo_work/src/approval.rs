@@ -221,40 +221,45 @@ impl Approvals {
         kuvo_store::new_sessions::approvals(&self.home)
     }
 
-    fn keep(&self, change: Map<String, Value>) {
-        let _ = kuvo_store::new_sessions::keep_approvals(&self.home, change);
-    }
-
-    /// Full Access switched on or off here; off, a new conversation's default stops being it.
-    pub fn allow_full_access(&self, on: bool) {
-        let mut change = Map::from_iter([("fullAccess".into(), json!(on))]);
-        if !on && self.kept().get("last") == Some(&json!("fullAccess")) {
-            change.insert("last".into(), json!("askFirst"));
-        }
-        self.keep(change);
+    /// Full Access and permission to start work remotely are one durable change when both are given.
+    pub fn change_access(&self, full: Option<bool>, other: Option<bool>) -> std::io::Result<()> {
+        kuvo_store::new_sessions::change_approvals(&self.home, |kept| {
+            if let Some(on) = full {
+                kept.insert("fullAccess".into(), json!(on));
+                if !on && kept.get("last") == Some(&json!("fullAccess")) {
+                    kept.insert("last".into(), json!("askFirst"));
+                }
+            }
+            if let Some(on) = other {
+                kept.insert("otherComputers".into(), json!(on));
+            }
+        })
     }
 
     /// Whether your other computers may start work here: until you say, off on a Mac, on for a
     /// machine.
     pub fn other_computers_allowed(&self) -> bool {
-        self.kept()
-            .get("otherComputers")
-            .and_then(Value::as_bool)
-            .unwrap_or(!self.is_mac)
-    }
-
-    pub fn allow_other_computers(&self, on: bool) {
-        self.keep(Map::from_iter([("otherComputers".into(), json!(on))]));
+        match kuvo_store::new_sessions::read_approvals(&self.home) {
+            Ok(kept) => kept.get("otherComputers").and_then(Value::as_bool).unwrap_or(!self.is_mac),
+            Err(error) => {
+                eprintln!("Kuvo could not read approval for work from other computers: {error}");
+                false
+            }
+        }
     }
 
     /// `approval` kept as the last one you picked here (never Auto where it can't be had at all).
-    pub fn remember(&self, approval: Approval) {
+    pub fn remember(&self, approval: Approval) -> std::io::Result<()> {
         if approval == Approval::Auto {
-            return;
+            return Ok(());
         }
-        if self.kept().get("last") != Some(&json!(approval)) {
-            self.keep(Map::from_iter([("last".into(), json!(approval))]));
-        }
+        kuvo_store::new_sessions::change_approvals(&self.home, |kept| {
+            // A background adoption must not restore Full Access as the default
+            // after another request has just turned it off.
+            if approval != Approval::FullAccess || kept.get("fullAccess") == Some(&Value::Bool(true)) {
+                kept.insert("last".into(), json!(approval));
+            }
+        })
     }
 
     /// Whether you confirmed Full Access on this computer.
@@ -281,13 +286,27 @@ impl Approvals {
     }
 
     /// When this box first kept approvals for new conversations (kept the first time it's asked).
-    pub fn since(&self) -> f64 {
+    pub fn since(&self) -> std::io::Result<f64> {
         if let Some(since) = self.kept().get("since").and_then(Value::as_f64) {
-            return since;
+            return Ok(since);
         }
-        let now = jiff::Timestamp::now().as_millisecond();
-        self.keep(Map::from_iter([("since".into(), json!(now))]));
-        now as f64
+        kuvo_store::new_sessions::change_approvals(&self.home, |kept| {
+            if let Some(since) = kept.get("since").and_then(Value::as_f64) {
+                return since;
+            }
+            let now = jiff::Timestamp::now().as_millisecond();
+            kept.insert("since".into(), json!(now));
+            now as f64
+        })
+    }
+
+    /// A read has no way to undo the failed initialization: no conversation
+    /// can be classified as predating approvals while it cannot be recorded.
+    pub(crate) fn since_for_read(&self) -> f64 {
+        self.since().unwrap_or_else(|error| {
+            eprintln!("Kuvo could not keep the approvals start time: {error}");
+            0.0
+        })
     }
 
     /// Whether `approval` can be had here now.
@@ -445,7 +464,7 @@ impl Approvals {
     /// A bot's conversation's approval (`approvalOf` for a bot).
     pub fn of_bot(&self, rules: &[Rule], metadata: Option<&Value>) -> Kept {
         let session = json!({ "permissions": rules, "metadata": metadata });
-        self.of(&session, true, self.since(), self.default_approval())
+        self.of(&session, true, self.since_for_read(), self.default_approval())
     }
 
     /// A conversation's approval (`approvalOf`): the one kept with it while its rules are still

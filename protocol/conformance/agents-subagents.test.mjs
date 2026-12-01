@@ -716,3 +716,44 @@ test("a Claude background child's first words and native permission still belong
   claude.go("after-child");assert.equal((await until(()=>asked("background-stray"),()=>claude.log())).behavior,"deny");
  }finally{await claude.close();}
 });
+
+test("a child whose streamed reply cannot be saved reports the failure", {
+  timeout: 60000, skip: boxBinary().typescript && "The Rust subagent writer keeps streamed steps.",
+}, async () => {
+  const acp = await scriptedAcp({ names: ["grok"], agy: false });
+  const parent = "ses_child_failed_save";
+  const native = "native-failed-save";
+  try {
+    acp.seed(parent, providers.grok);
+    acp.script("Write in the child", [
+      { session: native, update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: "Write in the child" } } },
+      words("The first words.", native),
+      { session: native, update: { sessionUpdate: "tool_call", toolCallId: "child-read", kind: "read", title: "Read the list", status: "in_progress", rawInput: { path: "files.txt" } } },
+      { session: native, update: { sessionUpdate: "tool_call_update", toolCallId: "child-read", status: "completed", rawOutput: "three files" } },
+      { until: "child-stream" }, words("The last words.", native),
+      { until: "parent-finish" },
+    ]);
+    await acp.start();
+    await acp.prompt(parent, "Write in the child");
+    const child = await until(async () => toolCalls(await acp.rows(parent)).find(tool => tool.name === "subagent")?.state?.metadata?.sessionID,
+      "the parent did not link the child");
+    await until(async () => toolCalls(await acp.rows(child)).some(tool => tool.state?.status === "completed"), "the child's first step was not saved");
+    const { feedOf } = await import("./agent-feed.mjs");
+    const feed = await feedOf(acp.listener, child);
+    try {
+      const folder = path.join(acp.home, "agents/sessions", child);
+      const db = path.join(folder, "messages-v1.sqlite");
+      fs.renameSync(db, path.join(folder, "before.sqlite"));
+      fs.mkdirSync(db);
+      acp.go("child-stream");
+      const failed = await feed.next(e => e.type === "session.execution.failed", "the child's failed save", 8000);
+      assert.match(failed.data.error.message, /Could not save the subagent's conversation/);
+      assert.ok(fs.statSync(path.join(folder, "before.sqlite")).isFile());
+    } finally {
+      feed.close();
+    }
+  } finally {
+    acp.go("parent-finish");
+    await acp.close();
+  }
+});

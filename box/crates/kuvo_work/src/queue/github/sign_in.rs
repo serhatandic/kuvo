@@ -885,7 +885,7 @@ async fn agents_accounts(asked: &kuvo_server::DispatchRequest, dispatcher: kuvo_
         }
         return Err(why);
     }
-    match value["data"].take() {
+    match value.get_mut("data").map(Value::take).unwrap_or_default() {
         Value::Array(accounts) => Ok(accounts),
         _ => Err(json!({ "message": "The accounts couldn’t be read. Try again." })),
     }
