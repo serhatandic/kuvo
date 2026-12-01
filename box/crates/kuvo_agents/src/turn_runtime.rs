@@ -68,6 +68,7 @@ pub(crate) struct Controls {
     pub number: u64,
     pub model: ModelRef,
     pub thread: Arc<dyn Thread>,
+    pub asks: Arc<dyn crate::session::AskSink>,
     pub auto: Option<crate::session_runs::AutoCheckpoint>,
 }
 impl Attempt {
@@ -76,6 +77,7 @@ impl Attempt {
             number,
             model: self.input.model.clone(),
             thread: self.thread.clone(),
+            asks: self.sink.ask_port(),
             auto: auto.and_then(AutoRun::checkpoint),
         })
     }
@@ -145,6 +147,16 @@ impl RunningTurn {
 
     pub(crate) fn control(&self) -> Arc<Controls> {
         self.state.borrow().controls().clone()
+    }
+
+    pub(crate) fn ask_sink(&self) -> Option<Arc<dyn crate::session::AskSink>> {
+        if self.stop.is_cancelled() {
+            return None;
+        }
+        match &*self.state.borrow() {
+            State::Starting(control) | State::Active(control, _) => Some(control.asks.clone()),
+            _ => None,
+        }
     }
 
     // A steer belongs to the native attempt last shown to its sender. Don't

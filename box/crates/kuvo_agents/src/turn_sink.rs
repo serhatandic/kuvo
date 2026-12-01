@@ -90,6 +90,10 @@ impl ResidentSink {
         (Arc::new(sink), writes)
     }
 
+    pub(crate) fn ask_port(&self) -> Arc<dyn AskSink> {
+        self.port.clone()
+    }
+
     pub async fn retire(&self) -> io::Result<()> {
         self.port.asks.end().await
     }

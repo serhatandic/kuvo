@@ -109,6 +109,7 @@ struct Writer {
     owners: ownership::Handle,
     revisions: Arc<offline::Revisions>,
     retell: told::Retell,
+    tool_operations: tools::InFlight,
 }
 
 pub(super) fn register(
@@ -129,6 +130,7 @@ pub(super) fn register(
     } = &reads;
     let writer = Writer {
         retell,
+        tool_operations: Default::default(),
         revisions: Arc::new(offline::Revisions::new()),
         numbers: Numbers::new(store, setup.clone(), peers.clone()),
         files: Arc::new(ClientFiles::new()),
