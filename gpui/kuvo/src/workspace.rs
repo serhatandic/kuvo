@@ -2409,7 +2409,6 @@ impl Workspace {
         composer
     }
 
-    /// The landing view, for a new conversation in `project` (or the one picked last).
     /// A new chat, in no project (the + at Chats): the new session's page, set to start there.
     pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.client.gate().is_held() {
@@ -2420,6 +2419,7 @@ impl Workspace {
         self.new_session(None, window, cx);
     }
 
+    /// The landing view, for a new conversation in `project` (or the one picked last).
     pub fn new_session(&mut self, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.client.gate().is_held() {
             return;
@@ -3383,15 +3383,24 @@ impl Workspace {
         }
     }
 
-    /// A press on an area's rail button: the area open folds its sidebar away (or brings it back);
-    /// another opens.
+    /// The areas the rail may show, in its order: the Library and Marketplace only where this
+    /// computer's Kuvo has them.
+    pub fn rail_areas(&self) -> Vec<Area> {
+        let gate = self.client.drawn_gate();
+        Area::HIDEABLE.into_iter().filter(|area| match area {
+            Area::Library => gate.has("library"),
+            Area::Marketplace => gate.has("marketplace"),
+            _ => true,
+        }).collect()
+    }
+
     /// Shows an area in the rail, or hides it (kept in your settings on this device). Hiding the
     /// one open moves to the first that shows.
     pub fn show_in_sidebar(&mut self, area: Area, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         crate::yours::change(crate::yours::Change::ShowInSidebar(area.slug().to_owned(), on), cx);
         if !on && self.area == area {
             let appearance = crate::yours::now(cx).appearance;
-            let next = Area::HIDEABLE.into_iter().find(|each| appearance.shows_area(each.slug())).unwrap_or(Area::Settings);
+            let next = self.rail_areas().into_iter().find(|each| appearance.shows_area(each.slug())).unwrap_or(Area::Settings);
             if next == Area::Settings {
                 self.open_settings(window, cx);
             } else {
@@ -3401,6 +3410,8 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A press on an area's rail button: the area open folds its sidebar away (or brings it back);
+    /// another opens.
     pub fn rail_pressed(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
         if self.area == Area::Insights && area == Area::Insights { return; }
         if area == Area::Settings && self.area != Area::Settings {
@@ -4285,8 +4296,11 @@ impl Workspace {
         }));
     }
 
-    fn is_move_chat(&self, session: &str) -> bool {
-        self.listing().facts(session).is_some_and(|facts| facts.kind.is_chat())
+    /// Where a chat's menu offers to move it (none for a session in a project): into a project
+    /// only where this computer's box moves conversations (`sessions.move`).
+    fn is_move_chat(&self, session: &str) -> session_menu::ChatMoves {
+        let chat = self.listing().facts(session).is_some_and(|facts| facts.kind.is_chat());
+        session_menu::ChatMoves { elsewhere: chat, into_project: chat && self.client.drawn_gate().has("sessions.move") }
     }
 
     pub fn open_moved(&mut self, target: &kuvo_box::moves::Target, window: &mut Window, cx: &mut Context<Self>) {
@@ -4336,7 +4350,7 @@ impl Workspace {
                 session.to_owned(),
                 PopoverAnchor::TitleBar,
                 cx.entity().downgrade(),
-                false,
+                session_menu::ChatMoves::default(),
                 cx,
             );
         }
@@ -4346,7 +4360,7 @@ impl Workspace {
             session.to_owned(),
             PopoverAnchor::TitleBar,
             cx.entity().downgrade(),
-            false,
+            session_menu::ChatMoves::default(),
             window,
             cx,
         )

@@ -55,19 +55,19 @@ pub const CARD_GRACE: Duration = Duration::from_millis(120);
 pub fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
     let open = workspace.area();
     let waiting = workspace.waiting();
-    // (The Library only where this computer's Kuvo has one: nothing to explain where it hasn't.)
-    let library = workspace.client().drawn_gate().has("library");
-    let marketplace = workspace.client().drawn_gate().has("marketplace");
-    // (Those you hid don't show, but for the one open now: its keys still open it.)
+    // (The Library only where this computer's Kuvo has one: nothing to explain where it hasn't.
+    // Those you hid don't show, but for the one open now: its keys still open it.)
+    let areas = workspace.rail_areas();
     let appearance = crate::yours::now(cx).appearance;
-    let top = Area::HIDEABLE
+    let top = areas
+        .clone()
         .into_iter()
-        .filter(|area| (*area != Area::Library || library) && (*area != Area::Marketplace || marketplace))
         .filter(|area| *area == open || appearance.shows_area(area.slug()))
         .map(|area| {
         let dot = area_dot(workspace, &waiting, area, cx);
         let button = area_button(area, area == open, dot, cx);
-        ContextMenuArea::new(SharedString::from(format!("rail-{}-menu", area.slug())), button, rail_menu(Some(area), cx)).into_any_element()
+        let button = ContextMenuArea::new(SharedString::from(format!("rail-{}-menu", area.slug())), button, rail_menu(Some(area), areas.clone(), cx));
+        crate::shot_points::capture(format!("rail-{}", area.slug()), div().child(button)).into_any_element()
     });
     div()
         .id("rail")
@@ -106,12 +106,12 @@ fn foot(workspace: &Workspace, open: Area, cx: &mut Context<Workspace>) -> impl 
         .items_center()
         .gap(space::S1_5)
         .child(help)
-        .child(ContextMenuArea::new("rail-settings-menu", area_button(Area::Settings, open == Area::Settings, None, cx), rail_menu(None, cx)))
+        .child(ContextMenuArea::new("rail-settings-menu", area_button(Area::Settings, open == Area::Settings, None, cx), rail_menu(None, workspace.rail_areas(), cx)))
         .children(crate::help::menu_popover(&menu))
 }
 
 /// The rail's menu, from a right-click on one of its areas: Hide that one, and which show.
-fn rail_menu(area: Option<Area>, cx: &mut Context<Workspace>) -> impl Fn(&mut Window, &mut App) -> gpui::Entity<Menu> + 'static {
+fn rail_menu(area: Option<Area>, areas: Vec<Area>, cx: &mut Context<Workspace>) -> impl Fn(&mut Window, &mut App) -> gpui::Entity<Menu> + 'static {
     let workspace = cx.entity().downgrade();
     move |_: &mut Window, cx: &mut App| {
         let appearance = crate::yours::now(cx).appearance;
@@ -128,7 +128,7 @@ fn rail_menu(area: Option<Area>, cx: &mut Context<Workspace>) -> impl Fn(&mut Wi
                 menu = menu.entry(MenuEntry::new(format!("Hide {}", area.name())).on_select(show(area, false))).separator();
             }
             menu = menu.header("Show in Sidebar");
-            for each in Area::HIDEABLE {
+            for each in areas.iter().copied() {
                 let on = appearance.shows_area(each.slug());
                 menu = menu.entry(MenuEntry::new(each.name()).checked(on).on_select(show(each, !on)));
             }

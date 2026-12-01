@@ -201,7 +201,7 @@ struct Nests<'a> {
 }
 
 impl<'a> Nests<'a> {
-    fn of(items: &'a [Item], open: impl Fn(&str) -> bool) -> Self {
+    fn of(items: &'a [Item], open: impl Fn(&str) -> bool, listed: impl Fn(&str) -> bool) -> Self {
         let by_id: HashMap<&str, &Item> = items.iter().map(|item| (item.id.as_str(), item)).collect();
         let parent_of = |item: &Item| -> Option<&'a Item> {
             let parent = by_id.get(item.parent.as_deref()?).copied()?;
@@ -209,10 +209,10 @@ impl<'a> Nests<'a> {
         };
         let mut under = std::collections::HashSet::new();
         let mut children: HashMap<&str, Vec<&Item>> = HashMap::new();
-        for item in items {
+        for item in items.iter().filter(|item| listed(&item.status)) {
             let Some(parent) = parent_of(item) else { continue };
-            // (Up its parents to one that sits in a lane: one that comes back round to it is a
-            // ring, and each in it stays in its own lane.)
+            // (Up its parents to one that sits in a lane: where they go round in a ring, above it
+            // or through it, it stays in its own lane.)
             let mut seen = vec![item.id.as_str()];
             let mut at = parent;
             let ring = loop {
@@ -876,7 +876,8 @@ impl QueueView {
             Scope::Status(id) => id == status,
             _ => narrowed || !self.is_folded(status),
         };
-        let nests = Nests::of(&said.items, open);
+        // (A status's own tab lists that status alone: a sub-item in another isn't brought in.)
+        let nests = Nests::of(&said.items, &open, |status: &str| !single || open(status));
         let mut rows = Vec::new();
         for status in &said.statuses {
             if let Scope::Status(id) = scope

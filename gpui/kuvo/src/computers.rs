@@ -1706,6 +1706,7 @@ pub fn tile(computer: &Computer, size: gpui::Pixels, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     let id = if computer.here { "this".to_owned() } else { computer.key.clone() };
     let dot_selector = format!("computer-dot-{id}");
+    let shot_name = dot_selector.clone();
     let dot = (size * 0.32).min(px(12.));
     // (Reached, its update says more where it's behind or failed: amber, red.)
     let reached = computer.here || computer.reach == "connected";
@@ -1715,9 +1716,9 @@ pub fn tile(computer: &Computer, size: gpui::Pixels, cx: &App) -> AnyElement {
     let words = standing
         .as_ref()
         .filter(|_| update.is_some())
-        .and_then(|standing| crate::fleet::short_words(&standing.line).map(str::to_owned))
+        .map(|standing| crate::fleet::short_words(&standing.line).map_or_else(|| crate::fleet::words(&standing.line), str::to_owned))
         .unwrap_or_else(|| dot_words(computer));
-    div()
+    let tile = div()
         .relative()
         .flex()
         .flex_none()
@@ -1741,22 +1742,20 @@ pub fn tile(computer: &Computer, size: gpui::Pixels, cx: &App) -> AnyElement {
                 .border_2()
                 .border_color(c.surface)
                 .bg(color)
-                .tooltip(move |_, cx| Tooltip::new(words.clone()).build(cx))
-        }))
-        .into_any_element()
+                .when(!words.is_empty(), |dot| dot.tooltip(move |_, cx| Tooltip::new(words.clone()).build(cx)))
+        }));
+    crate::shot_points::capture(shot_name, tile).into_any_element()
 }
 
 /// What a computer's dot says on hover: how it stands, in the box's words ("Connected",
-/// "Can’t be reached"); this computer is connected by being here.
+/// "Can’t be reached"), or none where the box says none.
 pub(crate) fn dot_words(computer: &Computer) -> String {
     let words = state_words(computer);
     if !words.is_empty() {
-        words.to_owned()
-    } else if computer.here {
-        "Connected".to_owned()
-    } else {
-        computer.reach_titles.get(computer.reach.as_str()).cloned().unwrap_or_default()
+        return words.to_owned();
     }
+    let reach = if computer.here { "connected" } else { computer.reach.as_str() };
+    computer.reach_titles.get(reach).cloned().unwrap_or_default()
 }
 
 impl Render for ComputersView {

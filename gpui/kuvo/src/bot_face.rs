@@ -159,12 +159,12 @@ impl SidebarMark {
     /// says what it means on hover (the row already names the bot). `id` is the bot's.
     pub(crate) fn trailing(&self, id: &str, colors: &Colors, cx: &App) -> AnyElement {
         let words = self.words().to_owned();
-        div()
+        let mark = div()
             .id(SharedString::from(format!("bot-{id}-mark")))
             .flex_none()
             .tooltip(move |_, cx| Tooltip::new(words.clone()).build(cx))
-            .child(self.trailing_mark(colors, cx))
-            .into_any_element()
+            .child(self.trailing_mark(colors, cx));
+        crate::shot_points::capture(format!("bot-{id}-mark"), div().flex_none().child(mark)).into_any_element()
     }
 
     fn trailing_mark(&self, colors: &Colors, cx: &App) -> AnyElement {

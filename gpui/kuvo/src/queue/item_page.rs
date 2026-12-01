@@ -1054,14 +1054,16 @@ impl QueueView {
         let c = cx.theme().colors.clone();
         let whole = self.whole()?.clone();
         if whole.told { return None; }
-        let ids = |kind: &str| whole.relations.iter().filter(|relation| relation.kind == kind).map(|relation| relation.id.clone()).collect::<Vec<_>>();
-        let (subs, parents) = (ids("parent-of"), ids("sub-of"));
+        // (A mention says only that the words name it: one of an item that's here already, as
+        // a sub-item, a link or another mention, is left out. Every link stays, with its ×.)
+        let mention = |kind: &str| matches!(kind, "mentions" | "mentioned-in");
         let mut shown: Vec<kuvo_box::work_queue::ItemRelation> = Vec::new();
-        for relation in &whole.relations {
-            let elsewhere = subs.contains(&relation.id) || parents.contains(&relation.id) && relation.kind != "sub-of";
-            if !elsewhere && !shown.iter().any(|each| each.id == relation.id) {
-                shown.push(relation.clone());
+        let linked = |id: &str| whole.relations.iter().any(|other| other.id == id && !mention(&other.kind));
+        for relation in whole.relations.iter().filter(|relation| relation.kind != "parent-of") {
+            if mention(&relation.kind) && (linked(&relation.id) || shown.iter().any(|each| each.id == relation.id)) {
+                continue;
             }
+            shown.push(relation.clone());
         }
         if shown.is_empty() && !whole.can_link_items { return None; }
         let queue = self.queue().cloned().map(std::rc::Rc::new);

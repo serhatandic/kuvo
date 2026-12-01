@@ -52,6 +52,7 @@ pub mod remove_project;
 pub mod rail;
 pub mod session_menu;
 pub mod settings;
+pub mod shot_points;
 pub mod shown_files;
 pub mod sidebar;
 #[cfg(feature = "stand-in")]
