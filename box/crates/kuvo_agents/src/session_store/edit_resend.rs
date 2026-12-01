@@ -76,15 +76,19 @@ impl SessionStore {
 
     /// All work before the durable acceptance is reversible. The resident
     /// closes native threads before calling this, and wakes the new input only
-    /// after the rollback record has been removed.
+    /// after the rollback record has been removed. An input with only new
+    /// words keeps the rest of the message it replaces ([`carry_over`]); the
+    /// input as accepted is returned. Its receipt is the input as asked, so a
+    /// retry after the message is gone still matches.
     pub(crate) async fn edit_resend(
         &self,
         id: &str,
         message: &str,
         mut input: Input,
         roster: Option<std::sync::Arc<crate::roster::Roster>>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Input> {
         self.recover_edit(id).await?;
+        let receipt = json!({"messageID":message,"input":input});
         let header = self.read(id).await?.ok_or(ErrorKind::NotFound)?;
         let directory = PathBuf::from(header.directory().ok_or(ErrorKind::NotFound)?);
         if header
@@ -127,7 +131,7 @@ impl SessionStore {
         let cut = message.to_owned();
         let backup_paths = paths.clone();
         let backup_directory = directory.clone();
-        let journal = self.mutate_existing(id, move |folder| {
+        let journal = self.mutate_existing_with(id, move |folder| {
             let db = folder.join(TRANSCRIPT);
             if !db.exists() { write_messages(folder, vec![])?; }
             let db = open_transcript(&db)?;
@@ -136,12 +140,14 @@ impl SessionStore {
                 .map(|row| -> io::Result<Value> { Ok(serde_json::from_str(&row.map_err(io::Error::other)?)?) })
                 .collect::<io::Result<Vec<_>>>()?;
             if rows.is_empty() { return Err(ErrorKind::NotFound.into()); }
+            let original = rows[0].clone();
             let backup = Rollback { directory: backup_directory, tree: now, paths: backup_paths, agent: read_agent(folder)?, rows };
-            files::write_atomic(&folder.join(JOURNAL), &serde_json::to_vec(&backup)?)
+            files::write_atomic(&folder.join(JOURNAL), &serde_json::to_vec(&backup)?)?;
+            Ok(original)
         }).await;
         match journal {
-            Ok(true) => {}
-            Ok(false) => return Err(ErrorKind::NotFound.into()),
+            Ok(Some(original)) => carry_over(&original, &mut input),
+            Ok(None) => return Err(ErrorKind::NotFound.into()),
             Err(error) => {
                 // No files have changed yet, even if publishing the journal
                 // succeeded but its final directory sync did not.
@@ -156,8 +162,8 @@ impl SessionStore {
         let result = async {
             self.snapshots.restore(&directory, before, &paths, mark.at).await?;
             let cut = message.to_owned();
-            let receipt = json!({"messageID":message,"input":input});
             input.keep_for_next();
+            let accepted = input.clone();
             let saved = self.mutate_during_edit(id, move |folder| {
                 let mut db = open_transcript(&folder.join(TRANSCRIPT))?;
                 db.pragma_update(None, "synchronous", "FULL").map_err(io::Error::other)?;
@@ -193,16 +199,166 @@ impl SessionStore {
                 }
             }).await?;
             if !saved { return Err(ErrorKind::NotFound.into()); }
-            Ok::<_, io::Error>(())
+            Ok::<_, io::Error>(accepted)
         }.await;
-        if let Err(error) = result {
-            if self.edit_pending(id) {
-                self.recover_edit(id).await?;
+        let accepted = match result {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                if self.edit_pending(id) {
+                    self.recover_edit(id).await?;
+                }
+                return Err(error);
             }
-            return Err(error);
-        }
+        };
         self.lines
             .send_modify(|count| *count = count.wrapping_add(1));
-        Ok(())
+        Ok(accepted)
     }
+}
+
+/// What an edit that brings only new words (no files, no metadata) keeps of
+/// your message it replaces, `original` (its row), as a send in its place
+/// would have it: the blocks after its words (a widget's answer, the agents
+/// named, comments on the changes, the attached files' note, from a phone),
+/// its parts with the new words, and its files. A part pasted is still marked
+/// where the same words are in the new ones; an agent no longer named with &
+/// is left out.
+fn carry_over(original: &Value, input: &mut Input) {
+    if !input.files.is_empty() || input.metadata.is_some() {
+        return;
+    }
+    let words = input.text.trim().to_owned();
+    let text = original["text"].as_str().unwrap_or_default();
+    let mut metadata = original["metadata"].as_object().cloned();
+    let parts = metadata
+        .as_mut()
+        .and_then(|metadata| metadata.get_mut("kuvo")?.get_mut("parts")?.as_object_mut());
+    if let Some(parts) = parts {
+        let before = parts
+            .get("words")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let mut tail = text
+            .trim_start()
+            .strip_prefix(before.as_str())
+            .unwrap_or_default()
+            .to_owned();
+        let pasted = moved_pastes(parts.get("pasted"), &before, &words);
+        let (kept, dropped) = named_still(parts.get("agents"), &words);
+        if !dropped.is_empty() {
+            tail = without_named(&tail, &dropped);
+        }
+        parts.insert("words".into(), json!(words));
+        match pasted {
+            Some(pasted) if !pasted.is_empty() => parts.insert("pasted".into(), json!(pasted)),
+            _ => parts.remove("pasted"),
+        };
+        if kept.is_empty() {
+            parts.remove("agents");
+        } else {
+            parts.insert("agents".into(), Value::Array(kept));
+        }
+        input.text = words + &tail;
+    }
+    input.metadata = metadata;
+    input.files = original["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(sent_file)
+        .collect();
+}
+
+/// The pasted parts of `before` (UTF-8 byte offsets) where the same words are
+/// in `after`, in order; none that isn't.
+fn moved_pastes(given: Option<&Value>, before: &str, after: &str) -> Option<Vec<Value>> {
+    let mut from = 0;
+    let mut moved = Vec::new();
+    for each in given?.as_array()? {
+        let (Some(start), Some(end)) = (each["start"].as_u64(), each["end"].as_u64()) else {
+            continue;
+        };
+        let (Ok(start), Ok(end)) = (usize::try_from(start), usize::try_from(end)) else {
+            continue;
+        };
+        let Some(pasted) = before.get(start..end).filter(|pasted| !pasted.is_empty()) else {
+            continue;
+        };
+        let Some(at) = after.get(from..).and_then(|rest| rest.find(pasted)) else {
+            continue;
+        };
+        let start = from + at;
+        moved.push(json!({"start": start, "end": start + pasted.len()}));
+        from = start + pasted.len();
+    }
+    Some(moved)
+}
+
+/// The agents a message named that `words` still names with &, and the
+/// sessions of those it doesn't.
+fn named_still(given: Option<&Value>, words: &str) -> (Vec<Value>, Vec<String>) {
+    let folded = words.to_lowercase();
+    let mut kept = Vec::new();
+    let mut dropped = Vec::new();
+    for agent in given.and_then(Value::as_array).into_iter().flatten() {
+        let name = agent["name"].as_str().unwrap_or_default();
+        if !name.is_empty() && folded.contains(&format!("&{}", name.to_lowercase())) {
+            kept.push(agent.clone());
+        } else if let Some(session) = agent["session"].as_str() {
+            dropped.push(session.to_owned());
+        }
+    }
+    (kept, dropped)
+}
+
+/// `tail` without the named agents' lines for `sessions`, and without their
+/// block once it names none.
+fn without_named(tail: &str, sessions: &[String]) -> String {
+    const OPENING: &str = "<named-agents>";
+    const CLOSING: &str = "</named-agents>";
+    let (Some(open), Some(close)) = (tail.find(OPENING), tail.find(CLOSING)) else {
+        return tail.to_owned();
+    };
+    if close < open {
+        return tail.to_owned();
+    }
+    let block = &tail[open..close + CLOSING.len()];
+    // (Each line is `- &Name (ses_…): …`.)
+    let lines: Vec<&str> = block
+        .split('\n')
+        .filter(|line| {
+            !(line.starts_with("- &")
+                && sessions
+                    .iter()
+                    .any(|session| line.contains(&format!("({session})"))))
+        })
+        .collect();
+    let before = tail[..open].trim_end_matches('\n');
+    let after = &tail[close + CLOSING.len()..];
+    if lines.iter().any(|line| line.starts_with("- &")) {
+        format!("{before}\n\n{}{after}", lines.join("\n"))
+    } else {
+        format!("{before}{after}")
+    }
+}
+
+/// A file as the message's row lists it (`{mime, name, source}`), as an input
+/// carries it again (`{uri, name}`): a file by its address, or one kept inline
+/// as a `data:` address.
+fn sent_file(file: &Value) -> Option<Value> {
+    let uri = match file["source"]["type"].as_str() {
+        Some("uri") => file["source"]["uri"].as_str()?.to_owned(),
+        Some("inline") => format!(
+            "data:{};base64,{}",
+            file["mime"].as_str()?,
+            file["data"].as_str()?
+        ),
+        _ => file["uri"].as_str()?.to_owned(),
+    };
+    let mut sent = json!({"uri": uri});
+    if let Some(name) = file["name"].as_str() {
+        sent["name"] = json!(name);
+    }
+    Some(sent)
 }
