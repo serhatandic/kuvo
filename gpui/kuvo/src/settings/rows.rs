@@ -529,7 +529,6 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
                 Reading::Ready(analytics) => {
                     let why = match analytics.why.as_deref() {
                         _ if analytics.sending || !analytics.enabled => None,
-                        Some("notShown") => Some("Nothing is sent until Kuvo has told you about it."),
                         Some("doNotTrack") => Some("Nothing is sent: Do Not Track is set where Kuvo runs."),
                         Some("ci") | Some("development") => Some("Nothing is sent from this build of Kuvo."),
                         _ => None,

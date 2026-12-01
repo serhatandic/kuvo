@@ -116,6 +116,8 @@ pub struct FirstRun {
     browsed_from: Option<String>,
     /// Which read of the accounts is the latest asked for: an older one's answer is dropped.
     accounts_asked: u64,
+    /// How many times in a row the box said it's still reading its providers.
+    providers_tries: u32,
     /// The box's Try Again for its coding agents, while it goes.
     starting_agents: bool,
     /// The accounts just signed in to, until the box has said how they stand now.
@@ -186,6 +188,7 @@ impl FirstRun {
             browsing: None,
             browsed_from: None,
             accounts_asked: 0,
+            providers_tries: 0,
             starting_agents: false,
             checking: HashSet::new(),
             sign_in: None,
@@ -298,6 +301,14 @@ impl FirstRun {
 
     /// The accounts, and with them the models offered (a sign-in changes both).
     fn read_accounts(&mut self, cx: &mut Context<Self>) {
+        self.ask_accounts(cx);
+        self.run(|client| client.offered_models(None, None), |this, read, _| this.offered = keeping(read, &this.offered), cx);
+        self.ready_again = 0;
+        self.read_ready(cx);
+    }
+
+    /// The accounts alone.
+    fn ask_accounts(&mut self, cx: &mut Context<Self>) {
         self.accounts_asked += 1;
         let asked = self.accounts_asked;
         self.run(
@@ -316,21 +327,32 @@ impl FirstRun {
                 }
                 this.checking.clear();
                 this.accounts = keeping(read, &this.accounts);
-                // (While the box says its coding agents restart: read again a moment on, as what it
-                // says changes by itself.)
-                let restarting = matches!(&this.accounts, Reading::Ready(accounts) if accounts.agents_down.as_ref().is_some_and(kuvo_box::Refusal::agents_restarting));
-                if restarting && this.live {
-                    this.tasks.push(cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
-                        this.update(cx, |this, cx| this.read_accounts(cx)).ok();
-                    }));
-                }
+                this.ask_again(cx);
             },
             cx,
         );
-        self.run(|client| client.offered_models(None, None), |this, read, _| this.offered = keeping(read, &this.offered), cx);
-        self.ready_again = 0;
-        self.read_ready(cx);
+    }
+
+    /// As the accounts shown are: while the box says its coding agents restart, read again a
+    /// moment on, as what it says changes by itself; while it's still reading its providers, the
+    /// accounts alone soon, more slowly each time, until they come. A later read since has its own.
+    fn ask_again(&mut self, cx: &mut Context<Self>) {
+        let restarting = matches!(&self.accounts, Reading::Ready(accounts) if accounts.agents_down.as_ref().is_some_and(kuvo_box::Refusal::agents_restarting));
+        let providers_reading = matches!(&self.accounts, Reading::Ready(accounts) if accounts.providers_reading());
+        let tries = self.providers_tries;
+        self.providers_tries = if providers_reading { tries.saturating_add(1) } else { 0 };
+        let again = if providers_reading { Some(kuvo_box::accounts::providers_again(tries)) } else { restarting.then(|| std::time::Duration::from_secs(5)) };
+        let Some(again) = again.filter(|_| self.live) else { return };
+        let asked = self.accounts_asked;
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(again).await;
+            this.update(cx, |this, cx| {
+                if asked == this.accounts_asked {
+                    if providers_reading { this.ask_accounts(cx) } else { this.read_accounts(cx) }
+                }
+            })
+            .ok();
+        }));
     }
 
     /// Asks the box whether there's anything to ask about your accounts. While it says a side
@@ -592,7 +614,10 @@ impl FirstRun {
                         // (What's installed may be what was wanted: asked of the box again.)
                         this.read_ready(cx);
                         match read {
-                            Some(Ok(accounts)) => this.accounts = Reading::Ready(accounts),
+                            Some(Ok(accounts)) => {
+                                this.accounts = Reading::Ready(accounts);
+                                this.ask_again(cx);
+                            }
                             Some(Err(error)) => drop(this.problems.insert(key.clone(), format!("{name} is installed, but its account couldn’t be read again. {}", said(&error)))),
                             None => {}
                         }
