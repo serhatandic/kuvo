@@ -95,20 +95,15 @@ pub struct TwoComputers {
 
 impl TwoComputers {
     pub fn start() -> TwoComputers {
-        TwoComputers::with(None, None)
+        TwoComputers::with(None)
     }
 
     /// B with a browser: a Chrome for Testing build as a box keeps one (`chromium-version` beside it).
     pub fn with_browser(build: &Path) -> TwoComputers {
-        TwoComputers::with(Some(build), None)
+        TwoComputers::with(Some(build))
     }
 
-    /// B with OpenCode: the pinned program, as B would have installed it (started there on demand).
-    pub fn with_opencode(program: &Path) -> TwoComputers {
-        TwoComputers::with(None, Some(program))
-    }
-
-    fn with(chrome: Option<&Path>, opencode: Option<&Path>) -> TwoComputers {
+    fn with(chrome: Option<&Path>) -> TwoComputers {
         let one = ONE_PAIR.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let script = manifest.join("../../protocol/conformance/two-computers.mjs");
@@ -124,9 +119,6 @@ impl TwoComputers {
         command.env("KUVO_BOX_BIN", &binary);
         if let Some(chrome) = chrome {
             command.env("KUVO_TEST_CHROME_BUILD", chrome);
-        }
-        if let Some(opencode) = opencode {
-            command.env("KUVO_TEST_OPENCODE", opencode);
         }
         let mut child = command.spawn().expect("node runs the two computers' fixture (it must be on the PATH, as for the conformance cases)");
         let output = child.stdout.take().expect("its output");
@@ -185,21 +177,22 @@ impl TwoComputers {
     }
 
     /// Asks computer `on`'s scripted agent (`acp.mjs` `agentsOn`): `call` is `agents.<method>`.
-    pub fn agents(&self, on: &str, call: &str, args: Value) {
-        self.command(on, call, args, ANSWERING);
+    /// What it answered, where it answers something (`agents.sent`, the messages its agent read).
+    pub fn agents(&self, on: &str, call: &str, args: Value) -> Value {
+        self.command(on, call, args, ANSWERING)
     }
 
     /// Stops computer `on`'s box, as one switched off: your other computers stop reaching it.
     pub fn stop_box(&self, on: &str) {
-        self.command(on, "box.stop", json!([]), STOPPING);
+        let _ = self.command(on, "box.stop", json!([]), STOPPING);
     }
 
     /// Starts computer `on`'s box again (after `stop_box`), in the same home, and waits till it's ready.
     pub fn start_box(&self, on: &str) {
-        self.command(on, "box.start", json!([]), RESTARTING);
+        let _ = self.command(on, "box.start", json!([]), RESTARTING);
     }
 
-    fn command(&self, on: &str, call: &str, args: Value, within: Duration) {
+    fn command(&self, on: &str, call: &str, args: Value, within: Duration) -> Value {
         let mut fixture = self.fixture.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         fixture.1 += 1;
         let id = fixture.1;
@@ -209,6 +202,7 @@ impl TwoComputers {
         let answer: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("the fixture said {line:?}"));
         assert_eq!(answer["id"], id);
         assert_eq!(answer["ok"], true, "{on}'s {call} failed: {}", answer["error"]);
+        answer["result"].clone()
     }
 }
 
