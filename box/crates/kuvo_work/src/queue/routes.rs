@@ -220,6 +220,13 @@ pub struct Runtime {
 }
 
 impl Runtime {
+    pub fn follow_waiting(
+        &self,
+        peers: Arc<kuvo_peers::setup_lists::ResidentPeers>,
+    ) -> tokio::task::JoinHandle<()> {
+        super::waiting::follow(self.reads.store.clone(), self.reads.sessions.clone(), peers)
+    }
+
     pub fn archive_forward(&self) -> Arc<dyn kuvo_services::settings::ArchiveForward> {
         self._writer.archive_forward.clone()
     }
