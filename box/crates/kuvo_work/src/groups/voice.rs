@@ -21,6 +21,7 @@ pub struct Told {
     pub from: String,
     pub text: String,
     pub card: Option<String>,
+    pub group: Option<String>,
 }
 
 /// The group a bot's answer was posted to, as its own conversation marks that answer
@@ -170,7 +171,13 @@ impl Voices {
         let metadata = told
             .card
             .as_ref()
-            .map(|card| json!({"kuvo":{"news":[{"title":told.from,"said":card}]}}));
+            .map(|card| {
+                let mut news = json!({"title":told.from,"said":card});
+                if let Some(group) = &told.group {
+                    news["group"] = json!(group);
+                }
+                json!({"kuvo":{"news":[news]}})
+            });
         let words = told.card.as_deref().unwrap_or(&told.text);
         self.agents()?
             .tell(
@@ -354,7 +361,7 @@ impl Voices {
         if !ours {
             return Ok(None);
         }
-        let shown = self.engine.shown_rows(recent).await;
+        let shown = self.engine.shown_rows(session, recent).await;
         Ok(rules::latest_activity(&shown))
     }
 
@@ -383,6 +390,16 @@ impl Voices {
             let _ = self.source.interrupt(session, false).await;
         }
         io::ErrorKind::Interrupted.into()
+    }
+
+    /// A prompt saved by an older box may have only the group's name. The resumed
+    /// turn knows which exact message it is, even when the bot answers PASS.
+    pub async fn grouped(&self, bot: &str, prompt: &str, group: &str) {
+        if let Ok(bot) = self.bot(bot) {
+            if let Err(error) = self.source.mark_row(&bot.session, prompt, "groupCard", json!(group)).await {
+                eprintln!("Kuvo could not mark a resumed group message: {error}");
+            }
+        }
     }
 
     /// The rows its answer is from, marked in the bot's conversation as posted to a group.
@@ -455,6 +472,10 @@ pub trait Port: Send + Sync {
         watch: Option<Watch>,
     ) -> kuvo_engine::AgentCall<'a, Said>;
     fn retire<'a>(&'a self, seat: &'a str, group: &'a str, bot: &'a str) -> kuvo_engine::AgentCall<'a, ()>;
+    /// An old prompt resumed by an owner that knows its group.
+    fn grouped<'a>(&'a self, _bot: &'a str, _prompt: &'a str, _group: &'a str) -> kuvo_engine::AgentCall<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
     /// The bot's answer, from `rows` of its conversation, marked as posted.
     fn posted<'a>(&'a self, bot: &'a str, rows: &'a [String], posted: Posted) -> kuvo_engine::AgentCall<'a, ()>;
 }
@@ -487,6 +508,9 @@ impl Port for Voices {
     }
     fn retire<'a>(&'a self, seat: &'a str, group: &'a str, bot: &'a str) -> kuvo_engine::AgentCall<'a, ()> {
         Box::pin(Voices::retire(self, seat, group, bot))
+    }
+    fn grouped<'a>(&'a self, bot: &'a str, prompt: &'a str, group: &'a str) -> kuvo_engine::AgentCall<'a, ()> {
+        Box::pin(async move { Voices::grouped(self, bot, prompt, group).await; Ok(()) })
     }
     fn posted<'a>(&'a self, bot: &'a str, rows: &'a [String], posted: Posted) -> kuvo_engine::AgentCall<'a, ()> {
         Box::pin(Voices::posted(self, bot, rows, posted))

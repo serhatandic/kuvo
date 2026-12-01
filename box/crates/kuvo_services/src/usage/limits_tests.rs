@@ -444,6 +444,113 @@ mod notice_and_peer_tests {
         listener.abort();
     }
     #[tokio::test]
+    async fn a_previous_codex_sign_in_cannot_supply_new_log_rings_after_switch() {
+        let home = tempfile::tempdir().unwrap();
+        let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+            .await
+            .unwrap()
+            .start(None)
+            .unwrap();
+        let service = || {
+            Service::new(
+                home.path().to_owned(),
+                settings::Service::new(home.path().to_owned(), setup.handle()),
+                Default::default(),
+                "Mini".into(),
+                "fixture-local".into(),
+            )
+        };
+        let limits = service();
+        let mut first = account();
+        first.provider = "codex-cli".into();
+        first.service = Provider::Codex;
+        let at = START;
+        limits.confirm_accounts(&[first.clone()], at);
+        limits.observe_logged(&first.provider, vec![weekly(at, 0.71)], at);
+        let used = |limits: &Service, at| {
+            limits.answer(at)["data"]["rows"][0]["rings"]["long"]["used"].as_f64()
+        };
+        assert_eq!(used(&limits, at), Some(0.71));
+        // Normal token renewal does not remove log admission.
+        first.sign_in = "renewed".into();
+        limits.confirm_accounts(&[first.clone()], at + 1);
+        limits.observe_logged(&first.provider, vec![weekly(at + 1, 0.72)], at + 1);
+        assert_eq!(used(&limits, at + 1), Some(0.72));
+        let mut second = first;
+        second.identity = Some("0123456789abcdef".into());
+        second.sign_in = "second".into();
+        // A verified turn may arrive before the account watcher has admitted B.
+        limits.observe(second.clone(), vec![weekly(at + 2, 0.03)], at + 2).unwrap();
+        limits.observe_logged(&second.provider, vec![weekly(at + 3, 0.99)], at + 3);
+        assert_eq!(used(&limits, at + 3), Some(0.03));
+        // A sign-out before restart must not forget that the folder once held A.
+        limits.confirm_accounts(&[], at + 4);
+        drop(limits);
+        let limits = service();
+        limits.confirm_accounts(&[second.clone()], at + 5);
+        assert!(limits.needs_native_refresh(&second.provider, at + 5));
+        limits.observe_logged(&second.provider, vec![weekly(at + 6, 0.99)], at + 6);
+        assert_eq!(used(&limits, at + 6), None);
+        limits
+            .observe(second.clone(), vec![weekly(at + 7, 0.03)], at + 7)
+            .unwrap();
+        limits.observe_logged(&second.provider, vec![weekly(at + 8, 0.97)], at + 8);
+        assert_eq!(used(&limits, at + 8), Some(0.03));
+    }
+
+    #[tokio::test]
+    async fn a_peer_refresh_waits_for_the_read_already_under_way() {
+        let home = tempfile::tempdir().unwrap();
+        let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+            .await
+            .unwrap()
+            .start(None)
+            .unwrap();
+        let service = Service::new(
+            home.path().to_owned(),
+            settings::Service::new(home.path().to_owned(), setup.handle()),
+            Default::default(),
+            "Mini".into(),
+            "fixture-local".into(),
+        );
+        let at = now();
+        service
+            .observe(account(), vec![weekly(at, 0.41)], at)
+            .unwrap();
+        let row = account().row(&service.key);
+        let (read, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let reader = routes::follow_local_refreshes(
+            service.clone(),
+            Arc::new(move |provider: Option<String>, explicit| {
+                let read = read.clone();
+                async move {
+                    read.send((provider, explicit)).unwrap();
+                    false
+                }
+            }),
+        );
+        let busy = service.refreshing.lock().await;
+        service.local_refresh.send(vec![row]).unwrap();
+        // Wait until the listener has received the ask, while the prior round
+        // remains locked. It must not discard the ask or start a concurrent read.
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !service.local_refresh.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(heard.try_recv().is_err());
+        drop(busy);
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), heard.recv())
+                .await
+                .unwrap(),
+            Some((Some(account().provider), true)),
+        );
+        reader.abort();
+    }
+    #[tokio::test]
     pub(super) async fn cursor_no_header_hold_doubles_and_an_answer_clears_it() {
         use crate::usage::plan_facts::{Facts, Problem, ProblemKind};
         let home = tempfile::tempdir().unwrap();

@@ -28,6 +28,7 @@ const areas = new Map([
   ["agents-antigravity", "./agents-antigravity.test.mjs"],
   ["agents-antigravity-live", "./agents-antigravity-live.test.mjs"],
   ["agents-opencode", "./agents-opencode.test.mjs"],
+  ["agents-opencode-rewind", "./agents-opencode-rewind.test.mjs"],
   ["agents-opencode-live", "./agents-opencode-live.test.mjs"],
   ["agents-opencode-history", "./agents-opencode-history.test.mjs"],
   ["agents-opencode-models", "./agents-opencode-models.test.mjs"],

@@ -1,6 +1,20 @@
 //! Limits observed from the agents and their logs, and the notices they raise.
 use super::*;
 
+/// A native quota log cannot identify its maker. The only safe fallback is
+/// a folder with one confirmed account identity, still the admitted one.
+fn log_admitted(state: &Saved, account: &Account) -> bool {
+    account.service == Provider::Codex
+        && account.account.is_some()
+        && account.identity.as_ref().is_some_and(|identity| {
+            state
+                .codex_log_accounts
+                .get(&account.provider)
+                .and_then(Option::as_ref)
+                == Some(identity)
+        })
+}
+
 impl Service {
     pub(super) fn save_notice_entries(&self, state: &Saved) {
         if self.cache_error.is_none()
@@ -15,10 +29,8 @@ impl Service {
     /// populate the account that was removed or replaced.
     pub fn observe_logged(&self, provider: &str, windows: Vec<Window>, now: u64) {
         let account = self.state.lock().ok().and_then(|state| {
-            state
-                .entries
-                .get(provider)
-                .map(|entry| entry.account.clone())
+            let account = &state.entries.get(provider)?.account;
+            log_admitted(&state, account).then(|| account.clone())
         });
         let Some(account) = account else {
             return;
@@ -139,6 +151,11 @@ impl Service {
             )));
         }
         let mut state = self.state.lock().expect("limits lock");
+        // A logged observation has no maker sign-in mark. Recheck its
+        // folder's provenance with the same lock that admits the reading.
+        if require_current && facts.is_none() && !log_admitted(&state, &account) {
+            return Ok(());
+        }
         if require_current
             && !state
                 .entries

@@ -116,8 +116,11 @@ pub struct ConversationView {
     earlier_failed: Option<String>,
     /// The way back already asked for, so it's asked once.
     asked_earlier: Rc<RefCell<Option<String>>>,
-    /// Thinking blocks and tool steps opened, and outputs shown whole.
+    /// Thinking blocks and tool steps opened, outputs shown whole, and message lines opened.
     open: HashSet<Fold>,
+    /// The questions of its sessions still waiting on it, opened for them until they're answered
+    /// ([`ConversationView::keep_asks_open`]).
+    waiting_asks: HashSet<Fold>,
     /// Its composer, which the workspace keeps (with its draft) while you're elsewhere.
     composer: Entity<Composer>,
     /// What it waits on you for, in the composer's place while anything does.
@@ -161,6 +164,8 @@ pub struct ConversationView {
     tasks: Vec<Task<()>>,
     /// Yours on its way, drawn again as the composer says it changed.
     _outgoing: Subscription,
+    /// Its sessions asking, as its Activity hears them: their questions kept open.
+    _asking: Option<Subscription>,
     /// Whether a run is under way, as its box last said: one of yours its box took waits for the
     /// agent's next step meanwhile.
     running: bool,
@@ -243,6 +248,7 @@ impl ConversationView {
             earlier_failed: None,
             asked_earlier: Rc::default(),
             open: HashSet::new(),
+            waiting_asks: HashSet::new(),
             asks: cx.new(|cx| AskCard::new(client.clone(), session.clone(), cx)),
             bars: cx.new(|cx| WorkBars::new(client.clone(), nearest.clone(), session.clone(), live, cx)),
             composer,
@@ -272,6 +278,7 @@ impl ConversationView {
             _queue_follow: None,
             tasks: Vec::new(),
             _outgoing: outgoing,
+            _asking: None,
             running: false,
             pictures: HashMap::new(),
             read_from: HashMap::new(),
@@ -291,6 +298,7 @@ impl ConversationView {
             shown_open: HashMap::new(),
             now: None,
         };
+        view._asking = Some(cx.observe(&view.bars, |this: &mut ConversationView, _, cx| this.keep_asks_open(cx)));
         if live {
             // (Another computer's through this computer's box, which keeps its last copy for while
             // that computer's away.)
@@ -873,7 +881,7 @@ impl ConversationView {
             .map(|outgoing| Item {
                 id: outgoing.id.clone(), words: outgoing.words.clone(),
                 files: outgoing.files.iter().filter_map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned())).collect(),
-                keyword: None, from: None, on: "sending".into(), delivery: "queue".into(), held: false, revision: 0, attached: Vec::new(),
+                keyword: None, from: None, on: "sending".into(), delivery: "queue".into(), held: false, revision: 0, attached: Vec::new(), delivery_line: None,
             })
             .collect()
     }
@@ -897,12 +905,12 @@ impl ConversationView {
         let mut drawn: Vec<(Entry, u64)> = mine.iter()
             .filter(|outgoing| !outgoing.arrived && !present.contains(outgoing.id.as_str()))
             .filter_map(|outgoing| match listed.get(outgoing.id.as_str()) {
-                Some(item) if self.for_next_step(item) => Some(Entry::outgoing(outgoing, running)),
+                Some(item) if self.for_next_step(item) => Some(Entry::outgoing(outgoing, running, item.delivery_line.clone())),
                 Some(_) => None,
                 // (Queued and on its way, its receipt still to come: in the queue, never here as if sent.)
                 None if outgoing.is_queued() && outgoing.failed.is_none() && outgoing.interruption().is_none() => None,
                 // (Its box said it took it, for the agent's next step: it says so at once.)
-                None => Some(Entry::outgoing(outgoing, running && outgoing.taken && outgoing.at_box == AtBox::Unseen && !outgoing.is_for_queue())),
+                None => Some(Entry::outgoing(outgoing, running && outgoing.taken && outgoing.at_box == AtBox::Unseen && !outgoing.is_for_queue(), None)),
             })
             .collect();
         // For its next step from elsewhere (another device, a Steer from the queue): here too.
@@ -917,7 +925,7 @@ impl ConversationView {
             })
             .map(|(item, files, pictures)| (Entry::Outgoing {
                 id: item.id.clone(), words: item.words.clone(), pasted: Vec::new(), files, pictures,
-                failed: None, interruption: None, waits: running, held: false, editing: false,
+                failed: None, interruption: None, waits: running, held: false, editing: false, delivery_line: item.delivery_line.clone(),
             }, if running { u64::MAX - 2 } else { u64::MAX })));
         // (The one the composer holds to change says so where it's drawn.)
         if let Some(editing) = self.composer.read(cx).editing_id() {
@@ -1259,6 +1267,7 @@ impl ConversationView {
                 let (rows, revisions) = entries::entries(conversation);
                 let (rows, revisions) = self.with_outgoing(rows, revisions, cx);
                 self.show(rows, revisions);
+                self.keep_asks_open(cx);
                 self.note_sent(cx);
                 self.find_pictures();
                 self.read_pictures(cx);
@@ -1273,21 +1282,33 @@ impl ConversationView {
                     }
                 });
             }
-            ConversationUpdate::Failed(error) => match error.refusal() {
-                // Its coding agents restarting: not an error. What's shown stays (and a line about
-                // them goes), as it's read again.
-                Some(refusal) if refusal.agents_restarting() => {
-                    if matches!(self.problem, Some(Problem::Failed(..))) {
-                        self.problem = None;
+            ConversationUpdate::Failed(error) => {
+                match error.refusal() {
+                    // Its coding agents restarting: not an error. What's shown stays (and a line
+                    // about them goes), as it's read again.
+                    Some(refusal) if refusal.agents_restarting() => {
+                        if matches!(self.problem, Some(Problem::Failed(..))) {
+                            self.problem = None;
+                            self.composer.update(cx, |composer, cx| composer.set_place_failed(None, cx));
+                        }
                     }
+                    // Else the box's words as they are, with what it offers to do about it.
+                    Some(refusal) => self.problem = Some(Problem::Failed(refusal.message.clone(), refusal.action.clone())),
+                    None => self.problem = Some(Problem::Failed(error.to_string(), None)),
                 }
-                // Else the box's words as they are, with what it offers to do about it.
-                Some(refusal) => self.problem = Some(Problem::Failed(refusal.message.clone(), refusal.action.clone())),
-                None => self.problem = Some(Problem::Failed(error.to_string(), None)),
-            },
+                // (Where it runs not found yet: the picker says why, not that it's being found.)
+                if let Some(Problem::Failed(words, _)) = &self.problem {
+                    let words = words.clone();
+                    self.composer.update(cx, |composer, cx| composer.set_place_failed(Some(words), cx));
+                }
+            }
             ConversationUpdate::Gone(refusal) => {
+                let words = refusal.message.clone();
                 self.problem = Some(Problem::Gone(refusal.message));
-                self.composer.update(cx, |composer, cx| composer.set_running(false, cx));
+                self.composer.update(cx, |composer, cx| {
+                    composer.set_running(false, cx);
+                    composer.set_place_failed(Some(words), cx);
+                });
             }
             ConversationUpdate::EarlierFailed(error) => {
                 self.earlier_failed = Some(error.to_string());
@@ -1817,6 +1838,29 @@ impl ConversationView {
         self.viewing.as_deref()
     }
 
+    /// A question of one of its sessions that still waits on it stays open, and collapses like the
+    /// rest once it's answered (its box no longer says that session asks, or it asked again).
+    fn keep_asks_open(&mut self, cx: &mut Context<Self>) {
+        let asking = self.bars.read(cx).asking_sessions();
+        let waiting = entries::waiting_asks(&self.entries, &asking);
+        if waiting == self.waiting_asks {
+            return;
+        }
+        let was = std::mem::replace(&mut self.waiting_asks, waiting);
+        for fold in was.difference(&self.waiting_asks) {
+            self.open.remove(fold);
+        }
+        for fold in self.waiting_asks.difference(&was) {
+            self.open.insert(fold.clone());
+        }
+        for fold in was.symmetric_difference(&self.waiting_asks) {
+            if let Some(ix) = self.entries.iter().position(|entry| entry.holds(fold)) {
+                self.list.changed(ix);
+            }
+        }
+        cx.notify();
+    }
+
     /// Opens or closes a thinking block or a tool step, or folds an output again.
     pub fn toggle(&mut self, fold: Fold, cx: &mut Context<Self>) {
         if !self.open.remove(&fold) {
@@ -2271,6 +2315,7 @@ impl Render for ConversationView {
                 let around = entries::Around {
                     open_session: Rc::new(move |session: &str, window: &mut Window, cx: &mut App| bars.update(cx, |bars, cx| bars.open(session, None, window, cx))),
                     open_group: Rc::new(move |group: &str, window: &mut Window, cx: &mut App| group_bars.update(cx, |bars, cx| bars.open_group(group, window, cx))),
+                    parties: true,
                     waiting: this.asks.read(cx).is_asking() && this.entries.iter().rposition(|entry| matches!(entry, Entry::Steps { .. })) == Some(ix),
                     now: this.now(),
                 };

@@ -458,6 +458,11 @@ sent to the box that lists `to`.
   host: the bots it names first, then each member once in order, the lead first. A bot's &name
   in its own turn gives the bot named one reply (a guest, one answer); a name in a reply opens
   nothing. Then the chat waits for you. The turn limit only guards against a runaway.
+- **Group cards.** A group's incoming card in a bot's conversation is an entry of
+  `metadata.kuvo.news` with `{group, title, said}`. `group` is the group's id, also when
+  that conversation is read from another computer. On older stored cards the box supplies it
+  when the resumed turn or its posted answer identifies the group; otherwise it is absent, never guessed
+  from a group name.
 - **Posted answers.** A bot is never told its own lines again: its conversation has them. Once
   the host posts a bot's answer it marks the rows the words came from (`metadata.kuvo.posted`,
   `{group, title}`) where the bot lives, by word (`posted`, once, to a home that knows it) for a
@@ -524,11 +529,29 @@ the affected repository-relative paths for confirmation. If the files are no lon
 its `data` contains the availability flags and warning (if any), plus `messageID` and `files` (file changes).
 A successful stage restores the available files, and the session's `revert.messageID`
 marks the inclusive conversation cutoff. The original rows remain saved for Redo.
-The next accepted prompt commits the cutoff and starts a native conversation from
-the surviving history. `DELETE kuvo/agents/api/session/<id>/revert` clears the stage
+The next accepted prompt commits the cutoff and resumes the native conversation at
+the cut when the agent supports it; otherwise it starts from the surviving transcript.
+`DELETE kuvo/agents/api/session/<id>/revert` clears the stage
 and restores the saved files if any were changed; it refuses if those Redo files
 are no longer kept. Send all three requests to the owning computer, using its
 ordinary authenticated connection (including through the relay).
+
+For computers advertising `agents.edit-resend`, each user entry returned by the
+conversation transcript has a boolean `canEdit`, recalculated on each read from
+the retained snapshots (also present in delivered user message events). The client sends
+`POST kuvo/agents/api/session/<id>/edit-resend` to the owning computer with
+`{messageID, id, text, files?}` (the original message ID and a new prompt ID,
+using the ordinary prompt's text and attachment format). The owner validates
+the snapshot, stops any running turn, restores the affected files, and cuts
+the original message and everything following it, including waiting messages.
+The accepted reply is `{data:{id}}`: the replacement is durably in the delivery
+line and resumes the native conversation at the cut when possible, otherwise starting
+from the retained transcript.
+No staged revert is shown. Before acceptance, an interrupted edit rolls back
+the cut and file restoration; an already-stopped turn remains stopped. After
+acceptance ordinary prompt delivery and agent failures follow the usual rules. Retry with the same replacement ID
+and payload after a lost response. An expired or missing snapshot is refused,
+not turned into a conversation-only cut.
 
 ### A conversation's asks
 
@@ -548,6 +571,12 @@ values (`reach`, `working`, `state`), never on the words. Every client groups to
 way: the steps between two blocks of agent words form one group, a group of two or more folds to a
 counted line, and a failed step still shows. A write that sends `was` gets `409` if the session
 changed since it was read.
+
+A successful `start_session` tool step carries optional `startedSession: {session, title, computer:
+{id, name}}`, naming the session it made and the computer it was started on (id is its computer
+key, or `here` on an unpaired computer). This is kept on the step, including remote starts and
+receipt replays. For completed steps without a saved identity the box supplies it when recoverable;
+the client never reads it from the reply wording.
 
 ### Session lists
 
@@ -754,6 +783,10 @@ previous one. A compatible engine stays running across the release switch.
   (`finished`, `report`, `message`) with `data.bell: "0"`, including older entries and copies from
   other computers. Clients must never list or count these in the bell, but still post system
   notifications as before. Other notices, including updates and usage warnings, remain bell news.
+- An `update` notice's data names its agent (`provider`, and `service`, its mark) and says `update: "available"` or
+  `"updated"`; `action: "update"` where a client may offer Update (`POST
+  kuvo/agents/api/kuvo/updates/<provider>`). The box marks one the agent did on its own with
+  `system: "0"`: the bell lists it, and clients never post it as a system notification.
 - `kuvo/notices` lists the last ten minutes, oldest first. A client shows each notice once, by
   `id`, and shows none of those on its first read. `telling: false` means that box sends no news
   until its bridge runs.
@@ -846,6 +879,9 @@ What a client must know that the routes don't say.
   box describes its own settings pages (`kuvo/settings`): its sections, rows by kind, and every word
   and icon by name. A client shows them under that computer, never one computer's under another's
   name. Changes are checked against the revision read, and go through the box's own routes.
+  A search is asked of each computer's box (`kuvo/settings?q=`), which finds on its own pages; a
+  client keeps no index of them. A box answering no `found` doesn't search: its sections' own words
+  are all a client finds it by.
 - **Your time zone.** One pick for all your computers, carried in the agents mail. A pick is counted
   past what the box had, and is at least its time in ms. The higher count wins, then the name that
   sorts later, so every box keeps the same one. Until you pick one, each box goes by its own clock.

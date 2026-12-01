@@ -291,6 +291,7 @@ impl Work {
                     text,
                     refused: failed,
                     delivery: None,
+                    started_session: None,
                 };
             }
         }
@@ -308,6 +309,7 @@ impl Work {
                 text: answer["text"].as_str().unwrap_or_default().to_owned(),
                 refused: answer["isError"] == true,
                 delivery: None,
+                started_session: None,
             },
             None => said(format!(
                 "The user hasn't answered yet: it stays asked on {}, and you'll hear when they answer. Carry on with what you can meanwhile.",
@@ -356,6 +358,7 @@ impl Work {
                 text,
                 refused: error,
                 delivery: None,
+                started_session: None,
             };
         }
         let mut reset =
@@ -384,6 +387,7 @@ impl Work {
                 text: answer["text"].as_str().unwrap_or_default().to_owned(),
                 refused: answer["isError"] == true,
                 delivery: None,
+                started_session: None,
             },
             None => said(format!(
                 "The user hasn't answered yet: it stays asked on {}, and you'll hear when they answer. Carry on with what you can meanwhile.",

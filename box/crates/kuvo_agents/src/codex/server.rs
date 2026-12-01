@@ -27,7 +27,7 @@ use crate::{
 
 use super::{
     account::{Account, Heard},
-    program::Program,
+    program::{Program, fingerprint},
 };
 
 use crate::process_users::{RELEASE_GRACE, Use, Users};
@@ -139,6 +139,8 @@ pub(super) enum Event {
         method: String,
         params: Value,
         sequence: u64,
+        /// Credential proof captured when the account heard a quota notification.
+        sign_in: Option<String>,
     },
     Request {
         server: Arc<Server>,
@@ -266,7 +268,29 @@ impl Shared {
             slot.stops
         };
         self.watch_idle();
-        let server = self.start(&compaction, identity, shutdowns, cancel).await?;
+        let mut identity = identity;
+        let mut retried = false;
+        let server = loop {
+            let server = self
+                .start(&compaction, identity.clone(), shutdowns, cancel)
+                .await?;
+            let current = self.program.identity().await;
+            if current == identity {
+                break server;
+            }
+            // No conversation has this server yet. Its launch overlapped a
+            // credential change, so don't admit it under either identity.
+            server.rpc.stop().await;
+            server.rpc.ended(ENDS).await;
+            if cancel.is_cancelled() || *self.shutdowns.borrow() != shutdowns {
+                return Err(stopped());
+            }
+            if retried {
+                return Err(io::Error::other("Codex's sign-in changed while starting."));
+            }
+            retried = true;
+            identity = current;
+        };
         let mut slot = self.slot.lock().await;
         if slot.stops != stops || *self.shutdowns.borrow() != shutdowns {
             server.rpc.stop().await;
@@ -310,10 +334,16 @@ impl Shared {
     ) -> io::Result<Arc<Server>> {
         let mut halted = self.shutdowns.subscribe();
         let program = self.program.clone();
-        let (launch, _staged) = {
+        let (mut launch, _staged) = {
             let compaction = compaction.to_owned();
             tokio::task::spawn_blocking(move || program.launch(&compaction)).await??
         };
+        // Keep the evidence with the holder, not the resident. A later resident
+        // must never assume the running process re-read auth.json during handover.
+        launch.meta.insert(
+            "signInIdentity".into(),
+            json!(identity.as_deref().map(fingerprint)),
+        );
         let controller = Directory::for_home(&self.program.home)
             .start_cancellable(&self.program.holder_binary, launch, async {
                 tokio::select! {
@@ -396,7 +426,9 @@ impl Shared {
             .and_then(Value::as_str)
             .unwrap_or("400000")
             .to_owned();
-        let identity = self.program.identity().await;
+        let identity = self.program.identity().await.filter(|identity| {
+            meta["signInIdentity"].as_str() == Some(fingerprint(identity).as_str())
+        });
         let turns = meta
             .get("turns")
             .and_then(Value::as_object)
@@ -530,6 +562,7 @@ impl Shared {
                                 method,
                                 params,
                                 sequence,
+                                sign_in: None,
                             });
                         }
                         return;
@@ -569,7 +602,11 @@ impl Shared {
                     }
                 }
                 // For whoever's at work: each conversation with a turn under way hears it.
-                let everyone = matches!(heard, Heard::Everyone)
+                let sign_in = match heard {
+                    Heard::Everyone(mark) => Some(mark),
+                    _ => None,
+                };
+                let everyone = sign_in.is_some()
                     || thread.is_none()
                         && matches!(
                             method.as_str(),
@@ -589,6 +626,7 @@ impl Shared {
                             method: method.clone(),
                             params: params.clone(),
                             sequence,
+                            sign_in: sign_in.clone(),
                         });
                     }
                 }
@@ -852,6 +890,29 @@ impl Shared {
         let identity = self.program.identity().await;
         self.retire_active(|server| *lock(&server.signed_in_as) != identity)
             .await;
+    }
+
+    /// A maker response proved this reader did not have its recorded sign-in.
+    /// Only retire that instance; another caller may already have replaced it.
+    pub async fn retire_reader(&self, server: &Server, expected: &str) {
+        let _starting = self.starting.lock().await;
+        {
+            let mut identity = lock(&server.signed_in_as);
+            if identity.as_deref() != Some(expected) {
+                return;
+            }
+            // It might finish an existing turn after retirement. Its old
+            // notifications must no longer pass the sign-in proof there.
+            *identity = None;
+        }
+        server
+            .rpc
+            .note(Metadata::from_iter([(
+                "signInIdentity".into(),
+                Value::Null,
+            )]))
+            .await;
+        self.retire_active(|active| active.id == server.id).await;
     }
 
     /// A program update needs a new app-server even with the same sign-in.

@@ -102,7 +102,13 @@ impl Home {
         let shown = if boxes.nearest().is_some() { NEAREST.to_owned() } else { boxes.rows().iter().find(|row| row.usable()).map(|row| row.key().to_owned()).unwrap_or_default() };
         // (Only the app touches the Dock and makes sounds; tests and shots keep to the window.)
         let effects = if live { Effects::system() } else { Effects::none() };
-        let notifier = cx.new(|cx| Notifier::new(effects, cx));
+        let notifier = cx.new(|cx| {
+            let mut notifier = Notifier::new(effects, cx);
+            // (An update started from the bell runs on the computer whose notice it is.)
+            let reach = boxes.clone();
+            notifier.reach_with(move |key| if key == NEAREST { reach.nearest() } else { reach.client(key) });
+            notifier
+        });
         // (Every window's bell lists what it shows in Kuvo.)
         cx.set_global(crate::notifications::Shared(notifier.clone()));
         let opens = cx.subscribe_in(&notifier, window, |this: &mut Home, _, open: &Open, window, cx| this.open_notice(open, window, cx));
