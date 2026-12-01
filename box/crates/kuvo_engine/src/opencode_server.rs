@@ -102,7 +102,10 @@ impl Engine {
                     (false, _) => false,
                 });
                 catalogs.event(&kind, &data);
-                if crate::model_refresh::work_ended(&kind) {
+                // A replacement server can leave a deferred refresh from the
+                // previous one. Check its identity as soon as this server is
+                // heard, not only after an unrelated turn finishes.
+                if kind == "server.connected" || crate::model_refresh::work_ended(&kind) {
                     let _ = refresh.try_send(());
                 }
             }
