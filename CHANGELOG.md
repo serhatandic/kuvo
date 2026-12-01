@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Usage accounts have separate circles when there are just two, and their tabs use account names instead of computer names.
+- Usage that hasn't been read for over half an hour is drawn in grey, in its circle and its card, instead of looking current in green.
 - A question a session asks, and the end of its turn, reach its bot also when Kuvo was too busy to follow every step as it happened, and the end of a long turn of a session the bot stopped and set going again is no longer lost.
 - A message to a bot or session on one of your computers goes at once while another of your computers is asleep or slow: it no longer waits behind a message for that one. Taking back or editing a message just as it goes to another computer now does what it says: before, the message could still reach the agent as first written. While that computer may already have it, Kuvo says it's waiting for that computer to answer.
 - An agent's finished thinking shows as Thought and stops spinning, and finished steps stop spinning, in earlier conversations too: they kept spinning long after the turn ended.
