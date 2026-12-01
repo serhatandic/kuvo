@@ -553,7 +553,7 @@ async function twoComputers(t, host, remote) {
   const remoteRun=there.start(),remoteRecord=await remoteRun.ready();
   const log=()=>hostRun.log()+"\n"+remoteRun.log();
   await until(async()=>(await ask("GET","kuvo/groups/joinable")).json?.bots?.some(bot=>bot.id==="bot_ben"),()=>"The remote bot was never joinable. "+log(),90000,500);
-  return {here,there,ask,remoteRecord,log};
+  return {here,there,ask,hostRecord,remoteRecord,log};
 }
 
 async function seedBot(here,id,name,{model,messages,thread}={}){
@@ -720,4 +720,80 @@ test("a bot's group answer given while Kuvo was stopped is posted as it starts, 
   assert.deepEqual(chat.messages.map(message=>[message.author??null,message.text]),[[null,"What now?"],["bot_ada","We ship on Friday."]]);
   assert.equal(readJSON(path.join(here.home,"groups",group,"group.json")).turning,undefined);
   assert.equal(here.agents.prompts().length,0,"The answer was followed, not asked again.");
+});
+
+// #5289: one message from you opens one round. The lead answers and each other bot adds once; a bot
+// named with & gets one reply, and a name inside that reply opens nothing. Then the chat waits for you.
+test("after one message, two bots on two computers that name each other answer lead + 1 + 1 times, then wait",{timeout:180000,skip:ownOnly},async t=>{
+  const {ask,log}=await twoComputers(t,async here=>{
+    await seedBot(here,"bot_ada","Ada");
+    here.agents.script("For the app, not the chat",says("NONE"));
+    here.agents.script('[Group chat "Team"',says("&Ben, can you check the firewall?"));
+  },async there=>{
+    await seedBot(there,"bot_ben","Ben");
+    there.agents.script('[Group chat "Team"',says("&Ada, the firewall is fine. Can you check DNS?"));
+  });
+  const made=await ask("POST","kuvo/groups",{name:"Team",members:["bot_ada","bot_ben"]});assert.equal(made.status,201,made.text);
+  const group=made.json.group.id,route=`kuvo/groups/${group}`;
+  const round=async(text,count)=>{
+    assert.equal((await ask("POST",route,{text})).status,200);
+    return until(async()=>{
+      const chat=(await ask("GET",route)).json;
+      return chat?.discussing===false&&chat.messages.length>=count&&chat;
+    },()=>"The round never ended. "+log(),90000,300);
+  };
+  const first=await round("Is the server ready?",4);
+  assert.deepEqual(first.messages.map(message=>message.author??null),[null,"bot_ada","bot_ben","bot_ada"],JSON.stringify(first.messages));
+  assert.equal(first.paused,false,"The round ended on its own, not at the guard.");
+  // Writing again opens the next round, with the same bound.
+  const second=await round("And the backups?",8);
+  assert.deepEqual(second.messages.map(message=>message.author??null),[null,"bot_ada","bot_ben","bot_ada",null,"bot_ada","bot_ben","bot_ada"],JSON.stringify(second.messages));
+  assert.equal(second.paused,false);
+  assert.equal((await ask("DELETE",route)).status,200);
+});
+
+// #5290: in a bot's own conversation a group turn reads once: the card of what others said (never its
+// own words again), and its answer marked as posted to the group, on the computer the bot lives on.
+test("a bot's posted group answer is marked in its own conversation, and its next card leaves out its own words",{timeout:180000,skip:ownOnly},async t=>{
+  const {there,here,ask,remoteRecord,hostRecord,log}=await twoComputers(t,async here=>{
+    await seedBot(here,"bot_ada","Ada");
+    here.agents.script("For the app, not the chat",says("NONE"));
+    here.agents.script("Who's here",says("PASS"));
+    here.agents.script("Status",says("Ada agrees: the backups ran."));
+  },async there=>{
+    await seedBot(there,"bot_ben","Ben");
+    there.agents.script("For the app, not the chat",says("NONE"));
+    there.agents.script("Who's here",says("Ben here."));
+    there.agents.script("Status",says("All good."));
+  });
+  const made=await ask("POST","kuvo/groups",{name:"Team",members:["bot_ben","bot_ada"]});assert.equal(made.status,201,made.text);
+  const group=made.json.group.id,route=`kuvo/groups/${group}`;
+  for (const [text,count] of [["Who's here?",2],["Status?",5]]) {
+    assert.equal((await ask("POST",route,{text})).status,200);
+    await until(async()=>{
+      const chat=(await ask("GET",route)).json;
+      return chat?.discussing===false&&chat.messages.length>=count;
+    },()=>"The round never ended. "+log(),90000,300);
+  }
+  const posted={group,title:"Team"};
+  const said=(rows,text)=>rows.find(row=>row.type==="assistant"&&row.content?.some(block=>block.type==="text"&&block.text===text));
+  // Ben, on the other computer: both answers marked, the app's split not.
+  const ben=await until(async()=>{
+    const rows=await there.agents.rows(remoteRecord,"ses_ben");
+    return said(rows,"All good.")?.metadata?.kuvo?.posted&&rows;
+  },()=>"Ben's answer was never marked. "+log(),30000,300);
+  assert.deepEqual(said(ben,"Ben here.").metadata?.kuvo?.posted,posted,JSON.stringify(ben));
+  assert.deepEqual(said(ben,"All good.").metadata.kuvo.posted,posted);
+  assert.ok(ben.filter(row=>row.type==="assistant"&&row.content?.some(block=>block.text==="NONE")).every(row=>!row.metadata?.kuvo?.posted),JSON.stringify(ben));
+  const card=ben.find(row=>row.type==="user"&&row.metadata?.kuvo?.news?.[0]?.title==="Team"&&row.text.includes("Status?")&&!row.text.includes("For the app"));
+  assert.equal(card?.metadata.kuvo.news[0].said,"User: Status?",JSON.stringify(ben));
+  assert.ok(!card.text.includes("Ben here."),"Ben isn't told its own answer again.");
+  // Ada, on the group's own computer: her answer marked, her PASS not.
+  const ada=await until(async()=>{
+    const rows=await here.agents.rows(hostRecord,"ses_ada");
+    return said(rows,"Ada agrees: the backups ran.")?.metadata?.kuvo?.posted&&rows;
+  },()=>"Ada's answer was never marked. "+log(),30000,300);
+  assert.deepEqual(said(ada,"Ada agrees: the backups ran.").metadata.kuvo.posted,posted);
+  assert.equal(said(ada,"PASS").metadata?.kuvo?.posted,undefined);
+  assert.equal((await ask("DELETE",route)).status,200);
 });

@@ -176,7 +176,7 @@ impl PeerReads {
     }
 
     fn detail(&self, item: &Item, all: &[Item]) -> Result<Value, super::store::Error> {
-        let sessions = Sessions::read(self.sessions.latest_record());
+        let sessions = Sessions::read(&self.sessions);
         let far = told::items_elsewhere(
             &self.store,
             all,

@@ -242,7 +242,12 @@ test("a recent interrupted snapshot can be undone, but an old one leaves later e
       await claude.rows(item.id);
       await until(()=>{try{const note=JSON.parse(fs.readFileSync(item.file,"utf8")).snapshots[item.input];return item.old?note.failed===true:Array.isArray(note.files)}catch{return false}},()=>{let note,header;try{note=JSON.parse(fs.readFileSync(item.file,"utf8")).snapshots?.[item.input];header=JSON.parse(fs.readFileSync(path.join(item.record,"session.json"),"utf8"));}catch{}return ["The interrupted snapshot wasn't settled: "+item.id,JSON.stringify({old:item.old,input:item.input,note,time:header?.time,outcome:header?.outcome}),claude.log()].join("\n");},20000);
       const undo=await request(claude.listener,"POST",claude.route(item.id)+"/revert/stage",{messageID:item.first},headers,45000);
-      assert.equal(undo.status,item.old?400:200,undo.text);
+      assert.equal(undo.status,item.old && boxBinary().typescript ? 400 : 200,undo.text);
+      if (item.old && !boxBinary().typescript) {
+        assert.equal(undo.json.data.canRestoreFiles, false);
+        assert.equal(undo.json.data.canRestoreConversation, true);
+        assert.match(undo.json.data.warning, /your files stay as they are now/);
+      }
       assert.equal(fs.readFileSync(path.join(item.folder,"a.txt"),"utf8"),item.old?"my later edit\n":"before\n");
       if(process.platform!=="win32")assert.equal(fs.existsSync(path.join(item.folder,":(new)")),item.old);
     }
@@ -511,3 +516,77 @@ test("Undo and Redo restore one Custom Auto turn across two native makers as a s
   assert.equal(fs.readFileSync(a,"utf8"),"first after\n");assert.equal(fs.readFileSync(b,"utf8"),"second after\n");
  }finally{await codex.close();}
 });
+
+for (const scenario of ["expired", "missing", "redo"]) {
+  const missing = scenario !== "expired";
+  test(scenario === "redo" ? "Redo refuses to claim files were restored when its store has gone" :
+    `Undo warns before confirming when ${missing ? "the store is missing" : "the message is older than seven days"}`, {
+    skip: skip || boxBinary().typescript, timeout: 120000,
+  }, async () => {
+    const claude = await scriptedClaude();
+    gitOnFixture(claude);
+    const id = "ses_expiredUndo", folder = path.join(claude.home, "project");
+    const file = path.join(folder, "a.txt");
+    const warning = "Files from before this message are no longer kept (Undo keeps 7 days). You can still take the conversation back to here; your files stay as they are now.";
+    const ask = (method, route, body) => request(claude.listener, method, claude.route(id) + route, body, headers, 45000);
+    try {
+      fs.mkdirSync(folder, { recursive: true });
+      execFileSync("git", ["-C", folder, "init", "-q"], { env: claude.env });
+      fs.writeFileSync(file, "before\n");
+      claude.seed(id, { directory: folder, model: "default" });
+      claude.script("Change files", [...streams("$UUID", [{ type: "text", text: "Working." }]), { until: "changed" }, result(["$UUID"])]);
+      await claude.start();
+      await claude.prompt(id, "Change files");
+      await until(async () => texts(await claude.rows(id)).includes("Working."), () => claude.log());
+      fs.writeFileSync(file, "after\n");
+      claude.go("changed");
+      const rows = await claude.idles(id);
+      const messageID = rows.find(row => row.type === "user").id;
+      const saved = path.join(claude.home, "agents", "sessions", id, "agent.json");
+      await until(() => { try { return Array.isArray(JSON.parse(fs.readFileSync(saved, "utf8")).snapshots[messageID].files); } catch { return false; } }, "Snapshot did not finish.");
+      const available = await ask("GET", "/revert/status/" + messageID);
+      assert.equal(available.status, 200, available.text);
+      assert.deepEqual(available.json.data, { canRestoreFiles: true, canRestoreConversation: true, paths: ["a.txt"] });
+      if (scenario === "redo") {
+        const undone = await ask("POST", "/revert/stage", { messageID });
+        assert.equal(undone.status, 200, undone.text);
+        assert.equal(fs.readFileSync(file, "utf8"), "before\n");
+        fs.rmSync(path.join(claude.home, "agents", "snapshots"), { recursive: true });
+        const redo = await ask("DELETE", "/revert");
+        assert.equal(redo.status, 400, redo.text);
+        assert.match(redo.text, /Redo cannot put them back/);
+        assert.equal((await claude.session(id)).revert.messageID, messageID);
+        assert.equal(fs.readFileSync(file, "utf8"), "before\n");
+        return;
+      }
+      if (missing) {
+        fs.rmSync(path.join(claude.home, "agents", "snapshots"), { recursive: true });
+      } else {
+        const agent = JSON.parse(fs.readFileSync(saved, "utf8"));
+        agent.snapshots[messageID].at = Date.now() - 8 * 86400000;
+        fs.writeFileSync(saved, JSON.stringify(agent));
+      }
+      const status = await ask("GET", "/revert/status/" + messageID);
+      assert.equal(status.status, 200, status.text);
+      assert.deepEqual(status.json.data, { canRestoreFiles: false, canRestoreConversation: true, warning });
+      const undo = await ask("POST", "/revert/stage", { messageID });
+      assert.equal(undo.status, 200, undo.text);
+      assert.deepEqual(undo.json.data, { messageID, files: [], canRestoreFiles: false, canRestoreConversation: true, warning });
+      assert.equal((await claude.session(id)).revert.messageID, messageID);
+      assert.equal(fs.readFileSync(file, "utf8"), "after\n");
+      assert.equal((await ask("DELETE", "/revert")).status, 200);
+      assert.equal(fs.readFileSync(file, "utf8"), "after\n");
+      assert.equal((await ask("POST", "/revert/stage", { messageID })).status, 200);
+      claude.script("Continue here", [...streams("$UUID", [{ type: "text", text: "Continued." }]), result(["$UUID"])]);
+      await claude.prompt(id, "Continue here");
+      const continued = await until(async () => {
+        const rows = await claude.rows(id);
+        return rows.at(-1)?.type === "idle" && texts(rows).includes("Continued.") && rows;
+      }, "Conversation did not continue.");
+      assert.deepEqual(continued.filter(row => row.type === "user").map(row => row.text), ["Continue here"]);
+      assert.equal(fs.readFileSync(file, "utf8"), "after\n");
+    } catch (error) {
+      throw new Error([error.message, claude.log(), JSON.stringify(claude.heard().slice(-8))].join("\n"), { cause: error });
+    } finally { await claude.close(); }
+  });
+}

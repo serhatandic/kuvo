@@ -65,6 +65,13 @@ export const pathIn = (value, dotted) => dotted.split(".").reduce((inner, key) =
 // ---- What each route answers (protocol/vectors/routes/shapes/answers.json): every answer, whole ----
 
 const shapes = JSON.parse(fs.readFileSync(new URL("../vectors/routes/shapes/answers.json", import.meta.url)));
+// Rust-only capabilities are declared separately while the reference box is frozen.
+export const rustOnlyFeatures = fs.readFileSync(new URL("../../box/crates/kuvo_protocol/FEATURES", import.meta.url), "utf8").trim().split(/\r?\n/).filter(Boolean);
+const infoShape = shapes.routes.find(route => route.route === "GET kuvo/info");
+for (const variant of infoShape.answers[200].oneOf) {
+  variant.object.features.list.oneOf.push(...rustOnlyFeatures.map(literal => ({ literal })));
+}
+
 const show = value => (value === undefined ? "missing" : JSON.stringify(value)?.slice(0, 200));
 const isPlain = value => value !== null && typeof value === "object" && !Array.isArray(value);
 // Why `value` isn't of `shape`, at its first difference, or null when it is.

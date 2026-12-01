@@ -212,6 +212,22 @@ lines including the routes/settings/seat mail (1.29×, above the 1.2× aim).
 About 800 net additional shared-integration lines include the group move
 driver and common refactors, which are outside that direct comparison.
 
+## Rounds and posted answers (#5289, #5290)
+
+Deliberate differences from the frozen TypeScript box, which keeps passing the floor by mention
+and round robin until two passes or the turn limit:
+
+- One message from you opens one round (`groups::discussion`): those it names first, then each
+  member once, lead first; a member's &name gives one reply, a name in a reply opens nothing. A
+  round you open ends with its last word (no wrap-up); meetings and Keep Going still wrap up.
+  `groups-rules.json`'s `nextSpeaker` vectors describe the old order and are no longer replayed;
+  `discussion::tests` and `runner::tests::one_message_opens_one_round_even_when_bots_name_each_other`
+  cover the new one, and the two-box binary case
+  `after one message, two bots on two computers that name each other…` proves it across boxes.
+- A bot is never told its own group lines again; the answer the host posts is marked where the bot
+  lives (`metadata.kuvo.posted`): `runner::tests::a_bot_is_not_told_its_own_words_again_and_its_posted_answer_is_marked`
+  and the two-box binary case `a bot's posted group answer is marked in its own conversation…`.
+
 ## Deliberate gaps
 
 - Moving a group while a remote bot's agreed work is mid-flight is not proven.
