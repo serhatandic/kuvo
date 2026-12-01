@@ -43,6 +43,9 @@ pub(super) mod side_questions;
 pub(super) mod tools;
 pub(super) mod turns;
 
+#[cfg(test)]
+mod move_tests;
+
 /// What a resident making way leaves for the next about the coding agents'
 /// turns that go on.
 pub(super) fn handover_file(home: &std::path::Path) -> std::path::PathBuf {
@@ -129,7 +132,7 @@ pub(super) async fn factories(
     ])
 }
 
-/// OpenCode's one server on this computer, where it's set up: the pinned program, the same
+/// OpenCode's one server on this computer, where it's set up: its program, the same
 /// settings and data as before, run with `env`, and Kuvo Code's tools from `relay`.
 pub(crate) fn opencode_server(
     home: &std::path::Path,
@@ -155,6 +158,7 @@ impl OpenCodePort {
         kuvo_engine::ServerUse {
             pid: used.record.pid,
             port: used.record.port,
+            version: used.record.version.clone(),
             requests: Arc::new(move |method, path| caller.request(method, path)),
             held: Box::new(used),
         }

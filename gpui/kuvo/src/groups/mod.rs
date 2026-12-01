@@ -201,7 +201,7 @@ impl GroupsView {
     }
 
     /// Whether `id` is known to be gone: the box's list was read, and doesn't have it.
-    fn gone(&self, id: &str) -> bool {
+    pub fn gone(&self, id: &str) -> bool {
         self.listed && self.group(id).is_none()
     }
 

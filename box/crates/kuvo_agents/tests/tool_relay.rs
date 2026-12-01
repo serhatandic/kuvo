@@ -151,8 +151,24 @@ fn said(answer: &Value) -> &str {
 async fn an_agent_that_outlived_its_resident_reaches_its_tools_at_the_same_address_and_key() {
     let scratch = tempfile::tempdir().unwrap();
     let record = scratch.path().join("run/agents/relay.json");
+    // Reserve an available, non-ephemeral loopback port for this fixture.
+    // Port zero can be reallocated to any concurrent test's outbound socket
+    // during the intentional gap where neither resident is listening.
+    let start = std::process::id() % 10_000;
+    let (port, reservation) = (0..10_000)
+        .map(|offset| (20_000 + (start + offset) % 10_000) as u16)
+        .find_map(|port| {
+            std::net::TcpListener::bind(("127.0.0.1", port))
+                .ok()
+                .map(|listener| (port, listener))
+        })
+        .expect("a loopback port for the restart fixture");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, json!({"port":port}).to_string()).unwrap();
+    drop(reservation);
     let first = ToolRelay::new(Some(record.clone()), program("said", None)).unwrap();
     let one = first.relayed_tools("ses_one", 1).await.unwrap().unwrap();
+    assert_eq!(one.url, format!("http://127.0.0.1:{port}/mcp"));
     let two = first.relayed_tools("ses_two", 1).await.unwrap().unwrap();
     first.shutdown().await;
     drop(first);

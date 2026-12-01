@@ -147,72 +147,99 @@ impl Work {
                         json!({ "message": message }),
                     ));
                 }
-                // (One that only reads is done again as it's asked.)
-                let reads = matches!(
-                    name,
-                    "list_agents"
-                        | "read_conversation"
-                        | "list_sessions"
-                        | "list_models"
-                        | "list_projects"
-                        | "plan_limits"
-                        | "list_wake_ups"
-                        | "show_in_panel"
-                        | "show_file"
-                        | "show_widget"
-                        | "mark_final"
-                );
-                let operation = receipts::Operation::of(
-                    &work.home.join("run"),
-                    &call.request.headers,
-                    &given,
-                    name,
-                )?
-                .filter(|_| !reads);
-                if let Some(answer) = operation
-                    .as_ref()
-                    .map(receipts::Operation::claim)
-                    .transpose()?
-                    .flatten()
-                {
-                    return Ok(RouteReply::json::<200>(
+                let checkout_start = name == "start_session" && given["arguments"]["worktree"] == true;
+                let headers = call.request.headers;
+                let execute = async move {
+                    let name = given["name"].as_str().unwrap_or_default();
+                    // (One that only reads is done again as it's asked.)
+                    let reads = matches!(
+                        name,
+                        "list_agents"
+                            | "read_conversation"
+                            | "list_sessions"
+                            | "list_models"
+                            | "list_projects"
+                            | "plan_limits"
+                            | "list_wake_ups"
+                            | "show_in_panel"
+                            | "show_file"
+                            | "show_widget"
+                            | "mark_final"
+                    );
+                    let operation = receipts::Operation::of(
+                        &work.home.join("run"),
+                        &headers,
+                        &given,
+                        name,
+                    )?
+                    .filter(|_| !reads);
+                    let _turn = if checkout_start {
+                        match &operation {
+                            Some(operation) => Some(operation.hold_checkout().await.map_err(|error| {
+                                Refusal::json(StatusCode::SERVICE_UNAVAILABLE,
+                                    json!({ "retryToolCall": true, "message": error.to_string() }))
+                            })?),
+                            None => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(answer) = operation
+                        .as_ref()
+                        .map(receipts::Operation::claim)
+                        .transpose()?
+                        .flatten()
+                    {
+                        return Ok(RouteReply::json::<200>(
+                            serde_json::from_value(answer).map_err(|_| {
+                                Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't say it.")
+                            })?,
+                        ));
+                    }
+                    let args = given["arguments"].as_object().cloned().unwrap_or_default();
+                    let session = given["session"].as_str().filter(|id| session_id(id));
+                    let answer = match work
+                        .agent_tool(
+                            name,
+                            &args,
+                            session,
+                            operation.as_ref(),
+                            given["inView"].as_bool(),
+                        )
+                        .await
+                    {
+                        Ok(answer) => {
+                            let mut value = json!({ "text": answer.text, "isError": answer.refused });
+                            if let Some(delivery) = answer.delivery {
+                                value["delivery"] = json!(delivery);
+                            }
+                            value
+                        }
+                        Err(message) => {
+                            let again = json!({ "retryToolCall": true, "message": message });
+                            return Err(Refusal::json(StatusCode::SERVICE_UNAVAILABLE, again));
+                        }
+                    };
+                    if let Some(operation) = &operation {
+                        operation.finish(&answer);
+                    }
+                    Ok(RouteReply::json::<200>(
                         serde_json::from_value(answer).map_err(|_| {
                             Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't say it.")
                         })?,
-                    ));
-                }
-                let args = given["arguments"].as_object().cloned().unwrap_or_default();
-                let session = given["session"].as_str().filter(|id| session_id(id));
-                let answer = match work
-                    .agent_tool(
-                        name,
-                        &args,
-                        session,
-                        operation.as_ref(),
-                        given["inView"].as_bool(),
-                    )
-                    .await
-                {
-                    Ok(answer) => {
-                        let mut value = json!({ "text": answer.text, "isError": answer.refused });
-                        if let Some(delivery) = answer.delivery {
-                            value["delivery"] = json!(delivery);
-                        }
-                        value
-                    }
-                    Err(message) => {
-                        let again = json!({ "retryToolCall": true, "message": message });
-                        return Err(Refusal::json(StatusCode::SERVICE_UNAVAILABLE, again));
-                    }
+                    ))
                 };
-                if let Some(operation) = &operation {
-                    operation.finish(&answer);
+                // The checkout and its conversation are one operation, even if the tool caller
+                // goes away while Git is making it. Keep its receipt in the same task, so a
+                // repeated call cannot take a second checkout before the first finishes.
+                if checkout_start {
+                    tokio::spawn(execute).await.map_err(|error| {
+                        Refusal::json(StatusCode::SERVICE_UNAVAILABLE,
+                            json!({ "retryToolCall": true, "message": error.to_string() }))
+                    })?
+                } else {
+                    execute.await
                 }
-                Ok(RouteReply::json::<200>(
-                    serde_json::from_value(answer).map_err(|_| {
-                        Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't say it.")
-                    })?,
-                ))
             }
         });
     }

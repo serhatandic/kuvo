@@ -183,8 +183,7 @@ release() {
     done
     check "$programs" "$commit" || die "nothing staged: a program isn't what the release needs."
 
-    engine=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' box/src/shared/engine-pin.json)
-    selftest() { [ "$("$@" selftest --engine "$engine")" = ok ] || die "$1 failed its self-test: nothing staged."; }
+    selftest() { [ "$("$@" selftest)" = ok ] || die "$1 failed its self-test: nothing staged."; }
     selftest "$programs/rust-program-aarch64-apple-darwin/kuvo-box"
     say "aarch64-apple-darwin: self-test ok."
     if arch -x86_64 /usr/bin/true 2>/dev/null; then

@@ -2,6 +2,8 @@
 
 Current on 22 November 2026. Paths are under `box/src/link/`
 unless otherwise stated. The remaining work from the November simplicity check is listed below.
+The Rust box treats OpenCode as an independently installed and updated coding agent; references
+to the engine in the TypeScript update path are historical compatibility only.
 
 Every computer runs the same **box**: the engine, the coding agents, their conversations, bots and
 wake-ups. Each box works on its own, with no client connected. One of them is the **main
@@ -29,6 +31,9 @@ bar) show what a box says and ask it to change things. Computers reach each othe
 
 ## Features on top
 
+- **Undo:** each coding-agent message keeps its project files for seven days on the computer
+  it runs on. The same computer stages the conversation cutoff and restores the files; see
+  [a week's Undo history](undo-snapshots.md).
 - **Bots:** a bot lives on one computer, its home, and moves the way a conversation does (`bots/`).
 - **Wake-ups:** each box fires its own sessions' and bots' wake-ups, with no client connected (`box/src/keeper/kuvo-wake`).
 - **Work Queue:** each item belongs to its queue's owner. Numbers come in blocks from the main, and the relay lease keeps the highest one given out (`work-queue/`, `work-queue/numbers.ts`).

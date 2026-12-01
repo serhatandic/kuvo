@@ -470,6 +470,55 @@ async fn connecting_client(url: &str, key: u8, peers: Vec<Host>) -> Relay {
     relay
 }
 
+/// The peer-list publisher with a saved session projection. Synthetic running
+/// and asking facts belong to this boundary, not to an agent's transcript:
+/// a full resident would rightly replace them with its actual agent state.
+async fn start_peer_projection(home: &Path, url: &str) -> ResidentPeers {
+    use kuvo_peers::directory::{Member, Roster};
+    let peer = host(1);
+    let relay = Relay::start(Config {
+        url: url.into(),
+        grants: HashMap::new(),
+        key: [2; 32],
+        secret: [52; 32],
+        peers: vec![peer.clone()],
+        legacy_enrollers: vec![],
+        hello: BoxHello {
+            v: 1,
+            name: "Computer 2".into(),
+            app: "test".into(),
+            kind: ComputerKind::Machine,
+            engine: None,
+        },
+    });
+    let resident = ResidentPeers::start(
+        home,
+        Roster {
+            here: Some(public(2)),
+            main: Some(public(1)),
+            name: "Computer 2".into(),
+            members: vec![Member {
+                key: peer.key,
+                address: Some(peer.address),
+                name: "Computer 1".into(),
+                kind: ComputerKind::Machine,
+            }],
+        },
+        Some(relay),
+        None,
+        true,
+        Arc::new(system_clock),
+    )
+    .await
+    .unwrap();
+    // Modern peers wait for an authoritative bot projection before publishing
+    // their session list; this fixture has no bots, rather than unread bots.
+    let mut local = kuvo_peers::lists::Local::load(&home.join("run"));
+    local.bots = Some(Default::default());
+    resident.local(local).await;
+    resident
+}
+
 async fn open_desktop(relay: &mut Relay, target: Host, pairing: String) -> Option<session::Id> {
     let id = relay
         .sender
@@ -754,11 +803,11 @@ async fn another_computers_session_is_in_the_first_state_after_restart_and_stays
                 SESSION:{"seq":1,"facts":{
                     "kind":"chat","directory":"/scratch","title":"Peer's session",
                     "created":10,"updated":20,"asked":30,"running":true,
-                },"place":"engine"},
+                },"place":"bridge"},
                 ACTIVE:{"seq":1,"facts":{
                     "kind":"chat","directory":"/scratch","title":"Active session",
                     "created":10,"updated":21,"running":true,
-                },"place":"engine"}
+                },"place":"bridge"}
             },"projects":{},"needsYou":[{"session":SESSION,"asks":{"kind":"question","summary":"asks for a choice"}}]
         }));
         let (mut a_process, a_record) = start(&a).await;
@@ -778,8 +827,9 @@ async fn another_computers_session_is_in_the_first_state_after_restart_and_stays
             assert_eq!(state["pendingComputers"], pending, "{route}");
             assert_eq!(state[field], json!([]), "{route}");
         }
-        let _relay = run_relay(listener);
-        let (mut b_process, _) = start(&b).await;
+        let destinations = Destinations::default();
+        let _relay = run_relay_with(listener, destinations.clone());
+        let b_process = start_peer_projection(&b, &url).await;
         loop {
             let state = next_line(&mut states).await;
             if state["sessions"][SESSION]["computer"]["id"] == key {
@@ -794,7 +844,9 @@ async fn another_computers_session_is_in_the_first_state_after_restart_and_stays
         assert_eq!(copy["sessions"].as_array().unwrap().len(), 2);
 
         a_process.kill().await.unwrap();
-        b_process.kill().await.unwrap();
+        let endpoint = destinations.lock().await[&host(2).address].clone();
+        drop(b_process);
+        endpoint.closed().await;
         // Re-open the real kept copy with both computers silent. Age only the recorded times, so
         // the away scenario is deterministic and does not wait a minute on the wall clock.
         let old = kuvo_peers::setup_lists::system_clock() - 190_000;
@@ -827,7 +879,7 @@ async fn another_computers_session_is_in_the_first_state_after_restart_and_stays
         assert_eq!(status, 200);
         assert_eq!(computers["computers"][1]["reach"], "away");
         assert_eq!(computers["computers"][1]["working"], 0);
-        let (_returned, _) = start(&b).await;
+        let _returned = start_peer_projection(&b, &url).await;
         loop {
             let state = next_line(&mut states).await;
             if state["sessions"][SESSION]["on"]["away"] == false {
@@ -1672,7 +1724,9 @@ async fn kept_activity_and_notices_keep_their_origin_and_dock_deduplicates_a_bot
         }]));
         assert_eq!(first["origins"][1]["telling"], false);
         let (_, counts) = request(&record, "GET", "kuvo/setup/waiting/counts", None, false).await;
-        assert_eq!((counts["sessions"].as_u64(), counts["bots"].as_u64(), counts["dock"].as_u64()), (Some(1), Some(1), Some(1)));
+        // A bot's own asking conversation counts under Bots, not Sessions,
+        // and is counted only once in the dock.
+        assert_eq!((counts["sessions"].as_u64(), counts["bots"].as_u64(), counts["dock"].as_u64()), (Some(0), Some(1), Some(1)));
 
         let bootstrap = kuvo_peers::devices::Devices::load(home.path(), "Here".into(), kuvo_peers::session::ComputerKind::Machine).await.unwrap();
         let peers = kuvo_peers::setup_lists::ResidentPeers::start(
@@ -1717,10 +1771,16 @@ async fn a_restarting_peer(computer: Value, locations: bool) {
             "offered":{"known":{"engine":false,"agents":true},"models":[]},
         });
         write(home.path(), "run/lists/runs-on.json", catalog.clone());
+        for id in ["ses_here", "ses_switched"] {
+            write(home.path(), &format!("agents/sessions/{id}/session.json"), json!({
+                "id": id, "title": "Conversation", "time": {"created":1,"updated":2},
+                "location":{"directory":"/scratch"},
+            }));
+        }
         write(home.path(), "run/lists/sessions.json", json!({
             "epoch":"here","seq":1,"floor":0,"gone":{},"projects":{},"sessions":{
-                "ses_here":{"seq":1,"place":"engine","facts":{"kind":"chat","created":1,"updated":2,"directory":"/scratch"}},
-                "ses_switched":{"seq":1,"place":"engine","facts":{"kind":"chat","created":1,"updated":2,"directory":"/scratch"}},
+                "ses_here":{"seq":1,"place":"bridge","facts":{"kind":"chat","created":1,"updated":2,"directory":"/scratch"}},
+                "ses_switched":{"seq":1,"place":"bridge","facts":{"kind":"chat","created":1,"updated":2,"directory":"/scratch"}},
             },
         }));
         write(home.path(), &format!("run/peers/{key}/lists-v1.json"), json!({
@@ -1775,13 +1835,13 @@ async fn a_restarting_peer(computer: Value, locations: bool) {
         let (status, announced) = request(&record, "GET", &location("ses_onlyAnnouncement"), None, false).await;
         assert_eq!(status, 200);
         assert_eq!(announced["on"]["id"], key);
-        // The kept list is pending on its engine until that is read again, so an unknown
-        // session may still appear: not ready, not gone (as TypeScript's `savedList`).
-        assert_eq!(request(&record, "GET", &location("ses_absent"), None, false).await, (503, json!({
-            "message":"The conversation’s engine isn’t answering.",
+        // The box reads the agents' store without starting a runtime. An ID
+        // that neither computer owns is absent, not waiting for an engine.
+        assert_eq!(request(&record, "GET", &location("ses_absent"), None, false).await, (404, json!({
+            "message":"That conversation isn’t there any more.",
         })));
         let (status, here) = request(&record, "GET", &location("ses_here"), None, false).await;
-        assert_eq!((status, here), (200, json!({"place":"engine","running":false})));
+        assert_eq!((status, here), (200, json!({"place":"agents","running":false})));
         let (status, moved) = request(&record, "GET", &location("ses_switched"), None, false).await;
         assert_eq!(status, 200);
         assert_eq!(moved["on"]["id"], key);
@@ -2873,4 +2933,86 @@ mod work {
         .await
         .unwrap();
     }
+}
+
+/// A capable recipient gets an acknowledged single-row change; one with a
+/// missing base gets the complete list again. The legacy wire remains intact.
+#[tokio::test]
+async fn setup_list_mail_changes_only_one_row_and_repairs_a_missing_base() {
+    use kuvo_peers::parts::{Part, Parts};
+    async fn letter(peer: &mut Relay, fields: &[&str]) -> (String, Value, usize) {
+        let mut parts = Parts::default();
+        let mut bytes = 0;
+        loop {
+            let event = peer.events.recv().await.expect("peer event line closed");
+            let Event::Mail { envelope, .. } = event else { continue };
+            bytes += envelope.encode().len();
+            for field in fields {
+                let Some(value) = envelope.0.get(*field) else { continue };
+                if let Some(part) = value.get("part") {
+                    if let Some(body) = parts.add(serde_json::from_value::<Part>(part.clone()).unwrap()) {
+                        return ((*field).into(), serde_json::from_slice(&body).unwrap(), bytes);
+                    }
+                } else {
+                    return ((*field).into(), value.clone(), bytes);
+                }
+            }
+        }
+    }
+    time::timeout(Duration::from_secs(180), async {
+        let home = tempfile::tempdir().unwrap();
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        fixture(home.path(), &url, 1, Some(2));
+        busy_computer(home.path(), 2000, 0);
+        let _relay = run_relay(listener);
+        let (_resident, _) = start(home.path()).await;
+        let mut peer = connecting_client(&url, 2, vec![host(1)]).await;
+        let mail = |v: Value| Envelope(v.as_object().unwrap().clone());
+        let announce = |at, features| mail(json!({"at":at,"agents":{"at":at,"list":[],"features":features},"ask":"agents"}));
+        let at = system_clock();
+        peer.sender.mail(host(1), announce(at, vec!["line.setup-lists","bots.peer-activity",kuvo_peers::setup_lists::LIST_DELTA_FEATURE])).await.unwrap();
+        let first = loop {
+            let (_, full, _) = letter(&mut peer, &["setupLists"]).await;
+            if full["sessions"].as_array().is_some_and(|rows| rows.len() == 2000) { break full }
+        };
+        peer.sender.mail(host(1), mail(json!({"setupListsAck":first["at"]}))).await.unwrap();
+        let change = |title: &str| write(home.path(), "agents/sessions/ses_fixture0001/session.json", json!({
+            "id":"ses_fixture0001","title":title,
+            "time":{"created":1_700_000_000_001u64},"location":{"directory":"/scratch/elsewhere"},
+        }));
+        let mut changed_title = "One changed title".to_owned();
+        change(&changed_title);
+        let mut total_mail = 0usize;
+        let patch = loop {
+            let (field, patch, bytes) = letter(&mut peer, &["setupLists", "setupListsDelta"]).await;
+            total_mail += bytes;
+            let has_change = patch["sessions"].as_array().is_some_and(|rows| rows.iter().any(|r| r["facts"]["title"] == changed_title));
+            if field == "setupListsDelta" && has_change { break patch }
+            peer.sender.mail(host(1), mail(json!({"setupListsAck":patch["at"]}))).await.unwrap();
+            if field == "setupLists" && has_change {
+                // A forced startup copy can cover the first edit. Once it is
+                // acknowledged, the following edit must be a delta.
+                changed_title.push('!');
+                change(&changed_title);
+            }
+        };
+        eprintln!("one recipient: whole list {} bytes, delta {} bytes, all received mail since the change {total_mail} bytes", serde_json::to_vec(&first).unwrap().len(), serde_json::to_vec(&patch).unwrap().len());
+        assert_eq!(patch["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(patch["sessions"][0]["id"], "ses_fixture0001");
+        assert!(serde_json::to_vec(&patch).unwrap().len() < 1000);
+        // The receiver no longer has the named base, so asks for a full copy.
+        peer.sender.mail(host(1), mail(json!({"setupListsAck":0}))).await.unwrap();
+        let recovered = loop {
+            let (_, full, _) = letter(&mut peer, &["setupLists"]).await;
+            if full["at"].as_i64() > patch["at"].as_i64() { break full }
+        };
+        assert_eq!(recovered["sessions"].as_array().unwrap().len(), 2000);
+        assert_eq!(recovered["sessions"][1]["facts"]["title"], changed_title);
+        // A released computer announcing only the original capability still receives full lists.
+        peer.sender.mail(host(1), announce(at+1, vec!["line.setup-lists","bots.peer-activity"])).await.unwrap();
+        let (_, legacy, _) = letter(&mut peer, &["setupLists"]).await;
+        assert!(legacy["at"].as_i64() > recovered["at"].as_i64());
+        assert_eq!(legacy["sessions"].as_array().unwrap().len(), 2000);
+    }).await.expect("the list changed and the recipient resynced");
 }

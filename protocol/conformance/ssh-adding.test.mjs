@@ -136,7 +136,7 @@ test("SSH Add trusts the selected host, copies the running Rust release and star
     write(program, addSshStandIn, { mode: 0o700 });
     write(path.join(fake, "hostkey"), "ssh-ed25519 " + key);
     write(path.join(folder, "account", ".ssh", "config"), "Host lab\nHost *.example !ignore\nHost second\n");
-    return { KUVO_TEST_SSH: program, KUVO_TEST_SSH_ROOT: "box", FAKE_SSH: fake, FAKE_SSH_HOME: remote };
+    return { KUVO_TEST_SSH: program, KUVO_TEST_SSH_ROOT: "box", FAKE_SSH: fake, FAKE_SSH_HOME: remote, KUVO_TEST_NPM_REGISTRY: "http://127.0.0.1:9" };
   });
   const ask = main.connect(await main.start().ready());
   const setup = (await ask("GET", "kuvo/setup")).json.setup;
@@ -976,6 +976,49 @@ test("a failed SSH Add leaves a previously uninstalled computer's credentials an
   }
 });
 
+// Exercise the real second phase on a private, already reserved target. This avoids
+// copying a debug executable larger than the SSH installer's binary limit.
+for (const provider of [false, true]) test(provider
+  ? "SSH copy imports selected provider sign-ins through the Rust OpenCode server"
+  : "SSH copy with only an integration key installs no OpenCode", {
+  skip: process.platform === "win32" || boxBinary().typescript, timeout: 65_000,
+}, async t => {
+  const root = fs.realpathSync(scratch());
+  const home = path.join(root, "box");
+  privateHome(home);
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  write(path.join(home, "folder-version.json"), '{"version":23}\n');
+  const token = "guarded-" + "01".repeat(24);
+  write(path.join(home, "run", ".ssh-fresh-add"), `v1 ${"0".repeat(64)} ${"1".repeat(64)} copying`);
+  const lock = path.join(home, "run", "ssh-adding.lock");
+  write(lock, "");
+  fs.symlinkSync(token, path.join(home, "run", "ssh-adding"));
+  const fixture = provider ? stageEngine(t, home) : undefined;
+  const env = {
+    ...isolatedEnv(root), KUVO_HOME: home, KUVO_SSH_ACCOUNT_TOKEN: token,
+    KUVO_TEST_NPM_REGISTRY: "http://127.0.0.1:9",
+  };
+  const selected = {integrationID:"anthropic", label:"Fixture sign-in", value:{type:"api", key:"only a fixture"}};
+  const settings = {formatVersion:1, settings:{model:"anthropic/claude"}, keys:{KUVO_KEY_SSH_SAMPLE:"fixture key"}, integrations:[], openCodeSignIns:provider};
+  const signIns = {formatVersion:1, credentials:provider ? [selected] : []};
+  const worker = launch("/bin/sh", ["-c", 'exec "$1" ssh-copy-seed 9<>"$2"', "--", boxBinary().file, lock], env, home, "pipe");
+  t.after(() => worker.stop());
+  let output = "";
+  worker.child.stdout.setEncoding("utf8").on("data", chunk => { output += chunk; });
+  worker.child.stdin.end(JSON.stringify(settings) + "\n" + JSON.stringify(signIns) + "\n");
+  const ended = await worker.exited;
+  assert.equal(ended.code, 0, worker.log() + output);
+  assert.deepEqual(output.trim().split("\n").map(JSON.parse), [{ready:true}, {keys:1,taken:provider ? 1 : 0}]);
+  assert.equal(fs.readFileSync(path.join(home, "box", "keys", "KUVO_KEY_SSH_SAMPLE"), "utf8"), "fixture key");
+  if (provider) {
+    assert.deepEqual(readJSON(fixture.imported).credentials, [{...selected, activate:true}]);
+  } else {
+    const releases = path.join(home, "engine");
+    assert.ok(!fs.existsSync(releases) || fs.readdirSync(releases).every(version => !fs.existsSync(path.join(releases, version, "opencode"))));
+  }
+  assert.equal(fs.existsSync(path.join(home, "run", "agents", "opencode", "server.json")), false);
+});
+
 test("SSH Add recovers a selected integration after the target saved its settings", {
   skip: process.platform === "win32" || boxBinary().typescript || looseOnLinux, timeout: 45_000,
 }, async t => {
@@ -1698,7 +1741,7 @@ test("SSH Add installs a Linux computer from the signed release, with the keeper
   stageEngine(t, standIn);
   const pin = readJSON(new URL("../../box/src/shared/engine-pin.json", import.meta.url)).version;
   const engine = fs.readFileSync(path.join(standIn, "engine", pin, "opencode"), "utf8");
-  const { media, tree, version, pack, bytes } = await linuxInstallMedia(t, implementation, root, signer,
+  const { media, tree, version, pack, bytes, feed } = await linuxInstallMedia(t, implementation, root, signer,
     `export KUVO_TEST_RELAY=${relay.url}\n`, engine);
   const selected = `versions/${version}-${pack.sha256.slice(0, 12)}`;
   let remote, fake, tools;
@@ -1766,6 +1809,8 @@ case "$1" in -l) cat "$KUVO_TEST_UNINSTALL_TOOLS/table" ;; -) cat >"$KUVO_TEST_U
     assert.equal(readJSON(path.join(home, selected, "box.json")).version, version);
     assert.equal(fs.existsSync(path.join(home, "updates", "install")), false, "the installer's staging and media are cleared");
     assert.equal(fs.readFileSync(path.join(home, "box", "keys", "KUVO_KEY_SSH_SAMPLE"), "utf8"), "selected fixture key");
+    assert.equal(fs.existsSync(feed.calls), false, "a Kuvo install does not fetch compatibility engine bytes");
+    assert.equal(fs.existsSync(path.join(home, "engine", pin, "opencode")), false, "copying an integration key doesn't install OpenCode");
     assert.equal(fs.existsSync(path.join(home, "run", ".ssh-fresh-add")), false);
     if (side) {
       assert.equal(fs.readFileSync(path.join(home, "run", "wsl-task"), "utf8"), side.task + "\n");

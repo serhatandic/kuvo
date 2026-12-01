@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -26,7 +26,7 @@ use crate::{
         SessionContext, Thread, ToolState, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult,
         TurnSink, VendorState,
     },
-    tool_relay::{AgentTools, Holder, TOOL_SERVER_NAME},
+    tool_relay::{AgentTools, Holder, TOOL_SERVER_NAME, ToolRelay},
 };
 
 use super::{
@@ -36,7 +36,6 @@ use super::{
 };
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(60);
-static RELAY_HOLDERS: AtomicU64 = AtomicU64::new(1);
 
 pub struct Recovery {
     controller: Controller,
@@ -90,7 +89,7 @@ pub struct Conversation {
 impl Conversation {
     pub fn spawn(shared: Arc<Shared>, context: SessionContext, recovery: Option<Recovery>) -> Self {
         let (commands, rx) = mpsc::channel(32);
-        let holder_id = RELAY_HOLDERS.fetch_add(1, Ordering::Relaxed);
+        let holder_id = shared.relay.as_ref().map_or(0, ToolRelay::allocate_holder);
         tokio::spawn(Actor::new(shared, context, holder_id, commands.clone(), recovery).run(rx));
         Self { commands }
     }

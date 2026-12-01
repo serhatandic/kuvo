@@ -763,14 +763,19 @@ test("Steer releases only one held message and starts a saved draft when selecte
   here.agents.go("busy-done");
   await until(() => here.agents.prompts().includes("msg_two"), "The released steer never reached the agent.", 20000);
   assert.equal((await steer("msg_missing")).status, 404);
+  // Keep that draft's turn open until the last held steer is made. Once the
+  // queue has resumed, its completion otherwise drains msg_one automatically.
+  here.agents.script("Take this next.", [said("Draft started"), { until: "saved-done" }]);
   const saved = await request(record, "POST", queue + "/add", { id: "msg_saved", text: "Take this next." }, desktop);
   assert.equal(saved.json.waits, true);
   const advance = await steer("msg_saved");
   assert.equal(advance.status, 200, advance.text);
   assert.deepEqual(advance.json, { paused: false, held: ["msg_one"] });
   await until(() => here.agents.prompts().includes("Take this next."), "The saved draft never reached the agent.", 20000);
-  const idle = await steer("msg_one");
-  assert.deepEqual(idle.json, { paused: false, held: [] });
+  const last = await steer("msg_one");
+  assert.equal(last.status, 200, last.text);
+  assert.deepEqual(last.json, { paused: false, held: [] });
+  here.agents.go("saved-done");
   await until(() => here.agents.prompts().includes("msg_one"), "The last held steer never reached the agent.", 20000);
   assert.deepEqual(here.agents.prompts(), ["Keep busy", "msg_two", "Take this next.", "msg_one"]);
 });

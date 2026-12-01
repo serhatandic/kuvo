@@ -214,7 +214,7 @@ impl Writer {
                 let item = blocking(move || {
                     let seen = super::super::github::Seen::read(&here.store)?;
                     let sessions =
-                        super::super::sessions::Sessions::read(here.sessions.latest_record());
+                        super::super::sessions::Sessions::read(&here.sessions);
                     Ok(here
                         .store
                         .items()?

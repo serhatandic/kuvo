@@ -6,72 +6,170 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { bench } from "./bench.mjs";
-import { boxBinary, until } from "./adapter.mjs";
+import { boxBinary, readJSON, until, write } from "./adapter.mjs";
 import { sessionOf } from "./engine.mjs";
 
-test("a start cut short and sent again makes one session, given its task once; sent again after, it says the same", { timeout: 60000 }, async t => {
-  const { computer } = await bench(t);
+const native = !boxBinary().typescript;
+const operationKey = nonce => crypto.createHash("sha256").update(JSON.stringify([JSON.stringify(["tool", "kuvo/agent-tools", "ses_lead"]), nonce])).digest("base64url");
+const progress = (lab, id) => path.join(lab.home, "run", "tool-calls", operationKey(id) + ".json");
+async function labWith(t, sessions) {
+  const { computer } = await bench(t, { agents: native });
   const lab = await computer("Lab");
-  lab.engine.sessions.push(sessionOf({ id: "ses_lead", title: "Lead", directory: path.join(lab.home, "..", "work") }));
-  const ask = lab.connect(await lab.start().ready());
+  const directory = path.join(lab.home, "..", "work");
+  fs.mkdirSync(directory, { recursive: true });
+  for (const [id, title] of sessions) {
+    if (native) lab.agents.seed(id, { title, directory });
+    else lab.engine.sessions.push(sessionOf({ id, title, directory }));
+  }
+  return lab;
+}
+function madeOn(lab, title) {
+  const folder = path.join(lab.home, "agents", "sessions");
+  return fs.readdirSync(folder).flatMap(id => {
+    try { const header = readJSON(path.join(folder, id, "session.json")); return header.title === title ? [header] : []; }
+    catch (error) { if (error.code === "ENOENT") return []; throw error; }
+  });
+}
+// A real native-agent inbox which cannot be read or saved. Restore its exact
+// previous bytes (if any) before retrying the same durable tool operation.
+function blockInbox(lab, id) {
+  const file = path.join(lab.home, "agents", "sessions", id, "agent.json");
+  const before = fs.existsSync(file) ? fs.readFileSync(file) : undefined;
+  if (before) fs.unlinkSync(file);
+  fs.mkdirSync(file);
+  return () => {
+    fs.rmdirSync(file);
+    if (before) fs.writeFileSync(file, before);
+  };
+}
+
+test("a start cut short and sent again makes one session, given its task once; sent again after, it says the same", { timeout: 60000 }, async t => {
+  const lab = await labWith(t, [["ses_lead", "Lead"]]);
+  const record = await lab.start().ready();
+  const ask = lab.connect(record);
   const args = { chat: true, title: "One", task: "Do it." };
+  if (native) {
+    // Linking a real Work Queue item is between saving the new conversation
+    // and delivering its task. Hold the writer lock at that durable boundary.
+    const item = await ask("POST", "kuvo/work-queue/items", { title: "Task item", operation: "start-task-item" }, { "x-kuvo-from": "app" });
+    assert.equal(item.status, 200, item.text);
+    args.item = item.json.item.id;
+    // Only an actual active call on the lead may link the item.
+    await lab.agents.holdTurn("ses_lead", { name: "start_session", args });
+  }
   const start = (operation, given = args) => ask("POST", "kuvo/agent-tools", { name: "start_session", arguments: given, session: "ses_lead", operation });
-  // Its task doesn't reach it the first time: the call is to be sent again.
-  lab.engine.refusePrompt = { any: true, status: 503 };
-  const cut = await start("start-cut-1");
+  let cut, made, message;
+  if (native) {
+    const lock = path.join(lab.home, "run", "work-queue", ".lock");
+    const owner = path.join(lock, `owner-${process.pid}-ee00ee00ee00ee00`);
+    await until(() => {
+      try { fs.mkdirSync(lock); write(owner, ""); return true; }
+      catch (error) { if (error.code === "EEXIST") return false; throw error; }
+    }, "The fixture didn't take the free Work Queue writer lock.");
+    let unblock;
+    const attempt = start("start-cut-1");
+    void attempt.catch(() => {});
+    try {
+      const saved = await until(() => {
+        try { const saved = readJSON(progress(lab, "start-cut-1")); return saved.making?.prompt?.id && saved; }
+        catch (error) { if (error.code === "ENOENT") return false; throw error; }
+      }, "The start never saved its created conversation and task", 1800, 20);
+      made = madeOn(lab, "One");
+      assert.equal(made.length, 1, "made before the cut");
+      assert.equal(saved.making.session, made[0].id);
+      message = saved.making.prompt.id;
+      unblock = blockInbox(lab, made[0].id);
+    } finally {
+      fs.rmSync(lock, { recursive: true, force: true });
+    }
+    try { cut = await attempt; }
+    finally { unblock?.(); }
+  } else {
+    lab.engine.refusePrompt = { any: true, status: 503 };
+    cut = await start("start-cut-1");
+    made = lab.engine.sessions.filter(each => each.title === "One");
+  }
   assert.equal(cut.status, 503, cut.text);
   assert.equal(cut.json.retryToolCall, true);
-  const made = lab.engine.sessions.filter(each => each.title === "One");
   assert.equal(made.length, 1, "made before the cut");
   const again = await start("start-cut-1");
   assert.equal(again.status, 200, again.text);
   assert.equal(again.json.isError, false, again.json.text);
   assert.match(again.json.text, new RegExp(`^Started "One" \\(address ${made[0].id}\\)`));
-  assert.equal(lab.engine.sessions.filter(each => each.title === "One").length, 1, "not made twice");
-  const prompts = lab.engine.asked.filter(each => each.method === "POST" && each.path === `/api/session/${made[0].id}/prompt`);
-  assert.ok(prompts.length >= 1, "its task reached it");
-  assert.equal(new Set(prompts.map(each => each.json.id)).size, 1, "as one message");
+  const count = () => native ? madeOn(lab, "One").length : lab.engine.sessions.filter(each => each.title === "One").length;
+  assert.equal(count(), 1, "not made twice");
+  if (native) {
+    const rows = await until(async () => {
+      const rows = await lab.agents.rows(record, made[0].id);
+      return rows.some(row => row.type === "idle") &&
+        lab.agents.prompts().some(text => text.includes("Do it.")) && rows.filter(row => row.type === "user");
+    }, "The task didn't reach its actual agent");
+    assert.deepEqual(rows.map(row => row.id), [message], "as one message");
+    assert.ok(rows[0].text.includes("Do it."));
+    assert.equal(lab.agents.prompts().filter(text => text.includes("Do it.")).length, 1);
+  } else {
+    const prompts = lab.engine.asked.filter(each => each.method === "POST" && each.path === `/api/session/${made[0].id}/prompt`);
+    assert.ok(prompts.length >= 1, "its task reached it");
+    assert.equal(new Set(prompts.map(each => each.json.id)).size, 1, "as one message");
+  }
   // Its answer lost on the way: sent again, the same answer, nothing done again.
   assert.deepEqual((await start("start-cut-1")).json, again.json);
-  assert.equal(lab.engine.sessions.filter(each => each.title === "One").length, 1);
+  assert.equal(count(), 1);
+  if (native) {
+    assert.equal(lab.agents.prompts().filter(text => text.includes("Do it.")).length, 1);
+    assert.deepEqual((await lab.agents.rows(record, made[0].id)).filter(row => row.type === "user").map(row => row.id), [message]);
+  }
   // The same id for another call is refused.
   assert.equal((await start("start-cut-1", { ...args, title: "Two" })).status, 409);
 });
 
 test("a message cut short and sent again reaches its conversation once; sent again after, it says the same", { timeout: 60000 }, async t => {
-  const { computer } = await bench(t);
-  const lab = await computer("Lab");
-  const directory = path.join(lab.home, "..", "work");
-  lab.engine.sessions.push(sessionOf({ id: "ses_lead", title: "Lead", directory }), sessionOf({ id: "ses_target", title: "Target", directory }));
-  const ask = lab.connect(await lab.start().ready());
+  const lab = await labWith(t, [["ses_lead", "Lead"], ["ses_target", "Target"]]);
+  const record = await lab.start().ready();
+  const ask = lab.connect(record);
   const args = { to: "ses_target", text: "Look at this." };
   const send = (operation, given = args) => ask("POST", "kuvo/agent-tools", { name: "send_message", arguments: given, session: "ses_lead", operation });
   // Its delivery isn't confirmed the first time: the call is to be sent again.
-  lab.engine.refusePrompt = { any: true, status: 503 };
-  const cut = await send("message-cut-1");
+  const unblock = native ? blockInbox(lab, "ses_target") : () => { lab.engine.refusePrompt = undefined; };
+  if (!native) lab.engine.refusePrompt = { any: true, status: 503 };
+  let cut;
+  try { cut = await send("message-cut-1"); }
+  finally { unblock(); }
   assert.equal(cut.status, 503, cut.text);
   assert.equal(cut.json.retryToolCall, true);
-  lab.engine.refusePrompt = undefined;
+  const message = native ? readJSON(progress(lab, "message-cut-1")).message : undefined;
+  if (native) assert.ok(message);
   const again = await send("message-cut-1");
   assert.equal(again.status, 200, again.text);
   assert.equal(again.json.isError, false, again.json.text);
   assert.match(again.json.text, /^Sent to Target\./);
-  const prompts = lab.engine.asked.filter(each => each.method === "POST" && each.path === "/api/session/ses_target/prompt");
-  assert.ok(prompts.length >= 1, "it reached its conversation");
-  assert.equal(new Set(prompts.map(each => each.json.id)).size, 1, "as one message");
+  const enginePrompts = () => lab.engine.asked.filter(each => each.method === "POST" && each.path === "/api/session/ses_target/prompt");
+  if (native) {
+    const rows = await until(async () => {
+      const rows = await lab.agents.rows(record, "ses_target");
+      return rows.some(row => row.type === "idle") &&
+        lab.agents.prompts().some(text => text.includes("Look at this.")) && rows.filter(row => row.type === "user");
+    }, "The message didn't reach its actual agent");
+    assert.deepEqual(rows.map(row => row.id), [message], "as one message");
+    assert.ok(rows[0].text.includes("Look at this."));
+    assert.equal(lab.agents.prompts().filter(text => text.includes("Look at this.")).length, 1);
+  } else {
+    const prompts = enginePrompts();
+    assert.ok(prompts.length >= 1, "it reached its conversation");
+    assert.equal(new Set(prompts.map(each => each.json.id)).size, 1, "as one message");
+  }
+  const sent = native ? lab.agents.prompts().length : enginePrompts().length;
   // Its answer lost on the way: sent again, the same answer, nothing sent again.
   assert.deepEqual((await send("message-cut-1")).json, again.json);
-  assert.equal(lab.engine.asked.filter(each => each.method === "POST" && each.path === "/api/session/ses_target/prompt").length, prompts.length);
+  assert.equal(native ? lab.agents.prompts().length : enginePrompts().length, sent);
+  if (native) assert.deepEqual((await lab.agents.rows(record, "ses_target")).filter(row => row.type === "user").map(row => row.id), [message]);
 });
 
 test("a wake-up's command runs once for its operation: sent again it says the same, and one the box was cut off running isn't run again", { timeout: 60000 }, async t => {
-  const { computer } = await bench(t);
-  const lab = await computer("Lab");
-  lab.engine.sessions.push(sessionOf({ id: "ses_lead", title: "Lead", directory: path.join(lab.home, "..", "work") }));
+  const lab = await labWith(t, [["ses_lead", "Lead"]]);
   // Its command claimed by a process that's gone, before it said anything.
-  const key = (nonce) => crypto.createHash("sha256").update(JSON.stringify([JSON.stringify(["tool", "kuvo/agent-tools", "ses_lead"]), nonce])).digest("base64url");
   fs.mkdirSync(path.join(lab.home, "run", "tool-commands"), { recursive: true });
-  fs.writeFileSync(path.join(lab.home, "run", "tool-commands", `${key("wake-cut-1")}.json`), JSON.stringify({ pid: 999999 }));
+  fs.writeFileSync(path.join(lab.home, "run", "tool-commands", `${operationKey("wake-cut-1")}.json`), JSON.stringify({ pid: 999999 }));
   fs.mkdirSync(path.join(lab.home, "bin"), { recursive: true });
   fs.copyFileSync(new URL("../../box/src/keeper/kuvo-wake", import.meta.url), path.join(lab.home, "bin", "kuvo-wake"));
   fs.chmodSync(path.join(lab.home, "bin", "kuvo-wake"), 0o755);
@@ -90,30 +188,51 @@ test("a wake-up's command runs once for its operation: sent again it says the sa
 });
 
 // Row 4.11 deliberately changes the reference's delivery choice.
-test("a letter to a busy engine conversation is sent now, and an idle one starts a turn", { timeout: 60000, skip: boxBinary().typescript }, async t => {
-  const { computer } = await bench(t);
-  const lab = await computer("Lab");
-  const directory = path.join(lab.home, "..", "work");
-  for (const id of ["lead", "busy", "idle"]) lab.engine.sessions.push(sessionOf({ id: "ses_" + id, title: id, directory }));
-  lab.engine.running.add("ses_busy");
-  const ask = lab.connect(await lab.start().ready());
-  const send = (to, delivery) => ask("POST", "kuvo/agent-tools", { name: "send_message", arguments: { to, text: "Check this.", ...(delivery ? { delivery } : {}) }, session: "ses_lead" });
-  const busy = await send("ses_busy");
+test("a letter to a busy agent conversation is sent now, and an idle one starts a turn", { timeout: 60000, skip: boxBinary().typescript }, async t => {
+  const lab = await labWith(t, [["ses_lead", "lead"], ["ses_busy", "busy"], ["ses_idle", "idle"]]);
+  const record = await lab.start().ready();
+  const ask = lab.connect(record);
+  lab.agents.script("Initial busy task", [
+    { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Busy first." } } },
+    "hang",
+  ]);
+  const first = await ask("POST", "kuvo/agents/api/session/ses_busy/prompt", { id: "msg_busyFirst", text: "Initial busy task" }, { "x-kuvo-from": "app" });
+  assert.equal(first.status, 200, first.text);
+  await until(async () => (await lab.agents.rows(record, "ses_busy")).some(row =>
+    row.type === "assistant" && row.content?.some(part => part.type === "text" && part.text === "Busy first.")),
+  "The busy agent didn't start its first prompt");
+  lab.agents.script("Check this now.", [
+    { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working on the letter." } } },
+    { until: "finish-now" },
+  ]);
+  const send = (to, text, delivery) => ask("POST", "kuvo/agent-tools", { name: "send_message", arguments: { to, text, ...(delivery ? { delivery } : {}) }, session: "ses_lead" });
+  const heard = text => lab.agents.prompts().filter(each => each.includes(text));
+  const cancels = () => lab.agents.sent("session/cancel").length;
+  const busy = await send("ses_busy", "Check this now.");
   assert.equal(busy.status, 200, busy.text);
-  assert.deepEqual(lab.engine.interrupted, [{ session: "ses_busy", resume: true }]);
   assert.equal(busy.json.delivery, "steered", busy.text);
-  assert.equal(lab.engine.inboxes.get("ses_busy")[0].delivery, "steer");
-  const idle = await send("ses_idle");
+  await until(() => heard("Check this now.").length === 1,
+    () => "Send Now didn't reach the active agent: " + JSON.stringify(lab.agents.heard().slice(-12)));
+  assert.equal(cancels(), 1);
+  const idle = await send("ses_idle", "Check this idle.");
   assert.equal(idle.json.delivery, "started a turn", idle.text);
-  assert.equal(lab.engine.messages.get("ses_idle").filter(row => row.text.includes("Check this.")).length, 1);
-  const queued = await send("ses_busy", "queue");
+  const rows = await until(async () => {
+    const rows = await lab.agents.rows(record, "ses_idle");
+    return rows.some(row => row.type === "idle") && rows;
+  }, "The idle letter did not finish its new turn");
+  assert.equal(rows.filter(row => row.type === "user" && row.text.includes("Check this idle.")).length, 1);
+  const inbox = () => readJSON(path.join(lab.home, "agents", "sessions", "ses_busy", "agent.json")).inbox;
+  const queued = await send("ses_busy", "Check this later.", "queue");
   assert.equal(queued.json.delivery, "queued", queued.text);
-  assert.equal(lab.engine.inboxes.get("ses_busy").at(-1).delivery, "queue");
-  assert.equal(lab.engine.interrupted.length, 1);
-  const step = await send("ses_busy", "steer");
+  assert.equal(inbox().find(row => row.text.includes("Check this later."))?.delivery, "queue");
+  assert.equal(cancels(), 1);
+  const step = await send("ses_busy", "Check this next step.", "steer");
   assert.equal(step.json.delivery, "queued", step.text);
-  assert.equal(lab.engine.inboxes.get("ses_busy").at(-1).delivery, "steer");
-  assert.equal(lab.engine.interrupted.length, 1, "An explicit next-step message does not Send Now");
+  assert.equal(inbox().find(row => row.text.includes("Check this next step."))?.delivery, "steer");
+  assert.equal(cancels(), 1, "An explicit next-step message does not Send Now");
+  assert.equal(heard("Check this later.").length, 0);
+  assert.equal(heard("Check this next step.").length, 0);
+  lab.agents.go("finish-now");
 });
 
 // An imported conversation may still be listed by the old engine during the switch to the

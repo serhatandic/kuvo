@@ -283,6 +283,13 @@ impl Letters {
                 continue;
             };
             let here = view.roster.here == Some(key);
+            // The letter driver starts before the resident attaches its
+            // agent store. A local note already on disk must not spend a
+            // retry interval on that startup gap. The first local session
+            // publication wakes this driver once the source is attached.
+            if here && self.engine.agent_source().is_none() {
+                continue;
+            }
             let host = (!here)
                 .then(|| view.roster.member(&key).and_then(|peer| peer.host()))
                 .flatten();
@@ -344,6 +351,11 @@ impl Letters {
         let sent = self.reader.agent_sent_to(peer, sender);
         if sent == Some(true) {
             return true;
+        }
+        // Before the agent store is attached, a missing lookup is not proof
+        // that the sender is unknown. Wait for the first real inventory.
+        if self.engine.agent_source().is_none() {
+            return false;
         }
         let introduction = self
             .introductions
@@ -1170,11 +1182,7 @@ async fn wait_for_answer(
             if !running && began.elapsed() < Duration::from_secs(6) {
                 continue;
             }
-            let messages = engine.recent_messages(&session, 20).await.ok().flatten();
-            if let Some(text) = messages
-                .as_deref()
-                .and_then(|messages| answer_after(messages, &prompt))
-            {
+            if let Some(text) = answer_after(&engine, &session, &prompt).await {
                 return Some(text);
             }
             if running {
@@ -1205,36 +1213,50 @@ async fn wait_for_answer(
     Some((id, letter))
 }
 
-fn answer_after(messages: &[Value], prompt: &str) -> Option<String> {
-    let mut text = Vec::new();
-    let mut answered = false;
-    for message in messages
-        .iter()
-        .rev()
-        .filter(|message| message["id"].as_str().is_some_and(|id| id > prompt))
-    {
-        match message["type"].as_str() {
-            Some("assistant") => {
-                let parts = message["content"]
-                    .as_array()
-                    .map(Vec::as_slice)
-                    .unwrap_or_default();
-                let words = parts
-                    .iter()
-                    .filter(|part| part["type"] == "text")
-                    .filter_map(|part| part["text"].as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                answered = !words.is_empty() && !parts.iter().any(|part| part["type"] == "tool");
-                if !words.is_empty() {
-                    text.push(words);
+async fn answer_after(engine: &AgentMove, session: &str, prompt: &str) -> Option<String> {
+    const PAGE: u32 = 32;
+    let mut after = prompt.to_owned();
+    let mut text = String::new();
+    let mut remaining = ANSWER_TEXT;
+    // Agent and composer IDs do not share an ordering. Start at the exact
+    // stored prompt, and follow transcript positions through as many pages as
+    // this answer needs, not through the previous or following user's turns.
+    'pages: loop {
+        let messages = engine.messages_after(session, &after, PAGE).await.ok()?;
+        for message in &messages {
+            match message["type"].as_str() {
+                Some("user" | "idle") => break 'pages,
+                Some("assistant") => {
+                    let parts = message["content"].as_array().map(Vec::as_slice).unwrap_or_default();
+                    let words = parts
+                        .iter()
+                        .filter(|part| part["type"] == "text")
+                        .filter_map(|part| part["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if !words.is_empty() {
+                        let words = if text.is_empty() { words } else { format!("\n\n{words}") };
+                        let kept = cut(&words, remaining);
+                        text.push_str(kept);
+                        remaining -= kept.encode_utf16().count();
+                        if kept.len() != words.len() || remaining == 0 {
+                            break 'pages;
+                        }
+                    }
                 }
+                _ => {}
             }
-            Some("user") if answered => break,
-            _ => {}
         }
+        if messages.len() < PAGE as usize {
+            break;
+        }
+        let next = messages.last()?.get("id")?.as_str()?;
+        if after == next {
+            break;
+        }
+        after = next.to_owned();
     }
-    (!text.is_empty()).then(|| cut(&text.join("\n\n"), ANSWER_TEXT).to_owned())
+    (!text.is_empty()).then_some(text)
 }
 
 fn unknown_sender(view: &View, key: &ComputerKey) -> String {

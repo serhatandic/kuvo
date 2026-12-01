@@ -301,10 +301,12 @@ pub(crate) fn suggested_folders(
 }
 
 /// `GET kuvo/folders/suggested`: `{home, folders}`, for this computer.
-pub(crate) fn answer(places: &Places) -> serde_json::Value {
+pub(crate) fn answer(places: &Places, catalog: kuvo_engine::SessionCatalog) -> serde_json::Value {
     // As the system names it, as every folder suggested is.
     let home = located(&places.home);
-    let sessions = kept_sessions(&places.box_home);
+    let sessions = catalog.project_folders().map(|folders| folders.map(|(folder, updated)| WorkedIn {
+        kind: "project".into(), directory: Some(folder.into()), project: None, updated: updated as f64, archived: None,
+    }).collect()).unwrap_or_else(|| kept_sessions(&places.box_home));
     let folders = suggested_folders(
         &home,
         &sessions,

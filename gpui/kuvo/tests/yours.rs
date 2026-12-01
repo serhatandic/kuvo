@@ -354,6 +354,8 @@ fn notifier(cx: &mut TestAppContext) -> (Entity<Notifier>, Rc<RefCell<Desk>>) {
     (notifier, desk)
 }
 
+/// What a computer told, as its box words it: a conversation's news (a finish, a bot's report, a
+/// group chat's message) marked for the system's notifications only.
 fn told(telling: bool, notices: &[(&str, &str, Option<&str>)]) -> Told {
     let notices: Vec<_> = notices
         .iter()
@@ -361,6 +363,9 @@ fn told(telling: bool, notices: &[(&str, &str, Option<&str>)]) -> Told {
             let mut data = json!({ "session": "ses_1" });
             if let Some(quiet) = quiet {
                 data["quiet"] = json!(quiet);
+            }
+            if matches!(*category, "finished" | "report" | "message") {
+                data["bell"] = json!("0");
             }
             json!({ "id": id, "at": 1, "notice": { "title": "Fixer", "subtitle": "kuvo-ai", "body": "Done: the tests pass.", "category": category, "data": data } })
         })
@@ -458,12 +463,12 @@ fn each_kind_of_news_shows_as_you_set_it(cx: &mut TestAppContext) {
         yours::change(yours::Change::Notify(NoticeKind::Bots, yours::Show::Never), cx);
     });
     let ids = |notifier: &Entity<Notifier>, cx: &mut VisualTestContext| notifier.read_with(cx, |notifier, _| notifier.in_kuvo().iter().map(|each| each.id.clone()).collect::<Vec<_>>());
-    // In front: none as a notification; what needs you and a finish in Kuvo's bell; a group
-    // chat's news nowhere.
+    // In front: none as a notification; what needs you in Kuvo's bell (a finish is a
+    // conversation's news, never the bell's); a group chat's news nowhere.
     notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &[("ntc_1", "question", None), ("ntc_2", "finished", None), ("ntc_3", "message", None)]), cx));
     assert!(desk.borrow().posts.is_empty());
-    assert_eq!(ids(&notifier, cx), ["ntc_2", "ntc_1"]);
-    assert_eq!(notifier.read_with(cx, |notifier, _| notifier.unseen()), 2);
+    assert_eq!(ids(&notifier, cx), ["ntc_1"]);
+    assert_eq!(notifier.read_with(cx, |notifier, _| notifier.unseen()), 1);
     // In the background: a finish as a notification too; what needs you still in Kuvo alone.
     cx.deactivate_window();
     notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &[("ntc_4", "finished", None), ("ntc_5", "question", None)]), cx));
@@ -507,7 +512,7 @@ fn news_shown_in_kuvo_is_in_the_bell_and_opens_its_session(cx: &mut TestAppConte
     cx.run_until_parked();
     let notifier = home.read_with(cx, |home, _| home.notifier().clone());
     notifier.update(cx, |notifier, cx| notifier.take_notices("", told(true, &[]), cx));
-    let news: Told = serde_json::from_value(json!({ "telling": true, "notices": [{ "id": "ntc_1", "at": 1, "notice": { "title": "Signup form", "body": "Done.", "category": "finished", "data": { "session": "ses_signup" } } }] })).unwrap();
+    let news: Told = serde_json::from_value(json!({ "telling": true, "notices": [{ "id": "ntc_1", "at": 1, "notice": { "title": "Signup form", "body": "May it run npm install?", "category": "permission", "data": { "session": "ses_signup" } } }] })).unwrap();
     notifier.update(cx, |notifier, cx| notifier.take_notices("", news, cx));
     cx.run_until_parked();
     assert!(cx.shown_system_notifications().is_empty(), "Kuvo is in front");
@@ -518,6 +523,99 @@ fn news_shown_in_kuvo_is_in_the_bell_and_opens_its_session(cx: &mut TestAppConte
     let workspace = home.read_with(cx, |home, _| home.workspace().clone());
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)).as_deref(), Some("ses_signup"));
     assert!(notifier.read_with(cx, |notifier, _| notifier.in_kuvo().is_empty()), "opened: it goes from the bell");
+}
+
+/// The bell holds notices, not messages (#5307): a conversation's news, which the box marks
+/// `bell: "0"`, is posted as a notification as before but never listed in the bell nor counted
+/// on it; an agent's update is both.
+#[gpui::test]
+fn the_bell_holds_notices_and_a_conversations_news_is_a_notification_only(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        yours::init(None, cx);
+        cx.set_app_identity("run.kuvo.code", "Kuvo");
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let boxes = kuvo::home::stand_in_boxes(stand_in);
+    let first = boxes.nearest().expect("the nearest box");
+    let window = cx.add_window(move |window, cx| Home::new(boxes, first, false, window, cx));
+    let home = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    home.update_in(cx, |home, _, cx| {
+        home.set_now(NOW, cx);
+        home.read_at_once(cx);
+    });
+    cx.run_until_parked();
+    cx.deactivate_window();
+    let notifier = home.read_with(cx, |home, _| home.notifier().clone());
+    notifier.update(cx, |notifier, cx| notifier.take_notices("", told(true, &[]), cx));
+    let news: Told = serde_json::from_value(json!({ "telling": true, "notices": [
+        { "id": "ntc_reply", "at": 1, "notice": { "title": "Signup form", "body": "Done: the tests pass.", "category": "finished", "data": { "session": "ses_signup", "bell": "0" } } },
+        { "id": "ntc_bot", "at": 2, "notice": { "title": "Mira", "body": "The nightly build is green.", "category": "report", "data": { "session": "ses_mira", "bell": "0" } } },
+        { "id": "ntc_update", "at": 3, "notice": { "title": "Codex 0.60 is available", "body": "You have 0.59.0.", "category": "update", "thread": "update:codex", "data": { "notice": "upd_1" } } },
+    ] })).unwrap();
+    notifier.update(cx, |notifier, cx| notifier.take_notices("", news, cx));
+    cx.run_until_parked();
+    // Each still posted as a notification, as before.
+    let tags: Vec<String> = cx.shown_system_notifications().iter().map(|shown| shown.tag.to_string()).collect();
+    assert_eq!(tags, ["ntc_reply||ses_signup", "ntc_bot||ses_mira", "ntc_update||"]);
+    // The bell lists and counts the update alone.
+    assert_eq!(notifier.read_with(cx, |notifier, _| notifier.in_kuvo().iter().map(|each| each.id.clone()).collect::<Vec<_>>()), ["ntc_update"]);
+    assert_eq!(notifier.read_with(cx, |notifier, _| notifier.unseen()), 1);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert!(shown(cx, "notifications-dot"));
+    click(cx, "notifications");
+    assert!(shown(cx, "notifications-notice-ntc_update"));
+    assert!(!shown(cx, "notifications-notice-ntc_reply") && !shown(cx, "notifications-notice-ntc_bot"));
+}
+
+/// A conversation's news listed before its box said it isn't the bell's (an older box, or one
+/// switching to this release while the app runs) goes from the bell, and from its count, once
+/// the box says so.
+#[gpui::test]
+fn a_conversations_news_listed_before_goes_from_the_bell(cx: &mut TestAppContext) {
+    let (notifier, desk) = notifier(cx);
+    let older = |bell: Option<&str>| {
+        let mut data = json!({ "session": "ses_1" });
+        if let Some(bell) = bell {
+            data["bell"] = json!(bell);
+        }
+        let reply = json!({ "id": "ntc_reply", "at": 1, "notice": { "title": "Fixer", "body": "Done.", "category": "finished", "data": data } });
+        let asks = json!({ "id": "ntc_asks", "at": 2, "notice": { "title": "Fixer", "body": "Which port?", "category": "question", "data": { "session": "ses_2" } } });
+        serde_json::from_value::<Told>(json!({ "telling": true, "notices": [reply, asks] })).unwrap()
+    };
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &[]), cx));
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", older(None), cx));
+    let ids = |notifier: &Entity<Notifier>, cx: &mut TestAppContext| notifier.read_with(cx, |notifier, _| notifier.in_kuvo().iter().map(|each| each.id.clone()).collect::<Vec<_>>());
+    assert_eq!(ids(&notifier, cx), ["ntc_asks", "ntc_reply"]);
+    assert_eq!(notifier.read_with(cx, |notifier, _| notifier.unseen()), 2);
+    // The same history, now marked: the reply goes; what asks stays, still new.
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", older(Some("0")), cx));
+    assert_eq!(ids(&notifier, cx), ["ntc_asks"]);
+    assert_eq!(notifier.read_with(cx, |notifier, _| notifier.unseen()), 1);
+    // Nothing is posted again.
+    assert_eq!(desk.borrow().posts.len(), 2);
+}
+
+/// An agent's update isn't a session's news: it shows in the bell and as a notification, whatever
+/// "A session finishes" is set to.
+#[gpui::test]
+fn an_agents_update_shows_whatever_finished_sessions_are_set_to(cx: &mut TestAppContext) {
+    use kuvo_box::notices::NoticeKind;
+    let (notifier, desk) = notifier(cx);
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", told(true, &[]), cx));
+    cx.update(|cx| yours::change(yours::Change::Notify(NoticeKind::Finished, yours::Show::Never), cx));
+    let update = json!({ "id": "ntc_update", "at": 2, "notice": { "title": "Claude Code 2.1 is available", "category": "update", "data": { "notice": "upd_1" } } });
+    let reply = json!({ "id": "ntc_reply", "at": 1, "notice": { "title": "Fixer", "body": "Done.", "category": "finished", "data": { "session": "ses_1", "bell": "0" } } });
+    let news: Told = serde_json::from_value(json!({ "telling": true, "notices": [reply, update] })).unwrap();
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_mac", news, cx));
+    let tags: Vec<String> = desk.borrow().posts.iter().map(|post| post.tag.clone()).collect();
+    assert_eq!(tags, ["ntc_update|key_mac|"]);
+    assert_eq!(notifier.read_with(cx, |notifier, _| notifier.in_kuvo().iter().map(|each| each.id.clone()).collect::<Vec<_>>()), ["ntc_update"]);
+    assert_eq!(notifier.read_with(cx, |notifier, _| notifier.unseen()), 1);
 }
 
 /// An older app's one switch, off, still means none of a session's news, for each kind not set
@@ -647,6 +745,20 @@ fn privacy_shares_anonymous_usage_through_the_windows_computer(cx: &mut TestAppC
     // Turned off, it says so as the box answers; on again the same way.
     click(cx, "row-share-usage-switch");
     assert_eq!(stand_in.seen_at("PUT", "kuvo/analytics").last().and_then(|seen| seen.body.clone()), Some(json!({ "enabled": true })));
+}
+
+/// Its note not shown yet, nothing is sent; the row is its switch, title and line alone, with no
+/// hint under it.
+#[gpui::test]
+fn privacy_shows_no_hint_while_the_usage_note_is_unshown(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.analytics_unnoted();
+    let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
+    click(cx, "rail-settings");
+    click(cx, "setting-privacy");
+    assert!(shown(cx, "row-share-usage") && shown(cx, "row-share-usage-switch"));
+    assert!(!shown(cx, "row-share-usage-why"), "no hint under the switch");
 }
 
 #[gpui::test]

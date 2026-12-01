@@ -148,7 +148,6 @@ impl Candidate {
             || bridge.signed.launches_rust()
             || bridge.signed.bridge().is_some()
             || !self.newer_than(Some(bridge.version()))
-            || self.signed.engine() != bridge.signed.engine()
         {
             return Err(io::Error::other(
                 "That release has an invalid TypeScript bridge.",
@@ -410,13 +409,6 @@ impl Candidate {
     pub async fn activate(&self, home: &Home) -> io::Result<()> {
         if !self.is_prepared(home)? || stopped(home) || home.run().join("previous").exists() {
             return Ok(());
-        }
-        if let Some(engine) = read_record::<serde_json::Value>(&home.run().join("engine.json"))?
-            && engine["version"].as_str() != Some(self.signed.engine())
-        {
-            return Err(io::Error::other(
-                "The update is waiting for an engine handover.",
-            ));
         }
         let release = self.local()?.target()?;
         files::write_secret(

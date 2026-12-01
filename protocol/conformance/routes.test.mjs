@@ -7,9 +7,9 @@ import { test } from "node:test";
 import { boxBinary, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, until, write } from "./adapter.mjs";
 import { agentsOn } from "./acp.mjs";
 import { stopFixtureHolders } from "./claude.mjs";
-import { standInEngine } from "./engine.mjs";
+import { allowFixtureGit, standInEngine } from "./engine.mjs";
 import { routeFixtures, seed } from "./fixtures.mjs";
-import { filled, mismatch, offShape, pathIn, unnamed } from "./match.mjs";
+import { filled, mismatch, offShape, pathIn, rustOnlyFeatures, unnamed } from "./match.mjs";
 import { referenceGaps } from "./reference-gaps.mjs";
 
 const vectors = new URL("../../box/test/fixtures/routes/", import.meta.url);
@@ -19,8 +19,6 @@ const files = [...fs.readdirSync(vectors).filter(name => name.endsWith(".json"))
 const binary = boxBinary();
 const rustExceptions = readJSON(new URL("./rust-feature-exceptions.json", import.meta.url));
 const isOurs = (only, kind) => only === undefined || only === kind;
-const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
-const pin = readJSON(new URL("../../box/src/shared/engine-pin.json", import.meta.url));
 // Scenarios that watch what the stand-in engine was sent: the Rust box has no engine, and each
 // is proven on agent conversations where it says.
 const onAgents = new Map([
@@ -48,20 +46,17 @@ test("routes", { concurrency: 3 }, async t => {
     for (const scenario of readJSON(source).scenarios) {
       for (const kind of ["machine", ...(macFiles.has(file) ? ["mac"] : [])]) {
         const name = `${file.slice(0, -5)} [${kind}] ${scenario.name}`;
-        // (The Rust box's checkouts are OpenCode's, made by its one server: the pinned one here.)
-        const opencode = !binary.typescript && file === "worktrees.json";
         const skip = !isOurs(scenario.only, kind) ? scenario.why
           : binary.typescript ? referenceGaps.get(name)
-          : rustExceptions.scenarios[name] ?? onAgents.get(scenario.name)
-            ?? (opencode && !pinned && "The Rust box's checkouts are made by OpenCode: set KUVO_CONFORMANCE_OPENCODE to the pinned one.");
-        runs.push(t.test(name, { skip, timeout: 60000 }, t => run(t, scenario, kind, file === "features.json", opencode)));
+          : rustExceptions.scenarios[name] ?? onAgents.get(scenario.name);
+        runs.push(t.test(name, { skip, timeout: 60000 }, t => run(t, scenario, kind, file === "features.json", file === "worktrees.json")));
       }
     }
   }
   await Promise.all(runs);
 });
 
-async function run(t, scenario, kind, features, opencode) {
+async function run(t, scenario, kind, features, worktrees) {
   const root = fs.realpathSync(scratch());
   const home = path.join(root, "box");
   const env = isolatedEnv(root);
@@ -86,14 +81,9 @@ async function run(t, scenario, kind, features, opencode) {
   }
   // (The Rust box has no engine: its conversations are the scripted Grok's, its coding agent here.)
   agents = binary.typescript ? undefined : agentsOn(home, env);
-  if (agents) Object.assign(env, agents.env);
-  if (opencode) {
-    const program = path.join(home, "engine", pin.version, process.platform === "win32" ? "opencode.exe" : "opencode");
-    fs.mkdirSync(path.dirname(program), { recursive: true });
-    // (Windows links only with a privilege: a copy there.)
-    if (process.platform === "win32") fs.copyFileSync(fs.realpathSync(pinned), program);
-    else fs.symlinkSync(fs.realpathSync(pinned), program);
-    env.OPENCODE_DISABLE_MODELS_FETCH = "1";
+  if (agents) {
+    if (worktrees) allowFixtureGit(env, agents.env);
+    Object.assign(env, agents.env);
   }
   let record;
   // The resident, started at the first step that needs it running.
@@ -129,8 +119,8 @@ async function run(t, scenario, kind, features, opencode) {
         const omitted = new Set([...Object.keys(cut), ...Object.keys(pending), ...Object.entries(conditional)
           .filter(([, entry]) => entry.kinds.includes(kind)).map(([name]) => name)]);
         const reference = expect.json.features;
-        expect.json.features = (Array.isArray(reference) ? reference : reference["<includes>"])
-          .filter(name => !omitted.has(name)).sort();
+        expect.json.features = [...(Array.isArray(reference) ? reference : reference["<includes>"])
+          .filter(name => !omitted.has(name)), ...rustOnlyFeatures].sort();
       }
       // The fixture spells the subfolder with a slash; the worktree folder
       // is a native path assembled by the resident, not the supplied spelling.
@@ -167,6 +157,15 @@ async function run(t, scenario, kind, features, opencode) {
         assert.match(serverGeneration, /^[0-9a-f-]{36}$/);
         assert.equal(typeof serverBuild, "string");
         shapeProblem = offShape(method, route, { ...answer, json });
+      }
+      if (!binary.typescript && method === "GET" && route === "kuvo/worktrees" && shapeProblem?.includes(".archived isn't a field")) {
+        // Rust already includes the archived-session count for Remove Unused Worktrees.
+        // Check that count, then hold the rest of the reply to the frozen reference shape.
+        const worktrees = answer.json.worktrees.map(({ archived, ...row }) => {
+          assert.ok(Number.isSafeInteger(archived) && archived >= 0 && archived <= row.sessions, where);
+          return row;
+        });
+        shapeProblem = offShape(method, route, { ...answer, json: { ...answer.json, worktrees } });
       }
       assert.equal(shapeProblem, null, where);
       if (expect.type) assert.ok(answer.type.startsWith(expect.type), `${where}: content-type ${answer.type}`);
