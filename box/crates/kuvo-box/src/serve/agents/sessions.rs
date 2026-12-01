@@ -17,7 +17,7 @@ use kuvo_agents::{
 };
 use kuvo_engine::{
     AgentAsk, AgentCall, AgentEdit, AgentEvent, AgentEventHub, AgentEvents, AgentLineEdit,
-    AgentLinePrompt, AgentPrompt, AgentSessionPatch,
+    AgentLinePrompt, AgentListedRow, AgentListingRead, AgentPrompt, AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
     NewAgentSession,
 };
@@ -172,6 +172,37 @@ impl AgentSessionSource for Inventory {
                 match history.listed(kept).await {
                     Ok(older) => rows.extend(older.into_iter().map(|header| AgentSessionRow {
                         header,
+                        running: false,
+                    })),
+                    Err(error) => {
+                        eprintln!("Kuvo could not read OpenCode's conversations: {error}")
+                    }
+                }
+            }
+            Ok(rows)
+        })
+    }
+
+    fn listing(&self) -> AgentListingRead<'_> {
+        Box::pin(async move {
+            let active = self.running.as_ref().map(SessionRuns::running);
+            let saved = self.store.listing().await?;
+            let kept = match &self.opencode {
+                Some(_) => saved.iter().map(|saved| saved.id().to_owned()).collect(),
+                None => Default::default(),
+            };
+            let mut rows: Vec<_> = saved
+                .iter()
+                .map(|saved| AgentListedRow {
+                    header: Arc::clone(saved.shared_fields()),
+                    running: active.as_ref().is_some_and(|active| active.contains(saved.id())),
+                })
+                .collect();
+            // (OpenCode's older ones are read from its database each time: none of them runs.)
+            if let Some(history) = &self.opencode {
+                match history.listed(kept).await {
+                    Ok(older) => rows.extend(older.into_iter().map(|header| AgentListedRow {
+                        header: Arc::new(header),
                         running: false,
                     })),
                     Err(error) => {

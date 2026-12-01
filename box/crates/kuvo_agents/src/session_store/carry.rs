@@ -529,6 +529,8 @@ impl Carrying {
         })
         .await??;
         for id in sessions {
+            // (Listed again at once, not only once the folder's watch tells of them.)
+            self.store.listed.written(id);
             if let Some(header) = self.store.read(id).await? {
                 let directory = header.directory().map(str::to_owned);
                 let session = header.into_fields();
