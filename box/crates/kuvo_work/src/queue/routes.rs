@@ -306,7 +306,7 @@ struct Views {
 
 impl Views {
     fn references<'a>(&self, listed: impl IntoIterator<Item = &'a str>) -> Result<Value, Error> {
-        let local = self.store.items()?;
+        let local = self.store.seen_items()?;
         let seen = Seen::read(&self.store)?;
         let others = told::items_elsewhere(
             &self.store,
@@ -329,7 +329,7 @@ impl Views {
     fn visible_sources(&self, query: &Query) -> Result<Vec<Value>, Error> {
         let view = self.peers.view();
         let sessions = Sessions::read(&self.sessions);
-        let all = self.store.items()?;
+        let all = self.store.seen_items()?;
         let elsewhere = told::items_elsewhere(
             &self.store,
             &all,

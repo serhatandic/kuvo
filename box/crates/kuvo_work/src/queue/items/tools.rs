@@ -91,6 +91,9 @@ impl Writer {
                     },
                     None => refused("Only a conversation's own tool call can use Work Queue tools, and this one isn't running in it."),
                 };
+                if !reading {
+                    writer.copies.confirm().await;
+                }
                 if let Some(operation) = operation {
                     let store = writer.store.clone();
                     return typed(tokio::task::spawn_blocking(move || operation.finish(&store, answer)).await.map_err(internal)??);
@@ -100,7 +103,7 @@ impl Writer {
         });
     }
 
-    async fn run_tool(
+    pub(super) async fn run_tool(
         &self,
         name: &str,
         args: Value,
@@ -117,6 +120,10 @@ impl Writer {
                     .collect::<Vec<_>>()
                     .join(", ")
             )));
+        }
+        // Another computer is the main: it makes the change (#5340).
+        if let Some(answer) = self.tool_to_main(name, &args, &caller, operation.as_deref()).await? {
+            return Ok(answer);
         }
         match name {
             "queue_add" => {
@@ -365,7 +372,7 @@ impl Writer {
         }
     }
 
-    fn tool_item_reference(&self, value: &Value) -> Result<String, Refusal> {
+    pub(super) fn tool_item_reference(&self, value: &Value) -> Result<String, Refusal> {
         value.as_str().map(str::to_owned)
             .or_else(|| value.as_u64().map(|number| number.to_string()))
             .filter(|given| self.refs.parse(given).is_some())
@@ -388,7 +395,7 @@ impl Writer {
         }
     }
 
-    fn tool_owner(&self, caller: &ActiveTool, needs_own: bool) -> Result<String, Refusal> {
+    pub(super) fn tool_owner(&self, caller: &ActiveTool, needs_own: bool) -> Result<String, Refusal> {
         if !caller.seat {
             return Ok(caller.root.clone());
         }
@@ -396,7 +403,7 @@ impl Writer {
             "A group chat's seat keeps the group's queue, and this one's group isn't known here.",
         ))?;
         let group = format!("grp_{}", group.strip_prefix("grp_").unwrap_or(group));
-        if !needs_own {
+        if !needs_own || matches!(self.copies.role(), crate::queue::copies::Role::Main { .. }) {
             return Ok(group);
         }
         match self
@@ -714,7 +721,7 @@ impl Writer {
     }
 }
 
-fn actor(caller: &ActiveTool) -> Value {
+pub(super) fn actor(caller: &ActiveTool) -> Value {
     json!({"session":caller.root,"name":caller.name.as_deref().unwrap_or("An agent")})
 }
 
@@ -757,7 +764,7 @@ async fn refusal_value(reply: kuvo_server::Reply) -> Value {
         .unwrap_or_else(|| json!({"message":"The Work Queue couldn't do that."}))
 }
 
-fn refused(text: impl Into<String>) -> Value {
+pub(super) fn refused(text: impl Into<String>) -> Value {
     json!({"text":text.into(),"isError":true})
 }
 

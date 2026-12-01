@@ -46,9 +46,25 @@ impl Writer {
             saved["updated"] = json!({"at":now,"by":who});
             self.observe_known(saved, &oldest.id);
         }
-        sessions.push(json!({"session":session,"since":now}));
+        let mut link = json!({"session":session,"since":now});
+        if let Some(computer) = self.session_computer(session) {
+            link["computer"] = computer.into();
+        }
+        sessions.push(link);
         row["sessions"] = sessions.into();
         Ok(true)
+    }
+}
+
+impl Writer {
+    /// The computer a conversation is on, by key: links name it with the conversation (#5340).
+    pub(in crate::queue::items) fn session_computer(&self, session: &str) -> Option<String> {
+        let scope = self.owners.scope(session, None).ok()?;
+        let key = match scope.owner {
+            Some(owner) if !owner.local => owner.key?,
+            _ => scope.here?,
+        };
+        Some(kuvo_wire::keys::encode(&key))
     }
 }
 
@@ -104,6 +120,9 @@ pub struct StartLink(pub(super) Writer);
 impl StartLink {
     pub async fn link(&self, item: Option<&Value>, task: &str, starter: Value, session: &str) {
         let writer = self.0.clone();
+        if writer.link_on_main(item, task, &starter, session).await {
+            return;
+        }
         let reference = match item.filter(|item| !item.is_null()) {
             Some(Value::String(text)) => text.clone(),
             Some(Value::Number(number)) => number.to_string(),

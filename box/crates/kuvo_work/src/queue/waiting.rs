@@ -39,7 +39,7 @@ fn read(
     view: &View,
     now: i64,
 ) -> Result<QueueWaiting, Error> {
-    let local = store.shared_items()?;
+    let local = store.seen_items()?;
     let elsewhere = told::items_elsewhere(
         store,
         &local,

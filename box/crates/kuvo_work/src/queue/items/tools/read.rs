@@ -34,7 +34,7 @@ impl Writer {
             }
             let mut known = labels::shown(&writer.store, writer.setup.queue_setup().as_ref())
                 .map_err(storage_refusal)?;
-            let all = writer.store.items().map_err(storage_refusal)?;
+            let all = writer.store.seen_items().map_err(storage_refusal)?;
             known.extend(
                 told::items_elsewhere(
                     &writer.store,
