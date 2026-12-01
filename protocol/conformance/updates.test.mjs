@@ -1615,19 +1615,14 @@ while [ ! -e ${gatePath} ]; do sleep 0.05; done
     assert.equal(manual.status, 202, manual.text);
     await until(() => checks === 3 && packs === 1 && fs.readFileSync(kept, "utf8") === signed.toString(),
       "the manual check must pick the fresh signed offer despite the earlier choice");
-    await until(async () => fs.existsSync(engine.calls) && (await request(resident, "GET", "kuvo/update")).json?.updating === "downloading the engine",
-      "the actual pinned engine download must be reported", firstPreparationMs);
-    engine.releaseDownload();
-    if (probeProgram) {
-      await until(async () => (await request(resident, "GET", "kuvo/update")).json?.updating === "checking it",
-        "the actual engine probe must be reported");
-      write(probeGate, "");
-    }
+    // The compatibility engine URL is deliberately held forever: no new Rust release reads it.
+    assert.equal(fs.existsSync(engine.calls), false);
     const selected = `versions/${version}-${pack.sha256.slice(0,12)}/bin`;
     await until(() => fs.readFileSync(path.join(home, "active-release"), "utf8").trim() === selected && !fs.existsSync(path.join(home, "run/previous")),
       () => "the keeper did not confirm the manual signed release\n" + keeper.log(), releaseReturnMs);
     const current = await request(readJSON(serve), "GET", "kuvo/update");
     assert.equal(current.json.version, version);
+    assert.equal(fs.existsSync(engine.calls), false);
     assert.deepEqual(current.json.last, { at: current.json.last.at, result: "updated", from: previous, to: version });
     assert.equal(readJSON(state).round, round());
   } finally {
@@ -2452,9 +2447,9 @@ test("a release hold saves a raw prompt's inline attachment", { skip: noEngineHo
   assert.deepEqual(engine.inboxes.get(session) ?? [], []);
 });
 
-test("a signed release without rollback compatibility leaves the earlier engine in place", t => {
+test("an unusable signed Rust executable leaves the earlier release and agent in place", t => {
   const binary = boxBinary();
-  if (binary.typescript) return t.skip("The Rust preparation guard runs before the engine download.");
+  if (binary.typescript) return t.skip("Uses the Rust executable probe.");
   const { home, release, key, body, update } = box(t);
   const before = { pid: process.pid, version: "2.2.5", password: "fixture", port: 12345 };
   write(path.join(home, "run/engine.json"), encode(before));
@@ -2469,15 +2464,16 @@ test("a signed release without rollback compatibility leaves the earlier engine 
   const pack = gzipSync(fs.readFileSync(tar));
   const descriptor = { ...body.pack, sha256: digest(pack) };
   const answer = update(envelope({ ...body, launch: "rust", pack: descriptor, packs: { [target]: descriptor } }, key), pack);
-  assert.deepEqual(answer, { result: "failed", version: body.version,
-    message: "The new engine hasn't been checked for going back to the engine running here." });
+  assert.equal(answer.result, "failed");
+  assert.equal(answer.version, body.version);
+  assert.match(answer.message, /The new box doesn't run here/);
   assert.deepEqual(readJSON(path.join(home, "run/engine.json")), before);
   assert.equal(fs.readFileSync(path.join(home, "bin/box-version"), "utf8"), "0.8.0-beta.1\n");
   assert.equal(fs.existsSync(path.join(home, "run/fleet-ready.json")), false);
   assert.equal(fs.existsSync(path.join(home, "run/fleet-engine-hold.json")), false);
 });
 
-test("a failed engine download can retry preparation for the same signed release", { timeout: 180000 }, async t => {
+test("Rust prepares an otherwise valid signed release even when its legacy engine is unavailable", { timeout: 180000 }, async t => {
   const binary = boxBinary();
   if (binary.typescript) return t.skip("Uses the Rust fleet worker.");
   const { computer } = await bench(t);
@@ -2519,19 +2515,12 @@ test("a failed engine download can retry preparation for the same signed release
   write(path.join(here.home, "run/engine.json"), encode({ ...here.engine.record, version: engine }));
   const child = here.start(binary, updateEnv);
   const resident = await child.ready();
-  const failed = path.join(here.home, "run/fleet-cannot.json");
-  const failure = await until(() => fs.existsSync(failed) && readJSON(failed),
-    () => `the engine download failure must be recorded\n${child.log()}`, 90000);
-  assert.deepEqual([failure.version, failure.sha256, failure.fixable], [version, hash, true]);
-  assert.match(failure.reason, /couldn't download the engine/);
-  assert.equal((await request(resident, "GET", "kuvo/update")).json.version, installed);
-  fs.renameSync(unavailable, feed.archive);
-  const retried = await request(resident, "POST", "kuvo/update/retry", { target: version, targetSha256: hash });
-  assert.equal(retried.status, 202, retried.text);
   const release = path.join(here.home, "versions", `${version}-${hash.slice(0, 12)}`, "pack");
-  await until(() => fs.existsSync(release) && !fs.existsSync(failed), "the same release must prepare after retry", 90000);
+  await until(() => fs.existsSync(release), "the release must prepare without an engine download", 90000);
   assert.equal(digest(fs.readFileSync(release)), hash);
-  assert.equal(fs.readFileSync(feed.calls, "utf8"), "download\ndownload\n");
+  assert.equal(fs.existsSync(feed.calls), false);
+  assert.equal(fs.existsSync(path.join(here.home, "run/fleet-cannot.json")), false);
+
 });
 
 test("Rust prepares its target without changing the selected release and its keeper can start it", async t => {
@@ -2641,10 +2630,6 @@ test("Rust prepares its target without changing the selected release and its kee
   try {
     const previous = await readiness();
     const installedEngine = path.join(home, "engine", body.engine, engine.executable);
-    assert.deepEqual(update(signed), { result: "failed", version, message: "The engine isn't what the release says." });
-    assert.equal(fs.existsSync(installedEngine), false);
-    assert.equal(fs.existsSync(path.join(home, "run/fleet-ready.json")), false);
-    assert.equal(fs.existsSync(prepared), false);
     const brokenRoot = path.join(release, "failed-probe");
     const broken = process.platform === "win32" ? fs.readFileSync(process.execPath) : Buffer.from("#!/bin/sh\nexit 1\n");
     write(path.join(brokenRoot, executable), broken, { mode: 0o700 });
@@ -2657,7 +2642,7 @@ test("Rust prepares its target without changing the selected release and its kee
     const unusableRelease = envelope({ ...manifest, packs: { ...manifest.packs, [target]: unusable } }, key);
     const brokenResult = update(unusableRelease);
     assert.equal(brokenResult.result, "failed");
-    assert.match(brokenResult.message, /The new box doesn't run with its engine here\./);
+    assert.match(brokenResult.message, /The new box doesn't run here\./);
     assert.equal(fs.existsSync(installedEngine), false);
     assert.equal(fs.existsSync(path.join(home, "run/fleet-ready.json")), false);
     assert.equal(readJSON(serveRecord).generation, previous.generation);
@@ -2698,8 +2683,8 @@ test("Rust prepares its target without changing the selected release and its kee
       assert.equal(digest(fs.readFileSync(path.join(prepared, executable))), digest(members[executable]));
     }
     t.diagnostic(`prepared and retried in ${Math.round(performance.now() - start)} ms`);
-    assert.equal(fs.readFileSync(engine.calls, "utf8"), "download\ndownload\ndownload\n");
-    assert.equal(digest(fs.readFileSync(installedEngine)), digest(fs.readFileSync(engine.engine)));
+    assert.equal(fs.existsSync(engine.calls), false);
+    assert.equal(fs.existsSync(installedEngine), false);
     const selected = `versions/${path.basename(prepared)}/bin`;
     const switching = performance.now();
     if (offer) offer();
@@ -3835,38 +3820,24 @@ esac
 function engineDownloadInstallerStatus(install, home, { archive, calls }) {
   assert.equal(fs.existsSync(home), false);
   const saved = fs.readFileSync(archive);
-  const checkFailure = message => {
+  const status = () => {
     const result = install("status");
-    assert.equal(result.status, 1, result.error?.message ?? result.stdout + result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout), { result: "failed", message });
+    assert.equal(result.status, 0, result.error?.message ?? result.stdout + result.stderr);
+    assert.equal(JSON.parse(result.stdout).verdict, "fresh");
     assert.equal(fs.existsSync(home), false);
+    assert.equal(fs.existsSync(calls), false);
   };
   try {
     fs.appendFileSync(archive, "damaged");
-    checkFailure("The engine that was downloaded isn't what this copy of Kuvo's release says. Try again.");
+    status();
     fs.unlinkSync(archive);
-    const here = process.platform === "darwin" ? "this Mac" : "this computer";
-    checkFailure(`The engine couldn't be downloaded. Check that ${here} is online, then try again.`);
-    const downloads = fs.readFileSync(calls);
-    const engine = path.join(home, "engine/0.0.0", process.platform === "win32" ? "opencode.exe" : "opencode");
-    if (process.platform === "win32") {
-      fs.mkdirSync(path.dirname(engine), { recursive: true });
-      fs.copyFileSync(process.execPath, engine);
-    } else {
-      write(engine, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
-    }
-    const status = install("status");
-    assert.equal(status.status, 0, status.error?.message ?? status.stdout + status.stderr);
-    assert.equal(JSON.parse(status.stdout).verdict, "fresh");
-    assert.deepEqual(fs.readFileSync(calls), downloads);
-    assert.deepEqual(fs.readdirSync(home), ["engine"]);
+    status();
   } finally {
     fs.writeFileSync(archive, saved);
-    fs.rmSync(home, { recursive: true, force: true });
   }
 }
 
-test("Windows installer status checks the signed engine without making a home", { timeout: 120000 }, async t => {
+test("Windows installer status checks signed media without downloading OpenCode or making a home", { timeout: 120000 }, async t => {
   const binary = boxBinary();
   if (binary.typescript || process.platform !== "win32") return t.skip("Uses native Windows status.");
   const root = fs.realpathSync(scratch());
@@ -3921,11 +3892,9 @@ function fileEngineInstallerStatus(install, media, home, key) {
   manifest[system][arch].url = pathToFileURL(path.join(media, "engine.tar.gz")).href;
   try {
     write(file, encode(envelope(manifest, key)));
-    const refused = install("status");
-    assert.equal(refused.status, 1, refused.error?.message ?? refused.stdout + refused.stderr);
-    assert.deepEqual(JSON.parse(refused.stdout), {
-      result: "failed", message: "This copy of Kuvo is damaged. Download it again, then try again.",
-    });
+    const status = install("status");
+    assert.equal(status.status, 0, status.error?.message ?? status.stdout + status.stderr);
+    assert.equal(JSON.parse(status.stdout).verdict, "fresh");
     assert.equal(fs.existsSync(home), false);
   } finally {
     write(file, original);
@@ -4085,7 +4054,7 @@ test("signed Linux installer makes a fresh machine and keeps unrelated reboot jo
     assert.equal(fs.readFileSync(cron, "utf8"), cronBefore +
       '@reboot sh "$HOME/.kuvo-code/bin/kuvo-start" >/dev/null 2>&1 # kuvo-code: starts its engine again after a restart\n');
     t.diagnostic(`fresh Linux machine made and answered in ${Math.round(performance.now() - began)} ms`);
-    const downloads = fs.readFileSync(feed.calls);
+    assert.equal(fs.existsSync(feed.calls), false);
     const unavailable = feed.archive + ".unavailable";
     fs.renameSync(feed.archive, unavailable);
     try {
@@ -4100,7 +4069,7 @@ test("signed Linux installer makes a fresh machine and keeps unrelated reboot jo
         message: "This computer is set up as one of your machines already: Kuvo uses what's here.",
       });
       assert.equal(install("update").status, 2);
-      assert.deepEqual(fs.readFileSync(feed.calls), downloads);
+      assert.equal(fs.existsSync(feed.calls), false);
     } finally {
       fs.renameSync(unavailable, feed.archive);
     }

@@ -95,9 +95,25 @@ part of the switch.
   downloads its own small pinned Bun (`1.4.5`, 38–52 MB compressed per platform) on first Cursor
   set-up or use, verified by SHA-256 and staged side by side under
   `<home>/run/agents/programs/bun/v_<version>/` with OS file leases. Nothing downloads or starts
-  until Cursor is set up or used. Package installs for OpenCode and the released-Mac stand-in remain
-  as before; `kuvo_keeper::provision_pinned_engine` (`engine_pack.rs:38`) is exported (`lib.rs:24`)
-  but never called. It becomes that install step, or it goes.
+  until Cursor is set up or used. Rust npm tools use the same contained Bun when system
+  Node/npm is unavailable.
+- **OpenCode's program** is installed and updated from its maker's native npm releases through
+  the same Accounts program maintenance, Update All, notices and automatic-update setting as the
+  other agents. Releases are checked against the registry's integrity and their own version,
+  published side by side under the historical `engine/<version>/` directory; an existing legacy
+  installation is found there too. The one server finishes active work on its existing executable
+  and takes the newest installed version between uses. The current and previous managed versions
+  are kept; older managed versions are retired when the server is stopped. Legacy unmarked
+  folders are retained for returning older versions. No Kuvo release installs OpenCode.
+  Adding a computer installs it only if OpenCode provider sign-ins were selected for copying.
+- **Compatibility:** the Rust adapter speaks OpenCode's v2 HTTP API and SSE events, checking that
+  the server answers `GET /api/session` before use. There is no numeric minimum proved necessary.
+  The 2.2.6 database schema (59 migrations) is historical import data, not a runtime pin.
+  The former `compatibility.ts` Copilot model workaround (#55160) and lookalike-file fence are
+  frozen TypeScript paths, not version constraints in the Rust adapter. Changes in upstream
+  provider authentication or event shape are adapter compatibility bugs, not reasons to pin a release.
+  The signed engine fields and old CLI self-test form are retained only for returning older boxes;
+  remove them when those readers and the TypeScript bridge retire.
 - **Usage and limits** stay in `kuvo_services` (5.4). OpenCode's usage and OpenCode Go limits are
   read from its database without starting it (`box/src/usage/usage.ts:943`,
   `engine-limits.ts:65`). ACP usage events from OpenCode turns aren't counted again.

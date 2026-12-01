@@ -67,8 +67,6 @@ mkdir -p "$T/repo" "$T/tmp" "$T/cache"
 printf '%s\n' "$tmp_before" > "$T/tmp-before"
 printf '%s\n' "$home_before" > "$T/home-before"
 tar xzf - -C "$T/repo"
-# Discover/execute only the engine binary; no live box state is inspected.
-engine=$(printf '%s\n' "$real_home"/.kuvo-code/engine/*/opencode | sort -V | tail -1)
 for var in $(compgen -e); do
     case "$var" in KUVO_*|OPENCODE_*|XDG_*|SSH_AUTH_SOCK|CLAUDE*|CODEX_HOME|BUN_*|NODE_OPTIONS) unset "$var";; esac
 done
@@ -81,8 +79,13 @@ export TMPDIR=$T/tmp XDG_CACHE_HOME=$T/cache KUVO_TEST_WRAPPER_PID=$$
 export BUN_INSTALL_CACHE_DIR=$T/cache/bun npm_config_cache=$T/cache/npm UV_CACHE_DIR=$T/cache/uv
 export BUN_RUNTIME_TRANSPILER_CACHE_PATH=$T/cache/transpiler
 mkdir "$T/bin"
-printf '#!/bin/bash\nBUN_BE_BUN=1 exec %q "$@"\n' "$engine" > "$T/bin/bun"
-chmod +x "$T/bin/bun"
+case "$(uname -m)" in x86_64) arch=x64;; aarch64) arch=arm64;; *) exit 1;; esac
+version=$(cat "$T/repo/box/.bun-version")
+build=$(curl -fsSL "https://registry.npmjs.org/@oven/bun-linux-$arch/$version" | python3 -c 'import json, sys; d = json.load(sys.stdin)["dist"]; print(d["tarball"], d["integrity"], sep="\n")')
+curl -fsSL "${build%%$'\n'*}" -o "$T/bun.tgz"
+[ "${build##*$'\n'}" = "sha512-$(openssl dgst -sha512 -binary "$T/bun.tgz" | openssl base64 -A)" ]
+tar xzf "$T/bun.tgz" -C "$T/bin" --strip-components=2 package/bin/bun
+engine="$T/bin/bun"
 export PATH=$T/bin:/usr/local/bin:/usr/bin:/bin
 (cd "$T/repo/box" && BUN_BE_BUN=1 "$engine" install --frozen-lockfile)
 cd "$T/repo/box"
@@ -100,7 +103,7 @@ printf '%s  %s\n' "$sha" "$T/node.tar.xz" | sha256sum -c -
 mkdir "$T/node"
 tar xJf "$T/node.tar.xz" -C "$T/node" --strip-components=1
 export PATH=$T/node/bin:$PATH
-echo "Runtime: Node $node, downloaded into the scratch folder (engine Bun $(BUN_BE_BUN=1 "$engine" --version) fails bridge tests that pass under Node)"
+echo "Runtime: Node $node, downloaded into the scratch folder (Bun $("$engine" --version) fails bridge tests that pass under Node)"
 if [ -n "$pattern" ]; then
     set -- "$pattern" "$@"
 fi

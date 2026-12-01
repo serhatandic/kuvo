@@ -134,7 +134,7 @@ fn check(
         ));
     }
     let engine = app.join("engine");
-    if entries(staged_engine.unwrap_or(&engine))
+    if staged_engine.is_none() && entries(staged_engine.unwrap_or(&engine))
         .unwrap_or_default()
         .is_empty()
     {
