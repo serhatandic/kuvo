@@ -140,6 +140,8 @@ struct State {
     sends_fail: bool,
     /// What it says, refusing every message sent (a 4xx: asking again gives the same answer).
     sends_refused: Option<String>,
+    /// What it says turning an edited message down (`edit-resend`), while it does.
+    edits_refused: Option<String>,
     /// Files on its computer that `kuvo/file` serves, by path.
     files: HashMap<String, Vec<u8>>,
     /// Its copy of a message sent leaves out the files that came with it (a box that lost them).
@@ -1558,6 +1560,12 @@ impl StandIn {
         self.state().sends_refused = Some(words.to_owned());
     }
 
+    /// From now on, it turns every edited message down (`edit-resend`, `409`) in these words; `None`
+    /// takes them again.
+    pub fn refuse_edits(&self, words: Option<&str>) {
+        self.state().edits_refused = words.map(str::to_owned);
+    }
+
     /// From now on, messages sent go again (after `fail_sends` or `refuse_sends`).
     pub fn sends_go(&self) {
         let mut state = self.state();
@@ -2671,6 +2679,35 @@ impl StandIn {
             }
             return answer(status, value);
         }
+        // The box's projects, each with its folders (`GET kuvo/projects`).
+        if (method, route) == ("GET", "kuvo/projects") {
+            let projects: Vec<Value> = state.projects.iter().map(|(directory, project)| {
+                let mut listed = json!({ "directory": directory, "folders": project.get("folders").cloned().unwrap_or_else(|| json!([])) });
+                if let Some(name) = project.get("name") {
+                    listed["name"] = name.clone();
+                }
+                listed
+            }).collect();
+            return answer(200, json!({ "projects": projects, "worktrees": {} }));
+        }
+        // Remove Project, as the box does it (`DELETE kuvo/projects`): its sessions archived, the
+        // project off the list; nothing on disk is touched.
+        if (method, route) == ("DELETE", "kuvo/projects") {
+            let Some(directory) = query(path, "directory").map(decoded).filter(|directory| directory.starts_with('/')) else {
+                return answer(400, json!({ "message": "Say which folder (directory)." }));
+            };
+            let mut archived = Vec::new();
+            for (id, facts) in state.sessions.iter_mut() {
+                if facts["kind"] == json!("project") && facts["project"] == json!(directory) && facts["archived"] != json!(true) {
+                    facts["archived"] = json!(true);
+                    archived.push(id.clone());
+                }
+            }
+            archived.sort();
+            state.projects.remove(&directory);
+            state.list_changed();
+            return answer(200, json!({ "archived": archived.len(), "sessions": archived }));
+        }
         // A folder kept as a project, as the box's `PUT kuvo/projects` keeps it (one kept stays).
         if (method, route) == ("PUT", "kuvo/projects") {
             let Some(directory) = query(path, "directory").map(decoded).filter(|directory| directory.starts_with('/')) else {
@@ -2766,7 +2803,7 @@ impl StandIn {
             ("GET", ["kuvo", "info"]) => {
                 let mut features: Vec<&str> = kuvo_box::gate::REQUIRED.to_vec();
                 features.extend([
-                    "queue", "asks", "file.info", "sign-in.return", kuvo_box::accounts::ACCOUNT_CATALOG,
+                    "queue", "asks", "file.info", "sign-in.return", "sessions.move", kuvo_box::accounts::ACCOUNT_CATALOG,
                     kuvo_box::accounts::SIGN_IN_ACTION, kuvo_box::folders::FOLDER_PATHS, kuvo_box::folders::FILE_TEXT_PATH,
                     kuvo_box::sessions::LIST_START, kuvo_box::models::MODEL_DEFAULTS, kuvo_box::models::MODEL_START_CHOICE,
                 ]);
@@ -3064,6 +3101,26 @@ impl StandIn {
                 let info = facts.clone();
                 state.list_changed();
                 answer(200, json!({ "session": session, "info": info }))
+            }
+            // A conversation moved into a project here, its conversation and all (`sessions.move`).
+            ("POST", ["kuvo", "sessions", session, "move"]) => {
+                let session = (*session).to_owned();
+                let directory = body.get("directory").and_then(Value::as_str).unwrap_or_default().to_owned();
+                if !directory.starts_with('/') {
+                    return answer(400, json!({ "message": "Say where it goes (directory, a full path)." }));
+                }
+                let Some(facts) = state.sessions.get_mut(&session) else {
+                    return answer(404, json!({ "message": "That conversation isn't here." }));
+                };
+                if State::is_subagent(facts) {
+                    return answer(409, json!({ "message": "Only a conversation of its own moves into a project." }));
+                }
+                facts["kind"] = json!("project");
+                facts["project"] = json!(directory);
+                facts["directory"] = json!(directory);
+                let info = facts.clone();
+                state.list_changed();
+                answer(200, json!({ "session": session, "directory": directory, "info": info }))
             }
             ("POST", ["kuvo", "sessions", session, "archive"]) => {
                 let session = (*session).to_owned();
@@ -3419,6 +3476,46 @@ impl StandIn {
                 }
                 state.list_changed();
                 answer(200, json!({ "data": { "state": "compacting" } }))
+            }
+            // Your message `messageID` edited, as a box takes it (`agents.edit-resend`): it and all
+            // after it out, the edited words in their place as a new turn, with the files and parts
+            // it went with. Nothing says so.
+            ("POST", ["kuvo", "agents", "api", "session", session, "edit-resend"]) => {
+                if let Some(words) = state.edits_refused.clone() {
+                    return answer(409, json!({ "message": words }));
+                }
+                let body = request.body.clone().unwrap_or(Value::Null);
+                let (Some(message), Some(id)) = (body["messageID"].as_str(), body["id"].as_str()) else {
+                    return answer(400, json!({ "message": "Say which message to edit." }));
+                };
+                let text = body["text"].as_str().unwrap_or_default().to_owned();
+                if text.trim().is_empty() && body["files"].as_array().is_none_or(Vec::is_empty) {
+                    return answer(400, json!({ "message": "Give the edited message." }));
+                }
+                let session = (*session).to_owned();
+                let Some(at) = state.messages.get(&session).and_then(|messages| messages.iter().position(|each| each["id"] == json!(message) && each["type"] == "user")) else {
+                    return answer(404, json!({ "message": "That message isn’t in the conversation any more." }));
+                };
+                let now = state.made.unwrap_or_else(now_ms);
+                let original = state.messages[&session][at].clone();
+                let mut row = json!({ "type": "user", "id": id, "time": { "created": now }, "text": text, "canEdit": true });
+                for field in ["files", "metadata"] {
+                    row[field] = if body[field].is_null() { original[field].clone() } else { body[field].clone() };
+                }
+                if body["metadata"].is_null() && row["metadata"]["kuvo"]["parts"].is_object() {
+                    row["metadata"]["kuvo"]["parts"]["words"] = json!(text);
+                }
+                let messages = state.messages.entry(session.clone()).or_default();
+                messages.truncate(at);
+                messages.push(row);
+                state.running.remove(&session);
+                state.emit("session.revert.committed", json!({ "sessionID": session, "to": message }));
+                state.list_changed();
+                drop(state);
+                if self.inner.replies == Replies::Live {
+                    self.reply(session, text);
+                }
+                answer(200, json!({ "data": { "id": id } }))
             }
             ("POST", ["api", "session", session, "model"]) | ("POST", ["kuvo", "agents", "api", "session", session, "model"]) => {
                 let session = (*session).to_owned();

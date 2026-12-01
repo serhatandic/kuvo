@@ -1385,10 +1385,17 @@ impl Service {
                                 (*input).clone(),
                                 Some(service.agents.roster()),
                             )
-                            .await?;
-                        Ok(serde_json::json!({"id":input.id}))
+                            .await
                     }
                     .await;
+                    // (What it keeps of the message it replaces goes with it.)
+                    let (input, result) = match result {
+                        Ok(accepted) => {
+                            let answer = serde_json::json!({"id":accepted.id});
+                            (Box::new(accepted), Ok(answer))
+                        }
+                        Err(error) => (input, Err(error)),
+                    };
                     (
                         session,
                         FileOperation::Edited {

@@ -83,6 +83,11 @@ pub struct Appearance {
     /// The dotted sky behind a new session turned off (it's on unless you turn it off).
     #[serde(rename = "plainBackground", deserialize_with = "or_default", skip_serializing_if = "std::ops::Not::not")]
     pub plain_background: bool,
+    /// The rail's areas hidden from it, by their slug (`queue`, `library`…); the rest show.
+    /// (Written even when none is hidden: a page's fields are only ever added to the file, so one
+    /// left out would keep what was hidden before.)
+    #[serde(rename = "hiddenAreas", deserialize_with = "or_default")]
+    pub hidden_areas: Vec<String>,
 }
 
 /// A field read on its own: one this app can't read (a newer app's choice) is its default, and
@@ -92,6 +97,11 @@ fn or_default<'de, D: serde::Deserializer<'de>, T: DeserializeOwned + Default>(d
 }
 
 impl Appearance {
+    /// Whether the rail shows the area `slug` names.
+    pub fn shows_area(&self, slug: &str) -> bool {
+        !self.hidden_areas.iter().any(|hidden| hidden == slug)
+    }
+
     /// Whether the app's colours follow the system's light or dark.
     pub fn follows_system(&self) -> bool {
         matches!(self.theme, None | Some(Theme::System))
@@ -371,6 +381,8 @@ pub enum Change {
     Dock(bool),
     ShareAnonymousUsage(bool),
     DottedBackground(bool),
+    /// An area of the rail shown or hidden, by its slug.
+    ShowInSidebar(String, bool),
     SendWith(SendWith),
     Notify(kuvo_box::notices::NoticeKind, Show),
     /// Notifications while Kuvo is in front too, or not.
@@ -402,6 +414,13 @@ impl Change {
             Change::Dock(on) => yours.notifications.dock = on,
             Change::ShareAnonymousUsage(on) => yours.privacy.share_anonymous_usage = on,
             Change::DottedBackground(on) => yours.appearance.plain_background = !on,
+            Change::ShowInSidebar(slug, on) => {
+                let hidden = &mut yours.appearance.hidden_areas;
+                hidden.retain(|each| *each != slug);
+                if !on {
+                    hidden.push(slug);
+                }
+            }
             Change::SendWith(key) => yours.general.send_with = key,
             Change::Notify(kind, show) => {
                 use kuvo_box::notices::NoticeKind;

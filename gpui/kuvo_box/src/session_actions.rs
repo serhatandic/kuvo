@@ -85,6 +85,33 @@ impl BoxClient {
         Ok(())
     }
 
+    /// Remove Project (`DELETE kuvo/projects`): off the box's list, its sessions archived, its
+    /// settings kept; its folders and their files stay on disk. The box archives the sessions of
+    /// the folders it's given, so the project's other folders go with it, as the box lists them.
+    /// One with a session that couldn't be archived stays, and the box says why.
+    pub fn remove_project(&self, directory: &str) -> Result<()> {
+        let listed: Value = self.get("kuvo/projects")?;
+        let folders: Vec<Value> = listed["projects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|project| project["directory"] == directory)
+            .and_then(|project| project["folders"].as_array().cloned())
+            .unwrap_or_default();
+        let route = format!("kuvo/projects?directory={}", crate::paths::query_value(directory));
+        let request = Request { body: Some(json!({ "folders": folders })), ..Request::delete(route) };
+        let _: Value = self.value(&request)?;
+        Ok(())
+    }
+
+    /// Moves a conversation into a project on its box (`POST kuvo/sessions/<id>/move`), its
+    /// conversation and all: from then on it works in that project's folders. `directory` is the
+    /// project's main folder there. One a coding agent's or a subagent's is refused, in words.
+    pub fn move_session(&self, session: &str, directory: &str) -> Result<()> {
+        let _: Value = self.value(&Request::post(route(session, "move"), json!({ "directory": directory })))?;
+        Ok(())
+    }
+
     /// Names it as written (the box trims it, and refuses none).
     pub fn rename_session(&self, session: &str, title: &str) -> Result<Value> {
         self.change(session, "rename", json!({ "title": title }))

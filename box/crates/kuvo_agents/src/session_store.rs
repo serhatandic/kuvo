@@ -383,6 +383,73 @@ impl SessionStore {
         .await?
     }
 
+    /// An exhaustive, uncached inventory for deleting attachment files. Unlike a display
+    /// listing, one unreadable conversation must stop the sweep rather than disappear.
+    pub async fn retention_headers(&self) -> io::Result<Vec<SessionHeader>> {
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || {
+            let entries = match fs::read_dir(&root) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+                Err(error) => return Err(error),
+            };
+            let mut headers = Vec::new();
+            for entry in entries {
+                let entry = entry?;
+                if let Ok(id) = entry.file_name().into_string()
+                    && valid_id(&id)
+                {
+                    let header = read_header(&entry.path(), &id)?.ok_or_else(|| {
+                        io::Error::new(ErrorKind::InvalidData, format!("Missing conversation header: {id}"))
+                    })?;
+                    headers.push(header);
+                }
+            }
+            Ok(headers)
+        })
+        .await?
+    }
+
+    /// Read every saved message without adopting or fixing the transcript during the sweep.
+    pub async fn retention_transcript(&self, id: &str) -> io::Result<Option<Vec<Value>>> {
+        let Some(folder) = self.folder(id) else {
+            return Ok(None);
+        };
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            if read_header(&folder, &id)?.is_none() {
+                return Ok(None);
+            }
+            let db = folder.join(TRANSCRIPT);
+            let messages = if db.try_exists()? {
+                let db = sqlite::open_agent_index(&db, Duration::from_secs(1))
+                    .map_err(io::Error::other)?;
+                let mut kept = RetentionRows::default();
+                kept.read(&db, "SELECT body FROM message", [])?;
+                kept.messages
+            } else {
+                let file = folder.join("messages.json");
+                match fs::metadata(&file) {
+                    Ok(metadata) if metadata.len() > MAX_RETENTION_BYTES as u64 => {
+                        return Err(retention_limit());
+                    }
+                    Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+                    _ => {}
+                }
+                let messages = legacy_page(&folder, None, MAX_RETENTION_ROWS as u32, MessageOrder::OldestFirst)?;
+                if messages.len() > MAX_RETENTION_ROWS {
+                    return Err(retention_limit());
+                }
+                if messages.iter().any(|row| !row.is_object()) {
+                    return Err(io::Error::new(ErrorKind::InvalidData, "Unreadable conversation message."));
+                }
+                messages
+            };
+            Ok(Some(messages))
+        })
+        .await?
+    }
+
     /// What a turn of `provider`'s agent opens the conversation with: its
     /// own slot of the saved state, beside the inbox and the other agents'.
     /// On Custom Auto, the actual maker that wrote the last step holds the conversation.
@@ -1214,6 +1281,47 @@ fn close_ended_thinking(row: &mut Value) {
             }
             part["time"]["completed"] = ended.clone();
         }
+    }
+}
+
+// The sweep may run at startup. Do not load an arbitrarily large conversation into memory;
+// if this complete read is not practical, retain the files rather than guessing.
+const MAX_RETENTION_BYTES: usize = 32 * 1024 * 1024;
+const MAX_RETENTION_ROWS: usize = 32 * 1024;
+
+fn retention_limit() -> io::Error {
+    io::Error::other("The conversation is too large to account for its attachments.")
+}
+
+#[derive(Default)]
+pub(crate) struct RetentionRows {
+    pub(crate) messages: Vec<Value>,
+    bytes: usize,
+}
+
+impl RetentionRows {
+    pub(crate) fn read(
+        &mut self,
+        db: &rusqlite::Connection,
+        sql: &str,
+        parameters: impl rusqlite::Params,
+    ) -> io::Result<()> {
+        let mut query = db.prepare(sql).map_err(io::Error::other)?;
+        let mut rows = query.query(parameters).map_err(io::Error::other)?;
+        while let Some(row) = rows.next().map_err(io::Error::other)? {
+            let raw = row.get_ref(0).map_err(io::Error::other)?;
+            let data = raw.as_str().map_err(io::Error::other)?;
+            self.bytes = self.bytes.saturating_add(data.len());
+            if self.bytes > MAX_RETENTION_BYTES || self.messages.len() >= MAX_RETENTION_ROWS {
+                return Err(retention_limit());
+            }
+            let value: Value = serde_json::from_str(data)?;
+            if !value.is_object() {
+                return Err(io::Error::new(ErrorKind::InvalidData, "Unreadable conversation message."));
+            }
+            self.messages.push(value);
+        }
+        Ok(())
     }
 }
 

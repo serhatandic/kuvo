@@ -1257,7 +1257,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         kind: "engineAndIntegrationSettings",
         owner: Authority::Fixed(Owner::LocalComputer),
         conflict: Conflict::Fields,
-        backup: Backup::Excluded("Native settings can embed credentials and absolute paths."),
+        backup: Backup::Excluded("Coding agent and Kuvo integration settings can embed credentials and absolute paths."),
         restore: Restore::NeedsFreshApproval,
         families: &["Engine/plugin/MCP configuration"],
         shared: None,

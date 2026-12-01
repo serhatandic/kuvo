@@ -400,7 +400,7 @@ impl ApprovalService {
             let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
             files.set_files(vec![
                 service.approvals.home.join(kuvo_store::new_sessions::APPROVALS),
-                service.approvals.settings.clone(),
+                service.approvals.home.join(kuvo_store::settings::FILE),
             ]);
             loop {
                 let mut retry = false;

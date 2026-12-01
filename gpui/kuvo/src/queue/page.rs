@@ -35,12 +35,16 @@ const MARK: f32 = 16.;
 const MARK_INSET: f32 = 2.;
 
 /// Where a sub-item sits in its parent's run: how deep, whether it's the first under the parent
-/// and whether another follows it.
-#[derive(Clone, Copy)]
+/// and whether another follows it; and, for each parent further up, whether that one's line runs
+/// on past it (to a sub-item of theirs further down). `subs`: whether its own sub-items are
+/// folded, where it has any listed under it.
+#[derive(Clone)]
 struct Tree {
     depth: u8,
     first: bool,
     more: bool,
+    through: Vec<u8>,
+    subs: Option<bool>,
 }
 
 /// What names an item (`#243`, `website#318`): one width on every row, the widest number's, so
@@ -164,13 +168,18 @@ impl QueueView {
         let gap = (ix > 0 && matches!(row, Row::Group { .. })) || matches!(row, Row::Item { .. });
         let body: AnyElement = match row {
             Row::Group { key, name, count, folded, add } => self.lane_band(key, name, count, folded, add, cx),
-            Row::Item { item, depth, deleted, busy } => {
+            Row::Item { item, depth, deleted, busy, subs } => {
                 // (A sub-item's line: from its parent's mark if it's the first under it, and on
-                // down past it while another follows.)
+                // down past it while another under the same parent follows; a line further up
+                // runs on through it the same way.)
                 let depth_at = |at: usize| match self.rows.get(at) { Some(Row::Item { depth, .. }) => Some(*depth), _ => None };
                 let first = ix.checked_sub(1).and_then(depth_at).is_some_and(|above| above < depth);
-                let more = depth_at(ix + 1).is_some_and(|below| below >= depth && depth > 0);
-                self.item_row(*item, Tree { depth, first, more }, deleted, busy, cx)
+                let goes_on = |level: u8| {
+                    (ix + 1..self.rows.len()).map_while(depth_at).take_while(|below| *below >= level).any(|below| below == level)
+                };
+                let more = depth > 0 && goes_on(depth);
+                let through = (1..depth).filter(|level| goes_on(*level)).collect();
+                self.item_row(*item, Tree { depth, first, more, through, subs }, deleted, busy, cx)
             }
             Row::Empty(words) => div().debug_selector(|| "queue-empty".into()).h(px(160.)).flex().items_center().justify_center().text_center().text_ui(TypeSize::Body).text_color(c.text_muted).child(div().max_w(px(420.)).child(words)).into_any_element(),
             Row::Note { key, words, busy: true } => kuvo_ui::small::LoadingLabel::new(SharedString::from(key), words).into_any_element(),
@@ -288,12 +297,25 @@ impl QueueView {
             chips.push(div().debug_selector(move || selector).flex().flex_none().items_center().h(px(22.)).px(space::S1_5).rounded(radius::PILL)
                 .border_1().border_color(c.border).text_ui(TypeSize::Caption).text_color(c.text_muted).child(format!("+{}", labels.len() - fits)).into_any_element());
         }
-        // How many of its sub-items are done, as a small pill: first among its labels.
+        // How many of its sub-items are done, as a small pill: first among its labels. Where its
+        // sub-items are listed under it, the pill folds them (and opens them again).
         if let Some(subs) = item.sub_items.filter(|subs| subs.all > 0) {
             let selector = format!("item-{id}-sub-items-{}-of-{}", subs.done, subs.all);
-            chips.insert(0, div().debug_selector(move || selector).flex().flex_none().items_center().gap(space::S1).h(px(22.)).px(space::S2).rounded(radius::PILL)
+            let pill = div().id(SharedString::from(format!("item-{id}-sub-items"))).debug_selector(move || selector).flex().flex_none().items_center().gap(space::S1).h(px(22.)).px(space::S2).rounded(radius::PILL)
                 .border_1().border_color(c.border).text_ui(TypeSize::Caption).text_color(c.text_muted)
-                .child(bar(subs.done as f64 / subs.all as f64, Some(14.), cx)).child(format!("{}/{}", subs.done, subs.all)).into_any_element());
+                .when_some(tree.subs, |d, folded| {
+                    let (fold, fold_selector) = (Act::FoldSubItems(id.clone()), format!("item-{id}-sub-items-{}", if folded { "folded" } else { "open" }));
+                    d.cursor_pointer().hover(|s| s.bg(c.hover))
+                        .tooltip(move |_, cx| Tooltip::new(if folded { "Show Sub-items" } else { "Hide Sub-items" }).build(cx))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.act(fold.clone(), cx);
+                        }))
+                        .child(div().debug_selector(move || fold_selector).child(Icon::new(if folded { IconName::ChevronRight } else { IconName::ChevronDown }).size(IconSize::XSmall).color(c.icon)))
+                })
+                .child(bar(subs.done as f64 / subs.all as f64, Some(14.), cx)).child(format!("{}/{}", subs.done, subs.all));
+            chips.insert(0, pill.into_any_element());
         }
         let who = item.assignee.as_ref().map(|assignee| {
             let look = assignee.look.clone().or_else(|| self.queue().and_then(|said| said.assignees.iter().find(|each| each.kind == assignee.kind && each.id == assignee.id)).and_then(|each| each.look.clone()));
@@ -356,6 +378,11 @@ impl QueueView {
             let selector = format!("item-{id}-tree-on");
             div().debug_selector(move || selector).absolute().left(x).top(mid).w(px(1.)).h(mid).border_l_1().border_color(c.border)
         });
+        // (A line from further up, running on through it to a sub-item further down.)
+        let tree_through: Vec<_> = tree.through.iter().map(|level| {
+            let x = LEAD + STEP * f32::from(*level) - STEP + px(MARK / 2.);
+            div().absolute().left(x).top(-GAP).w(px(1.)).h(px(ROW) + GAP).border_l_1().border_color(c.border)
+        }).collect();
         div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
@@ -374,6 +401,7 @@ impl QueueView {
             .on_click(cx.listener(move |this, _, _, cx| this.act(open.clone(), cx)))
             .children(tree_line)
             .children(tree_on)
+            .children(tree_through)
             .child(priority)
             .child(label(&item, self.number_width.min(if narrow { NUMBER_NARROW } else { NUMBER }), cx))
             .child(mark)
@@ -903,6 +931,10 @@ impl QueueView {
                     .border_color(if on { c.text } else { gpui::transparent_black() })
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx)))
+                    .tooltip({
+                        let named = super::marks::color_name(&color);
+                        move |_, cx| Tooltip::new(named.clone()).build(cx)
+                    })
                     .child(div().size(px(16.)).rounded(radius::PILL).bg(look_tint(&color)))
                     .when(on, |d| {
                         let selector = format!("color-{color}-on");

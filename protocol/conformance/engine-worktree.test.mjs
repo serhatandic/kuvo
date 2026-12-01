@@ -106,7 +106,7 @@ test("a new worktree is recorded under its project before the conversation is re
   const project = path.join(home, "project");
   repository(env, project);
   write(path.join(home, "box", "projects.json"), JSON.stringify({ version: 1, projects: [{ directory: project, name: "Fixture" }] }));
-  write(path.join(home, "box", "opencode.json"), JSON.stringify({ branch_prefix: " -ada:/ " }));
+  write(path.join(home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), JSON.stringify({ branch_prefix: " -ada:/ " }));
   await start();
   const response = await begin({ project: "Fixture", worktree: true, title: "New worktree", approval: "askFirst" });
   assert.equal(response.status, 200, response.text);
@@ -260,7 +260,7 @@ test("an interrupted start removes an unused worktree and keeps the one a conver
   git(env, project, "commit", "-qm", "Fixture");
   write(path.join(home, "box", "projects.json"), JSON.stringify({ version: 1, projects: [{ directory: project, name: "Fixture" }] }));
   const checkoutParent = path.join(home, "checkouts");
-  if (rust) write(path.join(home, "box", "opencode.json"), JSON.stringify({ worktree: { directory: checkoutParent } }));
+  if (rust) write(path.join(home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), JSON.stringify({ worktree: { directory: checkoutParent } }));
   const record = await start().ready();
   const given = { project: "Fixture", worktree: true, title: "Interrupted start" };
 
@@ -305,7 +305,7 @@ test("a cancelled client leaves a worktree only if it created its conversation",
   git(env, project, "commit", "-qm", "Fixture");
   write(path.join(home, "box/projects.json"), JSON.stringify({ projects: [{ directory: project, name: "Fixture" }] }));
   const checkoutParent = path.join(home, "checkouts");
-  if (rust) write(path.join(home, "box", "opencode.json"), JSON.stringify({ worktree: { directory: checkoutParent } }));
+  if (rust) write(path.join(home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), JSON.stringify({ worktree: { directory: checkoutParent } }));
   const record = await start().ready();
   const given = { project: "Fixture", worktree: true, title: "Cancelled start" };
   const stored = path.join(home, "box", "worktrees.json");

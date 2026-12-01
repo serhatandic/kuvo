@@ -48,9 +48,11 @@ pub mod queue;
 pub mod quit_note;
 pub mod quote_reply;
 pub mod reduce_motion;
+pub mod remove_project;
 pub mod rail;
 pub mod session_menu;
 pub mod settings;
+pub mod shot_points;
 pub mod shown_files;
 pub mod sidebar;
 #[cfg(feature = "stand-in")]
@@ -78,6 +80,7 @@ pub fn bind_keys(cx: &mut App) {
     wakes::bind_keys(cx);
     kuvo_ui::bind_keys(cx);
     composer::bind_keys(cx);
+    conversation::bind_keys(cx);
     queue::bind_keys(cx);
     model_picker::bind_keys(cx);
     sidebar::bind_keys(cx);
